@@ -443,6 +443,42 @@ dashboards, which always need the agent's tenant to be granted their sources.
 **Changed behaviour:** before this release the gateway showed every holder the deployment's default project, whatever its
 tenant. On a deployment with tenant limits, add an entry for each agent tenant.
 
+## Customers' agents (delegation)
+
+A tenant's customer can let an agent act for them, within limits the tenant sets. The contracts are
+`runtime_contracts.delegation` (external-principal, delegation-ceiling, delegation-grant, delegation-revocation v1). The
+gateway carries a copy (`agent_gateway/delegation_contract`) until runtime-contracts is released with them, and checks it
+against the same golden vectors.
+
+- **Ceiling.** A person of the tenant sets it. It lists the customer-facing capabilities an agent may be given
+  (`retail.claim.submit`, `retail.claim.add_evidence`, `retail.claim.status`, `retail.order.read_own`), the longest
+  lifetime, the call limit and the consent methods. Money movement is always forbidden.
+- **Grant.** It records one customer's consent for one agent client, within the ceiling. It binds `customer_ref`
+  (= the customer) and the orders, and is minted by the service, never by an agent. A grant can only be narrowed.
+  The customer, the agent itself or a person of the tenant can revoke it.
+- **Principal.** The agent presents a `cdg_` token, which is stored only as a SHA-256 digest. Its principal is
+  `agent:dlg:<grant_id>` (`actor_kind=customer_agent`, `delegation_id`, `acting_for`). The authority is the grant
+  compiled into an attenuated child of the ceiling's envelope, so revocation, expiry and ceiling changes take effect on
+  the next call.
+- **On every call** the gateway applies these rules:
+  - only the grant's capabilities are visible;
+  - MISSION capabilities are refused;
+  - every side-effecting call needs an idempotency key, in every profile, in the delegation's own key space;
+  - no standing grant replaces an approval;
+  - the arguments are checked against the live grant (customer, orders, amount).
+- **Approvals.** No agent approves, and neither do the customer or the person who witnessed the consent. A customer's
+  agent is never preauthorized.
+- **Applications** read who is acting from `agent_gateway/delegation_ports.py` and never build these values themselves:
+  - `principal(request)`: the verified principal and its kind;
+  - `grants.read(id)`: the live grant, read again on every call;
+  - `clock`;
+  - `person(request)` with a role from the deployment's registry.
+
+  Everything a customer's agent submits is evidence class `agent_claim`: the customer's assertion.
+
+To enable it, set `AGENT_GATEWAY_DELEGATIONS_DB` (the grant store) together with `AGENTIC_OS_AUTHORITY_DB` (durable
+authority). Without both, a `cdg_` token is not accepted. This release has no endpoint that issues tokens to customers.
+
 ## Dashboards
 
 `dashboards.list` and `dashboards.get` return the figures the app shows, built with the access of the agent's tenant. A

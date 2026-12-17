@@ -140,6 +140,12 @@ class GatewayPrincipal:
     client_id: str = "unknown-client"           # the external agent app (from OAuth client registration)
     workspace: str = ""                         # workspace scope; defaults to the tenant
     scopes: Tuple[str, ...] = ()                # granted OAuth scopes (audience-restricted)
+    #: tenant_agent | customer_agent | rails_agent (principals.py); "" = classified by the id, as before these fields existed
+    actor_kind: str = ""
+    #: set only for a customer's agent (``agent:dlg:<grant_id>``): the delegation it acts under, and the customer it acts for (the
+    #: tenant's stable customer id). Set by the verifier from the live grant, never from anything the caller sends.
+    delegation_id: str = ""
+    acting_for: str = ""
 
     @property
     def tenant(self) -> str:
@@ -269,9 +275,12 @@ class AuditEvent:
     idempotency_key: Optional[str] = None
     evidence_refs: Tuple[str, ...] = ()
     ts: float = field(default_factory=time.time)
+    delegation_id: str = ""             # a customer's agent: the delegation it acted under
+    acting_for: str = ""                # ... and the customer it acted for
 
     def as_record(self) -> dict:
-        return {"request_id": self.request_id, "ts": self.ts, "capability": self.capability,
+        extra = {k: v for k, v in (("delegation_id", self.delegation_id), ("acting_for", self.acting_for)) if v}
+        return {**extra,"request_id": self.request_id, "ts": self.ts, "capability": self.capability,
                 "client_id": self.client_id, "subject": self.subject, "tenant": self.tenant,
                 "workspace": self.workspace, "status": self.status.value,
                 "allowed": self.decision.allowed, "risk_tier": int(self.decision.risk_tier),

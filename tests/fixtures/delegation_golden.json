@@ -1,0 +1,213 @@
+{
+  "cases": {
+    "ceiling_hash": {
+      "hash": "rcv1:c4ded4c65c8c045b9aabe0a46a0be7fa3f3d9c891aeeb80f2eff132c11460390",
+      "why": "canonical ceiling; money movement forbidden"
+    },
+    "evaluate_action": {
+      "allowed": false,
+      "reason": "action_not_granted",
+      "why": "evaluate_delegation: action"
+    },
+    "evaluate_allowed": {
+      "allowed": true,
+      "reason": "allowed",
+      "why": "evaluate_delegation: allowed"
+    },
+    "evaluate_amount_float": {
+      "allowed": false,
+      "argument": "amount_minor",
+      "reason": "amount_invalid",
+      "why": "evaluate_delegation: amount_float"
+    },
+    "evaluate_amount_over": {
+      "allowed": false,
+      "argument": "amount_minor",
+      "reason": "amount_over_limit",
+      "why": "evaluate_delegation: amount_over"
+    },
+    "evaluate_calls": {
+      "allowed": false,
+      "reason": "call_limit_exceeded",
+      "why": "evaluate_delegation: calls"
+    },
+    "evaluate_ceiling_changed": {
+      "allowed": false,
+      "reason": "ceiling_changed",
+      "why": "evaluate_delegation: ceiling_changed"
+    },
+    "evaluate_ceiling_revoked": {
+      "allowed": false,
+      "reason": "ceiling_revoked",
+      "why": "evaluate_delegation: ceiling_revoked"
+    },
+    "evaluate_expired": {
+      "allowed": false,
+      "reason": "expired",
+      "why": "evaluate_delegation: expired"
+    },
+    "evaluate_forbidden": {
+      "allowed": false,
+      "reason": "forbidden",
+      "why": "evaluate_delegation: forbidden"
+    },
+    "evaluate_list_partly_outside": {
+      "allowed": false,
+      "argument": "order_id",
+      "reason": "resource_out_of_scope",
+      "why": "evaluate_delegation: list_partly_outside"
+    },
+    "evaluate_missing_order": {
+      "allowed": false,
+      "argument": "order_id",
+      "reason": "resource_out_of_scope",
+      "why": "evaluate_delegation: missing_order"
+    },
+    "evaluate_not_yet_valid": {
+      "allowed": false,
+      "reason": "not_yet_valid",
+      "why": "evaluate_delegation: not_yet_valid"
+    },
+    "evaluate_other_customer": {
+      "allowed": false,
+      "argument": "customer_ref",
+      "reason": "resource_out_of_scope",
+      "why": "evaluate_delegation: other_customer"
+    },
+    "evaluate_other_order": {
+      "allowed": false,
+      "argument": "order_id",
+      "reason": "resource_out_of_scope",
+      "why": "evaluate_delegation: other_order"
+    },
+    "evaluate_revoked": {
+      "allowed": false,
+      "reason": "revoked",
+      "why": "evaluate_delegation: revoked"
+    },
+    "evaluate_tenant": {
+      "allowed": false,
+      "reason": "tenant_mismatch",
+      "why": "evaluate_delegation: tenant"
+    },
+    "grant_hash": {
+      "hash": "rcv1:7b3c71893f21c5bde55689d77e7d9aa57f9dde44cc9778a47cb228c67c777137",
+      "why": "canonical grant bound to the ceiling digest"
+    },
+    "may_approve_agent": {
+      "allowed": false,
+      "why": "approver is the agent"
+    },
+    "may_approve_customer": {
+      "allowed": false,
+      "why": "approver is the customer"
+    },
+    "may_approve_other_person": {
+      "allowed": true,
+      "why": "approver is the other person"
+    },
+    "may_approve_witness": {
+      "allowed": false,
+      "why": "approver is the witness"
+    },
+    "principal_hash": {
+      "hash": "rcv1:b8e6bbbfc393bba8944185b343d27b72ac5b9c10f8e93f3efc93608ed8c412ca",
+      "kind": "customer_agent",
+      "principal_id": "agent:dlg:g-1",
+      "why": "a customer's agent is agent:dlg:<grant_id>, owned by the customer"
+    },
+    "refusal_ceiling_set_by_agent": {
+      "code": "set_by_agent",
+      "why": "ceiling set by agent"
+    },
+    "refusal_ceiling_with_refund_action": {
+      "code": "forbidden_action",
+      "why": "ceiling with refund action"
+    },
+    "refusal_ceiling_without_money_ban": {
+      "code": "money_not_forbidden",
+      "why": "ceiling without money ban"
+    },
+    "refusal_grant_consent_by_other": {
+      "code": "consent_not_subject",
+      "why": "grant consent by other"
+    },
+    "refusal_grant_customer_not_bound": {
+      "code": "customer_not_bound",
+      "why": "grant customer not bound"
+    },
+    "refusal_grant_customer_other": {
+      "code": "customer_not_bound",
+      "why": "grant customer other"
+    },
+    "refusal_grant_minted_by_agent": {
+      "code": "mint_by_agent",
+      "why": "grant minted by agent"
+    },
+    "refusal_grant_wildcard_action": {
+      "code": "invalid_field",
+      "why": "grant wildcard action"
+    },
+    "refusal_mint_by_agent": {
+      "code": "mint_by_agent",
+      "why": "mint by agent"
+    },
+    "refusal_mint_by_tenant_person": {
+      "code": "mint_not_by_subject",
+      "why": "mint by tenant person"
+    },
+    "refusal_mint_ceiling_changed": {
+      "code": "ceiling_changed",
+      "why": "mint ceiling changed"
+    },
+    "refusal_mint_method_disabled": {
+      "code": "consent_method_disabled",
+      "why": "mint method disabled"
+    },
+    "refusal_mint_ok": {
+      "code": "accepted",
+      "why": "mint ok"
+    },
+    "refusal_mint_outside_ceiling": {
+      "code": "calls_exceed_ceiling",
+      "why": "mint outside ceiling"
+    },
+    "refusal_narrow_by_stranger": {
+      "code": "narrow_not_permitted",
+      "why": "narrow by stranger"
+    },
+    "refusal_narrow_ok_by_agent": {
+      "code": "accepted",
+      "why": "narrow ok by agent"
+    },
+    "refusal_narrow_widens_order": {
+      "code": "delegation_not_narrowing",
+      "why": "narrow widens order"
+    },
+    "refusal_support_verified_agent_witness": {
+      "code": "witness_is_agent",
+      "why": "support verified agent witness"
+    },
+    "refusal_support_verified_self_witness": {
+      "code": "witness_is_subject",
+      "why": "support verified self witness"
+    },
+    "refusal_support_verified_without_witness": {
+      "code": "invalid_field",
+      "why": "support verified without witness"
+    },
+    "revocation_hash": {
+      "hash": "rcv1:27df7505b743b0cd257cc49b87a952f77018b3c868e6f6eb76c4a7caa150098f",
+      "why": "append-only revocation record"
+    },
+    "support_verified_grant_hash": {
+      "hash": "rcv1:344d585cf8c8b0c137f1fba3a962602793308db17a363af5dd3cafe5feca7fd5",
+      "why": "support-verified consent names its witness"
+    },
+    "tenant_agent_hash": {
+      "hash": "rcv1:dcfe150257df6a6e57fb22b8df0b114e16687cf1a905a4f3fa94f3e2d2cd0a40",
+      "why": "a tenant's own agent carries no delegation"
+    }
+  },
+  "contract_version": "0.3.x"
+}

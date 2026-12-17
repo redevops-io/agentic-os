@@ -561,8 +561,10 @@ class GovernedWrites:
         with self._lock:
             current = self.get(request_id, tenant=tenant)
             row = self._row(request_id)
-            if approver == row["requester"] or approver.startswith("agent:"):
-                raise WriteError("refused", "an agent or the requester cannot decide this request")
+            from agentic_os.agent_gateway.principals import approval_refusal   # noqa: PLC0415
+            refusal = approval_refusal(row["requester"], approver)
+            if refusal:
+                raise WriteError("refused", refusal)
             if current["state"] != PENDING:
                 raise WriteError("conflict", f"this request is already {current['state']}")
             if digest != row["digest"]:

@@ -138,6 +138,11 @@ class CapabilityRegistry:
     # ── the per-principal filter ────────────────────────────────────────────────
     def _permitted(self, m: CapabilityManifest, gp: GatewayPrincipal,
                    authorize: Authorizer) -> bool:
+        # 0. a customer's agent sees only the customer-facing capabilities, whatever else a deployment registers (and whether or not they
+        #    declare a permission): visibility == permission, so the rest cannot be named or called by it either.
+        from .principals import CUSTOMER_FACING, is_customer_agent   # noqa: PLC0415
+        if is_customer_agent(gp) and m.name not in CUSTOMER_FACING:
+            return False
         # 1. OAuth scopes: the token must carry every scope the capability declares.
         if not set(m.scopes).issubset(set(gp.scopes)):
             return False
