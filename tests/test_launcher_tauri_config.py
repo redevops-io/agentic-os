@@ -313,6 +313,26 @@ def test_the_mas_folders_view_uses_the_system_panel_a_bookmark_and_the_tether_pi
     assert '#[cfg(any(feature = "mas", test))]\n    pub fn send_line' in lifecycle
 
 
+def test_the_mas_build_names_itself_as_its_store_record_and_shows_no_candidate_or_docker_wording():
+    """App Review Guidelines 2.3.8 (the name matches the App Store record) and 2.2 (no beta or candidate wording): the mas launcher
+    sets the window title at start (the overlay may not touch app.*) and the page swaps its heading and taglines when the
+    launcher answers `flavour` with "mas". The default build's page is unchanged."""
+    rs = MAIN_RS.read_text(encoding="utf-8")
+    assert '#[cfg(feature = "mas")]\nconst STORE_WINDOW_TITLE: &str = "rAIls Apps";' in rs
+    setup = rs.split("let builder = builder.manage(folder_grants::Grants::default()).setup(|app| {")[1].split("\n    });")[0]
+    assert "window.set_title(STORE_WINDOW_TITLE)" in setup
+    assert json.loads((SRC / "tauri.mas.conf.json").read_text(encoding="utf-8"))["productName"] == "rAIls Apps"
+    js = (UI / "app.js").read_text(encoding="utf-8")
+    assert 'const STORE_NAME = "rAIls Apps";' in js and "if (isMas) { applyStoreText();" in js
+    store = js.split("const applyStoreText = () => {")[1].split("\n  };")[0]
+    for needle in ("document.title = STORE_NAME", 'document.querySelector("header h1").textContent = STORE_NAME',
+                   '$("tagline").textContent', '$("release-line").remove()', '$("about-private-note").textContent'):
+        assert needle in store, needle
+    assert "Docker" not in store and "candidate" not in store.lower() and "r0-prime" not in store.lower()
+    html = (UI / "index.html").read_text(encoding="utf-8")
+    assert '<p class="sub" id="tagline">' in html and 'id="release-line"' in html and 'id="about-private-note"' in html
+
+
 def test_the_mas_config_overlay_builds_the_mas_feature_under_its_own_identifier_and_changes_no_security_setting():
     overlay = json.loads((SRC / "tauri.mas.conf.json").read_text(encoding="utf-8"))
     base = _conf()

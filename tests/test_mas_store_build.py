@@ -50,7 +50,7 @@ def test_app_entitlements_are_exactly_the_store_set():
         "com.apple.security.app-sandbox": True,
         "com.apple.security.network.client": True,
         "com.apple.security.network.server": True,
-        "com.apple.security.files.user-selected.read-write": True,
+        "com.apple.security.files.user-selected.read-only": True,       # M2B: read-only suffices (MAC_APP_STORE.md 12)
         "com.apple.security.files.bookmarks.app-scope": True,
     }
 
@@ -74,6 +74,9 @@ def test_info_additions_carry_the_owner_decisions():
         "LSMinimumSystemVersion": "12.0",
         "ITSAppUsesNonExemptEncryption": False,
         "NSHumanReadableCopyright": json.loads((SRC_TAURI / "tauri.conf.json").read_text())["bundle"]["copyright"],
+        "NSLocalNetworkUsageDescription": "rAIls Apps checks whether the business apps you connect on your local network are running.",
+        "CFBundleDocumentTypes": [{"CFBundleTypeName": "Folder", "CFBundleTypeRole": "Viewer", "LSHandlerRank": "None",
+                                   "LSItemContentTypes": ["public.folder"]}],
     }
     assert "NSAppTransportSecurity" not in add and "CFBundleVersion" not in add
 
@@ -294,6 +297,8 @@ def test_each_static_check_fails_on_its_defect(tmp_path, mutate, check):
     ("CFBundleIdentifier", BUNDLE_ID + ".x", "info.bundle_id"),
     ("CFBundleVersion", "build-7", "info.versions"),
     ("LSApplicationCategoryType", "public.app-category.developer-tools", "info.store_keys"),
+    ("NSLocalNetworkUsageDescription", "", "info.store_keys"),
+    ("CFBundleDocumentTypes", [{"CFBundleTypeRole": "Editor", "LSItemContentTypes": ["public.folder"]}], "info.store_keys"),
 ])
 def test_each_info_plist_check_fails_on_its_defect(tmp_path, key, value, check):
     app = _fake_app(tmp_path)

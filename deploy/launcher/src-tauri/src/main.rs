@@ -212,6 +212,11 @@ fn open_with_launch_services(app: &tauri::AppHandle, url: String, launch: bool) 
 /// The page uses it to choose which Apps view to show.
 const FLAVOUR: &str = if cfg!(feature = "mas") { "mas" } else { "default" };
 
+/// The Mac App Store build's window title: the name of its App Store record and bundle (`productName` of
+/// tauri.mas.conf.json; App Review Guideline 2.3.8). The overlay may not touch `app.*`, so the title is set at start.
+#[cfg(feature = "mas")]
+const STORE_WINDOW_TITLE: &str = "rAIls Apps";
+
 #[tauri::command]
 fn flavour() -> &'static str {
     FLAVOUR
@@ -759,6 +764,9 @@ fn main() {
     // Mac App Store flavour: the granted folders are resolved and accessed again before the window can start the sidecar.
     #[cfg(feature = "mas")]
     let builder = builder.manage(folder_grants::Grants::default()).setup(|app| {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.set_title(STORE_WINDOW_TITLE);
+        }
         if let Ok(dir) = app.path().app_config_dir() {
             app.state::<folder_grants::Grants>().init(&dir);
         }
@@ -859,6 +867,14 @@ fn main() {
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
+
+    /// The Store build's window title is its product name (the overlay's `productName`, the App Store record's name).
+    #[cfg(feature = "mas")]
+    #[test]
+    fn the_store_window_title_is_the_store_product_name() {
+        let overlay: serde_json::Value = serde_json::from_str(include_str!("../tauri.mas.conf.json")).unwrap();
+        assert_eq!(overlay["productName"], STORE_WINDOW_TITLE);
+    }
 
     /// The Apps screen's `.env`: a new file (from .env.example's empty lines) gets every required key; an `.env` from
     /// an earlier launcher (two secrets, no profile, no database passwords) gets the missing ones appended once; a value

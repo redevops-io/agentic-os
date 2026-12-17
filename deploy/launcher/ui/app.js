@@ -92,9 +92,19 @@
   // screen is the connected-client view (status and links of apps that run elsewhere). Any other answer, or none, is the
   // default build, where the Docker controls appear only when Docker is actually present.
   let isMas = false;
+  // The Mac App Store build names itself as its App Store record does ("rAIls Apps", App Review Guideline 2.3.8) and shows
+  // no candidate or Docker wording (2.2). The launcher sets the window title the same way (main.rs, STORE_WINDOW_TITLE).
+  const STORE_NAME = "rAIls Apps";
+  const applyStoreText = () => {
+    document.title = STORE_NAME;
+    document.querySelector("header h1").textContent = STORE_NAME;
+    $("tagline").textContent = "Your apps as one governed system, on your Mac.";
+    $("release-line").remove();
+    $("about-private-note").textContent = "This view shows the build's licence information and the state of each legal slot. Nothing in it is a legal statement or clearance.";
+  };
   (async () => {
     try { isMas = (await invoke("flavour")) === "mas"; } catch (e) { isMas = false; }
-    if (isMas) { $("open-apps").hidden = false; $("open-folders").hidden = false; return; }
+    if (isMas) { applyStoreText(); $("open-apps").hidden = false; $("open-folders").hidden = false; return; }
     try { if (await invoke("docker_available")) { $("advanced").hidden = false; $("open-apps").hidden = false; } }
     catch (e) { /* no Docker controls */ }
   })();
