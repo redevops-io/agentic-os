@@ -1,4 +1,4 @@
-"""The ``stripe_test_mode_same_key_replay`` acceptance gate (``OPEN_MONEY_SAFETY_GATES`` in agentic_os/integrations/financial.py).
+r"""The ``stripe_test_mode_same_key_replay`` acceptance gate (``OPEN_MONEY_SAFETY_GATES`` in agentic_os/integrations/financial.py).
 
 The kernel's reconcile path assumes that Stripe replays a refund POST sent again with the same Idempotency-Key and the same body, and never
 makes a second refund. This gate checks that against Stripe in TEST MODE, through the kernel's :class:`FinancialActions` and the hardened
@@ -17,24 +17,43 @@ What it asserts:
 * **A4** the charge's refund list matches the kernel's ledgers: every refund on the charge is an APPLIED ledger row (same id, key and
   amount), no ledger row claims a refund Stripe does not have, and the charge's refunded total is their sum.
 
-The key is read from ``$STRIPE_TEST_API_KEY`` only, and only a Stripe test-mode secret or restricted key is accepted (the prefix is checked
-without printing anything). A restricted key needs write access to PaymentIntents and Refunds and read access to Charges. The key never
-appears in the output: every console line, error text and report field is redacted, and before anything is written the gate scans its
-console output and both report files for the key's value and for any Stripe live- or test-key pattern. If either is found it writes
-nothing and exits 3.
+The key is read from ``$STRIPE_TEST_API_KEY`` only. Only a value that is exactly a Stripe test-mode secret or restricted key
+(``sk_test_`` or ``rk_test_`` followed by at least 16 ASCII letters or digits, and no ``_live_`` anywhere) is accepted; anything else
+is refused before any request, and the value is never printed. A restricted key needs write access to PaymentIntents and Refunds and
+read access to Charges. The key never appears in the output: every console line, error text and report field is redacted, and before
+anything is written the gate scans its console output and both report files for the key's value and for any Stripe live- or test-key
+pattern. If either is found it writes nothing and exits 3.
 
-Run (the owner's secret tool puts the key in the environment of this one command)::
+The report folder ``<out>/stripe_test_mode_<UTC timestamp>/`` (``report.json``, redacted, and a short ``summary.md``) is created and
+checked BEFORE the first request: an ``--out`` that cannot be written, or a report folder that already exists, is refused with no
+request sent.
 
-    python -m tests.live.stripe_replay_gate --out <directory>
+Run procedure (two steps). uv resolves, fetches and builds packages (git, PEP 517 builds, build hooks), and every process it starts
+would inherit the key; so the key is present only in step 2, which runs the prepared interpreter directly and builds nothing.
 
-The redacted report (``report.json``) and a short ``summary.md`` go to ``<directory>/stripe_test_mode_<UTC timestamp>/``. ``--loopback``
-runs the same gate against the fake Stripe of tests/_loopback_stripe.py with a generated fake key (no network); the opt-in live test is
-tests/live/test_stripe_test_mode_replay.py. Exit codes: 0 every assertion passed, 1 an assertion failed or the run broke, 2 refused before
-any request, 3 the redaction check failed (nothing written).
+Step 1, with no key anywhere: a checkout of the fixed commit and its own environment, then the dry run::
+
+    git worktree add <checkout> <commit>
+    cd <checkout>
+    uv sync --frozen --extra dev --extra connectors
+    uv pip install --no-deps --python .venv/bin/python \
+      "redevops-connectors @ git+https://github.com/redevops-io/redevops-connectors.git@5d1a4110960fe26d837bb24e736768e6cb7aaa94"
+    git diff --quiet uv.lock
+    .venv/bin/python -E -s -m tests.live.stripe_replay_gate --loopback --out <report-dir>      # must end PASS, exit 0
+
+Step 2, the keyed run, from the same checkout; only PATH, HOME and the key reach the interpreter::
+
+    vcred run STRIPE_TEST_API_KEY=<mount/path>#<KEY> -- sh -c 'exec env -i PATH=/usr/bin:/bin HOME="$HOME" STRIPE_TEST_API_KEY="$STRIPE_TEST_API_KEY" .venv/bin/python -E -s -m tests.live.stripe_replay_gate --out "<report-dir>"'
+
+``--loopback`` runs the whole gate against the fake Stripe of tests/_loopback_stripe.py with a generated fake key and no network; it
+never reads ``$STRIPE_TEST_API_KEY``. The opt-in pytest form is tests/live/test_stripe_test_mode_replay.py (never run it with ``-l`` /
+``--showlocals``). Exit codes: 0 every assertion passed, 1 an assertion failed or the run broke, 2 refused before any request, 3 the
+redaction check failed (nothing written).
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as _dt
 import hashlib
 import json
@@ -53,6 +72,8 @@ GATE = "stripe_test_mode_same_key_replay"
 KEY_ENV = "STRIPE_TEST_API_KEY"
 API = "https://api.stripe.com/v1/"
 _TEST_KEY_PREFIXES = ("sk_" + "test_", "rk_" + "test_")
+#: exactly a Stripe test-mode secret or restricted key, nothing around it
+_TEST_KEY = re.compile(r"(?:sk|rk)_test_[A-Za-z0-9]{16,}")
 #: any Stripe secret, restricted or publishable key text, test or live, masked or not
 _KEY_TEXT = re.compile(r"(?<![A-Za-z0-9])(?:sk|rk|pk)_(?:test|live)_[^\s\"'\\,;)\]}]*")
 _KEY_SCAN = re.compile(r"(?<![A-Za-z0-9])(?:sk|rk)_(?:test|live)_")
@@ -75,7 +96,8 @@ def leaks(text: str, key: str) -> bool:
 
 
 def key_is_test_mode(value: str) -> bool:
-    return isinstance(value, str) and value.startswith(_TEST_KEY_PREFIXES) and len(value) > 8 and value.isprintable() and " " not in value
+    """Is ``value`` exactly a Stripe test-mode secret or restricted key? No padding, no other characters, no live key material."""
+    return type(value) is str and "_live_" not in value and _TEST_KEY.fullmatch(value) is not None
 
 
 class Console:
@@ -414,6 +436,32 @@ def _summary(report: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _report_folder(folder: str) -> str:
+    """Create the run's report folder (0700, new) under a writable ``--out``; '' when done, otherwise why not (no key material)."""
+    parent = os.path.dirname(folder) or "."
+    try:
+        os.makedirs(parent, exist_ok=True)
+    except OSError as e:
+        return f"the --out directory cannot be created ({type(e).__name__})"
+    if not os.path.isdir(parent) or not os.access(parent, os.W_OK | os.X_OK):
+        return "the --out directory is not a writable directory"
+    try:
+        os.mkdir(folder, 0o700)
+    except FileExistsError:
+        return f"the report folder {os.path.basename(folder)} already exists (one run per second)"
+    except OSError as e:
+        return f"the report folder cannot be created ({type(e).__name__})"
+    probe = os.path.join(folder, ".write-check")
+    try:
+        os.close(os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        os.unlink(probe)
+    except OSError as e:
+        with contextlib.suppress(OSError):
+            os.rmdir(folder)
+        return f"the report folder is not writable ({type(e).__name__})"
+    return ""
+
+
 def run_gate(env: Mapping[str, str], *, out_root: str, transport: Any = None, label: str = "stripe_test_mode", settle_s: float = 1.0,
              out: Optional[TextIO] = None) -> int:
     """Run the gate with the key in ``env[KEY_ENV]`` over ``transport`` (the real ``UrllibTransport`` when None); write the report under
@@ -428,10 +476,15 @@ def run_gate(env: Mapping[str, str], *, out_root: str, transport: Any = None, la
     if not hardened_stripe_available():
         say("refused: the installed redevops-connectors has no hardened Stripe refund path (needs the release containing #32); nothing was sent")
         return 2
+    started = _dt.datetime.now(_dt.timezone.utc)
+    folder = os.path.join(os.path.expanduser(out_root), f"{label}_{started.strftime('%Y%m%dT%H%M%SZ')}")
+    refused = _report_folder(folder)
+    if refused:
+        say(f"refused: {refused}; nothing was sent")
+        return 2
     if transport is None:
         from redevops_connectors import UrllibTransport  # noqa: PLC0415
         transport = UrllibTransport()
-    started = _dt.datetime.now(_dt.timezone.utc)
     run_id = started.strftime("%Y%m%dt%H%M%S") + "-" + uuid.uuid4().hex[:8]
     tp = GateTransport(transport, key)
     workdir = tempfile.mkdtemp(prefix="stripe-gate-")
@@ -439,15 +492,17 @@ def run_gate(env: Mapping[str, str], *, out_root: str, transport: Any = None, la
     error = ""
     say(f"{GATE}: run {run_id} ({label})")
     try:
-        gate.run(run_id)
-    except Exception as e:  # noqa: BLE001 - reported (redacted), never raised with key material
-        error = redact(f"{type(e).__name__}: {e}", key)[:500]
-        say(f"run error: {error}")
-    try:
-        ledger = gate.ledger_rows()
-    except Exception as e:  # noqa: BLE001
-        ledger = [{"error": redact(f"{type(e).__name__}: {e}", key)[:300]}]
-    shutil.rmtree(workdir, ignore_errors=True)
+        try:
+            gate.run(run_id)
+        except Exception as e:  # noqa: BLE001 - reported (redacted), never raised with key material
+            error = redact(f"{type(e).__name__}: {e}", key)[:500]
+            say(f"run error: {error}")
+        try:
+            ledger = gate.ledger_rows()
+        except Exception as e:  # noqa: BLE001
+            ledger = [{"error": redact(f"{type(e).__name__}: {e}", key)[:300]}]
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
     finished = _dt.datetime.now(_dt.timezone.utc)
     ok = not error and len(gate.assertions) == 4 and all(a["passed"] for a in gate.assertions)
     report: Dict[str, Any] = {
@@ -465,10 +520,9 @@ def run_gate(env: Mapping[str, str], *, out_root: str, transport: Any = None, la
     console = "\n".join(say.lines)
     if say.withheld or any(leaks(t, key) for t in (text_json, text_md, console)):
         print("redaction self-check failed: key material was found in the gate's output; nothing was written", file=out or sys.stdout, flush=True)
+        with contextlib.suppress(OSError):
+            os.rmdir(folder)                                  # the empty folder made before the run
         return 3
-    folder = os.path.join(os.path.expanduser(out_root), f"{label}_{started.strftime('%Y%m%dT%H%M%SZ')}")
-    os.makedirs(os.path.dirname(folder) or ".", exist_ok=True)
-    os.mkdir(folder, 0o700)
     for name, text in (("report.json", text_json), ("summary.md", text_md)):
         fd = os.open(os.path.join(folder, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as fh:

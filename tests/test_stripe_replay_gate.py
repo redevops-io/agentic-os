@@ -85,9 +85,24 @@ def test_the_gate_fails_against_a_provider_that_does_not_replay(tmp_path, capsys
     _no_key_anywhere(key, files, console)
 
 
+#: low-entropy fakes, built at run time
+_SK, _RK, _LIVE_SK, _LIVE_RK = "sk_" + "test_", "rk_" + "test_", "sk_" + "live_", "rk_" + "live_"
+_BASE = _SK + "LowEntropyFake" + "0" * 16
+
+
 @pytest.mark.parametrize("value", [
     "", lambda: _key("sk", "live"), lambda: _key("rk", "live"), lambda: _key("pk", "test"), lambda: " " + _key(), lambda: _key().upper(),
     lambda: "whsec_" + secrets.token_hex(12), lambda: _key()[:8], lambda: _key() + "\n",
+    # a test-mode prefix in front of (or around) live key material
+    lambda: _SK + _LIVE_SK + "0" * 24, lambda: _RK + _LIVE_RK + "0" * 24, lambda: _BASE + _LIVE_SK + "1" * 24, lambda: _BASE + "_live_" + "2" * 8,
+    # characters outside ASCII letters and digits
+    lambda: _BASE + '"', lambda: _BASE + "'", lambda: _SK + "LowEntropyFak\u00e9" + "0" * 16, lambda: _SK + "\uff2cowEntropyFake" + "0" * 16,
+    lambda: _BASE + "-0", lambda: _BASE + "/0",
+    # padding
+    lambda: " " + _BASE, lambda: _BASE + " ", lambda: _BASE + "\t", lambda: "\t" + _BASE, lambda: _BASE + "\n", lambda: _BASE + "\r\n",
+    lambda: _BASE + "\u00a0", lambda: "\u00a0" + _BASE, lambda: _BASE + "\u200b", lambda: "\u200b" + _BASE,
+    # other kinds, too short
+    lambda: "pk_" + "test_" + "LowEntropyFake" + "0" * 16, lambda: _SK + "0" * 15, lambda: _RK,
 ])
 def test_anything_but_a_test_mode_key_is_refused_before_any_request(tmp_path, capsys, value):
     key = value() if callable(value) else value
@@ -96,6 +111,11 @@ def test_anything_but_a_test_mode_key_is_refused_before_any_request(tmp_path, ca
     assert "refused" in console
     if key.strip():
         assert key.strip() not in console
+        assert len(key.strip()) <= 8 or key.strip()[8:] not in console
+
+
+def test_a_low_entropy_test_mode_key_is_accepted():
+    assert G.key_is_test_mode(_BASE) and G.key_is_test_mode(_RK + "LowEntropyFake" + "0" * 16) and G.key_is_test_mode(_SK + "0" * 16)
 
 
 def test_a_missing_key_is_refused(tmp_path, capsys):
@@ -137,7 +157,7 @@ def test_the_self_check_fails_closed_when_redaction_fails(tmp_path, capsys, monk
         def request(self, method, url, *, headers=None, body=None, timeout=30.0):
             raise RuntimeError(f"connection failed with {headers.get('Authorization')}")
     code, st, files, console = _run(tmp_path, capsys, key, transport=Exploding())
-    assert code == 3 and files == {} and not (tmp_path / "reports").exists()
+    assert code == 3 and files == {} and os.listdir(tmp_path / "reports") == []            # the empty run folder is removed too
     assert "redaction self-check failed" in console and "withheld" in console
     assert key not in console and not G._KEY_SCAN.search(console)
 
@@ -148,7 +168,7 @@ def test_a_report_that_would_carry_a_key_pattern_is_not_written(tmp_path, capsys
     real = G._summary
     monkeypatch.setattr(G, "_summary", lambda report: real(report) + other)
     code, st, files, console = _run(tmp_path, capsys, key)
-    assert code == 3 and files == {} and other not in console and key not in console
+    assert code == 3 and files == {} and os.listdir(tmp_path / "reports") == [] and other not in console and key not in console
 
 
 def test_redact_and_leaks():
@@ -158,3 +178,71 @@ def test_redact_and_leaks():
     assert key not in red and not G.leaks(red, key) and red.count(G.REDACTED) == 4
     assert G.leaks(key, key) and G.leaks("sk_live_", "") and not G.leaks("task_test_runner", "")
     assert G.key_is_test_mode(key) and G.key_is_test_mode(_key("rk")) and not G.key_is_test_mode(_key("sk", "live"))
+
+
+# ── the report folder is made and checked before the first request ─────────────────────────────────────────────────────────────────
+def test_an_out_path_that_is_a_file_is_refused_before_any_request(tmp_path, capsys):
+    (tmp_path / "reports").write_text("not a directory")
+    with LoopbackStripe() as s:
+        code = G.run_gate({G.KEY_ENV: _BASE}, out_root=str(tmp_path / "reports"), transport=LoopbackTransport(s.port, timeout=5), settle_s=0.0)
+    assert code == 2 and s.state.requests == [] and "refused" in capsys.readouterr().out
+
+
+def test_an_unwritable_out_directory_is_refused_before_any_request(tmp_path, capsys):
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("root writes anywhere")
+    out = tmp_path / "reports"
+    out.mkdir()
+    out.chmod(0o500)
+    try:
+        with LoopbackStripe() as s:
+            code = G.run_gate({G.KEY_ENV: _BASE}, out_root=str(out), transport=LoopbackTransport(s.port, timeout=5), settle_s=0.0)
+    finally:
+        out.chmod(0o700)
+    assert code == 2 and s.state.requests == [] and os.listdir(out) == []
+    assert "not a writable directory" in capsys.readouterr().out
+
+
+def test_an_existing_report_folder_is_refused_before_any_request(tmp_path, capsys, monkeypatch):
+    import datetime as real
+    fixed = real.datetime(2026, 1, 2, 3, 4, 5, tzinfo=real.timezone.utc)
+
+    class Clock(real.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed
+    monkeypatch.setattr(G._dt, "datetime", Clock)
+    out = tmp_path / "reports"
+    (out / "stripe_test_mode_20260102T030405Z").mkdir(parents=True)        # another run in the same second
+    with LoopbackStripe() as s:
+        code = G.run_gate({G.KEY_ENV: _BASE}, out_root=str(out), transport=LoopbackTransport(s.port, timeout=5), settle_s=0.0)
+    assert code == 2 and s.state.requests == [] and "already exists" in capsys.readouterr().out
+    assert os.listdir(out / "stripe_test_mode_20260102T030405Z") == []
+
+
+def test_the_loopback_mode_runs_the_whole_gate_without_reading_a_key(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv(G.KEY_ENV, "not-a-key")                             # ignored by --loopback
+    assert G.main(["--loopback", "--out", str(tmp_path)]) == 0
+    (folder,) = os.listdir(tmp_path)
+    assert folder.startswith("stripe_loopback_")
+    report = json.loads((tmp_path / folder / "report.json").read_text())
+    assert report["result"] == "pass" and all(a["passed"] for a in report["assertions"])
+    assert "PASS" in capsys.readouterr().out
+
+
+# ── the opt-in pytest wrapper never prints the key or the environment ───────────────────────────────────────────────────────────────
+def test_a_failing_live_run_under_vv_prints_no_key_and_no_other_variable(tmp_path):
+    import subprocess
+    import sys
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    key = _BASE
+    canary = "canary-" + "x" * 24
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "REDEVOPS_ALLOW_LIVE_TESTS": "1", G.KEY_ENV: key,
+           "STRIPE_GATE_OUT_DIR": str(tmp_path / "out"), "GATE_CANARY_TOKEN": canary}
+    r = subprocess.run([sys.executable, "-m", "pytest", "-vv", "-p", "no:cacheprovider", "-p", "tests._gate_no_network",
+                        "tests/live/test_stripe_test_mode_replay.py"], cwd=root, env=env, capture_output=True, text=True, timeout=300)
+    text = r.stdout + r.stderr
+    assert r.returncode == 1 and "1 failed" in text and "the gate exited 1" in text, text[-2000:]
+    assert key not in text and key[8:] not in text and canary not in text and "environ(" not in text

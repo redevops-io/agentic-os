@@ -27,7 +27,8 @@ on:
       - "tests/_fake_hardened_refund.py"
       - "tests/_loopback_stripe.py"
       - "tests/test_stripe_replay_gate.py"
-      - "tests/live/stripe_replay_gate.py"
+      - "tests/live/*.py"
+      - "tests/_gate_no_network.py"
   push:
     branches: [main]
     paths:
@@ -47,7 +48,8 @@ on:
       - "tests/_fake_hardened_refund.py"
       - "tests/_loopback_stripe.py"
       - "tests/test_stripe_replay_gate.py"
-      - "tests/live/stripe_replay_gate.py"
+      - "tests/live/*.py"
+      - "tests/_gate_no_network.py"
   workflow_dispatch:
 
 permissions:
