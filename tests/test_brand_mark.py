@@ -2,6 +2,7 @@
 marker exactly on each prime, in every variant; the committed assets are the generator's output."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import re
 import struct
@@ -139,5 +140,9 @@ def test_the_notices_are_in_the_readme_and_the_sources():
     readme = (root / "brand" / "README.md").read_text()
     for needle in ("Copyright (c) 2025-2026 ReDevOps.io.", "core, like `scripts/`", "No trademark", "rAIlsApps"):
         assert needle in readme, needle
-    for name in ("rails_mark.py", "channels.py"):
-        assert "Copyright (c) 2025-2026 ReDevOps.io." in (root / "brand" / name).read_text()
+    assert "Copyright (c) 2025-2026 ReDevOps.io." in (root / "brand" / "channels.py").read_text()
+    # rails_mark.py keeps the bytes the owner's signed D-LIC-11 record names by sha256 (its header still says "RedevOps"): changing even
+    # its comment would make that signed record name a generator that no longer exists, so it changes only together with a re-signed record
+    record = (root / "docs" / "legal" / "approved" / "D-LIC-11_RAILS_MARK_0.6.md").read_text()
+    generator = hashlib.sha256((root / "brand" / "rails_mark.py").read_bytes()).hexdigest()
+    assert f"`brand/rails_mark.py`, SHA-256 `{generator}`" in record
