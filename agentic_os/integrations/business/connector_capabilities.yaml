@@ -131,6 +131,14 @@ providers:
     capabilities:
       billing.charge.find:    {status: VERIFIED, tier: 1, write: false, verification: contract}
       billing.refund.execute: {status: VERIFIED, tier: 4, write: true,  verification: contract}
+      # The read-only refund probe of the hardened refund path (redevops-connectors #32): GET-only lookup of the refund carrying an action's
+      # derived idempotency key; an ABSENT verdict returns a single-use token that lets the kernel's reconciliation re-send the SAME key and
+      # body once (agentic_os/integrations/financial.py). Contract-verified against fixtures in the connectors refund-hardening suite and
+      # against a loopback fake Stripe in tests/test_financial_actions_stripe.py; no Stripe account has run it (live NOT_VERIFIED), and the
+      # same-key replay it relies on is an open gate (financial.OPEN_MONEY_SAFETY_GATES). Present only in a connectors release that
+      # contains #32; with an older release the kernel refuses every refund (refund_adapter_not_hardened).
+      billing.refund.probe:
+        {status: VERIFIED, tier: 1, write: false, verification: contract, live_verification: NOT_VERIFIED}
       # Added with the quickbooks adapter. Contract-verified against hand-written fixtures only (no live Stripe
       # account has been exercised); ships in redevops-connectors after the v0.1.1 pin currently used here.
       billing.payout.read:              {status: VERIFIED, tier: 1, write: false, verification: contract}
@@ -255,7 +263,7 @@ providers:
     auth: api_key
     capabilities:
       billing.order.find:     {status: VERIFIED, tier: 1, write: false, verification: contract}
-      billing.refund.execute: {status: VERIFIED, tier: 4, write: true,  verification: contract}
+      # billing.refund.execute is POLICY_BLOCKED: see `unsupported_capabilities` below.
 
   apollo:
     auth: api_key
@@ -360,3 +368,7 @@ unsupported_capabilities:
     accounting.bank_reconciliation.ui_automation:
       status: POLICY_BLOCKED
       reason: "Driving Xero's reconcile screen with a bot simulates user actions, which the Xero Developer Platform T&Cs cl. 29 prohibit without explicit authorisation."
+  polar:
+    billing.refund.execute:
+      status: POLICY_BLOCKED
+      reason: "The connectors Polar adapter has a refund route but none of the refund hardening (no derived idempotency key, no durable pin store, no probe, an optional amount, a timeout reported as retryable). The kernel's financial path refuses it (provider_not_hardened) until Polar's own refund hardening lands in redevops-connectors."

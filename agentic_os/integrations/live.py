@@ -141,11 +141,46 @@ def _core_builders(tp: Any, resolver: Any, _ref: Callable[[str], str]) -> Dict[s
             transport=tp, resolver=resolver, credential_ref=_ref("whatsapp_business"),
             phone_number_id=os.environ.get("WHATSAPP_PHONE_NUMBER_ID", "")),
         "hubspot": lambda: HubSpotAdapter(transport=tp, resolver=resolver, credential_ref=_ref("hubspot")),
-        "stripe": lambda: StripeAdapter(transport=tp, resolver=resolver, credential_ref=_ref("stripe")),
+        "stripe": _stripe_builder(StripeAdapter, tp, resolver, _ref),
         # Microsoft 365 workbook/drive documents adapter: self-contained (stdlib urllib), no network at
         # construction; with no access token every call fails closed ("no access token").
         "microsoft": lambda: microsoft_docs_adapter(resolver, credential_ref=_ref("microsoft")),
     }
+
+
+def _stripe_builder(adapter_cls: Any, tp: Any, resolver: Any, _ref: Callable[[str], str],
+                    env: Optional[Mapping[str, str]] = None) -> Callable[[], Any]:
+    """The Stripe adapter builder. The adapter it puts in the registry is built WITHOUT a refund pin store: it reads (charges, payouts,
+    balance transactions), and a raw ``billing.refund.execute`` through it is refused by the adapter (``pin_store_required``), so holding
+    the registry is not a way to move money. For each registry adapter it registers an ARMED twin (same transport and credential, the
+    deployment's ONE shared ``SqlitePinStore``) that only the kernel's financial path (:class:`.financial.FinancialActions`) builds and
+    uses, and only once the refund state file exists. Nothing here creates refund state or falls back to a temporary file; an unusable
+    location (missing, unreadable, insecure) refuses refunds only, never the other Stripe capabilities or other providers."""
+    import sqlite3  # noqa: PLC0415
+
+    from .financial import (FinancialActionRefused, _register_refund_twin, hardened_stripe_available,  # noqa: PLC0415
+                            refund_pin_store_path, shared_refund_pin_store)
+
+    def build() -> Any:
+        ad = adapter_cls(transport=tp, resolver=resolver, credential_ref=_ref("stripe"))
+        if hardened_stripe_available():
+            try:
+                path = refund_pin_store_path(env)
+            except FinancialActionRefused:          # a relative location: no twin, so every refund is refused
+                path = None
+            if path:
+                def armed() -> Any:
+                    try:
+                        store = shared_refund_pin_store(path=path)
+                    except (FinancialActionRefused, OSError, sqlite3.Error):
+                        return ad                   # not bound to the ledger: the financial path refuses it
+                    return adapter_cls(transport=tp, resolver=resolver, credential_ref=_ref("stripe"), pin_store=store)
+                try:
+                    _register_refund_twin(ad, armed)
+                except TypeError:
+                    pass
+        return ad
+    return build
 
 
 def _shopify_builder(tp: Any, resolver: Any, _ref: Callable[[str], str]) -> Optional[Callable[[], Any]]:
