@@ -383,7 +383,8 @@ class ModelEgress:
         need = tuple(c for c in CATEGORIES if c in set(categories))
         if not need:
             return Decision(False, "nothing to send")
-        rows = [a for a in self.list() if set(need) <= set(a.categories) and not a.needs_consent]
+        rows = [a for a in self.list() if set(need) <= set(a.categories)]
+        rows = [a for a in rows if not a.needs_consent]           # an endpoint whose boundary changed waits for consent again (review C-4)
         if role:
             rows = [a for a in rows if a.serves(role, named_only=named_only)]
         if not rows:
