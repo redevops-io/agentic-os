@@ -137,7 +137,7 @@ def test_no_font_no_reference_image_and_no_metadata_in_the_assets():
 def test_the_notices_are_in_the_readme_and_the_sources():
     root = Path(__file__).resolve().parent.parent
     readme = (root / "brand" / "README.md").read_text()
-    for needle in ("Copyright (c) 2025-2026 RedevOps.", "core, like `scripts/`", "No trademark", "rAIlsApps"):
+    for needle in ("Copyright (c) 2025-2026 ReDevOps.io.", "core, like `scripts/`", "No trademark", "rAIlsApps"):
         assert needle in readme, needle
     for name in ("rails_mark.py", "channels.py"):
-        assert "Copyright (c) 2025-2026 RedevOps." in (root / "brand" / name).read_text()
+        assert "Copyright (c) 2025-2026 ReDevOps.io." in (root / "brand" / name).read_text()

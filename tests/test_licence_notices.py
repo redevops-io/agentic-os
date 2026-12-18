@@ -256,7 +256,7 @@ def test_statement_check_fails_when_a_field_drifts(tmp_path, rel, old, new, need
 
 def test_committed_artifact_configuration_delivers_licences():
     conf = json.loads((ROOT / "deploy/launcher/src-tauri/tauri.conf.json").read_text())["bundle"]
-    assert conf["resources"] == {"licenses/": "Licenses/"} and "RedevOps" in conf["copyright"]
+    assert conf["resources"] == {"licenses/": "Licenses/"} and "ReDevOps.io" in conf["copyright"]
     assert "licenses/" in (ROOT / ".gitignore").read_text()   # generated, never committed
 
 

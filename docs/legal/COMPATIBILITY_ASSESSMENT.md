@@ -12,7 +12,7 @@
 
 | Decision | Scope | Engineering position | Open legal question | Can engineering reduce it? |
 |---|---|---|---|---|
-| D-LIC-1 wording, copyright holder | all | the statement is consistent across metadata (tested); the holder is named `RedevOps` in the licence files and `ReDevOps.io LLC` in the signing identities | whether these are one legal person; whether the short statement suffices | only the owner can state the entity; wording is a drafting question |
+| D-LIC-1 wording, copyright holder | all | the statement is consistent across metadata (tested); the holder is named `ReDevOps.io` in the licence files and `ReDevOps.io LLC` in the signing identities; the owner stated on 2026-12-18 that `ReDevOps.io` is the one form for the holder and Licensor | whether the short statement suffices | wording is a drafting question |
 | D-LIC-3 Commons Clause beside AGPL, MPL, permissive, GPL-with-exception | all | the owner is the only copyright holder of every first-party file (git history, two identities of the owner); the first-party apps carry plain AGPL, the core carries AGPL plus the Clause | AGPL sections 7 and 10 and 5(c) for a combined binary | no; this is the central question |
 | D-LIC-4 MPL-2.0 (certifi, five crates) | all | MPL-2.0 text is shipped; source locations are known; no MPL file was modified | what exact statement satisfies section 3.2 | yes: a source-location statement can be drafted from facts |
 | D-LIC-5 AGPL section 13 for the loopback UI | all | unmodified builds; the UI is served to the same machine | whether section 13 is engaged at all | yes: an About entry makes the question moot (see D-LIC-10) |
@@ -28,10 +28,10 @@
 ## 2. Decision by decision
 
 ### D-LIC-1 Product licence wording and copyright holder
-Facts: the statement in `LICENSING.md` section 1 is checked against `pyproject.toml`, the launcher `Cargo.toml`, `tauri.conf.json`, `README.md`, `modules.yaml` and `stack_knowledge.py` by `packaging/notices/check_licence_statements.py`. The Commons Clause file names `Licensor: RedevOps`. The signing identities name `ReDevOps.io LLC`. The owner's signed approval lists this as a fact for the owner to state; it is not decided.
+Facts: the statement in `LICENSING.md` section 1 is checked against `pyproject.toml`, the launcher `Cargo.toml`, `tauri.conf.json`, `README.md`, `modules.yaml` and `stack_knowledge.py` by `packaging/notices/check_licence_statements.py`. The Commons Clause file names `Licensor: ReDevOps.io`. The signing identities name `ReDevOps.io LLC`. The owner stated on 2026-12-18 that the copyright line and every text that names the holder or Licensor use `ReDevOps.io`.
 Engineering position: the text is internally consistent. The risk is the entity name, which no file settles.
-Least restrictive path: option (a), keep the short statement; the owner states the legal person behind `RedevOps`.
-Open: whether `RedevOps` and `ReDevOps.io LLC` are one person (owner fact) and whether (a) is adequate (legal).
+Least restrictive path: option (a), keep the short statement; the holder is `ReDevOps.io` (owner statement, 2026-12-18).
+Open: whether (a) is adequate (legal).
 
 ### D-LIC-3 The Commons Clause beside AGPL, permissive, MPL and GPL-with-exception code
 Facts: every first-party commit is authored by the owner under two git identities (four commits are flagged as written by an AI coding agent and are listed in the inventory). The apps are AGPL-3.0-only; the core is AGPL-3.0-or-later with the Clause. Third-party code in the binaries is permissive, MPL-2.0 (file-level), or GPL-2.0-or-later with the Bootloader Exception (PyInstaller), each under its own licence and unchanged.

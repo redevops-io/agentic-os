@@ -11,7 +11,7 @@
   {
    "id": "D-LIC-1",
    "title": "Product licence wording, copyright line, installer acceptance",
-   "question": "Is 'source-available (family licence: AGPL-3.0-or-later with the Commons Clause)', SPDX LicenseRef-AGPL-3.0-or-later-with-Commons-Clause and the copyright line 'Copyright (c) 2025-2026 RedevOps.' the statement the distributed packages carry, and is RedevOps (the named copyright holder and Licensor) the right legal person?",
+   "question": "Is 'source-available (family licence: AGPL-3.0-or-later with the Commons Clause)', SPDX LicenseRef-AGPL-3.0-or-later-with-Commons-Clause and the copyright line 'Copyright (c) 2025-2026 ReDevOps.io.' the statement the distributed packages carry, and is ReDevOps.io (the named copyright holder and Licensor) the right legal person?",
    "decides": "owner+counsel",
    "scope": [
     "all"
@@ -38,7 +38,7 @@
    ],
    "recommended_default": {
     "option": "a",
-    "note": "For the private candidate. Counsel confirms (a) or drafts (b) before any distribution; the legal person behind 'RedevOps' is a fact only the owner can state."
+    "note": "For the private candidate. Counsel confirms (a) or drafts (b) before any distribution; the owner stated on 2026-12-18 that the holder and Licensor are named 'ReDevOps.io'."
    },
    "ships_meanwhile": "the statement as in LICENSING.md; texts in Licenses/",
    "counsel_questions": [
@@ -57,7 +57,7 @@
    "slot_texts": {
     "LEGAL.COPYRIGHT_LINE": {
      "file": "docs/legal/approved/copyright-line.en.txt",
-     "sha256": "469ce08ad4fa48aa650ed0200e87df7f2b404554daaa7059733f2b0e6382828c"
+     "sha256": "73eefedf1afa17f1d24bdd746d2439abb746609526d109172606aa5e4b0f1690"
     },
     "LEGAL.LICENCE_STATEMENT": {
      "file": "docs/legal/approved/licence-statement.en.txt",
