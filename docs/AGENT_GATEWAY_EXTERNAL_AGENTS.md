@@ -484,7 +484,12 @@ against the same golden vectors.
   The Projects API refuses to start if the roles file is unsafe:
   - its group or other users may write it, judged on the file every symbolic link resolves to;
   - it is not a regular file;
+  - it, or any directory above it, is owned by a user other than the process's own or root;
+  - a directory above it may be written by its group or other users, unless that directory is sticky (like `/tmp`);
   - it names a tenant or a person twice.
+
+  The file is opened first, and every check is made on the open descriptor, which is then read. A file renamed over the
+  path after the check is never the one read.
 
   Only the roles listed in `AGENT_GATEWAY_DELEGATION_ADMIN_ROLES` (comma-separated) may set or revoke a ceiling. If the
   variable is unset or empty, nobody may.
@@ -503,8 +508,18 @@ against the same golden vectors.
   business action (for a claim: `order_id`, `claim_type`, `line_ids`, where a list counts as a set). The gateway then
   reserves the action under the tenant in the durable authority ledger (`agent_gateway/business_keys.py`). Values are
   compared after NFKC normalisation and case folding; an integer equals its decimal text, and a single value equals a
-  list holding only that value. A value that holds a control or format character (Unicode Cc or Cf: zero-width
-  characters, direction marks, a soft hyphen, a byte-order mark) is refused with `business_key_invisible_character`.
+  list holding only that value. A value is an identifier, checked against an allow-list after normalisation: letters,
+  digits and other numbers, the characters `- _ . / : # @ + & '`, and single spaces inside it.
+  - A character that shows nothing or changes the one before it is refused with `business_key_invisible_character`:
+    control and format characters (zero-width characters, direction marks, a soft hyphen, a byte-order mark), combining
+    marks and variation selectors left after normalisation, line and paragraph separators, the Hangul fillers (U+115F,
+    U+1160, U+3164, U+FFA0) and the braille blank (U+2800).
+  - Any other character outside the allow-list (symbols, private-use and unassigned code points) is refused with
+    `business_key_character_not_allowed`. Two spaces in a row are refused with `business_key_invalid`.
+  - An accent typed as a separate mark is combined first, so both spellings of `café` are one id. A no-break space
+    counts as a space. Scripts whose ids still hold combining marks after normalisation are refused, and the caller is
+    told why.
+
   Case folding can make two different ids one action (`straße` and `STRASSE`). That is the safe direction: a false
   duplicate that a person resolves, never a second send.
 
@@ -522,10 +537,36 @@ against the same golden vectors.
   - Only a person of the tenant moves an unknown action on, with `reconcile_unknown` and named evidence (a provider
     reference or a read-back). The deployment's evidence verifier checks the evidence against the lease id it is given.
     `not_applied` returns the action. `applied` makes it open, waiting for a decision.
-  - The verdict is written once, as a compare-and-set in one ledger transaction. A concurrent second reconciliation, or
-    one that races the handler's answer, is refused with `reconcile_conflict`, and `applied` is never downgraded.
-  - An evidence reference is bound to the first action it is named for. Naming it for another action is refused with
-    `evidence_reused`.
+  - Nothing is reconciled while the handler may still be running. A dispatched action that has no answer is refused
+    with `handler_may_be_running` until the handler deadline has passed since its `dispatched_at`. The gateway writes
+    `dispatched_at` in the same ledger transaction as the dispatch. The Projects API reads the deadline from
+    `AGENT_GATEWAY_BUSINESS_HANDLER_DEADLINE_S` (seconds, at least 60; default 3600). Set it at or above the longest a
+    business-keyed handler can run, provider timeouts and retries included. An action whose handler failed (unknown)
+    has stopped running, so it can be reconciled at once.
+  - The handler's own writes (answered, failed, nothing applied) and the verdict are each a compare-and-set on "no
+    verdict and no answer yet". The first one wins. A handler that answers after a verdict changes nothing: a late
+    "nothing applied" never overrides `applied`, and a late success never reopens a returned action.
+  - The verdict is written once. A `not_applied` verdict returns the action in the same ledger transaction, so a crash
+    cannot leave a verdict without its release. A row an earlier kernel left half done (`not_applied` recorded, action
+    not returned) is completed by the next `reconcile_unknown`. A concurrent second reconciliation, or one that races
+    the handler's answer, is refused with `reconcile_conflict`, and `applied` is never downgraded.
+  - An evidence reference is bound by its canonical form (surrounding space dropped, NFKC, case folded, invisible
+    characters and spaces dropped), and the raw text is kept in the record. It is bound only after the verifier has
+    answered `applied` or `not_applied` for that action. Naming a bound reference for another action is refused with
+    `evidence_reused`. A person who names another action's evidence gets `evidence_inconclusive` from a conforming
+    verifier, and nothing is bound, so evidence cannot be used up for another action.
+
+  **A conforming evidence verifier.** The kernel installs none; the workflow that installs one must pass the suite in
+  `tests/conformance/_evidence_verifier_suite.py`. The suite is run against a reference verifier and against a
+  deliberately broken variant for each rule. A conforming verifier:
+  - answers only for evidence about exactly the tenant, capability, business digest and lease id it is given, and is
+    inconclusive for anything else, including an earlier or later submission of the same action;
+  - is inconclusive for evidence observed before the lease was dispatched;
+  - never answers for a reference it has already answered for another lease, even if the provider's record later
+    names that lease;
+  - answers `not_applied` only from a read-back observed after the handler could no longer act (after its answer or
+    failure was recorded, or after `dispatched_at` plus the handler deadline), never while the handler may run;
+  - treats a reference the provider does not know as inconclusive, never as `not_applied`.
 
   The Projects API verifies people against the same role registry as delegation. The owning workflow installs its seal
   and evidence verifiers once, through `app.state.agent_gateway_business_keys.configure(...)`. A verifier that is set is

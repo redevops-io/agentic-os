@@ -13,12 +13,24 @@ AGENT_PREFIX = "agent:"
 #: an identifier, matched against the WHOLE value (``fullmatch``: a trailing newline is not an identifier)
 _IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/@+\-]{0,199}")
 
-#: words that make a capability name a money movement wherever they appear in it (case and width ignored)
+#: words that make a capability name a money movement wherever they appear in it. They are matched on the name with case, width,
+#: accents and every separator dropped (``make-whole``, ``MakeWhole`` and ``make_whole`` are one spelling; ``Rückzahlung`` is
+#: ``ruckzahlung``), and again with look-alike digits read as letters (``r3fund``). This is a deny-list, so it is defence in depth:
+#: a runtime admits a customer delegation only for an explicit allow-list of actions, and this list never adds one.
 MONEY_TOKENS: Tuple[str, ...] = ("billing", "capture", "charge", "credit", "disburse", "payment", "payout", "refund", "remit",
                                  "transfer", "cashback", "compensat", "funds", "giftcard", "goodwill", "make_whole", "rebate", "reimburs",
-                                 "settle", "voucher")
-#: ... and words that do when they are a whole segment of the name (``orders.pay``, ``retail.wire.send``)
+                                 "settle", "voucher",
+                                 # other words for paying out, crediting or waiving
+                                 "adjust_balance", "award", "balance_adjust", "cashout", "coupon", "deposit", "discount", "indemn",
+                                 "make_good", "money", "paid", "payback", "refnd", "reimb", "repay", "restitut", "top_up", "waive",
+                                 "write_off",
+                                 # the same in other languages (French, German, Spanish, Italian, Portuguese)
+                                 "dedommag", "devoluc", "erstattung", "pagament", "pagar", "paiement", "reembols", "reintegr", "rembours",
+                                 "rimbors", "verguet", "vergut", "zahlung")
+#: ... and words that do when they are a whole segment of the name (``orders.pay``, ``retail.wire.send``, ``orders.sendPay``)
 MONEY_SEGMENTS: Tuple[str, ...] = ("cash", "pay", "wire")
+#: digits that stand in for letters in a money word (``r3fund``, ``p4yout``)
+_LOOKALIKE = str.maketrans("013457", "oieast")
 
 
 class DelegationContractError(ValueError):
@@ -79,16 +91,34 @@ def matches_any(name: str, patterns: Iterable[str]) -> bool:
     return any(fnmatchcase(n, _fold(p)) for p in patterns)
 
 
+def _plain(text: str) -> str:
+    """Case and width folded, accents dropped (``Rückzahlung`` -> ``ruckzahlung``)."""
+    folded = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", text).casefold())
+    return "".join(c for c in folded if not unicodedata.combining(c))
+
+
+def _letters(text: str) -> str:
+    """:func:`_plain`, then only a-z and 0-9 kept: every separator dropped (``make-whole``, ``make_whole``, ``MakeWhole``)."""
+    return re.sub(r"[^0-9a-z]+", "", _plain(text))
+
+
+_MONEY_LETTERS: Tuple[str, ...] = tuple(_letters(t) for t in MONEY_TOKENS)
+
+
 def is_money_action(name: object) -> bool:
     """Whether a capability name moves money (or commits to): a money word anywhere in it (``refund``, ``payout``,
-    ``transfer`` ...), a money segment (``pay``), or a :data:`~.ceiling.MONEY_MOVEMENT` pattern; case and width ignored.
-    Anything that is not text counts as money. A name this refuses that moves no money is renamed, never allowed."""
+    ``transfer``, ``remboursement`` ...), a money segment (``pay``), or a :data:`~.ceiling.MONEY_MOVEMENT` pattern; case,
+    width, accents and separators ignored, and digits that stand in for letters read as letters. A camel-case boundary
+    separates segments (``sendPay``). Anything that is not text counts as money. A name this refuses that moves no money is
+    renamed, never allowed."""
     if not isinstance(name, str):
         return True
     n = _fold(name)
-    if any(t in n for t in MONEY_TOKENS):
+    flat = _letters(name)
+    if any(t in form for form in (flat, flat.translate(_LOOKALIKE)) for t in _MONEY_LETTERS):
         return True
-    if any(seg in MONEY_SEGMENTS for seg in re.split(r"[^0-9a-z]+", n)):
+    camel = _plain(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", ".", unicodedata.normalize("NFKC", name)))
+    if any(seg in MONEY_SEGMENTS for form in (camel, camel.translate(_LOOKALIKE)) for seg in re.split(r"[^0-9a-z]+", form)):
         return True
     from .ceiling import MONEY_MOVEMENT   # noqa: PLC0415 - one list, kept with the ceiling that must forbid it
     return matches_any(n, MONEY_MOVEMENT)

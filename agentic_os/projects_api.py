@@ -2412,15 +2412,18 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
         # Business keys (agent_gateway/business_keys.py) on the same durable ledger. A tenant person is verified against the same role
         # registry as delegation (a person with a role at the tenant); the owning workflow installs its decision-seal and evidence verifiers
         # once, through app.state.agent_gateway_business_keys.configure(...). Without a verifier nothing it would verify is accepted (fail
-        # closed: the action stays open).
-        from agentic_os.agent_gateway.business_keys import BusinessKeys, person_verifier_from_roles
+        # closed: the action stays open). AGENT_GATEWAY_BUSINESS_HANDLER_DEADLINE_S (seconds, at least 60; default 3600) is how long an
+        # unanswered dispatched action counts as possibly still running: set it at or above the longest a business-keyed handler can run.
+        from agentic_os.agent_gateway.business_keys import BusinessKeys, handler_deadline_from_env, person_verifier_from_roles
         if delegations is not None:
             people = delegations.roles
         else:
             from agentic_os.agent_gateway.delegation import roles_from_file
             from agentic_os.agent_gateway.delegation_ports import PersonRolePort
             people = PersonRolePort(roles_from_file(os.environ.get("AGENT_GATEWAY_DELEGATION_ROLES_FILE", "").strip()))
-        limits["business_keys"] = BusinessKeys(limits["authority"], person_verifier=person_verifier_from_roles(people))
+        limits["business_keys"] = BusinessKeys(
+            limits["authority"], person_verifier=person_verifier_from_roles(people),
+            handler_deadline_s=handler_deadline_from_env(os.environ.get("AGENT_GATEWAY_BUSINESS_HANDLER_DEADLINE_S")))
     gateway = AgentGateway(registry=registry, authorize=_authorize, egress=PolicyEgressEngine(), audit=audit, **limits)
     verifier = _StaticVerifier()
     rest = RestGatewayAdapter(gateway, verifier)
