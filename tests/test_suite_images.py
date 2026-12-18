@@ -81,6 +81,18 @@ def test_the_publisher_gates_scans_signs_attests_and_ships_both_architectures():
             assert re.search(r"@[0-9a-f]{40}$", u), f"{u}: actions are pinned by commit"
 
 
+def test_the_publisher_fails_unless_the_pushed_digest_is_pullable_anonymously():
+    steps = _job()["steps"]
+    names = [str(s.get("name", "")) for s in steps]
+    i = next(i for i, n in enumerate(names) if "anyone can pull the image without credentials" in n)
+    run = steps[i]["run"]
+    assert i > next(j for j, n in enumerate(names) if n.startswith("Post-condition - the registry holds the built digest"))
+    assert "env -i" in run and "curl -q" in run and "https://ghcr.io/token?" in run and "/manifests/${DIGEST}" in run
+    assert '[ "$code" != 200 ]' in run and "exit 1" in run and "not public" in run
+    assert "secrets." not in run and "GH_TOKEN" not in run and "env" not in steps[i]          # no credential reaches the check
+    assert not re.search(r"(?i)visibility\s*[=:]|/visibility|packages/.*/versions", WORKFLOW.read_text(encoding="utf-8")), "never changes visibility"
+
+
 def test_the_dockerfile_installs_the_kernel_from_the_checkout_and_copies_only_the_suite():
     text = DOCKERFILE.read_text(encoding="utf-8")
     assert "COPY agentic_os ./agentic_os" in text and "pip install --no-cache-dir ." in text
@@ -133,8 +145,120 @@ def test_the_check_refuses_a_dependency_from_an_unlisted_repository(tmp_path, mo
 @pytest.mark.parametrize("line", ["FROM python:3.12-slim AS kernel", "RUN pip install https://example.invalid/pkg.tar.gz",
                                   "RUN --mount=type=secret,id=t true", "RUN docker login ghcr.io"])
 def test_the_check_refuses_an_unpinned_base_a_url_install_or_a_credential(tmp_path, monkeypatch, line):
+    assert _dockerfile_errors(tmp_path, monkeypatch, extra=line)
+
+
+def _dockerfile_errors(tmp_path, monkeypatch, extra="", edit=None):
+    """Run the Dockerfile check on a copy of Dockerfile.suite with `extra` appended (or `edit` applied)."""
     chk = _checker()
-    good = DOCKERFILE.read_text(encoding="utf-8")
-    (tmp_path / "Dockerfile.suite").write_text(good + "\n" + line + "\n")
+    text = DOCKERFILE.read_text(encoding="utf-8")
+    if edit:
+        changed = edit(text)
+        assert changed != text, "the mutation must change the file"
+        text = changed
+    (tmp_path / "Dockerfile").write_text((ROOT / "Dockerfile").read_text(encoding="utf-8"))
+    (tmp_path / "Dockerfile.suite").write_text(text + ("\n" + extra + "\n" if extra else ""))
     monkeypatch.setattr(chk, "ROOT", tmp_path)
-    assert chk.check_dockerfile()
+    return chk.check_dockerfile()
+
+
+def test_the_dockerfile_check_passes_on_an_unchanged_copy(tmp_path, monkeypatch):
+    assert _dockerfile_errors(tmp_path, monkeypatch) == []
+
+
+# Each case is a way to bring private content into a suite image that a review found the first version of the check let through.
+# Every one must now fail. (`private-engine` stands for any repository or image that is not public.)
+PRIVATE_IMAGE = "ghcr.io/redevops-io/private-engine:1"
+
+
+@pytest.mark.parametrize("extra", [
+    f"COPY --from={PRIVATE_IMAGE} /app /app/ent",                                                   # copy a layer out of a private image
+    f"RUN --mount=type=bind,from={PRIVATE_IMAGE},target=/s cp -r /s /app/s",                        # mount a private image during a RUN
+    "RUN pip install \\\n    git+https://github.com/redevops-io/private-engine.git",               # the URL on a continuation line
+    "ADD --checksum=sha256:00 https://github.com/redevops-io/private-engine/archive/main.tar.gz /x", # ADD with a flag before the URL
+    "add https://example.invalid/x.tar.gz /x",                                                      # ADD in lower case
+    "RUN curl -fsSL https://raw.githubusercontent.com/redevops-io/private-engine/main/x.py -o /app/x.py",
+    "RUN wget -q -O /app/x.py https://example.invalid/x.py",
+    "RUN git clone git@github.com:redevops-io/private-engine.git /app/x",
+    "RUN pip install --no-cache-dir --extra-index-url https://example.invalid/simple private-engine",
+    "RUN pip install --no-cache-dir private-engine",                                                # a package that is not on the list
+    "ENV PIP_INDEX_URL=https://example.invalid/simple",                                             # redirect every later pip install
+    "RUN --network=host true",
+    "ONBUILD RUN true",
+], ids=lambda x: x.split("\n")[0][:60])
+def test_the_dockerfile_check_refuses_every_known_bypass(tmp_path, monkeypatch, extra):
+    assert _dockerfile_errors(tmp_path, monkeypatch, extra=extra)
+
+
+@pytest.mark.parametrize("edit", [
+    lambda t: t.replace("pip install --no-cache-dir . ", "pip install --no-cache-dir .[optional] "),       # optional dependencies
+    lambda t: re.sub(r"(FROM python:3\.12-slim@sha256:)[0-9a-f]{64}", r"\g<1>" + "0" * 64, t, count=1),      # any other base digest
+    lambda t: t.replace("FROM python:3.12-slim@", "FROM --platform=linux/amd64 python:3.12-slim@", 1),
+], ids=["pip-extras", "other-base-digest", "from-flag"])
+def test_the_dockerfile_check_refuses_extras_and_another_base(tmp_path, monkeypatch, edit):
+    assert _dockerfile_errors(tmp_path, monkeypatch, edit=edit)
+
+
+@pytest.mark.parametrize("code", [
+    'import importlib\nm = importlib.import_module("private_engine")\n',
+    'from importlib import import_module\nm = import_module("private_engine.render")\n',
+    'm = __import__("private_engine")\n',
+])
+def test_the_import_check_refuses_a_literal_dynamic_import(tmp_path, monkeypatch, code):
+    chk = _checker()
+    apps = tmp_path / "apps"
+    for name in ("_suite-server", "good"):
+        (apps / name).mkdir(parents=True)
+    (apps / "good" / "core.py").write_text('import importlib\nimportlib.import_module("json")\nimportlib.import_module(f"{x}.manifest")\n')
+    monkeypatch.setattr(chk, "APPS", apps)
+    monkeypatch.setattr(chk, "ROOT", tmp_path)
+    assert chk.check_suite("ok", chk._Suite("ok", ("good",))) == []      # stdlib and non-literal names stay allowed
+    (apps / "good" / "engine.py").write_text(code)
+    assert any("private_engine" in e for e in chk.check_suite("bad", chk._Suite("bad", ("good",))))
+
+
+def _deploy_tree(tmp_path, monkeypatch):
+    """A minimal deploy/apps that passes the check, plus agentic_os/suites.py for the suite image names."""
+    chk = _checker()
+    (tmp_path / "agentic_os").mkdir()
+    (tmp_path / "agentic_os" / "suites.py").write_text((ROOT / "agentic_os" / "suites.py").read_text(encoding="utf-8"))
+    deploy = tmp_path / "deploy" / "apps"
+    (deploy / "bootstrap").mkdir(parents=True)
+    (deploy / "compose.yml").write_text(
+        "services:\n  db:\n    image: postgres@sha256:" + "1" * 64 + "\n"
+        "  suite-finance:\n    image: ${SUITE_REGISTRY:-ghcr.io/redevops-io}/rails-suite-finance:${SUITE_VERSION:-0.8.6}\n")
+    (deploy / "compose.build.yml").write_text("services:\n  suite-finance:\n    build: {context: ../.., dockerfile: Dockerfile.suite}\n")
+    (deploy / "Makefile").write_text("up:\n\t./suite.sh up\n")
+    (deploy / "suite.sh").write_text('reg="${SUITE_REGISTRY:-ghcr.io/redevops-io}"\n')
+    (deploy / ".env.example").write_text("SUITE_REGISTRY=ghcr.io/redevops-io\n")
+    (deploy / "bootstrap" / "suites.json").write_text('{"finance": ["lago", "erpnext"]}\n')
+    (deploy / "README.md").write_text("Images: ghcr.io/redevops-io/rails-suite-<suite>, source https://github.com/redevops-io/agentic-os.git\n")
+    monkeypatch.setattr(chk, "ROOT", tmp_path)
+    return chk, deploy
+
+
+def test_the_deploy_check_passes_on_the_minimal_tree(tmp_path, monkeypatch):
+    chk, _ = _deploy_tree(tmp_path, monkeypatch)
+    assert chk.check_deploy() == []
+
+
+@pytest.mark.parametrize("name,text", [
+    ("compose.yml", f"  evil:\n    image: ${{X:-{PRIVATE_IMAGE}}}\n"),                                # a private image as a variable default
+    ("compose.yml", "  evil:\n    image: ghcr.io/redevops-io/rails-suite-not-a-suite:1\n"),          # a name that only looks like a suite image
+    ("compose.yml", "  evil:\n    build: {context: \"git@github.com:redevops-io/private-engine.git\"}\n"),
+    ("compose.yml", "  evil:\n    build: {context: \"https://example.invalid/x.git\"}\n"),
+    ("compose.yml", "# GHCR.IO/REDEVOPS-IO/PRIVATE-ENGINE\n"),                                          # upper case
+    ("Makefile", "login:\n\tdocker login ghcr.io\n"),                                                 # a file without a suffix
+    ("Makefile", "login:\n\tPODMAN LOGIN ghcr.io\n"),
+    ("bootstrap/suites.json", f'{{"note": "{PRIVATE_IMAGE}"}}\n'),                                      # a .json file
+    (".env.example", "SUITE_REGISTRY=ghcr.io/redevops-io/unlisted-x\n"),
+    ("suite.sh", "IMG=ghcr.io/redevops-io/${NAME}\n"),                                                 # a name built at run time
+    ("suite.sh", 'reg="${SUITE_REGISTRY:-ghcr.io/redevops-io}/private-engine"\n'),
+    ("README.md", "git clone git@github.com:redevops-io/private-engine.git\n"),                        # the ssh form
+    ("README.md", "curl -O https://raw.githubusercontent.com/redevops-io/private-engine/main/x\n"),
+])
+def test_the_deploy_check_refuses_every_known_bypass(tmp_path, monkeypatch, name, text):
+    chk, deploy = _deploy_tree(tmp_path, monkeypatch)
+    f = deploy / name
+    f.write_text(f.read_text(encoding="utf-8") + text)
+    assert chk.check_deploy()
