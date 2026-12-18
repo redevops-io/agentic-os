@@ -227,3 +227,23 @@ def test_B2_the_people_mapping_is_built_on_the_principal_the_server_validated(ho
     monkeypatch.delenv(people.ENV)
     assert person(OPERATOR)[1] == person(ADMIN)[1] == people.OWNER                 # default: the deployment's own credentials are one person
     assert person(APPROVER)[1] == ""                                                # and every other credential is nobody known
+
+
+# ── delta review of fe65adc7 ─────────────────────────────────────────────────────
+def test_N1_changing_the_people_after_a_launch_never_lets_the_launcher_approve(hosted, monkeypatch):
+    """Robin launches with the operator sign-in, then reassigns the admin token to "kim" and approves with it: refused, because the request
+    recorded who robin was when it was proposed. Sam (another person in both mappings) still approves."""
+    h = hosted()
+    run = launch(h).json()
+    monkeypatch.setenv("AGENTIC_OS_PEOPLE", json.dumps({"robin": ["operator"], "kim": ["admin"], "sam": ["approver:acme"]}))
+    r = decide(h, run, ADMIN)
+    assert r.status_code == 403 and "separation of duties" in r.text, r.text[:300]
+    assert untouched(h)
+    monkeypatch.setenv("AGENTIC_OS_PEOPLE", json.dumps({"robin": ["operator", "approver:acme"], "sam": ["admin"]}))
+    r = decide(h, run, APPROVER)                                                     # the approver token handed to robin after the launch
+    assert r.status_code == 403 and "separation of duties" in r.text, r.text[:300]
+    assert untouched(h)
+    monkeypatch.setenv("AGENTIC_OS_PEOPLE", json.dumps(PEOPLE))
+    r = decide(h, run, APPROVER)
+    assert r.status_code == 200 and r.json()["state"] == "executed_verified", r.text[:300]
+

@@ -99,6 +99,16 @@ class Connections:
             return ListmonkReader(base, str(f["api_user"]), str(f["api_token"]), transport=self._transport)
         return None
 
+    def problem(self, app: str) -> str:
+        """Why a stored connection of ``app`` cannot be used as it is, or "" (not connected, or usable)."""
+        if app != "chatwoot" or (self._writers is not None and self._writers.get(app) is not None):
+            return ""
+        f = self._fields(app)
+        if not f:
+            return ""
+        from agentic_os.app_connections import CHATWOOT_NO_ACCOUNT, chatwoot_account  # noqa: PLC0415
+        return "" if chatwoot_account(f) else CHATWOOT_NO_ACCOUNT
+
     def connected(self) -> Dict[str, bool]:
         return {app: self.client(app) is not None for app in APPS}
 
@@ -118,7 +128,9 @@ def link(base: str, app: str, kind: str, ident: Any, extra: Optional[Mapping[str
     if app == "erpnext":
         return f"{base}/app/{kind.lower().replace(' ', '-')}/{ident_s}"
     if app == "chatwoot":
-        account = quote(str((extra or {}).get("account_id") or "1"), safe="")
+        account = str((extra or {}).get("account_id") or "").strip()
+        if not (account.isascii() and account.isdigit()):
+            return ""                                   # no account, no link: never account 1
         return f"{base}/app/accounts/{account}/conversations/{ident_s}"
     if app == "lago":
         return f"{base}/customer/{ident_s}"

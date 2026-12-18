@@ -86,6 +86,56 @@ def person_of(credential: str, environ: Optional[Mapping[str, str]] = None) -> s
     return OWNER if cred in DEPLOYMENT else ""
 
 
+def _effective(environ: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
+    """{credential: person} as :func:`person_of` reads it now: the declared mapping, the default (the deployment's own credentials are the
+    owner), or nobody at all when the declared mapping cannot be used."""
+    try:
+        mapping = declared(environ)
+    except PeopleError:
+        return {}
+    return dict(mapping) if mapping is not None else {c: OWNER for c in DEPLOYMENT}
+
+
+def snapshot(proposer: str, environ: Optional[Mapping[str, str]] = None) -> Dict[str, object]:
+    """What a request records when it is proposed: the proposer's person and the people mapping in force then (with its digest). The
+    decision is judged against it AND against the mapping in force at decision time, so changing AGENTIC_OS_PEOPLE after a launch does not
+    make the launcher's other credential "someone else"."""
+    import hashlib  # noqa: PLC0415
+    people = _effective(environ)
+    return {"person": person_of(proposer, environ), "people": people,
+            "digest": hashlib.sha256(json.dumps(people, sort_keys=True, separators=(",", ":")).encode()).hexdigest()}
+
+
+def _person_in(people: Mapping[str, str], credential: str) -> str:
+    from agentic_os.agent_gateway.principals import canonical_id, is_agent_principal  # noqa: PLC0415
+    cred = canonical_id(credential)
+    if not cred or is_agent_principal(credential):
+        return ""
+    return str(people.get(cred, "") or "")
+
+
+def recorded_separation_refusal(recorded: object, proposer: str, approver: str,
+                                environ: Optional[Mapping[str, str]] = None) -> str:
+    """Why ``approver`` may not decide a request whose proposal recorded ``recorded`` (:func:`snapshot`), or "" when the approver is another
+    known person both in the mapping recorded at the proposal and in the mapping in force now. Fails closed when the recording is missing."""
+    if not isinstance(recorded, dict) or not recorded.get("person") or not isinstance(recorded.get("people"), dict):
+        return ("it was not recorded which person proposed this, so it cannot be shown that another person decides (separation of duties): "
+                "propose it again")
+    proposer_then = str(recorded["person"])
+    approver_then = _person_in(recorded["people"], approver)
+    if not approver_then:
+        return ("your credential belonged to no named person when this was proposed, so it cannot be shown that another person decides "
+                f"(separation of duties): {HOW}")
+    if approver_then == proposer_then:
+        return "the person who proposed this cannot decide it, with this or any other of their credentials: another person must (separation of duties)"
+    now = separation_refusal(proposer, approver, environ)
+    if now:
+        return now
+    if person_of(approver, environ) == proposer_then:
+        return "the person who proposed this cannot decide it, with this or any other of their credentials: another person must (separation of duties)"
+    return ""
+
+
 def current_person(single_owner: str = "") -> str:
     """The person behind the request being served: its validated principal (``products.principal.current_principal``) mapped by
     :func:`person_of`. "" when nobody is identified or the principal belongs to nobody named."""
@@ -134,4 +184,4 @@ def another_decider(person: str, tenant: str, *, only: Optional[tuple] = None) -
     return ""
 
 
-__all__ = ["ENV", "DEPLOYMENT", "OWNER", "PeopleError", "declared", "person_of", "current_person", "separation_refusal", "deciders", "another_decider"]
+__all__ = ["ENV", "DEPLOYMENT", "OWNER", "PeopleError", "declared", "person_of", "current_person", "snapshot", "recorded_separation_refusal", "separation_refusal", "deciders", "another_decider"]

@@ -131,7 +131,7 @@ class GovernedWrites:
             UNIQUE(tenant, requester, idem))""")
         columns = {r["name"] for r in self._db.execute("PRAGMA table_info(requests)").fetchall()}
         for column, kind in (("evidence", "TEXT"), ("attested", "TEXT"), ("heartbeat", "REAL"),   # added after the first release
-                             ("proposer", "TEXT")):
+                             ("proposer", "TEXT"), ("proposer_people", "TEXT")):
             if column not in columns:
                 self._db.execute(f"ALTER TABLE requests ADD COLUMN {column} {kind}")
         self._db.execute("""CREATE TABLE IF NOT EXISTS refusals(
@@ -361,6 +361,10 @@ class GovernedWrites:
         if allowed.denied:                                       # nothing is created for something that cannot be done
             raise WriteError("denied", allowed.error)
         proposer = str(on_behalf_of or "").strip()[:200]
+        recorded_people = None
+        if proposer:                                      # who proposed it, as the people mapping in force now names them (people.snapshot)
+            from agentic_os.governed_writes.people import snapshot  # noqa: PLC0415
+            recorded_people = json.dumps(snapshot(proposer), sort_keys=True)
         intent = hashlib.sha256(canonical({"action": action, "inputs": args, **({"proposer": proposer} if proposer else {})})).hexdigest()
         with self._lock:
             old = self._db.execute("SELECT * FROM requests WHERE tenant=? AND requester=? AND idem=?",
@@ -400,11 +404,11 @@ class GovernedWrites:
                                                   if evidence is not None else {})})).hexdigest()
             now = self.clock()
             self._db.execute(
-                "INSERT INTO requests(id,tenant,requester,action,app,idem,digest,intent,inputs,preview,created,expires,state,evidence,proposer)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO requests(id,tenant,requester,action,app,idem,digest,intent,inputs,preview,created,expires,state,evidence,proposer,"
+                "proposer_people) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (mission.id, tenant, requester, action, spec.app, idempotency_key, digest, intent, json.dumps(args),
                  ((evidence or {}).get("summary") or spec.preview(args))[:300], now, now + self.ttl_s, PENDING,
-                 None if evidence is None else json.dumps(evidence), proposer or None))
+                 None if evidence is None else json.dumps(evidence), proposer or None, recorded_people))
             self._record_listed(mission.id, parked["node_id"])
         # outside the lock: a covered long action starts a job, and its worker needs the lock to finish. A request a person proposed
         # (``on_behalf_of``) is decided by another person, never by a standing preauthorization
@@ -618,11 +622,17 @@ class GovernedWrites:
             if not refusal and row["proposer"]:
                 # separation of duties compares PEOPLE (governed_writes/people.py), never credential names: one person holding the operator
                 # sign-in and the admin token is still the person who proposed it; a credential nobody named is not "someone else"
-                from agentic_os.governed_writes.people import separation_refusal  # noqa: PLC0415
+                # and judges it against the people named when it was proposed as well as now: a mapping changed after the proposal
+                # never turns the proposer's other credential into "someone else" (people.recorded_separation_refusal)
+                from agentic_os.governed_writes.people import recorded_separation_refusal  # noqa: PLC0415
                 if approval_refusal(row["proposer"], approver):
                     refusal = "the person who proposed this cannot decide it: another person must (separation of duties)"
                 else:
-                    refusal = separation_refusal(row["proposer"], approver)
+                    try:
+                        recorded = json.loads(row["proposer_people"]) if row["proposer_people"] else None
+                    except ValueError:
+                        recorded = None
+                    refusal = recorded_separation_refusal(recorded, row["proposer"], approver)
             if refusal:
                 raise WriteError("refused", refusal)
             if current["state"] != PENDING:

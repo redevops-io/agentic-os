@@ -298,8 +298,8 @@ def _check_erpnext(f: Dict[str, str], http: Any = None) -> Verified:
 
 
 def _check_chatwoot(f: Dict[str, str], http: Any = None) -> Verified:
-    acct = str(f.get("account_id") or "").strip()
-    if not (acct.isascii() and acct.isdigit()):
+    acct = chatwoot_account(f)
+    if not acct:
         return Verified(False, reason="invalid", detail="the account id is a number")
     st, _d, why = _http_check(f"{_base(f)}/api/v1/accounts/{acct}/conversations", headers={"api_access_token": f.get("api_token", "")},
                               params={"status": "open"}, http=http)
@@ -563,6 +563,21 @@ class ConnectionsError(Exception):
         super().__init__(text)
         self.status = status
         self.text = text
+
+
+CHATWOOT_NO_ACCOUNT = ("Chatwoot is connected without a usable account id (the number in Chatwoot's address after /accounts/): "
+                       "disconnect Chatwoot on the Apps screen and connect it again with its account id. Nothing is read from or "
+                       "written to another account.")
+
+
+def chatwoot_account(fields: Mapping[str, Any]) -> str:
+    """The Chatwoot account a connection names: a positive number, or "" when it names none (never a default account)."""
+    acct = str((fields or {}).get("account_id") or "").strip()
+    return acct if acct.isascii() and acct.isdigit() and int(acct) > 0 else ""
+
+
+class ConnectionProblem(ValueError):
+    """A stored connection that cannot be used as it is; the text says what the person does about it."""
 
 
 # ── the service ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -885,7 +900,10 @@ class AppConnections:
             return ErpnextClient(base_url=base, api_key=f.get("api_key", ""), api_secret=f.get("api_secret", ""))
         if app == "chatwoot":
             from agentic_os.integrations.chatwoot import ChatwootClient  # noqa: PLC0415
-            return ChatwootClient(base_url=base, api_token=f.get("api_token", ""), account_id=f.get("account_id") or "1")
+            account = chatwoot_account(f)
+            if not account:                          # a configuration error, said as one: never a read of account 1
+                raise ConnectionProblem(CHATWOOT_NO_ACCOUNT)
+            return ChatwootClient(base_url=base, api_token=f.get("api_token", ""), account_id=account)
         if app == "lago":
             from agentic_os.integrations.lago import LagoClient  # noqa: PLC0415
             return LagoClient(base_url=base, api_key=f.get("api_key", ""))

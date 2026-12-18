@@ -92,6 +92,12 @@ class WorkflowRunner:
             os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
         self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None, timeout=30)
         self._db.row_factory = sqlite3.Row
+        # the two lookups the governed writes make from their own threads (launcher_of, on_decided) use their own connection under their
+        # own lock: never self._db outside self._lock, and never self._lock from inside the governed writes' lock (that order would deadlock
+        # with a run that holds self._lock while it proposes a write)
+        self._read_lock = threading.Lock()
+        self._read_db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None, timeout=30)
+        self._read_db.row_factory = sqlite3.Row
         self._db.executescript("""
             CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, template TEXT NOT NULL, tenant TEXT NOT NULL, launched_by TEXT NOT NULL,
               sample INTEGER NOT NULL, subject TEXT NOT NULL, plan TEXT NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
@@ -151,7 +157,8 @@ class WorkflowRunner:
         prefix = "agent:workflow-"
         if not str(requester or "").startswith(prefix):
             return ""
-        row = self._db.execute("SELECT launched_by FROM runs WHERE id=?", (requester[len(prefix):],)).fetchone()
+        with self._read_lock:
+            row = self._read_db.execute("SELECT launched_by FROM runs WHERE id=?", (requester[len(prefix):],)).fetchone()
         return str(row["launched_by"]) if row else ""
 
     def launcher_refusal(self, person: str) -> str:
@@ -190,6 +197,9 @@ class WorkflowRunner:
         for t in TEMPLATES.values():
             row = t.spec.public(connected)
             row["context_keys"] = [k.public() for k in t.context.keys]
+            problems = [why for why in (self.connections.problem(n.app) for n in t.spec.needs) if why]
+            if problems:
+                row["problems"] = problems
             if _sends_messages(t) and not messages_allowed():
                 row["ready"], row["missing"] = False, row["missing"] + ["messages to customers (turned off on this installation)"]
             if t.spec.id == "payment_correction":
@@ -213,7 +223,8 @@ class WorkflowRunner:
         clients = {n.app: self.connections.client(n.app) for n in t.spec.needs}
         missing = [n.app for n in t.spec.needs if n.required and clients.get(n.app) is None]
         if missing:
-            raise WorkflowError("unavailable", f"connect {', '.join(missing)} first (Apps)")
+            problems = [why for why in (self.connections.problem(a) for a in missing) if why]
+            raise WorkflowError("unavailable", " ".join(problems) if problems else f"connect {', '.join(missing)} first (Apps)")
         return Env(clients=clients, context=res, today=self.today(), web=self.connections.web, tenant=self.tenant)
 
     def candidates(self, template_id: str, *, sample: bool = False) -> List[Dict[str, Any]]:
@@ -456,8 +467,9 @@ class WorkflowRunner:
 
     def on_decided(self, request_id: str) -> None:
         """A decision was recorded on a governed-write request: if it is one of this tenant's runs', follow that run."""
-        row = self._db.execute("SELECT s.run_id FROM stages s JOIN runs r ON r.id=s.run_id WHERE s.request_id=? AND r.tenant=?",
-                               (str(request_id), self.tenant)).fetchone()
+        with self._read_lock:
+            row = self._read_db.execute("SELECT s.run_id FROM stages s JOIN runs r ON r.id=s.run_id WHERE s.request_id=? AND r.tenant=?",
+                                        (str(request_id), self.tenant)).fetchone()
         if row is not None:
             self.refresh(row["run_id"])
 
@@ -507,7 +519,7 @@ class WorkflowRunner:
                 cw = self.connections.client("chatwoot")
                 if conv:
                     out.append({"app": "chatwoot", "label": f"conversation {conv}",
-                                "url": link(self.connections.web("chatwoot"), "chatwoot", "", conv, {"account_id": getattr(cw, "account_id", "1")})})
+                                "url": link(self.connections.web("chatwoot"), "chatwoot", "", conv, {"account_id": getattr(cw, "account_id", "")})})
             elif a == "erp.request_draft_purchase_order" and "erpnext:" in record:
                 po = record.split("erpnext:", 1)[1].split(";", 1)[0].strip()
                 out.append({"app": "erpnext", "label": f"draft {po}", "url": link(self.connections.web("erpnext"), "erpnext", "Purchase Order", po)})

@@ -94,7 +94,7 @@ def _support_history(env: Env, email: str, facts: List[dict], step: str) -> None
         _fact(facts, step, "chatwoot", "Earlier conversations", 0)
         return
     convs = cw.contact_conversations(int(contacts[0]["id"]))
-    acct = {"account_id": getattr(cw, "account_id", "1")}
+    acct = {"account_id": getattr(cw, "account_id", "")}
     _fact(facts, step, "chatwoot", "Earlier conversations", len(convs),
           link(env.web("chatwoot"), "chatwoot", "", convs[0]["id"], acct) if convs else "")
 
@@ -412,7 +412,7 @@ ESCALATION_CONTEXT = ContextSupport(
 def escalation_candidates(env: Env, sample: bool) -> List[Dict[str, Any]]:
     cw = env.client("chatwoot")
     out = []
-    acct = {"account_id": getattr(cw, "account_id", "1")}
+    acct = {"account_id": getattr(cw, "account_id", "")}
     for c in cw.list_conversations(status="open"):
         if c.get("priority") != "urgent" and "urgent" not in (c.get("labels") or []):
             continue
@@ -431,7 +431,7 @@ def escalation_plan(env: Env, subject_id: str) -> Plan:
     sender = ((conv.get("meta") or {}).get("sender") or {})
     email, name = str(sender.get("email") or ""), str(sender.get("name") or "")
     plan = Plan(ESCALATION.id, {"id": subject_id, "label": f"#{subject_id} · {name or email}", "sample": is_sample(email)})
-    acct = {"account_id": getattr(cw, "account_id", "1")}
+    acct = {"account_id": getattr(cw, "account_id", "")}
     if conv.get("status") != "open":
         plan.blocked.append(f"conversation {subject_id} is not open")
         return plan

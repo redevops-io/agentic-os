@@ -73,7 +73,11 @@ people who can use its runs are:
 - the deployment's own credentials (the operator sign-in, the admin token, a declared single owner);
 - the tenant's approver.
 
-A requester credential never launches, sees or stops a run, and another tenant's approver gets "not found". Financial workflows (overdue
+A requester credential never launches, sees or stops a run, and another tenant's approver gets "not found".
+
+**One tenant per hosted deployment.** A hosted deployment serves workflows to its own tenant (`PROJECTS_TENANT`) and that tenant's
+people only. Every other tenant's credentials see no templates and no runs. To run workflows for several tenants, run one deployment per
+tenant. Financial workflows (overdue
 invoices, payment corrections, and support escalations, which read sales orders) need the tenant's financial-data grant
 (`egress:financial`), as the gateway's readers do. E-mail addresses
 in the list of records one can run on are masked.
@@ -85,7 +89,9 @@ environment writers still apply where set.
 
 - A Twenty connected this way writes for real unless `TWENTY_WRITE_SHADOW_MODE` is set to 1. The environment-configured Twenty keeps its
   shadow default.
-- A Chatwoot connection needs its account id (a number). There is no default account.
+- A Chatwoot connection needs its account id (a number). There is no default account. A connection saved without one (the field used to
+  be optional) is reported as needing it, for reads and writes alike: the workflows and the dashboards say "connect Chatwoot again with its
+  account id", and nothing is read from or written to account 1.
 
 A template is ready only once the apps it needs are connected. Messages go out only through the person's own connected Chatwoot inbox, and
 only after a person approved the exact text and recipient.
@@ -98,6 +104,9 @@ only after a person approved the exact text and recipient.
 - `off`: the workflow routes are not mounted.
 
 Any other value counts as `off`.
+
+The Mac App Store build has the same default as the full desktop app (`on`): the Store app and the desktop app keep the same functions.
+On both, the month-end payment correction stays refused, because one person uses the app (see below).
 
 ## Separation of duties: people, not credentials
 
@@ -185,6 +194,10 @@ named as another person, approves (`tests/test_workflow_routes_hosted.py` and th
 - Where no other known person holds a credential that can decide for the tenant, the plan is blocked and nothing is proposed. This is the
   case for one person on an installed app, and wherever `AGENTIC_OS_PEOPLE` is not set.
 - A request with a proposer is never decided by a standing preauthorization.
+- When the request is proposed, it records the proposer's person and the people mapping in force at that moment, with the mapping's
+  digest. A decision is judged against that recorded mapping AND the mapping in force at decision time, and it is refused if either one
+  maps the approver to the proposer, or to nobody. Changing `AGENTIC_OS_PEOPLE` after a launch therefore never turns the launcher's other
+  credential into "someone else". A request whose recorded person is missing is refused (propose it again).
 - The approver must attest to the evidence. The correction is never retried automatically after an unknown outcome.
 - `reconcile_unknown` is not used.
 

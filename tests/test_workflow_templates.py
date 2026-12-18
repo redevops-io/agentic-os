@@ -465,6 +465,82 @@ def test_m5_a_chatwoot_account_that_is_not_a_number_is_not_a_connection():
     assert writer_from_fields("chatwoot", base) is None                               # never account 1 by default
 
 
+def test_N2_a_chatwoot_connection_without_its_account_is_said_to_be_one_for_reads_and_writes(tmp_path):
+    """A connection saved before the account id was required: the dashboards' reader, the workflows and their links refuse it with words
+    the person can act on, and never read, write or link account 1."""
+    import types
+    from agentic_os.app_connections import CHATWOOT_NO_ACCOUNT, AppConnections, ConnectionProblem, chatwoot_account
+    from agentic_os.dashboards import sources as S
+    from agentic_os.workflows.connections import link
+    old = {"base_url": "https://support.example.invalid", "api_token": "t" * 20, "account_id": ""}
+    conns = AppConnections.__new__(AppConnections)
+    conns.has, conns.fields = (lambda app: app == "chatwoot"), (lambda app: dict(old))
+    with pytest.raises(ConnectionProblem) as e:
+        conns.dashboard_client("chatwoot")
+    assert "account id" in str(e.value)
+    conns.fields = lambda app: {**old, "account_id": "7"}
+    assert conns.dashboard_client("chatwoot").account_id == "7"
+    ctx = types.SimpleNamespace(clients={}, connected_client=lambda sid: (_ for _ in ()).throw(ConnectionProblem(CHATWOOT_NO_ACCOUNT)))
+    client, status = S._client(ctx, "chatwoot", lambda: (_ for _ in ()).throw(AssertionError("the environment is not read")), "x")
+    assert client is None and status.state == S.UNAVAILABLE and "account id" in status.detail
+    assert [chatwoot_account({"account_id": v}) for v in ("7", " 7 ", "", "0", "1a", None)] == ["7", "7", "", "", "", ""]
+    assert link("https://support.example.invalid", "chatwoot", "", 5, {"account_id": ""}) == ""
+    assert link("https://support.example.invalid", "chatwoot", "", 5, {"account_id": "7"}).endswith("/accounts/7/conversations/5")
+    w = World()
+    writers = {k: v for k, v in w.writers().items() if k != "chatwoot"}
+    fields = {"chatwoot": old}
+    s = Setup(tmp_path)
+    s.runner.connections = Connections(writers, lambda app: fields.get(app))
+    rows = {r["id"]: r for r in s.runner.templates()}
+    assert rows["lead_followup"]["ready"] is False and rows["lead_followup"]["problems"] == [CHATWOOT_NO_ACCOUNT]
+    with pytest.raises(WorkflowError) as e:
+        s.runner.candidates("lead_followup", sample=True)
+    assert e.value.code == "unavailable" and "account id" in e.value.detail
+
+
+def test_N1_a_request_whose_proposer_was_nobody_known_is_never_approved(tmp_path, monkeypatch):
+    """The people mapping could not be used when the change was proposed: the request recorded nobody, and it is refused even once the
+    mapping is fixed (fail closed: propose it again)."""
+    from agentic_os.agent_gateway.agent_tokens import record_authority
+    from agentic_os.governed_writes import people
+    import os
+    import time
+    w = World()
+    writes = GovernedWrites(tmp_path / "w", w.writers(), ttl_s=3600)
+    now = time.time()
+    record_authority(os.environ["AGENTIC_OS_AUTHORITY_DB"], "a1", ["erp.propose"], tenant=TENANT, issued_at=now, expires_at=now + 3600)
+    monkeypatch.setenv(people.ENV, "not json")
+    req = writes.request(tenant=TENANT, requester="agent:a1", action="erp.request_comment", idempotency_key="k-1",
+                         inputs={"doctype": "Sales Invoice", "name": w.invoice, "text": "x"}, on_behalf_of=LAUNCHER)
+    monkeypatch.setenv(people.ENV, json.dumps({"robin": [LAUNCHER], "sam": [APPROVER]}))
+    shown = writes.get(req["request_id"], tenant=TENANT, for_approver=True)
+    with pytest.raises(WriteError) as e:
+        writes.decide(req["request_id"], approve=True, digest=shown["digest"], approver=APPROVER, tenant=TENANT,
+                      principal=principal_of_signed_in(APPROVER, TENANT, method="projects-sign-in"))
+    assert e.value.code == "refused" and "propose it again" in str(e.value)
+    assert w.erp.comments("Sales Invoice", w.invoice) == []
+    req2 = writes.request(tenant=TENANT, requester="agent:a1", action="erp.request_comment", idempotency_key="k-2",
+                          inputs={"doctype": "Sales Invoice", "name": w.invoice, "text": "y"}, on_behalf_of=LAUNCHER)
+    shown = writes.get(req2["request_id"], tenant=TENANT, for_approver=True)
+    out = writes.decide(req2["request_id"], approve=True, digest=shown["digest"], approver=APPROVER, tenant=TENANT,
+                        principal=principal_of_signed_in(APPROVER, TENANT, method="projects-sign-in"))
+    assert out["state"] == "executed_verified"                                       # proposed again, with people known: another person approves
+
+
+def test_N3_the_lookups_made_from_the_governed_writes_never_wait_for_a_run(tmp_path):
+    """launcher_of (the footer) and on_decided run on the governed writes' threads: they use their own connection and lock, so a run that holds
+    the runner's lock while it proposes a write cannot deadlock with them."""
+    import threading
+    s = Setup(tmp_path)
+    run = s.launch("lead_followup", s.world.dana)
+    out = {}
+    with s.runner._lock:                                                              # a run is busy (another thread, in real life)
+        t = threading.Thread(target=lambda: out.update(who=s.runner.launcher_of("agent:workflow-" + run["run_id"])))
+        t.start()
+        t.join(5)
+    assert not t.is_alive() and out["who"] == LAUNCHER
+
+
 def test_m6_no_agent_is_issued_or_given_authority_as_a_workflow_run(tmp_path):
     from agentic_os.agent_gateway import agent_tokens as AT
     with pytest.raises(ValueError):
