@@ -29,6 +29,12 @@ BASE_URL = "REDEVOPS_LLM_BASE_URL"
 MODEL = "REDEVOPS_LLM_MODEL"
 API_KEY = "REDEVOPS_LLM_API_KEY"
 ALLOW_EXTERNAL = "REDEVOPS_LLM_ALLOW_EXTERNAL"
+#: The most sensitive data class a service may send to this endpoint (a ``DataClassification`` value). The desktop app writes the ceiling of
+#: what the person allowed the endpoint (their categories) into model.env; a governed app honours it. Unset: as before (a hosted deployment
+#: is unchanged). A value that is not a data class allows only public data.
+MAX_CLASSIFICATION = "REDEVOPS_LLM_MAX_CLASSIFICATION"
+#: The ceiling written when the endpoint's categories do not give one: the classification of the apps' records.
+DEFAULT_MAX_CLASSIFICATION = "customer_confidential"
 #: The governed apps' key before the canonical name existed: read after ``REDEVOPS_LLM_API_KEY``, for ``REDEVOPS_LLM_BASE_URL`` only.
 KEY_FALLBACK = "OPENAI_API_KEY"
 #: The placeholder some deployments put in a key variable for a keyless server: never sent as a key.
@@ -42,6 +48,7 @@ class ModelEnv:
     api_key: str = field(default="", repr=False)
     allow_external: str = ""
     api_key_from: str = ""             # which variable gave the key (the name only, never the value)
+    max_classification: str = ""       # REDEVOPS_LLM_MAX_CLASSIFICATION as given ("" = not set)
 
     @property
     def configured(self) -> bool:
@@ -62,7 +69,7 @@ def read(env: Optional[Mapping[str, str]] = None) -> ModelEnv:
     if key in NO_KEY_PLACEHOLDERS:
         key, key_from = "", ""
     return ModelEnv(base_url=base, model=model, api_key=key, allow_external=(e.get("REDEVOPS_LLM_ALLOW_EXTERNAL") or "").strip(),
-                    api_key_from=key_from)
+                    api_key_from=key_from, max_classification=(e.get("REDEVOPS_LLM_MAX_CLASSIFICATION") or "").strip().lower())
 
 
 def api_base(url: str) -> str:
@@ -72,7 +79,8 @@ def api_base(url: str) -> str:
     return normalize_base(url) + "/v1" if (url or "").strip() else ""
 
 
-def suite_environment(*, base_url: str, model: str, api_key: str = "", allow_external: bool = False) -> Dict[str, str]:
+def suite_environment(*, base_url: str, model: str, api_key: str = "", allow_external: bool = False,
+                      max_classification: str = DEFAULT_MAX_CLASSIFICATION) -> Dict[str, str]:
     """The variables a separately started service gets: the canonical names that have a value (an empty one is left out, so that it never
     blanks a value another environment file gives). ``base_url`` may be given with or without ``/v1``; it is written with it.
     ``allow_external``: the person allowed this OUTSIDE endpoint for their apps' records; it is then named in ``REDEVOPS_LLM_ALLOW_EXTERNAL``."""
@@ -86,11 +94,12 @@ def suite_environment(*, base_url: str, model: str, api_key: str = "", allow_ext
         out[API_KEY] = api_key
     if allow_external:
         out[ALLOW_EXTERNAL] = base
+    out[MAX_CLASSIFICATION] = (max_classification or DEFAULT_MAX_CLASSIFICATION).strip().lower()     # always: a reader never assumes SECRET
     return out
 
 
 def all_names() -> Tuple[str, ...]:
-    return (BASE_URL, MODEL, API_KEY, ALLOW_EXTERNAL)
+    return (BASE_URL, MODEL, API_KEY, ALLOW_EXTERNAL, MAX_CLASSIFICATION)
 
 
 __all__ = ["ALLOW_EXTERNAL", "API_KEY", "BASE_URL", "KEY_FALLBACK", "MODEL", "ModelEnv", "all_names", "api_base", "read", "suite_environment"]

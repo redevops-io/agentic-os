@@ -176,9 +176,10 @@ def test_the_generated_environment_has_the_canonical_names_the_api_base_and_no_e
     """Review H-2 / L-4: the base is written WITH /v1 (what <base>/chat/completions clients and the OpenAI SDKs need), only the canonical names, and
     no empty value that would blank a key another env_file gives."""
     env = llm_env.suite_environment(base_url="http://127.0.0.1:8000", model="m", api_key="k")
-    assert env == {"REDEVOPS_LLM_BASE_URL": "http://127.0.0.1:8000/v1", "REDEVOPS_LLM_MODEL": "m", "REDEVOPS_LLM_API_KEY": "k"}
-    assert llm_env.suite_environment(base_url="http://127.0.0.1:8000/v1/", model="m") == {"REDEVOPS_LLM_BASE_URL": "http://127.0.0.1:8000/v1",
-                                                                                         "REDEVOPS_LLM_MODEL": "m"}
+    assert env == {"REDEVOPS_LLM_BASE_URL": "http://127.0.0.1:8000/v1", "REDEVOPS_LLM_MODEL": "m", "REDEVOPS_LLM_API_KEY": "k",
+                   "REDEVOPS_LLM_MAX_CLASSIFICATION": "customer_confidential"}               # the ceiling is always written (review N-2)
+    assert llm_env.suite_environment(base_url="http://127.0.0.1:8000/v1/", model="m", max_classification="internal") == {
+        "REDEVOPS_LLM_BASE_URL": "http://127.0.0.1:8000/v1", "REDEVOPS_LLM_MODEL": "m", "REDEVOPS_LLM_MAX_CLASSIFICATION": "internal"}
     assert llm_env.suite_environment(base_url="", model="", api_key="") == {}
     out = llm_env.suite_environment(base_url="https://x.example.invalid", model="m", allow_external=True)
     assert out[llm_env.ALLOW_EXTERNAL] == "https://x.example.invalid/v1"
@@ -261,13 +262,13 @@ def test_reading_the_endpoint_store_in_the_desktop_never_asks_itself_for_the_bou
     eg, _ = desk
     eg.authorize(fake.url, categories=["question", "app_state"], model="u", key=KEY, roles=["apps"])
     calls = []
-    real = ic.model_from_store
-    clean_env.setattr(ic, "model_from_store", lambda *a, **k: calls.append(a) or real(*a, **k))
+    real = ic.choice_from_store
+    clean_env.setattr(ic, "choice_from_store", lambda *a, **k: calls.append(a) or real(*a, **k))
     old = sys.getrecursionlimit()
     sys.setrecursionlimit(400)                     # a store that asks itself fails at once instead of looping for minutes
     try:
         assert llm_settings.load_llm_settings().source == "installation"
-        assert ic.model_from_store("apps").model == "u"
+        assert ic.choice_from_store("apps")[0].model == "u"
     finally:
         sys.setrecursionlimit(old)
     assert len(calls) == 2                         # once per question: never from inside the read
@@ -516,8 +517,10 @@ def test_secret_data_never_reaches_an_endpoint_allowed_only_the_apps_records_and
     a = eg.authorize(fake.url, categories=["app_state"], model="m", key=KEY, roles=["apps"])
     assert llm.governed_text("db password is hunter2", classifications=(DC.SECRET,)) is None and fake.chats == []
     assert llm.governed_text("draft the reply", classifications=(DC.CUSTOMER_CONFIDENTIAL,)) == "drafted by the fake model"
-    sends = [json.loads(x) for x in eg.audit_path.read_text().splitlines() if json.loads(x)["event"] == "send"]
-    assert len(sends) == 1 and sends[0]["endpoint"] == a.id and sends[0]["source"] == "governed_app" and sends[0]["ok"] is True
+    lines = [json.loads(x) for x in eg.audit_path.read_text().splitlines()]
+    sends = [x for x in lines if x["event"] == "send"]
+    assert len(sends) == 1 and sends[0]["endpoint"] == a.id and sends[0]["source"] == "governed_app"
+    assert [x["event"] for x in lines if x.get("source") == "governed_app"] == ["send", "reply"]          # the send before, the outcome after
     assert "draft the reply" not in eg.audit_path.read_text() and "hunter2" not in eg.audit_path.read_text()
 
 
@@ -785,3 +788,220 @@ def test_a_connected_agent_sees_models_and_apps_by_state_only(world, fake):
         assert c.get("/api/installation-config", headers={"Authorization": "Bearer " + agent.token}).status_code in (401, 403)
     finally:
         app_fake.close()
+
+
+# ── delta review of 6ce9ac03 (N-1 .. N-6) and the suite manifest's key references ─────────────────────────────────────────────
+@pytest.fixture
+def shell_model():
+    """The model the shell the app was started from points at (REDEVOPS_LLM_BASE_URL + OPENAI_API_KEY): it must receive nothing while the
+    person's own choice exists."""
+    f = Fake()
+    yield f
+    f.close()
+
+
+def _shell_points_at(env, server):
+    env.setenv("REDEVOPS_LLM_BASE_URL", server.url + "/v1")
+    env.setenv("OPENAI_API_KEY", "sk-SHELL-not-real")
+
+
+def test_a_chosen_endpoint_whose_key_cannot_be_read_makes_no_call_and_never_falls_back_to_the_shell(desk, fake, shell_model, clean_env):
+    """Review N-1 (attacks_r2 M-5 reproduction): the person chose an apps endpoint, its kept key cannot be read now (the credential store is
+    not open): governed apps call nothing, the shell's endpoint gets nothing, and the configuration says why."""
+    from agentic_os.app import llm, llm_settings
+    eg, cfg = desk
+    _shell_points_at(clean_env, shell_model)
+    eg.authorize(fake.url, categories=["app_state"], model="fake-a", key=KEY, roles=["apps"])
+    assert llm.governed_text("draft the reply") == "drafted by the fake model"             # usable: the person's endpoint answers
+    clean_env.setattr(dc, "CREDENTIALS", dc.DesktopCredentials(str(Path(eg.dir) / "closed")))   # the store is not open now
+    st = llm_settings.load_llm_settings()
+    assert st.source == "installation" and st.base_url == "" and "cannot be read" in st.problem
+    assert llm.governed_text("draft the reply") is None and llm.governed_text("db password", classifications=()) is None
+    assert shell_model.seen == [], "the shell's endpoint was asked in place of the person's choice"
+    assert "cannot be read" in ic.for_desktop(egress=ModelEgress(eg.dir)).status()["models"]["problems"]["apps"]
+    assert llm_settings.model_settings_problem() == st.problem
+
+
+def test_a_chosen_endpoint_that_needs_consent_again_makes_no_call_and_never_falls_back_to_the_shell(desk, shell_model, clean_env):
+    """Review N-1: the person's endpoint needs their confirmation again (its address no longer counts as inside): nothing is sent anywhere."""
+    from agentic_os.app import llm, llm_settings
+    eg, cfg = desk
+    clean_env.setenv("REDEVOPS_LLM_IN_BOUNDARY_HOSTS", "models.example.invalid")
+    eg.authorize("http://models.example.invalid:8000", categories=["app_state"], model="m", roles=["apps"])
+    clean_env.delenv("REDEVOPS_LLM_IN_BOUNDARY_HOSTS")                                    # the host is no longer inside
+    _shell_points_at(clean_env, shell_model)
+    assert eg.list()[0].needs_consent is True
+    st = llm_settings.load_llm_settings()
+    assert st.source == "installation" and "confirmation again" in st.problem
+    assert llm.governed_text("draft the reply") is None and shell_model.seen == []
+    assert "confirmation again" in cfg.status()["models"]["problems"]["apps"]
+
+
+def test_without_a_choice_for_the_apps_the_shell_still_answers_in_the_desktop(desk, shell_model, clean_env):
+    """Review N-1, the other side: the environment answers when the person chose nothing for their apps (a Sidekick-only endpoint is not a
+    choice for the apps)."""
+    from agentic_os.app import llm, llm_settings
+    eg, _ = desk
+    eg.authorize("http://127.0.0.1:9", categories=["question"], model="s", roles=["sidekick"])
+    _shell_points_at(clean_env, shell_model)
+    st = llm_settings.load_llm_settings()
+    assert st.source == "env" and st.problem == "" and llm_settings.model_settings_problem() == ""
+    assert llm.governed_text("hello") == "drafted by the fake model" and len(shell_model.chats) == 1
+
+
+def test_in_the_desktop_the_persons_choice_wins_over_a_settings_file_and_the_shells_planner(desk, fake, shell_model, clean_env, tmp_path):
+    """Review N-4: REDEVOPS_LLM_SETTINGS_FILE and MISSION_PLANNER_* from the shell no longer beat the person's choice in the desktop app; a
+    planner choice that cannot be used gives the template planner, not the shell's."""
+    from agentic_os.app import llm_settings
+    from agentic_os.mission import models
+    eg, _ = desk
+    f = tmp_path / "llm-settings.json"
+    f.write_text(json.dumps({"base_url": shell_model.url + "/v1", "model": "shell-model", "key_ref": ""}))
+    os.chmod(f, 0o600)
+    clean_env.setenv("REDEVOPS_LLM_SETTINGS_FILE", str(f))
+    clean_env.setenv("MISSION_PLANNER_BASE_URL", shell_model.url + "/v1")
+    assert llm_settings.load_llm_settings().source == "file"                              # nothing chosen: the file answers, as before
+    assert isinstance(models.OpenAICompatModel.from_env(), models.OpenAICompatModel)       # nothing chosen: the shell's planner, as before
+    eg.authorize(fake.url, categories=["question", "app_state"], model="fake-a", key=KEY, roles=["apps", "planner"])
+    st = llm_settings.load_llm_settings()
+    assert st.source == "installation" and st.base_url == fake.url + "/v1"
+    planner = models.OpenAICompatModel.from_env()
+    assert isinstance(planner, models.ThinkModelOverEgress) and planner.complete("plan it") == "drafted by the fake model"
+    clean_env.setattr(dc, "CREDENTIALS", dc.DesktopCredentials(str(tmp_path / "closed")))
+    assert models.OpenAICompatModel.from_env() is None and llm_settings.load_llm_settings().base_url == ""
+    assert shell_model.seen == []
+
+
+def test_model_env_carries_the_ceiling_and_a_suite_service_honours_it(desk, tmp_path, clean_env):
+    """Review N-2: a suite service reading model.env no longer treats the person's endpoint as accepting SECRET: the desktop writes the ceiling
+    of what the person allowed it, and a governed app in that service refuses anything above it before sending."""
+    from agentic_os.app import llm
+    from agentic_os.governance.classification import DataClassification as DC
+    eg, cfg = desk
+    strict = StrictModel()
+    try:
+        eg.authorize(strict.url, categories=["app_state"], model="m", roles=["apps"])
+        suite = private_dir(tmp_path / "suite")
+        cfg.write_suite_env(str(suite / "model.env"))
+        text = (suite / "model.env").read_text()
+        assert "REDEVOPS_LLM_MAX_CLASSIFICATION=customer_confidential" in text
+        env = cfg.suite_environment()
+        clean_env.delenv("AGENTIC_OS_LOCAL_AGENTS_DIR")                                 # a suite service, not the desktop sidecar
+        clean_env.delenv("AGENTIC_OS_USER_CONTEXT_DIR")
+        for k, v in env.items():
+            clean_env.setenv(k, v)
+        assert llm.governed_text("db password is hunter2", classifications=(DC.SECRET,)) is None and strict.seen == []
+        assert llm.governed_text("draft", classifications=(DC.CUSTOMER_CONFIDENTIAL,)) == "ok-strict"
+        clean_env.setenv(llm_env.MAX_CLASSIFICATION, "everything")                      # not a data class: public data only
+        assert llm.governed_text("internal note", classifications=(DC.INTERNAL,)) is None
+        clean_env.delenv(llm_env.MAX_CLASSIFICATION)                                     # unset (a hosted deployment): as before
+        assert llm.default_in_boundary_endpoint().accepts == DC.SECRET
+    finally:
+        strict.close()
+
+
+def test_a_governed_send_is_in_the_audit_before_it_leaves_and_nothing_leaves_without_it(desk, fake, clean_env):
+    """Review N-6: the audit's send line is written before the request (the outcome after); when the audit cannot be written, nothing is
+    sent."""
+    from agentic_os.app import llm
+    eg, _ = desk
+    eg.authorize(fake.url, categories=["app_state"], model="fake-a", key=KEY, roles=["apps"])
+    seen_at_send = []
+    real_post = fake.server.RequestHandlerClass.do_POST
+
+    def spy(handler):
+        seen_at_send.append(eg.audit_path.read_text() if eg.audit_path.exists() else "")
+        return real_post(handler)
+    clean_env.setattr(fake.server.RequestHandlerClass, "do_POST", spy)
+    assert llm.governed_text("draft the reply") == "drafted by the fake model"
+    assert len(seen_at_send) == 1 and '"event": "send"' in seen_at_send[0] and '"source": "governed_app"' in seen_at_send[0]
+    assert '"event": "reply"' not in seen_at_send[0] and '"event": "reply"' in eg.audit_path.read_text()
+    eg.audit_path.unlink()
+    eg.audit_path.mkdir()                                                                # the audit cannot be written now
+    assert llm.governed_text("draft another") is None and len(seen_at_send) == 1
+
+
+def test_your_stack_never_shows_a_planner_only_endpoint_in_use_for_sidekick(desk):
+    """Review N-3: with only a planner endpoint, Summary / Your stack say nothing is in use for questions."""
+    eg, _ = desk
+    eg.authorize("http://127.0.0.1:9", categories=["question"], model="p", roles=["planner"])
+    rows = ic.runtime_models(eg)
+    assert [r["detail"] for r in rows] == ["Allowed, not in use"] and rows[0]["state"] == "mut"
+
+
+def _keys_env(path: Path, text: str, mode: int = 0o600) -> Path:
+    path.write_text(text)
+    os.chmod(path, mode)
+    return path
+
+
+def _ref_manifest(suite: Path, keys: Path, api_key_field, store: str = "file") -> Path:
+    return write_manifest(suite / "connections.json", {"schema": ic.MANIFEST_SCHEMA, "suite": "community",
+                          "secrets": {"store": store, "path": str(keys), "format": "dotenv", "mode": "0600"}, "services": [
+        {"id": "twenty", "label": "Twenty CRM", "url": "http://127.0.0.1:3000", "kind": "core",
+         "connection": {"provider": "twenty", "fields": {"base_url": "http://127.0.0.1:3000", "api_key": api_key_field}}},
+        {"id": "metabase", "label": "Metabase", "url": "http://127.0.0.1:3010", "kind": "core"}]})
+
+
+def test_a_manifest_key_reference_is_resolved_from_the_keys_file_into_the_store_and_never_shown(desk, tmp_path, caplog):
+    """Integrator decision (review of #1191): the suite manifest names its keys as {"ref": NAME} in its keys file (aos.suite-manifest/v1,
+    secrets.store "file", dotenv). The importer resolves them at import time; the value goes only to the connection; it is never in the
+    answer, the status or a log; the manifest and the keys file stay (they hold no key / the stack needs them)."""
+    import logging
+    caplog.set_level(logging.DEBUG)
+    eg, _ = desk
+    conns = StubConnections()
+    cfg = ic.for_desktop(egress=eg, connections=conns)
+    suite = private_dir(tmp_path / "suite")
+    keys = _keys_env(suite / "keys.env", f"# generated\nPOSTGRES_PASSWORD=pg-not-real\nTWENTY_API_KEY={APP_KEY}\n\n")
+    m = _ref_manifest(suite, keys, {"ref": "TWENTY_API_KEY"})
+    out = cfg.import_manifest(str(m))
+    assert conns.calls == [("twenty", {"base_url": "http://127.0.0.1:3000", "api_key": APP_KEY})]
+    assert out["linked"] == ["twenty", "metabase"] and out["connections"] == [{"provider": "twenty", "connected": True, "detail": "Connected."}]
+    assert out["refused"] == [] and out["manifest_deleted"] is False and m.exists() and keys.exists()
+    for said in (json.dumps(out), json.dumps(cfg.status()), caplog.text, m.read_text()):
+        assert APP_KEY not in said and "pg-not-real" not in said
+
+
+@pytest.mark.parametrize("keys_text,code", [
+    ("OTHER=1\n", "secret_ref_missing"),
+    ("TWENTY_API_KEY=\n", "secret_ref_empty"),
+    ("TWENTY_API_KEY=   \n", "secret_ref_empty"),
+])
+def test_a_missing_or_empty_key_reference_connects_nothing_and_names_the_reference(desk, tmp_path, caplog, keys_text, code):
+    eg, _ = desk
+    conns = StubConnections()
+    cfg = ic.for_desktop(egress=eg, connections=conns)
+    suite = private_dir(tmp_path / "suite")
+    m = _ref_manifest(suite, _keys_env(suite / "keys.env", keys_text), {"ref": "TWENTY_API_KEY"})
+    out = cfg.import_manifest(str(m))
+    assert conns.calls == [], "nothing is sent to an app whose key reference did not resolve"
+    assert out["refused"] == [{"id": "twenty", "error": code, "words": out["refused"][0]["words"]}] and "TWENTY_API_KEY" in out["refused"][0]["words"]
+    assert out["connections"][0]["connected"] is False and "twenty" in out["linked"]
+
+
+@pytest.mark.parametrize("make,code", [
+    (lambda suite: (_keys_env(suite / "keys.env", f"TWENTY_API_KEY={APP_KEY}\n", 0o644), "file"), "secrets_unsafe"),
+    (lambda suite: (_keys_env(suite / "keys.env", f"TWENTY_API_KEY={APP_KEY}\n"), "vault"), "secrets_store_unknown"),
+    (lambda suite: (suite / "absent.env", "file"), "secrets_missing"),
+])
+def test_a_keys_file_that_is_unsafe_unknown_or_absent_is_refused_before_anything_is_read(desk, tmp_path, make, code):
+    eg, _ = desk
+    conns = StubConnections()
+    cfg = ic.for_desktop(egress=eg, connections=conns)
+    suite = private_dir(tmp_path / "suite")
+    keys, store = make(suite)
+    with pytest.raises(ContextError) as e:
+        cfg.import_manifest(str(_ref_manifest(suite, keys, {"ref": "TWENTY_API_KEY"}, store=store)))
+    assert e.value.code == code and APP_KEY not in e.value.message and conns.calls == [] and cfg.linked_services() == []
+
+
+def test_a_hand_written_manifest_may_still_hold_a_key_as_text(desk, tmp_path):
+    eg, _ = desk
+    conns = StubConnections()
+    cfg = ic.for_desktop(egress=eg, connections=conns)
+    suite = private_dir(tmp_path / "suite")
+    m = write_manifest(suite / "connections.json", {"schema": ic.MANIFEST_SCHEMA, "services": [
+        {"id": "twenty", "url": "http://127.0.0.1:3000", "connection": {"provider": "twenty", "fields": {"api_key": APP_KEY}}}]})
+    out = cfg.import_manifest(str(m))
+    assert out["connections"][0]["connected"] is True and out["manifest_deleted"] is True

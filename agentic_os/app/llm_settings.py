@@ -59,6 +59,8 @@ class LLMSettings:
     allow_external: str = ""               # the base address of an outside endpoint the person explicitly allowed for their apps ("" = none)
     endpoint_id: str = ""                  # source "installation": the person's endpoint (agentic_os/model_egress.py), for the egress audit
     categories: Tuple[str, ...] = ()       # source "installation": what the person allowed it to receive (its classification ceiling)
+    max_classification: str = ""           # source "env": the ceiling the desktop wrote into the suite's model.env (llm_env.MAX_CLASSIFICATION)
+    problem: str = ""                      # source "installation": the person's choice cannot be used now; no model is called (words to show)
 
 
 INSTALLATION_REF = "installation:apps"
@@ -74,17 +76,25 @@ def _env_settings() -> LLMSettings:
     e = llm_env.read()
     # in the installed desktop app, consent to an outside endpoint is given in Settings > Models only, never by a shell variable
     return LLMSettings(base_url=e.base_url, model=e.model or DEFAULT_MODEL, key_ref="", in_boundary_hosts=_hosts(), source="env",
-                       allow_external="" if in_desktop() else e.allow_external)
+                       allow_external="" if in_desktop() else e.allow_external, max_classification=e.max_classification)
 
 
 def _installation_settings() -> "LLMSettings | None":
-    """The endpoint the person allowed for their apps in this installation's own store (an installed desktop app), or None. Its address is
-    the API base with ``/v1``, as the governed apps' transport appends only the chat path to it."""
-    from agentic_os.installation_config import in_desktop, model_from_store
+    """The endpoint the person allowed for their apps in this installation's own store (an installed desktop app). Its address is the API
+    base with ``/v1``, as the governed apps' transport appends only the chat path to it.
+
+    None ONLY when the person chose no endpoint for their apps (or this is not the desktop app): then, and only then, the settings file and
+    the environment answer. When they chose one that cannot be used now (its key cannot be read, its address needs their confirmation
+    again), the answer is settings with no address and the reason in ``problem``: no model is called, and the shell's endpoint is never
+    used in its place (review N-1)."""
+    from agentic_os.installation_config import choice_from_store, in_desktop
     if not in_desktop():
         return None
-    m = model_from_store("apps")
+    m, problem = choice_from_store("apps")
     if m is None or not m.app_state_allowed:
+        if problem:
+            return LLMSettings(base_url="", model=DEFAULT_MODEL, key_ref=INSTALLATION_REF, in_boundary_hosts=_hosts(), source="installation",
+                               problem=problem)
         return None
     return LLMSettings(base_url=m.api_base, model=m.model or DEFAULT_MODEL, key_ref=INSTALLATION_REF, in_boundary_hosts=_hosts(),
                        source="installation", allow_external=m.api_base if m.boundary == "outside" else "", endpoint_id=m.endpoint_id,
@@ -93,6 +103,12 @@ def _installation_settings() -> "LLMSettings | None":
 
 def _no_file_settings() -> LLMSettings:
     return _installation_settings() or _env_settings()
+
+
+def model_settings_problem() -> str:
+    """Why the governed apps make no model call although the person chose a model for them (in the desktop app), or ``""``."""
+    st = _installation_settings()
+    return st.problem if st is not None else ""
 
 
 def settings_file_problem(path: str) -> "str | None":
@@ -117,9 +133,13 @@ def settings_file_problem(path: str) -> "str | None":
 
 
 def load_llm_settings(path: "str | None" = None) -> LLMSettings:
+    # in the installed desktop app the person's choice in Settings › Models wins over a settings file named by the shell (review N-4)
+    inst = _installation_settings()
+    if inst is not None:
+        return inst
     path = (path if path is not None else os.environ.get(SETTINGS_FILE_ENV, "")).strip()
     if not path or not os.path.exists(path):
-        return _no_file_settings()
+        return _env_settings()
     problem = settings_file_problem(path)
     if problem:
         # A settings file someone else can write could redirect model traffic and the key reference with it,

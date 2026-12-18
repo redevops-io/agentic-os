@@ -173,10 +173,19 @@ def _is_private_network_ip(ip: "ipaddress.IPv4Address | ipaddress.IPv6Address") 
 
 
 def _installation_ceiling(st: Any) -> "DataClassification | None":
-    """For settings from the installation's own store: the most sensitive classification the person allowed that endpoint to receive (the
-    highest of its categories, agentic_os/model_egress.py). None for any other source."""
+    """The most sensitive classification the endpoint may receive, or None (no ceiling: a hosted deployment as before).
+
+    For settings from the installation's own store: the highest of the categories the person allowed it (agentic_os/model_egress.py). For a
+    separately started service: ``REDEVOPS_LLM_MAX_CLASSIFICATION``, which the desktop writes into model.env (review N-2); a value that is
+    not a data class allows only public data."""
     if getattr(st, "source", "") != "installation":
-        return None
+        given = (getattr(st, "max_classification", "") or "").strip().lower()
+        if not given:
+            return None
+        try:
+            return DataClassification(given)
+        except ValueError:
+            return DataClassification.PUBLIC
     from agentic_os.model_egress import CLASSIFICATION
     cats = [CLASSIFICATION[c] for c in getattr(st, "categories", ()) if c in CLASSIFICATION]
     return max(cats, key=lambda d: d.rank) if cats else DataClassification.PUBLIC
@@ -244,6 +253,10 @@ def governed_text(prompt: str, *, classifications: Tuple[DataClassification, ...
     from agentic_os.app.transports import OpenAICompatibleTransport
     from agentic_os.app.llm_settings import LLMKeyUnavailable, load_llm_settings
     st = load_llm_settings()                                  # read ONCE: the endpoint, its route and its key all come from the same settings
+    if getattr(st, "problem", ""):
+        # the person chose a model for their apps that cannot be used now: no model call, and never another endpoint in its place (N-1)
+        logging.getLogger(__name__).warning("model call not made: %s", st.problem)
+        return None
     ep = default_in_boundary_endpoint(st)
     consented = None
     if ep is None:
@@ -255,13 +268,14 @@ def governed_text(prompt: str, *, classifications: Tuple[DataClassification, ...
     except LLMKeyUnavailable as e:
         logging.getLogger(__name__).warning("model call not made: %s", e)         # the configured key cannot be read: degrade, send nothing
         return None
+    if st.source == "installation":
+        transport = _AuditedTransport(transport, st, system + prompt)   # every send to the person's endpoint: audited BEFORE it leaves (N-6)
     if consented is not None:
         # the person's explicit authorization of this outside endpoint for their apps' records IS the deliberate choice "open" mode names,
         # for this endpoint only (the same rule as agentic_os/model_egress.py); its ceiling stays CUSTOMER_CONFIDENTIAL
         gov = GovernedLLM(GovernedModelRouter((consented,), mode=PrivacyMode.OPEN), transport=transport)
     else:
         gov = GovernedLLM.from_env(endpoints=(ep,), transport=transport)
-    installation = st.source == "installation"
     try:
         # routed first (fail closed): the installation's endpoint is refused, before anything is sent, data above what the person allowed it
         res = gov.complete(prompt, task_class=task_class,
@@ -270,22 +284,39 @@ def governed_text(prompt: str, *, classifications: Tuple[DataClassification, ...
     except RoutingRefused:
         return None       # no compliant endpoint: nothing was sent
     except Exception:
-        if installation:
-            _audit_installation_send(st, system + prompt, ok=False)
-        return None       # transport error → degrade, don't leak
-    if installation:
-        _audit_installation_send(st, system + prompt, ok=True)  # every send to the person's endpoint is in the model-egress audit
+        return None       # transport error (or the audit could not be written, so nothing was sent) → degrade, don't leak
     txt = (res.text or "").strip()
     return txt or None
 
 
-def _audit_installation_send(st: Any, payload: str, *, ok: bool) -> None:
-    from agentic_os.installation_config import audit_send
+class _AuditedTransport:
+    """The transport of a governed app's call to the installation's endpoint: the ``send`` line (sizes and a digest, never the content) is
+    written to the model-egress audit before the request leaves, and the outcome after it. When the audit cannot be written, nothing is
+    sent (the call fails and the app degrades)."""
+
+    def __init__(self, inner: Any, st: Any, payload: str):
+        self._inner, self._st, self._payload = inner, st, payload
+
+    def generate(self, endpoint: ModelEndpoint, prompt: str, **kwargs: Any) -> str:
+        from agentic_os.installation_config import audit_outcome, audit_send
+        st = self._st
+        boundary = "outside" if st.allow_external else "inside"
+        audit_send(endpoint_id=getattr(st, "endpoint_id", ""), boundary=boundary, categories=tuple(getattr(st, "categories", ())),
+                   prompt=self._payload, source="governed_app")          # raises: no audit line, no send
+        try:
+            text = self._inner.generate(endpoint, prompt, **kwargs)
+        except Exception:
+            _outcome(audit_outcome, st, ok=False)
+            raise
+        _outcome(audit_outcome, st, ok=bool((text or "").strip()))
+        return text
+
+
+def _outcome(audit_outcome: Any, st: Any, *, ok: bool) -> None:
     try:
-        audit_send(endpoint_id=getattr(st, "endpoint_id", ""), boundary="outside" if st.allow_external else "inside",
-                   categories=tuple(getattr(st, "categories", ())), prompt=payload, source="governed_app", ok=ok)
-    except Exception:                                         # noqa: BLE001 - logged: an audit that cannot be written is never silent
-        logging.getLogger(__name__).warning("a governed app's send could not be written to the model-egress audit")
+        audit_outcome(endpoint_id=getattr(st, "endpoint_id", ""), source="governed_app", ok=ok)
+    except Exception:                                         # noqa: BLE001 - logged: the send itself is already in the audit
+        logging.getLogger(__name__).warning("the outcome of a governed app's send could not be written to the model-egress audit")
 
 
 __all__ = [

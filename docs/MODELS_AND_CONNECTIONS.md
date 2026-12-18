@@ -1,8 +1,9 @@
 # Models and connections: one configuration per installation
 
 This page covers how the desktop app is configured: the models it may use, the apps a person connects, and the suite services it links to. It
-also says where each setting is kept and how the suite's separately started services get the same model. The same rules apply to every desktop
-build: macOS (Developer ID and Mac App Store), Windows, and Linux (deb and snap).
+also says where each setting is kept and how the suite's separately started services get the same model. Keys can be entered and kept in a
+desktop build whose launcher hands the credential store's key to the app's service (see below); in a build whose launcher does not, a key is named
+by an environment variable instead.
 
 ## What is configured, and where it is kept
 
@@ -26,10 +27,11 @@ used for the suite.
 An agent connected through the agent gateway sees the models and apps by state only (`projects.get_status`): counts and `ok`/`warn`, never an
 address, a model id or an endpoint id. The `/api/installation-config` routes answer the person's own session only.
 
-## The credential store (every desktop build)
+## The credential store
 
-The keys are encrypted with a 32-byte master key that is not kept beside them. The launcher keeps the master key in the operating system's secret
-store and hands it to the app's service on its private standard-input pipe when the service starts:
+The keys are encrypted with a 32-byte master key that is not kept beside them. A launcher that supports it keeps the master key in the operating
+system's secret store and hands it to the app's service on its private standard-input pipe when the service starts. The Mac App Store build's
+launcher does; the other builds' launchers do once they carry the same key handover. The places below are where each build keeps the key:
 
 | Build | Where the master key is | `credentials.store` |
 |---|---|---|
@@ -79,7 +81,7 @@ kept only if the app accepted it. The record keeps the non-secret address; the k
 ## The suite's services: one set of names
 
 Services the desktop app does not run in its own process (the suite servers, context-runtime, agents) read the model from their environment,
-under four canonical names (`agentic_os/llm_env.py`):
+under these canonical names (`agentic_os/llm_env.py`):
 
 | Name | Value |
 |---|---|
@@ -87,6 +89,10 @@ under four canonical names (`agentic_os/llm_env.py`):
 | `REDEVOPS_LLM_MODEL` | the model id |
 | `REDEVOPS_LLM_API_KEY` | the key; unset for a keyless local server |
 | `REDEVOPS_LLM_ALLOW_EXTERNAL` | the base address of an outside endpoint the person explicitly allowed for their apps' records; a governed app uses an outside endpoint only when this names exactly that address |
+| `REDEVOPS_LLM_MAX_CLASSIFICATION` | the most sensitive data class a service may send to the endpoint (`public`, `internal`, `customer_confidential`, ...). The desktop app writes the ceiling of what the person allowed the endpoint (an endpoint allowed your apps' records: `customer_confidential`), so a suite service never sends `secret` data to it. A value that is not a data class allows only public data; unset, a hosted deployment behaves as before |
+
+A suite service's sends are recorded by that service, not in the desktop app's model-egress audit: it runs in its own process, without the
+app's store.
 
 A key is taken only from the family of its address: with `REDEVOPS_LLM_BASE_URL`, the key is `REDEVOPS_LLM_API_KEY`, then `OPENAI_API_KEY` (the
 governed apps' key before the canonical name existed). The other products keep their own names, read only by their own readers and never paired
@@ -122,26 +128,36 @@ for it, and a model choice changes rarely.
 **The suite's connection manifest.** The suite bootstrap writes a manifest, `aos.suite-manifest/v1` (provisional; the bootstrap defines the final
 schema). `POST /api/installation-config/import {"path": ...}`, or the `config` command's `import_manifest` op, imports it. Every service becomes a
 linked service. A service that carries credentials is connected through "Connect & verify": checked with the app, kept only if it accepted them.
+A secret field is normally a reference, `{"ref": "NAME"}`: the `NAME=value` line of the keys file the manifest names in
+`secrets` (`{"store": "file", "path": "/abs/keys.env", "format": "dotenv"}`). That file must be a regular file of your user that nobody else can
+read or write (0600). A reference is resolved at import, and its value goes only to the app's credential store; it is never logged or shown. A
+reference that is not in the file (`secret_ref_missing`) or is empty there (`secret_ref_empty`) connects nothing for that app, and the answer
+names the reference. A keys file of an unknown kind of store is refused (`secrets_store_unknown`). A hand-written manifest may also hold a key as
+plain text.
 When the manifest names `env_dir`, the generated environment is written there. The manifest must be a regular file of your user that nobody else
-can write. A manifest that carried keys is deleted once every app accepted them (`manifest_deleted` in the answer); when one did not, it is kept and
+can write. A manifest that carried keys as plain text is deleted once every app accepted them (`manifest_deleted` in the answer); when one did not, it is kept and
 the answer says so, so the person can fix it and import again.
 
 ## Governed apps, Sidekick and the mission planner
 
 - **Governed apps** (`agentic_os/app/llm_settings.py`, `llm.py`) take their model from these sources, first match wins:
-  1. the settings file named by `REDEVOPS_LLM_SETTINGS_FILE`;
-  2. in the installed desktop app, the endpoint that names the `apps` role. The choice in Settings › Models wins over the shell the app was started
-     from. Its key is read from the credential store at the moment of use;
+  1. in the installed desktop app, the endpoint the person allowed for their apps' records (it names the `apps` role, or no role). The choice in
+     Settings › Models wins over the shell the app was started from, including a settings file it names. Its key is read from the credential
+     store at the moment of use. When the person chose one that cannot be used now (its key cannot be read, or its address needs their
+     confirmation again), no model is called at all, and `/api/installation-config` says why under `models.problems.apps`; the shell's
+     endpoint is never used in its place;
+  2. the settings file named by `REDEVOPS_LLM_SETTINGS_FILE`;
   3. the environment (the canonical names). In the installed app `REDEVOPS_LLM_ALLOW_EXTERNAL` from the shell is ignored.
 
   Settings are read once per call, so one request never mixes one endpoint's address with another's key. An endpoint from the installation is
-  sent at most what the person allowed it (its categories set the ceiling, so `SECRET` data never goes to it), and every send is audited in the
-  egress audit. An outside endpoint is used only with the person's explicit consent for that endpoint, and
+  sent at most what the person allowed it (its categories set the ceiling, so `SECRET` data never goes to it), and every send is written to the
+  egress audit before it leaves, with its outcome after; when the audit cannot be written, nothing is sent. An outside endpoint is used only with the person's explicit consent for that endpoint, and
   `REDEVOPS_PRIVACY_MODE=strict_private` still refuses it.
 - **Sidekick** in the installed app asks only an endpoint authorized for the question and the `sidekick` role (or no role). A hosted deployment
   reads `SIDEKICK_MODEL_*`, as before. The model client never follows a redirect, so a key is never sent to a second address.
-- **The mission planner** reads `MISSION_PLANNER_*`, as before; in the installed app, without those, it uses the endpoint allowed for the `planner`
-  role. That path goes through the egress audit.
+- **The mission planner**: in the installed app, the endpoint the person allowed for planning (it names the `planner` role, or no role) comes
+  first, through the egress audit; when they chose one that cannot be used now, the offline template planner plans. Otherwise it reads
+  `MISSION_PLANNER_*`, as before.
 
 ## The `model` and `config` commands
 

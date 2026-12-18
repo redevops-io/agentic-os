@@ -36,7 +36,7 @@ NEVER_FORWARDED = frozenset({"AGENTIC_OS_DEV_WILDCARD_GRANTS"})
 STORE_ONLY = frozenset({"AGENTIC_OS_AGENT_PORTS", "AGENTIC_OS_DISTRIBUTION"})
 #: names a suite service reads from the desktop app's generated model.env, never from the person's session: in the installed app, consent to an
 #: outside model endpoint is given in Settings > Models only (agentic_os/llm_env.py), so the launcher does not pass the shell's value on
-NOT_FROM_THE_SESSION = frozenset({"REDEVOPS_LLM_ALLOW_EXTERNAL"})
+NOT_FROM_THE_SESSION = frozenset({"REDEVOPS_LLM_ALLOW_EXTERNAL", "REDEVOPS_LLM_MAX_CLASSIFICATION"})
 OUT = ROOT / "deploy" / "launcher" / "src-tauri" / "src" / "runtime_env_names.txt"
 SOURCES = [ROOT / "agentic_os", ROOT / "packaging" / "sidecar_main.py"]
 NAME = re.compile(r"^[A-Z][A-Z0-9_]*[A-Z0-9]$")

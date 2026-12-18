@@ -544,12 +544,14 @@ class ModelEgress:
         self.audit("test", endpoint=a.id, ok=bool(out["ok"]), status=int(out["status"] or 0), ms=int(out["ms"]), actor=actor)
         return out
 
-    def audit(self, event: str, **kw: Any) -> None:
+    def audit(self, event: str, *, strict: bool = False, **kw: Any) -> None:
+        """Append one audit line. ``strict``: raise OSError when it cannot be written (the caller then sends nothing)."""
         rec = {"ts": round(self._clock(), 3), "event": event, **{k: v for k, v in kw.items() if isinstance(v, (str, int, float, bool))}}
         try:
             files.locked_append(self.audit_path, json.dumps(rec, sort_keys=True) + "\n")
         except OSError:
-            pass
+            if strict:
+                raise
 
 
 class _NoKey:

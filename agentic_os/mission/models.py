@@ -44,16 +44,22 @@ class OpenAICompatModel:
 
     @classmethod
     def from_env(cls, transport: Transport | None = None) -> "OpenAICompatModel | ThinkModelOverEgress | None":
-        """The planner's model: ``MISSION_PLANNER_*`` (unchanged; no other variable starts a planner model), else, in the installed desktop
-        app only, the endpoint the person allowed for mission planning (it names the role ``planner``, or no role; agentic_os/model_egress.py),
-        through the egress decision and audit. None: the offline template planner."""
+        """The planner's model. In the installed desktop app, the endpoint the person allowed for mission planning (it names the role
+        ``planner``, or no role; agentic_os/model_egress.py), through the egress decision and audit; when they chose one that cannot be used
+        now, none. Otherwise ``MISSION_PLANNER_*`` (unchanged; no other variable starts a planner model). None: the offline template planner."""
+        from agentic_os.installation_config import choice_from_store, in_desktop
+        if transport is None and in_desktop():
+            # in the installed desktop app the person's choice for mission planning wins over the shell's MISSION_PLANNER_* (review N-4); a
+            # choice that cannot be used now gives no model (the template planner), never the shell's endpoint in its place (N-1)
+            chosen, problem = choice_from_store("planner")
+            if chosen is not None or problem:
+                return ThinkModelOverEgress.for_planner() if chosen is not None else None
         base = os.environ.get("MISSION_PLANNER_BASE_URL")
         if base:
             return cls(base, os.environ.get("MISSION_PLANNER_MODEL", "Qwen3-Coder-Next-NVFP4"), api_key=os.environ.get("MISSION_PLANNER_API_KEY"),
                        thinking=os.environ.get("MISSION_PLANNER_THINKING", "1") != "0", transport=transport)
         if transport is not None:
             return None                                     # a test's transport is for an env-configured endpoint only
-        from agentic_os.installation_config import in_desktop
         return ThinkModelOverEgress.for_planner() if in_desktop() else None
 
 

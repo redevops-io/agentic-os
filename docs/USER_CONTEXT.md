@@ -92,7 +92,7 @@ confirmation. If the model fails, nothing is sent anywhere else. You can revoke 
 received how many bytes (and a digest), never what was in them.
 
 Any OpenAI-compatible server can be used: give its address, a model and (if it needs one) a key, in Settings › Models or the launcher window's Model view.
-A key is kept encrypted in the app's credential store in every desktop build. How models, keys and connected apps are configured, and how the suite's
+A key is kept encrypted in the app's credential store in a desktop build whose launcher hands over the store's key (the Mac App Store build, and the other builds once their launcher does). How models, keys and connected apps are configured, and how the suite's
 services get the same model, is in [MODELS_AND_CONNECTIONS.md](MODELS_AND_CONNECTIONS.md).
 
 ## Where it is stored
