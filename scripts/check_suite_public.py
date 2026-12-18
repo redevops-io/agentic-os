@@ -8,14 +8,20 @@ Checks, statically (no network, no Docker), that:
 * every module the suite image imports from those apps (their non-test, non-seed Python files) is the standard library,
   an app of this repository, or a distribution on PUBLIC_MODULES;
 * the kernel dependencies the image installs (pyproject.toml `dependencies`) fetch code only from PUBLIC_GIT_REPOS;
-* Dockerfile.suite, read instruction by instruction (continuations joined, heredoc bodies attached), uses only the
-  instructions it needs; its base is exactly the pinned base of Dockerfile; COPY --from names only its own stages; RUN
-  mounts only caches; nothing downloads (no URL, curl, wget, ADD); and pip installs only the checkout, without extras, and
-  the packages on PIP_EXTRA_PACKAGES;
+* Dockerfile.suite holds only printable ASCII, space and newline, and is read instruction by instruction the way Docker
+  reads it (lines split on \n only, continuations joined with nothing inserted, a heredoc only on the one RUN that is
+  exactly `python - <<'TAG'`). It uses only the instructions it needs; its base is exactly the pinned base of Dockerfile;
+  COPY --from names only its own stages; every RUN is a chain of allowlisted commands (_RUN_SEGMENTS, and pip installing
+  only the checkout, without extras, and PIP_EXTRA_PACKAGES); the heredoc body is one of HEREDOC_SHA256; every COPY is on
+  DOCKERFILE_COPY and WORKDIR is /app; ENV sets only DOCKERFILE_ENV's exact values, after the last pip install, and ARG
+  only DOCKERFILE_ARGS (never PIP_* or UV_*); nothing names a URL or a download. Runtime commands (CMD, ENTRYPOINT, the
+  HEALTHCHECK command) are not checked beyond their URLs;
 * with --deploy: every image deploy/apps/*.yml runs is on the image allowlist (a first-party public image named exactly,
-  or a third-party core pinned by digest from PUBLIC_IMAGE_PREFIXES); every build context is a local path; and no file
-  under deploy/apps (any name, any case) asks for a registry login or names a first-party image or repository that is
-  not public.
+  or a third-party core pinned by digest from PUBLIC_IMAGE_PREFIXES); every build is Dockerfile.suite from the repository
+  root with at most the SUITE argument, or deploy/egress (its Dockerfile checked, base pinned by digest); compose files use
+  only allowlisted top-level and service keys (no include, models, configs, secrets or provider); and no file under
+  deploy/apps (any name, any case) asks for a registry login or
+  names a first-party image or repository that is not public. CI runs it with --deploy (suite-public-check.yml).
 
 It is an allowlist: anything not named here fails, so a new dependency is a reviewed change to this file. It is a static
 check of the files as written; it does not replace review, and the release workflow also scans the built layers.
@@ -25,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import re
 import sys
 from pathlib import Path
@@ -167,37 +174,174 @@ def check_kernel_dependencies() -> list[str]:
     errors = []
     for kind, reqs in groups.items():
         for d in reqs:
-            for token in re.findall(r"[^\s;]*://[^\s;]*|git@[^\s;]+", d):
+            tokens = set(re.findall(r"[^\s;]*://[^\s;]*|git@[^\s;]+", d))
+            direct = re.match(r"\s*[A-Za-z0-9_.\[\], -]+?\s*@\s*([^\s;]+)", d)     # PEP 508 `name @ <url>`, any scheme (file:/x too)
+            if direct:
+                tokens.add(direct.group(1))
+            for token in sorted(tokens):
                 if _fetch_source(token) is None:
                     errors.append(f"pyproject.toml: {kind} {d!r} fetches from {token}, which is not on the public repository allowlist")
     return errors
 
 
-def _instructions(text: str) -> list[tuple[str, str]]:
-    """Dockerfile.suite as (INSTRUCTION, rest) pairs: comment lines dropped, `\\` continuations joined, heredoc bodies attached."""
-    lines, out, i = text.splitlines(), [], 0
+def _characters(text: str, name: str = "Dockerfile.suite") -> list[str]:
+    """Only printable ASCII, space and \\n. Docker splits lines on \\n only, while Python's splitlines() also splits on \\r, \\v, \\f,
+    \\x1c-\\x1e, NEL, U+2028 and U+2029, and str.strip() removes Unicode spaces such as NBSP: any of them could make this check
+    and Docker read different instructions (a hidden directive or RUN). Tabs are refused too (`<<-` strips them)."""
+    errors = []
+    for n, line in enumerate(text.split("\n"), 1):
+        for col, ch in enumerate(line, 1):
+            if not " " <= ch <= "~":
+                errors.append(f"{name}:{n}:{col}: the character {ch!r} (U+{ord(ch):04X}) is not allowed; only printable ASCII, space and newline")
+                if len(errors) >= 20:
+                    return errors + [f"{name}: more characters that are not allowed (not listed)"]
+    return errors
+
+
+#: the one heredoc form Dockerfile.suite may use: a RUN that is exactly `python - <<'TAG'` (quoted: no expansion in the body)
+_HEREDOC_RUN = re.compile(r"python - <<'([A-Z][A-Z0-9_]*)'")
+_CONTINUATION = re.compile(r"\\[ ]*$")
+
+
+def _instructions(text: str, name: str = "Dockerfile.suite") -> tuple[list[tuple[str, str, str | None]], list[str]]:
+    """Dockerfile.suite as (INSTRUCTION, rest, heredoc body or None), read the way Docker reads it: lines split on \\n only, comment
+    lines dropped, a `\\` continuation joined to the next line with nothing inserted. A heredoc is read only on RUN, and only in
+    the form of _HEREDOC_RUN; `<<` anywhere else is refused (Docker reads heredocs on RUN, COPY and ADD, so a marker on another
+    instruction would make this check and Docker disagree on where the next instruction starts). A blank or comment line inside a
+    continuation is refused: Docker's handling of it has changed between versions."""
+    lines, out, errors, i = text.split("\n"), [], [], 0
     while i < len(lines):
         line = lines[i]
+        start = i + 1
         i += 1
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         buf = line
-        while buf.rstrip().endswith("\\") and i < len(lines):
+        while _CONTINUATION.search(buf):
+            if i >= len(lines):
+                errors.append(f"{name}:{start}: a continuation at the end of the file")
+                break
             nxt = lines[i]
             i += 1
             if not nxt.strip() or nxt.lstrip().startswith("#"):
-                continue        # Docker skips blank and comment lines inside a continuation and keeps joining
-            buf = buf.rstrip()[:-1] + " " + nxt.strip()
-        for tag in re.findall(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?", buf):
-            body = []
-            while i < len(lines) and lines[i].strip() != tag:
-                body.append(lines[i])
-                i += 1
-            i += 1
-            buf += "\n" + "\n".join(body)
+                errors.append(f"{name}:{i}: a blank or comment line inside a continuation is not allowed")
+                continue
+            buf = _CONTINUATION.sub("", buf) + nxt
         kw, _, rest = buf.strip().partition(" ")
-        out.append((kw.upper(), rest.strip()))
-    return out
+        kw, rest, body = kw.upper(), rest.strip(), None
+        if "<<" in rest:
+            m = _HEREDOC_RUN.fullmatch(rest) if kw == "RUN" else None
+            if not m:
+                errors.append(f"{name}:{start}: `<<` in {kw} is not allowed; the only heredoc is a RUN that is exactly "
+                              f"`python - <<'TAG'`")
+            else:
+                tag, collected = m.group(1), []
+                while i < len(lines) and lines[i] != tag:
+                    collected.append(lines[i])
+                    i += 1
+                if i >= len(lines):
+                    errors.append(f"{name}:{start}: the heredoc {tag} has no end line")
+                i += 1
+                body = "\n".join(collected)
+        out.append((kw, rest, body))
+    return out, errors
+
+
+#: the commands a RUN may chain with `&&` (each segment must match one of these in full, spaces collapsed). An allowlist: a RUN
+#: cannot download through a spelling a denylist misses (import_module('url'+'lib'), a split word, $(...), a pipe).
+_RUN_SEGMENTS = tuple(re.compile(p) for p in (
+    r"apt-get update",
+    r"apt-get install -y --no-install-recommends git",        # only to resolve the public git-pinned kernel dependencies
+    r"apt-get purge -y git",
+    r"apt-get autoremove -y",
+    r"rm -rf(?: (?:/var/lib/apt/lists/\*|/var/log/apt|/var/log/dpkg\.log|/var/log/alternatives\.log|/var/cache/ldconfig/aux-cache))+",
+    r"groupadd --system --gid [0-9]+ [a-z][a-z0-9-]*",
+    r"useradd --system --uid [0-9]+ --gid [0-9]+ --create-home --shell /usr/sbin/nologin [a-z][a-z0-9-]*",
+    r"mkdir -p /data",
+    r"chown [a-z][a-z0-9-]*:[a-z][a-z0-9-]* /data",
+))
+#: `pip install` with these inline settings only (literal values); its arguments are checked by _pip_argument
+_PIP_SEGMENT = re.compile(r"((?:(?:AGENTIC_OS_SKIP_UI_FETCH|PIP_NO_CACHE_DIR)=1 )*)pip install((?: \S+)+)")
+
+
+def _pip_argument(a: str) -> str | None:
+    """Why a `pip install` argument is refused, or None: an option of _PIP_OPTIONS, the checkout `.` (no extras), or a package of
+    PIP_EXTRA_PACKAGES with optional extras and a `>=` lower bound (double-quoted when it has `[` or `>`, as the shell needs)."""
+    if a.startswith("-"):
+        return None if a in _PIP_OPTIONS else f"pip option {a} is not allowed"
+    if a == ".":
+        return None
+    m = re.fullmatch(r'"([A-Za-z0-9_.-]+)(\[[a-z0-9,-]+\])?(>=[0-9][0-9.]*)?"|([A-Za-z0-9_-]+)', a)
+    name = m and (m.group(1) or m.group(4))
+    if not name or name.lower() not in PIP_EXTRA_PACKAGES:
+        return f"pip installs {a!r}; only the checkout (`.`, no extras) and {sorted(PIP_EXTRA_PACKAGES)}"
+    return None
+
+
+def _run_errors(where: str, args: str) -> list[str]:
+    errors = []
+    for seg in re.split(r" *&& *", args.strip()):
+        seg = re.sub(r" +", " ", seg).strip()      # only spaces can be left: the character check refuses tabs and other whitespace
+        if any(p.fullmatch(seg) for p in _RUN_SEGMENTS):
+            continue
+        m = _PIP_SEGMENT.fullmatch(seg)
+        if m:
+            errors += [f"{where}: {why}" for a in m.group(2).split() if (why := _pip_argument(a))]
+            continue
+        errors.append(f"{where}: the command {seg[:80]!r} is not on the RUN allowlist (no other command, operator, variable or substitution)")
+    return errors
+
+
+#: the heredoc RUN's Python, pinned by the sha256 of its exact body (the lines between `python - <<'TAG'` and `TAG`, joined with
+#: \n, UTF-8). Any other body is refused: Python can reach a shell or the network in too many ways for a static check of the code
+#: to hold (a from-import, a module reached through a kernel package, a file written and then imported), so a changed body is a
+#: reviewed change to this list, like the other allowlists here.
+HEREDOC_SHA256 = {
+    # Dockerfile.suite, stage `select`: copies apps/_suite-server and the chosen suite's apps (agentic_os.suites.DOMAIN_SUITES)
+    # from /src/apps to /out/apps, without tests, seeds, Dockerfiles, .env files or results; writes /out/apps/SUITE.
+    "436fd064156e2a74ff44acc63fdb8ad747cbb362e073e9aecaaa46e9978484e8",
+}
+
+
+def _heredoc_errors(where: str, body: str) -> list[str]:
+    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    if digest in HEREDOC_SHA256:
+        return []
+    return [f"{where}: the heredoc body (sha256 {digest}) is not a reviewed body listed in HEREDOC_SHA256"]
+
+
+#: the exact ENV settings Dockerfile.suite may make, name -> value. HOME and PYTHONPATH also choose where pip reads its
+#: configuration and what Python imports first, so they are exact, and every ENV comes after every pip install (see check_dockerfile).
+DOCKERFILE_ENV = {"AGENTIC_OS_PACKAGED": "1", "AGENTIC_OS_REQUIRE_PERMISSIONS_SETTING": "1", "AGENTIC_OS_CONTAINER": "1",
+                  "PYTHONPATH": "/app/apps", "PORT": "8300", "HOST": "0.0.0.0", "SUITE": "${SUITE}", "HOME": "/home/app"}
+DOCKERFILE_ARGS = {"SOURCE_DATE_EPOCH", "SUITE"}
+#: the exact COPY instructions, destination -> (the --from stage or None, the sources allowed there)
+DOCKERFILE_COPY = {
+    "./": (None, {"pyproject.toml", "README.md", "modules.yaml", "hatch_build.py", "LICENSE", "LICENSE-COMMONS-CLAUSE", "LICENSE.md",
+                  "LICENSING.md"}),
+    "./agentic_os": (None, {"agentic_os"}),
+    "./deploy/assets": (None, {"deploy/assets"}),
+    "/src/apps": (None, {"apps"}),
+    "/app/apps": ("select", {"/out/apps"}),
+}
+
+
+def _env_errors(where: str, kw: str, args: str) -> list[str]:
+    errors = []
+    words = args.split()
+    if kw == "ENV" and words and "=" not in words[0]:
+        return [f"{where}: write ENV as NAME=value (the legacy `ENV NAME value` form is not allowed)"]
+    for w in words:
+        name, eq, value = w.partition("=")
+        if re.match(r"(?i)(PIP|UV)_", name):
+            errors.append(f"{where}: {kw} {name} would choose where pip or uv installs from; not allowed")
+        elif kw == "ENV" and DOCKERFILE_ENV.get(name) != value:
+            errors.append(f"{where}: ENV {name}={value!r} is not on the allowlist (exact values: {DOCKERFILE_ENV})")
+        elif kw == "ARG" and name not in DOCKERFILE_ARGS:
+            errors.append(f"{where}: ARG {name!r} is not on the allowlist {sorted(DOCKERFILE_ARGS)}")
+        elif kw == "ARG" and eq and not (re.fullmatch(r"[a-z0-9-]+", value) and (name != "SUITE" or value in _suites())):
+            errors.append(f"{where}: ARG {name}={value!r}: a default is a literal suite name")
+    return errors
 
 
 def _flags(rest: str) -> tuple[list[str], str]:
@@ -212,16 +356,14 @@ _FETCH = re.compile(r"(?i)\b(curl|wget|aria2c|scp|rsync|git\s+(clone|fetch|pull|
 _PIP_OPTIONS = {"--no-cache-dir", "-q", "--quiet"}
 
 
-def _pip_installs(body: str) -> list[str]:
-    """Every argument of every `pip install` in a RUN body."""
-    args = []
-    for m in re.finditer(r"\bpip3?\s+install\s+(.*?)(?=&&|\|\||;|\n|$)", body):
-        args += [a.strip("'\"") for a in m.group(1).split()]
-    return args
+def _raw_text(path: Path) -> str:
+    """The file as Docker sees it: bytes decoded without newline translation (read_text() would turn \\r and \\r\\n into \\n
+    before the character check sees them); undecodable bytes become U+FFFD, which the character check refuses."""
+    return path.read_bytes().decode("utf-8", errors="replace")
 
 
 def check_dockerfile() -> list[str]:
-    text = (ROOT / "Dockerfile.suite").read_text(encoding="utf-8")
+    text = _raw_text(ROOT / "Dockerfile.suite")
     pinned = re.search(r"^FROM\s+(python:\S+@sha256:[0-9a-f]{64})", (ROOT / "Dockerfile").read_text(encoding="utf-8"), re.M)
     errors, stages = [], set()
     # A parser directive (# syntax=<image>) makes BuildKit pull and run that image as the build frontend, before any check here
@@ -230,12 +372,32 @@ def check_dockerfile() -> list[str]:
         errors.append(f"Dockerfile.suite: parser directive {m.group(0).strip()!r} is not allowed (it chooses the build frontend or parser)")
     if "docker login" in text.lower():
         errors.append("Dockerfile.suite: contains 'docker login'")
-    for kw, rest in _instructions(text):
-        where = f"Dockerfile.suite: {kw} {rest.splitlines()[0][:80]}"
+    errors += _characters(text)
+    instructions, parse_errors = _instructions(text)
+    errors += parse_errors
+    last_pip = max((n for n, (kw, rest, body) in enumerate(instructions) if kw == "RUN" and re.search(r"\bpip\b", rest)), default=-1)
+    for n, (kw, rest, body) in enumerate(instructions):
+        where = f"Dockerfile.suite: {kw} {rest[:80]}".rstrip()
         if kw not in DOCKERFILE_INSTRUCTIONS:
             errors.append(f"{where}: the instruction {kw} is not allowed (ADD downloads; only {sorted(DOCKERFILE_INSTRUCTIONS)})")
             continue
+        if not rest:
+            errors.append(f"{where}: {kw} without arguments")
+            continue
         flags, args = _flags(rest)
+        if kw in ("ENV", "ARG"):
+            errors += _env_errors(where, kw, rest)
+        if kw == "ENV" and n < last_pip:
+            errors.append(f"{where}: ENV before a pip install would configure it; every ENV comes after the last pip install")
+        if kw == "WORKDIR" and rest != "/app":
+            errors.append(f"{where}: WORKDIR is /app only")
+        if kw == "USER" and not re.fullmatch(r"[0-9]+:[0-9]+", rest):
+            errors.append(f"{where}: USER is a numeric uid:gid")
+        if kw == "EXPOSE" and not re.fullmatch(r"[0-9]+( [0-9]+)*", rest):
+            errors.append(f"{where}: EXPOSE takes port numbers only")
+        if body is not None:
+            errors += _heredoc_errors(where, body)
+            rest = rest + "\n" + body
         if kw == "FROM":
             words = args.split()
             if flags:
@@ -245,26 +407,21 @@ def check_dockerfile() -> list[str]:
             if len(words) == 3 and words[1].upper() == "AS":
                 stages.add(words[2])
         elif kw == "COPY":
-            for f in flags:
-                if f.startswith("--from="):
-                    if f.split("=", 1)[1] not in stages:
-                        errors.append(f"{where}: copies from {f.split('=', 1)[1]}, which is not a stage of this file")
-                elif f.split("=", 1)[0] not in ("--chown", "--chmod", "--link"):
-                    errors.append(f"{where}: the flag {f} is not allowed")
+            # exact sources and destinations: a COPY to /etc/pip.conf, ~/.config/pip, site-packages or a .pth file would configure
+            # pip or Python without a single ENV
+            words = args.split()
+            stage = flags[0].split("=", 1)[1] if len(flags) == 1 and flags[0].startswith("--from=") else None
+            allowed = DOCKERFILE_COPY.get(words[-1]) if len(words) >= 2 else None
+            if (len(flags) > (stage is not None) or not allowed or allowed[0] != stage or not set(words[:-1]) <= allowed[1]
+                    or (stage is not None and stage not in stages)):
+                errors.append(f"{where}: not on the COPY allowlist (exact sources and destinations: DOCKERFILE_COPY)")
         elif kw == "RUN":
             for f in flags:
-                if not (f.startswith("--mount=") and "type=cache" in f and "from=" not in f):
-                    errors.append(f"{where}: the flag {f} is not allowed (RUN may mount only a cache, from no image)")
-            if _FETCH.search(args):
-                errors.append(f"{where}: downloads ({_FETCH.search(args).group(0)}); the image is built from the checkout and pyproject.toml only")
-            for a in _pip_installs(args):
-                if a.startswith("-"):
-                    if a not in _PIP_OPTIONS:
-                        errors.append(f"{where}: pip option {a} is not allowed")
-                elif a != ".":
-                    name = re.match(r"[A-Za-z0-9_.-]+", a)
-                    if not name or name.group(0) in (".", "") or name.group(0).lower() not in PIP_EXTRA_PACKAGES:
-                        errors.append(f"{where}: pip installs {a!r}; only the checkout (`.`, no extras) and {sorted(PIP_EXTRA_PACKAGES)}")
+                errors.append(f"{where}: the flag {f} is not allowed (RUN takes no mount, network or security flag here)")
+            if _FETCH.search(rest):
+                errors.append(f"{where}: downloads ({_FETCH.search(rest).group(0)}); the image is built from the checkout and pyproject.toml only")
+            if body is None:
+                errors += _run_errors(where, args)
         if kw == "HEALTHCHECK":
             for url in re.findall(r"(?i)[a-z][a-z0-9+.-]*://[^'\"\s]*", rest):
                 if not url.startswith("http://127.0.0.1"):
@@ -298,31 +455,132 @@ def _compose_doc(path: Path) -> dict:
     return yaml.load(path.read_text(encoding="utf-8"), Loader=_Loader) or {}  # noqa: S506 - a SafeLoader subclass
 
 
+#: the top-level keys a compose file of deploy/apps may have (and `x-*` extension fields). Refused, among others: `include` (other
+#: compose files), `models` (Docker Model Runner pulls an OCI artifact from any registry), `configs`/`secrets` (files from anywhere).
+COMPOSE_TOP_KEYS = {"services", "volumes", "networks", "name"}
+#: the keys a service may have. Refused, among others: `provider` (Compose runs a provider plugin binary on the host), `models`.
+COMPOSE_SERVICE_KEYS = {"build", "cap_drop", "command", "depends_on", "entrypoint", "env_file", "environment", "extends", "extra_hosts",
+                        "healthcheck", "image", "logging", "mem_limit", "networks", "ports", "profiles", "read_only", "restart",
+                        "security_opt", "user", "volumes"}
+#: top-level keys no YAML file under deploy/apps may have, compose file or not (any of them can be given to compose with -f)
+_COMPOSE_INPUT_KEYS = {"include", "models", "configs", "secrets"}
+
+
 def _compose_structure(f: Path, deploy: Path) -> list[str]:
-    """Compose features that bring in other files, images or build inputs than the ones checked here: refused."""
+    """Compose features that bring in other files, images, models, plugins or build inputs than the ones checked here: refused.
+    A file is read as compose when it has `services` or its name starts with `compose`; every YAML file is checked for the keys
+    of _COMPOSE_INPUT_KEYS."""
     rel, doc, errors = f.relative_to(ROOT), _compose_doc(f), []
-    if "include" in doc:
-        errors.append(f"{rel}: top-level include: brings in compose files this check does not read")
+    if not isinstance(doc, dict):
+        return [f"{rel}: not a YAML mapping"]
+    for key in sorted(set(map(str, doc)) & _COMPOSE_INPUT_KEYS):
+        errors.append(f"{rel}: top-level {key}: brings in inputs this check does not read")
+    if "services" in doc or f.name.lower().startswith("compose"):
+        for key in sorted(map(str, doc)):
+            if key not in COMPOSE_TOP_KEYS | _COMPOSE_INPUT_KEYS and not key.startswith("x-"):
+                errors.append(f"{rel}: top-level {key} is not on the compose allowlist {sorted(COMPOSE_TOP_KEYS)}")
     for name, svc in (doc.get("services") or {}).items():
         if not isinstance(svc, dict):
             continue
+        for key in sorted(set(map(str, svc)) - COMPOSE_SERVICE_KEYS):
+            errors.append(f"{rel}: service {name} key {key} is not on the compose allowlist")
         ext = svc.get("extends")
         if isinstance(ext, dict) and ext.get("file"):
             target = (f.parent / str(ext["file"])).resolve()
             if target.parent != deploy.resolve() or target.suffix not in (".yml", ".yaml"):
                 errors.append(f"{rel}: service {name} extends {ext['file']}, which is not a compose file of deploy/apps")
-        build = svc.get("build")
-        if isinstance(build, dict):
-            for key in ("additional_contexts", "dockerfile_inline", "ssh", "secrets"):
-                if key in build:
-                    errors.append(f"{rel}: service {name} build.{key} is not allowed")
-            if build.get("dockerfile") not in (None, "Dockerfile.suite"):
-                errors.append(f"{rel}: service {name} builds {build['dockerfile']}; the suite images are built from Dockerfile.suite only")
-        context = str((build.get("context") if isinstance(build, dict) else build) or "") if build else ""
-        if context and not _URL.search(context) and not context.startswith("/"):
-            target = (f.parent / context).resolve()
-            if target != ROOT.resolve() and ROOT.resolve() not in target.parents:
-                errors.append(f"{rel}: service {name} builds from {context}, outside this repository")
+        if svc.get("build") is not None:
+            errors += _compose_build(rel, f, name, svc["build"])
+    return errors
+
+
+#: the keys a compose `build:` may have. Anything else is refused: cache_from/cache_to (an imported cache can substitute
+#: layers), additional_contexts, dockerfile_inline, ssh, secrets, network, extra_hosts, target, ...
+COMPOSE_BUILD_KEYS = {"context", "dockerfile", "args"}
+#: the two builds deploy/apps may run. A `dockerfile:` key names Dockerfile.suite, from the repository root, with at most the
+#: build argument SUITE. Without one, the only context is deploy/egress (the optional egress overlay: compose.egress.yml), whose
+#: own Dockerfile is checked by check_egress_dockerfile.
+EGRESS_CONTEXT = "deploy/egress"
+
+
+def _compose_build(rel, f: Path, name: str, build) -> list[str]:
+    where = f"{rel}: service {name}"
+    if isinstance(build, str):
+        build = {"context": build}
+    if not isinstance(build, dict):
+        return [f"{where} build: {build!r} is neither a context nor a mapping"]
+    errors = [f"{where} build.{k} is not allowed" + (" (an imported cache can substitute layers)" if k in ("cache_from", "cache_to") else "")
+              for k in sorted(set(build) - COMPOSE_BUILD_KEYS, key=str)]
+    context = str(build.get("context") or "")
+    target = (f.parent / context).resolve() if context and not _URL.search(context) and not context.startswith("/") else None
+    if target is None or (target != ROOT.resolve() and ROOT.resolve() not in target.parents):
+        return errors + [f"{where} builds from {context!r}, which is not a folder of this repository"]
+    where_to = target.relative_to(ROOT.resolve()).as_posix()
+    if "dockerfile" in build or where_to == ".":
+        if build.get("dockerfile") != "Dockerfile.suite" or where_to != ".":
+            errors.append(f"{where} builds {build.get('dockerfile', 'Dockerfile')!r} from {context!r}; a suite image is built from "
+                          f"Dockerfile.suite at the repository root only ({{context: ../.., dockerfile: Dockerfile.suite}})")
+        allowed_args = {"SUITE"}
+    elif where_to == EGRESS_CONTEXT:
+        allowed_args = set()
+    else:
+        return errors + [f"{where} builds the Dockerfile of {where_to}; the only builds are Dockerfile.suite and {EGRESS_CONTEXT}"]
+    args = build.get("args") or {}
+    if isinstance(args, list):
+        args = dict(str(a).partition("=")[::2] if "=" in str(a) else (str(a), None) for a in args)
+    if not isinstance(args, dict):
+        errors.append(f"{where} build.args is neither a mapping nor a list")
+        args = {}
+    for k, v in args.items():
+        if k not in allowed_args:
+            errors.append(f"{where} build.args.{k} is not allowed; only {sorted(allowed_args) or 'none'}")
+        elif str(v) not in _suites():
+            errors.append(f"{where} build.args.SUITE={v!r} is not a suite of agentic_os/suites.py")
+    return errors
+
+
+#: what deploy/egress/Dockerfile may do: the standard-library proxy and forwarder on a public python base, one unprivileged user
+_EGRESS_INSTRUCTIONS = {"FROM", "RUN", "COPY", "USER", "EXPOSE", "HEALTHCHECK", "ENTRYPOINT", "CMD"}
+_EGRESS_RUN = re.compile(r"useradd --uid [0-9]+ --no-create-home --shell /usr/sbin/nologin [a-z][a-z0-9-]*")
+
+
+def check_egress_dockerfile() -> list[str]:
+    """The Dockerfile of the egress overlay's build, held to the same reading as Dockerfile.suite and a smaller allowlist."""
+    path = ROOT / EGRESS_CONTEXT / "Dockerfile"
+    name = f"{EGRESS_CONTEXT}/Dockerfile"
+    if not path.is_file() or path.is_symlink():
+        return [f"{name}: missing or not a regular file"]
+    text = _raw_text(path)
+    errors = _characters(text, name)
+    for m in re.finditer(r"(?im)^[ ]*#[ ]*(syntax|escape|check)[ ]*=.*$", text):
+        errors.append(f"{name}: parser directive {m.group(0).strip()!r} is not allowed")
+    instructions, parse_errors = _instructions(text, name)
+    errors += parse_errors
+    froms = 0
+    for kw, rest, body in instructions:
+        where = f"{name}: {kw} {rest[:80]}".rstrip()
+        flags, args = _flags(rest)
+        if kw not in _EGRESS_INSTRUCTIONS:
+            errors.append(f"{where}: the instruction {kw} is not allowed here; only {sorted(_EGRESS_INSTRUCTIONS)}")
+        elif not rest or body is not None:
+            errors.append(f"{where}: {kw} without arguments, or with a heredoc")
+        elif kw == "FROM":
+            froms += 1
+            if flags or not re.fullmatch(r"python:[0-9]+\.[0-9]+-slim@sha256:[0-9a-f]{64}", args):
+                errors.append(f"{where}: the base is the public python slim image, pinned by its digest (python:N.M-slim@sha256:...)")
+        elif kw == "RUN" and (flags or not all(_EGRESS_RUN.fullmatch(re.sub(r" +", " ", s).strip()) for s in re.split(r" *&& *", args))):
+            errors.append(f"{where}: not on the RUN allowlist of the egress image (create its unprivileged user only)")
+        elif kw == "COPY" and (flags or not all(re.fullmatch(r"[A-Za-z0-9_.-]+", w) and (path.parent / w).is_file()
+                                                for w in args.split()[:-1])):
+            errors.append(f"{where}: copies only files of {EGRESS_CONTEXT}, without flags")
+        if kw == "HEALTHCHECK":
+            for url in re.findall(r"(?i)[a-z][a-z0-9+.-]*://[^'\"\s]*", rest):
+                if not url.startswith("http://127.0.0.1"):
+                    errors.append(f"{where}: the health check calls {url}; only 127.0.0.1")
+        elif _URL.search(rest):
+            errors.append(f"{where}: names a URL or remote repository")
+    if froms != 1:
+        errors.append(f"{name}: exactly one FROM")
     return errors
 
 
@@ -330,7 +588,10 @@ def check_deploy() -> list[str]:
     errors = []
     deploy = ROOT / "deploy" / "apps"
     allowed = first_party_image_names() | IMAGE_NAME_PLACEHOLDERS
-    for f in sorted([*deploy.glob("*.yml"), *deploy.glob("*.yaml")]):
+    # every YAML file under deploy/apps, in any folder and any case of its suffix (a compose file can be named with -f)
+    yamls = [p for p in deploy.rglob("*") if p.suffix.lower() in (".yml", ".yaml") and p.is_file() and not p.is_symlink()
+             and p.relative_to(deploy).parts[0] != ".suite"]
+    for f in sorted(yamls):
         errors += _compose_structure(f, deploy)
         for svc in _compose_services(f):
             image = str(svc.get("image") or "")
@@ -340,11 +601,13 @@ def check_deploy() -> list[str]:
             context = str((build.get("context") if isinstance(build, dict) else build) or "") if build else ""
             if build and (not context or _URL.search(context) or context.startswith("/")):
                 errors.append(f"{f.relative_to(ROOT)}: builds from {context!r}; a build context is a relative path in this repository")
+    if (ROOT / EGRESS_CONTEXT).exists():
+        errors += check_egress_dockerfile()          # the only other build deploy/apps may run (compose.egress.yml)
     for p in sorted(deploy.rglob("*")):
         if p.is_symlink():
             errors.append(f"{p.relative_to(ROOT)}: a symbolic link under deploy/apps (its target is not checked)")
     for f in sorted(p for p in deploy.rglob("*") if p.is_file() and not p.is_symlink()):
-        if ".suite" in f.parts or "__pycache__" in f.parts:
+        if f.relative_to(deploy).parts[0] == ".suite" or "__pycache__" in f.parts:     # the git-ignored state folder only
             continue
         raw = f.read_bytes()
         if b"\0" in raw[:4096]:
