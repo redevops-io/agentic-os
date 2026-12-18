@@ -19,6 +19,8 @@ PREFIX = "/api/projects/{project_id}"
 
 PROJECTS_ROUTE_POLICIES = {
     "POST /api/apps/{provider}/connect": P("projects.connect_app", "human_only", rationale="connecting an external app is a person's decision"),
+    "POST /api/apps/{provider}/disconnect": P("projects.disconnect_app", "authority_required", rationale="deletes an app's stored credential; it only narrows what the system can reach (desktop: the validated launch session)"),
+    "POST /api/apps/{provider}/check": P("projects.check_app", "authority_required", rationale="checks a stored credential with its app again; nothing changes there"),
     "POST /api/apps/{provider}/connect/start": P("projects.connect_app_start", "human_only", rationale="starts an external authorization a person completes"),
     "POST /api/outcomes": P("projects.record_outcome", "authority_required"),
     "POST /api/sidekick": P("projects.sidekick", "authority_required"),
@@ -61,4 +63,10 @@ AGENT_GATEWAY_ROUTE_POLICIES = {
     "POST /api/agent-gateway/mcp": P(
         "projects.agent_gateway_mcp", "read_only",
         rationale="the gateway's MCP endpoint: every method goes through the same bearer check, permission check, egress policy and audit as the REST route, and only read capabilities are registered"),
+    "POST /api/agent-gateway/mcp-http": P(
+        "projects.agent_gateway_mcp_http", "read_only",
+        rationale="MCP over Streamable HTTP for standard MCP clients (agent_gateway/protocols/streamable.py): every message goes through the same bearer check, permission check, egress policy and audit as the REST route"),
+    "DELETE /api/agent-gateway/mcp-http": P(
+        "projects.agent_gateway_mcp_http_end", "read_only",
+        rationale="a client ending its Streamable-HTTP session; no session is kept, the route answers 405 and changes nothing"),
 }

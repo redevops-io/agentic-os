@@ -99,4 +99,43 @@ button.danger.armed[aria-disabled="true"] { cursor: progress; }
 .agent-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .agent-row .agent-name { flex: 1 1 60%; }
 .agent-row .note { margin: 0; flex: 1 1 100%; }
-#agent-result-config { white-space: pre-wrap; overflow-wrap: anywhere; }
+#agent-result-config, #agent-result-setups pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-setup h4 { margin: 14px 0 4px; }
+.agent-advanced { margin-top: 14px; }
+.agent-advanced summary { cursor: pointer; }
+
+/* Apps view, Mac App Store build: the connected-client rows (address, status, save, open) */
+.linked-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.linked-row .linked-label { flex: 1 1 100%; }
+.linked-row input[type="url"] { font: inherit; flex: 1 1 16em; min-width: 0; padding: 6px 8px; }
+.linked-row button { margin: 0; }
+.linked-row .linked-state { flex: 1 1 100%; font-size: 13px; color: var(--muted); }
+.linked-row .linked-state.state-up { color: var(--ok); }
+.linked-row .linked-state.state-down, .linked-row .linked-state.state-error { color: var(--danger); }
+#linked-error { border: 2px solid var(--danger); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
+
+/* Folders view, Mac App Store build: the folders the sandboxed app may read (path as selectable text, state, remove) */
+.folder-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.folder-row input[type="text"] { flex: 1 1 16em; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
+.folder-row button { margin: 0; }
+.folder-row .folder-state { flex: 1 1 100%; font-size: 13px; color: var(--muted); }
+.folder-row .folder-state.state-ok { color: var(--ok); }
+.folder-row .folder-state.state-unavailable { color: var(--danger); }
+#folders-error { border: 2px solid var(--danger); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
+#folders-list { margin-top: 8px; }
+
+/* Model view, Mac App Store build: the model that answers Sidekick (rows with Test / Remove, the kinds of content, the address form) */
+.model-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.model-row .model-name { flex: 1 1 60%; font-weight: 600; }
+.model-row .model-facts, .model-row .model-result { flex: 1 1 100%; font-size: 13px; color: var(--muted); }
+.model-row .model-result.state-up { color: var(--ok); }
+.model-row .model-result.state-down { color: var(--danger); }
+.model-row button { margin: 0; }
+.model-cats { border: 1px solid var(--line); border-radius: 8px; margin: 12px 0; padding: 6px 12px 10px; }
+.model-cats legend { font-size: 13px; color: var(--muted); padding: 0 4px; }
+.model-cats label { display: block; padding: 2px 0; }
+.model-form { display: grid; grid-template-columns: max-content 1fr; gap: 8px 10px; align-items: center; margin: 12px 0; }
+.model-form input[type="url"], .model-form input[type="text"], .model-form input[type="password"] { font: inherit; min-width: 0; padding: 6px 8px; }
+.model-form .note, .model-form .model-outside, .model-form button { grid-column: 1 / -1; }
+.model-form button { justify-self: start; }
+#model-error { border: 2px solid var(--danger); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }

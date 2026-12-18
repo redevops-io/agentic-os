@@ -47,6 +47,7 @@ dl.facts dd{margin:0;overflow-wrap:anywhere}
 .slot small{display:block;font-weight:400;margin-top:.125rem}
 .slot-tag{display:inline-block;font-size:.75rem;font-weight:700;padding:0 .4rem;margin-bottom:.25rem;border:1px solid currentColor;border-radius:4px}
 .slot-text{display:block;white-space:pre-wrap}
+.legal-text{margin:.25rem 0 .75rem;overflow-wrap:anywhere;white-space:pre-wrap}
 .slot.draft{border-color:var(--bad-ink);background:var(--bad-wash);color:var(--ink)}
 .slot.draft .slot-tag{color:var(--bad-ink)}
 .slot.filled{border-style:solid;border-color:var(--ok-ink);background:var(--ok-wash);color:var(--ink)}

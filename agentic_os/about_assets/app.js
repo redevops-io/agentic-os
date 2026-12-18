@@ -14,6 +14,10 @@
     "LEGAL.SOURCE_OFFER": "Offer"
   };
   var LEGAL_ORDER = ["LEGAL.COPYRIGHT_LINE", "LEGAL.LICENCE_STATEMENT", "LEGAL.NO_WARRANTY", "LEGAL.SECTION13_NOTICE"];
+  // The Mac App Store build serves the next line with its own name, bundle identifier, version and build number (agentic_os/about_ui.py,
+  // from the app's Info.plist): the record is shared with the default build, so those facts come from here, and the default build's
+  // release line, candidate build mode and launcher binary are not shown. null in every other build.
+  var STORE = null;
 
   var $ = function (id) { return document.getElementById(id); };
   var doc = null;                          // the parsed record
@@ -105,31 +109,38 @@
 
   function render() {
     var p = doc.product, b = doc.build || {}, src = b.source || {};
+    var name = STORE ? STORE.name : p.name, version = STORE ? STORE.version : p.version;
     var s = $("state");
     clear(s);
     s.setAttribute("role", "status");
     $("content").hidden = false;
-    $("brand-name").textContent = p.name;
-    $("foot-line").textContent = p.name + " " + p.version + ", release line " + p.release_line + ".";
-    document.title = "About and licences - " + p.name;
+    $("brand-name").textContent = name;
+    $("foot-line").textContent = STORE ? name + (version ? " " + version : "") + "." : p.name + " " + p.version + ", release line " + p.release_line + ".";
+    document.title = "About and licences - " + name;
 
     var dl = $("facts");
     clear(dl);
-    fact(dl, "Product", p.name);
-    var ver = el("dd", { text: p.version });
-    dl.appendChild(el("dt", { text: "Version" }));
-    dl.appendChild(ver);
-    dl.appendChild(el("dt", { text: "Release line" }));
-    var rl = el("dd", { text: p.release_line });
-    if (b.mode === "private-candidate") { rl.appendChild(el("span", { "class": "tag", text: "private candidate" })); }
-    dl.appendChild(rl);
-    fact(dl, "Bundle identifier", p.bundle_identifier, true);
+    fact(dl, "Product", name);
+    if (version) {
+      var ver = el("dd", { text: version });
+      dl.appendChild(el("dt", { text: "Version" }));
+      dl.appendChild(ver);
+    }
+    if (STORE) {
+      if (STORE.build) { fact(dl, "Build", STORE.build); }
+    } else {
+      dl.appendChild(el("dt", { text: "Release line" }));
+      var rl = el("dd", { text: p.release_line });
+      if (b.mode === "private-candidate") { rl.appendChild(el("span", { "class": "tag", text: "private candidate" })); }
+      dl.appendChild(rl);
+    }
+    if (STORE ? STORE.bundle_identifier : true) { fact(dl, "Bundle identifier", STORE ? STORE.bundle_identifier : p.bundle_identifier, true); }
     fact(dl, "Source commit", src.commit + (src.dirty_files ? " (" + src.dirty_files + " changed files at build time)" : " (clean)"), true);
     fact(dl, "Source tree", src.tree, true);
     fact(dl, "Source commit time", src.commit_time_utc + " (UTC)");
     fact(dl, "Platform", b.platform);
     fact(dl, "Local service (sidecar)", p.sidecar.binary + ", Python package " + p.sidecar.python_package + " " + p.sidecar.python_package_version);
-    fact(dl, "Launcher", p.launcher.binary + " " + p.launcher.version);
+    if (!STORE) { fact(dl, "Launcher", p.launcher.binary + " " + p.launcher.version); }
     var ui = b.ui_bundle || { id: "none", files: [] };
     fact(dl, "Projects UI bundle", ui.id, true);
     if (ui.pin) {
@@ -142,14 +153,22 @@
     renderFiles();
     renderComponents("");
     $("filter").value = "";
-    document.title = "About and licences - " + p.name + " " + p.version;
+    document.title = "About and licences - " + name + (version ? " " + version : "");
   }
 
   // One block per slot. The text of the record is the FINAL display text (the build tool puts the label of an unverified draft inside
   // it), shown verbatim as text; the visible state tag comes from the record too. Only the state approved-verified gets the "approved"
   // look: anything else (pending, unverified draft, an unknown state) keeps the dashed border and its tag.
+  // The Mac App Store build shows an approved text as plain legal text under a plain heading: the state tag and the slot id are
+  // release-checking aids of the default build, not words for a person reading the Store app's About page. A text that is NOT
+  // approved keeps its tag there too, so a missing approval stays visible (and fails the Store build's checks).
   function slotBlock(id, slot) {
     var approved = slot.state === "approved-verified";
+    if (STORE && approved) {
+      var p = el("div", { "class": "legal-text", "data-slot": id, "data-state": "approved-verified", lang: "en" });
+      p.appendChild(el("span", { "class": "slot-text", text: slot.text }));
+      return p;
+    }
     var draft = slot.state === "unverified-draft";
     var box = el("div", { "class": "slot" + (approved ? " filled" : "") + (draft ? " draft" : ""), "data-slot": id, "data-state": String(slot.state).slice(0, 24) });
     var tag = typeof slot.tag === "string" && slot.tag ? slot.tag : (approved ? "Approved text, signature verified" : "Pending a decision");
@@ -157,8 +176,13 @@
     var t = el("span", { "class": "slot-text", text: slot.text });
     if (approved) { t.setAttribute("lang", "en"); }
     box.appendChild(t);
-    box.appendChild(el("small", { text: "Slot " + id + "." }));
+    if (!STORE) { box.appendChild(el("small", { text: "Slot " + id + "." })); }
     return box;
+  }
+
+  // The heading above a slot: a plain h3 in the Store build, the default build's label otherwise.
+  function slotLabel(id) {
+    return STORE ? el("h3", { "class": "legal-head", text: SLOT_LABELS[id] }) : el("span", { "class": "slot-label", text: SLOT_LABELS[id] });
   }
 
   function renderLegal() {
@@ -168,7 +192,7 @@
     LEGAL_ORDER.forEach(function (id) {
       var s = slots[id];
       if (!s || s.state === "not-applicable") { return; }
-      root.appendChild(el("span", { "class": "slot-label", text: SLOT_LABELS[id] }));
+      root.appendChild(slotLabel(id));
       root.appendChild(slotBlock(id, s));
     });
   }
@@ -177,11 +201,11 @@
     var root = $("source");
     clear(root);
     if (doc.source_access && doc.source_access.state === "not-published") {
-      root.appendChild(el("p", { text: "Source access for this build is not published yet (private candidate)." }));
+      root.appendChild(el("p", { text: STORE ? "Source access for this build is not published yet." : "Source access for this build is not published yet (private candidate)." }));
     }
     var s = doc.legal.slots["LEGAL.SOURCE_OFFER"];
     if (s && s.state !== "not-applicable") {
-      root.appendChild(el("span", { "class": "slot-label", text: SLOT_LABELS["LEGAL.SOURCE_OFFER"] }));
+      root.appendChild(slotLabel("LEGAL.SOURCE_OFFER"));
       root.appendChild(slotBlock("LEGAL.SOURCE_OFFER", s));
     }
   }
@@ -374,6 +398,7 @@
     // The skip link moves focus itself (no fragment navigation: the browser would re-apply the fragment focus later, after the
     // page content has rendered, and steal focus from whatever the person has reached by then).
     document.querySelector(".skip").addEventListener("click", function (e) { e.preventDefault(); main.focus(); });
+    if (STORE) { $("brand-name").textContent = STORE.name; $("foot-line").textContent = STORE.name + "."; }
     load();
   });
 })();

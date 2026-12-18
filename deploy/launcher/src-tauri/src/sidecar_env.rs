@@ -83,9 +83,20 @@ pub fn injects_code(name: &str) -> bool {
 /// granted '*' run every capability; the runtime also refuses to start with it in a packaged build or the production profile.
 pub const NEVER_FORWARDED: &[&str] = &["AGENTIC_OS_DEV_WILDCARD_GRANTS"];
 
-/// A name the sidecar never receives: code-injection variables and the development-only switches.
+/// Settings of the Mac App Store build only. The Store launcher (feature `mas`) passes them; every other build never does, whatever
+/// lists them, so a session variable cannot open the stable agent port in the Developer ID, Windows or Linux app (they connect
+/// agents through their token file), nor mark their sidecar as the Store distribution (AGENTIC_OS_DISTRIBUTION: the Store sidecar
+/// sets it itself, in its PyInstaller runtime hook). The generated list leaves them out (scripts/generate_sidecar_env_names.py STORE_ONLY).
+pub const STORE_ONLY: &[&str] = &["AGENTIC_OS_AGENT_PORTS", "AGENTIC_OS_DISTRIBUTION"];
+
+fn store_only(name: &str) -> bool {
+    STORE_ONLY.iter().any(|n| n.eq_ignore_ascii_case(name.trim()))
+}
+
+/// A name the sidecar never receives: code-injection variables, the development-only switches, and outside the Store build the
+/// Store-only settings.
 pub fn never_forwarded(name: &str) -> bool {
-    injects_code(name) || NEVER_FORWARDED.iter().any(|n| n.eq_ignore_ascii_case(name.trim()))
+    injects_code(name) || NEVER_FORWARDED.iter().any(|n| n.eq_ignore_ascii_case(name.trim())) || (!cfg!(feature = "mas") && store_only(name))
 }
 
 fn split_names(value: &OsStr) -> Vec<String> {
@@ -113,7 +124,8 @@ where
 {
     let parent: Vec<(OsString, OsString)> = parent.into_iter().collect();
     let mut named: HashSet<String> = HashSet::new();
-    for n in BASE_NAMES.iter().chain(PLATFORM_NAMES).chain(NETWORK_NAMES).copied().chain(runtime_names()) {
+    let store = if cfg!(feature = "mas") { STORE_ONLY } else { &[] };
+    for n in BASE_NAMES.iter().chain(PLATFORM_NAMES).chain(NETWORK_NAMES).chain(store).copied().chain(runtime_names()) {
         named.insert(n.to_ascii_uppercase());
     }
     let add = |n: &str, named: &mut HashSet<String>| {
@@ -303,6 +315,29 @@ mod tests {
         ] {
             let env = as_map(sidecar_environment(parent(&extra)));
             assert!(!env.keys().any(|k| k.eq_ignore_ascii_case(name)), "{name} reached the sidecar via {extra:?}");
+        }
+    }
+
+    /// The stable agent port setting reaches the sidecar in the Store build only (review F6 of #1154), by any route that adds names.
+    #[test]
+    fn the_agent_port_setting_passes_in_the_store_build_only() {
+        let name = "AGENTIC_OS_AGENT_PORTS";
+        assert!(!runtime_names().any(|n| n.eq_ignore_ascii_case(name)), "the generated list must not hold {name}");
+        for extra in [vec![(name, "50001")], vec![(SETTING, name), (name, "50001")], vec![("AGENTIC_OS_CHILD_ENV_TOOL", name), (name, "50001")]] {
+            let env = as_map(sidecar_environment(parent(&extra)));
+            assert_eq!(env.get(name).is_some(), cfg!(feature = "mas"), "{name} via {extra:?}");
+        }
+    }
+
+    /// The distribution marker reaches the sidecar in the Store build only, by any route that adds names: a session variable cannot
+    /// mark another build's sidecar as the Store distribution.
+    #[test]
+    fn the_distribution_marker_passes_in_the_store_build_only() {
+        let name = "AGENTIC_OS_DISTRIBUTION";
+        assert!(!runtime_names().any(|n| n.eq_ignore_ascii_case(name)), "the generated list must not hold {name}");
+        for extra in [vec![(name, "mas")], vec![(SETTING, name), (name, "mas")], vec![("AGENTIC_OS_CHILD_ENV_TOOL", name), (name, "mas")]] {
+            let env = as_map(sidecar_environment(parent(&extra)));
+            assert_eq!(env.get(name).is_some(), cfg!(feature = "mas"), "{name} via {extra:?}");
         }
     }
 

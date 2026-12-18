@@ -1,0 +1,236 @@
+"""The Mac App Store build's credential store (agentic_os/desktop_credentials.py): the launcher's key record on stdin opens an
+EncryptedFileSecretStore behind a ProductionCredentialBroker in the app's container; the internal put/get/has/delete/names API.
+
+No Keychain is touched here: the launcher's Keychain item is tested with a fake in its own Rust tests (src/credentials_key.rs)."""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from agentic_os import desktop_credentials as dc
+from agentic_os import desktop_folder_grants as dfg
+
+REPO = Path(__file__).resolve().parents[1]
+KEY = bytes(range(1, 33))
+OTHER = bytes(range(101, 133))
+
+
+def enc(key: bytes) -> str:
+    return base64.urlsafe_b64encode(key).decode().rstrip("=")
+
+
+def record(key: bytes) -> bytes:
+    return json.dumps({"credentials_key": enc(key)}).encode()
+
+
+@pytest.fixture
+def store(tmp_path):
+    c = dc.DesktopCredentials(str(tmp_path / "credentials"))
+    assert c.open(KEY)
+    return c
+
+
+# ---------------------------------------------------------------------------------------------------------------------- the record
+def test_only_the_exact_record_shape_gives_a_key():
+    assert dc.parse_record(record(KEY)) == KEY
+    for bad in (b"", b"not json", b"[]", json.dumps({"credentials_key": enc(KEY), "x": 1}).encode(),
+                json.dumps({"credentials_key": enc(KEY[:16])}).encode(), json.dumps({"credentials_key": enc(bytes(32))}).encode(),
+                json.dumps({"credentials_key": enc(KEY) + "="}).encode(), json.dumps({"credentials_key": 5}).encode(),
+                json.dumps({"credentials_key": base64.b64encode(bytes([0xfb]) * 32).decode()}).encode(),   # standard alphabet / padding
+                json.dumps({"folder_grants": []}).encode(), b"x" * (dc.MAX_LINE + 1)):
+        assert dc.parse_record(bad) is None, bad
+
+
+def test_feed_consumes_key_records_only_and_opens_the_store_once(tmp_path):
+    c = dc.DesktopCredentials(str(tmp_path / "c"))
+    assert dc.feed(json.dumps({"folder_grants": ["/a"]}).encode() + b"\n", c) is False        # not ours: the caller hands it on
+    assert dc.feed(b"garbage\n", c) is False
+    assert dc.feed(json.dumps({"credentials_key": "short"}).encode(), c) is True              # meant as a key, refused, not handed on
+    assert not c.available
+    assert dc.feed(record(KEY) + b"\n", c) is True and c.available
+    assert dc.feed(record(OTHER), c) is True                                                  # a second, different key changes nothing
+    c.put("model/a", "value-1")
+    assert c.get("model/a") == "value-1"
+    assert c.open(KEY) is True and c.open(OTHER) is False
+
+
+# ---------------------------------------------------------------------------------------------------------------------- the store
+def test_nothing_works_before_the_key_arrives_and_the_words_name_no_secret(tmp_path):
+    c = dc.DesktopCredentials(str(tmp_path / "c"))
+    assert c.state() == {"available": False}
+    for call in (lambda: c.put("a", "v"), lambda: c.get("a"), lambda: c.has("a"), lambda: c.delete("a"), c.names, c.broker):
+        with pytest.raises(dc.CredentialsUnavailable) as e:
+            call()
+        assert "Keychain" in str(e.value)
+    assert not (tmp_path / "c").exists()
+
+
+def test_put_get_has_delete_and_names(store):
+    assert store.names() == [] and store.get("model/me_1") is None and not store.has("model/me_1")
+    store.put("model/me_1", "sk-example-0001")
+    store.put("apps/slack", "xoxb-example")
+    store.put("apps/slack", "xoxb-example-2")                       # replaced
+    assert store.get("model/me_1") == "sk-example-0001" and store.get("apps/slack") == "xoxb-example-2"
+    assert store.has("apps/slack") and store.names() == ["apps/slack", "model/me_1"]
+    assert store.delete("apps/slack") is True and store.delete("apps/slack") is False
+    assert store.names() == ["model/me_1"] and store.get("apps/slack") is None
+    assert store.state() == {"available": True}
+    from agentic_os.secrets.factory import ProductionCredentialBroker
+    assert isinstance(store.broker(), ProductionCredentialBroker) and store.broker().assurance_level == "production"
+
+
+def test_files_are_private_ciphertext_in_a_private_directory(store):
+    store.put("model/me_1", "sk-plaintext-marker-1234")
+    root = Path(store.root)
+    assert stat.S_IMODE(root.stat().st_mode) == 0o700
+    f = root / "app" / "model" / "me_1.enc"
+    assert stat.S_IMODE(f.stat().st_mode) == 0o600
+    raw = f.read_bytes()
+    assert b"sk-plaintext-marker" not in raw and b"1234" not in raw and len(raw) > 12 + 16
+
+
+def test_a_different_key_reads_nothing_and_a_new_value_can_be_entered(tmp_path):
+    a = dc.DesktopCredentials(str(tmp_path / "c"))
+    a.open(KEY)
+    a.put("model/me_1", "sk-one")
+    b = dc.DesktopCredentials(str(tmp_path / "c"))                 # for example: the Keychain item was lost, a new key was made
+    b.open(OTHER)
+    assert b.has("model/me_1") and b.get("model/me_1") is None
+    b.put("model/me_1", "sk-two")
+    assert b.get("model/me_1") == "sk-two"
+
+
+@pytest.mark.parametrize("name", ["", "A", "../x", "a/../b", "/a", "a/", ".a", "-a", "a b", "a\nb", "a/b/c/d/e", "x" * 64, None, 5])
+def test_bad_names_are_refused(store, name):
+    with pytest.raises(ValueError):
+        store.put(name, "v")
+    with pytest.raises(ValueError):
+        store.get(name)
+
+
+@pytest.mark.parametrize("value", ["", "a\x00b", "x" * (dc.MAX_VALUE + 1), b"bytes", None])
+def test_bad_values_are_refused_without_echoing_them(store, value):
+    with pytest.raises(ValueError) as e:
+        store.put("model/me_1", value)
+    assert "x" * 50 not in str(e.value) and "a\x00b" not in str(e.value)
+
+
+def test_a_symlinked_entry_is_neither_listed_nor_read(store, tmp_path):
+    store.put("model/me_1", "sk-one")
+    outside = tmp_path / "outside.enc"
+    outside.write_bytes((Path(store.root) / "app" / "model" / "me_1.enc").read_bytes())
+    os.symlink(outside, Path(store.root) / "app" / "model" / "evil.enc")
+    assert store.names() == ["model/me_1"] and store.get("model/evil") is None
+
+
+def test_the_default_place_is_beside_the_authority_directory_in_the_container():
+    home = "/Users/x/Library/Containers/io.example/Data"
+    root = dc.default_root({}, home=home, platform="darwin")
+    assert root == home + "/Library/Application Support/io.redevops.agentic-apps/credentials"
+
+
+# ---------------------------------------------------------------------------------------------------------------------- the sidecar entry
+def _entry():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_sidecar_main_credentials", REPO / "packaging" / "sidecar_main.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.parametrize("argv,action", [
+    (["serve", "--exit-on-stdin-eof", "--credentials-key-on-stdin"], "serve"),
+    (["serve", "--exit-on-stdin-eof", "--folder-grants-on-stdin", "--credentials-key-on-stdin"], "serve"),
+    (["serve", "--credentials-key-on-stdin"], "error"),
+    (["serve", "--folder-grants-on-stdin", "--credentials-key-on-stdin"], "error"),
+    (["bootstrap", "--credentials-key-on-stdin"], "error"),
+])
+def test_the_key_flag_needs_the_tether(argv, action):
+    assert _entry().parse_args(argv)[0] == action
+
+
+def _watch(monkeypatch, tmp_path, data: bytes, folder_grants: bool, credentials: bool):
+    mod = _entry()
+    g = dfg.FolderGrants(realpath=lambda p: p)
+    c = dc.DesktopCredentials(str(tmp_path / "c"))
+    monkeypatch.setattr(dfg, "GRANTS", g)
+    monkeypatch.setattr(dc, "CREDENTIALS", c)
+    r, wfd = os.pipe()
+    raised = []
+    monkeypatch.setattr(mod.signal, "raise_signal", lambda s: raised.append(s))
+    real_read = os.read
+    monkeypatch.setattr(mod.os, "read", lambda fd, n: real_read(r if fd == 0 else fd, n))
+    os.write(wfd, data)
+    os.close(wfd)
+    mod._watch_stdin(folder_grants, credentials)
+    os.close(r)
+    assert len(raised) == 1
+    return g, c
+
+
+def test_the_key_record_opens_the_store_and_never_empties_the_folder_grants(monkeypatch, tmp_path):
+    grants = json.dumps({"folder_grants": ["/a/b"]}).encode()
+    g, c = _watch(monkeypatch, tmp_path, record(KEY) + b"\n" + grants + b"\n" + record(OTHER) + b"\n", True, True)
+    assert c.available and g.roots() == ("/a/b",)
+    c.put("model/x", "v")
+    assert c.get("model/x") == "v"
+
+
+def test_without_the_flag_a_key_record_is_not_accepted(monkeypatch, tmp_path):
+    g, c = _watch(monkeypatch, tmp_path, record(KEY) + b"\n", True, False)
+    assert not c.available and g.active and g.roots() == ()          # a record the grants do not know empties them (fail closed)
+    g, c = _watch(monkeypatch, tmp_path, json.dumps({"folder_grants": ["/a"]}).encode() + b"\n", False, True)
+    assert not c.available and not g.active                          # without its flag, a grants line is not applied
+
+
+def test_a_real_process_gets_the_key_on_stdin_only(tmp_path):
+    """A separate interpreter runs the entry's own tether thread on its real fd 0 and then uses the store; the key is in no argument and in
+    no environment variable of that process."""
+    code = (
+        "import sys, os, threading, time\n"
+        f"sys.path.insert(0, {str(REPO)!r})\n"
+        "from agentic_os import desktop_credentials as dc\n"
+        f"dc.CREDENTIALS = dc.DesktopCredentials({str(tmp_path / 'c')!r})\n"
+        "import runpy, signal\n"
+        "mod = runpy.run_path(sys.argv[1], run_name='_entry')\n"
+        "def stop(*a):\n"
+        "    dc.CREDENTIALS.put('model/x', 'v1'); print('available', dc.CREDENTIALS.available, dc.CREDENTIALS.get('model/x'), flush=True); os._exit(0)\n"
+        "signal.signal(signal.SIGTERM, stop)\n"
+        "t = threading.Thread(target=mod['_watch_stdin'], args=(False, True), daemon=True)\n"
+        "t.start(); t.join(10); time.sleep(5)\n"
+    )
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "LANG": "C"}
+    p = subprocess.Popen([sys.executable, "-I", "-c", code, str(REPO / "packaging" / "sidecar_main.py")], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=tmp_path)
+    out, err = p.communicate(record(KEY) + b"\n", timeout=60)
+    assert out.decode().split() == ["available", "True", "v1"], (out, err)
+    assert enc(KEY).encode() not in err
+
+
+# ---------------------------------------------------------------------------------------------------------------------- the launcher
+def test_the_launcher_sends_the_key_first_and_only_in_the_mac_app_store_flavour():
+    rs = (REPO / "deploy" / "launcher" / "src-tauri" / "src" / "main.rs").read_text(encoding="utf-8")
+    assert rs.count('"--credentials-key-on-stdin"') == 1
+    assert '#[cfg(feature = "mas")]\n    cmd.arg("--credentials-key-on-stdin");' in rs
+    start = rs.split("async fn start_native")[1].split("async fn stop_native")[0]
+    key_at = start.index("key.record_line()")
+    assert '#[cfg(feature = "mas")]\n    if let Ok(key) = credentials_master_key(&app) {' in start
+    assert key_at < start.index("folder_grants::Grants>().record()")
+    helper = rs.split("fn credentials_master_key")[1].split("\n}\n")[0]
+    assert "credentials_key::KeychainItem" in helper and "Cache" in helper
+    assert '#[cfg(any(feature = "mas", test))]\nmod credentials_key;' in rs
+    key_rs = (REPO / "deploy" / "launcher" / "src-tauri" / "src" / "credentials_key.rs").read_text(encoding="utf-8").split("#[cfg(test)]")[0]
+    keychain = key_rs.split("mod keychain {")[1]
+    assert '#[cfg(feature = "mas")]\nmod keychain {' in key_rs
+    assert "SecItemCopyMatching" in keychain and "SecItemAdd" in keychain and '#[link(name = "Security", kind = "framework")]' in keychain
+    # never through the `security` command, a file, the environment, a log or the page
+    for word in ("Command", "std::env", "set_var", "std::fs", "println!", "eprintln!", "tauri::command"):
+        assert word not in key_rs, word
+    assert "kSecAttrSynchronizable" not in key_rs and "kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly" in keychain

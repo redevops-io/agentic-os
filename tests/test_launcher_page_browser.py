@@ -8,7 +8,11 @@ webview's initialization script, which is not subject to the page CSP), loads th
   * the About / Legal view works from the keyboard against the fixture build record;
   * inline script, eval, inline handlers, inline style, form posts, base-tag injection, framing and requests to
     any other origin are blocked, and the "other origin" server sees zero requests;
-  * axe-core: 0 violations at 560x640 and at a narrow width, light and dark, main, About, AI agents and Apps views.
+  * axe-core: 0 violations at 560x640 and at a narrow width, light and dark, main, About, AI agents and Apps views;
+  * the Mac App Store flavour (the stub answers `flavour` with "mas"): no Docker control and no Docker command, and the
+    connected-client Apps view (addresses, status as text, save and open through the launcher), and the Folders view (paths as
+    text, add through the launcher's panel, remove by id), axe included; it shows the Store name "rAIls Apps" and no candidate
+    or Docker wording.
 
 WHAT THIS PROXY CANNOT SHOW (UNVERIFIED until the native GUI acceptance run): the real WKWebView (macOS) and
 WebView2 (Windows); the `tauri://localhost` / `http://tauri.localhost` origins; the `ipc:` custom-protocol fetch
@@ -17,7 +21,7 @@ script-src, which is simulated by the second header variant below); Tauri's inje
 
 Runs only with RDO_BROWSER_TESTS=1 and when Playwright and a Chromium are available (otherwise skipped).
 axe-core is read from the path in RDO_AXE_JS (axe.min.js); the axe test is skipped without it. Passing versions: 4.10.3 (the version the
-acceptance workflows install) and 4.11.3, 106 passed with each (2026-11-29). The test reads whichever axe.min.js it is given and does not
+acceptance workflows install) and 4.11.3, 106 passed with each (2026-11-29); 4.14.0, 120 passed with the mas-flavour tests and 128 with the Folders view (2026-12-16). The test reads whichever axe.min.js it is given and does not
 enforce a version.
 CI DOES NOT RUN THIS MODULE: no workflow sets RDO_BROWSER_TESTS or RDO_AXE_JS, so every test here is skipped in CI. The acceptance
 workflows run a separate Node/Playwright runner (packaging/acceptance/ui_workflow.mjs). Run this module locally before a launcher change.
@@ -30,6 +34,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import threading
 from pathlib import Path
 
@@ -119,6 +124,9 @@ STUB = """
   window.__viol = [];
   document.addEventListener("securitypolicyviolation", (e) =>
     window.__viol.push({directive: e.violatedDirective, blocked: e.blockedURI, effective: e.effectiveDirective}));
+  window.__modelView = () => ({ok: true, credentials: {available: true}, serving: (fixture.modelEndpoints[0] || {}).id || null,
+    endpoints: fixture.modelEndpoints, categories: {question: "the words you type to Sidekick", context: "entries from Your context",
+    knowledge: "passages from documents you registered", app_state: "records and figures from your applications"}});
   window.__TAURI__ = { core: { invoke: (name, args) => {
     window.__calls.push({name, args: args || {}});
     const mode = fixture.mode;
@@ -128,6 +136,7 @@ STUB = """
       case "open_ui": return Promise.resolve(null);
       case "stop_native": return Promise.resolve("Stopped.");
       case "legacy_service_warning": return Promise.resolve(null);
+      case "flavour": return Promise.resolve(fixture.flavour || "default");
       case "docker_available": return Promise.resolve(true);
       case "advanced_docker_up": return Promise.resolve("containers up");
       case "advanced_docker_down": return Promise.resolve("containers down");
@@ -142,11 +151,75 @@ STUB = """
       case "agents_connect": {
         const rec = {id: "agent_9", name: args.name, client: args.client, grants: ["projects.read", "missions.read", "sources.read"], created_at: 1.8e9, last_used_at: null, active: true};
         (fixture.agents = fixture.agents || []).push(rec);
+        if (fixture.flavour === "mas") {         // the Store build: settings with the token, once; no token file
+          const tok = "rla_TESTONLY_not_a_real_token";
+          const stdio = {command: "/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp", args: [], env: {RAILS_TOKEN: tok}};
+          const setup = [{client: "claude-desktop", title: "Claude Desktop", kind: "json", advanced: false, where: "Claude Desktop: Settings, Developer, Edit Config.", text: JSON.stringify({mcpServers: {rails: stdio}}, null, 2)},
+                         {client: "claude-code", title: "Claude Code", kind: "command", advanced: false, where: "Run this once in a terminal.", text: "claude mcp add --transport stdio --env RAILS_TOKEN=" + tok + " rails -- '/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp'"}];
+          if (fixture.agentPortHeld === false) {   // the app holds no agent port: no web address, and a note that says so
+            return Promise.resolve(JSON.stringify({agent: rec, token_file: "", token: tok, token_shown_once: true, expires_in_days: 30, mcp_server: stdio,
+              mcp_http: null, setup, setup_notes: ["No web address is offered: the app holds none of its agent ports (47615, 47616, 47617) right now."]}));
+          }
+          const web = {url: "http://127.0.0.1:47615/api/agent-gateway/mcp-http", headers: {Authorization: "Bearer " + tok}};
+          setup.push({client: "http", title: "Advanced: web address (only for a client that cannot start a local command)", kind: "json", advanced: true,
+                      where: "Use this only for a client that cannot start a local command. Any program on this Mac that takes the port first receives the token.",
+                      text: JSON.stringify({mcpServers: {rails: web}}, null, 2)});
+          return Promise.resolve(JSON.stringify({agent: rec, token_file: "", token: tok, token_shown_once: true, expires_in_days: 30, mcp_server: stdio,
+            mcp_http: web, setup, setup_notes: []}));
+        }
         return Promise.resolve(JSON.stringify({agent: rec, token_file: "/private/agent_9.token", expires_in_days: 30, mcp_server: {command: "node", args: ["bridge.js"], env: {RAILS_AGENT_TOKEN_FILE: "/private/agent_9.token"}}}));
       }
       case "agents_disconnect": {
         fixture.agents = (fixture.agents || []).map((a) => (a.id === args.id ? {...a, active: false} : a));
         return Promise.resolve(JSON.stringify({disconnected: true, id: args.id}));
+      }
+      // the Mac App Store flavour's connected-client Apps view (only that build registers these commands)
+      case "linked_apps_list": return Promise.resolve(JSON.stringify(fixture.linked));
+      case "linked_apps_status": return Promise.resolve(JSON.stringify(fixture.linkedStatus));
+      case "linked_apps_set_url": {
+        if (/user@|^ftp:/.test(args.url)) return Promise.reject("The address must not contain a user name or password.");
+        const row = fixture.linked.find((r) => r.id === args.id);
+        row.url = args.url.trim() ? args.url.trim().replace(/\\/+$/, "") : row.default_url;
+        return Promise.resolve(row.url);
+      }
+      case "linked_app_open": return Promise.resolve(null);
+      // the Mac App Store flavour's Folders view (only that build registers these commands)
+      case "folders_list": return Promise.resolve(JSON.stringify(fixture.folders));
+      case "folders_choose": {
+        if (fixture.chooseFails) return Promise.reject("macOS did not give access to that folder (error 1).");
+        fixture.folders.push({id: "00000000c0de", path: "/Users/example/Downloads/contracts", state: "ok"});
+        return Promise.resolve(1);
+      }
+      case "folders_remove": {
+        fixture.folders = fixture.folders.filter((f) => f.id !== args.id);
+        return Promise.resolve(null);
+      }
+      // the Mac App Store flavour's own identity (its Info.plist; only that build registers this command)
+      case "store_identity": return Promise.resolve(JSON.stringify(fixture.storeIdentity));
+      // the Mac App Store flavour's Model view (only that build registers these commands): answers shaped like `redevops-sidecar model`
+      case "model_status": return Promise.resolve(JSON.stringify(window.__modelView()));
+      case "model_detect": return Promise.resolve(JSON.stringify({ok: true, found: fixture.modelFound,
+        checked: [{server: "Ollama", url: "http://127.0.0.1:11434", answered: fixture.modelFound.length > 0}, {server: "LM Studio", url: "http://127.0.0.1:1234", answered: false}]}));
+      case "model_use_local": {
+        const ep = {id: "me_00000000aa", url: args.url, model: args.model, boundary: "inside", categories: args.categories, key_env: "", key_stored: false};
+        fixture.modelEndpoints.push(ep);
+        return Promise.resolve(JSON.stringify({...window.__modelView(), authorization: ep}));
+      }
+      case "model_set_remote": {
+        if (!/^https:\\/\\//.test(args.url) && !/^http:\\/\\/(127\\.|192\\.168\\.)/.test(args.url)) return Promise.reject("Any other address must use https://.");
+        if (!args.allowExternal && /^https:/.test(args.url)) return Promise.resolve(JSON.stringify({ok: false, error: "external_not_allowed",
+          words: "That address is outside your trust boundary: what you authorize would leave this computer's network. Confirm that you want this explicitly."}));
+        window.__keysSent = (window.__keysSent || 0) + (args.key ? 1 : 0);
+        const ep = {id: "me_00000000bb", url: args.url, model: args.model, boundary: "outside", categories: args.categories, key_env: "", key_stored: !!args.key};
+        fixture.modelEndpoints.push(ep);
+        return Promise.resolve(JSON.stringify({...window.__modelView(), authorization: ep}));
+      }
+      case "model_test": return Promise.resolve(JSON.stringify({...window.__modelView(), test: args.id === "me_00000000bb"
+        ? {ok: false, words: "The server refused the key (HTTP 401). Check the key.", status: 401, ms: 12}
+        : {ok: true, words: "The model answered (42 ms).", status: 200, ms: 42}}));
+      case "model_remove": {
+        fixture.modelEndpoints = fixture.modelEndpoints.filter((e) => e.id !== args.id);
+        return Promise.resolve(JSON.stringify({...window.__modelView(), revoked: true}));
       }
       case "about_info":
         if (mode === "missing") return Promise.reject("ABOUT_RECORD_MISSING: The build record (Licenses/about.json) is not part of this build.");
@@ -163,14 +236,47 @@ STUB = """
 """
 
 
-def _stub(mode: str = "ok", record_override=None) -> str:
+# The connected-client rows the stub returns in the mas flavour (only RFC 5737 / example.invalid addresses), and their status.
+LINKED = [
+    {"id": "console", "label": "Operating console", "url": "http://192.0.2.10:8080", "default_url": "http://192.0.2.10:8080"},
+    {"id": "revenue", "label": "Revenue", "url": "https://apps.example.invalid/revenue", "default_url": "http://192.0.2.10:8220"},
+]
+# The folders the stub lists in the mas flavour: one readable, one whose bookmark no longer resolves, one with markup in its name.
+FOLDERS = [
+    {"id": "0123456789ab", "path": "/Users/example/Documents/Policies", "state": "ok"},
+    {"id": "abcdef012345", "path": "/Volumes/Archive/2025", "state": "unavailable"},
+    {"id": "fedcba987654", "path": "/Users/example/<img src=x onerror=window.__pwn=1>", "state": "ok"},
+]
+LINKED_STATUS = {
+    "console": {"state": "up", "text": "Running."},
+    "revenue": {"state": "down", "text": "Not reachable: <b>nothing</b> is listening there."},
+}
+
+
+# The Model view's starting state in the stub: one allowed address whose name carries markup (it must be shown as text), and one
+# model server found on this Mac.
+MODEL_ENDPOINTS = [{"id": "me_0123456789", "url": "http://127.0.0.1:8000/<img src=x onerror=window.__pwn=2>", "model": "m1", "boundary": "inside",
+                    "categories": ["question"], "key_env": "", "key_stored": False}]
+MODEL_FOUND = [{"server": "Ollama", "url": "http://127.0.0.1:11434", "models": ["llama3.2:latest", "qwen3:8b"], "authorized": []}]
+
+# What the Store build's launcher answers to `store_identity` (its own Info.plist), in the stub.
+STORE_IDENTITY = {"bundle_identifier": "io.redevops.agentic-apps.r0prime.mas", "version": "1.0", "build": "3"}
+
+
+def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choose_fails: bool = False, store_identity=None,
+          agent_port_held: bool = True) -> str:
     record = (FIXTURE / "about.json").read_text(encoding="utf-8")
     if record_override is not None:
         rec = json.loads(record)
         record_override(rec)
         record = json.dumps(rec)
     texts = {p.name: p.read_text(encoding="utf-8") for p in FIXTURE.iterdir() if p.name != "about.json"}
-    return STUB % {"fixture": json.dumps({"mode": mode, "record": record, "texts": texts})}
+    return STUB % {"fixture": json.dumps({"mode": mode, "record": record, "texts": texts, "flavour": flavour,
+                                          "linked": json.loads(json.dumps(LINKED)), "linkedStatus": LINKED_STATUS,
+                                          "folders": json.loads(json.dumps(FOLDERS)), "chooseFails": choose_fails,
+                                          "modelEndpoints": json.loads(json.dumps(MODEL_ENDPOINTS)), "modelFound": json.loads(json.dumps(MODEL_FOUND)),
+                                          "storeIdentity": STORE_IDENTITY if store_identity is None else store_identity,
+                                          "agentPortHeld": agent_port_held})}
 
 
 @pytest.fixture(scope="module")
@@ -254,6 +360,7 @@ def test_page_loads_styled_with_no_violation_and_no_external_request(browser, se
     assert page.title() == "Agentic Apps R0-prime"
     assert page.locator("h1").inner_text() == "Agentic Apps R0-prime"
     assert "Private candidate, release line r0-prime." in page.locator("#release-line").inner_text()
+    assert "no Docker required" in page.locator("#tagline").inner_text()
     assert "ReDevOps" not in page.content()
     assert page.evaluate("getComputedStyle(document.body).padding") == "24px"   # app.css was applied (style-src 'self')
     assert page.evaluate("typeof window.__calls") == "object" and "docker_available" in _calls(page)
@@ -537,7 +644,7 @@ def test_about_legal_works_from_the_keyboard_and_shows_the_record_as_text(browse
     assert page.locator("#view-main").is_visible() and page.locator("#view-about").is_hidden()
     assert page.evaluate("document.activeElement.id") == "open-about"
     names = _calls(page)
-    assert names.count("about_info") == 1 and set(names) <= {"docker_available", "legacy_service_warning", "about_info", "about_text"}
+    assert names.count("about_info") == 1 and set(names) <= {"flavour", "docker_available", "legacy_service_warning", "about_info", "about_text"}
     assert _viol(page) == [] and problems == []
     assert all(u.startswith(a.base) or u.startswith("data:") for u in requested), requested
     assert other.hits == []
@@ -802,15 +909,25 @@ def _axe_source() -> str:
 
 @pytest.mark.parametrize("viewport", [(560, 640), (320, 640)], ids=["560x640", "narrow-320"])
 @pytest.mark.parametrize("scheme", ["light", "dark"])
-@pytest.mark.parametrize("state", ["main", "main-armed-waiting", "main-armed", "about", "about-viewer", "about-error", "about-states", "agents", "agents-connected", "apps"])
+@pytest.mark.parametrize("state", ["main", "main-armed-waiting", "main-armed", "about", "about-viewer", "about-error", "about-states", "agents", "agents-connected", "apps", "mas-main", "mas-apps", "mas-folders"])
 def test_axe_has_no_violation_in_the_launcher_page(browser, viewport, scheme, state):
     axe_src = _axe_source()
     a = _Server(UI, {"Content-Security-Policy": CSP, "X-Content-Type-Options": NOSNIFF})
     try:
         mode = "missing" if state == "about-error" else "ok"
-        ctx, page, problems, _ = _open(browser, (a, a), _stub(mode, record_override=_all_states if state == "about-states" else None), viewport=viewport, scheme=scheme)
-        _wait(page, "() => !document.getElementById('advanced').hidden")
-        if state in ("main-armed", "main-armed-waiting"):
+        stub = _stub(mode, record_override=_all_states if state == "about-states" else None, flavour="mas" if state.startswith("mas") else "default")
+        ctx, page, problems, _ = _open(browser, (a, a), stub, viewport=viewport, scheme=scheme)
+        if state.startswith("mas"):
+            _wait(page, "() => !document.getElementById('open-apps').hidden")
+        else:
+            _wait(page, "() => !document.getElementById('advanced').hidden")
+        if state == "mas-apps":
+            page.click("#open-apps")
+            _wait(page, "() => document.getElementById('linked-status').textContent === 'Checked.'")
+        elif state == "mas-folders":
+            page.click("#open-folders")
+            _wait(page, "() => document.querySelectorAll('#folders-list .folder-row').length === 3")
+        elif state in ("main-armed", "main-armed-waiting"):
             page.click("#docker-purge")
             assert page.locator("#docker-purge").inner_text() == WAIT_LABEL
             if state == "main-armed":
@@ -826,7 +943,7 @@ def test_axe_has_no_violation_in_the_launcher_page(browser, viewport, scheme, st
                 page.click("#agent-connect")
                 page.wait_for_selector("#agent-result:not([hidden])")
                 page.wait_for_selector("#agents-list .agent-row")
-        elif state != "main":
+        elif state not in ("main", "mas-main"):
             page.click("#open-about")
             page.wait_for_selector("#about-error:not([hidden])" if state == "about-error" else "#about-body h3")
         if state == "about-viewer":
@@ -874,5 +991,319 @@ def test_the_agents_screen_connects_lists_and_disconnects_without_ever_showing_a
     page.click("#agents-back")
     _wait(page, "() => document.getElementById('view-agents').hidden")
     assert page.evaluate("document.activeElement.id") == "open-agents"
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_agents_note_says_what_an_agent_connected_here_may_do_and_where_to_give_more():
+    # UIA-19: the launcher connects read-only agents; the browser's Agents page is where change permissions are given, one by one
+    html = (ROOT / "deploy" / "launcher" / "ui" / "index.html").read_text(encoding="utf-8")
+    note = re.search(r'<p class="note" id="agents-note">(.*?)</p>', html, re.S).group(1)
+    assert "can only read projects, missions and sources" in note and "cannot approve anything" in note
+    assert "Agents page in the browser" in note and "lists each permission" in note
+
+
+# ------------------------------------------------------------------------------- the Mac App Store flavour (cargo feature `mas`)
+def test_the_mas_flavour_connects_an_agent_with_settings_shown_once_and_gone_when_the_view_is_left(browser, served):
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas"))
+    page.click("#open-agents")
+    _wait(page, "() => document.getElementById('agents-list').textContent.includes('No agent is connected.')")
+    page.fill("#agent-name", "Claude Desktop")
+    page.select_option("#agent-client", "claude-desktop")
+    page.click("#agent-connect")
+    _wait(page, "() => document.querySelectorAll('#agent-result-setups pre').length === 3")
+    shown = page.inner_text("#agent-result")
+    assert "Claude Desktop" in shown and "Claude Code" in shown and "rails-mcp" in shown and "node" not in shown
+    assert "shown only this once" in shown and page.is_hidden("#agent-result-config")
+    # review F1 of #1154: every client's settings start the helper; the bare web address is folded under Advanced, with its warning
+    visible = [p.inner_text() for p in page.locator("#agent-result-setups pre").all() if p.is_visible()]
+    assert len(visible) == 2 and not any("http://" in t or "Authorization" in t for t in visible)
+    details = page.locator("#agent-result-setups details.agent-advanced")
+    assert details.count() == 1 and details.evaluate("d => !d.open") and "Advanced" in details.locator("summary").inner_text()
+    details.locator("summary").click()
+    assert "takes the port first receives the token" in details.inner_text() and "http://127.0.0.1:47615" in details.inner_text()
+    assert page.locator("#agent-result-setups button").count() == 3
+    page.click("#agents-back")
+    _wait(page, "() => document.getElementById('view-agents').hidden")
+    assert "rla_" not in page.content()                # gone from the page once the view is left
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_mas_flavour_offers_no_web_address_when_the_app_holds_no_agent_port(browser, served):
+    # review F2 of #1154: with no agent port held there is no web address at all, and the note says why
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas", agent_port_held=False))
+    page.click("#open-agents")
+    _wait(page, "() => document.getElementById('agents-list').textContent.includes('No agent is connected.')")
+    page.fill("#agent-name", "Claude Code")
+    page.select_option("#agent-client", "claude-code")
+    page.click("#agent-connect")
+    _wait(page, "() => document.querySelectorAll('#agent-result-setups pre').length === 2")
+    shown = page.inner_text("#agent-result")
+    assert "No web address is offered" in shown and "http://" not in shown and "Advanced" not in shown
+    assert page.locator("#agent-result-setups details").count() == 0
+    page.click("#agents-back")
+    _wait(page, "() => document.getElementById('view-agents').hidden")
+    assert "rla_" not in page.content()
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_mas_flavour_shows_no_docker_controls_and_never_calls_a_docker_command(browser, served):
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas"))
+    _wait(page, "() => !document.getElementById('open-apps').hidden")
+    page.wait_for_timeout(200)
+    calls = _calls(page)
+    assert "flavour" in calls
+    assert not [c for c in calls if "docker" in c or c in ("list_installable_apps", "apps_status", "apply_selected_apps")], calls
+    assert page.evaluate("document.getElementById('advanced').hidden") is True
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_mas_flavour_shows_the_store_name_and_no_candidate_or_docker_wording(browser, served):
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas"))
+    _wait(page, "() => document.title === 'rAIls Apps'")
+    assert page.locator("h1").inner_text() == "rAIls Apps"
+    assert page.locator("#release-line").count() == 0
+    main = page.locator("#view-main").inner_text()
+    assert "Docker" not in main and "candidate" not in main.lower() and "r0-prime" not in main.lower(), main
+    assert page.locator("#tagline").inner_text() == "Your apps as one governed system, on your Mac."
+    assert not page.locator("#about-private-note").text_content().startswith("Private candidate")
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+# Words App Review reads as a beta, demo or candidate (Guidelines 2.1, 2.2), and the default build's names: none may appear in what
+# the Store build's launcher shows of its identity.
+STORE_ABSENT = ("candidate", "r0-prime", "r0prime", "preview", "beta", "private", "test build", "release line", "agentic apps")
+
+
+def _facts(page) -> dict:
+    """The About view's facts as {term: value}."""
+    return page.evaluate("""() => { const o = {}; const dl = document.querySelector('#about-body dl.facts');
+      for (const dt of dl.querySelectorAll('dt')) o[dt.textContent] = dt.nextElementSibling.textContent; return o; }""")
+
+
+def test_the_mas_about_view_shows_the_store_identity_and_no_default_build_or_candidate_wording(browser, served):
+    """The Store build ships the default build's About record (product "Agentic Apps R0-prime" 0.1.1, release line r0-prime, build mode
+    private-candidate, bundle identifier ...r0prime, launcher version 0.1.1, source not published): About / Legal shows the Store name and
+    the bundle's own version, build number and identifier, and no release line, build mode, launcher version or candidate wording."""
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas"))
+    _wait(page, "() => document.title === 'rAIls Apps'")
+    page.click("#open-about")
+    page.wait_for_selector("#about-body dl.facts")
+    facts = _facts(page)
+    assert facts["Product"] == "rAIls Apps" and facts["Version"] == "1.0" and facts["Build"] == "3", facts
+    assert facts["Bundle identifier"] == "io.redevops.agentic-apps.r0prime.mas", facts
+    assert "Release line" not in facts and "Launcher version" not in facts, facts
+    shown = "\n".join(k + " " + v for k, v in facts.items() if k != "Bundle identifier").lower()
+    assert "0.1.1" not in shown and not [w for w in STORE_ABSENT if w in shown], facts
+    # the record says the source is not published: the sentence has no candidate wording here
+    source = page.locator("#about-body section[aria-labelledby='h-source'] > div > p").first.inner_text()
+    assert source == "Source access for this build is not published yet.", source
+    note = page.locator("#about-private-note").inner_text().lower()
+    assert not [w for w in STORE_ABSENT if w in note], note
+    assert _calls(page).count("store_identity") == 1
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_mas_about_view_leaves_out_what_the_bundle_does_not_state(browser, served):
+    """A Store identity that is missing (the command failed or gave empty values): no version, build or identifier row, and still
+    none of the default build's values."""
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas", store_identity={"bundle_identifier": "", "version": "", "build": ""}))
+    _wait(page, "() => document.title === 'rAIls Apps'")
+    page.click("#open-about")
+    page.wait_for_selector("#about-body dl.facts")
+    facts = _facts(page)
+    assert facts["Product"] == "rAIls Apps" and not {"Version", "Build", "Bundle identifier", "Release line", "Launcher version"} & set(facts), facts
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_default_about_view_keeps_the_records_name_release_line_and_build_mode(browser, served):
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="default"))
+    _wait(page, "() => window.__calls.some((c) => c.name === 'flavour')")
+    page.click("#open-about")
+    page.wait_for_selector("#about-body dl.facts")
+    facts = page.locator("#about-body dl.facts").inner_text()
+    assert "Agentic Apps R0-prime" in facts and "Release line" in facts and "r0-prime" in facts and "private-candidate" in facts, facts
+    assert "rAIls Apps" not in facts
+    d = _facts(page)
+    assert d["Version"] == "0.1.1" and d["Build"] == "private-candidate" and d["Launcher version"] == "0.1.1", d
+    assert d["Bundle identifier"] == "io.redevops.agentic-apps.r0prime", d
+    source = page.locator("#about-body section[aria-labelledby='h-source'] > div > p").first.inner_text()
+    assert source == "Source access for this build is not published yet (private candidate).", source
+    assert "store_identity" not in _calls(page)
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_default_flavour_still_shows_the_docker_controls_and_not_the_connected_view(browser, served):
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="default"))
+    _wait(page, "() => !document.getElementById('advanced').hidden")
+    page.click("#open-apps")
+    _wait(page, "() => !document.getElementById('view-apps').hidden")
+    assert page.evaluate("document.getElementById('view-linked').hidden") is True
+    assert page.evaluate("document.getElementById('open-folders').hidden") is True, "no Folders view outside the Mac App Store build"
+    assert not [c for c in _calls(page) if c.startswith("linked_") or c.startswith("folders_")]
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_mas_apps_screen_lists_addresses_and_status_as_text_saves_and_opens_through_the_launcher(browser, served):
+    ctx, page, problems, requested = _open(browser, served, _stub(flavour="mas"))
+    a, other = served
+    _wait(page, "() => !document.getElementById('open-apps').hidden")
+    page.evaluate("window.__calls.length = 0")
+    page.click("#open-apps")
+    _wait(page, "() => !document.getElementById('view-linked').hidden")
+    _wait(page, "() => document.getElementById('linked-status').textContent === 'Checked.'")
+    assert _calls(page) == ["linked_apps_list", "linked_apps_status"]
+    assert page.evaluate("document.activeElement.id") == "linked-title"
+    assert page.input_value("#linked-url-console") == "http://192.0.2.10:8080"
+    assert page.input_value("#linked-url-revenue") == "https://apps.example.invalid/revenue"
+    assert page.inner_text("#linked-state-console") == "Running."
+    assert "state-up" in page.get_attribute("#linked-state-console", "class")
+    # the status sentence is text, never markup, and no address became a link
+    assert page.inner_text("#linked-state-revenue") == "Not reachable: <b>nothing</b> is listening there."
+    assert page.locator("#view-linked b").count() == 0 and page.locator("#view-linked a").count() == 0
+
+    page.evaluate("window.__calls.length = 0")
+    page.fill("#linked-url-revenue", "http://192.0.2.20:8220/")
+    page.click("button[aria-label='Save the address of Revenue']")
+    _wait(page, "() => document.getElementById('linked-status').textContent === 'Checked.'")
+    calls = page.evaluate("window.__calls")
+    assert [c["name"] for c in calls] == ["linked_apps_set_url", "linked_apps_status"]
+    assert calls[0]["args"] == {"id": "revenue", "url": "http://192.0.2.20:8220/"}
+    assert page.input_value("#linked-url-revenue") == "http://192.0.2.20:8220", "the page shows what the launcher saved"
+
+    page.fill("#linked-url-revenue", "http://user@192.0.2.20")
+    page.press("#linked-url-revenue", "Enter")
+    _wait(page, "() => !document.getElementById('linked-error').hidden")
+    assert "user name or password" in page.inner_text("#linked-error")
+
+    page.evaluate("window.__calls.length = 0")
+    page.click("button[aria-label='Open Operating console in the browser']")
+    _wait(page, "() => document.getElementById('linked-status').textContent.startsWith('Opened')")
+    calls = page.evaluate("window.__calls")
+    assert calls == [{"name": "linked_app_open", "args": {"id": "console"}}], "only the id is sent: the launcher opens its own address"
+
+    page.keyboard.press("Escape")
+    _wait(page, "() => document.getElementById('view-linked').hidden")
+    assert page.evaluate("document.activeElement.id") == "open-apps"
+    assert all(u.startswith(a.base) or u.startswith("data:") for u in requested), "the page contacts no app itself"
+    assert other.hits == []
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_mas_folders_view_lists_paths_as_text_adds_through_the_panel_and_removes_by_id(browser, served):
+    ctx, page, problems, requested = _open(browser, served, _stub(flavour="mas"))
+    a, other = served
+    _wait(page, "() => !document.getElementById('open-folders').hidden")
+    page.evaluate("window.__calls.length = 0")
+    page.click("#open-folders")
+    _wait(page, "() => document.querySelectorAll('#folders-list .folder-row').length === 3")
+    assert _calls(page) == ["folders_list"]
+    assert page.evaluate("document.activeElement.id") == "folders-title"
+    assert page.input_value("#folder-path-0123456789ab") == "/Users/example/Documents/Policies"
+    assert page.get_attribute("#folder-path-0123456789ab", "readonly") is not None
+    rows = page.locator("#folders-list .folder-row")
+    assert rows.nth(0).locator(".folder-state").inner_text() == "Readable."
+    assert rows.nth(1).locator(".folder-state").inner_text().startswith("Not available")
+    # a path is a value, never markup, and never a link
+    assert page.input_value("#folder-path-fedcba987654") == "/Users/example/<img src=x onerror=window.__pwn=1>"
+    assert page.locator("#view-folders img").count() == 0 and page.locator("#view-folders a").count() == 0
+    assert page.evaluate("window.__pwn") is None
+
+    page.evaluate("window.__calls.length = 0")
+    page.click("#folders-choose")
+    _wait(page, "() => document.getElementById('folders-status').textContent === 'Added 1 folder.'")
+    assert _calls(page) == ["folders_choose", "folders_list"]
+    assert page.input_value("#folder-path-00000000c0de") == "/Users/example/Downloads/contracts"
+    assert page.evaluate("document.activeElement.id") == "folders-choose"
+
+    page.evaluate("window.__calls.length = 0")
+    page.click("button[aria-label='Remove access to /Volumes/Archive/2025']")
+    _wait(page, "() => document.getElementById('folders-status').textContent.startsWith('Removed access')")
+    calls = page.evaluate("window.__calls")
+    assert calls[0] == {"name": "folders_remove", "args": {"id": "abcdef012345"}}, "only the id is sent"
+    assert page.locator("#folder-path-abcdef012345").count() == 0
+
+    page.keyboard.press("Escape")
+    _wait(page, "() => document.getElementById('view-folders').hidden")
+    assert page.evaluate("document.activeElement.id") == "open-folders"
+    assert all(u.startswith(a.base) or u.startswith("data:") for u in requested)
+    assert other.hits == []
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_a_refused_folder_is_said_in_an_alert_and_the_list_stays(browser, served):
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas", choose_fails=True))
+    _wait(page, "() => !document.getElementById('open-folders').hidden")
+    page.click("#open-folders")
+    _wait(page, "() => document.querySelectorAll('#folders-list .folder-row').length === 3")
+    page.click("#folders-choose")
+    _wait(page, "() => !document.getElementById('folders-error').hidden")
+    assert "did not give access" in page.inner_text("#folders-error")
+    assert page.locator("#folders-list .folder-row").count() == 3
+    assert page.evaluate("document.getElementById('folders-choose').disabled") is False
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_mas_model_view_picks_a_local_model_saves_a_remote_one_and_never_shows_a_key(browser, served):
+    """UIA-05: the Store build's Model view. Rows are text; Test shows the sidecar's words; a local model is picked from what was found; a
+    remote address needs the outside-network confirmation; the typed key is sent once, cleared, and never appears in the page."""
+    key = "sk-test-ZQ9-launcher-key"
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas"), viewport=(640, 1100))
+    _wait(page, "() => !document.getElementById('open-model').hidden")
+    page.click("#open-model")
+    _wait(page, "() => document.querySelectorAll('#model-list .model-row').length === 1")
+    assert page.evaluate("document.activeElement.id") == "model-title"
+    row = page.locator("#model-list .model-row").first.inner_text()
+    assert "<img src=x" in row and "Answers your questions." in row and "No key." in row and page.evaluate("window.__pwn") is None
+    page.click("#model-list .model-row button:has-text('Test')")
+    _wait(page, "() => /The model answered/.test(document.querySelector('#model-list .model-result').textContent)")
+    page.click("#model-detect")
+    _wait(page, "() => document.querySelectorAll('#model-local .model-row').length === 2")
+    page.click("#model-local button[aria-label='Use llama3.2:latest from Ollama']")
+    _wait(page, "() => document.querySelectorAll('#model-list .model-row').length === 2")
+    use = [c for c in page.evaluate("window.__calls") if c["name"] == "model_use_local"][0]["args"]
+    assert use == {"url": "http://127.0.0.1:11434", "model": "llama3.2:latest", "categories": ["question", "knowledge"]}
+    page.fill("#model-url", "https://models.example.invalid")
+    page.fill("#model-name", "gpt-x")
+    page.fill("#model-key", key)
+    page.click("#model-save")
+    _wait(page, "() => !document.getElementById('model-outside-row').hidden")
+    assert "outside your trust boundary" in page.locator("#model-error").inner_text()
+    page.check("#model-outside")
+    page.click("#model-save")
+    _wait(page, "() => document.querySelectorAll('#model-list .model-row').length === 3")
+    assert page.input_value("#model-key") == "" and page.evaluate("window.__keysSent") == 1
+    assert "Key: saved." in page.locator("#model-list").inner_text()
+    assert key not in page.content() and key not in page.locator("body").inner_text()
+    if os.environ.get("RDO_LAUNCHER_SHOTS"):
+        page.screenshot(path=os.path.join(os.environ["RDO_LAUNCHER_SHOTS"], "launcher-model-view.png"), full_page=True)
+    page.click("#model-list .model-row:nth-child(3) button:has-text('Test')")
+    _wait(page, "() => /refused the key/.test(document.querySelectorAll('#model-list .model-result')[2].textContent)")
+    page.click("#model-list .model-row:nth-child(3) button:has-text('Remove')")
+    _wait(page, "() => document.querySelectorAll('#model-list .model-row').length === 2")
+    page.keyboard.press("Escape")
+    _wait(page, "() => !document.getElementById('view-main').hidden")
+    assert page.evaluate("document.activeElement.id") == "open-model"
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_default_flavour_has_no_model_view(browser, served):
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="default"))
+    _wait(page, "() => window.__calls.some((c) => c.name === 'flavour')")
+    page.wait_for_timeout(200)
+    assert page.evaluate("document.getElementById('open-model').hidden") is True
+    assert not [c for c in _calls(page) if c.startswith("model_")]
     assert _viol(page) == [] and problems == []
     ctx.close()

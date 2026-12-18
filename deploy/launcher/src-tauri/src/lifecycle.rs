@@ -120,6 +120,17 @@ impl ManagedChild {
         self.child.stderr.take()
     }
 
+    /// Write one line on the sidecar's stdin, the tether pipe only this launcher holds. The Mac App Store flavour reports the
+    /// folders the user granted this way (src/folder_grants.rs), and once, before them, the master key of the app's encrypted
+    /// credential store (src/credentials_key.rs); nothing else is ever written, and the default flavour never calls it. A sidecar that has gone away is an error (EPIPE), not a signal: Rust ignores SIGPIPE.
+    #[cfg(any(feature = "mas", test))]
+    pub fn send_line(&mut self, line: &str) -> io::Result<()> {
+        use std::io::Write;
+        let pipe = self.stdin.as_mut().ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        pipe.write_all(line.as_bytes())?;
+        pipe.flush()
+    }
+
     /// Exit status if the leader already exited (non-blocking).
     pub fn try_exit_status(&mut self) -> Option<std::process::ExitStatus> {
         self.child.try_wait().ok().flatten()
@@ -452,6 +463,22 @@ mod tests {
                 sleep(POLL);
             }
             assert!(!m.is_running(), "EOF on the tether must end a tether-aware child");
+        }
+
+        #[test]
+        fn a_line_sent_on_the_tether_reaches_the_child_and_eof_still_follows() {
+            // The Mac App Store flavour's folder records travel on the same pipe; `cat` echoes what it reads.
+            let mut cmd = Command::new("sh");
+            cmd.arg("-c").arg("cat").stdout(Stdio::piped()).stderr(Stdio::null());
+            let mut m = ManagedChild::spawn(&mut cmd).expect("spawn");
+            let mut out = m.take_stdout().expect("stdout");
+            m.send_line("{\"folder_grants\":[]}\n").expect("send");
+            drop(m.stdin.take());
+            let mut got = String::new();
+            std::io::Read::read_to_string(&mut out, &mut got).expect("read");
+            assert_eq!(got, "{\"folder_grants\":[]}\n");
+            assert!(m.send_line("x\n").is_err(), "no pipe after the tether was dropped");
+            assert_eq!(m.stop(GRACE), StopOutcome::Graceful);
         }
 
         #[test]

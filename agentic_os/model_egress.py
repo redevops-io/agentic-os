@@ -11,18 +11,29 @@ person authorizes THAT endpoint for named categories of their own content:
 The decision (``decide``) is the governed router's (``agentic_os.governance.routing``): fail-closed, no public fallback, in-boundary endpoints first, an
 endpoint's classification ceiling (here: the most sensitive category it was authorized for) enforced. Whether an endpoint is INSIDE the person's trust
 boundary is CHECKED (``llm._is_in_boundary_host``), never taken from what was typed; an endpoint outside it needs a separate, explicit ``allow_external``.
-One attempt, one endpoint: a failure never falls through to another provider. A key is named by an environment variable NAME and read at the moment of use;
-no key, URL credential or secret is ever stored here. The audit records the endpoint, the categories, counts, sizes and a digest of what was sent, never
-the content.
+One attempt, one endpoint: a failure never falls through to another provider. A key is either named by an environment variable NAME and read at the
+moment of use, or (the Mac App Store build, which has no environment to read it from) entered once and kept in the app's encrypted credential store
+(``agentic_os/desktop_credentials.py``) under ``model/<endpoint id>``, read at the moment of use too. No key, URL credential or secret is ever stored in
+this module's files or shown back: an endpoint says only whether a key is kept. An endpoint with a kept key needs ``https://`` unless its host is on this
+computer or its private network (:func:`plain_http_allowed`, the launcher's rule). The audit records the endpoint, the categories, counts, sizes and a
+digest of what was sent, never the content.
+
+Two helpers serve the screens that set a model up: :func:`detect_local` looks for a model server on this computer (Ollama, LM Studio: loopback only, no
+key), and :meth:`ModelEgress.test` makes one minimal real request to an authorized endpoint and says in plain words whether it answered.
 """
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import secrets
+import socket
+import ssl
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
@@ -44,6 +55,46 @@ CATEGORY_WORDS = {"question": "the words you type to Sidekick", "context": "entr
 MAX_ENDPOINTS = 10
 _KEY_ENV = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 ENV_ENDPOINTS = ("SIDEKICK_MODEL_BASE_URL", "REDEVOPS_LLM_BASE_URL")
+#: The longest key accepted (real API keys are far shorter).
+MAX_KEY = 4096
+#: Where a model server on this computer listens by default: (name, base address). Loopback only.
+LOCAL_SERVERS = (("Ollama", "http://127.0.0.1:11434"), ("LM Studio", "http://127.0.0.1:1234"))
+#: Where else to look, for a server on another port: ``Name=http://127.0.0.1:8080;Other=http://[::1]:9000``. Replaces the
+#: defaults when set; anything that is not a loopback address is ignored.
+LOCAL_SERVERS_ENV = "AGENTIC_OS_LOCAL_MODEL_SERVERS"
+_LOCAL_WAIT = 1.5
+_READ_CAP = 256 * 1024
+_MAX_MODELS = 50
+_MODEL_ID = re.compile(r"^[\x21-\x7e][\x20-\x7e]{0,199}$")
+
+
+def credential_name(auth_id: str) -> str:
+    """Where an endpoint's kept key lives in the credential store."""
+    return "model/" + auth_id
+
+
+def plain_http_allowed(host: str) -> bool:
+    """Plain ``http://`` only to this computer or its private network: loopback, RFC 1918, link-local, ``fc00::/7``, the IPv4-mapped forms of these, and
+    ``localhost`` / ``*.local`` names. The same rule as the launcher's (``deploy/launcher/src-tauri/src/linked_apps.rs`` ``plain_http_allowed``)."""
+    h = (host or "").strip().strip("[]").lower()
+    try:
+        ip = ipaddress.ip_address(h)
+    except ValueError:
+        name = h[:-1] if h.endswith(".") else h
+        return name == "localhost" or (len(name) > len(".local") and name.endswith(".local"))
+
+    def v4(a: ipaddress.IPv4Address) -> bool:
+        return a.is_loopback or a.is_link_local or any(a in ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+    if isinstance(ip, ipaddress.IPv4Address):
+        return v4(ip)
+    if ip.ipv4_mapped is not None:
+        return v4(ip.ipv4_mapped)
+    return ip.is_loopback or ip in ipaddress.ip_network("fe80::/10") or ip in ipaddress.ip_network("fc00::/7")
+
+
+def _default_credentials():
+    from agentic_os.desktop_credentials import CREDENTIALS
+    return CREDENTIALS
 
 
 @dataclass(frozen=True)
@@ -57,10 +108,11 @@ class Authorization:
     note: str = ""
     authorized_at: float = 0.0
     authorized_by: str = ""
+    key_stored: bool = False            # a key is kept for it in the credential store (never the key itself)
 
     def public(self) -> Dict[str, Any]:
         return {"id": self.id, "url": self.url, "model": self.model, "boundary": self.boundary, "categories": list(self.categories), "key_env": self.key_env,
-                "note": self.note, "authorized_at": self.authorized_at, "authorized_by": self.authorized_by}
+                "note": self.note, "authorized_at": self.authorized_at, "authorized_by": self.authorized_by, "key_stored": self.key_stored}
 
 
 @dataclass
@@ -96,13 +148,23 @@ def _clean_url(raw: Any) -> str:
 
 class ModelEgress:
     def __init__(self, directory: "str | os.PathLike[str]", *, clock: Callable[[], float] = time.time, in_boundary: Callable[[str], bool] = _boundary_check,
-                 environ: Optional[Dict[str, str]] = None):
+                 environ: Optional[Dict[str, str]] = None, credentials: Any = None):
         self.dir = Path(os.fspath(directory))
         self.path = self.dir / FILE
         self.audit_path = self.dir / AUDIT
         self._lock = self.dir / (FILE + ".lock")
         self._clock, self._in_boundary = clock, in_boundary
         self._environ = environ
+        self._credentials = credentials
+
+    @property
+    def credentials(self):
+        """The credential store kept keys live in (the process's one store unless one was injected)."""
+        return self._credentials if self._credentials is not None else _default_credentials()
+
+    def credentials_state(self) -> Dict[str, Any]:
+        """What a screen may say: whether a key can be kept here (``available``). Never a name or a value."""
+        return {"available": bool(getattr(self.credentials, "available", False))}
 
     # ── the person's authorizations ───────────────────────────────────────────────────────────────────────
     def _read(self) -> Tuple[List[Authorization], str]:
@@ -117,7 +179,8 @@ class ModelEgress:
                 cats = tuple(c for c in d.get("categories", []) if c in CATEGORIES)
                 if cats and d.get("boundary") in ("inside", "outside"):
                     out.append(Authorization(str(d["id"]), str(d["url"]), str(d.get("model", "")), d["boundary"], cats, str(d.get("key_env", "")),
-                                             str(d.get("note", ""))[:200], float(d.get("authorized_at", 0)), str(d.get("authorized_by", ""))))
+                                             str(d.get("note", ""))[:200], float(d.get("authorized_at", 0)), str(d.get("authorized_by", "")),
+                                             d.get("key_stored") is True))
             return out, "ok"
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             return [], "corrupt"                                                # an unreadable file authorizes nothing
@@ -132,13 +195,31 @@ class ModelEgress:
         files.atomic_write(self.path, json.dumps({"schema": SCHEMA, "endpoints": [r.public() for r in rows]}, indent=1, sort_keys=True).encode("utf-8"))
 
     def authorize(self, url: Any, *, categories: Iterable[str], model: str = "", allow_external: bool = False, key_env: str = "", note: str = "",
-                  actor: str = "person") -> Authorization:
+                  actor: str = "person", key: Any = None, keep_key: bool = False) -> Authorization:
+        """Authorize ``url`` for ``categories``. ``key``: a key to keep in the credential store for this endpoint (never stored in this module's
+        files, never echoed). ``keep_key``: re-authorizing the same address and model keeps the key already kept for it."""
         u = _clean_url(url)
+        model = str(model or "").strip()
         cats = tuple(c for c in CATEGORIES if c in set(categories or ()))
         if not cats or set(categories or ()) - set(CATEGORIES):
             raise ContextError("bad_categories", f"Choose what this endpoint may receive: {', '.join(CATEGORIES)}.")
         if key_env and not _KEY_ENV.match(str(key_env)):
             raise ContextError("bad_key_env", "Name the environment variable that holds the key (upper-case letters, digits and underscores), not the key itself.")
+        if key is not None and not isinstance(key, str):
+            raise ContextError("bad_key", "The key must be text.")
+        key = (key or "").strip()
+        if key:
+            if key_env:
+                raise ContextError("bad_key", "Give either the key or the name of the variable that holds it, not both.")
+            if len(key) > MAX_KEY or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7f for ch in key):
+                raise ContextError("bad_key", "That does not look like a key: it has spaces, line breaks or control characters, or is too long.")
+            if not self.credentials_state()["available"]:
+                from agentic_os.desktop_credentials import UNAVAILABLE
+                raise ContextError("credentials_unavailable", UNAVAILABLE)
+            p = urlparse(u)
+            if p.scheme != "https" and not plain_http_allowed(p.hostname or ""):
+                raise ContextError("https_required", "A key is sent only over https:// to an address outside this computer and its private network. "
+                                                     "Use the https:// address of that server.")
         inside = bool(self._in_boundary(u))
         if not inside and not allow_external:
             raise ContextError("external_not_allowed", "That address is outside your trust boundary: what you authorize would leave this computer's network. "
@@ -148,13 +229,51 @@ class ModelEgress:
             rows, st = self._read()
             if st == "corrupt":
                 raise ContextError("store_unavailable", "The endpoint settings file cannot be read; nothing was changed.")
+            replaced = [r for r in rows if r.url == u and r.model == model]
             rows = [r for r in rows if not (r.url == u and r.model == model)]
             if len(rows) >= MAX_ENDPOINTS:
                 raise ContextError("too_many", f"At most {MAX_ENDPOINTS} endpoints.")
-            a = Authorization("me_" + secrets.token_hex(5), u, str(model)[:100], "inside" if inside else "outside", cats, key_env, str(note)[:200], round(self._clock(), 3), actor)
-            self._write(rows + [a])
-        self.audit("authorize", endpoint=a.id, boundary=a.boundary, categories=",".join(cats), actor=actor)
+            carried = None
+            if not key and not key_env and keep_key:
+                old = next((r for r in replaced if r.key_stored), None)
+                if old is not None:
+                    carried = self._key_for(old)
+            secret = key or carried or ""
+            a = Authorization("me_" + secrets.token_hex(5), u, model[:100], "inside" if inside else "outside", cats, key_env, str(note)[:200],
+                              round(self._clock(), 3), actor, bool(secret))
+            if secret:
+                self.credentials.put(credential_name(a.id), secret)      # the key first: no authorization ever names a key that is not kept
+            try:
+                self._write(rows + [a])
+            except BaseException:
+                if secret:
+                    self._forget_key(a.id)
+                raise
+            for r in replaced:
+                if r.key_stored:
+                    self._forget_key(r.id)
+        self.audit("authorize", endpoint=a.id, boundary=a.boundary, categories=",".join(cats), actor=actor, key_stored=a.key_stored)
         return a
+
+    def _forget_key(self, auth_id: str) -> None:
+        try:
+            if self.credentials_state()["available"]:
+                self.credentials.delete(credential_name(auth_id))
+        except Exception:                                           # noqa: BLE001 - forgetting a key never breaks the change around it
+            pass
+
+    def find(self, auth_id: str) -> Optional[Authorization]:
+        return next((a for a in self.list() if a.id == auth_id), None)
+
+    def _key_for(self, a: Authorization) -> Optional[str]:
+        """The key to send to ``a``: from its named variable, or from the credential store. None: it has a kept key that cannot be read now."""
+        if a.key_stored:
+            try:
+                return self.credentials.get(credential_name(a.id)) if self.credentials_state()["available"] else None
+            except Exception:                                       # noqa: BLE001
+                return None
+        env = os.environ if self._environ is None else self._environ
+        return env.get(a.key_env, "") if a.key_env else ""
 
     def revoke(self, auth_id: str, *, actor: str = "person") -> bool:
         files.ensure_private_dir(self.dir)
@@ -164,6 +283,8 @@ class ModelEgress:
             if st == "corrupt" or len(keep) == len(rows):
                 return False
             self._write(keep)
+            if any(r.key_stored for r in rows if r.id == auth_id):
+                self._forget_key(auth_id)
         self.audit("revoke", endpoint=auth_id, actor=actor)
         return True
 
@@ -215,12 +336,15 @@ class ModelEgress:
         from agentic_os.sidekick_assistant import OpenAICompatModel
         a = decision.authorization
         assert a is not None and decision.permitted
-        key = (os.environ.get(a.key_env, "") if a.key_env else "")
+        key = self._key_for(a)
         try:                                    # a person (or a test) may shorten or lengthen the wait; a bad value keeps the default
             timeout = min(max(float(os.environ.get("AGENTIC_OS_MODEL_TIMEOUT", "") or 60.0), 1.0), 600.0)
         except ValueError:
             timeout = 60.0
-        inner = OpenAICompatModel(a.url, a.model, api_key=key, timeout=timeout)
+        if key is None:                         # a kept key that cannot be read now: nothing is sent without it
+            inner: Any = _NoKey()
+        else:
+            inner = OpenAICompatModel(a.url, a.model, api_key=key, timeout=timeout)
         egress = self
 
         class _Audited:
@@ -238,6 +362,20 @@ class ModelEgress:
                 return out
         return _Audited()
 
+    # ── one minimal real request, for a "Test" button ─────────────────────────────────────────────────────
+    def test(self, auth_id: str, *, timeout: float = 20.0, actor: str = "person") -> Dict[str, Any]:
+        """Send one minimal chat request (no content of the person's: a fixed one-line prompt) to the authorized endpoint ``auth_id`` and say in plain
+        words whether a model answered: ``{"ok": bool, "words": str, "status": int or None, "ms": int}``. Nothing the server answers is shown back."""
+        a = self.find(auth_id)
+        if a is None:
+            return {"ok": False, "words": "That model address is not authorized here (it may have been revoked).", "status": None, "ms": 0}
+        key = self._key_for(a)
+        if key is None:
+            return {"ok": False, "words": "The key kept for this address cannot be read on this computer. Enter the key again.", "status": None, "ms": 0}
+        out = probe_chat(a.url, a.model, key, timeout=timeout)
+        self.audit("test", endpoint=a.id, ok=bool(out["ok"]), status=int(out["status"] or 0), ms=int(out["ms"]), actor=actor)
+        return out
+
     def audit(self, event: str, **kw: Any) -> None:
         rec = {"ts": round(self._clock(), 3), "event": event, **{k: v for k, v in kw.items() if isinstance(v, (str, int, float, bool))}}
         try:
@@ -246,9 +384,158 @@ class ModelEgress:
             pass
 
 
+class _NoKey:
+    """Stands in for the model when the endpoint's kept key cannot be read: nothing is sent, the answer is empty and the reason is recorded."""
+    last_call: Dict[str, Any] = {"reason": "key_unavailable", "calls": 0}
+
+    def complete(self, system: str, user: str) -> str:
+        return ""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a: Any, **kw: Any) -> None:      # a redirect is reported, never followed (a key must not travel elsewhere)
+        return None
+
+
+def _opener(*, proxies: Optional[Dict[str, str]] = None) -> urllib.request.OpenerDirector:
+    handlers: List[Any] = [_NoRedirect()]
+    if proxies is not None:
+        handlers.append(urllib.request.ProxyHandler(proxies))
+    return urllib.request.build_opener(*handlers)
+
+
+def _why_not(e: BaseException, timeout: float) -> str:
+    reason = getattr(e, "reason", e)
+    if isinstance(reason, (socket.timeout, TimeoutError)) or isinstance(e, (socket.timeout, TimeoutError)):
+        return f"The server did not answer within {int(timeout)} seconds."
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return "The secure connection failed: the server's certificate is not trusted by this computer."
+    if isinstance(reason, ssl.SSLError):
+        return "The secure connection failed (TLS error). Check that the address is the server's https:// address."
+    if isinstance(reason, ConnectionRefusedError):
+        return "Nothing answered at that address. Check that the model server is running and that the address and port are right."
+    if isinstance(reason, socket.gaierror):
+        return "That server name could not be found. Check the address."
+    return "The server could not be reached. Check the address and your network connection."
+
+
+def probe_chat(url: str, model: str, key: str, *, timeout: float = 20.0) -> Dict[str, Any]:
+    """One minimal ``/v1/chat/completions`` request. Plain words for each outcome; the reply text itself is never returned."""
+    base = normalize_base(url)
+    body: Dict[str, Any] = {"messages": [{"role": "user", "content": "Reply with the single word: ready"}], "max_tokens": 16, "temperature": 0,
+                            "stream": False}
+    if model:
+        body["model"] = model
+    req = urllib.request.Request(base + "/v1/chat/completions", data=json.dumps(body).encode("utf-8"), method="POST",
+                                 headers={"Content-Type": "application/json", "Accept": "application/json"})
+    if key:
+        req.add_header("Authorization", f"Bearer {key}")
+    t0 = time.monotonic()
+    status: Optional[int] = None
+    try:
+        with _opener().open(req, timeout=timeout) as resp:
+            status = resp.status
+            raw = resp.read(_READ_CAP + 1)
+    except urllib.error.HTTPError as e:
+        ms = int((time.monotonic() - t0) * 1000)
+        if 300 <= e.code < 400:
+            words = f"The server sent the request elsewhere (HTTP {e.code}); that was not followed. Use the address it serves the API at."
+        elif e.code in (401, 403):
+            words = (f"The server refused the key (HTTP {e.code}). Check the key." if key else f"The server asks for a key (HTTP {e.code}). Add the key.")
+        elif e.code == 404:
+            words = "The server has no such model, or no OpenAI-compatible chat endpoint at this address (HTTP 404). Check the model name and the address."
+        elif e.code == 429:
+            words = "The server is busy or the key's quota is used up (HTTP 429). Try again later."
+        else:
+            words = f"The server answered with an error (HTTP {e.code})."
+        return {"ok": False, "words": words, "status": e.code, "ms": ms}
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return {"ok": False, "words": _why_not(e, timeout), "status": None, "ms": int((time.monotonic() - t0) * 1000)}
+    ms = int((time.monotonic() - t0) * 1000)
+    answered: Optional[bool]
+    try:
+        if len(raw) > _READ_CAP:
+            raise ValueError
+        doc = json.loads(raw.decode("utf-8"))
+        msg = ((doc.get("choices") or [None])[0] or {}).get("message") or {}
+        content = msg.get("content")
+        answered = (isinstance(content, str) and bool(content.strip())) or bool(msg.get("reasoning_content"))
+    except (ValueError, UnicodeDecodeError, AttributeError, IndexError, TypeError):
+        answered = None
+    if answered is None:
+        return {"ok": False, "words": "Something answered, but not like an OpenAI-compatible model server.", "status": status, "ms": ms}
+    if not answered:
+        return {"ok": False, "words": "The server answered, but the model gave no text.", "status": status, "ms": ms}
+    return {"ok": True, "words": f"The model answered ({ms} ms).", "status": status, "ms": ms}
+
+
+def _models_of(raw: bytes) -> Optional[List[str]]:
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    data = doc.get("data") if isinstance(doc, dict) else None
+    if not isinstance(data, list):
+        return None
+    out: List[str] = []
+    for m in data:
+        mid = m.get("id") if isinstance(m, dict) else None
+        if isinstance(mid, str) and _MODEL_ID.match(mid) and mid not in out:
+            out.append(mid)
+        if len(out) >= _MAX_MODELS:
+            break
+    return out
+
+
+def _probe_local(name: str, base: str, timeout: float) -> Dict[str, Any]:
+    req = urllib.request.Request(base + "/v1/models", headers={"Accept": "application/json"})
+    try:
+        with _opener(proxies={}).open(req, timeout=timeout) as resp:      # loopback: never through a proxy
+            raw = resp.read(_READ_CAP + 1)
+    except (urllib.error.URLError, OSError, ValueError):
+        return {"server": name, "url": base, "answered": False, "models": []}
+    models = _models_of(raw) if len(raw) <= _READ_CAP else None
+    return {"server": name, "url": base, "answered": True, "models": models or []}
+
+
+def local_servers() -> Tuple[Tuple[str, str], ...]:
+    """The defaults, or what ``AGENTIC_OS_LOCAL_MODEL_SERVERS`` names instead (at most 8, loopback only, checked again when probed)."""
+    raw = os.environ.get(LOCAL_SERVERS_ENV, "").strip()
+    if not raw:
+        return LOCAL_SERVERS
+    out: List[Tuple[str, str]] = []
+    for part in raw.split(";")[:8]:
+        name, sep, base = part.partition("=")
+        name, base = name.strip()[:40], base.strip()
+        if sep and name and base.startswith("http://"):
+            out.append((name, base))
+    return tuple(out)
+
+
+def detect_local(servers: Optional[Iterable[Tuple[str, str]]] = None, *, timeout: float = _LOCAL_WAIT) -> Dict[str, Any]:
+    """Look for an OpenAI-compatible model server on this computer (Ollama, LM Studio by default): ``GET <base>/v1/models`` on loopback addresses only,
+    no key, no proxy, no redirect, each bounded by ``timeout``. ``{"found": [{server, url, models}], "checked": [{server, url, answered}]}``."""
+    import concurrent.futures
+    todo = []
+    for name, base in (local_servers() if servers is None else servers):
+        try:
+            if not ipaddress.ip_address(urlparse(base).hostname or "").is_loopback:
+                continue
+        except ValueError:
+            continue
+        todo.append((str(name), normalize_base(base)))
+    if not todo:
+        return {"found": [], "checked": []}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(todo)) as ex:
+        results = list(ex.map(lambda t: _probe_local(t[0], t[1], timeout), todo))
+    return {"found": [{"server": r["server"], "url": r["url"], "models": r["models"]} for r in results if r["answered"] and r["models"]],
+            "checked": [{"server": r["server"], "url": r["url"], "answered": r["answered"]} for r in results]}
+
+
 def default_dir() -> str:
     from agentic_os.user_context.store import default_dir as _d
     return _d()
 
 
-__all__ = ["ModelEgress", "Authorization", "Decision", "CATEGORIES", "CATEGORY_WORDS", "CLASSIFICATION", "default_dir"]
+__all__ = ["ModelEgress", "Authorization", "Decision", "CATEGORIES", "CATEGORY_WORDS", "CLASSIFICATION", "LOCAL_SERVERS", "credential_name",
+           "default_dir", "detect_local", "plain_http_allowed", "probe_chat"]

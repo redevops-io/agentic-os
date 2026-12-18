@@ -1,0 +1,121 @@
+"""``redevops-sidecar model``: the launcher's Model view (Mac App Store build) sets up the model that answers Sidekick.
+
+The launcher starts this command once per action and writes ONE JSON request line on its stdin; nothing travels on the command line, so neither a model's
+API key nor the credential store's master key is ever in argv, the environment, a file or a log. The answer is one JSON object on stdout.
+
+Request (one line, at most :data:`MAX_REQUEST` bytes)::
+
+    {"credentials_key": "<base64url>",            # the credential store's key from the app's Keychain item (agentic_os/desktop_credentials.py)
+     "op": "status" | "detect" | "authorize" | "test" | "revoke",
+     ...the op's fields}
+
+    status      -> {"ok": true, "credentials": {"available"}, "serving": id or null, "endpoints": [...], "categories": {...}}
+    detect      -> {"ok": true, "found": [{server, url, models, authorized}], "checked": [{server, url, answered}]}
+    authorize   {url, model, categories: [...], key?: str, keep_key?: bool, allow_external?: bool}
+                -> {"ok": true, "authorization": {...}, + status}  or  {"ok": false, "error": code, "words": "..."}
+    test        {id} -> {"ok": true, "test": {"ok", "words", "status", "ms"}, + status}
+    revoke      {id} -> {"ok": true, "revoked": bool, + status}
+
+Every rule is the one the browser's "Where your words may go" screen goes through (agentic_os/model_egress.py): per-category authorization, the trust
+boundary checked, an outside address only with ``allow_external``, a kept key only over https outside this computer and its private network. An endpoint
+says only whether a key is kept (``key_stored``); no key is ever printed. Exit status 0 for every answered request (a refusal included), 2 for a request
+that is not one.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from typing import Any, Callable, Dict, Optional
+
+from agentic_os import desktop_credentials
+from agentic_os.model_egress import CATEGORIES, CATEGORY_WORDS, ModelEgress, detect_local
+from agentic_os.user_context.model import ContextError
+
+MAX_REQUEST = 64 * 1024
+OPS = ("status", "detect", "authorize", "test", "revoke")
+ACTOR = "person (launcher)"
+
+
+def _egress() -> ModelEgress:
+    from agentic_os.user_context import store as _ucs
+    return ModelEgress(_ucs.from_env().dir)
+
+
+def _status(egress: ModelEgress) -> Dict[str, Any]:
+    d = egress.decide({"question"})
+    serving = d.authorization.id if d.permitted and d.authorization else None
+    eps = [{**a.public(), "serves_questions": a.id == serving} for a in egress.list()]
+    return {"ok": True, "credentials": egress.credentials_state(), "serving": serving, "endpoints": eps, "state": egress.state(),
+            "categories": {c: CATEGORY_WORDS[c] for c in CATEGORIES}}
+
+
+def handle(req: Dict[str, Any], *, egress: Optional[ModelEgress] = None, credentials: Optional[desktop_credentials.DesktopCredentials] = None,
+           detect: Callable[[], Dict[str, Any]] = detect_local) -> Dict[str, Any]:
+    """Answer one request (already parsed)."""
+    creds = desktop_credentials.CREDENTIALS if credentials is None else credentials
+    key = desktop_credentials.decode_key(req.get("credentials_key"))
+    if key is not None:
+        creds.open(key)
+    eg = egress if egress is not None else _egress()
+    if credentials is not None and eg._credentials is None:          # noqa: SLF001 - a test injects its own store
+        eg._credentials = credentials                                  # noqa: SLF001
+    op = req.get("op")
+    try:
+        if op == "status":
+            return _status(eg)
+        if op == "detect":
+            found = detect()
+            authorized = {(a.url, a.model) for a in eg.list()}
+            for f in found.get("found", []):
+                f["authorized"] = [m for m in f.get("models", []) if (f.get("url"), m) in authorized]
+            return {"ok": True, **found}
+        if op == "authorize":
+            cats = req.get("categories")
+            a = eg.authorize(req.get("url"), categories=cats if isinstance(cats, list) else [], model=str(req.get("model") or ""),
+                             allow_external=req.get("allow_external") is True, key=req.get("key"), keep_key=req.get("keep_key") is True,
+                             note=str(req.get("note") or ""), actor=ACTOR)
+            return {**_status(eg), "authorization": a.public()}
+        if op == "test":
+            tested = eg.test(str(req.get("id") or ""), actor=ACTOR)
+            return {**_status(eg), "test": tested}
+        if op == "revoke":
+            revoked = eg.revoke(str(req.get("id") or ""), actor=ACTOR)
+            return {**_status(eg), "revoked": revoked}                       # the list as it is after the change
+    except ContextError as e:
+        return {"ok": False, "error": e.code, "words": e.message}
+    except desktop_credentials.CredentialsUnavailable as e:
+        return {"ok": False, "error": "credentials_unavailable", "words": str(e)}
+    return {"ok": False, "error": "bad_request", "words": "Not a model request."}
+
+
+def parse_request(raw: bytes) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, (bytes, bytearray)) or len(raw) > MAX_REQUEST:
+        return None
+    try:
+        obj = json.loads(bytes(raw).decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(obj, dict) or obj.get("op") not in OPS:
+        return None
+    return obj
+
+
+def cli(argv, *, stdin=None, out=None) -> int:
+    """The ``model`` command: no arguments, one JSON request on stdin, one JSON answer on stdout."""
+    out = out or sys.stdout
+    if argv:
+        out.write(json.dumps({"ok": False, "error": "bad_request", "words": "The model command takes its request on standard input only."}) + "\n")
+        return 2
+    src = stdin if stdin is not None else sys.stdin.buffer
+    raw = src.readline(MAX_REQUEST + 1)              # one line: the launcher keeps the pipe open (its tether) until the answer is read
+    req = parse_request(raw.strip())
+    if req is None:
+        out.write(json.dumps({"ok": False, "error": "bad_request", "words": "Not a model request."}) + "\n")
+        return 2
+    res = handle(req)
+    out.write(json.dumps(res) + "\n")
+    out.flush()
+    return 0
+
+
+__all__ = ["cli", "handle", "parse_request", "MAX_REQUEST", "OPS"]

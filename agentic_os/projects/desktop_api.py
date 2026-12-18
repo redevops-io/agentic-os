@@ -8,8 +8,9 @@ Nothing here is a second approval engine or a second permission system:
 
 * approvals are ``ApprovalCenter``'s cards and its ``decide()``, the ones the signed-in pages use, so the same refusals,
   the same digest of what was shown and the same authority checks apply;
-* connecting an agent gives it a stored, scoped, expiring authority (``local_agents.connect_agent``) and its token FILE;
-  a token is never returned. This is the ONLY place an agent can be given a permission that changes anything: the command
+* connecting an agent gives it a stored, scoped, expiring authority (``local_agents.connect_agent``) and its token FILE; a
+  token is never returned, except in the Mac App Store build, which writes no token file (no other app may read its container)
+  and returns the token ONCE in the client settings the person pastes. This is the ONLY place an agent can be given a permission that changes anything: the command
   line grants reading only, so an agent that can run commands cannot give itself more;
 * an application's records are read and added through the same store and checks as its signed-in pages.
 """
@@ -24,6 +25,7 @@ from fastapi.responses import Response
 
 from agentic_os import app_definitions as D
 from agentic_os.app_kit.route_authz import RoutePolicy
+from agentic_os.local_agents import CLIENTS        # one list: the command line, the launcher and this page
 from agentic_os.local_capability import SESSION_SCOPE_KEY
 from agentic_os.products.principal import LOCAL_OWNER
 
@@ -32,7 +34,6 @@ from .pending import PendingDecisions
 
 #: the tenant of everything an installation's own agents do (local_agents.TENANT)
 TENANT = "local"
-CLIENTS = ("generic", "gemini-cli", "claude-desktop", "local-model")
 MAX_SOURCE_IDS = 200
 _WHY = "only the person who opened the installed app from its launcher: the session the local gate validated"
 
@@ -42,6 +43,21 @@ def require_local_person(request: Request) -> Person:
     if request.scope.get(SESSION_SCOPE_KEY) is None:
         raise HTTPException(401, {"error": "session_required", "detail": "open the app from its window: this needs the app's own session"})
     return Person(LOCAL_OWNER)
+
+
+def _import_refusal(reason: str) -> str:
+    """What a person is told when a pasted or chosen file cannot be brought over. The checker's own words name internal fields
+    ("bundle: missing definition, state, from_tenant ..."): a file that is not an exported application at all is said to be that,
+    and the checker's sentence is kept for the technical details. A refusal about the application itself is already a sentence."""
+    if reason.startswith(("bundle:", "schema must be", "that is not an exported application", "state is collections")):
+        return ("Not brought over: this is not an application exported from this app, or part of it is missing. In the other "
+                "installation, open the application and choose Export, then bring the whole file here.")
+    return f"Not brought over: {reason}."
+
+
+def _app_identity() -> Dict[str, Any]:
+    from .local_settings import app_identity  # noqa: PLC0415
+    return app_identity()
 
 
 def _card(card: Any) -> Dict[str, Any]:
@@ -71,7 +87,10 @@ def mount(app: Any, *, center: Optional[ApprovalCenter], pending: Optional[Any] 
                 # a person may confirm a model-proposed contract figure here (agentic_os/projects/facts_api.py)
                 "fact_confirmation": bool(callable(getattr(app.state, "fact_confirmation_offered", None)) and app.state.fact_confirmation_offered()),
                 # an answer from documents can be exported with its envelope and verdicts (agentic_os/projects/facts_api.py)
-                "answer_export": bool(callable(getattr(app.state, "answer_export_offered", None)) and app.state.answer_export_offered())}
+                "answer_export": bool(callable(getattr(app.state, "answer_export_offered", None)) and app.state.answer_export_offered()),
+                # how the pages name this app, and whether it is the Mac App Store build; Settings has Members, Security and Retention
+                # for the person at it, and the Local files form can list the folders allowed in the app's window (local_settings.py)
+                "app": _app_identity(), "settings": True, "folders": True}
 
     # ── approvals: the shared center, as the signed-in pages use it ─────────────────────────────────────────────
     def _approval_routes() -> None:
@@ -120,6 +139,13 @@ def mount(app: Any, *, center: Optional[ApprovalCenter], pending: Optional[Any] 
             return {"agents": store.listing(), "clients": list(CLIENTS), "default_days": L.DEFAULT_DAYS,
                     "max_days": L.MAX_DAYS, "gateway": L.discover_gateway(store.dir),
                     "grantable": [{"grant": g, "meaning": text, "changes": g in L.WRITING} for g, text in grantable().items()]}
+
+        @app.get("/api/local-agents/authority")
+        def _authority(request: Request) -> Dict[str, Any]:
+            """What each agent is allowed, as the authority store holds it (Settings, Authority)."""
+            require_local_person(request)
+            from agentic_os import local_agents as L  # noqa: PLC0415
+            return L.authority_view()
 
         @app.post("/api/local-agents")
         def _connect(request: Request, body: Dict[str, Any] = Body(default={})) -> Dict[str, Any]:
@@ -249,7 +275,7 @@ def mount(app: Any, *, center: Optional[ApprovalCenter], pending: Optional[Any] 
                     raise D.DefinitionError(f"this installation already has {definition['id']}: an import never overwrites")
             except (ValueError, TypeError, RecursionError) as e:                            # DefinitionError is a ValueError
                 reason = str(e) if isinstance(e, D.DefinitionError) else "that is not an exported application"
-                raise HTTPException(422, {"error": "invalid", "detail": f"not brought over: {reason}"}) from None
+                raise HTTPException(422, {"error": "invalid", "detail": _import_refusal(reason), "technical": reason}) from None
             return bundle, definition, state
 
         @app.post("/api/applications-import/review")

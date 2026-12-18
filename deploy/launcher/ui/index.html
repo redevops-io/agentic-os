@@ -17,7 +17,7 @@
 
     <main id="main">
       <div id="view-main">
-        <p class="sub">Your apps as one governed system — runs natively, no Docker required.</p>
+        <p class="sub" id="tagline">Your apps as one governed system — runs natively, no Docker required.</p>
         <p class="sub" id="release-line">Private candidate, release line r0-prime.</p>
 
         <button id="check" type="button">Check this device</button>
@@ -37,6 +37,8 @@
 
         <footer class="foot">
           <button id="open-apps" type="button" class="link" aria-controls="view-apps" hidden>Apps</button>
+          <button id="open-folders" type="button" class="link" aria-controls="view-folders" hidden>Folders</button>
+          <button id="open-model" type="button" class="link" aria-controls="view-model" hidden>Model</button>
           <button id="open-agents" type="button" class="link" aria-controls="view-agents">AI agents</button>
           <button id="open-about" type="button" class="link" aria-controls="view-about">About / Legal</button>
         </footer>
@@ -52,10 +54,66 @@
         <button id="apps-apply" type="button" class="primary">Apply</button>
       </section>
 
+      <!-- Mac App Store build only (the page asks the launcher for its flavour): a connected-client view instead of Docker. -->
+      <section id="view-linked" aria-labelledby="linked-title" hidden>
+        <button id="linked-back" type="button" class="link">← Back</button>
+        <h2 id="linked-title" tabindex="-1">Apps</h2>
+        <p class="note" id="linked-note">This app does not start or stop your business apps. It shows them where they already run, on this Mac (the desktop app or Docker) or in a hosted deployment, and opens them in your browser. Change an address and save it to point a row elsewhere; save an empty address to go back to the default.</p>
+        <div id="linked-status" role="status" aria-live="polite"></div>
+        <div id="linked-error" role="alert" hidden></div>
+        <div id="linked-list" role="group" aria-label="Apps and their addresses"></div>
+        <button id="linked-refresh" type="button" class="primary">Check again</button>
+      </section>
+
+      <!-- Mac App Store build only: the folders this sandboxed app may read. The launcher shows the system's folder panel, keeps
+           a bookmark of each folder and holds the access; the page sees only an id, a path and a state word per folder. -->
+      <section id="view-folders" aria-labelledby="folders-title" hidden>
+        <button id="folders-back" type="button" class="link">← Back</button>
+        <h2 id="folders-title" tabindex="-1">Folders</h2>
+        <p class="note" id="folders-note">This app can read only the folders you choose here. To use one in Projects: Data sources, Add source, Local files, enter the folder's path as shown here (or the path of a folder inside it), then Connect &amp; scan. Removing a folder takes the access away and ends the sources made from it.</p>
+        <div id="folders-status" role="status" aria-live="polite"></div>
+        <div id="folders-error" role="alert" hidden></div>
+        <button id="folders-choose" type="button" class="primary">Choose folder…</button>
+        <div id="folders-list" role="group" aria-label="Folders this app can read"></div>
+      </section>
+
+      <!-- Mac App Store build only: the model that answers Sidekick. Every action runs the sidecar's `model` command; a key typed
+           here goes to the app's encrypted credential store and is never shown again (the page only learns whether one is kept). -->
+      <section id="view-model" aria-labelledby="model-title" hidden>
+        <button id="model-back" type="button" class="link">← Back</button>
+        <h2 id="model-title" tabindex="-1">Model</h2>
+        <p class="note" id="model-note">Sidekick answers with a model you choose: one running on this Mac (for example Ollama or LM Studio) or an OpenAI-compatible server at an address you give. Nothing is sent to a model until you choose it here, and only the kinds of content you tick. A key you enter is kept encrypted on this Mac, with its key in your Keychain, and is never shown again.</p>
+        <div id="model-status" role="status" aria-live="polite"></div>
+        <div id="model-error" role="alert" hidden></div>
+        <div id="model-list" role="group" aria-label="Models Sidekick may use"></div>
+        <fieldset id="model-cats" class="model-cats">
+          <legend>What the model may receive</legend>
+          <label><input type="checkbox" id="model-cat-question" value="question" checked> the words you type to Sidekick</label>
+          <label><input type="checkbox" id="model-cat-knowledge" value="knowledge" checked> passages from documents you registered</label>
+          <label><input type="checkbox" id="model-cat-context" value="context"> entries from Your context</label>
+          <label><input type="checkbox" id="model-cat-app_state" value="app_state"> records and figures from your applications</label>
+        </fieldset>
+        <h3>On this Mac</h3>
+        <button id="model-detect" type="button">Look for a model server on this Mac</button>
+        <div id="model-local" role="group" aria-label="Model servers found on this Mac"></div>
+        <h3>At an address</h3>
+        <div class="model-form">
+          <label for="model-url">Address</label>
+          <input id="model-url" type="url" maxlength="300" autocomplete="off" spellcheck="false" placeholder="https://models.example.com">
+          <label for="model-name">Model name</label>
+          <input id="model-name" type="text" maxlength="200" autocomplete="off" spellcheck="false">
+          <label for="model-key">API key</label>
+          <input id="model-key" type="password" maxlength="4096" autocomplete="off" spellcheck="false" aria-describedby="model-key-note">
+          <p class="note" id="model-key-note">Leave it empty to keep the key already saved for this address and model.</p>
+          <label class="model-outside" id="model-outside-row" hidden><input type="checkbox" id="model-outside"> This address is outside this Mac's network. I understand that what I allow is sent there.</label>
+          <button id="model-save" type="button" class="primary">Save</button>
+        </div>
+      </section>
+
       <section id="view-agents" aria-labelledby="agents-title" hidden>
         <button id="agents-back" type="button" class="link">← Back</button>
         <h2 id="agents-title" tabindex="-1">AI agents</h2>
-        <p class="note" id="agents-note">Connect an AI agent (for example Gemini CLI, Claude Desktop or a local model) to this installation. Each agent gets its own credential, can only read projects, missions and sources, and stops working after 30 days. It cannot approve anything. Disconnect it here at any time. The credential stays in a private file on this device and is never shown.</p>
+        <p class="note" id="agents-note">Connect an AI agent (for example Claude Desktop, Claude Code, Cursor, Gemini CLI or a local model) to this installation. An agent connected here gets its own credential, can only read projects, missions and sources, and stops working after 30 days. It cannot approve anything. To let an agent do more, for example add records to an application, connect it on the Agents page in the browser instead: that page lists each permission and what it allows, and you choose them one by one. Disconnect any agent here or on that page at any time.</p>
         <div id="agents-status" role="status" aria-live="polite"></div>
         <div id="agents-error" role="alert" hidden></div>
         <div class="agents-form">
@@ -64,8 +122,10 @@
           <label for="agent-client">Client</label>
           <select id="agent-client">
             <option value="generic">Other MCP client</option>
-            <option value="gemini-cli">Gemini CLI</option>
             <option value="claude-desktop">Claude Desktop</option>
+            <option value="claude-code">Claude Code</option>
+            <option value="cursor">Cursor</option>
+            <option value="gemini-cli">Gemini CLI</option>
             <option value="local-model">Local model</option>
           </select>
           <button id="agent-connect" type="button" class="primary">Connect</button>
@@ -74,6 +134,7 @@
           <h3 id="agent-result-title"></h3>
           <p class="note" id="agent-result-note"></p>
           <pre id="agent-result-config" tabindex="0" aria-label="MCP server entry for the agent"></pre>
+          <div id="agent-result-setups" role="group" aria-label="Settings for each MCP client"></div>
         </div>
         <div id="agents-list" role="group" aria-label="Connected agents"></div>
       </section>

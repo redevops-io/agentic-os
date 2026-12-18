@@ -94,7 +94,7 @@ class ContextService:
 
 
 def _err(e: ContextError) -> HTTPException:
-    status = 409 if e.code in ("stale", "store_unavailable") else 422
+    status = 409 if e.code in ("stale", "store_unavailable", "credentials_unavailable") else 422
     return HTTPException(status, {"error": e.code, "detail": e.message})
 
 
@@ -123,9 +123,15 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
         for e in rows:
             counts[e.kind] = counts.get(e.kind, 0) + 1
         from agentic_os.knowledge import capabilities as _kc
-        return {**st, "revision": store.revision(), "entries": len(rows), "by_kind": counts, "limit": MAX_ENTRIES, "location": str(store.dir), "knowledge": _kc.report(),
-                "storage_note": ("Kept on this server with its other records" if in_container() else "Kept in your own user folder")
-                + ", protected by your operating system's file permissions. It is not encrypted.",
+        from agentic_os.distribution import STORE_NAME, is_mac_app_store
+        store_build = is_mac_app_store()
+        # the Mac App Store build keeps it inside its own sandbox container: saying "your own user folder" and showing the container's
+        # path (with the bundle identifier in it) described neither (UIA-18)
+        return {**st, "revision": store.revision(), "entries": len(rows), "by_kind": counts, "limit": MAX_ENTRIES,
+                "location": "" if store_build else str(store.dir), "knowledge": _kc.report(),
+                "storage_note": ("Kept on this server with its other records" if in_container() else
+                                 f"Kept on this Mac, in the storage that macOS gives {STORE_NAME} alone" if store_build else "Kept in your own user folder")
+                + (", protected by macOS" if store_build else ", protected by your operating system's file permissions") + ". It is not encrypted.",
                 "conflicts": len(store.conflicts()) if store.usable else 0}
 
     @app.get("/api/context/declarations")
@@ -311,23 +317,44 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
         return {"state": egress.state(), "endpoints": eps, "serving": serving, "environment": egress.environment(),
                 "categories": {c: CATEGORY_WORDS[c] for c in CATEGORIES},
                 "note": "Nothing is sent to any model unless you authorize that endpoint here for the kind of content named. A configured address alone sends nothing.",
-                "local_only": not egress.list()}
+                "local_only": not egress.list(),
+                # whether a key can be entered here and kept in the app's encrypted credential store (the Mac App Store build); never a key or a name
+                "credentials": egress.credentials_state()}
 
     @app.get("/api/model-egress")
     def _egress_get(request: Request) -> Dict[str, Any]:
         require_local_person(request)
         return _egress_view()
 
+    @app.get("/api/model-egress/local")
+    def _egress_local(request: Request) -> Dict[str, Any]:
+        """Model servers found on this computer (loopback only, no key): what a person may pick to answer their questions."""
+        require_local_person(request)
+        from agentic_os.model_egress import detect_local
+        found = detect_local()
+        authorized = {(a.url, a.model) for a in egress.list()}
+        for f in found["found"]:
+            f["authorized"] = [m for m in f["models"] if (f["url"], m) in authorized]
+        return found
+
     @app.post("/api/model-egress")
     def _egress_authorize(request: Request, body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         who = require_local_person(request).principal
         try:
             a = egress.authorize(body.get("url"), categories=body.get("categories") or [], model=str(body.get("model") or ""), allow_external=body.get("allow_external") is True,
-                                 key_env=str(body.get("key_env") or ""), note=str(body.get("note") or ""), actor=who)
+                                 key_env=str(body.get("key_env") or ""), note=str(body.get("note") or ""), actor=who,
+                                 key=body.get("key"), keep_key=body.get("keep_key") is True)
         except ContextError as e:
             raise _err(e) from None
         return {"authorization": a.public(), **_egress_view()}
     changing("POST /api/model-egress", "model_egress.authorize")
+
+    @app.post("/api/model-egress/{auth_id}/test")
+    def _egress_test(auth_id: str, request: Request) -> Dict[str, Any]:
+        """One minimal real request to an authorized address (a fixed one-line prompt, none of the person's content): did a model answer, in plain words."""
+        who = require_local_person(request).principal
+        return {"test": egress.test(auth_id, actor=who), **_egress_view()}
+    changing("POST /api/model-egress/{auth_id}/test", "model_egress.test")
 
     @app.delete("/api/model-egress/{auth_id}")
     def _egress_revoke(auth_id: str, request: Request) -> Dict[str, Any]:

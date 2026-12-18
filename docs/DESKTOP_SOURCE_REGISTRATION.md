@@ -45,6 +45,13 @@ None by default. A folder is registered only if
    inside it no proposal is needed, as on `origin/main`); and
 2. it passes the folder policy. The exact normalised and resolved folder is what is scanned and registered; never a parent, never a pattern.
 
+Mac App Store build only: a folder the user granted in the launcher's Folders view ("Choose folder…"), or a folder inside one, also satisfies
+condition 1 without a proposal. The launcher holds the sandbox access and tells the sidecar which folders those are on its stdin
+(`agentic_os/desktop_folder_grants.py`; `docs/release/MAC_APP_STORE.md` section 12). Condition 2 still applies in full. In the App Sandbox `~` is the
+app's container, so the policy also runs a second time against the account's real home folder, and a folder this process cannot list is refused as
+`not_found` before anything is scanned. A registration admitted by a grant ends when the grant is withdrawn (audit reason `grant_withdrawn`). The
+default build has no grants and behaves as above.
+
 | Refusal code | Rule |
 |---|---|
 | `invalid_path` (422) | not text, empty, over 4096 characters, a control character, `*` or `?`, `~user`, on Windows forms also `< > " \|`, a `:` after the drive, a name ending in a dot or space, a UNC path with no share |

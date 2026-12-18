@@ -301,8 +301,10 @@ def sbom_limitations(sbom: Path) -> set[str]:
     return out
 
 
-def resolve_reference_notices(refs: list[dict], limitations: set[str], texts_dir: Path) -> list[dict]:
-    """Texts for libraries that the SBOM can only name as a LIMITATION (linked in, not enumerable from the binary)."""
+def resolve_reference_notices(refs: list[dict], limitations: set[str], texts_dir: Path, flavour: str = "default") -> list[dict]:
+    """Texts for libraries that the SBOM can only name as a LIMITATION (linked in, not enumerable from the binary).
+    The Mac App Store build (``flavour`` mas) uses an entry's ``title_mas`` / ``note_mas`` when it has them: the same facts,
+    worded for that build (its About view lists these titles)."""
     out = []
     for r in refs:
         if r.get("limitation") not in limitations:
@@ -315,8 +317,10 @@ def resolve_reference_notices(refs: list[dict], limitations: set[str], texts_dir
                               "bytes": p.stat().st_size, "_path": p})
             else:
                 raise SystemExit(f"reference notice {r['id']}: text file texts/{t} named in components.json is missing")
-        out.append({"id": r["id"], "limitation": r["limitation"], "title": r["title"], "declared": r.get("declared", ""),
-                    "decision": r.get("decision", ""), "note": r.get("note", ""), "unverified": r.get("unverified", ""),
+        mas = flavour == "mas"
+        out.append({"id": r["id"], "limitation": r["limitation"], "title": r.get("title_mas", r["title"]) if mas else r["title"],
+                    "declared": r.get("declared", ""), "decision": r.get("decision", ""),
+                    "note": r.get("note_mas", r.get("note", "")) if mas else r.get("note", ""), "unverified": r.get("unverified", ""),
                     "status": "text-found" if files and not reasons else "text-not-found", "reasons": reasons,
                     "files": files})
     return out
@@ -367,7 +371,7 @@ def missing_md(missing: list[dict]) -> str:
 
 
 def run(sbom: Path, site_dirs, crate_dirs, texts_dir: Path, components: Path | None, out: Path, title: str,
-        exclude: list[str]) -> tuple[list[dict], list[dict]]:
+        exclude: list[str], flavour: str = "default") -> tuple[list[dict], list[dict]]:
     entries = {}
     if components and components.is_file():
         doc = json.loads(components.read_text(encoding="utf-8"))
@@ -379,7 +383,7 @@ def run(sbom: Path, site_dirs, crate_dirs, texts_dir: Path, components: Path | N
     ref_defs = []
     if components and components.is_file():
         ref_defs = list(json.loads(components.read_text(encoding="utf-8")).get("reference_notices", []))
-    refs = resolve_reference_notices(ref_defs, sbom_limitations(sbom), texts_dir)
+    refs = resolve_reference_notices(ref_defs, sbom_limitations(sbom), texts_dir, flavour)
     comps = [c for c in load_components(sbom) if norm(c["name"]) not in {norm(e) for e in exclude}]
     records = [resolve(c, entries, site_dirs, crate_dirs, texts_dir) for c in comps]
     missing = [r for r in records if r["status"] == "text-not-found"]
@@ -413,11 +417,13 @@ def main(argv=None) -> int:
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--title", default="Agentic Apps")
     ap.add_argument("--exclude", action="append", default=[], help="component name to leave out (repeatable)")
+    ap.add_argument("--flavour", choices=("default", "mas"), default="default",
+                    help="mas: the Mac App Store build (reference notices worded for it: title_mas / note_mas)")
     ap.add_argument("--fail-on-missing", action="store_true",
                     help="exit 1 if any component has no licence text (the release gate)")
     a = ap.parse_args(argv)
     records, missing = run(a.sbom, a.site_packages, a.crates_dir, a.texts_dir, a.components, a.out, a.title,
-                           a.exclude)
+                           a.exclude, a.flavour)
     ntp = sum(1 for r in records if r["status"] == "not-third-party")
     print(f"components: {len(records)}  text found: {len(records) - len(missing) - ntp}  "
           f"not third-party (listed): {ntp}  text NOT found: {len(missing)}  -> {a.out}")

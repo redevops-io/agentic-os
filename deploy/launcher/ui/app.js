@@ -88,9 +88,34 @@
     } catch (e) { return ""; }
   };
   legacyNote().then((n) => { if (n) say(out.textContent + n); });
-  invoke("docker_available").then((ok) => {
-    if (ok) { $("advanced").hidden = false; $("open-apps").hidden = false; }
-  }).catch(() => {});
+  // The flavour decides the Apps screen. The Mac App Store build ("mas") has no Docker and no Docker commands: its Apps
+  // screen is the connected-client view (status and links of apps that run elsewhere). Any other answer, or none, is the
+  // default build, where the Docker controls appear only when Docker is actually present.
+  let isMas = false;
+  // The Mac App Store build names itself as its App Store record does ("rAIls Apps", App Review Guideline 2.3.8) and shows
+  // no candidate or Docker wording (2.2). The launcher sets the window title the same way (main.rs, STORE_WINDOW_TITLE).
+  const STORE_NAME = "rAIls Apps";
+  const applyStoreText = () => {
+    document.title = STORE_NAME;
+    document.querySelector("header h1").textContent = STORE_NAME;
+    $("tagline").textContent = "Your apps as one governed system, on your Mac.";
+    $("release-line").remove();
+    $("about-private-note").textContent = "This view shows the build's licence information and the state of each legal slot. Nothing in it is a legal statement or clearance.";
+  };
+  // The Store build's own identifier, version and build number (its Info.plist, read by the launcher): About / Legal shows them
+  // instead of the shared record's default-build values. Empty until known, and in every other build.
+  let storeIdentity = {};
+  const flavourKnown = (async () => {
+    try { isMas = (await invoke("flavour")) === "mas"; } catch (e) { isMas = false; }
+    if (!isMas) return;
+    applyStoreText(); $("open-apps").hidden = false; $("open-folders").hidden = false; $("open-model").hidden = false;
+    try { storeIdentity = obj(JSON.parse(await invoke("store_identity"))); } catch (e) { storeIdentity = {}; }
+  })();
+  flavourKnown.then(async () => {
+    if (isMas) return;
+    try { if (await invoke("docker_available")) { $("advanced").hidden = false; $("open-apps").hidden = false; } }
+    catch (e) { /* no Docker controls */ }
+  });
 
   // ── Apps: checkable business-apps suite ───────────────────────────────────────────────
   // list_installable_apps (static metadata) and apps_status (which profiles are up) come from the
@@ -138,6 +163,7 @@
   };
 
   const showApps = () => {
+    if (isMas) { showLinked(); return; }
     disarmPurge(false);
     $("view-main").hidden = true;
     $("view-apps").hidden = false;
@@ -152,9 +178,320 @@
   $("open-apps").onclick = showApps;
   $("apps-back").onclick = hideApps;
 
+  // ── Apps, Mac App Store build: the connected-client view ───────────────────────────────
+  // linked_apps_list (ids, labels, addresses), linked_apps_status (each app's own GET /health, read by the launcher) and
+  // linked_app_open (the launcher opens the address in the browser) are the launcher's Rust commands. The page never
+  // contacts an app itself and never turns an address into a link; status texts are fixed sentences from the launcher.
+  const STATES = ["up", "partial", "signin", "other", "error", "down", "unchecked"];
+  const linkedSetStatus = (t) => { $("linked-status").textContent = t; };
+  const linkedShowError = (message) => {
+    const box = $("linked-error");
+    box.textContent = message;
+    box.hidden = false;
+    linkedSetStatus("");
+  };
+  const linkedState = (id, st) => {
+    const span = $("linked-state-" + id);
+    if (!span) return;
+    const s = obj(st);
+    const state = STATES.includes(s.state) ? s.state : "unchecked";
+    span.className = "linked-state state-" + state;
+    span.textContent = str(s.text) || "Not checked.";
+  };
+  const checkLinked = async () => {
+    linkedSetStatus("Checking…");
+    $("linked-refresh").disabled = true;
+    try {
+      const res = obj(JSON.parse(await invoke("linked_apps_status")));
+      for (const id of Object.keys(res)) linkedState(id, res[id]);
+      linkedSetStatus("Checked.");
+    } catch (e) { linkedShowError("Could not check the apps: " + e); }
+    finally { $("linked-refresh").disabled = false; }
+  };
+  const loadLinked = async () => {
+    $("linked-error").hidden = true;
+    $("linked-list").replaceChildren();
+    linkedSetStatus("Loading apps…");
+    let rows;
+    try { rows = arr(JSON.parse(await invoke("linked_apps_list"))); }
+    catch (e) { linkedShowError("Could not load the apps list: " + e); return; }
+    for (const r of rows) {
+      const a = obj(r), id = str(a.id), label = str(a.label);
+      if (!/^[a-z-]{1,40}$/.test(id)) continue;
+      const input = el("input", { type: "url", id: "linked-url-" + id, maxlength: "300", autocomplete: "off", spellcheck: "false" });
+      input.value = str(a.url);
+      const save = el("button", { type: "button", text: "Save", "aria-label": "Save the address of " + label });
+      const open = el("button", { type: "button", text: "Open", "aria-label": "Open " + label + " in the browser" });
+      save.onclick = async () => {
+        $("linked-error").hidden = true;
+        save.disabled = true;
+        try {
+          input.value = await invoke("linked_apps_set_url", { id, url: input.value });
+          linkedSetStatus("Saved the address of " + label + ".");
+          await checkLinked();
+        } catch (e) { linkedShowError("Could not save the address: " + e); }
+        finally { save.disabled = false; }
+      };
+      input.onkeydown = (ev) => { if (ev.key === "Enter") save.onclick(); };
+      open.onclick = async () => {
+        $("linked-error").hidden = true;
+        try { await invoke("linked_app_open", { id }); linkedSetStatus("Opened " + label + " in your browser."); }
+        catch (e) { linkedShowError("Could not open it: " + e); }
+      };
+      $("linked-list").append(el("div", { class: "linked-row", role: "group", "aria-label": label },
+        el("label", { for: "linked-url-" + id, class: "linked-label", text: label }),
+        input,
+        el("span", { id: "linked-state-" + id, class: "linked-state state-unchecked", text: "Not checked yet." }),
+        save,
+        open));
+    }
+    linkedSetStatus("");
+    await checkLinked();
+  };
+  const showLinked = () => {
+    $("view-main").hidden = true;
+    $("view-linked").hidden = false;
+    $("linked-title").focus();
+    loadLinked();
+  };
+  const hideLinked = () => {
+    $("view-linked").hidden = true;
+    $("view-main").hidden = false;
+    $("open-apps").focus();
+  };
+  $("linked-back").onclick = hideLinked;
+  $("linked-refresh").onclick = checkLinked;
+
+  // ── Folders, Mac App Store build: the folders this sandboxed app may read ───────────────────
+  // folders_choose shows the system's folder panel (the launcher keeps a bookmark and holds the access), folders_list returns
+  // {id, path, state} per folder, folders_remove takes the access away. The page sends only ids; paths are shown as text.
+  const FOLDER_STATES = {
+    ok: "Readable.",
+    unavailable: "Not available: the folder was moved to the Trash, deleted, or is on a disk that is not connected. Remove it, then choose it again.",
+  };
+  const foldersSetStatus = (t) => { $("folders-status").textContent = t; };
+  const foldersShowError = (message) => {
+    const box = $("folders-error");
+    box.textContent = message;
+    box.hidden = false;
+    foldersSetStatus("");
+  };
+  const loadFolders = async () => {
+    let rows;
+    try { rows = arr(JSON.parse(await invoke("folders_list"))); }
+    catch (e) { foldersShowError("Could not load the folders: " + e); return; }
+    const list = $("folders-list");
+    list.replaceChildren();
+    for (const r of rows) {
+      const f = obj(r), id = str(f.id), path = str(f.path);
+      if (!/^[0-9a-f]{12}$/.test(id) || !path) continue;
+      const state = Object.prototype.hasOwnProperty.call(FOLDER_STATES, f.state) ? f.state : "unavailable";
+      const input = el("input", { type: "text", id: "folder-path-" + id, class: "mono", readonly: "", spellcheck: "false", "aria-label": "Path of the folder" });
+      input.value = path;
+      input.onfocus = () => input.select();
+      const remove = el("button", { type: "button", text: "Remove", "aria-label": "Remove access to " + path });
+      remove.onclick = async () => {
+        $("folders-error").hidden = true;
+        remove.disabled = true;
+        try {
+          await invoke("folders_remove", { id });
+          await loadFolders();
+          foldersSetStatus("Removed access to " + path + ".");
+          $("folders-choose").focus();
+        } catch (e) { foldersShowError("Could not remove the folder: " + e); remove.disabled = false; }
+      };
+      list.append(el("div", { class: "folder-row", role: "group", "aria-label": path },
+        input,
+        el("span", { class: "folder-state state-" + state, text: FOLDER_STATES[state] }),
+        remove));
+    }
+    if (!list.childElementCount) list.append(el("p", { class: "note", text: "No folder yet. Choose one to let Projects read it." }));
+  };
+  $("folders-choose").onclick = async () => {
+    const btn = $("folders-choose");
+    $("folders-error").hidden = true;
+    btn.disabled = true;
+    foldersSetStatus("Choose one or more folders in the window that opened…");
+    try {
+      const n = Number(await invoke("folders_choose")) || 0;
+      await loadFolders();
+      foldersSetStatus(n === 0 ? "No folder was added." : n === 1 ? "Added 1 folder." : "Added " + n + " folders.");
+    } catch (e) { foldersShowError("Could not add the folder: " + e); await loadFolders(); }
+    finally { btn.disabled = false; btn.focus(); }
+  };
+  const showFolders = () => {
+    $("view-main").hidden = true;
+    $("view-folders").hidden = false;
+    $("folders-error").hidden = true;
+    foldersSetStatus("");
+    $("folders-title").focus();
+    loadFolders();
+  };
+  const hideFolders = () => {
+    $("view-folders").hidden = true;
+    $("view-main").hidden = false;
+    $("open-folders").focus();
+  };
+  $("open-folders").onclick = showFolders;
+  $("folders-back").onclick = hideFolders;
+  // A folder can also arrive from Finder ("Open With", a drop on the Dock icon): show it when the window comes back.
+  window.addEventListener("focus", () => { if (!$("view-folders").hidden) loadFolders(); });
+
+  // ── Model, Mac App Store build: the model that answers Sidekick ──────────────────────────────────────
+  // Every action is one launcher command that runs the sidecar's `model` command and returns its JSON answer. A key typed here is
+  // sent once to be kept in the app's encrypted credential store; the answers say only whether a key is kept ("key_stored").
+  const MODEL_ID = /^me_[0-9a-f]{10}$/;
+  const modelSetStatus = (t) => { $("model-status").textContent = t; };
+  const modelShowError = (message) => {
+    const box = $("model-error");
+    box.textContent = message;
+    box.hidden = false;
+  };
+  const modelCats = () => [...document.querySelectorAll("#model-cats input[type=checkbox]")].filter((c) => c.checked).map((c) => c.value);
+  let modelWords = {};
+  const parseModel = (raw) => {
+    const res = obj(JSON.parse(raw));
+    if (str(res.keychain_problem)) modelShowError(str(res.keychain_problem) + " A key cannot be saved until this is solved.");
+    if (res.ok === false) throw new Error(str(res.words) || "That did not work.");
+    if (res.categories) modelWords = obj(res.categories);
+    return res;
+  };
+  const renderModels = (res) => {
+    const list = $("model-list");
+    list.replaceChildren();
+    const eps = arr(res.endpoints);
+    const serving = str(res.serving);
+    const creds = obj(res.credentials);
+    if (creds.available === false && !str(res.keychain_problem)) {
+      list.append(el("p", { class: "note", text: "Start the app once (Start & open) to open its credential store; a key can be saved after that." }));
+    }
+    for (const e of eps.map(obj)) {
+      const id = str(e.id);
+      if (!MODEL_ID.test(id)) continue;
+      const name = str(e.url) + (str(e.model) ? " (" + str(e.model) + ")" : "");
+      const facts = [
+        id === serving ? "Answers your questions." : "Allowed, not answering questions now.",
+        e.boundary === "outside" ? "Outside this Mac's network." : "On this Mac or its network.",
+        e.key_stored === true ? "Key: saved." : (str(e.key_env) ? "Key: read from the variable " + str(e.key_env) + "." : "No key."),
+        "May receive: " + (arr(e.categories).map((c) => str(modelWords[c]) || str(c)).join("; ") || "nothing") + ".",
+      ];
+      const result = el("span", { class: "model-result", role: "status" });
+      const test = el("button", { type: "button", text: "Test", "aria-label": "Test " + name });
+      test.onclick = async () => {
+        $("model-error").hidden = true;
+        test.disabled = true;
+        result.textContent = "Asking the model…";
+        result.className = "model-result";
+        try {
+          const r = parseModel(await invoke("model_test", { id }));
+          const t = obj(r.test);
+          result.textContent = str(t.words) || (t.ok ? "The model answered." : "The model did not answer.");
+          result.className = "model-result " + (t.ok === true ? "state-up" : "state-down");
+        } catch (err) { result.textContent = ""; modelShowError("Could not test the model: " + (err.message || err)); }
+        finally { test.disabled = false; }
+      };
+      const remove = el("button", { type: "button", text: "Remove", "aria-label": "Remove " + name });
+      remove.onclick = async () => {
+        $("model-error").hidden = true;
+        remove.disabled = true;
+        try {
+          renderModels(parseModel(await invoke("model_remove", { id })));
+          modelSetStatus("Removed " + name + ". Nothing more is sent there, starting with your next question.");
+          $("model-detect").focus();
+        } catch (err) { modelShowError("Could not remove it: " + (err.message || err)); remove.disabled = false; }
+      };
+      list.append(el("div", { class: "model-row", role: "group", "aria-label": name },
+        el("span", { class: "model-name", text: name }),
+        el("span", { class: "model-facts", text: facts.join(" ") }),
+        test, remove, result));
+    }
+    if (!list.querySelector(".model-row")) list.append(el("p", { class: "note", text: "No model is chosen yet: Sidekick answers only from this app's own help and your documents, without a model." }));
+  };
+  const loadModels = async () => {
+    try { renderModels(parseModel(await invoke("model_status"))); }
+    catch (e) { modelShowError("Could not load the model settings: " + (e.message || e)); }
+  };
+  $("model-detect").onclick = async () => {
+    const btn = $("model-detect");
+    const box = $("model-local");
+    $("model-error").hidden = true;
+    btn.disabled = true;
+    modelSetStatus("Looking for a model server on this Mac…");
+    box.replaceChildren();
+    try {
+      const res = parseModel(await invoke("model_detect"));
+      const found = arr(res.found).map(obj);
+      for (const f of found) {
+        const url = str(f.url), server = str(f.server) || "A model server";
+        const authorized = arr(f.authorized).map(str);
+        for (const m of arr(f.models).map(str).filter(Boolean)) {
+          const pick = el("button", { type: "button", text: authorized.includes(m) ? "Allowed" : "Use this model", "aria-label": "Use " + m + " from " + server });
+          if (authorized.includes(m)) pick.disabled = true;
+          pick.onclick = async () => {
+            $("model-error").hidden = true;
+            pick.disabled = true;
+            try {
+              renderModels(parseModel(await invoke("model_use_local", { url, model: m, categories: modelCats() })));
+              modelSetStatus("Sidekick may now use " + m + " on this Mac.");
+              pick.textContent = "Allowed";
+            } catch (err) { modelShowError("Could not use that model: " + (err.message || err)); pick.disabled = false; }
+          };
+          box.append(el("div", { class: "model-row", role: "group", "aria-label": m + " (" + server + ")" },
+            el("span", { class: "model-name", text: m }), el("span", { class: "model-facts", text: server + " at " + url }), pick));
+        }
+      }
+      const checked = arr(res.checked).map(obj).map((c) => str(c.server)).filter(Boolean).join(" and ");
+      if (!found.length) box.append(el("p", { class: "note", text: "No model server answered on this Mac" + (checked ? " (looked for " + checked + ")" : "") + ". Start one, load a model in it, then look again; or give an address below." }));
+      modelSetStatus(found.length ? "Found a model server on this Mac. Pick a model." : "");
+    } catch (e) { modelShowError("Could not look for a model server: " + (e.message || e)); modelSetStatus(""); }
+    finally { btn.disabled = false; }
+  };
+  $("model-save").onclick = async () => {
+    const btn = $("model-save");
+    $("model-error").hidden = true;
+    const outsideRow = $("model-outside-row");
+    btn.disabled = true;
+    modelSetStatus("Saving…");
+    try {
+      const res = parseModel(await invoke("model_set_remote", {
+        url: $("model-url").value, model: $("model-name").value, key: $("model-key").value, categories: modelCats(),
+        allowExternal: !outsideRow.hidden && $("model-outside").checked,
+      }));
+      $("model-key").value = "";
+      outsideRow.hidden = true;
+      $("model-outside").checked = false;
+      renderModels(res);
+      const a = obj(res.authorization);
+      modelSetStatus("Saved " + str(a.url) + (a.key_stored === true ? " with its key." : " without a key.") + " Press Test to check that it answers.");
+    } catch (e) {
+      const msg = String(e.message || e);
+      if (/outside your trust boundary/.test(msg)) { outsideRow.hidden = false; $("model-outside").focus(); }
+      modelShowError("Not saved: " + msg);
+      modelSetStatus("");
+    } finally { btn.disabled = false; }
+  };
+  $("model-url").oninput = () => { $("model-outside-row").hidden = true; $("model-outside").checked = false; };
+  const showModel = () => {
+    $("view-main").hidden = true;
+    $("view-model").hidden = false;
+    $("model-error").hidden = true;
+    modelSetStatus("");
+    $("model-title").focus();
+    loadModels();
+  };
+  const hideModel = () => {
+    $("view-model").hidden = true;
+    $("model-key").value = "";
+    $("view-main").hidden = false;
+    $("open-model").focus();
+  };
+  $("open-model").onclick = showModel;
+  $("model-back").onclick = hideModel;
+
   // ── AI agents: connect, list, disconnect ───────────────────────────────────────────────
-  // The sidecar's own `agent` command owns every rule (scoped, read-only by default, expiring, token only in a private file).
-  // This page sends a name and a client type and shows what comes back; it never receives, shows or stores a token.
+  // The sidecar's own `agent` command owns every rule (scoped, read-only from here, expiring). This page sends a name and a client
+  // type and shows what comes back. The default build keeps the token in a private file and never sends it here; the Mac App Store
+  // build (no other app may read its files) returns client settings with the token ONCE, shown until this view is left, never stored.
   const agentsSetStatus = (t) => { $("agents-status").textContent = t; };
   const agentsShowError = (message) => {
     const box = $("agents-error");
@@ -198,8 +535,40 @@
     try {
       const res = JSON.parse(await invoke("agents_connect", { name, client: $("agent-client").value }));
       $("agent-result-title").textContent = "Connected: " + res.agent.name;
-      $("agent-result-note").textContent = "It may read: " + grantsText(res.agent.grants) + ". It stops working in " + res.expires_in_days + " days. Add this entry to the client's MCP settings (the credential is read from a private file on this device, not shown here).";
-      $("agent-result-config").textContent = JSON.stringify(res.mcp_server, null, 2);
+      $("agent-result-setups").replaceChildren();
+      if (Array.isArray(res.setup) && res.setup.length) {
+        // The Mac App Store build: no other app may read this app's files, so the settings carry the credential. They are shown this
+        // once and kept nowhere here; leaving this view removes them from the page.
+        $("agent-result-note").textContent = "It may read: " + grantsText(res.agent.grants) + ". It stops working in " + res.expires_in_days + " days. Copy the settings for your client now: they contain the agent's credential and are shown only this once. Anyone who has them can read what this agent may read, until you disconnect it.";
+        $("agent-result-config").textContent = "";
+        $("agent-result-config").hidden = true;
+        // Every client's settings start the bundled helper, which checks it is talking to this app before it sends the credential.
+        // The bare web address (advanced: it sends the credential to whatever holds the port) is folded away, with its warning.
+        let advanced = null;
+        for (const s of res.setup) {
+          const pre = el("pre", { tabindex: "0", text: s.text });
+          pre.setAttribute("aria-label", s.title + " settings");
+          const copy = el("button", { type: "button", text: "Copy" });
+          copy.setAttribute("aria-label", "Copy the " + s.title + " settings");
+          copy.onclick = async () => {
+            try { await navigator.clipboard.writeText(s.text); agentsSetStatus("Copied the " + s.title + " settings."); }
+            catch (e) { agentsSetStatus("Select the " + s.title + " settings and copy them."); }
+          };
+          const block = el("div", { class: "agent-setup" }, el("h4", { text: s.title }), el("p", { class: "note", text: s.where }), pre, copy);
+          if (s.advanced) {
+            if (!advanced) advanced = el("details", { class: "agent-advanced" }, el("summary", { text: "Advanced: a web address instead of the helper" }));
+            advanced.append(block);
+          } else {
+            $("agent-result-setups").append(block);
+          }
+        }
+        for (const n of (Array.isArray(res.setup_notes) ? res.setup_notes : [])) $("agent-result-setups").append(el("p", { class: "note", text: n }));
+        if (advanced) $("agent-result-setups").append(advanced);
+      } else {
+        $("agent-result-note").textContent = "It may read: " + grantsText(res.agent.grants) + ". It stops working in " + res.expires_in_days + " days. Add this entry to the client's MCP settings (the credential is read from a private file on this device, not shown here).";
+        $("agent-result-config").hidden = false;
+        $("agent-result-config").textContent = JSON.stringify(res.mcp_server, null, 2);
+      }
       $("agent-result").hidden = false;
       $("agent-name").value = "";
       await loadAgents();
@@ -218,6 +587,7 @@
     $("view-agents").hidden = true;
     $("agent-result").hidden = true;
     $("agent-result-config").textContent = "";
+    $("agent-result-setups").replaceChildren();          // a credential shown once does not stay in the page
     $("view-main").hidden = false;
     $("open-agents").focus();
   };
@@ -297,15 +667,17 @@
   };
 
   const factRows = (rec) => {
-    const p = obj(rec.product), b = obj(rec.build), src = obj(b.source);
+    const p = obj(rec.product), b = obj(rec.build), src = obj(b.source), st = storeIdentity;
+    // The Mac App Store build shares the default build's record: it shows its Store name, its own bundle identifier, version and
+    // build number (storeIdentity), and no release line, candidate build mode or launcher version of the default build.
     const rows = [
-      ["Product", str(p.name)],
-      ["Version", str(p.version)],
-      ["Release line", str(p.release_line)],
-      ["Build", str(b.mode)],
+      ["Product", isMas ? STORE_NAME : str(p.name)],
+      ["Version", isMas ? str(st.version) : str(p.version)],
+      ["Release line", isMas ? "" : str(p.release_line)],
+      ["Build", isMas ? str(st.build) : str(b.mode)],
       ["Platform", str(b.platform)],
-      ["Bundle identifier", str(p.bundle_identifier)],
-      ["Launcher version", str(obj(p.launcher).version)],
+      ["Bundle identifier", isMas ? str(st.bundle_identifier) : str(p.bundle_identifier)],
+      ["Launcher version", isMas ? "" : str(obj(p.launcher).version)],
       ["Source commit", str(src.commit)],
       ["Commit time (UTC)", str(src.commit_time_utc)],
     ];
@@ -338,7 +710,7 @@
     const slots = obj(obj(rec.legal).slots);
     const wrap = el("div");
     if (sa.state === "not-published") {
-      wrap.append(el("p", { text: "Source access for this build is not published yet (private candidate)." }));
+      wrap.append(el("p", { text: isMas ? "Source access for this build is not published yet." : "Source access for this build is not published yet (private candidate)." }));
     } else if (sa.state === "offer-recorded") {
       wrap.append(el("p", { text: "A source access text is recorded for this build:" }));
     } else {
@@ -520,6 +892,7 @@
     $("about-error").hidden = true;
     $("about-body").replaceChildren();
     setStatus("Loading build information…");
+    await flavourKnown;
     let raw;
     try { raw = await invoke("about_info"); }
     catch (e) { showError(String(e)); return; }
@@ -551,6 +924,9 @@
     if (!$("viewer").hidden) closeViewer();
     else if (!$("view-about").hidden) hideAbout();
     else if (!$("view-apps").hidden) hideApps();
+    else if (!$("view-linked").hidden) hideLinked();
+    else if (!$("view-folders").hidden) hideFolders();
+    else if (!$("view-model").hidden) hideModel();
     else if (!$("view-agents").hidden) hideAgents();
   });
 })();

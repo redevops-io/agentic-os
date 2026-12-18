@@ -20,7 +20,7 @@ from .builders import business, economics, ops, qa
 from .builders.self_improvement import self_improvement
 from .config import DashboardsConfig, config_from_env
 from .contracts import NOT_CONNECTED, UNAUTHORIZED, Dashboard, Drill, Filters, Record
-from .sources import SOURCE_META, Context, SourceCache
+from .sources import SERVER_ONLY_SOURCES, SOURCE_META, Context, SourceCache, desktop_need
 from .store import DAY, DashboardStore, open_store
 
 MAX_DRILL = 200
@@ -122,6 +122,18 @@ class DashboardService:
         self._memo_lock = __import__("threading").Lock()
         self._rebuilding: set = set()
 
+    def attach_connections(self, connections: Any) -> None:
+        """Read the business applications the person connects in the desktop app (agentic_os/app_connections.py). A change of a
+        connection forgets what was read from that application, so the next page shows the new state."""
+        from agentic_os.app_connections import DASHBOARD_SOURCES  # noqa: PLC0415
+        self.ctx.app_connections = connections
+
+        def changed(app: str) -> None:
+            self.cache.forget([sid for sid, a in DASHBOARD_SOURCES.items() if a == app])
+            with self._memo_lock:
+                self._memo.clear()
+        connections.add_listener(changed)
+
     # ── projects ──────────────────────────────────────────────────────────────────────────────────
     def _provider_projects(self) -> List[Dict[str, Any]]:
         try:
@@ -153,10 +165,22 @@ class DashboardService:
             return UNAUTHORIZED
         return self.cache.get(sid).status.state
 
+    def _server_only_here(self, df: Any, acc: Access) -> bool:
+        """The desktop app (``app_connections`` attached): a dashboard that only separate server products can feed (QA, security, AI usage,
+        self-improvement: ``SERVER_ONLY_SOURCES``), while none of its sources has anything, is not a feature of this app and a person can do
+        nothing about it here from the screens, so it is neither listed (not even as "not available") nor served. Build-3 audit: five "not
+        available" entries named other products and a deployment to a person who installed one app. Once a source has something (the
+        local owner reported test results to the app), the dashboard is listed and served as before. A server deployment is unchanged."""
+        if self.ctx.app_connections is None or not set(df.needs_any) <= SERVER_ONLY_SOURCES:
+            return False
+        return all(self._source_state(sid, acc) == NOT_CONNECTED for sid in df.needs_any)
+
     def catalog(self, acc: Access) -> Dict[str, Any]:
         shown, hidden, locked = [], [], []
         self.cache.warm([sid for df in DEFINITIONS for sid in df.needs_any if acc.source(sid)])
         for df in DEFINITIONS:
+            if self._server_only_here(df, acc):
+                continue
             states = {sid: self._source_state(sid, acc) for sid in df.needs_any}
             if all(st in (NOT_CONNECTED, UNAUTHORIZED) for st in states.values()) and self._only_money_missing(df, acc):
                 locked.append({"id": df.id, "title": df.title, "detail": financial_access.refusal(f"the {df.title} dashboard")})
@@ -175,10 +199,20 @@ class DashboardService:
                 for sid in df.needs_any:
                     if acc.source(sid):
                         st = self.cache.get(sid).status
-                        needs.append({"id": sid, "label": SOURCE_META[sid][0], "state": st.state, "detail": st.detail, "remedy": st.remedy})
+                        need = {"id": sid, "label": SOURCE_META[sid][0], "state": st.state, "detail": st.detail, "remedy": st.remedy}
+                        if self.ctx.app_connections is not None:      # the desktop app: what a person can do here, not an operator's steps
+                            need.update(desktop_need(sid, st.state, st.detail))
+                        needs.append(need)
                 if needs:
                     entry["why"] = ("The application this dashboard reads is not connected on this deployment." if len(df.needs_any) == 1 else
                                     "None of the applications this dashboard reads is connected on this deployment; connecting any one of them makes it appear.")
+                    if self.ctx.app_connections is not None:
+                        if not any(n.get("can_enable") for n in needs):
+                            entry["why"] = "It reads a ReDevOps server product that this app cannot connect to in this version."
+                        elif len(needs) == 1:
+                            entry["why"] = "The application it reads is not connected yet."
+                        else:
+                            entry["why"] = "None of the applications it reads is connected yet; connecting any one of them that you can connect here makes it appear."
                     entry["needs"] = needs
                 hidden.append(entry)
         projects = [p for p in self.projects() if acc.project(str(p["id"]))]
@@ -207,7 +241,7 @@ class DashboardService:
     # ── build / drill ─────────────────────────────────────────────────────────────────────────────
     def build(self, dashboard_id: str, filters: Filters, acc: Access, *, fresh: bool = False) -> Dashboard:
         df = BY_ID.get(dashboard_id)
-        if df is None:
+        if df is None or self._server_only_here(df, acc):
             raise NotFound(dashboard_id)
         states = [st for st in (self._source_state(sid, acc) for sid in df.needs_any) if st != NOT_CONNECTED]
         if states and all(st == UNAUTHORIZED for st in states):

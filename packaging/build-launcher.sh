@@ -38,7 +38,11 @@ LIC="$ROOT/deploy/launcher/src-tauri/licenses"
 LICSHA="$("${MANIFEST_PYTHON:-$(command -v python3 || command -v python)}" -I -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$LIC/LICENSES-MANIFEST.json" | strip_cr)"
 [ -f "$PK/dist/sidecar-licenses.sha256" ] && [ "$(strip_cr < "$PK/dist/sidecar-licenses.sha256")" = "$LICSHA" ] || {
   echo "ERROR: the sidecar in packaging/dist does not embed the Licenses folder that will be bundled (pass 2 of build-sidecar.sh with REDEVOPS_LICENSES_DIR, then stage-sidecar.sh)"; exit 1; }
-cmp -s "$PK/dist/redevops-sidecar" "$ROOT/deploy/launcher/src-tauri/binaries/redevops-sidecar-$(rustc -Vv | sed -n 's/host: //p')" 2>/dev/null \
+# SIDECAR_LAYOUT=onedir (Mac App Store flavour): the staged externalBin is the onedir executable; its libraries and data are
+# merged into the .app after this build by packaging/macos/embed-onedir-sidecar.sh.
+SIDECAR_DIST="$PK/dist/redevops-sidecar"
+[ "${SIDECAR_LAYOUT:-onefile}" = onedir ] && SIDECAR_DIST="$PK/dist/onedir/redevops-sidecar/redevops-sidecar"
+cmp -s "$SIDECAR_DIST" "$ROOT/deploy/launcher/src-tauri/binaries/redevops-sidecar-$(rustc -Vv | sed -n 's/host: //p')" 2>/dev/null \
   || cmp -s "$PK/dist/redevops-sidecar.exe" "$ROOT/deploy/launcher/src-tauri/binaries/redevops-sidecar-$(rustc -Vv | sed -n 's/host: //p').exe" 2>/dev/null \
   || { echo "ERROR: the staged sidecar (src-tauri/binaries) is not the one in packaging/dist: run packaging/stage-sidecar.sh"; exit 1; }
 LOCK_BEFORE="$(shasum -a 256 "$LOCK" 2>/dev/null | cut -d' ' -f1 || sha256sum "$LOCK" | cut -d' ' -f1)"
@@ -63,6 +67,14 @@ fi
 cd "$ROOT/deploy/launcher"
 BUNDLES=()
 [ -n "${LAUNCHER_BUNDLES:-}" ] && BUNDLES=(--bundles "$LAUNCHER_BUNDLES")
+# LAUNCHER_CONFIG: a tauri config overlay merged over tauri.conf.json, e.g. src-tauri/tauri.mas.conf.json for the Mac App Store build
+# (packaging/macos/build-mas.sh). That build is changed after the bundler (embed step, Store metadata) and signed by
+# packaging/macos/sign-mas.sh, so it is never combined with the bundler's ad-hoc seal.
+if [ -n "${LAUNCHER_CONFIG:-}" ]; then
+  [ -f "$LAUNCHER_CONFIG" ] || { echo "ERROR: LAUNCHER_CONFIG $LAUNCHER_CONFIG does not exist"; exit 1; }
+  [ "${LAUNCHER_ADHOC_SIGN:-0}" != 1 ] || { echo "ERROR: LAUNCHER_CONFIG and LAUNCHER_ADHOC_SIGN=1 do not go together"; exit 1; }
+  BUNDLES+=(--config "$LAUNCHER_CONFIG")
+fi
 if [ "${LAUNCHER_ADHOC_SIGN:-0}" = 1 ]; then
   [ "$OS" = macos ] || { echo "ERROR: LAUNCHER_ADHOC_SIGN=1 is for macOS only"; exit 1; }
   # never next to a real signing identity: the ad-hoc seal must not be confused with (or replaced by) a release signature

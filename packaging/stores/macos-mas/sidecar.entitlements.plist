@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	  Mac App Store build: entitlements of the NESTED EXECUTABLE Contents/MacOS/redevops-sidecar (the frozen onedir sidecar).
+	  Exactly these two keys: a nested executable with only these needs no provisioning profile of its own, and inherits the
+	  main executable's sandbox (network client/server, user-selected files). Libraries in Contents/Frameworks get no
+	  entitlements at all. Used by packaging/macos/sign-mas.sh.
+	-->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.inherit</key>
+	<true/>
+</dict>
+</plist>

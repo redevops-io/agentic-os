@@ -415,6 +415,22 @@ class SampleProjectionProvider:
                     self._cstore = CaptureStore(path)
         return self._cstore
 
+    def notes_kept(self) -> Optional[int]:
+        """How many notes the durable intake holds (Settings, Retention); None when this deployment keeps none."""
+        store = self._capture_store()
+        return None if store is None else store.count()
+
+    def clear_notes(self) -> int:
+        """Settings, Retention, the person's own choice: every saved note and reminder is deleted, and Today is made again without them
+        (the ledgers built from the file are dropped). Returns how many notes were deleted."""
+        store = self._capture_store()
+        if store is None:
+            return 0
+        with _FIRST_USE:
+            n = store.clear_all()
+            self._tenant_today = {}
+        return n
+
     def _today(self, pid: str, session: str):
         from agentic_os.today import Today, TodaySessions
         actor, tenant = self._caller()
@@ -529,7 +545,7 @@ class SampleProjectionProvider:
         return self._today(pid, session).snooze(item_id, seconds=seconds)
 
     def today_dismiss(self, pid: str, item_id: str, session: str = "") -> dict:
-        return self._today(pid, session).dismiss(item_id)
+        return self._today(pid, session).dismiss(item_id, actor=self._caller()[0])
 
     def today_batch(self, pid: str, session: str = "", **kw) -> dict:
         return self._today(pid, session).batch(**kw)
@@ -1741,6 +1757,9 @@ class _CaptureReq(BaseModel):
     source: str = "manual"
     observed_at: Optional[float] = None
     attachments: List[Any] = []
+    # the person's own clock, as their browser reports it (agentic_os.local_time): an IANA zone name and the offset east of UTC in minutes
+    tz: Optional[str] = Field(default=None, max_length=64, pattern=r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+)*$")
+    tz_offset_minutes: Optional[int] = Field(default=None, ge=-840, le=840)
 
 
 class _CaptureResolveReq(BaseModel):
@@ -2458,6 +2477,41 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
         except GatewayAuthError:
             raise _unauthorized()
 
+    # MCP over Streamable HTTP, standard library only (agent_gateway/protocols/streamable.py): what standard MCP clients and the Store
+    # app's stdio helper speak. The same gateway, verifier and grants as the two routes above; nothing new decides.
+    from fastapi.responses import JSONResponse as _JSONResponse, Response as _Response
+    from starlette.concurrency import run_in_threadpool
+    from agentic_os.agent_gateway.auth import bearer_token
+    from agentic_os.agent_gateway.protocols.streamable import StreamableMcp
+    streamable = StreamableMcp(gateway, verifier)
+    _MCP_HTTP_MAX = 1024 * 1024
+
+    @app.post("/api/agent-gateway/mcp-http")
+    async def _agw_mcp_http(request: Request):
+        # MCP messages are JSON (the spec has clients send application/json). Any other declared type is refused before the body is
+        # read: the JSON depth limit (JsonDepthMiddleware) inspects JSON, text and untyped bodies only, so a body declared as
+        # something else would reach the parser unchecked.
+        ctype = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+        if ctype not in ("", "application/json"):
+            return _JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "send MCP messages as application/json"}},
+                                 status_code=415)
+        body = b""
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > _MCP_HTTP_MAX:
+                return _JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "message too large"}}, status_code=413)
+        try:
+            status, out = await run_in_threadpool(streamable.handle, bearer_token(request.headers.get("authorization")) or "", body)
+        except GatewayAuthError:
+            raise _unauthorized()
+        return _Response(status_code=202) if out is None else _JSONResponse(out, status_code=status)
+
+    @app.get("/api/agent-gateway/mcp-http")
+    @app.delete("/api/agent-gateway/mcp-http")
+    def _agw_mcp_http_other():
+        # no server-initiated stream and no session to end: the simple form of Streamable HTTP (one JSON answer per POST)
+        return _Response(status_code=405, headers={"Allow": "POST"})
+
     if os.environ.get("AGENT_GATEWAY_MCP", "").strip().lower() in ("1", "true", "yes", "on"):
         _mount_mcp_server(app, gateway, verifier)
 
@@ -2471,7 +2525,8 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
     # proposal or start a test run (held to a pinned list by a test), and nothing here can decide or execute.
     query = RoutePolicy("projects.agent_gateway_invoke", "operator_boundary",
                         rationale="the gateway authenticates the agent and authorizes each capability call")
-    policies = {"POST /api/agent-gateway/capabilities/{name}/invoke": query, "POST /api/agent-gateway/mcp": query}
+    policies = {"POST /api/agent-gateway/capabilities/{name}/invoke": query, "POST /api/agent-gateway/mcp": query,
+                "POST /api/agent-gateway/mcp-http": query, "DELETE /api/agent-gateway/mcp-http": query}
     if app_writes is not None:
         policies.update(WRITE_ROUTE_POLICIES)
     if getattr(app.state, "agent_gateway_mcp_server", False):
@@ -3086,6 +3141,19 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         from agentic_os.products.principal import PrincipalMiddleware as _PrincipalMiddleware
         app.add_middleware(_PrincipalMiddleware)
     _dash, _dashboard_policies = _mount_dashboards(app, prov)
+    # The apps a person connects in the desktop app (agentic_os/app_connections.py): the credential is checked with the app itself and kept
+    # in the credential store only if the app accepted it. Behind the desktop gate only; a hosted app keeps its own connect paths below.
+    connections = None
+    if capability is not None and not getattr(prov, "serves_fixtures", True):   # a real desktop installation; the sample keeps its sample apps
+        try:
+            from .app_connections import build_desktop_connections
+            connections = build_desktop_connections()
+        except Exception as e:  # noqa: BLE001 - Apps then offers nothing to connect (never the simulated connect); the rest of the app is unaffected
+            __import__("logging").getLogger(__name__).warning("app connections are unavailable (%s)", type(e).__name__)
+            from .app_connections import AppConnections
+            connections = AppConnections(specs=[], records_path=None)
+        _dash.attach_connections(connections)              # the business applications connected here feed the dashboards
+    app.state.app_connections = connections
     # Same-origin only by default (the bundled UI is served from this app, so it needs no CORS). Cross-origin
     # access is opt-in: `allow_origins=` or $PROJECTS_CORS_ORIGINS (comma-separated origins).
     origins = allow_origins or [o.strip() for o in _os_env.environ.get("PROJECTS_CORS_ORIGINS", "").split(",")
@@ -3151,9 +3219,12 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         fn = getattr(prov, name, None)
         if fn is None:
             raise HTTPException(501, {"error": "unsupported", "detail": "this deployment does not provide Today"})
+        from agentic_os.capture import CaptureError
         try:
             return fn(*args, **kw)
         except TodayError as e:
+            raise HTTPException(e.status, e.as_dict())
+        except CaptureError as e:                   # marking a reminder done saves its note first: the saved notes may be unusable (503)
             raise HTTPException(e.status, e.as_dict())
 
     def _capture_call(name: str, *args, **kw):
@@ -3176,9 +3247,11 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
                  x_demo_session: Optional[str] = Header(default=None)) -> dict:
         from agentic_os.capture import CaptureStoreError
         try:
+            # the zone is passed only when the browser gave one, so that a provider that predates it is called as before
+            clock = {k: v for k, v in (("tz", req.tz), ("tz_offset_minutes", req.tz_offset_minutes)) if v is not None}
             return _capture_call("capture", project_id, session=_today_session(request, x_demo_session),
                                  content=req.content, source=req.source, observed_at=req.observed_at,
-                                 attachments=req.attachments)
+                                 attachments=req.attachments, **clock)
         except HTTPException as e:
             # a note that could not be saved comes back with the answer, so that the person can send it again
             if e.status_code == 503 and isinstance(e.detail, dict) and e.detail.get("error") == "capture_unavailable" and "draft" not in e.detail:
@@ -3397,6 +3470,10 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
 
     @app.get("/api/projects/{project_id}/apps")
     def _apps(project_id: str) -> List[dict]:
+        if connections is not None:
+            # The desktop app: what can be connected here and what is, from the connections the person made (never a simulated state).
+            from agentic_os.products import extend_apps as _extend_desktop_apps
+            return enabled_apps(_extend_desktop_apps(prov, connections.catalogue_rows()), enabled_selection())
         # Prefer the live Integration Plane guides when the connector plugin is installed,
         # overlaying the provider's live connection set; else the sample provider (also stateful).
         guided = apps_from_setup_guides(getattr(prov, "connected", None))
@@ -3407,18 +3484,51 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         # live-guide path too (prov.apps already filters, so the sample path stays idempotent).
         return enabled_apps(apps, enabled_selection())
 
+    def _connections_call(fn: Callable[[], dict]) -> dict:
+        from .app_connections import ConnectionsError
+        try:
+            return fn()
+        except ConnectionsError as e:
+            raise HTTPException(e.status, e.text)
+
     @app.post("/api/apps/{provider}/connect")
-    def _connect_app(provider: str) -> dict:
+    def _connect_app(provider: str, body: Optional[Dict[str, Any]] = Body(default=None)) -> dict:
+        if connections is not None:
+            # The desktop app: check the submitted credential with the app, keep it only if it was accepted (agentic_os/app_connections.py).
+            return _connections_call(lambda: connections.connect(provider, (body or {}).get("fields")))
         # Simulated connect (no hosted OAuth app configured) — flips readiness for the demo. Once hosted OAuth is
         # configured (or was meant to be), the connected flag may only be set by the real flow.
         if _get_hosted() is not None or _HOSTED_BROKEN:
             raise HTTPException(403, "use the hosted connect flow")
         return prov.connect_app(provider)
 
+    @app.get("/api/apps/connect-info")
+    def _apps_connect_info() -> dict:
+        """The desktop app: where a key is kept and what a connection does in this version, and the business applications the dashboards read."""
+        if connections is None:
+            raise HTTPException(404, "connections on this deployment are configured by its operator")
+        return connections.connect_info()
+
+    @app.post("/api/apps/{provider}/disconnect")
+    def _disconnect_app(provider: str) -> dict:
+        """The desktop app: delete the stored credential of a connected app and forget the connection."""
+        if connections is None:
+            raise HTTPException(404, "connections on this deployment are configured by its operator")
+        return _connections_call(lambda: connections.disconnect(provider))
+
+    @app.post("/api/apps/{provider}/check")
+    def _check_app(provider: str) -> dict:
+        """The desktop app: check the stored credential of a connected app with the app again."""
+        if connections is None:
+            raise HTTPException(404, "connections on this deployment are configured by its operator")
+        return _connections_call(lambda: connections.check(provider))
+
     @app.post("/api/apps/{provider}/connect/start")
     def _connect_start(provider: str, authorization: Optional[str] = Header(default=None)) -> dict:
         """Begin hosted OAuth: return the provider consent URL the browser should open. Falls
         back to the simulated connect when no ReDevOps OAuth app is registered for the provider."""
+        if connections is not None:
+            raise HTTPException(409, "Enter the key on the app's card and press Connect & verify.")
         hosted = _get_hosted()
         if hosted is None and _HOSTED_BROKEN:
             # credentials are configured: never degrade to the simulated flag
@@ -3467,6 +3577,8 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
 
     @app.get("/api/projects/{project_id}/activity")
     def _activity(project_id: str) -> List[dict]:
+        if connections is not None:                  # the desktop app: apps connected, checked and disconnected here are real events
+            return connections.activity() + list(prov.activity(project_id))
         return prov.activity(project_id)
 
     @app.post("/api/sidekick")
@@ -3644,6 +3756,24 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
             app_store=getattr(app.state, "app_store", None), grantable=lambda: getattr(app.state, "local_grantable", {}))}
         if _pages is not None and hasattr(prov, "pending_decisions"):
             prov.pending_decisions = _pending_for_local_person(_pending)
+        # Settings for the one person at the app: Members, Security and Retention from what this process sees (agentic_os/projects/local_settings.py)
+        from agentic_os.projects import local_settings
+        import os as _os_ls
+
+        def _settings_context_dir() -> str:
+            try:
+                from agentic_os.user_context import store as _ucs_ls
+                return str(_ucs_ls.from_env().dir)
+            except Exception:  # noqa: BLE001 - no context store: the item is not listed
+                return ""
+
+        def _settings_data_root() -> str:
+            _d = getattr(app.state, "desktop_sources", None)
+            _a = getattr(getattr(_d, "audit", None), "path", "")
+            return _os_ls.path.dirname(_os_ls.path.dirname(_os_ls.path.abspath(_a))) if _a else ""
+        _approval_policies = {**_approval_policies, **local_settings.mount(
+            app, provider=prov, capability=capability, agents=LocalAgentStore.from_env(), context_dir=_settings_context_dir,
+            data_root=_settings_data_root)}
         # "Your context": what the person tells Sidekick and their applications about how they work (agentic_os/user_context)
         from agentic_os.projects import context_api
         from agentic_os.sidekick import followup as _followup

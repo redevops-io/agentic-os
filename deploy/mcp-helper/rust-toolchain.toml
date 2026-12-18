@@ -1,0 +1,4 @@
+# Same pinned toolchain as the launcher (packaging/toolchain.env RUST_VERSION).
+[toolchain]
+channel = "1.98.1"
+profile = "minimal"

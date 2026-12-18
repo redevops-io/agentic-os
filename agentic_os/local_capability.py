@@ -69,6 +69,16 @@ SESSION_SCOPE_KEY = "agentic_os.local_session"
 AGENT_SCOPE_KEY = "agentic_os.local_agent"          # set by the gate for a request a connected agent's bearer admitted
 AGENT_GATEWAY_PREFIX = "/api/agent-gateway/"
 LOCAL_AGENT_TOKEN_PREFIX = "rla_"                      # agentic_os.local_agents.TOKEN_PREFIX
+HELLO_PATH = AGENT_GATEWAY_PREFIX + "hello"            # agentic_os.local_agents.HELLO_PATH
+
+
+def _local_port(scope: Dict[str, Any]) -> Optional[int]:
+    """The port of this server that the request arrived on (ASGI ``server``), or None."""
+    server = scope.get("server")
+    try:
+        return int(server[1]) if server and server[1] is not None else None
+    except (TypeError, ValueError, IndexError):
+        return None
 
 
 def b64url(raw: bytes) -> str:
@@ -144,6 +154,7 @@ class LocalCapability:
                  wall_clock: Callable[[], float] = time.time):
         self._secret = secrets.token_bytes(32)           # 256 bits, memory only
         self.port = port
+        self.agent_port: Optional[int] = None            # the stable agent port, when this server also listens on one
         self.extra_hosts = frozenset(h.strip().lower() for h in extra_hosts if h and h.strip())
         self.launch_code_ttl = float(launch_code_ttl)
         self.session_ttl = float(session_ttl)
@@ -383,6 +394,36 @@ def _security_headers(no_store: bool) -> _Headers:
     return h
 
 
+def _is_navigation(hdrs: Dict[str, List[str]]) -> bool:
+    """A browser loading a page into a tab (typed address, link, bookmark), as opposed to a page's own request for data."""
+    mode = [v.strip().lower() for v in hdrs.get("sec-fetch-mode", [])]
+    if mode:
+        return mode == ["navigate"]
+    accept = ",".join(hdrs.get("accept", [])).lower()
+    return "text/html" in accept
+
+
+def _not_a_page_html(start: str, api: bool) -> bytes:
+    """The page shown for an address that is not one of the app's pages. Static words; the only value in it is the start page's path."""
+    from html import escape  # noqa: PLC0415
+    from .distribution import STORE_NAME, is_mac_app_store
+    name = STORE_NAME if is_mac_app_store() else "Agentic Apps"
+    if api:
+        h1, para = "This address is not a page", (f"It is part of how the pages of {escape(name)} read their data, and it is not meant to be "
+                                                   "opened on its own.")
+    else:
+        h1, para = "There is no page at this address", f"Everything in {escape(name)} is reached from its start page."
+    css = ("body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;box-sizing:border-box;background:#eef2f3;"
+           "color:#0e1a1c;font:16px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif}main{max-width:34rem;background:#fff;"
+           "border:1px solid #cbd7d8;border-radius:12px;padding:24px}h1{margin:0 0 12px;font-size:1.5rem}a{color:#0a6d62;"
+           "display:inline-block;min-height:24px;padding:6px 0}@media (prefers-color-scheme:dark){body{background:#0a1113;"
+           "color:#e8f0f0}main{background:#111b1d;border-color:#2c3d3f}a{color:#5fd6c7}}")
+    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, '
+            f'initial-scale=1"><title>{escape(h1)} · {escape(name)}</title><style>{css}</style></head><body><main><h1>{escape(h1)}</h1>'
+            f'<p>{para}</p><p><a href="{escape(start, quote=True)}">Go to the start page of {escape(name)}</a></p></main></body></html>'
+            ).encode("utf-8")
+
+
 def _finish_headers(existing: _Headers, no_store: bool) -> _Headers:
     """Drop every CORS header the app may have set; add ours (ours win for cache-control)."""
     ours = _security_headers(no_store)
@@ -464,6 +505,12 @@ class LocalCapabilityMiddleware:
                     "headers": _finish_headers(headers, no_store=True)})
         await send({"type": "http.response.body", "body": payload})
 
+    async def _not_a_page(self, send: Callable, *, api: bool, head: bool = False) -> None:
+        payload = _not_a_page_html(self.base + "/", api)
+        headers: _Headers = [(b"content-type", b"text/html; charset=utf-8"), (b"content-length", str(len(payload)).encode("ascii"))]
+        await send({"type": "http.response.start", "status": 401 if api else 404, "headers": _finish_headers(headers, no_store=True)})
+        await send({"type": "http.response.body", "body": b"" if head else payload})
+
     async def _read_json(self, receive: Callable) -> Optional[Dict[str, Any]]:
         chunks, total = [], 0
         while True:
@@ -528,6 +575,12 @@ class LocalCapabilityMiddleware:
         method = scope["method"].upper()
         rel = self._rel(scope["path"])
 
+        # 0. The stable agent port (Store build): connected agents only, nothing else is served there.
+        agent_port = self.cap.agent_port
+        if agent_port is not None and _local_port(scope) == agent_port:
+            await self._agent_port(scope, receive, send, hdrs, method, rel, agent_port)
+            return
+
         # 1. Host allowlist (DNS rebinding): exactly one Host header, and it must be on the list.
         hosts = hdrs.get("host", [])
         if len(hosts) != 1 or not self.cap.host_ok(hosts[0]):
@@ -576,6 +629,12 @@ class LocalCapabilityMiddleware:
         # 4. Capability: a valid session, plus the CSRF header on anything that can change state.
         sess = self._session(hdrs)
         if sess is None:
+            if method in _SAFE_METHODS and _is_navigation(hdrs):
+                # A person typed or followed an address that is not a page (the app's pages live at its start page). A browser
+                # navigation never carries the session header, so every such address lands here: it gets a short page that says
+                # so and links to the start page, not the raw JSON an API caller gets. Nothing about the address is echoed.
+                await self._not_a_page(send, api=(rel or "").startswith("/api/"), head=method == "HEAD")
+                return
             await self._reply(send, 401, "auth_required", "a local session is required")
             return
         if method not in _SAFE_METHODS:
@@ -585,6 +644,56 @@ class LocalCapabilityMiddleware:
                 return
         # The request is authenticated: tell the application WHICH session it was (a new scope; the server's own is untouched).
         await self.app({**scope, SESSION_SCOPE_KEY: sess}, self._guard_receive(receive), self._wrap_send(send, no_store=True))
+
+    async def _agent_port(self, scope: Dict[str, Any], receive: Callable, send: Callable, hdrs: Dict[str, List[str]], method: str,
+                          rel: Optional[str], port: int) -> None:
+        """The stable agent port. It serves the Governed Agent Gateway to a connected agent's own bearer and nothing else: no UI, no
+        session, no launch code, no CORS. A web page is refused whatever it holds (it sends an Origin or Sec-Fetch-Site), and only
+        the loopback names of THIS port are accepted as Host (DNS rebinding)."""
+        hosts = hdrs.get("host", [])
+        if len(hosts) != 1 or hosts[0].strip().lower() not in {f"{n}:{port}" for n in _LOOPBACK_NAMES}:
+            await self._reply(send, 400, "invalid_host", "Host header not allowed")
+            return
+        if hdrs.get("origin") or hdrs.get("sec-fetch-site") or (method == "OPTIONS" and "access-control-request-method" in hdrs):
+            await self._reply(send, 403, "web_pages_not_allowed", "this port serves connected agents, not web pages")
+            return
+        if rel == HELLO_PATH:
+            await self._hello(scope, send, hdrs, method)
+            return
+        if rel is None or not rel.startswith(AGENT_GATEWAY_PREFIX):
+            await self._reply(send, 404, "not_found", "this port serves the agent gateway only (/api/agent-gateway/)")
+            return
+        bearer = hdrs.get("authorization", [])
+        tok = bearer[0][7:].strip() if len(bearer) == 1 and bearer[0][:7].lower() == "bearer " else ""
+        store = self._agents() if tok.startswith(LOCAL_AGENT_TOKEN_PREFIX) else None
+        agent = store.verify(tok) if store is not None else None
+        if agent is None:
+            await self._reply(send, 401, "agent_auth_required", "a connected agent's token is required",
+                              extra=[(b"www-authenticate", b'Bearer realm="rails-agents"')])
+            return
+        await self.app({**scope, AGENT_SCOPE_KEY: agent.id}, self._guard_receive(receive), self._wrap_send(send, no_store=True))
+
+    async def _hello(self, scope: Dict[str, Any], send: Callable, hdrs: Dict[str, List[str]], method: str) -> None:
+        """``GET /api/agent-gateway/hello?kid=<16 hex>&nonce=<16-128 [A-Za-z0-9_-]>``: the proof that this is the app that issued the
+        token whose SHA-256 starts with ``kid`` (``LocalAgentStore.hello_proof``), bound to the port the caller connected to. Sends
+        no secret: the proof is an HMAC under the token's hash, which the caller already knows. Served on the agent port only, after
+        its Host and web-page checks."""
+        if method not in _SAFE_METHODS:
+            await self._reply(send, 405, "method_not_allowed", "GET only", extra=[(b"allow", b"GET")])
+            return
+        from urllib.parse import parse_qs
+        try:
+            q = parse_qs((scope.get("query_string") or b"").decode("latin-1"), max_num_fields=4)
+        except ValueError:                                 # more fields than a hello has: refused, not a server error
+            await self._reply(send, 400, "bad_request", "a hello carries kid and nonce only")
+            return
+        kid, nonce = (q.get("kid") or [""])[0], (q.get("nonce") or [""])[0]
+        store = self._agents()
+        proof = store.hello_proof(kid, nonce, _local_port(scope) or 0) if store is not None else None
+        if proof is None:
+            await self._reply(send, 404, "unknown_agent", "no connected agent has this key id")
+            return
+        await self._reply(send, 200, "", "", body={"schema": "rails-agent-hello/1", "proof": proof})
 
     def _wrap_send(self, send: Callable, *, no_store: bool) -> Callable:
         async def wrapped(message: Dict[str, Any]) -> None:

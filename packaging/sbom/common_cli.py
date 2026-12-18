@@ -7,12 +7,12 @@ from pathlib import Path
 
 from . import inventory as INV
 from .analyze import Analysis, analyze
-from .archive import Archive, ExecutableArchive, ListingArchive
+from .archive import Archive, ExecutableArchive, ListingArchive, OnedirArchive
 
 
 def add_input_args(ap: argparse.ArgumentParser) -> None:
     g = ap.add_argument_group("archive (one of)")
-    g.add_argument("--sidecar", help="the built PyInstaller executable (full fidelity: reads bytes)")
+    g.add_argument("--sidecar", help="the built PyInstaller executable, or a onedir build's directory (full fidelity: reads bytes)")
     g.add_argument("--pkg-listing", help="text listing of the PKG archive (listing-only run; needs --facts for native versions)")
     g.add_argument("--pyz-listing", help="plain module-name listing of the PYZ (when not inside --pkg-listing)")
     g = ap.add_argument_group("version / metadata oracles")
@@ -34,7 +34,7 @@ def add_input_args(ap: argparse.ArgumentParser) -> None:
 
 def load_archive(a) -> Archive:
     if a.sidecar:
-        return ExecutableArchive(a.sidecar)
+        return OnedirArchive(a.sidecar) if Path(a.sidecar).is_dir() else ExecutableArchive(a.sidecar)
     if a.pkg_listing:
         return ListingArchive(a.pkg_listing, a.pyz_listing)
     raise SystemExit("give --sidecar or --pkg-listing")

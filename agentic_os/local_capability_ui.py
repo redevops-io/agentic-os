@@ -27,10 +27,18 @@ def inject_shim_tag(html: str, base_path: str = "") -> str:
 
 
 def shim_source() -> bytes:
-    """The shim; served by a container image, its words point to the server's own output (there is no app window to go back to)."""
+    """The shim; served by a container image, its words point to the server's own output (there is no app window to go back to).
+    Served by the Mac App Store build, they name the app as its App Store record does ("rAIls Apps", not the default build's
+    product name). Every other build serves the file unchanged."""
+    from .distribution import STORE_NAME, is_mac_app_store
     from .user_context.store import in_container
     raw = _SHIM_FILE.read_bytes()
-    return raw.replace(b"var IN_CONTAINER = false;", b"var IN_CONTAINER = true;", 1) if in_container() else raw
+    if in_container():
+        return raw.replace(b"var IN_CONTAINER = false;", b"var IN_CONTAINER = true;", 1)
+    if is_mac_app_store():
+        name = STORE_NAME.encode("ascii")
+        return raw.replace(b"Agentic Apps R0-prime window", name + b" window").replace(b"local Agentic Apps service", b"local " + name + b" service")
+    return raw
 
 
 def install_ui_bootstrap(app: Any, ui_dir: Any, base_path: str = "") -> frozenset:

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Generate and verify the shipped-component SBOM (CycloneDX 1.5) from the BUILT artifacts.
-# Run after build-sidecar.sh and build-launcher.sh. Reads packaging/dist/redevops-sidecar, the
+# Run after build-sidecar.sh and build-launcher.sh. Reads packaging/dist/redevops-sidecar (SIDECAR_LAYOUT=onedir:
+# the directory packaging/dist/onedir/redevops-sidecar), the
 # wheelhouse, the freeze-venv inventory, the launcher binary + Cargo.lock graph; writes
 # packaging/dist/sbom/{sbom.cdx.json,archive-attribution.json,sbom-inputs.json,sbom-verify.txt}.
 # Exits non-zero if the verifier finds an unlisted component.
@@ -16,7 +17,10 @@ uv venv --python "$PYTHON_VERSION" "$TMP/sbomvenv" >/dev/null
 SPY="$(venv_py "$TMP/sbomvenv")"
 uv pip install --python "$SPY" --require-hashes --no-deps -r "$LOCKS/build-tools-$OS.lock" >/dev/null
 EXE=""; if [ "$OS" = windows ]; then EXE=".exe"; fi
-ARGS=(--sidecar "$DIST/redevops-sidecar$EXE" --wheelhouse "$PK/wheelhouse"
+SIDECAR="$DIST/redevops-sidecar$EXE"
+# SIDECAR_LAYOUT=onedir (Mac App Store flavour): the COLLECT directory (its executable + contents directory) is the archive
+[ "${SIDECAR_LAYOUT:-onefile}" = onedir ] && SIDECAR="$DIST/onedir/redevops-sidecar"
+ARGS=(--sidecar "$SIDECAR" --wheelhouse "$PK/wheelhouse"
       --inventory-json "$DIST/inventory-env.json" --build-manifest "$DIST/build-manifest.json" --git-pins "$PK/git-pins.json"
       --cargo-manifest "$ROOT/deploy/launcher/src-tauri/Cargo.toml" --cargo-lock "$ROOT/deploy/launcher/src-tauri/Cargo.lock"
       --cargo-target "$TRIPLE" --tauri-conf "$ROOT/deploy/launcher/src-tauri/tauri.conf.json")

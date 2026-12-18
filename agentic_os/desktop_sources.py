@@ -18,7 +18,9 @@ validated launch-capability session use it, server side, for folder registration
 * **Which folders.** None by default. The folder must be one the user picked in this session's proposal (``POST /api/sources/propose``,
   then "Looks right - connect"), and then passes :func:`agentic_os.source_folder_policy.check_folder`. The EXACT normalised, resolved folder is
   what is scanned and registered, never a parent. An explicit ``$PROJECTS_SOURCE_ROOTS`` still restricts (a folder outside it is refused) and is
-  not widened; a folder inside it needs no proposal, as on origin/main.
+  not widened; a folder inside it needs no proposal, as on origin/main. In the Mac App Store build a folder the user granted in the launcher's
+  "Choose folder", or a folder inside one, also needs no proposal (``agentic_os/desktop_folder_grants.py``); the policy still applies, in the App
+  Sandbox also against the account's real home folder, and such a registration ends when its grant is withdrawn (``grant_withdrawn``).
 * **Audit.** Every registration, refusal and removal appends a hash-chained record (``evidence_query.audit.JsonlAuditSink``) with an anchor file
   (``mission.integrity.AnchorFile``): ``<app data>/io.redevops.agentic-apps/audit/source-registrations.jsonl``. A registration that cannot be
   recorded is refused (503) and nothing is registered; a removal never waits for the audit.
@@ -57,6 +59,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 from fastapi import HTTPException
 from starlette.requests import Request
 
+from . import desktop_folder_grants as dfg
 from . import source_folder_policy as sfp
 from ._platform.files import ensure_private_dir
 from .evidence_query.audit import JsonlAuditSink, new_receipt
@@ -196,6 +199,7 @@ class _Registration:
     pending: bool = False     # made, not yet recorded: invisible to every reader and to Remove
     revoked: bool = False
     agents: dict = field(default_factory=dict)  # agent id -> the grants it held when the PERSON authorized it to read this source, in the session that made it; ends with the registration
+    grant: str = ""           # the folder the user granted in the Mac App Store launcher that admitted it (no proposal); "" otherwise. Ends with that grant
 
 
 @dataclass(frozen=True)
@@ -280,6 +284,24 @@ def close_on_shutdown(app: Any, authority: "DesktopSourceAuthority") -> None:
     app.router.lifespan_context = lifespan
 
 
+def _account_home() -> str:
+    """The home directory of the account (``getpwuid``), which the App Sandbox does not rewrite; "" where there is none."""
+    try:
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_dir or ""
+    except (ImportError, KeyError, OSError):
+        return ""
+
+
+def _listable(path: str) -> bool:
+    """True when this process may list ``path`` (the App Sandbox answers this, not the mode bits)."""
+    try:
+        with os.scandir(path):
+            return True
+    except OSError:
+        return False
+
+
 def _real_for_audit(normalised: str) -> str:
     """The audit records both paths even when the policy refused on the text alone (the response never carries the real one)."""
     try:
@@ -288,8 +310,22 @@ def _real_for_audit(normalised: str) -> str:
         return ""
 
 
+def _sandbox_refusals() -> Dict[str, tuple]:
+    """In the App Sandbox (the Mac App Store build) a folder is readable only once the person allowed it in the app's window, under
+    Folders: what is refused there says that, and where to allow it, instead of "does not exist"."""
+    from .distribution import STORE_NAME, is_mac_app_store
+    name = STORE_NAME if is_mac_app_store() else "the app"
+    window = f"the {name} window" if is_mac_app_store() else "the app's window"
+    return {
+        "not_granted": (403, f"{STORE_NAME if is_mac_app_store() else 'This app'} has not been allowed to read this folder yet. In {window}, "
+                             "choose Folders, then Choose folder…, and pick this folder or a folder that holds it. Then press Connect & scan again."),
+        "grant_unreadable": (403, f"This folder was allowed, but the app cannot read it now. In {window}, open Folders, remove it and "
+                                  "choose it again, then press Connect & scan again."),
+    }
+
+
 def _refusal(code: str, path: str = "") -> HTTPException:
-    status, message = sfp.REFUSALS[code]
+    status, message = sfp.REFUSALS[code] if code in sfp.REFUSALS else _sandbox_refusals()[code]
     return HTTPException(status_code=status, detail={"code": code, "message": message, "path": path})
 
 
@@ -321,7 +357,7 @@ class DesktopSourceAuthority:
     """See the module docstring. One per app built with the capability gate."""
 
     def __init__(self, capability: LocalCapability, *, env: Optional[Mapping[str, str]] = None, audit_path: Optional[str] = None,
-                 indexer: Optional[Any] = None):
+                 indexer: Optional[Any] = None, grants: Optional[dfg.FolderGrants] = None, account_home: Optional[str] = None):
         self.capability = capability
         self._token = secrets.token_bytes(32)                 # 256 bits, memory only, never exposed
         self._env = env
@@ -340,6 +376,10 @@ class DesktopSourceAuthority:
             indexer = LocalKnowledgeIndexer()
         self.indexer = indexer
         capability.add_session_end_listener(self._sessions_ended)     # sign-out, expiry and eviction revoke before they return
+        # the folders the user granted in the Mac App Store launcher (empty and inactive in every other build); see desktop_folder_grants.py
+        self._grants = dfg.GRANTS if grants is None else grants
+        self._grants.add_listener(self._grants_changed)
+        self._account_home = account_home
 
     # the index the scans fill: whatever it holds for a source is dropped with the registration; a retrieval path of it asks this object first
     @property
@@ -707,6 +747,30 @@ class DesktopSourceAuthority:
         cur = self._sweeper
         return cur is not None and cur[0].is_alive()
 
+    # ------------------------------------------------------------------ folders granted in the Mac App Store launcher
+    def _sandboxed(self) -> bool:
+        return self._grants.active or bool(self._env_map().get("APP_SANDBOX_CONTAINER_ID"))
+
+    def _account_home_check(self, d: "sfp.FolderDecision", home: str) -> "sfp.FolderDecision":
+        """In the App Sandbox ``~`` is the app's container, so the protected list built from it misses the user's real home folder
+        (``/Users/<name>/.ssh`` ...). There the resolved folder is checked a second time against the account's home directory, and the
+        first refusal wins. Outside the sandbox nothing changes."""
+        if not d.ok or not self._sandboxed():
+            return d
+        account = self._account_home if self._account_home is not None else _account_home()
+        if not account or os.path.normcase(account) == os.path.normcase(home):
+            return d
+        again = sfp.check_folder(d.real, home=account, env=self._env_map())
+        return d if again.ok else sfp.FolderDecision(False, again.code, d.normalised, d.real)
+
+    def _grants_changed(self, roots: tuple) -> None:
+        """A grant was withdrawn in the launcher: every registration it admitted ends now (the folder is no longer readable anyway)."""
+        with self._lock:
+            gone = [r for r in self._registrations if r.grant and self._grants.covering(r.real) != r.grant]
+            self._detach(gone)
+        if gone:
+            self._finish_revoked(gone, "grant_withdrawn")
+
     # ------------------------------------------------------------------ routes
     @staticmethod
     def _mark(projection: Dict[str, Any]) -> Dict[str, Any]:
@@ -724,44 +788,55 @@ class DesktopSourceAuthority:
         for spec in sources or []:
             s = dict(spec or {})
             if str(s.get("kind", "files") or "files").lower() not in FILE_KINDS:
-                planned.append((s, None))
+                planned.append((s, None, ""))
                 continue
             raw = s.get("location", "")
             d = sfp.check_folder(raw, home=home, env=self._env_map())
+            d = self._account_home_check(d, home)
+            if d.ok and self._sandboxed() and not _listable(d.real):
+                # the App Sandbox lets the metadata through but not the contents of a folder the user has not granted: say so
+                # now instead of registering a source that would scan nothing. A folder no grant covers has not been allowed yet;
+                # one a grant covers was allowed, but the app cannot read it now (the launcher no longer holds the access)
+                d = sfp.FolderDecision(False, "grant_unreadable" if self._grants.covering(d.real) else "not_granted", d.normalised, d.real)
+            grant = ""
             if d.ok and roots:
                 if not any(d.real == r or d.real.startswith(r.rstrip(os.sep) + os.sep) for r in roots):
                     d = sfp.FolderDecision(False, "outside_allowed_roots", d.normalised, d.real)
             elif d.ok and not self._was_proposed(sess, project_id, sfp.lexical_key(raw, home=home)):
-                d = sfp.FolderDecision(False, "not_proposed", d.normalised, d.real)
+                grant = self._grants.covering(d.real) or ""          # a folder the user granted in the launcher is a pick of its own
+                if not grant:
+                    d = sfp.FolderDecision(False, "not_proposed", d.normalised, d.real)
             if not d.ok:
                 if d.code == "not_proposed" and not self._alive(sess):      # the proposals went with a session that ended while this request ran: that is a 401
                     raise _session_required()
                 self._audit_best_effort(self._receipt("refuse", "refused", d.code, project_id, d.normalised, d.real or _real_for_audit(d.normalised)))
                 raise _refusal(d.code, d.normalised)
-            planned.append((s, d))
+            planned.append((s, d, grant))
 
-        scanned: List[tuple] = []           # (projections, decision or None, key) - what the scans produced, before anything is kept
+        scanned: List[tuple] = []           # (projections, decision or None, key, grant) - what the scans produced, before anything is kept
         new: List[_Registration] = []
         audited: List[_Registration] = []
         try:
-            for s, d in planned:
+            for s, d, grant in planned:
                 if d is None:
-                    scanned.append((connect(project_id, [s], confirmed_by), None, ""))
+                    scanned.append((connect(project_id, [s], confirmed_by), None, "", ""))
                     continue
                 from .sources import LocalFilesConnector, SourceConnectorRegistry
                 ident = registration_ident(project_id, d.real)
                 reg = SourceConnectorRegistry(id_prefix=f"src-{ident}").register(LocalFilesConnector(indexer=self._indexer))
                 scanned.append((connect(project_id, [dict(s, location=d.real)], confirmed_by, registry=reg), d,
-                                sfp.lexical_key(s.get("location", ""), home=home)))
+                                sfp.lexical_key(s.get("location", ""), home=home), grant))
             # 1. enter the table, invisible (a folder registration is "pending" until it is recorded), only if the session is still live
             with self._lock:
                 if not self._alive(sess):
                     raise _session_required()
-                for out, d, key in scanned:
+                for out, d, key, grant in scanned:
+                    if grant and self._grants.covering(d.real) != grant:      # the grant was withdrawn while the folder was scanned
+                        raise _refusal("not_proposed", d.normalised)
                     for proj in out:
                         sid = str(proj.get("source_id", ""))
                         r = _Registration(project_id, sid, sess, d.normalised if d else "", d.real if d else "", next(self._epoch),
-                                          self._mark(proj), key, audited=d is not None, pending=d is not None)
+                                          self._mark(proj), key, audited=d is not None, pending=d is not None, grant=grant)
                         replaced = [o for o in self._registrations if o.project == project_id and o.source_id == sid and o.session is sess]
                         self._detach(replaced)
                         self._registrations.append(r)
@@ -771,7 +846,8 @@ class DesktopSourceAuthority:
             for r in new:
                 if r.audited:
                     try:
-                        self.audit.append(self._receipt("register", "ok", "ok", project_id, r.path, r.real, r.source_id))
+                        extra = {"granted_folder": r.grant} if r.grant else {}
+                        self.audit.append(self._receipt("register", "ok", "ok", project_id, r.path, r.real, r.source_id, **extra))
                     except AuditUnavailable:
                         raise _refusal("audit_unavailable") from None
                     audited.append(r)
@@ -787,7 +863,7 @@ class DesktopSourceAuthority:
             self._unwind(project_id, scanned, new, audited, {"audit_unavailable": "audit_unavailable", "session_required": "session_ended"}.get(code, "failed"))
             raise
         result: List[dict] = []
-        for out, _d, _k in scanned:
+        for out, _d, _k, _g in scanned:
             result.extend(out)
         return result
 
@@ -797,7 +873,7 @@ class DesktopSourceAuthority:
             self._detach([r for r in new if any(x is r for x in self._registrations)])
         derived: Dict[int, str] = {id(r): self._drop_derived(r) for r in new}
         entered = {(r.project, r.source_id) for r in new}
-        for out, d, _key in scanned:                                        # scanned but never entered (the session ended first, or a later scan failed)
+        for out, d, _key, _grant in scanned:                                # scanned but never entered (the session ended first, or a later scan failed)
             for proj in out if d is not None else []:
                 sid = str(proj.get("source_id", ""))
                 if (project_id, sid) not in entered:

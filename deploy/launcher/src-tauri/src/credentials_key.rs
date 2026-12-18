@@ -1,0 +1,360 @@
+// The master key of the app's encrypted credential store, Mac App Store flavour (cargo feature `mas`).
+//
+// The sandboxed Store build keeps the credentials a person enters (a model's API key, an app's token) as AES-GCM encrypted
+// files in its own container (agentic_os/secrets/stores.py EncryptedFileSecretStore, opened by agentic_os/desktop_credentials.py
+// behind a ProductionCredentialBroker). The files are useless without their 32-byte master key, and the key never sits beside
+// them: it is a generic-password item in the person's Keychain that this app creates on its first start and alone reads
+// (Security framework, SecItemCopyMatching / SecItemAdd; not the `security` command).
+//
+// The key reaches the sidecar only on its stdin, the tether pipe that only the launcher holds: one JSON line,
+// `{"credentials_key": "<base64url>"}`, sent once right after the start and before the folder-grants record. A `model`
+// command started by the launcher gets it the same way, inside the one JSON request it reads on stdin. Never on a command
+// line, in the environment, in a file or in a log; the page never sees it.
+//
+// The default flavour (Developer ID DMG, Windows, Linux) does not compile the Keychain part and sends no record: its sidecar
+// keeps its current secret handling.
+//
+// The pure part (obtaining a key from an item, the record line) is compiled for the unit tests of both flavours and tested
+// with a fake item; the Keychain part only for the mas flavour, and it is verified on a signed build (the owner, TestFlight).
+
+/// The key length: AES-256.
+pub const KEY_LEN: usize = 32;
+/// The Keychain item: service and account of the generic password.
+#[cfg_attr(not(feature = "mas"), allow(dead_code))]
+pub const SERVICE: &str = "io.redevops.agentic-apps.credentials";
+#[cfg_attr(not(feature = "mas"), allow(dead_code))]
+pub const ACCOUNT: &str = "credential-store-master-key-v1";
+/// The JSON key of the record line the sidecar reads (agentic_os/desktop_credentials.py RECORD_KEY).
+pub const RECORD_KEY: &str = "credentials_key";
+
+/// Where the master key is kept. The real one is the Keychain item (mas flavour); the tests use a fake.
+pub trait KeyItem {
+    /// The item's data, or None when there is no item.
+    fn read(&self) -> Result<Option<Vec<u8>>, String>;
+    /// Create the item with `data`. Ok(false): an item already exists (another start created it first).
+    fn create(&self, data: &[u8]) -> Result<bool, String>;
+}
+
+/// The master key, held in memory only. Zeroed when dropped; never printed.
+pub struct MasterKey([u8; KEY_LEN]);
+
+impl MasterKey {
+    fn from_slice(data: &[u8]) -> Option<Self> {
+        let mut k = [0u8; KEY_LEN];
+        if data.len() != KEY_LEN {
+            return None;
+        }
+        k.copy_from_slice(data);
+        Some(Self(k))
+    }
+
+    /// The value as it travels on the pipe: base64url without padding.
+    pub fn encoded(&self) -> String {
+        crate::capability::b64url_encode(&self.0)
+    }
+
+    /// The sidecar's record line, newline-terminated.
+    pub fn record_line(&self) -> String {
+        format!("{}\n", serde_json::json!({ RECORD_KEY: self.encoded() }))
+    }
+}
+
+impl Clone for MasterKey {
+    fn clone(&self) -> Self {
+        Self(self.0)
+    }
+}
+
+impl Drop for MasterKey {
+    fn drop(&mut self) {
+        for b in self.0.iter_mut() {
+            // SAFETY: a plain write to memory this value owns; volatile so that the compiler keeps it.
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+    }
+}
+
+impl std::fmt::Debug for MasterKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MasterKey(..)")
+    }
+}
+
+const UNUSABLE: &str = "The app's credential key in the Keychain is not usable, so saved keys cannot be opened. Nothing was changed.";
+
+/// The master key from `item`, created on the first start: read; when there is no item, make 32 random bytes and create
+/// it; when another start created it in the meantime, read that one. An item of the wrong size is never overwritten (that
+/// would make every saved credential unreadable for good): it is an error.
+pub fn obtain(item: &dyn KeyItem, random: &mut dyn FnMut(&mut [u8]) -> Result<(), String>) -> Result<MasterKey, String> {
+    if let Some(data) = item.read()? {
+        return MasterKey::from_slice(&data).ok_or_else(|| UNUSABLE.to_string());
+    }
+    let mut fresh = MasterKey([0u8; KEY_LEN]);
+    random(&mut fresh.0)?;
+    if fresh.0.iter().all(|b| *b == 0) {
+        return Err("The system gave no random bytes for the credential key.".to_string());
+    }
+    if item.create(&fresh.0)? {
+        return Ok(fresh);
+    }
+    match item.read()? {
+        Some(data) => MasterKey::from_slice(&data).ok_or_else(|| UNUSABLE.to_string()),
+        None => Err("The credential key could not be created in the Keychain.".to_string()),
+    }
+}
+
+/// The OS random source.
+pub fn os_random(buf: &mut [u8]) -> Result<(), String> {
+    getrandom::fill(buf).map_err(|e| format!("The system gave no random bytes for the credential key ({e})."))
+}
+
+/// The key once it has been read, for the rest of the run (one Keychain read per run). One per app (Tauri managed state).
+#[derive(Default)]
+pub struct Cache(std::sync::Mutex<Option<MasterKey>>);
+
+impl Cache {
+    /// The key, read from `item` (or created) the first time.
+    pub fn get_or_obtain(&self, item: &dyn KeyItem) -> Result<MasterKey, String> {
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(k) = g.as_ref() {
+            return Ok(k.clone());
+        }
+        let k = obtain(item, &mut os_random)?;
+        *g = Some(k.clone());
+        Ok(k)
+    }
+}
+
+// ── The Keychain item: the mas flavour only ─────────────────────────────────────────────────────────────────
+
+#[cfg(feature = "mas")]
+pub use keychain::KeychainItem;
+
+#[cfg(feature = "mas")]
+mod keychain {
+    use super::{KeyItem, ACCOUNT, SERVICE};
+    use core_foundation::base::{CFType, CFTypeRef, TCFType};
+    use core_foundation::boolean::CFBoolean;
+    use core_foundation::data::CFData;
+    use core_foundation::dictionary::CFDictionary;
+    use core_foundation::string::{CFString, CFStringRef};
+    use std::ptr;
+
+    #[allow(non_upper_case_globals)]
+    #[link(name = "Security", kind = "framework")]
+    extern "C" {
+        static kSecClass: CFStringRef;
+        static kSecClassGenericPassword: CFStringRef;
+        static kSecAttrService: CFStringRef;
+        static kSecAttrAccount: CFStringRef;
+        static kSecAttrLabel: CFStringRef;
+        static kSecAttrAccessible: CFStringRef;
+        static kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly: CFStringRef;
+        static kSecUseDataProtectionKeychain: CFStringRef;
+        static kSecReturnData: CFStringRef;
+        static kSecMatchLimit: CFStringRef;
+        static kSecMatchLimitOne: CFStringRef;
+        static kSecValueData: CFStringRef;
+        fn SecItemCopyMatching(query: core_foundation::dictionary::CFDictionaryRef, result: *mut CFTypeRef) -> i32;
+        fn SecItemAdd(attributes: core_foundation::dictionary::CFDictionaryRef, result: *mut CFTypeRef) -> i32;
+    }
+
+    const ERR_SUCCESS: i32 = 0;
+    const ERR_ITEM_NOT_FOUND: i32 = -25300;
+    const ERR_DUPLICATE_ITEM: i32 = -25299;
+    const ERR_INTERACTION_NOT_ALLOWED: i32 = -25308;
+    const ERR_MISSING_ENTITLEMENT: i32 = -34018;
+
+    fn words(status: i32) -> String {
+        match status {
+            ERR_INTERACTION_NOT_ALLOWED => "the Keychain is locked".to_string(),
+            ERR_MISSING_ENTITLEMENT => "this copy of the app may not use the Keychain".to_string(),
+            s => format!("Keychain error {s}"),
+        }
+    }
+
+    /// The app's own generic-password item. The data protection keychain (the one Apple recommends; the Store build's
+    /// application identifier gives it its own access group) is used first. A build without that entitlement (an ad hoc test
+    /// build) gets errSecMissingEntitlement there and uses the login keychain instead, where the item belongs to this app's
+    /// code signature.
+    pub struct KeychainItem;
+
+    fn key(k: CFStringRef) -> CFString {
+        // SAFETY: the Security framework's constant keys are valid, immortal CFStrings.
+        unsafe { CFString::wrap_under_get_rule(k) }
+    }
+
+    fn base(data_protection: bool) -> Vec<(CFString, CFType)> {
+        let mut v: Vec<(CFString, CFType)> = vec![
+            (key(unsafe { kSecClass }), key(unsafe { kSecClassGenericPassword }).as_CFType()),
+            (key(unsafe { kSecAttrService }), CFString::new(SERVICE).as_CFType()),
+            (key(unsafe { kSecAttrAccount }), CFString::new(ACCOUNT).as_CFType()),
+        ];
+        if data_protection {
+            v.push((key(unsafe { kSecUseDataProtectionKeychain }), CFBoolean::true_value().as_CFType()));
+        }
+        v
+    }
+
+    fn copy(data_protection: bool) -> Result<Option<Vec<u8>>, i32> {
+        let mut q = base(data_protection);
+        q.push((key(unsafe { kSecReturnData }), CFBoolean::true_value().as_CFType()));
+        q.push((key(unsafe { kSecMatchLimit }), key(unsafe { kSecMatchLimitOne }).as_CFType()));
+        let dict = CFDictionary::from_CFType_pairs(&q);
+        let mut out: CFTypeRef = ptr::null();
+        // SAFETY: a valid dictionary and out-pointer; on success `out` is a +1 CFData we take ownership of.
+        let status = unsafe { SecItemCopyMatching(dict.as_concrete_TypeRef(), &mut out) };
+        match status {
+            ERR_SUCCESS if !out.is_null() => {
+                // SAFETY: kSecReturnData with kSecMatchLimitOne returns one CFData (create rule: we own it).
+                let data = unsafe { CFData::wrap_under_create_rule(out as _) };
+                Ok(Some(data.bytes().to_vec()))
+            }
+            ERR_ITEM_NOT_FOUND => Ok(None),
+            s => Err(s),
+        }
+    }
+
+    fn add(data_protection: bool, bytes: &[u8]) -> Result<bool, i32> {
+        let mut a = base(data_protection);
+        a.push((key(unsafe { kSecAttrLabel }), CFString::new("rAIls Apps credential store key").as_CFType()));
+        a.push((key(unsafe { kSecValueData }), CFData::from_buffer(bytes).as_CFType()));
+        if data_protection {
+            // readable after the first unlock since boot, on this Mac only: never synced, never restored onto another Mac
+            a.push((key(unsafe { kSecAttrAccessible }), key(unsafe { kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly }).as_CFType()));
+        }
+        let dict = CFDictionary::from_CFType_pairs(&a);
+        // SAFETY: a valid dictionary; no result is asked for.
+        match unsafe { SecItemAdd(dict.as_concrete_TypeRef(), ptr::null_mut()) } {
+            ERR_SUCCESS => Ok(true),
+            ERR_DUPLICATE_ITEM => Ok(false),
+            s => Err(s),
+        }
+    }
+
+    impl KeyItem for KeychainItem {
+        fn read(&self) -> Result<Option<Vec<u8>>, String> {
+            match copy(true) {
+                Ok(v) => Ok(v),
+                Err(ERR_MISSING_ENTITLEMENT) => copy(false).map_err(words),
+                Err(s) => Err(words(s)),
+            }
+            .map_err(|w| format!("The credential key could not be read ({w})."))
+        }
+
+        fn create(&self, data: &[u8]) -> Result<bool, String> {
+            match add(true, data) {
+                Ok(v) => Ok(v),
+                Err(ERR_MISSING_ENTITLEMENT) => add(false, data).map_err(words),
+                Err(s) => Err(words(s)),
+            }
+            .map_err(|w| format!("The credential key could not be saved ({w})."))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// An in-memory item. `taken_by_other` simulates another start creating the item between our read and our create.
+    #[derive(Default)]
+    struct Fake {
+        data: RefCell<Option<Vec<u8>>>,
+        reads: RefCell<usize>,
+        creates: RefCell<usize>,
+        taken_by_other: Option<Vec<u8>>,
+        fail_read: bool,
+    }
+
+    impl KeyItem for Fake {
+        fn read(&self) -> Result<Option<Vec<u8>>, String> {
+            *self.reads.borrow_mut() += 1;
+            if self.fail_read {
+                return Err("The credential key could not be read (the Keychain is locked).".to_string());
+            }
+            Ok(self.data.borrow().clone())
+        }
+        fn create(&self, data: &[u8]) -> Result<bool, String> {
+            *self.creates.borrow_mut() += 1;
+            if let Some(other) = &self.taken_by_other {
+                *self.data.borrow_mut() = Some(other.clone());
+                return Ok(false);
+            }
+            if self.data.borrow().is_some() {
+                return Ok(false);
+            }
+            *self.data.borrow_mut() = Some(data.to_vec());
+            Ok(true)
+        }
+    }
+
+    fn counter() -> impl FnMut(&mut [u8]) -> Result<(), String> {
+        let mut n = 0u8;
+        move |buf: &mut [u8]| {
+            for b in buf.iter_mut() {
+                n = n.wrapping_add(1);
+                *b = n;
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_first_start_creates_the_key_and_later_starts_read_the_same_one() {
+        let item = Fake::default();
+        let k1 = obtain(&item, &mut counter()).unwrap();
+        assert_eq!(*item.creates.borrow(), 1);
+        assert_eq!(item.data.borrow().as_deref(), Some(&k1.0[..]));
+        let k2 = obtain(&item, &mut |_b: &mut [u8]| panic!("no new key once one exists")).unwrap();
+        assert_eq!(k1.0, k2.0);
+        assert_eq!(*item.creates.borrow(), 1);
+    }
+
+    #[test]
+    fn a_key_another_start_created_first_is_the_one_used() {
+        let other = vec![7u8; KEY_LEN];
+        let item = Fake { taken_by_other: Some(other.clone()), ..Default::default() };
+        let k = obtain(&item, &mut counter()).unwrap();
+        assert_eq!(k.0.to_vec(), other);
+    }
+
+    #[test]
+    fn an_unusable_item_is_never_overwritten_and_a_failed_read_creates_nothing() {
+        let item = Fake { data: RefCell::new(Some(vec![1u8; 16])), ..Default::default() };
+        assert!(obtain(&item, &mut counter()).unwrap_err().contains("not usable"));
+        assert_eq!(*item.creates.borrow(), 0);
+        assert_eq!(item.data.borrow().as_deref(), Some(&[1u8; 16][..]));
+        let locked = Fake { fail_read: true, ..Default::default() };
+        assert!(obtain(&locked, &mut counter()).unwrap_err().contains("locked"));
+        assert_eq!(*locked.creates.borrow(), 0);
+        let empty = Fake::default();
+        assert!(obtain(&empty, &mut |b: &mut [u8]| { b.fill(0); Ok(()) }).is_err(), "an all-zero key is refused");
+        assert_eq!(*empty.creates.borrow(), 0);
+    }
+
+    #[test]
+    fn the_record_is_one_json_line_and_the_key_is_never_debug_printed() {
+        let k = MasterKey([0xfb; KEY_LEN]);
+        let line = k.record_line();
+        assert!(line.ends_with('\n') && line.matches('\n').count() == 1);
+        let v: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
+        let obj = v.as_object().unwrap();
+        assert_eq!(obj.len(), 1);
+        let enc = obj[RECORD_KEY].as_str().unwrap();
+        assert_eq!(crate::capability::b64url_decode(enc).unwrap(), vec![0xfb; KEY_LEN]);
+        assert!(!enc.contains('=') && !enc.contains('+') && !enc.contains('/'));
+        assert_eq!(format!("{k:?}"), "MasterKey(..)");
+    }
+
+    #[test]
+    fn the_cache_reads_the_item_once_per_run() {
+        let item = Fake::default();
+        let cache = Cache::default();
+        let a = cache.get_or_obtain(&item).unwrap();
+        let b = cache.get_or_obtain(&item).unwrap();
+        assert_eq!(a.0, b.0);
+        assert_eq!(*item.reads.borrow(), 1);
+    }
+}
