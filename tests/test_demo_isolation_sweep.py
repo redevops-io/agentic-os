@@ -68,7 +68,8 @@ def test_the_flags_are_honest_and_the_lists_stay_empty(name):
     apps = results["/api/projects/main/apps"][1]
     assert apps == [] or (di.is_catalogue(apps) and {a["state"] for a in apps} == {"NOT_CONNECTED"}), apps          # empty, or the catalogue of what could be connected: none connected
     runtime = results["/api/projects/main/runtime"][1]
-    assert runtime["apps"] == [] and runtime["sources"] == [] and runtime["models"] == []
+    # the runtime reports what this installation really has (audit TF-1): the sources the person registered, no app, no model
+    assert runtime["apps"] == [] and runtime["models"] == [] and len(runtime["sources"]) == ins.sources_expected
     today = results["/api/projects/main/today"][1]
     assert len(today["items"]) == len(mine) and all(i["source_app"] == "Approvals" for i in today["items"])
     assert today["basis"] == "none" and today["simulated_actions"] is False

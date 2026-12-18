@@ -1,0 +1,117 @@
+# Models and connections: one configuration per installation
+
+This page covers how the desktop app is configured: the models it may use, the apps a person connects, and the suite services it links to. It
+also says where each setting is kept and how the suite's separately started services get the same model. The same rules apply to every desktop
+build: macOS (Developer ID and Mac App Store), Windows, and Linux (deb and snap).
+
+## What is configured, and where it is kept
+
+| What | File (per-user, private) | Schema | Written by |
+|---|---|---|---|
+| Model endpoints a person authorized (address, model, what may be sent, roles, whether a key is kept) | `<context dir>/model-egress.json` | `aos.model-egress/v1` | Settings › Models, the launcher window's Model view |
+| Connected apps (when, which account, the address, the last check) | `<state dir>/app-connections.json` | `aos.app-connections/v1` | Connections › Apps, the launcher window's Apps view |
+| Linked suite services (id, label, address) and where the suite's model environment is written | `<state dir>/linked-services.json` | `aos.linked-services/v1` | the launcher window's Apps view, the suite manifest import, `POST /api/installation-config/*` |
+| Keys (a model's API key, an app's token) | `<app state>/credentials/` (AES-GCM files) | — | the same screens; never shown again |
+
+`<context dir>` is `~/Library/Application Support/io.redevops.agentic-apps/context` on macOS, `%LOCALAPPDATA%\io.redevops.agentic-apps\context` on
+Windows and `~/.local/share/io.redevops.agentic-apps/context` on Linux. `<state dir>` is the `authority` folder beside it. The Mac App Store build keeps
+both inside its container.
+
+`GET /api/installation-config` (and the sidecar's `config` command) returns one view over the three files, `aos.installation-config/v1`. That view
+includes the credential store's state, the endpoints, the endpoint each role uses, the connected apps with their addresses, the linked services and
+the generated environment's path. It never includes a key.
+
+## The credential store (every desktop build)
+
+The keys are encrypted with a 32-byte master key that is not kept beside them. The launcher keeps the master key in the operating system's secret
+store and hands it to the app's service on its private standard-input pipe when the service starts:
+
+| Build | Where the master key is | `credentials.store` |
+|---|---|---|
+| macOS (Developer ID and Mac App Store) | a generic-password item in the login Keychain | `macos-keychain` |
+| Windows | a generic credential in Windows Credential Manager (DPAPI-protected for the user) | `windows-credential-manager` |
+| Linux (deb, and snap where the desktop keyring is reachable) | an item in the desktop keyring over the Secret Service API (GNOME Keyring, KWallet) | `secret-service` |
+| Linux without a keyring service (for example the strict snap without `password-manager-service`) | a file only the user can read (0600, in a 0700 folder) | `key-file` |
+
+The screens show `credentials.words` under every key field. For `key-file` those words say plainly that anyone who can read the user's files can read
+the keys. A service started without the launcher (a source checkout or a server) gets no master key. In that case a key is named by an environment
+variable, or by `REDEVOPS_SECRET_BACKEND` for app connections, as before.
+
+## Models: any OpenAI-compatible endpoint
+
+An endpoint is a base address, a model and (if the server needs one) a key. Manual entry works on every screen.
+
+- **Looking on this computer** probes loopback ports 11434 (Ollama), 1234 (LM Studio), 8080 (llama.cpp server, LocalAI), 8000 (vLLM, mlx-lm,
+  SGLang), 1337 (Jan) and 5000 (text-generation-webui, KoboldCpp). A server counts as found only when `GET /v1/models` answers with a model list
+  holding at least one model id. An open port, an error page or another service's JSON does not count. `AGENTIC_OS_LOCAL_MODEL_SERVERS`
+  (`Name=http://127.0.0.1:9000;...`, loopback only) replaces the list.
+- **List models** reads `GET <address>/v1/models` for any address, with an optional key. The key is used for that one request and kept nowhere.
+- **Test** sends one fixed one-line prompt and reports in plain words whether a model answered.
+- **What may be sent** to an endpoint is named per category: the question, entries from Your context, passages from registered documents, and records
+  and figures from your applications (`app_state`).
+- **Roles** (optional) say who uses the endpoint. `sidekick` answers questions and needs the question category. `apps` is used by your governed apps
+  and the suite's services and needs `app_state`. `planner` plans missions and needs the question category. With several endpoints, the one that
+  names a role is used for it. With no roles named, the endpoint inside your network answers first, as before.
+- **Inside or outside your network** is checked, never taken from what was typed. Inside means loopback, RFC 1918, link-local and unique-local
+  IPv6 (fc00::/7), `localhost`, `.local`, `.internal` and `.svc` names, and hosts listed in `REDEVOPS_LLM_IN_BOUNDARY_HOSTS`. Documentation
+  addresses (TEST-NET), benchmarking, CGNAT, reserved and public addresses are outside. An outside endpoint needs a separate, explicit
+  confirmation, and a key goes to it only over `https://`.
+
+## Connected apps
+
+Connections › Apps › Available, or the launcher window's Apps view, offers "Connect & verify". The credential is checked with the app itself and
+kept only if the app accepted it. The record keeps the non-secret address; the key stays in the credential store.
+
+## The suite's services: one set of names
+
+Services the desktop app does not run in its own process (the suite servers, context-runtime, agents) read the model from their environment. The
+canonical names are listed below. Every reader takes the canonical name first, then the older aliases:
+
+| Canonical | Older aliases still read (and written) |
+|---|---|
+| `REDEVOPS_LLM_BASE_URL` | `SIDEKICK_MODEL_BASE_URL`, `RDO_LLM_BASE_URL`, `MISSION_PLANNER_BASE_URL`, `OPENAI_BASE_URL`, `CHAT_LLM_BASE_URL` |
+| `REDEVOPS_LLM_MODEL` | `SIDEKICK_MODEL_NAME`, `RDO_LLM_MODEL`, `MISSION_PLANNER_MODEL`, `CHAT_LLM_MODEL` |
+| `REDEVOPS_LLM_API_KEY` | `OPENAI_API_KEY`, `REDEVOPS_LLM_KEY`, `SIDEKICK_MODEL_API_KEY`, `RDO_LLM_API_KEY`, `MISSION_PLANNER_API_KEY`, `AGENT_LLM_KEY`, `CR_UPSTREAM_API_KEY` |
+| `REDEVOPS_LLM_ALLOW_EXTERNAL` | none. It is the base address of an outside endpoint that the person explicitly allowed for their apps' records; a governed app uses an outside endpoint only when this names exactly that address |
+
+**The generated environment.** `POST /api/installation-config/suite-env {"path": "/abs/suite/model.env"}`, or the `config` command's `suite_env`
+op, writes the file. It is written all-or-nothing, mode 0600, into a folder only you can write. It holds the canonical names and every alias, from
+the endpoint the `apps` role uses. Once a path is recorded, every authorization or revocation rewrites the file. When no endpoint is allowed for
+your apps' records, the values are empty and the services run without a model. Compose reads it with:
+
+```yaml
+services:
+  some-suite-service:
+    env_file:
+      - path: ./model.env
+        required: false
+```
+
+A service picks up a change when it restarts. There is no runtime-configuration HTTP endpoint: each suite service would need its own credential
+for it, and a model choice changes rarely.
+
+**The suite's connection manifest.** The suite bootstrap writes a manifest, `aos.suite-manifest/v1` (provisional; the bootstrap defines the final
+schema). `POST /api/installation-config/import {"path": ...}`, or the `config` command's `import_manifest` op, imports it. Every service becomes a
+linked service. A service that carries credentials is connected through "Connect & verify": checked with the app, kept only if it accepted them.
+When the manifest names `env_dir`, the generated environment is written there. The manifest must be a regular file of your user that nobody else
+can write.
+
+## Governed apps, Sidekick and the mission planner
+
+- **Governed apps** (`agentic_os/app/llm_settings.py`, `llm.py`) take their model from these sources, first match wins:
+  1. the settings file named by `REDEVOPS_LLM_SETTINGS_FILE`;
+  2. the environment (canonical names, then aliases);
+  3. in the installed desktop app, the endpoint the person allowed for their apps. Its key is read from the credential store at the moment of use.
+
+  An outside endpoint is used only with the person's explicit consent for that endpoint, and `REDEVOPS_PRIVACY_MODE=strict_private` still
+  refuses it.
+- **Sidekick** in the installed app asks only an endpoint authorized for the question. A hosted deployment reads `SIDEKICK_MODEL_*` first, then
+  the canonical names.
+- **The mission planner** reads `MISSION_PLANNER_*` first, then the canonical names, then (in the installed app) the endpoint allowed for the
+  `planner` role. That last path goes through the egress audit.
+
+## The `model` and `config` commands
+
+The launcher runs `redevops-sidecar model` (Model view) and `redevops-sidecar config` (Apps view) once per action. Each reads one JSON line on
+standard input, which carries the credential store's key and the request, and prints one JSON line. Nothing travels on the command line. The
+operations are documented in `agentic_os/desktop_model_cli.py` and `agentic_os/desktop_config_cli.py`.

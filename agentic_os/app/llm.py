@@ -188,6 +188,29 @@ def default_in_boundary_endpoint() -> "ModelEndpoint | None":
                          accepts=DataClassification.SECRET, network_route=base)
 
 
+def consented_external_endpoint() -> "ModelEndpoint | None":
+    """The configured endpoint OUTSIDE the trust boundary that the person explicitly allowed for their apps' records, or None.
+
+    Consent is never inferred from configuration: it is the person's authorization of that endpoint for ``app_state`` in the installation's
+    store (agentic_os/model_egress.py), carried to a separately started service as ``REDEVOPS_LLM_ALLOW_EXTERNAL`` naming exactly the
+    configured base address (agentic_os/llm_env.py). An operator's explicit ``REDEVOPS_PRIVACY_MODE=strict_private`` still refuses it. The
+    endpoint accepts up to CUSTOMER_CONFIDENTIAL (the classification of the apps' records), never SECRET."""
+    import os
+    from agentic_os.app.llm_settings import load_llm_settings
+    from agentic_os.governance.routing import ExecutionBoundary
+    from agentic_os.model_egress import normalize_base
+    st = load_llm_settings()
+    base = st.base_url
+    if not base or not st.allow_external or _is_in_boundary_host(base):
+        return None
+    if normalize_base(st.allow_external) != normalize_base(base):
+        return None
+    if (os.environ.get("REDEVOPS_PRIVACY_MODE", "") or "").strip().lower() == PrivacyMode.STRICT_PRIVATE.value:
+        return None
+    return ModelEndpoint(model_id=st.model, provider="person-authorized", boundary=ExecutionBoundary.EXTERNAL,
+                         accepts=DataClassification.CUSTOMER_CONFIDENTIAL, network_route=base, external_data_processor=True)
+
+
 def governed_text(prompt: str, *, classifications: Tuple[DataClassification, ...] = (),
                   task_class: TaskClass = TaskClass.BUSINESS_REASONING,
                   max_tokens: int = 900, temperature: float = 0.5, system: str = "") -> "str | None":
@@ -201,15 +224,23 @@ def governed_text(prompt: str, *, classifications: Tuple[DataClassification, ...
     """
     from agentic_os.app.transports import OpenAICompatibleTransport
     ep = default_in_boundary_endpoint()
+    consented = None
     if ep is None:
-        return None
+        consented = consented_external_endpoint()            # only the outside endpoint the person explicitly allowed for their apps
+        if consented is None:
+            return None
     from agentic_os.app.llm_settings import LLMKeyUnavailable
     try:
         transport = OpenAICompatibleTransport.from_env()
     except LLMKeyUnavailable as e:
         logging.getLogger(__name__).warning("model call not made: %s", e)         # the configured key cannot be read: degrade, send nothing
         return None
-    gov = GovernedLLM.from_env(endpoints=(ep,), transport=transport)
+    if consented is not None:
+        # the person's explicit authorization of this outside endpoint for their apps' records IS the deliberate choice "open" mode names,
+        # for this endpoint only (the same rule as agentic_os/model_egress.py); its ceiling stays CUSTOMER_CONFIDENTIAL
+        gov = GovernedLLM(GovernedModelRouter((consented,), mode=PrivacyMode.OPEN), transport=transport)
+    else:
+        gov = GovernedLLM.from_env(endpoints=(ep,), transport=transport)
     try:
         res = gov.complete(prompt, task_class=task_class,
                            classifications=classifications or (DEFAULT_UNCLASSIFIED_AS,),
@@ -226,6 +257,7 @@ __all__ = [
     "Transport",
     "LLMResult",
     "GovernedLLM",
+    "consented_external_endpoint",
     "default_in_boundary_endpoint",
     "governed_text",
 ]

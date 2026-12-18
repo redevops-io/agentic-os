@@ -8,8 +8,18 @@ Two things are kept apart on purpose:
 * the **key itself** lives only in a secret store (Vault, KeePassXC, OS keyring, encrypted/plain file), resolved
   through the credential broker on every call. The settings file holds only the reference (``vault:llm/provider``).
 
-With no settings file the environment is used exactly as before (REDEVOPS_LLM_BASE_URL, REDEVOPS_LLM_MODEL,
-REDEVOPS_LLM_IN_BOUNDARY_HOSTS and the key from OPENAI_API_KEY), so existing deployments are unchanged.
+Where the settings come from, first match wins:
+
+1. the settings file named by ``REDEVOPS_LLM_SETTINGS_FILE`` (an operator's, unchanged);
+2. the environment: the canonical names of ``agentic_os/llm_env.py`` (``REDEVOPS_LLM_BASE_URL``, ``REDEVOPS_LLM_MODEL``,
+   ``REDEVOPS_LLM_API_KEY``) and their older aliases (``OPENAI_API_KEY``, ``SIDEKICK_MODEL_*``, ``RDO_LLM_*`` ...). A suite service
+   started by the desktop app gets these from the generated ``model.env`` (agentic_os/installation_config.py);
+3. in the installed desktop app itself, the installation's own store: the endpoint the person allowed for their apps (role ``apps``,
+   agentic_os/model_egress.py), its key read from the credential store at the moment of use (``key_ref`` ``installation:apps``).
+
+An endpoint OUTSIDE the person's network is used by a governed app only when the person explicitly allowed it for their apps' records:
+in the store, an outside authorization that includes ``app_state``; in the environment, ``REDEVOPS_LLM_ALLOW_EXTERNAL`` naming exactly that
+base address. ``allow_external`` carries that consent; agentic_os/app/llm.py decides with it.
 """
 from __future__ import annotations
 
@@ -44,14 +54,39 @@ class LLMSettings:
     model: str = DEFAULT_MODEL
     key_ref: str = ""                      # "backend:namespace/path"; empty = use OPENAI_API_KEY from the environment
     in_boundary_hosts: Tuple[str, ...] = ()
-    source: str = "env"                    # "env" | "file"
+    source: str = "env"                    # "env" | "file" | "installation"
+    allow_external: str = ""               # the base address of an outside endpoint the person explicitly allowed for their apps ("" = none)
+
+
+INSTALLATION_REF = "installation:apps"
+
+
+def _hosts() -> Tuple[str, ...]:
+    return tuple(h.strip().lower() for h in os.environ.get("REDEVOPS_LLM_IN_BOUNDARY_HOSTS", "").split(",") if h.strip())
 
 
 def _env_settings() -> LLMSettings:
-    hosts = tuple(h.strip().lower() for h in os.environ.get("REDEVOPS_LLM_IN_BOUNDARY_HOSTS", "").split(",") if h.strip())
-    return LLMSettings(base_url=os.environ.get("REDEVOPS_LLM_BASE_URL", "") or "",
-                       model=os.environ.get("REDEVOPS_LLM_MODEL", DEFAULT_MODEL) or DEFAULT_MODEL,
-                       key_ref="", in_boundary_hosts=hosts, source="env")
+    from agentic_os import llm_env
+    e = llm_env.read()
+    return LLMSettings(base_url=e.base_url, model=e.model or DEFAULT_MODEL, key_ref="", in_boundary_hosts=_hosts(), source="env",
+                       allow_external=e.allow_external)
+
+
+def _installation_settings() -> "LLMSettings | None":
+    """The endpoint the person allowed for their apps in this installation's own store (an installed desktop app), or None."""
+    from agentic_os.installation_config import model_from_store
+    m = model_from_store("apps")
+    if m is None or not m.app_state_allowed:
+        return None
+    return LLMSettings(base_url=m.base_url, model=m.model or DEFAULT_MODEL, key_ref=INSTALLATION_REF, in_boundary_hosts=_hosts(),
+                       source="installation", allow_external=m.base_url if m.boundary == "outside" else "")
+
+
+def _no_file_settings() -> LLMSettings:
+    env = _env_settings()
+    if env.base_url:
+        return env
+    return _installation_settings() or env
 
 
 def settings_file_problem(path: str) -> "str | None":
@@ -78,7 +113,7 @@ def settings_file_problem(path: str) -> "str | None":
 def load_llm_settings(path: "str | None" = None) -> LLMSettings:
     path = (path if path is not None else os.environ.get(SETTINGS_FILE_ENV, "")).strip()
     if not path or not os.path.exists(path):
-        return _env_settings()
+        return _no_file_settings()
     problem = settings_file_problem(path)
     if problem:
         # A settings file someone else can write could redirect model traffic and the key reference with it,
@@ -100,7 +135,7 @@ def load_llm_settings(path: "str | None" = None) -> LLMSettings:
         base_url=str(d.get("base_url") or env.base_url), model=str(d.get("model") or env.model),
         key_ref=str(d.get("key_ref") or ""),
         in_boundary_hosts=tuple(sorted({str(h).strip().lower() for h in hosts if str(h).strip()} | set(env.in_boundary_hosts))),
-        source="file")
+        source="file", allow_external=env.allow_external)
 
 
 def save_llm_settings(path: str, *, base_url: str, model: str, key_ref: str = "",
@@ -137,8 +172,16 @@ def save_llm_settings(path: str, *, base_url: str, model: str, key_ref: str = ""
 
 def llm_api_key(settings: LLMSettings) -> str:
     """The key for THIS call: from the secret reference when one is set (resolved through the broker now, so a
-    rotation is live; ``LLMKeyUnavailable`` when it cannot be read), else OPENAI_API_KEY from the environment, else the
-    local-server sentinel ``EMPTY`` (no key configured)."""
+    rotation is live; ``LLMKeyUnavailable`` when it cannot be read), else the environment's key (``REDEVOPS_LLM_API_KEY``, then its
+    aliases such as ``OPENAI_API_KEY``), else the local-server sentinel ``EMPTY`` (no key configured)."""
+    if settings.key_ref == INSTALLATION_REF:
+        # the installation's own store: the key of the endpoint the person allowed for their apps, read from the credential store now. If the
+        # choice changed since the settings were read, nothing is sent with another endpoint's key.
+        from agentic_os.installation_config import model_from_store
+        m = model_from_store("apps")
+        if m is None or m.base_url != settings.base_url:
+            raise LLMKeyUnavailable("the key of the model you allowed for your apps could not be read, so no request was sent")
+        return m.api_key or "EMPTY"
     if settings.key_ref:
         from agentic_os.secrets.resolve import read_secret  # noqa: PLC0415
         value = read_secret(settings.key_ref)
@@ -147,7 +190,8 @@ def llm_api_key(settings: LLMSettings) -> str:
         # a reference is set but unreadable: no request goes out with a placeholder key, and no other credential is tried
         raise LLMKeyUnavailable(f"the model-provider key {settings.key_ref!r} could not be read, so no request was sent "
                                 "(the reason code is in the agentic_os.secrets.resolve log)")
-    return os.environ.get("OPENAI_API_KEY", "EMPTY") or "EMPTY"       # no key configured: a keyless local server
+    from agentic_os import llm_env
+    return llm_env.read().api_key or "EMPTY"                         # no key configured: a keyless local server
 
 
 __all__ = ["LLMSettings", "SettingsError", "LLMKeyUnavailable", "SETTINGS_FILE_ENV", "load_llm_settings", "save_llm_settings", "llm_api_key"]

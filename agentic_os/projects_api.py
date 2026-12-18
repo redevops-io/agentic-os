@@ -312,6 +312,10 @@ class SampleProjectionProvider:
     #: Set by ``create_app`` behind the desktop gate: ``view(project_id)`` returns the registrations of the REQUEST'S OWN session, judged at the
     #: moment of the call (agentic_os/desktop_sources.py). The sources a desktop session registers live there, never in ``session_sources``.
     session_source_view: Optional[Callable[[str], List[dict]]] = field(default=None, repr=False, compare=False)
+    # The installed desktop app's own models and connections (agentic_os/installation_config.py), set behind the desktop gate only: what
+    # Summary and "Your stack" report (audit TF-1). None elsewhere.
+    model_view: Optional[Callable[[], List[dict]]] = field(default=None, repr=False, compare=False)
+    connections_view: Optional[Callable[[], List[dict]]] = field(default=None, repr=False, compare=False)
     #: Set by ``create_app`` behind the desktop gate: the ONE reader of what waits in Approvals (agentic_os/projects/pending.py), as seen by the
     #: caller of THIS request. The live provider's 'what needs me?', Today and Attention read it, as the Approvals screen does, so they agree.
     pending_decisions: Optional[Callable[[], Any]] = field(default=None, repr=False, compare=False)
@@ -2900,7 +2904,9 @@ class LiveProjectionProvider(RegisteredProducersProvider):
         return list(view(_pid)) if view is not None else []
 
     def apps(self, _pid: str) -> List[dict]:
-        return []
+        # The installed desktop app: the apps the person connected here, each checked with the app itself (agentic_os/app_connections.py).
+        view = self.connections_view
+        return list(view()) if view is not None else []
 
     def connect_app(self, provider: str) -> dict:
         return {"provider": provider, "state": "NOT_CONNECTED", "connected": False,
@@ -3034,12 +3040,21 @@ class LiveProjectionProvider(RegisteredProducersProvider):
         if self._plane() is not None:
             _, err = self._plane_missions()
             units.append({"name": "Mission Plane", "state": "bad" if err else "ok", "detail": f"not answering ({err})" if err else "answering"})
-        name = _os.environ.get("SIDEKICK_MODEL_NAME", "").strip()
-        if name and _os.environ.get("SIDEKICK_MODEL_BASE_URL", "").strip():
-            models.append({"name": name, "role": "primary", "state": "mut"})
+        if self.model_view is not None:
+            # the installed desktop app: the endpoints the person authorized, the one answering questions "In use" (agentic_os/model_egress.py)
+            models = list(self.model_view())
+        else:
+            from agentic_os import llm_env
+            m = llm_env.read(prefer=("SIDEKICK_MODEL_BASE_URL", "SIDEKICK_MODEL_NAME"))
+            if m.base_url and m.model:
+                models.append({"name": m.model, "role": "primary", "state": "mut"})          # configured by the operator, not probed
         for r in self._host_status():
             units.append({"name": r["name"], "state": r["state"], "detail": r["detail"]})
-        return {"runtimes": units, "models": models, "security": {}, "apps": [], "sources": [], **_prov("project", "runtime:health")}
+        apps = [{"name": a.get("display_name") or a.get("provider", ""), "state": a.get("health") if a.get("health") in ("ok", "warn", "bad") else "ok"}
+                for a in self.apps(_pid)]
+        sources = [{"name": s.get("name", ""), "state": "ok" if (s.get("health") or {}).get("state", "healthy") == "healthy" else "warn"}
+                   for s in self.sources(_pid)]
+        return {"runtimes": units, "models": models, "security": {}, "apps": apps, "sources": sources, **_prov("project", "runtime:health")}
 
     def overview(self, project_id: str) -> dict:
         return {"project": self.projects()[0], "attention": self.attention(project_id), "missions": self.missions(project_id),
@@ -3783,6 +3798,17 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         if LocalAgentStore.from_env() is not None:                  # an installed desktop (its per-user directory is set), as for the agent routes above
             _approval_policies = {**_approval_policies, **context_api.mount(
                 app, store=_ucs.from_env(), app_store=getattr(app.state, "app_store", None), registry=_caps)}
+            # one view of the installation's models, connected apps and linked suite services (agentic_os/installation_config.py), and what Summary
+            # and "Your stack" report from it (audit TF-1)
+            from agentic_os import installation_config as _ic
+            from agentic_os.projects import config_api
+            _egress = app.state.user_context.egress
+            _cfg = _ic.for_desktop(connections=connections, egress=_egress)
+            _ic.watch(_cfg)
+            _approval_policies = {**_approval_policies, **config_api.mount(app, config=_cfg)}
+            if hasattr(prov, "model_view"):
+                prov.model_view = lambda: _ic.runtime_models(_egress)
+                prov.connections_view = lambda: _ic.connected_apps(connections)
         # a person confirms or rejects a model-proposed contract figure (owner decision D-A7); off with document answers, and offered only
         # where a confirmation backend exists (agentic_os/knowledge/confirmations.py, TODO(P5))
         from agentic_os.knowledge import confirmations as _confirmations

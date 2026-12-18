@@ -40,8 +40,11 @@ ACTOR = "person (launcher)"
 
 
 def _egress() -> ModelEgress:
+    from agentic_os import installation_config
     from agentic_os.user_context import store as _ucs
-    return ModelEgress(_ucs.from_env().dir)
+    eg = ModelEgress(_ucs.from_env().dir)
+    installation_config.watch(installation_config.for_desktop(egress=eg))     # a change here rewrites the suite's generated environment
+    return eg
 
 
 def _status(egress: ModelEgress) -> Dict[str, Any]:

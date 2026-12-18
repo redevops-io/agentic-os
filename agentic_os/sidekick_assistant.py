@@ -218,13 +218,15 @@ def sidekick_model_from_env(env: Optional[Dict[str, str]] = None) -> Optional[Ch
 
     ``SIDEKICK_MODEL_BASE_URL`` — an OpenAI-compatible base (e.g. http://127.0.0.1:8000).
     ``SIDEKICK_MODEL_NAME`` — optional model id (auto-discovered from /v1/models if omitted).
-    ``SIDEKICK_MODEL_API_KEY`` — optional bearer token for gated endpoints."""
-    e = env if env is not None else os.environ
-    base = (e.get("SIDEKICK_MODEL_BASE_URL") or "").strip()
-    if not base:
+    ``SIDEKICK_MODEL_API_KEY`` — optional bearer token for gated endpoints.
+    These are read first; otherwise the canonical ``REDEVOPS_LLM_BASE_URL`` / ``REDEVOPS_LLM_MODEL`` / ``REDEVOPS_LLM_API_KEY`` and their
+    aliases (agentic_os/llm_env.py). The installed desktop app does not use this: it asks only endpoints the person authorized."""
+    from agentic_os import llm_env
+    m = llm_env.read(env if env is not None else os.environ,
+                     prefer=("SIDEKICK_MODEL_BASE_URL", "SIDEKICK_MODEL_NAME", "SIDEKICK_MODEL_API_KEY"))
+    if not m.base_url:
         return None
-    return OpenAICompatModel(base, e.get("SIDEKICK_MODEL_NAME", "").strip(),
-                             api_key=e.get("SIDEKICK_MODEL_API_KEY", "").strip())
+    return OpenAICompatModel(m.base_url, m.model, api_key=m.api_key)
 
 
 def make_grounded_sidekick(env: Optional[Dict[str, str]] = None) -> GroundedSidekick:
