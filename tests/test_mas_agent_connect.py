@@ -125,7 +125,7 @@ def test_connecting_in_the_store_build_shows_the_token_once_with_settings_per_cl
     assert token.startswith("rla_") and out["token_shown_once"] is True and out["token_file"] == ""
     assert not (store_app["dir"] / "tokens" / f"{out['agent']['id']}.token").exists()                # nothing another app would have to read
     assert token not in (store_app["dir"] / "agents.json").read_text()                              # only its hash is kept
-    assert out["mcp_server"] == {"command": "/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp", "args": [], "env": {"RAILS_TOKEN": token}}
+    assert out["mcp_server"] == {"command": str(Path("/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp")), "args": [], "env": {"RAILS_TOKEN": token}}
     assert out["mcp_http"] == {"url": store_app["mcp"], "headers": {"Authorization": f"Bearer {token}"}}
     clients = [s["client"] for s in out["setup"]]
     assert clients == ["claude-desktop", "claude-code", "cursor", "gemini-cli", "generic", "http"]       # the web address last
@@ -449,7 +449,13 @@ def test_review_f5_a_deep_body_of_another_type_is_refused_before_the_parser(stor
     deep = b"[" * 300000
     before = len(store_app["log"].read_bytes())
     for ctype, want in (("application/octet-stream", {415}), ("image/png", {415}), ("text/plain", {400, 415}), ("application/json", {400})):
-        status, body = http(store_app["mcp"], token=out["token"], method="POST", body=deep, headers={"content-type": ctype})
+        try:
+            status, body = http(store_app["mcp"], token=out["token"], method="POST", body=deep, headers={"content-type": ctype})
+        except ConnectionResetError:
+            # Windows resets a connection whose unread request body is still arriving when the server answers and closes: the body was
+            # refused unread all the same (the log check below proves nothing reached the parser). Other systems deliver the answer.
+            assert os.name == "nt", ctype
+            continue
         assert status in want, (ctype, status, body)
     assert http(store_app["mcp"], token=out["token"], method="POST", body=INIT)[0] == 200          # still answering
     time.sleep(0.3)

@@ -58,6 +58,7 @@ def test_a_source_checkout_without_a_helper_gives_the_node_settings(default_env)
     assert out["mcp_server"]["command"] == "node" and "setup" not in out
 
 
+@pytest.mark.skipif(os.name == "nt", reason="snap and AppImage are Linux packages (the Windows helper is rails-mcp.exe in the install folder)")
 def test_the_helper_path_survives_a_snap_update_and_an_appimage_restart(tmp_path, monkeypatch):
     snap = tmp_path / "snap" / "railsapps" / "42"
     (snap / "usr" / "bin").mkdir(parents=True)
