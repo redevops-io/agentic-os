@@ -99,7 +99,8 @@ def test_tauri_conf_matches_identity():
     assert CONF["mainBinaryName"] == NEW["main_binary_name"]
     assert CONF["bundle"]["macOS"]["bundleVersion"] == NEW["bundle_version"]
     assert CONF["app"]["windows"][0]["title"] == NEW["product_name"]
-    assert CONF["bundle"]["externalBin"] == ["binaries/" + NEW["sidecar_binary_name"]]
+    # the sidecar, and the MCP helper every desktop build ships (tests/test_agent_helper_every_build.py)
+    assert CONF["bundle"]["externalBin"] == ["binaries/" + NEW["sidecar_binary_name"], "binaries/rails-mcp"]
 
 
 def test_cargo_manifest_lock_and_target_lists_follow_the_product_version():
