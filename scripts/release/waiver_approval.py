@@ -112,7 +112,37 @@ def plan(commit: str, root: Path = ROOT, include: set | None = None, reissue: bo
     missing = sorted(sl for sl, s in mod.ABOUT_SLOTS.items() if s["decisions"][0] in include and sl not in slots and not s["omittable"])
     if missing:
         raise SystemExit(f"counsel_waiver gives no text for the non-omittable slots {missing}")
-    return commit, tree, ap.sha(man_raw), man, gate, {i: w["decisions"][i]["option"] for i in sorted(include)}, slots
+    wanted = {i: w["decisions"][i]["option"] for i in sorted(include)}
+    if reissue:
+        reissue_problems = previous_record_problems(commit, gate, wanted, slots, root)
+        if reissue_problems:
+            raise SystemExit("nothing to re-issue: " + "; ".join(reissue_problems))
+    return commit, tree, ap.sha(man_raw), man, gate, wanted, slots
+
+
+def previous_record_problems(commit: str, gate: dict, wanted: dict, slots: dict, root: Path = ROOT) -> list[str]:
+    """A re-issue restates the SIGNED record it replaces, not the gate file: the record at the commit must be the one the gate names
+    (its sha256 is the decisions' decision_sha256) and its signed header must list exactly the same decisions with the same options and
+    the same slot ids. Only the slot hashes (the corrected texts) may differ. A commit that changes an option in both the manifest and
+    the gate therefore cannot be re-issued."""
+    try:
+        raw = ap.show(commit, DOC_REL, root)
+    except subprocess.CalledProcessError:
+        return [f"{DOC_REL} does not exist at {commit[:12]}"]
+    want_sha = superseded(gate, wanted)
+    if ap.sha(raw) != want_sha:
+        return [f"{DOC_REL} at {commit[:12]} is not the record the gate names ({want_sha[:12]}...)"]
+    try:
+        old = parse_header(raw.decode("utf-8"), root)
+    except (SystemExit, UnicodeDecodeError) as e:
+        return [f"the signed record's header does not parse: {e}"]
+    out = []
+    if old["decisions"] != wanted:
+        diff = sorted(set(old["decisions"].items()) ^ set(wanted.items()))
+        out.append(f"the decisions or options differ from the signed record: {diff}")
+    if set(old["slots"]) != set(slots):
+        out.append(f"the slots differ from the signed record: {sorted(set(old['slots']) ^ set(slots))}")
+    return out
 
 
 def header_lines(commit, tree, man_sha, wanted, slots) -> list[str]:

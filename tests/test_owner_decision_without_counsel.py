@@ -210,6 +210,27 @@ def test_a_reissue_cannot_change_an_option(repo, tmp_path, key):
     _commit(repo, "another option")
     r = run([*PY, "scripts/release/waiver_approval.py", "render", "--reissue", "--commit", "HEAD", "--out", str(tmp_path / "x.md")], repo)
     assert r.returncode != 0 and "nothing to re-issue" in (r.stderr + r.stdout)
+    # review F1: the option changed in the manifest AND the gate together still differs from the SIGNED record, so it is refused
+    gate_path = repo / "packaging/distribution-gate.json"
+    g = json.loads(gate_path.read_text())
+    for d in g["decisions"]:
+        if d["id"] == "D-LIC-3":
+            d["chosen_option"] = other
+    gate_path.write_text(json.dumps(g, indent=1, ensure_ascii=False) + "\n")
+    _commit(repo, "another option in the gate too")
+    r = run([*PY, "scripts/release/waiver_approval.py", "render", "--reissue", "--commit", "HEAD", "--out", str(tmp_path / "y.md")], repo)
+    out = r.stderr + r.stdout
+    assert r.returncode != 0 and "differ from the signed record" in out and "D-LIC-3" in out, out
+
+
+def test_a_reissue_must_replace_the_record_the_gate_names(repo, tmp_path, key):
+    first_approval(repo, tmp_path, key)
+    sign_waiver(repo, tmp_path, key)
+    doc = repo / "docs/legal/approved/OWNER_DECISION_WITHOUT_COUNSEL_0.6.0.md"
+    doc.write_text(doc.read_text() + "\nan edit after signing\n")                         # the committed record is no longer the one the gate names
+    _commit(repo, "edited record")
+    r = run([*PY, "scripts/release/waiver_approval.py", "render", "--reissue", "--commit", "HEAD", "--out", str(tmp_path / "z.md")], repo)
+    assert r.returncode != 0 and "is not the record the gate names" in (r.stderr + r.stdout)
 
 
 def test_the_chain_two_signatures_two_commits_and_the_gate_allows_a_distribution_build(repo, tmp_path, key):
