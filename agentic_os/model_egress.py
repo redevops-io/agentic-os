@@ -260,6 +260,10 @@ class ModelEgress:
         if isinstance(roles, str) or not all(isinstance(r, str) for r in (roles or ())) or set(roles or ()) - set(ROLES):
             raise ContextError("bad_roles", f"A role is one of: {', '.join(ROLES)}.")
         role_list = tuple(r for r in ROLES if r in set(roles or ()))
+        if "'" in u or any(ch in model for ch in "'\r\n\x00"):
+            # the suite's environment file (model.env) cannot hold a quote mark or a line break: refused here, not when it is written (review R5-1)
+            raise ContextError("bad_model", "The address or the model name has a quote mark (') or a line break, which the suite's environment file "
+                                            "cannot hold.")
         for r in role_list:
             missing = [c for c in ROLE_CATEGORIES[r] if c not in cats]
             if missing:
@@ -275,6 +279,9 @@ class ModelEgress:
                 raise ContextError("bad_key", "Give either the key or the name of the variable that holds it, not both.")
             if len(key) > MAX_KEY or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7f for ch in key):
                 raise ContextError("bad_key", "That does not look like a key: it has spaces, line breaks or control characters, or is too long.")
+            if "'" in key:
+                raise ContextError("bad_key", "That key has a quote mark ('), which the suite's environment file (model.env) cannot hold; "
+                                              "keys never contain one. Check what was pasted.")
             if not self.credentials_state()["available"]:
                 from agentic_os.desktop_credentials import UNAVAILABLE
                 raise ContextError("credentials_unavailable", UNAVAILABLE)

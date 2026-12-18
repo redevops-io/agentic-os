@@ -428,60 +428,141 @@ class InstallationConfig:
     def write_suite_env(self, path: Any = None) -> Dict[str, Any]:
         """Write the generated environment to ``path`` (a ``model.env`` in a suite state folder, see :meth:`_check_suite_target`) and to every
         copy recorded before, and record ``path``. With no ``path``, rewrite the recorded copies. Every copy gets the same content; a copy that
-        cannot be rewritten is REMOVED (a revoked key never stays in it) and the failure is recorded and audited; then ContextError."""
+        cannot be rewritten is REMOVED (a revoked key never stays in it), and the failure is recorded and audited. ContextError when the
+        requested copy was not written, or when no copy could be (then every copy is removed)."""
         if _store_build():
             return self.suite_env_guidance()
         with self._lock, self._suite_lock():
-            doc = self._read()
-            known = _targets(doc.get("suite_env") or {})
-            target = self._check_suite_target(str(path)) if path else ""
-            if not target and not known:
-                raise ContextError("no_path", f"Say where the suite's environment file goes (an absolute path to a file named {SUITE_ENV_FILE}).")
+            return self._write_suite_env_locked(str(path) if path else "")
+
+    def _write_suite_env_locked(self, path: str) -> Dict[str, Any]:
+        doc = self._read()
+        known = _targets(doc.get("suite_env") or {})
+        target = self._check_suite_target(path) if path else ""
+        if not target and not known:
+            raise ContextError("no_path", f"Say where the suite's environment file goes (an absolute path to a file named {SUITE_ENV_FILE}).")
+        if target and target not in known and len(known) >= MAX_SUITE_TARGETS:
+            # never forget a copy that may still hold a key (review R5-2): the person removes one first
+            raise ContextError("too_many_copies", f"model.env is already kept up to date in {MAX_SUITE_TARGETS} suite folders. Stop writing it "
+                                                  "in one of them first (Settings › Models, or reset that suite).")
+        now = round(self._clock(), 3)
+        try:
             values = self.suite_environment()                            # derived now, under the lock: the last writer writes the latest state
             lines = [SUITE_ENV_HEADER, "# it is rewritten when that choice changes. Restart the suite's services to use a change."]
             lines += [_env_line(k, v) for k, v in values.items()]
             body = ("\n".join(lines) + "\n").encode("utf-8")
-            order = [t for t in known if t != target] + ([target] if target else [])
-            kept, failed = [], []
-            for t in order:
-                try:
-                    real = self._check_suite_target(t)               # a recorded copy is checked again: its folder may have changed
-                    files.atomic_write(real, body)
-                    kept.append(real)
-                except Exception as e:                                # noqa: BLE001 - every failure: remove this copy, record, report
-                    removed = self._remove_generated(t)
-                    failed.append((t, getattr(e, "message", "") or type(e).__name__, removed))
-                    if not removed:
-                        kept.append(t)                                # still holds a generated file: keep trying it
-            kept = list(dict.fromkeys(kept))[-MAX_SUITE_TARGETS:]
-            now = round(self._clock(), 3)
-            rec: Dict[str, Any] = {"path": target or (kept[-1] if kept else ""), "targets": kept, "written_at": now,
-                                   "models_dir": os.path.abspath(str(self.egress.dir))}
-            if failed:
-                rec.update({"error": "; ".join(f"{t}: {w}" for t, w, _ in failed)[:300], "removed": all(r for _, _, r in failed), "failed_at": now})
-            if not doc.get("unreadable"):
-                self._write({"schema": LINKED_SCHEMA, "services": doc["services"], "suite_env": rec if (kept or failed) else {}})
-        if failed:
+        except Exception as e:                                           # noqa: BLE001 - nothing can be written: no copy may keep an old key (R5-1)
+            words = getattr(e, "message", "") or type(e).__name__
+            removed = all([self._remove_generated(t) for t in known]) if known else True
+            left = [t for t in known if os.path.lexists(t)]
+            self._record({"path": left[-1] if left else "", "targets": left, "written_at": None,
+                          "models_dir": os.path.abspath(str(self.egress.dir)), "error": f"not written: {words}"[:300], "removed": removed,
+                          "failed_at": now}, doc)
+            self._audit_failure(removed, len(known))
+            raise ContextError("suite_env_failed", f"The suite's environment file could not be written ({words}); "
+                               + ("every copy was removed." if removed else "a copy could not be removed.")) from None
+        order = [t for t in known if t != target] + ([target] if target else [])
+        kept, failed = [], []
+        for t in order:
             try:
-                self.egress.audit("suite_env_failed", removed=all(r for _, _, r in failed), error="rewrite", copies=len(failed))
-            except Exception:                                            # noqa: BLE001
-                pass
-            if target and any(t == target for t, _, _ in failed):
-                raise ContextError("suite_env_failed", failed[-1][1])
-            raise ContextError("suite_env_failed", "A copy of the suite's environment file could not be rewritten" + (
-                "; it was removed." if all(r for _, _, r in failed) else ", and it could not be removed."))
+                self._write_copy(t, body)
+                kept.append(t)
+            except Exception as e:                                        # noqa: BLE001 - every failure: remove this copy, record, report
+                removed = self._remove_generated(t)
+                failed.append((t, getattr(e, "message", "") or type(e).__name__, removed))
+                if not removed:
+                    kept.append(t)                                    # still holds a generated file: keep trying it
+        rec: Dict[str, Any] = {"path": target or (kept[-1] if kept else ""), "targets": list(dict.fromkeys(kept)), "written_at": now,
+                               "models_dir": os.path.abspath(str(self.egress.dir))}
+        if failed:
+            rec.update({"error": "; ".join(f"{t}: {w}" for t, w, _ in failed)[:300], "removed": all(r for _, _, r in failed), "failed_at": now})
+        self._record(rec if (kept or failed) else {}, doc)
+        if failed:
+            self._audit_failure(all(r for _, _, r in failed), len(failed))
+        mine = [f for f in failed if f[0] == target]
+        if mine or (failed and not target):
+            # the copy asked for was not written, or a rewrite after a change lost a copy: said, so the caller audits it
+            raise ContextError("suite_env_failed", mine[-1][1] if mine else ("A copy of the suite's environment file could not be rewritten" + (
+                "; it was removed." if all(r for _, _, r in failed) else ", and it could not be removed.")))
         configured = bool(values.get(llm_env.BASE_URL))
-        return {"path": target or (kept[-1] if kept else ""), "written_at": now, "model": configured, "copies": len(kept),
-                "words": ("The suite's services will use the model you allowed for your apps after they restart." if configured else
-                          "No model is allowed for your apps yet, so the suite's services run without one. Allow one in Settings > Models "
-                          "for \"your apps and the suite services\" (tick records and figures from your applications).")}
+        out = {"path": target or (kept[-1] if kept else ""), "written_at": now, "model": configured, "copies": len(kept),
+               "words": ("The suite's services will use the model you allowed for your apps after they restart." if configured else
+                         "No model is allowed for your apps yet, so the suite's services run without one. Allow one in Settings > Models "
+                         "for \"your apps and the suite services\" (tick records and figures from your applications).")}
+        if failed:                                                       # written where asked; an older copy was dropped (review R5-5)
+            out["dropped"] = [{"path": t, "words": w, "removed": r} for t, w, r in failed]
+        return out
 
-    def refresh_suite_env(self) -> Optional[Dict[str, Any]]:
-        """Rewrite every recorded copy of the environment file (after a change of the models), if any is recorded. A copy that cannot be
-        rewritten is REMOVED, so that a revoked endpoint's key never stays in it, and the failure is recorded and audited. Raises ContextError."""
-        if not _targets(self._read().get("suite_env") or {}):
+    def _record(self, rec: Dict[str, Any], doc: Dict[str, Any]) -> None:
+        if not doc.get("unreadable"):
+            self._write({"schema": LINKED_SCHEMA, "services": doc["services"], "suite_env": rec})
+
+    def _audit_failure(self, removed: bool, copies: int) -> None:
+        try:
+            self.egress.audit("suite_env_failed", removed=removed, error="rewrite", copies=copies)
+        except Exception:                                                # noqa: BLE001
+            pass
+
+    def _write_copy(self, target: str, body: bytes) -> None:
+        """Write ``body`` as ``target`` (a recorded or requested copy), checked again now. Where the platform allows it, the folder is opened once
+        (no link followed) and everything is checked and written RELATIVE to that open folder, so swapping the folder after the check cannot
+        send the key elsewhere (review R5-4)."""
+        real = self._check_suite_target(target)
+        folder = os.path.dirname(real)
+        if os.name == "nt" or os.open not in os.supports_dir_fd or os.rename not in os.supports_dir_fd:
+            files.atomic_write(real, body)
+            return
+        dfd = os.open(folder, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+        try:
+            st = os.fstat(dfd)
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+                raise ContextError("bad_path", "The suite's state folder changed while it was being written; nothing was written.")
+            try:
+                mark = os.stat(SUITE_STATE_MARKER, dir_fd=dfd, follow_symlinks=False)
+            except OSError:
+                mark = None
+            if mark is None or not stat.S_ISREG(mark.st_mode) or mark.st_uid != os.getuid():
+                raise ContextError("not_suite_state", "The suite's state folder lost its mark while it was being written; nothing was written.")
+            try:
+                cur = os.stat(SUITE_ENV_FILE, dir_fd=dfd, follow_symlinks=False)
+            except FileNotFoundError:
+                cur = None
+            if cur is not None:
+                if not stat.S_ISREG(cur.st_mode):
+                    raise ContextError("bad_path", "The environment file is a link or not a file; it is not replaced.")
+                rfd = os.open(SUITE_ENV_FILE, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), dir_fd=dfd)
+                with os.fdopen(rfd, "rb") as fh:
+                    first = fh.read(len(SUITE_ENV_HEADER) + 1).split(b"\n", 1)[0].decode("utf-8", "replace")
+                if first != SUITE_ENV_HEADER:
+                    raise ContextError("bad_path", f"There is a {SUITE_ENV_FILE} at that path that this app did not write; it is not replaced.")
+            tmp = f".{SUITE_ENV_FILE}.{os.urandom(6).hex()}.tmp"
+            wfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o600, dir_fd=dfd)
+            try:
+                with os.fdopen(wfd, "wb") as fh:
+                    fh.write(body)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.rename(tmp, SUITE_ENV_FILE, src_dir_fd=dfd, dst_dir_fd=dfd)
+            except BaseException:
+                try:
+                    os.unlink(tmp, dir_fd=dfd)
+                except OSError:
+                    pass
+                raise
+        finally:
+            os.close(dfd)
+
+    def refresh_suite_env(self, *, models_dir: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Rewrite every recorded copy of the environment file (after a change of the models), if any is recorded. Decided under the same locks
+        as a write, so a change made while the first copy is being written still reaches it (review R5-3). A copy that cannot be rewritten is
+        REMOVED, so that a revoked endpoint's key never stays in it, and the failure is recorded and audited. Raises ContextError."""
+        if _store_build():
             return None
-        return self.write_suite_env()
+        with self._lock, self._suite_lock():
+            rec = self._read().get("suite_env") or {}
+            if not _targets(rec) or (models_dir and rec.get("models_dir") and rec["models_dir"] != models_dir):
+                return None
+            return self._write_suite_env_locked("")
 
     @staticmethod
     def _remove_generated(target: str) -> bool:
@@ -703,16 +784,14 @@ def on_models_changed(egress: ModelEgress) -> None:
             state = default_state_dir()
         except Exception:                                             # noqa: BLE001 - no per-user state directory: nothing recorded
             return
-        if not os.path.exists(os.path.join(state, LINKED_FILE)):
+        linked = os.path.join(state, LINKED_FILE)
+        if not (os.path.exists(linked) or os.path.exists(linked + ".lock")):   # a first write takes the lock before it writes anything
             return
         configs = [InstallationConfig(egress=egress, state_dir=state)]
     failed: Optional[BaseException] = None
     for c in configs:
-        rec = c._read().get("suite_env") or {}                       # noqa: SLF001
-        if not _targets(rec) or (rec.get("models_dir") and rec["models_dir"] != models_dir):
-            continue
         try:
-            c.refresh_suite_env()
+            c.refresh_suite_env(models_dir=models_dir)                # decides under the write's own locks (review R5-3)
         except Exception as e:                                        # noqa: BLE001
             failed = e
     if failed is not None:

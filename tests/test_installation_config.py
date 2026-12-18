@@ -1254,3 +1254,161 @@ def test_review_r3_5_a_named_settings_file_is_read_even_when_the_person_chose_a_
     os.chmod(f, 0o600)
     st = llm_settings.load_llm_settings(str(f))
     assert st.source != "installation" and st.model == "from-file"
+
+
+# --- delta review 3 of #1190 (R5-1 .. R5-6) -------------------------------------------------------------------------------------------------
+
+
+def _audit_events(eg):
+    return [json.loads(x) for x in eg.audit_path.read_text().splitlines()]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_review_r5_1_a_key_model_env_cannot_hold_is_refused_when_it_is_authorized(desk, fake, tmp_path):
+    """The reviewer's repro: endpoint A in model.env, then endpoint B with a key holding a quote mark. B is refused at authorize, so A's later
+    revoke still clears the file."""
+    eg, cfg = desk
+    suite = private_dir(tmp_path / "suite")
+    a = eg.authorize(fake.url, categories=["question", "app_state"], model="m", key="SK-OLD-A", roles=["apps"])
+    cfg.write_suite_env(str(suite / "model.env"))
+    for kw, code in (({"key": "SK-B'QUOTE"}, "bad_key"), ({"model": "m'x"}, "bad_model"), ({"model": "m\nx"}, "bad_model")):
+        args = {"categories": ["question", "app_state"], "model": "m2", "roles": ["apps"], **kw}
+        with pytest.raises(ContextError) as e:
+            eg.authorize(fake.url, **args)
+        assert e.value.code == code and "SK-B" not in e.value.message
+    assert [x.id for x in eg.list()] == [a.id]
+    assert eg.revoke(a.id) is True
+    assert "SK-OLD-A" not in (suite / "model.env").read_text()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+@pytest.mark.parametrize("how", ["derive", "value"])
+def test_review_r5_1_any_failure_before_the_copies_are_written_removes_every_copy_and_says_so(desk, fake, tmp_path, monkeypatch, how):
+    """Anything that fails while the content is made (deriving the values, or a value the file cannot hold, e.g. a key read from a variable)
+    removes EVERY recorded copy; the status shows the error and the audit has suite_env_failed."""
+    eg, cfg = desk
+    a, b = private_dir(tmp_path / "suite-a"), private_dir(tmp_path / "suite-b")
+    c = eg.authorize(fake.url, categories=["question", "app_state"], model="m", key="SK-DERIVE", roles=["apps"])
+    cfg.write_suite_env(str(a / "model.env"))
+    cfg.write_suite_env(str(b / "model.env"))
+    if how == "derive":
+        def boom(self):
+            raise RuntimeError("derivation failed")
+        monkeypatch.setattr(ic.InstallationConfig, "suite_environment", boom)
+    else:
+        monkeypatch.setattr(ic.InstallationConfig, "suite_environment", lambda self: {llm_env.API_KEY: "SK-DERIVE'Q"})
+    with pytest.raises(ContextError) as e:
+        cfg.refresh_suite_env()
+    assert e.value.code == "suite_env_failed" and "SK-DERIVE" not in e.value.message
+    assert not (a / "model.env").exists() and not (b / "model.env").exists()
+    rec = cfg.status()["suite_env"]
+    assert rec["removed"] is True and rec["error"].startswith("not written") and rec["targets"] == []
+    ev = [x for x in _audit_events(eg) if x["event"] == "suite_env_failed"]
+    assert ev and ev[-1]["removed"] is True and ev[-1]["copies"] == 2
+    monkeypatch.undo()
+    eg.revoke(c.id)                                                                   # nothing left to rewrite, and nothing is recreated
+    assert not (a / "model.env").exists() and not (b / "model.env").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_review_r5_2_a_17th_folder_is_refused_and_every_recorded_copy_is_still_cleared(desk, fake, tmp_path):
+    eg, cfg = desk
+    c = eg.authorize(fake.url, categories=["question", "app_state"], model="m", key="SK-OVERFLOW", roles=["apps"])
+    suites = [private_dir(tmp_path / f"suite-{i:02d}") for i in range(ic.MAX_SUITE_TARGETS + 1)]
+    for d in suites[:-1]:
+        cfg.write_suite_env(str(d / "model.env"))
+    with pytest.raises(ContextError) as e:
+        cfg.write_suite_env(str(suites[-1] / "model.env"))
+    assert e.value.code == "too_many_copies" and not (suites[-1] / "model.env").exists()
+    assert len(cfg.status()["suite_env"]["targets"]) == ic.MAX_SUITE_TARGETS
+    assert os.path.realpath(suites[0] / "model.env") in cfg.status()["suite_env"]["targets"]
+    cfg.write_suite_env(str(suites[0] / "model.env"))                                # a folder already recorded is still accepted
+    assert eg.revoke(c.id) is True
+    for d in suites[:-1]:
+        assert "SK-OVERFLOW" not in (d / "model.env").read_text(), d
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_review_r5_3_a_revoke_during_the_first_write_reaches_that_copy(desk, fake, tmp_path, monkeypatch):
+    """The revoke runs in another thread while the FIRST copy is being written (with the values taken before the revoke). It waits for the
+    write, then rewrites the copy: the key does not stay."""
+    eg, cfg = desk
+    suite = private_dir(tmp_path / "suite")
+    c = eg.authorize(fake.url, categories=["question", "app_state"], model="m", key="SK-FIRST-WRITE", roles=["apps"])
+    real = ic.InstallationConfig._write_copy
+    state = {"thread": None}
+
+    def slow(self, target, body):
+        if state["thread"] is None:
+            assert b"SK-FIRST-WRITE" in body
+            state["thread"] = threading.Thread(target=eg.revoke, args=(c.id,))
+            state["thread"].start()
+            for _ in range(2000):                                                    # until the revoke is stored and its listener waits
+                if eg.find(c.id) is None:
+                    break
+                threading.Event().wait(0.005)
+            threading.Event().wait(0.05)
+        return real(self, target, body)
+
+    monkeypatch.setattr(ic.InstallationConfig, "_write_copy", slow)
+    cfg.write_suite_env(str(suite / "model.env"))
+    state["thread"].join(15)
+    assert not state["thread"].is_alive()
+    assert "SK-FIRST-WRITE" not in (suite / "model.env").read_text()
+
+
+@pytest.mark.skipif(os.name == "nt" or os.rename not in os.supports_dir_fd, reason="POSIX, fd-relative rename")
+@pytest.mark.parametrize("swapped", ["folder", "parent"])
+def test_review_r5_4_a_folder_swapped_after_the_check_gets_nothing(desk, fake, tmp_path, monkeypatch, swapped):
+    """Right after the copy's last check, the suite folder (or its parent) is moved away and replaced by a link to a folder ./suite.sh did not
+    mark (needs write access to a PARENT). The write goes through the folder opened without following a link, checked again once open: nothing
+    reaches the other folder."""
+    eg, cfg = desk
+    eg.authorize(fake.url, categories=["question", "app_state"], model="m", key="SK-SWAP", roles=["apps"])
+    top = private_dir(tmp_path / "top", marked=False)
+    parent = private_dir(top / "parent", marked=False)
+    suite = private_dir(parent / "suite")
+    elsewhere = private_dir(tmp_path / "elsewhere", marked=False)
+    private_dir(elsewhere / "suite", marked=False)
+    real_check = ic.InstallationConfig._check_suite_target
+    calls = []
+
+    def swap(target):
+        out = real_check(target)
+        calls.append(target)
+        if len(calls) == 2:                                                         # the check inside the copy's write
+            if swapped == "folder":
+                os.rename(suite, parent / "moved")
+                os.symlink(elsewhere / "suite", suite)
+            else:
+                os.rename(parent, top / "moved")
+                os.symlink(elsewhere, parent)
+        return out
+
+    monkeypatch.setattr(ic.InstallationConfig, "_check_suite_target", staticmethod(swap))
+    with pytest.raises(ContextError) as e:
+        cfg.write_suite_env(str(suite / "model.env"))
+    assert len(calls) == 2 and e.value.code == "suite_env_failed" and "SK-SWAP" not in e.value.message
+    for f in elsewhere.rglob("*"):
+        assert not (f.is_file() and "SK-SWAP" in f.read_text()), f
+    assert not (elsewhere / "suite" / "model.env").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_review_r5_5_a_new_copy_written_while_an_old_one_is_dropped_is_success_not_not_written(desk, fake, tmp_path):
+    """The reviewer's repro: suite A was reset, then a manifest names suite B. B is written and the answer says so, with A in `dropped`; the
+    answer never says B was not written."""
+    eg, cfg = desk
+    eg.authorize(fake.url, categories=["question", "app_state"], model="m", key="SK-DROPPED", roles=["apps"])
+    a, b = private_dir(tmp_path / "suite-a"), private_dir(tmp_path / "suite-b")
+    cfg.write_suite_env(str(a / "model.env"))
+    for f in a.iterdir():
+        f.unlink()
+    a.rmdir()
+    out = cfg.import_manifest(text=json.dumps({"schema": ic.MANIFEST_SCHEMA, "env_dir": str(b), "services": []}))
+    assert out["refused"] == [] and out["suite_env"]["path"] == os.path.realpath(b / "model.env")
+    assert [d["path"] for d in out["suite_env"]["dropped"]] == [os.path.realpath(a / "model.env")]
+    assert out["suite_env"]["dropped"][0]["removed"] is True
+    assert "SK-DROPPED" in (b / "model.env").read_text()
+    assert cfg.status()["suite_env"]["targets"] == [os.path.realpath(b / "model.env")]
+    assert "suite_env_failed" in [x["event"] for x in _audit_events(eg)]
