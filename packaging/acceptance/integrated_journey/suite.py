@@ -8,7 +8,7 @@ What the journey needs from the bootstrap (the contract; the bootstrap's own pul
     target in ``deploy/apps/Makefile``. It passes ``--profile workflows --project <name> --state-dir <dir>`` and the same as environment
     variables (``SUITE_PROFILE``, ``COMPOSE_PROJECT_NAME``, ``SUITE_STATE_DIR``) plus ``SUITE_PORT_BASE``, a free range of loopback ports
     it may use, so the run never collides with another stack on the machine;
-  * a manifest, ``<state-dir>/suite-manifest.json`` (or a path printed as ``{"manifest": "<path>"}`` on the last line of stdout), with,
+  * a manifest, ``<state-dir>/connection-manifest.json`` (or a path printed as ``{"manifest": "<path>"}`` on the last line of stdout), with,
     per core, ``base_url`` (loopback) and ``credentials`` (values or ``*_file`` paths), and ``seed`` (the synthetic tenant's ids the
     templates act on: see templates.json for the keys each template reads);
   * ``down`` with the same arguments, removing that project's containers and volumes and nothing else. Without it the journey runs
@@ -102,7 +102,7 @@ def find_manifest(state: Path, stdout: str) -> Optional[Path]:
             continue
         if isinstance(d, dict) and d.get("manifest") and Path(d["manifest"]).is_file():
             return Path(d["manifest"])
-    for name in ("suite-manifest.json", "connections.json"):
+    for name in ("connection-manifest.json",):
         p = state / name
         if p.is_file():
             return p
@@ -244,7 +244,7 @@ class Suite:
             raise SuiteError(f"the bootstrap ({cmd[1]}) exited {r.returncode} after {facts['bootstrap_seconds']} s (log: {log})", facts)
         mp = find_manifest(self.state, r.stdout)
         if mp is None:
-            raise SuiteError(f"the bootstrap ({cmd[1]}) wrote no suite manifest ({self.state / 'suite-manifest.json'} or a {{\"manifest\": path}} line)", facts)
+            raise SuiteError(f"the bootstrap ({cmd[1]}) wrote no suite manifest ({self.state / 'connection-manifest.json'} or a {{\"manifest\": path}} line)", facts)
         self.manifest_path = mp
         self.manifest = json.loads(mp.read_text(encoding="utf-8"))
         if self.manifest.get("schema") == "aos.suite-manifest/v1":

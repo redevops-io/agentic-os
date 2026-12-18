@@ -71,13 +71,13 @@ does not remove it. The contract the bootstrap meets is in [`suite.py`](suite.py
 
 - the command and its arguments;
 - `SUITE_PORT_BASE`;
-- `<state-dir>/suite-manifest.json`, with per core `base_url` (loopback) and `credentials`, plus `seed`.
+- `<state-dir>/connection-manifest.json`, with per core `base_url` (loopback) and `credentials`, plus `seed`.
 
 The public community suite (`deploy/apps/suite.sh up workflows`) is found first. For it, the harness:
 
 - passes `--project isuite-*` and `SUITE_STATE_DIR`;
 - gives every `*_PORT` in `.env.example` one of this run's own ports;
-- reads its `connections.json` (`aos.suite-manifest/v1`, `deploy/apps/MANIFEST.md`). A secret there stays a reference into the suite's
+- reads its `connection-manifest.json` (`aos.suite-manifest/v1`, `deploy/apps/MANIFEST.md`). A secret there stays a reference into the suite's
   `keys.env`; it is read when a request is made and never copied into evidence;
 - takes the seed ids (the lead, the overdue invoice, the urgent conversation, the mis-keyed payment) from each core's `tenant` and from
   `bootstrap/tenant.json`;
