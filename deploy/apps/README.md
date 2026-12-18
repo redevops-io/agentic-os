@@ -163,7 +163,7 @@ variables, never their values. To change a setting, edit the keys file.
 | `.suite/<project>/keys.env` | 0600 | every setting, generated secret and API key of this installation; it is the `--env-file` of compose |
 | `.suite/<project>/connection-manifest.json` | 0600 | each system's address, how it authenticates and the **name** of its key in `keys.env` (never a value), and the ids of the seeded tenant; the desktop app imports it; schema `aos.suite-manifest/v1` in [MANIFEST.md](MANIFEST.md) |
 | `.suite/<project>/seed.json` | 0600 | the ids of the seeded records |
-| `.suite/<project>/model.env` | 0600 | the model the suites call; written by you (see "Model endpoint") |
+| `.suite/<project>/model.env` | 0600 | the model the suites call; written by the full desktop app or by you (see "Model endpoint") |
 | `.suite/<project>/profiles`, `lago_overdue.txt`, `.rails-suite-state` | 0600 | the profiles last started, the seeded overdue invoice's dates, and the mark that lets `reset` delete the folder |
 
 `.suite/` is ignored by git. Keep the keys file private, and back it up together with the volumes. A database keeps
@@ -198,9 +198,12 @@ The suites call an OpenAI-compatible `/v1` endpoint: your own vLLM, Ollama or LM
 read it from `.suite/<project>/model.env`, after the defaults in `model.defaults.env`, which point at a server on the
 Docker host with no key.
 
-Write `model.env` yourself (mode 0600), next to `keys.env`, with `REDEVOPS_LLM_BASE_URL`, `REDEVOPS_LLM_MODEL` and,
-if the provider needs one, `REDEVOPS_LLM_API_KEY`. The connection manifest names no folder for a program to write into,
-so importing it in the desktop app does not write `model.env`.
+- **With the full desktop app:** after the import (above), the app writes `model.env` for the model you choose into
+  the manifest's `env_dir`, this state folder, and writes it again when you change the model. It writes there only if
+  the folder carries `suite.sh`'s `.rails-suite-state` marker and passes the same checks as `reset` (see `MANIFEST.md`).
+- **With the Store build, or without the desktop app:** write `model.env` yourself (mode 0600), next to `keys.env`, with
+  `REDEVOPS_LLM_BASE_URL`, `REDEVOPS_LLM_MODEL` and, if the provider needs one, `REDEVOPS_LLM_API_KEY`. The Store build
+  shows you these lines.
 
 Then run `./suite.sh up`, so the suites restart with it. The seeding and the reads above do not need a model.
 

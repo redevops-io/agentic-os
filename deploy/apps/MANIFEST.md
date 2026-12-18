@@ -11,13 +11,23 @@ file. The keys stay in `keys.env` (0600), which the running stack needs as its c
 
 1. Open **Apps › Import suite connections**.
 2. In the file chooser, pick `connection-manifest.json` and `keys.env`. Both are in the state folder that `up` printed.
-3. The app reads the **contents** of the two files you chose. It never receives or follows a path: not `secrets.path`,
-   not `compose_file`, not any other path in the manifest.
+3. The app reads the **contents** of the two files you chose. It never reads from a path the manifest names: not
+   `secrets.path`, not `compose_file`. The only path it uses is `env_dir`, and only as the place to write `model.env`,
+   under the checks below.
 4. Every reference resolves from the `keys.env` you chose. A reference whose name has no line there, or an empty line,
    is not imported.
 
-The manifest names no place for a program to write. The importer decides where it stores the connections. The
-manifest has no `env_dir`, and an importer ignores one if an older manifest still carries it.
+`env_dir` is the absolute path of the suite's own state folder, the folder `suite.sh` created and marked with the
+file `.rails-suite-state`. The full desktop app writes `model.env` into `env_dir` only when that folder passes the same
+checks `suite.sh reset` applies before it deletes anything:
+- it carries the `.rails-suite-state` marker
+- its path is the real path: `env_dir` is not a symbolic link, and neither is any part of the path
+- it is owned by the user running the app
+- it is not writable by group or others
+- it is not the user's HOME and not `/`
+
+If any check fails, the app writes nothing there. The Store build never writes into `env_dir`. It shows the person the
+lines to put in `model.env` instead.
 
 ## Which fields are secrets
 
@@ -70,7 +80,7 @@ mode 0700.
 | `connection-manifest.json` | 0600 | suite.sh | the manifest below; `up` prints its absolute path |
 | `keys.env` | 0600 | suite.sh | `NAME=value` lines (dotenv: no quotes, no `export`), every generated secret and API key; the compose `--env-file` |
 | `seed.json` | 0600 | suite.sh | the ids of the seeded records (the same as each core's `tenant` below) |
-| `model.env` | 0600 | you | the model the suites call; see "The model" |
+| `model.env` | 0600 | the full desktop app (into `env_dir`, after its checks) or you | the model the suites call; see "The model" |
 
 ## `connection-manifest.json`
 
@@ -78,6 +88,7 @@ mode 0700.
 {
   "schema": "aos.suite-manifest/v1",
   "suite": "community",
+  "env_dir": "/abs/path/deploy/apps/.suite/rails-suite",
   "secrets": {"store": "file", "path": "/abs/path/deploy/apps/.suite/rails-suite/keys.env", "format": "dotenv", "mode": "0600"},
   "services": [
     {"id": "lago", "label": "Lago", "url": "http://127.0.0.1:3020", "kind": "core",
@@ -164,8 +175,10 @@ Notes on the fields:
 Every suite reads the model from two env files, in this order (a later file wins):
 
 1. `deploy/apps/model.defaults.env`: an OpenAI-compatible server on the Docker host, no key.
-2. `model.env` in the state folder, next to `keys.env`, if it exists.
+2. `<env_dir>/model.env` (the state folder, next to `keys.env`), if it exists.
 
-You write `model.env` yourself (mode 0600). The manifest names no folder for a program to write into. Run `./suite.sh up` (or `docker compose ... up -d`) afterwards, so the suites restart with it. Names:
+The full desktop app writes `model.env` into `env_dir` when you import the manifest, and again when you change the model,
+but only if `env_dir` passes the checks under "Importing it in the desktop app". The Store build shows you the lines
+instead, and you write `model.env` yourself (mode 0600). Run `./suite.sh up` (or `docker compose ... up -d`) afterwards, so the suites restart with it. Names:
 `REDEVOPS_LLM_BASE_URL`, `REDEVOPS_LLM_MODEL`, `REDEVOPS_LLM_API_KEY`, `REDEVOPS_LLM_ALLOW_EXTERNAL` and
 `REDEVOPS_LLM_MAX_CLASSIFICATION`: the canonical names only, no `OPENAI_*` or other alias. No suite sets a model name in `environment:`, which would override the file.
