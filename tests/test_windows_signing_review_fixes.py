@@ -90,7 +90,7 @@ def test_the_link_records_the_hash_of_the_payload_found_inside_the_installers(si
     ns, ok, world, *_ = signed_world
     r = wps.run(ns, **post_fakes(world, ok))
     emb = r["link"]["checks"]["embedded_payloads"]
-    assert set(emb) == {"launcher", "sidecar"} and all(len(v["signed_sha256"]) == 64 for v in emb.values())
+    assert set(emb) == {"launcher", "sidecar", "helper"} and all(len(v["signed_sha256"]) == 64 for v in emb.values())
 
 
 # ── S7: the MSI tables, binary streams and summary ───────────────────────────────────────────────────────────────────────────

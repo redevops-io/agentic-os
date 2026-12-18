@@ -10,7 +10,7 @@ set -euo pipefail
 DIST="$PK/dist"
 TARGET="${CARGO_TARGET_DIR:-$ROOT/deploy/launcher/src-tauri/target}"
 LBIN="$TARGET/release/$(identity main_binary_name)"; [ -f "$LBIN.exe" ] && LBIN="$LBIN.exe"
-case "$OS" in macos) TRIPLE=aarch64-apple-darwin ;; windows) TRIPLE=x86_64-pc-windows-msvc ;; linux) TRIPLE=x86_64-unknown-linux-gnu ;; esac
+TRIPLE="$(host_triple)"          # the real target of this build (common.sh), as build-launcher.sh and stage-sidecar.sh use
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 # PyInstaller (hash-locked) is needed to read the executable's archive
 uv venv --python "$PYTHON_VERSION" "$TMP/sbomvenv" >/dev/null
@@ -28,6 +28,11 @@ ARGS=(--sidecar "$SIDECAR" --wheelhouse "$PK/wheelhouse"
 # the agent MCP helper rails-mcp ships next to the launcher in every build (Tauri externalBin, staged by stage-sidecar.sh): listed with its own crate graph
 ARGS+=(--helper-cargo-manifest "$ROOT/deploy/mcp-helper/Cargo.toml" --helper-cargo-lock "$ROOT/deploy/mcp-helper/Cargo.lock")
 HBIN="$ROOT/deploy/launcher/src-tauri/binaries/rails-mcp-$TRIPLE$EXE"
-[ -f "$HBIN" ] && ARGS+=(--helper-bin "$HBIN")
+if [ -f "$HBIN" ]; then
+  ARGS+=(--helper-bin "$HBIN")
+elif [ "${SIDECAR_LAYOUT:-onefile}" != onedir ]; then
+  # every onefile build ships the staged helper, so the SBOM must hash it: a missing file is a broken build, not an SBOM without it
+  echo "ERROR: the agent helper $HBIN is missing: run packaging/stage-sidecar.sh (it builds and stages rails-mcp) first"; exit 1
+fi
 "$SPY" -I "$PK/sbom/generate_sbom.py" "${ARGS[@]}" --out "$DIST/sbom"
 "$SPY" -I "$PK/sbom/verify_sbom.py" --sbom "$DIST/sbom/sbom.cdx.json" "${ARGS[@]}" | tee "$DIST/sbom/sbom-verify.txt"

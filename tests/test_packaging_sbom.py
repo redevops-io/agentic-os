@@ -293,3 +293,30 @@ def test_the_shipped_helper_crate_is_standard_library_only_and_the_build_scripts
     assert '--helper-bin "$HBIN"' in (ROOT / "packaging" / "build-sbom.sh").read_text()
     comps = json.loads((ROOT / "packaging" / "notices" / "components.json").read_text())
     assert comps["entries"]["key:helper"]["not_third_party"].startswith("first-party")
+
+
+def test_review_h1_the_sbom_and_the_notices_use_the_real_target_and_the_sbom_requires_the_staged_helper():
+    # build-launcher.sh and stage-sidecar.sh build and name with rustc's host triple; a fixed per-OS triple described the arm64 Linux
+    # build as x86_64 and missed its staged helper (rails-mcp-aarch64-unknown-linux-gnu), so the SBOM went out without its hash
+    for script in ("build-sbom.sh", "build-notices.sh"):
+        text = (ROOT / "packaging" / script).read_text()
+        assert 'TRIPLE="$(host_triple)"' in text and "TRIPLE=x86_64" not in text and "TRIPLE=aarch64" not in text, script
+    sbom = (ROOT / "packaging" / "build-sbom.sh").read_text()
+    assert 'elif [ "${SIDECAR_LAYOUT:-onefile}" != onedir ]; then' in sbom and "is missing: run packaging/stage-sidecar.sh" in sbom
+
+
+@pytest.mark.skipif(os.name == "nt", reason="runs bash with a fake rustc on PATH (POSIX)")
+@pytest.mark.parametrize("host, ok", [("aarch64-unknown-linux-gnu", True), ("aarch64-pc-windows-msvc\r", True), ("", False)])
+def test_review_h1_host_triple_is_rustcs_host(tmp_path, host, ok):
+    import subprocess
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "rustc").write_text(f"#!/bin/sh\nprintf 'rustc 1.98.1\\nbinary: rustc\\n{'host: ' + host if host else ''}\\nrelease: 1.98.1\\n'\n")
+    (fake / "rustc").chmod(0o755)
+    script = 'set -euo pipefail; . "$1/packaging/common.sh"; T="$(host_triple)"; printf "%s" "$T"'
+    r = subprocess.run(["bash", "-c", script, "bash", str(ROOT)], capture_output=True, text=True, timeout=60,
+                       env={"PATH": f"{fake}:/usr/bin:/bin", "HOME": str(tmp_path)})
+    if ok:
+        assert r.returncode == 0 and r.stdout == host.strip(), (r.stdout, r.stderr)
+    else:
+        assert r.returncode != 0 and "names no host triple" in r.stderr

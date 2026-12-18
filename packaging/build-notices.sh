@@ -13,7 +13,7 @@
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 DIST="$PK/dist"; WH="$PK/wheelhouse"
-case "$OS" in macos) TRIPLE=aarch64-apple-darwin ;; windows) TRIPLE=x86_64-pc-windows-msvc ;; linux) TRIPLE=x86_64-unknown-linux-gnu ;; esac
+TRIPLE="$(host_triple)"          # the real target of this build (common.sh), as build-launcher.sh and stage-sidecar.sh use
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 EXE=""; if [ "$OS" = windows ]; then EXE=".exe"; fi
 # 1. pass-1 SBOM from the built sidecar (needs PyInstaller to read the archive: hash-locked tool venv)
