@@ -1,10 +1,13 @@
-# Convenience targets for the portable apps stack. Secrets are generated first (idempotent).
-SECRETS ?= $(or $(REDEVOPS_SECRETS_FILE),$(HOME)/.config/redevops/secrets.env)
+# Convenience targets for the community suite: thin wrappers around ./suite.sh (see README.md).
+PROFILES ?= workflows
 
-secrets:
-	./bootstrap-secrets.sh
+up:
+	./suite.sh up $(PROFILES)
 
-up: secrets
-	docker compose --env-file .env --env-file $(SECRETS) up -d
+status verify down:
+	./suite.sh $@
 
-.PHONY: secrets up
+reset:
+	./suite.sh reset --yes
+
+.PHONY: up status verify down reset

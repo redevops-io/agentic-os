@@ -1,6 +1,7 @@
 #!/usr/bin/env sh
-# This bundle's own passwords: Postiz's signing key and the Twenty, Metabase and Postiz database passwords.
-# compose.yml has no default for any of them, so every installation gets its own. Run by ./bootstrap-secrets.sh.
+# This bundle's own passwords and signing keys: every `${NAME:?...}` secret compose.yml refuses to start without (the cores'
+# database passwords and app secrets, the suites' control token, the approval secret and the operator sign-in).
+# compose.yml has no default for any of them, so every installation gets its own. Run by ./suite.sh and ./bootstrap-secrets.sh.
 #
 # They are written into this directory's .env (what `docker compose` reads), and ONLY where there is none yet:
 # an existing value is never replaced. A database keeps the password its volume was created with, so none is generated
@@ -59,7 +60,7 @@ else
 fi
 
 refused=0
-password() { # $1=name $2=volume that fixes the password once it exists, or "-"
+password() { # $1=name $2=volume that fixes the password once it exists, or "-"; $3=login for the operator sign-in format
   if [ -n "$(current "$1")" ]; then echo "  $1: already-set"; return 0; fi
   if [ "$2" != "-" ]; then
     if [ "$docker_ok" != 1 ]; then
@@ -72,7 +73,7 @@ password() { # $1=name $2=volume that fixes the password once it exists, or "-"
       refused=1; return 0
     fi
   fi
-  store "$1" "$(hex32)"
+  if [ "${3:-}" = login ]; then store "$1" "operator:$(hex32)"; else store "$1" "$(hex32)"; fi
   echo "  $1: generated"
 }
 
@@ -80,6 +81,26 @@ password POSTIZ_JWT_SECRET -
 password TWENTY_DB_PASSWORD twenty_db
 password METABASE_DB_PASSWORD metabase_db
 password POSTIZ_DB_PASSWORD postiz_db
+# the suites and the console
+password AGENTIC_OS_APPROVAL_SECRET -
+password AGENTIC_OS_CONTROL_TOKEN -
+password OUTREACH_BASIC_AUTH - login
+# the cores (a key that encrypts data at rest is tied to its database volume like a password)
+password TWENTY_APP_SECRET -
+password ERPNEXT_DB_ROOT_PASSWORD erpnext_db
+password ERPNEXT_ADMIN_PASSWORD erpnext_db
+password CHATWOOT_DB_PASSWORD chatwoot_db
+password CHATWOOT_SECRET_KEY_BASE chatwoot_db
+password LAGO_DB_PASSWORD lago_db
+password LAGO_SECRET_KEY_BASE lago_db
+password LAGO_ENCRYPTION_PRIMARY_KEY lago_db
+password LAGO_ENCRYPTION_DETERMINISTIC_KEY lago_db
+password LAGO_ENCRYPTION_KEY_DERIVATION_SALT lago_db
+password LISTMONK_DB_PASSWORD listmonk_db
+password LISTMONK_ADMIN_PASSWORD listmonk_db
+password UMAMI_DB_PASSWORD umami_db
+password UMAMI_APP_SECRET -
+password METABASE_ADMIN_PASSWORD -
 
 echo "  bundle settings: $F"
 if [ "$refused" != 0 ]; then

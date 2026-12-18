@@ -357,14 +357,14 @@ fn advanced_docker_purge() -> Result<String, String> {
 
 // ── Apps: checkable business-apps suite (opt-in; needs the docker plug + the bundled CLI) ─────
 //
-// Wired to deploy/apps/compose.yml's Compose profiles (one per domain agent; see that file's own
+// Wired to deploy/apps/compose.yml's Compose profiles (one per domain suite; see that file's own
 // "PROFILES" header comment and tests/test_apps_compose_profiles.py for the invariant this relies on).
 // `docker_available()` above already gates whether the UI shows this section at all - the same bundled
 // `docker` binary serves both the pre-existing sidekick-devops buttons and this one.
 
 #[cfg(not(feature = "mas"))]
-/// Static listing for the Apps screen's checkboxes. Labels and "tested against" paths are taken from
-/// deploy/apps/compose.yml's own descriptive comments next to each domain agent, not re-derived here.
+/// Static listing for the Apps screen's checkboxes: one per domain suite of deploy/apps/compose.yml (the public
+/// `rails-suite-<suite>` images). "Tested against" names the apps each suite serves (agentic_os/suites.py).
 #[derive(serde::Serialize)]
 struct InstallableApp {
     profile: &'static str,
@@ -376,45 +376,45 @@ struct InstallableApp {
 const INSTALLABLE_APPS: &[InstallableApp] = &[
     InstallableApp {
         profile: "revenue",
-        label: "Revenue — prospecting + next-best-action over Twenty CRM",
-        tested_against: &["apps/outreach-engine"],
+        label: "Revenue — CRM, outreach and market radar over ERPNext, Twenty, Listmonk, changedetection and Postiz",
+        tested_against: &["apps/agentic-crm", "apps/outreach-engine", "apps/market-radar", "apps/growth-assistant"],
     },
     InstallableApp {
         profile: "intelligence",
-        label: "Intelligence — growth + BI + market-radar over Metabase",
-        tested_against: &["apps/growth-engine", "apps/market-radar"],
+        label: "Intelligence — control tower and growth over Metabase, Umami and changedetection",
+        tested_against: &["apps/control-tower", "apps/growth-engine", "apps/market-radar"],
     },
     InstallableApp {
         profile: "content",
-        label: "Content — content engine over Postiz",
-        tested_against: &["apps/social-autopilot"],
+        label: "Content — social autopilot over Postiz",
+        tested_against: &["apps/social-autopilot", "apps/growth-assistant"],
     },
     InstallableApp {
         profile: "finance",
-        label: "Finance — billing + books financial-ops loop",
+        label: "Finance — billing and books over Lago and ERPNext",
         tested_against: &["apps/billing", "apps/books"],
     },
     InstallableApp {
         profile: "customer-success",
-        label: "Customer Success — support + guide + lifecycle missions",
+        label: "Customer Success — support, guide and lifecycle over Chatwoot and Listmonk",
         tested_against: &["apps/support", "apps/guide", "apps/lifecycle"],
     },
     InstallableApp {
         profile: "security-compliance",
-        label: "Security & Compliance — multi-representation KYC + controls",
-        tested_against: &["apps/compliance", "apps/control-tower"],
+        label: "Security & Compliance — compliance, privacy and edge sentinel",
+        tested_against: &["apps/compliance", "apps/agentic-privacy", "apps/edge-sentinel"],
     },
 ];
 
 #[cfg(not(feature = "mas"))]
 fn agent_service_name(profile: &str) -> &'static str {
     match profile {
-        "revenue" => "revenue-agent",
-        "intelligence" => "intelligence-agent",
-        "content" => "content-agent",
-        "finance" => "finance-agent",
-        "customer-success" => "customer-success",
-        "security-compliance" => "security-compliance",
+        "revenue" => "suite-revenue",
+        "intelligence" => "suite-intelligence",
+        "content" => "suite-content",
+        "finance" => "suite-finance",
+        "customer-success" => "suite-customer-success",
+        "security-compliance" => "suite-security-compliance",
         _ => "",
     }
 }
@@ -500,16 +500,30 @@ enum EnvFill {
 
 #[cfg(not(feature = "mas"))]
 /// Every key deploy/apps/compose.yml refuses to render without (`${KEY:?...}`), even for a plain `ps`. There is no
-/// terminal here for `./bootstrap-secrets.sh`, so the launcher generates them, once, the way that script does.
+/// terminal here for `./suite.sh up`, so the launcher generates them, once, the way `bundle-passwords.sh` does.
 /// `tests/test_apps_compose_profiles.py` checks this list against the compose file.
 const APPS_REQUIRED_ENV: &[(&str, EnvFill)] = &[
     ("AGENTIC_OS_PROFILE", EnvFill::Fixed("development")),
+    ("AGENTIC_OS_APPROVAL_SECRET", EnvFill::Secret),
+    ("AGENTIC_OS_CONTROL_TOKEN", EnvFill::Secret),
     ("TWENTY_APP_SECRET", EnvFill::Secret),
-    ("POSTIZ_JWT_SECRET", EnvFill::Secret),
     ("TWENTY_DB_PASSWORD", EnvFill::Secret),
     ("METABASE_DB_PASSWORD", EnvFill::Secret),
+    ("POSTIZ_JWT_SECRET", EnvFill::Secret),
     ("POSTIZ_DB_PASSWORD", EnvFill::Secret),
-    ("AGENTIC_OS_APPROVAL_SECRET", EnvFill::Secret),
+    ("ERPNEXT_DB_ROOT_PASSWORD", EnvFill::Secret),
+    ("ERPNEXT_ADMIN_PASSWORD", EnvFill::Secret),
+    ("CHATWOOT_DB_PASSWORD", EnvFill::Secret),
+    ("CHATWOOT_SECRET_KEY_BASE", EnvFill::Secret),
+    ("LAGO_DB_PASSWORD", EnvFill::Secret),
+    ("LAGO_SECRET_KEY_BASE", EnvFill::Secret),
+    ("LAGO_ENCRYPTION_PRIMARY_KEY", EnvFill::Secret),
+    ("LAGO_ENCRYPTION_DETERMINISTIC_KEY", EnvFill::Secret),
+    ("LAGO_ENCRYPTION_KEY_DERIVATION_SALT", EnvFill::Secret),
+    ("LISTMONK_DB_PASSWORD", EnvFill::Secret),
+    ("LISTMONK_ADMIN_PASSWORD", EnvFill::Secret),
+    ("UMAMI_DB_PASSWORD", EnvFill::Secret),
+    ("UMAMI_APP_SECRET", EnvFill::Secret),
     ("OUTREACH_BASIC_AUTH", EnvFill::OperatorLogin),
 ];
 
@@ -578,11 +592,12 @@ fn write_private(path: &std::path::Path, text: &str) -> Result<(), String> {
 }
 
 #[cfg(not(feature = "mas"))]
-/// A failed image pull reads as a bare "denied" / "unauthorized" from the registry. The agent and console images
-/// are private, so say what is needed instead of leaving the user to guess. Inside the snap the bundled Docker client
-/// keeps its own login (under the snap's home), so a `docker login` run outside the snap is never sent with the pull:
-/// confirmed in a real confined run ("no basic auth credentials" after a host login, success after a login through
-/// `snap run --shell railsapps`). A docker socket "permission denied" is a different problem and is left as it is.
+/// A failed image pull reads as a bare "denied" / "unauthorized" from the registry. The suite and Projects images are
+/// public, so a refusal means the version named in the `.env` (SUITE_VERSION) is not published, or the Docker client
+/// sends a stored login that the registry no longer accepts (GHCR refuses an anonymous-readable pull with a bad
+/// credential). Say both instead of leaving the user to guess. Inside the snap the bundled Docker client keeps its own
+/// login (under the snap's home), so the stored login to remove is that one. A docker socket "permission denied" is a
+/// different problem and is left as it is.
 fn with_registry_hint(err: String, in_snap: bool) -> String {
     let l = err.to_ascii_lowercase();
     let pull_refused = l.contains("unauthorized")
@@ -593,11 +608,11 @@ fn with_registry_hint(err: String, in_snap: bool) -> String {
         return err;
     }
     let how = if in_snap {
-        "sign in with the app's own Docker client: snap run --shell railsapps -c 'docker login ghcr.io' (a docker login outside the app is not used by it)"
+        "remove the app's own stored login: snap run --shell railsapps -c 'docker logout ghcr.io' (a login outside the app is not used by it)"
     } else {
-        "run `docker login ghcr.io`"
+        "run `docker logout ghcr.io`"
     };
-    format!("{err}\nThe agent and console images are private: {how}, with an account that has been granted read access to them, then apply again.")
+    format!("{err}\nThe suite images are public and need no account. Check that SUITE_VERSION in the Apps .env names a published version; if it does, {how} and apply again.")
 }
 
 #[cfg(not(feature = "mas"))]
@@ -1111,15 +1126,16 @@ mod tests {
 
     #[cfg(not(feature = "mas"))]
     #[test]
-    fn a_refused_pull_says_a_registry_login_is_needed_and_nothing_else_does() {
+    fn a_refused_pull_says_what_to_check_and_nothing_else_does() {
         for refused in [
-            "exit 1\n\n revenue-agent Error Head \"https://ghcr.io/v2/redevops-io/agentic-revenue-agent/manifests/stable\": denied",
+            "exit 1\n\n suite-revenue Error Head \"https://ghcr.io/v2/redevops-io/rails-suite-revenue/manifests/0.8.6\": denied",
             "Error response from daemon: unauthorized",
             "unexpected status: 403 Forbidden",
             "pull access denied, repository does not exist or may require authorization: authorization failed: no basic auth credentials",
         ] {
-            assert!(with_registry_hint(refused.to_string(), false).contains("`docker login ghcr.io`"), "{refused}");
-            assert!(with_registry_hint(refused.to_string(), true).contains("snap run --shell railsapps -c 'docker login ghcr.io'"), "{refused}");
+            assert!(with_registry_hint(refused.to_string(), false).contains("`docker logout ghcr.io`"), "{refused}");
+            assert!(with_registry_hint(refused.to_string(), true).contains("snap run --shell railsapps -c 'docker logout ghcr.io'"), "{refused}");
+            assert!(with_registry_hint(refused.to_string(), true).contains("SUITE_VERSION"), "{refused}");
         }
         for other in [
             "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock",

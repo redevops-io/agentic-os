@@ -45,6 +45,9 @@ PUBLIC_GIT_REPOS = {
     "https://github.com/redevops-io/knowledge-frontier.git",
 }
 
+#: the repositories the deploy files may name (this one and the public git dependencies)
+PUBLIC_REPO_NAMES = {"agentic-os"} | {u.rsplit("/", 1)[1].removesuffix(".git") for u in PUBLIC_GIT_REPOS}
+
 #: first-party images the suite compose may run (both public; the suite images are published by oci-suite-release.yml).
 FIRST_PARTY_IMAGES = re.compile(r"^(\$\{SUITE_REGISTRY:-ghcr\.io/redevops-io\}|ghcr\.io/redevops-io)/(redevops-projects|rails-suite-[a-z-]+)([:@].*)?$")
 
@@ -54,6 +57,7 @@ PUBLIC_IMAGE_PREFIXES = (
     "getlago/api@", "getlago/front@", "getlago/postgres-partman@", "listmonk/listmonk@", "metabase/metabase@",
     "ghcr.io/gitroomhq/postiz-app@", "ghcr.io/umami-software/umami@", "ghcr.io/dgtlmoon/changedetection.io@",
     "onlyoffice/documentserver@", "crowdsecurity/crowdsec@",
+    "nginx@",                     # compose.metabase-theme.yml: the theme proxy in front of Metabase
 )
 
 _SKIP_FILE = re.compile(r"^(test_.*|conftest|seed|seed_.*)\.py$")
@@ -141,7 +145,12 @@ def check_dockerfile() -> list[str]:
 
 def compose_images(path: Path) -> list[str]:
     import yaml  # noqa: PLC0415
-    doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+
+    class _Loader(yaml.SafeLoader):     # Compose's own tags (!reset, !override) only change merging; read them as plain values
+        pass
+    _Loader.add_multi_constructor("!", lambda loader, suffix, node: loader.construct_sequence(node) if isinstance(node, yaml.SequenceNode)
+                                  else loader.construct_mapping(node) if isinstance(node, yaml.MappingNode) else loader.construct_scalar(node))
+    doc = yaml.load(path.read_text(encoding="utf-8"), Loader=_Loader) or {}  # noqa: S506 - a SafeLoader subclass
     return [str(s["image"]) for s in (doc.get("services") or {}).values() if isinstance(s, dict) and s.get("image")]
 
 
@@ -162,8 +171,11 @@ def check_deploy() -> list[str]:
         if re.search(r"docker\s+login", text):
             errors.append(f"{f.relative_to(ROOT)}: asks for a registry login; the community suite pulls public images only")
         for m in re.finditer(r"ghcr\.io/redevops-io/([A-Za-z0-9_.-]+)", text):
-            if not re.fullmatch(r"redevops-projects|rails-suite-[a-z-<>]+", m.group(1)):
+            if not re.fullmatch(r"redevops-projects|rails-suite-[a-z-]*", m.group(1)):
                 errors.append(f"{f.relative_to(ROOT)}: names ghcr.io/redevops-io/{m.group(1)}, which is not a public suite image")
+        for m in re.finditer(r"github\.com/redevops-io/([A-Za-z0-9_.-]+)", text):
+            if m.group(1).removesuffix(".git") not in PUBLIC_REPO_NAMES:
+                errors.append(f"{f.relative_to(ROOT)}: names the repository redevops-io/{m.group(1)}, which is not on the public list")
     return errors
 
 
