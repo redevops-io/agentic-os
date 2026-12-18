@@ -1,4 +1,4 @@
-"""``redevops-sidecar model``: the launcher's Model view (every desktop build) sets up the model that answers Sidekick.
+"""``redevops-sidecar model``: the launcher's Model view sets up the model that answers Sidekick.
 
 The launcher starts this command once per action and writes ONE JSON request line on its stdin; nothing travels on the command line, so neither a model's
 API key nor the credential store's master key is ever in argv, the environment, a file or a log. The answer is one JSON object on stdout.
@@ -13,7 +13,8 @@ Request (one line, at most :data:`MAX_REQUEST` bytes)::
     status      -> {"ok": true, "credentials": {"available", "store", "words"}, "serving": id or null, "endpoints": [...], "categories": {...},
                     "roles": {...}}
     detect      -> {"ok": true, "found": [{server, url, models, authorized}], "checked": [{server, url, answered}]}
-    models      {url, key?: str} or {id} -> {"ok": bool, "models": [...], "words": "..."}   (the key is used for this one request, not kept)
+    models      {url, key?: str, allow_external?: bool} or {id} -> {"ok": bool, "models": [...], "words": "..."}   (the key is used for this one request,
+                not kept; an outside address only with allow_external, the person's confirmation)
     authorize   {url, model, categories: [...], key?: str, keep_key?: bool, allow_external?: bool, roles?: [...]}
                 -> {"ok": true, "authorization": {...}, + status}  or  {"ok": false, "error": code, "words": "..."}
     test        {id} -> {"ok": true, "test": {"ok", "words", "status", "ms"}, + status}
@@ -48,7 +49,7 @@ def _egress() -> ModelEgress:
 
 
 def _status(egress: ModelEgress) -> Dict[str, Any]:
-    d = egress.decide({"question"})
+    d = egress.decide({"question"}, role="sidekick")
     serving = d.authorization.id if d.permitted and d.authorization else None
     eps = [{**a.public(), "serves_questions": a.id == serving} for a in egress.list()]
     return {"ok": True, "credentials": egress.credentials_state(), "serving": serving, "endpoints": eps, "state": egress.state(),
@@ -76,7 +77,7 @@ def handle(req: Dict[str, Any], *, egress: Optional[ModelEgress] = None, credent
                 f["authorized"] = [m for m in f.get("models", []) if (f.get("url"), m) in authorized]
             return {"ok": True, **found}
         if op == "models":
-            listed = eg.list_models(url=req.get("url"), key=req.get("key"), auth_id=str(req.get("id") or ""))
+            listed = eg.list_models(url=req.get("url"), key=req.get("key"), auth_id=str(req.get("id") or ""), allow_external=req.get("allow_external") is True)
             return {**listed, "ok": bool(listed.get("ok"))}
         if op == "authorize":
             cats, roles = req.get("categories"), req.get("roles")
