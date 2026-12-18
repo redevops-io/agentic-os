@@ -12,7 +12,7 @@ from fastapi import Body, HTTPException, Request
 
 from agentic_os import app_definitions as D
 from agentic_os.app_kit.route_authz import RoutePolicy
-from agentic_os.model_egress import CATEGORIES, CATEGORY_WORDS, ModelEgress
+from agentic_os.model_egress import CATEGORIES, CATEGORY_WORDS, ROLE_WORDS, ModelEgress
 from agentic_os.sidekick import followup
 from agentic_os.sidekick.capability import CapabilityRegistry
 from agentic_os.user_context import ContextError, UserContextStore, resolve
@@ -318,8 +318,9 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
                 "categories": {c: CATEGORY_WORDS[c] for c in CATEGORIES},
                 "note": "Nothing is sent to any model unless you authorize that endpoint here for the kind of content named. A configured address alone sends nothing.",
                 "local_only": not egress.list(),
-                # whether a key can be entered here and kept in the app's encrypted credential store (the Mac App Store build); never a key or a name
-                "credentials": egress.credentials_state()}
+                # whether a key can be entered here and kept in the app's encrypted credential store (every desktop build once its launcher has handed
+                # over the store's key), which secret store holds that key, in words; never a key or a name
+                "credentials": egress.credentials_state(), "roles": dict(ROLE_WORDS)}
 
     @app.get("/api/model-egress")
     def _egress_get(request: Request) -> Dict[str, Any]:
@@ -343,11 +344,23 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
         try:
             a = egress.authorize(body.get("url"), categories=body.get("categories") or [], model=str(body.get("model") or ""), allow_external=body.get("allow_external") is True,
                                  key_env=str(body.get("key_env") or ""), note=str(body.get("note") or ""), actor=who,
-                                 key=body.get("key"), keep_key=body.get("keep_key") is True)
+                                 key=body.get("key"), keep_key=body.get("keep_key") is True,
+                                 roles=body.get("roles") if isinstance(body.get("roles"), list) else ())
         except ContextError as e:
             raise _err(e) from None
         return {"authorization": a.public(), **_egress_view()}
     changing("POST /api/model-egress", "model_egress.authorize")
+
+    @app.post("/api/model-egress/models")
+    def _egress_models(request: Request, body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+        """The models an address serves (``GET /v1/models``), to pick one: ``{url, key?}`` (the key is used for this one request and not kept) or
+        ``{id}`` (an authorized endpoint and its kept key). Nothing is authorized or kept."""
+        require_local_person(request)
+        try:
+            return egress.list_models(url=body.get("url"), key=body.get("key"), auth_id=str(body.get("id") or "") if isinstance(body.get("id"), str) else "")
+        except ContextError as e:
+            raise _err(e) from None
+    changing("POST /api/model-egress/models", "model_egress.list_models")
 
     @app.post("/api/model-egress/{auth_id}/test")
     def _egress_test(auth_id: str, request: Request) -> Dict[str, Any]:

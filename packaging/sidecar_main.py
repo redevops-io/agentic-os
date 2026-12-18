@@ -8,8 +8,8 @@ Commands (fail closed: anything else prints the usage on stderr and exits 2 WITH
                keeps the write end of that pipe open for as long as it lives)
                `--folder-grants-on-stdin` (Mac App Store launcher only): the lines on that pipe report the folders the user
                granted in the launcher (agentic_os/desktop_folder_grants.py)
-               `--credentials-key-on-stdin` (Mac App Store launcher only): one line on that pipe carries the master key of the
-               app's encrypted credential store, from the app's Keychain item (agentic_os/desktop_credentials.py)
+               `--credentials-key-on-stdin` (every desktop launcher): one line on that pipe carries the master key of the app's
+               encrypted credential store, from the operating system's secret store (agentic_os/desktop_credentials.py)
     bootstrap  device-readiness / one-click install brain (posture + LLM + install)
     records adopt-checkpoint [--confirm SHA256 --by NAME]
                operator recovery for an approval ledger that has no checkpoint (docs/APPROVAL_STORE_RECOVERY.md): shows what would
@@ -97,7 +97,7 @@ commands:
   agent connect|list|disconnect|status
                                 connect an external agent (Claude Desktop, Gemini CLI, a local model) to this installation with
                                 its own scoped, expiring credential; list or revoke them (agent --help for the options)
-  model                         the Store app's Model view: one JSON request line on standard input (never arguments), one JSON
+  model                         the desktop app's Model view: one JSON request line on standard input (never arguments), one JSON
                                 answer on standard output; sets up the model that answers Sidekick (starts no server)
   records adopt-checkpoint [--confirm SHA256 --by NAME]
                                 recovery for an approval ledger that has no checkpoint: shows what would be trusted and changes
