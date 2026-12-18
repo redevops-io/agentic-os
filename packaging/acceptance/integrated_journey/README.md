@@ -78,6 +78,17 @@ The effects each workflow template must have are in [`templates.json`](templates
 - the count must rise by exactly `delta` after approval;
 - it must not change before approval, after a refusal, or on a repeated launch.
 
+Each template runs for its seeded record (`subject`, one of the template's candidates in the kernel's `kernel_id`). The order is:
+
+1. launch, and an approval waits;
+2. that run is refused, which frees the record;
+3. a new run is launched and approved;
+4. a repeated launch sends nothing.
+
+The apps are connected the way the launcher connects them. Every build whose `serve` takes `--credentials-key-on-stdin` receives a
+credential-store key record first on the tether. The launcher takes that key from the OS secret store. The harness never opens one: it
+holds a random key in memory for the journey and sends the same key again on restart.
+
 ## The result
 
 `<out>/journey.json` (`redevops.integrated-journey/1`) holds one row per step with:

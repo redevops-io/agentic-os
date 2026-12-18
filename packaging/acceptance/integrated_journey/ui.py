@@ -309,27 +309,66 @@ class UI:
                 "token_shown_once": bool(doc.get("token_shown_once")), "shot": shot}
 
     # ── workflow templates and approvals ────────────────────────────────────────────────────────────────────────────────────────
-    def launch_template(self, tpl: Dict[str, Any]) -> Dict[str, Any]:
-        """Automations > Workflows (or a templates screen): find the template by its title, start it."""
+    def launch_template(self, tpl: Dict[str, Any], subject: str = "") -> Dict[str, Any]:
+        """Workflows: open the template (by its kernel id or title), choose the seeded record it runs for, preview, launch."""
         tried = []
-        for section in ("workflows", "missions", "today"):
+        kid = tpl.get("kernel_id") or tpl["id"]
+        for section in ("workflows", "automations", "missions", "today"):
             self.go(section)
-            for title in tpl["match"]:
-                card = self.page.locator("[data-template-id='%s'], .card, article, li, tr" % tpl["id"]).filter(has_text=re.compile(re.escape(title), re.I))
-                if self._visible(card, 1500):
-                    btn, bname = self._button([r"^(run|launch|start)( now| template| workflow)?$", r"^use (this )?template$"], scope=card.first)
-                    if btn is None:
-                        tried.append(f"{section}: '{title}' shown without a run/launch button")
-                        continue
-                    btn.click()
-                    self.page.wait_for_timeout(1500)
-                    confirm, _ = self._button([r"^(run|launch|start|confirm)$"])
-                    if confirm is not None:
-                        confirm.click()
-                        self.page.wait_for_timeout(1500)
-                    return {"where": section, "title": title, "button": bname, "shot": self.shot(f"launched {tpl['id']}")}
-            tried.append(f"{section}: no '{tpl['title']}'")
-        raise UiError("the template cannot be launched from the UI: " + "; ".join(tried))
+            card = self.page.locator(f"[data-template-id='{kid}'], [data-template-id='{tpl['id']}']")
+            if not self._visible(card, 1500):
+                card = self.page.locator(".card, article, li, tr, section").filter(
+                    has_text=re.compile("|".join(re.escape(t) for t in tpl["match"]), re.I))
+            if not self._visible(card, 1500):
+                tried.append(f"#/{section}: no '{tpl['title']}'")
+                continue
+            card = card.first
+            btn, bname = self._button([r"^(open|choose|use|run|launch|start)( this)?( now| template| workflow)?$", r"^use (this )?template$"], scope=card)
+            if btn is None:
+                tried.append(f"#/{section}: '{tpl['title']}' shown without a button to open or run it")
+                continue
+            btn.click()
+            self.page.wait_for_timeout(1500)
+            picked = ""
+            if subject:                                              # the record the run is for: the seeded candidate
+                cand = self.page.locator("label, li, tr, option, [role=option], [role=radio], .candidate").filter(has_text=subject)
+                if self._visible(cand, 4000):
+                    cand.first.click()
+                    picked = subject
+                    self.page.wait_for_timeout(800)
+                else:
+                    sel = self.page.locator("select")
+                    for i in range(sel.count()):
+                        try:
+                            sel.nth(i).select_option(label=re.compile(re.escape(subject)))  # type: ignore[arg-type]
+                            picked = subject
+                            break
+                        except Exception:  # noqa: BLE001 - not this select
+                            continue
+                if not picked:
+                    tried.append(f"#/{section}: '{tpl['title']}' opened, but its seeded record ({subject}) is not offered")
+                    self.shot(f"no candidate {tpl['id']}")
+                    continue
+            prev, _ = self._button([r"^preview( (the )?(run|plan))?$", r"^review( (the )?plan)?$"])
+            if prev is not None:
+                prev.click()
+                self.page.wait_for_timeout(2500)
+            go, gname = self._button([r"^(launch|run|start|confirm)( now| run| workflow| it)?$", r"^(send|request) (for )?approval$"])
+            if go is None:
+                tried.append(f"#/{section}: '{tpl['title']}' has no launch button after the preview")
+                self.shot(f"no launch {tpl['id']}")
+                continue
+            go.click()
+            self.page.wait_for_timeout(2000)
+            return {"where": section, "title": tpl["title"], "button": gname or bname, "subject": picked, "shot": self.shot(f"launched {tpl['id']}")}
+        offered = self.api("GET", "/api/workflows/templates")
+        if offered["status"] != 200:
+            raise UiError(f"this build offers no workflow templates (GET /api/workflows/templates answered {offered['status']}); "
+                          + "; ".join(tried))
+        ids = sorted({str(t.get("id")) for t in (offered["json"] or {}).get("templates", offered["json"] or []) if isinstance(t, dict)}) \
+            if isinstance(offered["json"], (dict, list)) else []
+        where = "the kernel offers it" if kid in ids else f"the kernel offers {ids}, not {kid}"
+        raise UiError(f"{where}, but it cannot be launched from the UI: " + "; ".join(tried))
 
     def waiting_approvals(self) -> List[Dict[str, Any]]:
         r = self.api("GET", "/api/approvals")

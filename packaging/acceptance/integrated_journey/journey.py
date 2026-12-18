@@ -80,9 +80,9 @@ def step_table() -> List[Dict[str, Any]]:
     for t in TEMPLATES:
         tid = t["id"]
         rows += [
-            {"id": f"{tid}-launch", "proves": f"{t['title']}: launched from the UI, an approval waits, no effect yet in the real apps", "workstream": "D", "needs": ["apps-connect", "model-connect-ui"], "template": tid},
-            {"id": f"{tid}-approve", "proves": f"{t['title']}: approved in the UI, every effect read back from the real apps exactly once", "workstream": "D", "needs": [f"{tid}-launch"], "template": tid},
-            {"id": f"{tid}-refuse", "proves": f"{t['title']}: a run refused in the UI changes nothing in the real apps", "workstream": "D", "needs": [f"{tid}-launch"], "template": tid},
+            {"id": f"{tid}-launch", "proves": f"{t['title']}: launched from the UI for its seeded record, an approval waits, no effect yet in the real apps", "workstream": "D", "needs": ["apps-connect"], "template": tid},
+            {"id": f"{tid}-refuse", "proves": f"{t['title']}: that run, refused in the UI, changes nothing in the real apps", "workstream": "D", "needs": [f"{tid}-launch"], "template": tid},
+            {"id": f"{tid}-approve", "proves": f"{t['title']}: launched again and approved in the UI, every effect read back from the real apps exactly once", "workstream": "D", "needs": [f"{tid}-launch"], "template": tid},
             {"id": f"{tid}-repeat", "proves": f"{t['title']}: launching it again sends nothing a second time", "workstream": "D", "needs": [f"{tid}-approve"], "template": tid},
         ]
     rows += [
@@ -406,7 +406,8 @@ class Journey:
     def _launch_and_wait(self, tpl) -> Dict[str, Any]:
         ui = self.ctx["ui"]
         known = [str(w.get("id")) for w in ui.waiting_approvals()]
-        r = ui.launch_template(tpl)
+        subject = cores.resolve(tpl["subject"], self.ctx["manifest"]) if tpl.get("subject") else ""
+        r = ui.launch_template(tpl, "" if subject is None else str(subject))
         deadline = time.time() + 180
         fresh = []
         while time.time() < deadline and not fresh:
@@ -435,8 +436,12 @@ class Journey:
         return f"launched from {r['where']} ('{r['button']}'); approval {r['approval']} waits; nothing changed in the real apps", {**r, "before": before}
 
     def s_tpl_approve(self, tpl):
+        """A new run for the same record (the refusal freed it), approved: every effect lands exactly once."""
         ui = self.ctx["ui"]
-        st = self.ctx[f"{tpl['id']}:launch"]
+        before = self._snap(tpl)
+        st = {**self._launch_and_wait(tpl), "before": before}
+        if not st.get("approval"):
+            raise StepFailed("launched again after the refusal, but no approval waited within 180 s", st)
         if tpl.get("approver") == "second-person":
             try:
                 ui.decide(tpl["match"], "approve", st["known"])
@@ -463,16 +468,14 @@ class Journey:
         return "approved in the UI; read back: " + ", ".join(f"{k} +{v}" for k, v in d.items()), ev
 
     def s_tpl_refuse(self, tpl):
+        """The run launched in the launch step is refused: nothing may change, and the record is free to run again."""
         ui = self.ctx["ui"]
-        before = self._snap(tpl)
-        r = self._launch_and_wait(tpl)
-        if not r["approval"]:
-            raise StepFailed("the second run produced no approval to refuse", r)
-        dec = ui.decide(tpl["match"], "reject", r["known"])
+        st = self.ctx[f"{tpl['id']}:launch"]
+        dec = ui.decide(tpl["match"], "reject", st["known"])
         time.sleep(SETTLE_S + 15)
-        d = self._deltas(tpl, before, self._snap(tpl))
+        d = self._deltas(tpl, st["before"], self._snap(tpl))
         changed = {k: v for k, v in d.items() if v}
-        ev = {**r, **dec, "deltas": d}
+        ev = {**dec, "deltas": d}
         if changed:
             raise StepFailed(f"a refused run changed the real apps: {changed}", ev)
         return "refused in the UI; nothing changed in the real apps", ev
@@ -610,8 +613,8 @@ class Journey:
             self.run_step("agent-mcp", self.s_agent_mcp)
             for t in TEMPLATES:
                 self.run_step(f"{t['id']}-launch", lambda t=t: self.s_tpl_launch(t))
-                self.run_step(f"{t['id']}-approve", lambda t=t: self.s_tpl_approve(t))
                 self.run_step(f"{t['id']}-refuse", lambda t=t: self.s_tpl_refuse(t))
+                self.run_step(f"{t['id']}-approve", lambda t=t: self.s_tpl_approve(t))
                 self.run_step(f"{t['id']}-repeat", lambda t=t: self.s_tpl_repeat(t))
             self.run_step("restart", self.s_restart)
             self.run_step("uninstall", self.s_uninstall)

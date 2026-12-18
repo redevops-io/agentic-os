@@ -261,6 +261,28 @@ def base_env(home: Path) -> Dict[str, str]:
     return {k: v for k, v in env.items() if v != "" or k == "SYSTEMROOT"}
 
 
+def serve_takes(inst: Installed, flag: str, env: Dict[str, str]) -> bool:
+    """Whether this build's ``serve`` accepts a flag (its usage text names it); asked once per installation."""
+    known = inst.facts.setdefault("serve_flags", {})
+    if flag not in known:
+        try:
+            r = subprocess.run(inst.sidecar_argv + ["serve", "--help"], capture_output=True, timeout=120, env=env)
+            known[flag] = flag in (r.stdout + r.stderr).decode("utf-8", "replace")
+        except (OSError, subprocess.TimeoutExpired):
+            known[flag] = False
+    return known[flag]
+
+
+def key_record(inst: Installed) -> bytes:
+    """The credential store's key record, as every launcher sends it first on the tether. A launcher takes the key from the OS
+    secret store; this harness never touches one (no Keychain, no Secret Service), so it holds a random key of its own for the
+    journey, the same on restart as the OS store would give, in memory only. Only the key field: a sidecar older than the
+    ``credentials_store`` field refuses a record that has it."""
+    if not inst.credentials_key:
+        inst.credentials_key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+    return json.dumps({"credentials_key": inst.credentials_key}).encode() + b"\n"
+
+
 def start(inst: Installed, home: Path, log: Path, agent_ports: List[int], extra_env: Optional[Dict[str, str]] = None, timeout: int = 240) -> Running:
     """Start the installed sidecar as its launcher does and return the launch URL (one-time code) it hands the window."""
     home.mkdir(parents=True, exist_ok=True)
@@ -288,16 +310,11 @@ def start(inst: Installed, home: Path, log: Path, agent_ports: List[int], extra_
             p.kill()
             raise PlatformError(f"the Store sidecar wrote no hand-off record within {timeout} s (exit {p.poll()}; log {log})")
         rec = json.loads(line.split(b"\n", 1)[0])
-        # As the Store launcher does: first the master key of the app's encrypted credential store, then the folder grants. The launcher
-        # keeps its key in the Keychain; this harness never touches a Keychain, so it holds a random key of its own for the life of
-        # the journey (the same one on restart, as the Keychain would give), in memory only.
-        if not getattr(inst, "credentials_key", None):
-            inst.credentials_key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
-        p.stdin.write(json.dumps({"credentials_key": inst.credentials_key}).encode() + b"\n")
+        p.stdin.write(key_record(inst))                 # as the Store launcher does: the store's key first, then the folder grants
         p.stdin.write(b'{"folder_grants": []}\n')     # the Store launcher's start-up record: no folder chosen
         p.stdin.flush()
         origin = f"http://127.0.0.1:{int(rec['port'])}"
-        facts = {"handoff_keys": sorted(rec)}
+        facts = {"handoff_keys": sorted(rec), "credentials_key_sent": True}
         try:
             chk = sys.modules.get("sandbox_ui_check")
             if chk is not None:
@@ -306,7 +323,12 @@ def start(inst: Installed, home: Path, log: Path, agent_ports: List[int], extra_
         except Exception as e:  # noqa: BLE001 - recorded
             facts["sandboxed"] = f"not determined: {type(e).__name__}"
         return Running(p, origin, f"{origin}/#lc={rec.get('launch_code', '')}", Path(env["HOME"]), log, agent_ports, round(time.time() - t0, 1), facts)
-    p = subprocess.Popen(inst.sidecar_argv + ["serve", "--exit-on-stdin-eof"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    with_key = serve_takes(inst, "--credentials-key-on-stdin", env)     # every desktop build's launcher sends the key once it can
+    p = subprocess.Popen(inst.sidecar_argv + ["serve", "--exit-on-stdin-eof"] + (["--credentials-key-on-stdin"] if with_key else []),
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    if with_key:
+        p.stdin.write(key_record(inst))
+        p.stdin.flush()
     buf: List[str] = []
 
     def pump() -> None:
@@ -319,7 +341,7 @@ def start(inst: Installed, home: Path, log: Path, agent_ports: List[int], extra_
     while time.time() < deadline and p.poll() is None:
         m = LAUNCH_RE.search("".join(buf))
         if m:
-            return Running(p, m.group(1), m.group(0), home, log, agent_ports, round(time.time() - t0, 1))
+            return Running(p, m.group(1), m.group(0), home, log, agent_ports, round(time.time() - t0, 1), {"credentials_key_sent": with_key})
         time.sleep(0.5)
     if p.poll() is None:
         p.kill()
