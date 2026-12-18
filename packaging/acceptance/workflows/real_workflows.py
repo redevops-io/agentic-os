@@ -185,10 +185,10 @@ def desktop_app() -> Http:
     for k in HOSTED_ENV:                                     # first: importing projects_api builds its module-level app from the environment
         os.environ.pop(k, None)
     os.environ.update({**COMMON, **DESKTOP_ENV})
+    (WORK / "desktop").mkdir(parents=True, exist_ok=True)      # before the import: the module-level app opens its stores there
     from agentic_os import app_connections as ac
     from agentic_os.local_capability import LocalCapability
     from agentic_os.projects_api import LiveProjectionProvider, create_app
-    (WORK / "desktop").mkdir(parents=True, exist_ok=True)
     vault = MemoryVault()
     real = ac.build_desktop_connections
     ac.build_desktop_connections = lambda **kw: real(records_path=str(WORK / "desktop" / "app-connections.json"), credentials=lambda: vault)
@@ -208,8 +208,8 @@ def hosted_app() -> TestClient:
     for k in DESKTOP_ENV:
         os.environ.pop(k, None)
     os.environ.update({**COMMON, **HOSTED_ENV})
-    from agentic_os.projects_api import SampleProjectionProvider, create_app
     (WORK / "hosted" / "ui").mkdir(parents=True, exist_ok=True)
+    from agentic_os.projects_api import SampleProjectionProvider, create_app
     (WORK / "hosted" / "ui" / "index.html").write_text("<html></html>")
     return TestClient(create_app(SampleProjectionProvider()), base_url="http://127.0.0.1:8788", raise_server_exceptions=False)
 
