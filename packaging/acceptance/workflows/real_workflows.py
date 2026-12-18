@@ -275,8 +275,9 @@ def t3() -> None:
     pos = erp_list("Purchase Order", ["name", "docstatus", "supplier"], [["supplier", "=", "Quartz Tooling"]])
     check(T, "ERPNext shows one new purchase order and it is a DRAFT", len(pos) == len(pos_before) + 1 and all(int(x["docstatus"]) == 0 for x in pos), pos)
     dup, code = duplicate_refused(T, str(conv))
+    # refused as a duplicate (the ledger), or already in the plan as blocked (its private note carries the business key)
     check(T, "a second launch for the same conversation proposes and writes nothing",
-          dup and len(private_notes(conv)) == notes_before + 1 and len(erp_list("Purchase Order", ["name"], [["supplier", "=", "Quartz Tooling"]])) == len(pos), code)
+          (dup or code == "blocked") and len(private_notes(conv)) == notes_before + 1 and len(erp_list("Purchase Order", ["name"], [["supplier", "=", "Quartz Tooling"]])) == len(pos), code)
 
 
 def t4() -> None:
