@@ -91,6 +91,16 @@ KEY_MISMATCH = ("The keys saved in this app were locked with a different key tha
 CHECK_FILE = "key-check"
 _CHECK_LABEL = b"aos.desktop-credentials.key-check/v1"
 _CHECK_MAX = 256
+#: The launcher handed over a key, no saved credential is left, but the store was first opened with another key (its key check value is
+#: another key's): for example the app's data was restored on a new computer, or the keychain item was deleted. That key cannot come
+#: back, and nothing is lost by starting again, so the words say how (review N1).
+KEY_LOST_NOTHING_SAVED = ("The key your computer's keychain gave the app is not the one its credential store was set up with, and no saved key "
+                          "is left in that store, so nothing is lost by starting it again. Quit the app, move the folder {root} away (or "
+                          "delete the file key-check in it), then start the app again: a new store is set up with your keychain's key.")
+#: Saved credentials exist, but not one of them is a private regular file, so none can be tried with the key (review N2).
+RECORDS_NOT_PRIVATE = ("The keys saved in this app are in files that other users of this computer can read (or that are not regular files), "
+                       "so the app does not open them. Nothing was changed. Make the folder {root} private to your user (for example "
+                       "chmod -R go-rwx on it), then start the app again.")
 #: How many saved credentials are tried when the store is opened (one that opens is enough).
 _PROBE = 16
 
@@ -176,6 +186,7 @@ class DesktopCredentials:
         self._refused = 0
         self._kind = ""
         self._mismatch = False
+        self._words = ""                                     # why the store stays closed, when it is not the plain mismatch
 
     @property
     def available(self) -> bool:
@@ -206,23 +217,37 @@ class DesktopCredentials:
                 pass
             opened = EncryptedFileSecretStore(root, key=bytes(key))
             check = _key_check(root, bytes(key))
-            if check == "absent":
-                if _opens_none(opened):
+            probe = None
+            if check in ("absent", "empty"):
+                probe = _probe(opened)
+                if probe == "unsafe":
+                    # saved credentials exist but none could be tried: never take this key as the store's (N2)
+                    return self._closed(RECORDS_NOT_PRIVATE.format(root=root))
+                if probe == "mismatch":
                     # saved credentials exist and this key opens none of them: never start as if the store were empty
-                    self._mismatch = True
-                    return False
-                check = _write_key_check(root, bytes(key))      # create-only: a second process that wrote first decides
+                    return self._closed(KEY_MISMATCH)
+                if check == "empty":
+                    _remove_empty_check(root)                   # an interrupted write: set up again (nothing saved, or this key opens them)
+                    check = "absent"
+                if check == "absent":
+                    check = _write_key_check(root, bytes(key))  # create-only: a second process that wrote first decides
             if check != "ok":
-                self._mismatch = True                           # another key's check value, or one that cannot be trusted
-                return False
-            self._mismatch = False
+                # another key's check value, or one that cannot be trusted
+                if check == "mismatch" and (probe or _probe(opened)) == "none":
+                    return self._closed(KEY_LOST_NOTHING_SAVED.format(root=root))
+                return self._closed(KEY_MISMATCH)
+            self._mismatch, self._words = False, ""
             self._store, self._broker, self._kind = opened, ProductionCredentialBroker(opened), store_kind(store)
         return True
+
+    def _closed(self, words: str) -> bool:
+        self._mismatch, self._words = True, words
+        return False
 
     def _require(self):
         store = self._store
         if store is None:
-            raise CredentialsUnavailable(KEY_MISMATCH if self._mismatch else UNAVAILABLE)
+            raise CredentialsUnavailable((self._words or KEY_MISMATCH) if self._mismatch else UNAVAILABLE)
         return store
 
     def _ref(self, name: str):
@@ -292,7 +317,7 @@ class DesktopCredentials:
         words. Never a path, a name or a value."""
         if not self.available:
             if self._mismatch:
-                return {"available": False, "store": "", "words": KEY_MISMATCH, "problem": "key_mismatch"}
+                return {"available": False, "store": "", "words": self._words or KEY_MISMATCH, "problem": "key_mismatch"}
             return {"available": False, "store": "", "words": UNAVAILABLE}
         kind = self._kind
         return {"available": True, "store": kind,
@@ -330,6 +355,8 @@ def _key_check(root: str, key: bytes) -> str:
         os.close(fd)
     if len(raw) > _CHECK_MAX:
         return "mismatch"
+    if not raw.strip():
+        return "empty"                                          # an interrupted first write (no hard links: written in place)
     return "ok" if hmac.compare_digest(raw.strip(), _check_value(key)) else "mismatch"
 
 
@@ -356,7 +383,19 @@ def _write_key_check(root: str, key: bytes) -> str:
         except FileExistsError:
             pass                                                # another process wrote first: its value decides
         except OSError:
-            return "mismatch"
+            # a file system without hard links (N3): create the final name exclusively and write it in place; an interrupted write
+            # leaves an empty file, which the next open sets up again while nothing is saved
+            try:
+                fd2 = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0), 0o600)
+            except FileExistsError:
+                return _key_check(root, key)
+            try:
+                os.write(fd2, _check_value(key) + b"\n")
+                os.fsync(fd2)
+            finally:
+                os.close(fd2)
+            if not _files.HAS_POSIX_MODES:
+                _files.make_private(path)
     except OSError:
         return "mismatch"
     finally:
@@ -367,12 +406,23 @@ def _write_key_check(root: str, key: bytes) -> str:
     return _key_check(root, key)
 
 
-def _opens_none(store) -> bool:
-    """True when saved credentials exist under ``store``'s root and not one of the first :data:`_PROBE` of them decrypts with its key. A file
-    that cannot be read at all (not private, a symlink, gone) is not counted either way; nothing is decrypted beyond what is needed."""
+def _remove_empty_check(root: str) -> None:
+    path = os.path.join(root, CHECK_FILE)
+    try:
+        st = os.lstat(path)
+        if stat.S_ISREG(st.st_mode) and st.st_size == 0:
+            os.unlink(path)
+    except OSError:
+        pass
+
+
+def _probe(store) -> str:
+    """What the saved credentials say about ``store``'s key: ``none`` (no saved credential), ``opens`` (one of them decrypts with it),
+    ``mismatch`` (none of the first :data:`_PROBE` does) or ``unsafe`` (some exist, but not one could be tried: not private, not a
+    regular file). Nothing is decrypted beyond what is needed."""
     from runtime_contracts.secrets_local.store import SecretAccessError
     base = os.path.join(store.root, NAMESPACE)
-    tried = 0
+    tried = skipped = 0
     for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
         dirnames[:] = sorted(d for d in dirnames if not os.path.islink(os.path.join(dirpath, d)))
         for f in sorted(filenames):
@@ -384,15 +434,18 @@ def _opens_none(store) -> bool:
                 with open(full, "rb") as fh:
                     blob = fh.read(MAX_VALUE + 4096)
             except (SecretAccessError, OSError):
+                skipped += 1
                 continue
             try:
                 store._open(blob)                                     # noqa: SLF001 - decrypt only; the value is dropped at once
-                return False
+                return "opens"
             except SecretAccessError:
                 tried += 1
             if tried >= _PROBE:
-                return True
-    return tried > 0
+                return "mismatch"
+    if tried:
+        return "mismatch"
+    return "unsafe" if skipped else "none"
 
 
 #: The process's one store, opened by the launcher's key record on stdin (``packaging/sidecar_main.py``) or by a ``model`` request.

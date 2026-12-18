@@ -281,7 +281,7 @@ class ModelEgress:
             if not cs["available"]:
                 from agentic_os.desktop_credentials import KEY_MISMATCH, UNAVAILABLE
                 # a store kept closed because the key differs from the one the saved keys were locked with says so, never "not open"
-                raise ContextError("credentials_unavailable", KEY_MISMATCH if cs.get("problem") == "key_mismatch" else UNAVAILABLE)
+                raise ContextError("credentials_unavailable", (cs.get("words") or KEY_MISMATCH) if cs.get("problem") == "key_mismatch" else UNAVAILABLE)
             p = urlparse(u)
             if p.scheme != "https" and not plain_http_allowed(p.hostname or ""):
                 raise ContextError("https_required", "A key is sent only over https:// to an address outside this computer and its private network. "

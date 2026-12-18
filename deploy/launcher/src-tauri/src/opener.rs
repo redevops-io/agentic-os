@@ -527,7 +527,8 @@ mod tests {
         // machine where one `ps` takes long cannot make the poller miss it
         let mut live = std::process::Command::new("sh")
             .arg("-c")
-            .arg("sleep 30; true")
+            // short sleeps, so killing `sh` by its handle leaves no `sleep` behind for long (review nit on F10)
+            .arg("i=0; while [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done")
             .arg("stand-in-opener")
             .args(&args)
             .spawn()

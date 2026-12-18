@@ -143,7 +143,8 @@ def test_a_different_key_is_refused_even_before_any_credential_is_saved(tmp_path
     assert b.state()["problem"] == "key_mismatch" and b.state()["available"] is False
     with pytest.raises(dc.CredentialsUnavailable) as e:
         b.put("model/me_2", "sk-wrong-key")
-    assert str(e.value) == dc.KEY_MISMATCH
+    # nothing is saved, so the words say how to start again (review N1), never "restore it"
+    assert str(e.value) == dc.KEY_LOST_NOTHING_SAVED.format(root=str(tmp_path / "c")) == b.state()["words"]
     assert not list((tmp_path / "c").rglob("*.enc")) and check.read_bytes() == before
     assert dc.DesktopCredentials(str(tmp_path / "c")).open(KEY) is True
 
@@ -362,3 +363,78 @@ def test_the_launcher_sends_the_key_first_in_every_flavour():
     assert 'pub const MAS_SERVICE: &str = "io.redevops.agentic-apps.credentials";' in key_rs
     assert "obj.insert(STORE_KEY.to_string(), serde_json::Value::String(kind.as_str().to_string()));" in key_rs
     assert "take_and_zero(&mut obj, RECORD_KEY);" in key_rs          # the map's copy of the key is zeroed (review F7)
+
+def test_a_lost_key_with_nothing_saved_says_how_to_start_again_and_the_reset_works(tmp_path):
+    """Review N1 (S3): the store was set up with key A, nothing is saved any more, and A is gone for good (the app's data restored on a new
+    computer, the keychain item deleted). Every other key is refused, with words that name the folder and say nothing is lost; moving the
+    folder away (what the words say) sets up a new store with the new key."""
+    root = tmp_path / "c"
+    a = dc.DesktopCredentials(str(root))
+    a.open(KEY)
+    for new in (OTHER, bytes(range(201, 233))):
+        b = dc.DesktopCredentials(str(root))
+        assert b.open(new) is False
+        words = b.state()["words"]
+        assert str(root) in words and "nothing is lost" in words and "restore" not in words
+    root.rename(tmp_path / "c.set-aside")                                  # the reset the words describe
+    c = dc.DesktopCredentials(str(root))
+    assert c.open(OTHER) is True
+    c.put("model/me_1", "sk-new")
+    assert dc.DesktopCredentials(str(root)).open(OTHER) is True
+
+
+def test_a_lost_key_with_saved_keys_keeps_the_mismatch_words(tmp_path):
+    root = tmp_path / "c"
+    a = dc.DesktopCredentials(str(root))
+    a.open(KEY)
+    a.put("model/me_1", "sk-one")
+    b = dc.DesktopCredentials(str(root))
+    assert b.open(OTHER) is False and b.state()["words"] == dc.KEY_MISMATCH
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_saved_keys_that_are_not_private_never_let_another_key_set_up_the_store(tmp_path):
+    """Review N2 (S4): records under key A whose files others can read (a restore or copy tool), and no check value (an earlier build): key B
+    used to open the store, save under B and lock A out. Now the store stays closed and the words say how to fix the files."""
+    root = tmp_path / "c"
+    a = dc.DesktopCredentials(str(root))
+    a.open(KEY)
+    a.put("apps/slack", "tk-one")
+    (root / dc.CHECK_FILE).unlink()
+    rec = root / "app" / "apps" / "slack.enc"
+    rec.chmod(0o644)
+    b = dc.DesktopCredentials(str(root))
+    assert b.open(OTHER) is False and b.state()["words"] == dc.RECORDS_NOT_PRIVATE.format(root=str(root))
+    assert not (root / dc.CHECK_FILE).exists() and sorted(p.name for p in root.rglob("*.enc")) == ["slack.enc"]
+    rec.chmod(0o600)
+    c = dc.DesktopCredentials(str(root))
+    assert c.open(KEY) is True and c.get("apps/slack") == "tk-one"
+
+
+def test_without_hard_links_the_check_value_is_still_written_and_the_right_key_opens(tmp_path, monkeypatch):
+    """Review N3: a file system without hard links used to make every open fail as "a different key"."""
+    import errno
+
+    def no_links(*a, **k):
+        raise OSError(errno.EPERM, "hard links are not supported here")
+    monkeypatch.setattr(dc.os, "link", no_links)
+    root = tmp_path / "c"
+    a = dc.DesktopCredentials(str(root))
+    assert a.open(KEY) is True and (root / dc.CHECK_FILE).read_bytes().startswith(b"v1:")
+    assert dc.DesktopCredentials(str(root)).open(KEY) is True
+    assert dc.DesktopCredentials(str(root)).open(OTHER) is False
+    assert not [p for p in root.iterdir() if p.name.endswith(".tmp")]
+
+
+def test_an_empty_check_value_left_by_an_interrupted_write_is_set_up_again_only_while_nothing_is_saved(tmp_path):
+    root = tmp_path / "c"
+    root.mkdir(mode=0o700)
+    (root / dc.CHECK_FILE).write_bytes(b"")
+    os.chmod(root / dc.CHECK_FILE, 0o600)
+    assert dc.DesktopCredentials(str(root)).open(KEY) is True and (root / dc.CHECK_FILE).read_bytes().startswith(b"v1:")
+    a = dc.DesktopCredentials(str(root))
+    a.open(KEY)
+    a.put("model/me_1", "sk-one")
+    (root / dc.CHECK_FILE).write_bytes(b"")
+    assert dc.DesktopCredentials(str(root)).open(OTHER) is False                       # records exist: the empty check decides nothing
+    assert dc.DesktopCredentials(str(root)).open(KEY) is True

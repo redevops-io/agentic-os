@@ -54,6 +54,17 @@ impl Server {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Whether a control plane this launcher started may be running, without waiting: a Start holds the lock across the
+    /// wait for the service to be ready (up to launch::READY_TIMEOUT), and an async command must not block on it (review N5).
+    /// A held lock counts as running, so a check that depends on it stays on the safe side.
+    fn running_now(&self) -> bool {
+        match self.0.try_lock() {
+            Ok(mut guard) => running_url(&mut guard).is_some(),
+            Err(std::sync::TryLockError::Poisoned(p)) => running_url(&mut p.into_inner()).is_some(),
+            Err(std::sync::TryLockError::WouldBlock) => true,
+        }
+    }
+
     /// Take the tree out of the mutex and stop it (blocking up to the grace period).
     fn stop(&self) -> Option<StopOutcome> {
         let taken = self.lock().take();
@@ -152,6 +163,9 @@ fn running_url(guard: &mut MutexGuard<'_, Option<Running>>) -> Option<String> {
         None
     }
 }
+
+/// How often the running copy looks for a second copy's request to show its window (credentials_key::SHOW_REQUEST_FILE).
+const SHOW_REQUEST_POLL: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Held for the life of the process: this is the one running copy of the app (credentials_key::instance_lock).
 struct InstanceLock(#[allow(dead_code)] std::fs::File);
@@ -878,7 +892,7 @@ async fn sidecar_action(
     let key = credentials_master_key_async(&app).await;
     let op = req.get("op").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
     let started_keyless = app.state::<KeylessStart>().0.load(std::sync::atomic::Ordering::SeqCst);
-    let running = running_url(&mut app.state::<Server>().lock()).is_some();
+    let running = app.state::<Server>().running_now();
     if let Some(words) = model_config::keyless_refusal(started_keyless && running, key.is_ok(), &op) {
         return Err(words.to_string());
     }
@@ -1110,14 +1124,30 @@ fn main() {
         .expect("error while building the ReDevOps launcher");
 
     // One copy of the app per user: a second one (a double-click, autostart plus a manual start) ends here, before it can
-    // start a second control plane over the same data or make a second credential key. A folder that cannot be locked does
-    // not stop the app.
+    // start a second control plane over the same data or make a second credential key. It first asks the running copy to
+    // show and focus its window, so a second double-click brings the app forward (review N7). A folder that cannot be
+    // locked does not stop the app.
     if let Ok(dir) = app.path().app_data_dir() {
         match credentials_key::instance_lock(&dir) {
             credentials_key::Instance::Only(lock) => {
                 app.manage(InstanceLock(lock));
+                let _ = credentials_key::take_show_request(&dir); // one left from before this copy is not for it
+                let handle = app.handle().clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(SHOW_REQUEST_POLL);
+                    if credentials_key::take_show_request(&dir) {
+                        if let Some(window) = handle.get_webview_window("main") {
+                            let _ = window.unminimize();
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    }
+                });
             }
-            credentials_key::Instance::Another => std::process::exit(0),
+            credentials_key::Instance::Another => {
+                let _ = credentials_key::request_show(&dir);
+                std::process::exit(0)
+            }
             credentials_key::Instance::Unknown => {}
         }
     }
@@ -1176,6 +1206,20 @@ mod tests {
     fn the_store_window_title_is_the_store_product_name() {
         let overlay: serde_json::Value = serde_json::from_str(include_str!("../tauri.mas.conf.json")).unwrap();
         assert_eq!(overlay["productName"], STORE_WINDOW_TITLE);
+    }
+
+    /// Review N5: a Start holds the Server lock while it waits for the service; the running check of an action does not wait
+    /// for it, and counts a held lock as running (the safe side for the keyless check).
+    #[test]
+    fn the_running_check_does_not_wait_for_a_start_in_progress() {
+        let server = Server(Mutex::new(None));
+        assert!(!server.running_now(), "nothing started");
+        let held = server.lock();
+        let t = std::time::Instant::now();
+        assert!(server.running_now(), "a Start in progress counts as running");
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+        drop(held);
+        assert!(!server.running_now());
     }
 
     /// The Store identity keeps only values of the form Apple requires; anything else becomes "" (the page then leaves the row out).

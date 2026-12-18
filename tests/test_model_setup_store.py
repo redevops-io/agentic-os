@@ -158,10 +158,11 @@ def test_a_store_started_with_another_key_refuses_the_save_and_says_the_key_diff
     assert other.open(bytes(range(201, 233))) is False
     eg = ModelEgress(tmp_path / "context", credentials=other)
     st = eg.credentials_state()
-    assert st["available"] is False and st["problem"] == "key_mismatch" and st["words"] == dc.KEY_MISMATCH
+    # nothing was saved under the first key, so the words say how to start again (review N1 of #1187)
+    assert st["available"] is False and st["problem"] == "key_mismatch" and st["words"] == dc.KEY_LOST_NOTHING_SAVED.format(root=str(tmp_path / "c"))
     with pytest.raises(ContextError) as e:
         eg.authorize(srv.url, categories=["question"], key=KEY)
-    assert e.value.code == "credentials_unavailable" and e.value.message == dc.KEY_MISMATCH and eg.list() == []
+    assert e.value.code == "credentials_unavailable" and e.value.message == st["words"] and eg.list() == []
     assert not list((tmp_path / "c").rglob("*.enc"))
 
 

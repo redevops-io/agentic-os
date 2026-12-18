@@ -213,8 +213,10 @@ fn zero_values(v: &mut Value) {
     }
 }
 
-/// The ops that only look (they change nothing a running service would have to see).
-pub const LOOK_ONLY_OPS: &[&str] = &["status", "detect"];
+/// The ops that save no credential, so a service started without the store's key misses nothing by them: they only look
+/// (status, detect, the model list, a test of a saved model, a check of a connection) or keep a plain address (link, unlink).
+/// Saving or removing a key (authorize, revoke, connect, disconnect, import_manifest) is refused until the service is restarted.
+pub const LOOK_ONLY_OPS: &[&str] = &["status", "detect", "models", "test", "check", "link", "unlink"];
 
 /// The words that refuse an action when the running service was started WITHOUT the credential store's key and the key can be
 /// read now: what the action saved would be invisible to that service until it is started again. None: go ahead.
@@ -289,8 +291,11 @@ mod tests {
     #[test]
     fn a_service_started_without_the_key_is_restarted_before_anything_is_saved() {
         assert!(keyless_refusal(true, true, "authorize").unwrap().contains("Stop it and Start it again"));
-        assert!(keyless_refusal(true, true, "connect").is_some());
-        for op in ["status", "detect"] {
+        for op in ["connect", "disconnect", "revoke", "import_manifest"] {
+            assert!(keyless_refusal(true, true, op).is_some(), "{op} saves or removes a key");
+        }
+        // review N6: listing, testing, checking and plain links save no key
+        for op in ["status", "detect", "models", "test", "check", "link", "unlink"] {
             assert!(keyless_refusal(true, true, op).is_none(), "{op}");
         }
         assert!(keyless_refusal(false, true, "authorize").is_none(), "started with the key");

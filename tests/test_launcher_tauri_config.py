@@ -442,6 +442,8 @@ def test_the_model_view_hands_everything_to_the_sidecar_on_stdin_and_never_shows
     assert "credentials_master_key_async(&app).await" in action and "model_config::request_line(req, key.as_ref().ok())" in action
     # a service that started without the key is restarted before an action saves anything it could not see (review F11)
     assert action.index("model_config::keyless_refusal(") < action.index("model_config::request_line(")
+    # and it never waits on the Server lock a Start holds while the service gets ready (review N5 on #1187)
+    assert ".lock()" not in action and "running_now()" in action
     cfg = (SRC / "src" / "model_config.rs").read_text(encoding="utf-8").split("#[cfg(test)]")[0]
     assert "crate::linked_apps::parse(url)" in cfg                    # the launcher's address rules (security review of #1146, L-3)
     conf = (SRC / "src" / "config_cmd.rs").read_text(encoding="utf-8").split("#[cfg(test)]")[0]

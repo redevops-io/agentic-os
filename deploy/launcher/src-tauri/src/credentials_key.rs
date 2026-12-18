@@ -344,6 +344,27 @@ pub fn instance_lock(data_dir: &Path) -> Instance {
     }
 }
 
+/// The empty file a second copy leaves for the running one, meaning "show your window" (review N7: a second double-click must
+/// not look like nothing happened). It carries nothing; the running copy only shows and focuses its own window.
+pub const SHOW_REQUEST_FILE: &str = "launcher.show";
+
+/// Ask the running copy to show its window (a second copy, before it exits).
+pub fn request_show(data_dir: &Path) -> bool {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    opts.open(data_dir.join(SHOW_REQUEST_FILE)).is_ok()
+}
+
+/// Whether a show request was waiting (it is removed, so one request shows the window once).
+pub fn take_show_request(data_dir: &Path) -> bool {
+    std::fs::remove_file(data_dir.join(SHOW_REQUEST_FILE)).is_ok()
+}
+
 // ── Which store holds the key, and the credentials it protects ─────────────────────────────────────────────────
 
 /// The non-secret marker, in the app's data directory, of which store the key was established in.
@@ -381,9 +402,26 @@ pub fn records_dir() -> Option<PathBuf> {
     records_dir_for(std::env::consts::OS, &|k| std::env::var(k).ok())
 }
 
-/// Whether any saved credential (a regular `*.enc` file) is under `dir`. Symlinks are not followed. A folder that cannot be
-/// read, or a walk past its bounds, counts as "there may be some" (the caller then creates no key).
-pub fn records_exist(dir: &Path) -> bool {
+/// The sidecar's key check value beside the records (agentic_os/desktop_credentials.py CHECK_FILE): written with the first key
+/// that opened the store, also when nothing is saved yet.
+pub const KEY_CHECK_FILE: &str = "key-check";
+
+/// What the records folder holds, as far as making a new key is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Records {
+    /// Nothing that belongs to an earlier key: a new key may be made.
+    None,
+    /// No saved credential, but a key check value of an earlier key: a new key would be refused by the sidecar, and nothing
+    /// is lost by setting the folder aside.
+    CheckOnly,
+    /// Saved credentials (or a folder that could not be read: there may be some).
+    Saved,
+}
+
+/// What `dir` holds (see `Records`). A saved credential is a regular `*.enc` file; a key check value is a non-empty regular
+/// `key-check` entry at the top (an empty regular file is a torn write the sidecar replaces, it names no key). Symlinks are
+/// not followed. A folder that cannot be read, or a walk past its bounds, counts as Saved (the caller then creates no key).
+pub fn records_state(dir: &Path) -> Records {
     fn walk(d: &Path, depth: usize, seen: &mut usize) -> bool {
         let rd = match std::fs::read_dir(d) {
             Ok(rd) => rd,
@@ -413,15 +451,43 @@ pub fn records_exist(dir: &Path) -> bool {
         false
     }
     let mut seen = 0usize;
-    walk(dir, 0, &mut seen)
+    if walk(dir, 0, &mut seen) {
+        return Records::Saved;
+    }
+    match std::fs::symlink_metadata(dir.join(KEY_CHECK_FILE)) {
+        Ok(md) if md.is_file() && md.len() == 0 => Records::None,
+        // a check value, or a link the sidecar refuses to read under that name: deleting it loses nothing
+        Ok(md) if md.is_file() || md.file_type().is_symlink() => Records::CheckOnly,
+        Ok(_) => Records::Saved, // a directory or other odd entry under that name: do not guess
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Records::None,
+        Err(_) => Records::Saved,
+    }
 }
 
-fn records_words(dir: &Path) -> String {
+/// Whether anything of an earlier key is under `dir`: a saved credential or the key check value (`records_state`).
+#[cfg(test)]
+pub fn records_exist(dir: &Path) -> bool {
+    records_state(dir) != Records::None
+}
+
+/// Why no key was made, what is lost, and how to start again (the folder is named, so it can be found also inside the Mac
+/// App Store container).
+fn records_words(dir: &Path, state: Records) -> String {
+    let d = dir.display();
+    if state == Records::CheckOnly {
+        return format!(
+            "The app's credentials folder {d} was set up with a key that is missing from this computer's keychain, so no new \
+             key was made. Nothing was changed. That folder holds no saved keys, so nothing is lost by starting it again: quit \
+             the app, move the folder {d} away (or delete the file {KEY_CHECK_FILE} in it), then start the app again. A new key \
+             and a new credentials folder are then set up."
+        );
+    }
     format!(
-        "Saved keys exist in {}, but the key that opens them is missing from this computer's keychain, so no new key was made \
-         (it could not open them). Nothing was changed. If you want to start again without those saved keys, move that folder \
-         away and start the app again.",
-        dir.display()
+        "Saved keys exist in {d}, but the key that opens them is missing from this computer's keychain, so no new key was made \
+         (it could not open them). Nothing was changed. If the keychain item can be restored (from a backup, or the computer \
+         and user they were saved on), restore it and start the app again. To start again without them instead: quit the app, \
+         move the folder {d} away, then start the app again. The model keys and app connection keys saved in it are then lost \
+         to the app and must be entered again; the folder you moved stays as it was, so it can be put back if the key is found."
     )
 }
 
@@ -509,9 +575,9 @@ impl Place {
             .map_err(|e| format!("The note of where the app's credential key is kept could not be written ({}).", e.kind()))
     }
 
-    /// Whether saved credentials exist (the records folder is unknown: assume they may).
-    pub fn has_records(&self) -> bool {
-        self.records.as_deref().map_or(true, records_exist)
+    /// What the records folder holds (the folder is unknown: assume saved credentials may exist).
+    pub fn records(&self) -> Records {
+        self.records.as_deref().map_or(Records::Saved, records_state)
     }
 
     /// The key from `item` of kind `kind`, under the rules: a marker that names another store stops the start; a new key is
@@ -530,10 +596,11 @@ impl Place {
         }
         let records = self.records.clone();
         let key = obtain_checked(item, random, &|| {
-            if self.has_records() {
-                Err(records_words(records.as_deref().unwrap_or(Path::new("the app's credentials folder"))))
-            } else {
+            let state = self.records();
+            if state == Records::None {
                 Ok(())
+            } else {
+                Err(records_words(records.as_deref().unwrap_or(Path::new("the app's credentials folder")), state))
             }
         })?;
         if marked.is_none() {
@@ -570,7 +637,7 @@ fn obtain_at(data_dir: &Path, records: Option<PathBuf>) -> Result<(MasterKey, St
     let place = Place::new(data_dir, records);
     let _held = place.lock()?;
     let file = KeyFileItem::new(data_dir.join(KEY_FILE));
-    file.recover_empty(place.has_records())?;
+    file.recover_empty(place.records())?;
     linux_choose(&place, &file, || secret_service::SecretServiceItem::connect(&service()), &mut os_random)
 }
 
@@ -625,7 +692,7 @@ impl KeyFileItem {
 
     /// An EMPTY key file of this user (left by a start that stopped while making it, before the file was made by linking a
     /// complete one) is removed so that a key can be made, but only when no saved credentials exist; otherwise the start stops.
-    pub fn recover_empty(&self, records_exist: bool) -> Result<(), String> {
+    pub fn recover_empty(&self, records: Records) -> Result<(), String> {
         let Ok(md) = std::fs::symlink_metadata(&self.path) else { return Ok(()) };
         if !md.is_file() || md.len() != 0 {
             return Ok(());
@@ -637,12 +704,25 @@ impl KeyFileItem {
                 return Ok(()); // a foreign file is refused by `read`, never removed
             }
         }
-        if records_exist {
-            return Err(format!(
-                "The credential key file {} is empty, and saved keys exist that only the lost key opened. Nothing was changed. \
-                 To start again without them, move that file and the app's credentials folder away, then start the app again.",
-                self.path.display()
-            ));
+        match records {
+            Records::None => {}
+            Records::CheckOnly => {
+                return Err(format!(
+                    "The credential key file {} is empty, and the app's credentials folder was set up with an earlier key. It \
+                     holds no saved keys, so nothing is lost by starting again. Nothing was changed. To start again: quit the \
+                     app, move that file and the app's credentials folder away, then start the app again.",
+                    self.path.display()
+                ))
+            }
+            Records::Saved => {
+                return Err(format!(
+                    "The credential key file {} is empty, and saved keys exist that only the lost key opened. Nothing was \
+                     changed. To start again without them (the model keys and app connection keys saved there must then be \
+                     entered again): quit the app, move that file and the app's credentials folder away, then start the app \
+                     again.",
+                    self.path.display()
+                ))
+            }
         }
         std::fs::remove_file(&self.path).map_err(|e| format!("The empty credential key file could not be removed ({}).", e.kind()))
     }
@@ -1483,6 +1563,57 @@ mod tests {
     }
 
     #[test]
+    fn a_key_check_of_a_lost_key_counts_as_a_record_and_the_words_give_the_way_out() {
+        // review N1: the sidecar wrote key-check with key A and nothing was saved; key A is gone from the OS store. A new key B
+        // would be refused by the sidecar forever, so none is made, and the words say what to move away and that nothing is lost.
+        let (root, place, records) = place("keycheck");
+        std::fs::create_dir_all(&records).unwrap();
+        std::fs::write(records.join(KEY_CHECK_FILE), b"v1:0123abcd").unwrap();
+        assert_eq!(records_state(&records), Records::CheckOnly);
+        assert!(records_exist(&records));
+        let item = Fake::default();
+        let e = place.establish(StoreKind::MacosKeychain, &item, &mut counter()).unwrap_err();
+        assert_eq!(*item.creates.borrow(), 0, "no key is made");
+        let folder = records.display().to_string();
+        assert!(e.contains(&folder) && e.contains("nothing is lost") && e.contains("move the folder"), "{e}");
+        assert!(e.contains("delete the file key-check") && !e.contains("Saved keys exist"), "{e}");
+        assert!(place.marked().unwrap().is_none());
+        // the reset the words give: the folder moved away, the next start makes a key
+        std::fs::rename(&records, root.join("set-aside")).unwrap();
+        assert_eq!(records_state(&records), Records::None);
+        let k = place.establish(StoreKind::MacosKeychain, &item, &mut counter()).unwrap();
+        assert_eq!(item.data.borrow().as_deref(), Some(&k.0[..]));
+        // an empty key-check is a torn write that names no key; a link under that name is set aside like a check value
+        let _ = std::fs::remove_dir_all(root.join("set-aside"));
+        std::fs::create_dir_all(&records).unwrap();
+        std::fs::write(records.join(KEY_CHECK_FILE), b"").unwrap();
+        assert_eq!(records_state(&records), Records::None);
+        std::fs::remove_file(records.join(KEY_CHECK_FILE)).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("elsewhere"), records.join(KEY_CHECK_FILE)).unwrap();
+            assert_eq!(records_state(&records), Records::CheckOnly);
+            std::fs::remove_file(records.join(KEY_CHECK_FILE)).unwrap();
+        }
+        std::fs::create_dir_all(records.join(KEY_CHECK_FILE)).unwrap();
+        assert_eq!(records_state(&records), Records::Saved, "an odd entry under that name is not guessed at");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_words_for_saved_keys_say_what_is_lost_and_how_to_start_again() {
+        let (root, place, records) = place("savedwords");
+        save_record(&records);
+        std::fs::write(records.join(KEY_CHECK_FILE), b"v1:0123abcd").unwrap();
+        assert_eq!(records_state(&records), Records::Saved, "a saved record wins over the check value");
+        let e = place.establish(StoreKind::MacosKeychain, &Fake::default(), &mut counter()).unwrap_err();
+        let folder = records.display().to_string();
+        assert!(e.contains("Saved keys exist") && e.contains(&folder) && e.contains("restore it"), "{e}");
+        assert!(e.contains("must be entered again") && e.contains("move the folder") && e.contains("put back"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn a_marker_of_another_store_stops_the_start_and_a_gone_key_file_is_not_replaced_by_the_keyring() {
         let (root, place, _records) = place("marker");
         std::fs::create_dir_all(root.join("data")).unwrap();
@@ -1525,6 +1656,12 @@ mod tests {
         let other = std::fs::OpenOptions::new().read(true).write(true).open(&place.lock).unwrap();
         assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)), "a second start waits");
         drop(held);
+        // another test's child process can hold a copy of the descriptor for the moment between its fork and exec (the lock
+        // belongs to the open file, not the process), so the lock is free again within a short while, not at once
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while other.try_lock().is_err() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         assert!(other.try_lock().is_ok());
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1538,14 +1675,16 @@ mod tests {
         std::fs::write(&path, b"").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         let item = KeyFileItem::new(path.clone());
-        let e = item.recover_empty(true).unwrap_err();
-        assert!(e.contains("empty") && e.contains("Nothing was changed"), "{e}");
+        let e = item.recover_empty(Records::Saved).unwrap_err();
+        assert!(e.contains("empty") && e.contains("Nothing was changed") && e.contains("must then be"), "{e}");
+        let e = item.recover_empty(Records::CheckOnly).unwrap_err();
+        assert!(e.contains("nothing is lost") && e.contains("Nothing was changed"), "{e}");
         assert!(path.exists());
-        item.recover_empty(false).unwrap();
+        item.recover_empty(Records::None).unwrap();
         assert!(!path.exists());
         let k = obtain(&item, &mut counter()).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), k.0.to_vec());
-        item.recover_empty(false).unwrap();
+        item.recover_empty(Records::None).unwrap();
         assert!(path.exists(), "a complete key file is never removed");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1574,6 +1713,12 @@ mod tests {
         assert!(matches!(instance_lock(&dir), Instance::Another));
         drop(first);
         assert!(matches!(instance_lock(&dir), Instance::Only(_)));
+        // review N7: the second copy leaves a show request, the first one takes it once
+        assert!(!take_show_request(&dir));
+        assert!(request_show(&dir));
+        assert!(request_show(&dir), "a second request while one waits is fine");
+        assert!(take_show_request(&dir));
+        assert!(!take_show_request(&dir), "one request shows the window once");
         let _ = std::fs::remove_dir_all(dir);
     }
 
