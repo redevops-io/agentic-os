@@ -172,7 +172,7 @@ only (the kernel from the checkout, then only the chosen suite's apps), publishe
 
 | Image | Suite apps | Cores they act through |
 |---|---|---|
-| `ghcr.io/redevops-io/rails-suite-revenue` | agentic-crm, outreach-engine, market-radar, growth-assistant | ERPNext, Twenty, changedetection, Listmonk |
+| `ghcr.io/redevops-io/rails-suite-revenue` | agentic-crm, outreach-engine, market-radar, growth-assistant | ERPNext, Twenty, changedetection, Listmonk, Postiz |
 | `ghcr.io/redevops-io/rails-suite-intelligence` | control-tower, growth-engine, market-radar | Metabase, Umami, changedetection |
 | `ghcr.io/redevops-io/rails-suite-finance` | billing, books | Lago, ERPNext |
 | `ghcr.io/redevops-io/rails-suite-customer-success` | support, guide, lifecycle | Chatwoot, Listmonk |
@@ -190,5 +190,15 @@ docker run --rm -p 127.0.0.1:8303:8300 -e AGENTIC_OS_PROFILE=development -e AGEN
   -e AGENTIC_OS_CONTROL_TOKEN="$(openssl rand -hex 24)" rails-suite-finance
 ```
 
-`apps/video-ad` is in no suite: it needs a video engine that is not public. `scripts/check_suite_public.py` checks, before every build,
-that each suite composes only public code.
+`apps/video-ad` is in no suite: it needs a video engine that is not public. Before every build, `scripts/check_suite_public.py`
+checks statically that each suite composes only public code. It reads `Dockerfile.suite` instruction by instruction:
+- the base is the pinned base of `Dockerfile`
+- `COPY --from` names only the file's own stages, and `RUN` mounts only caches
+- nothing downloads (no `ADD`, URL, `curl` or `wget`)
+- pip installs only the checkout, without extras, plus `uvicorn`
+- apps import only the standard library and listed public modules, including through literal `importlib.import_module`/`__import__`
+
+With `--deploy` it also checks every file under `deploy/apps`, for images, build contexts, registry logins and repository names.
+It is a lint of the files as written, not a substitute for review. The release workflow also scans the built layers. After
+publishing, the workflow fails unless an anonymous client can pull the pushed digest. It never changes a package's visibility: a new
+package that GitHub created private must be made public by the owner before its digest is pinned in `deploy/apps`.

@@ -241,6 +241,24 @@ jobs:
             sleep 10
           done
           [ "${ok:-0}" = 1 ] || { echo "::error::no valid provenance attestation for $IMG@$DIGEST at $QUALIFIED_SHA"; exit 1; }
+      # A new GHCR package's visibility is GitHub's choice, and this workflow never changes it. The README promises that anyone can pull
+      # the suite images without an account, so the run fails unless an anonymous client (no credentials, no config files) can read the
+      # pushed digest. The owner then makes the package public; nobody pins a digest that is not pullable.
+      - name: Post-condition - anyone can pull the image without credentials
+        run: |
+          REPO="redevops-io/${NAME}"
+          DIGEST="${{ steps.build.outputs.digest }}"
+          anon() { env -i PATH="$PATH" curl -q -sS --max-time 30 "$@"; }      # -q and env -i: no .curlrc, .netrc or token from this job
+          tok="$(anon "https://ghcr.io/token?service=ghcr.io&scope=repository:${REPO}:pull" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("token", ""))' || true)"
+          code="$(anon -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${tok}" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+            "https://ghcr.io/v2/${REPO}/manifests/${DIGEST}" || true)"
+          if [ "$code" != 200 ]; then
+            echo "- **ghcr.io/${REPO} is not anonymously pullable** (HTTP ${code:-none}): the package is not public. The owner must make it public before any digest is pinned in deploy/apps." >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::ghcr.io/${REPO}@${DIGEST} is not pullable without credentials (HTTP ${code:-none}); the package is not public"
+            exit 1
+          fi
+          echo "- anonymous pull of \`ghcr.io/${REPO}@${DIGEST}\`: ok" >> "$GITHUB_STEP_SUMMARY"
       - name: Vulnerability scan report (information for the release record, read by a person)
         continue-on-error: true
         run: |
