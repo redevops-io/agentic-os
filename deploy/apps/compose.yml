@@ -725,7 +725,7 @@ services:
       timeout: 6s
       retries: 30
       start_period: 90s
-    mem_limit: 1280m
+    mem_limit: 1536m   # -Xmx768m heap plus the JVM's own memory: 1280m was reached on arm64 after setup
   metabase-db:
     <<: *svc
     profiles: *mb_profiles

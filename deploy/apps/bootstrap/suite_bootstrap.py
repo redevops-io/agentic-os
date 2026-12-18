@@ -328,6 +328,22 @@ def provision_twenty() -> None:
 MB = "http://metabase:3000"
 
 
+CD_EXAMPLE_WATCHES = ("https://news.ycombinator.com/", "https://changedetection.io/CHANGELOG.txt")   # what a new datastore adds
+
+
+def provision_changedetection() -> None:
+    """The key is read by suite.sh (from the datastore). Here: remove the two example watches changedetection.io adds to a new
+    datastore, so the installation watches only what its apps add (it fetches them once at first start; nothing after this)."""
+    api = Client("http://changedetection:5000", {"x-api-key": key("CD_API_KEY")})
+    watches = retry(lambda: api.get("/api/v1/watch"), "changedetection.io")
+    removed = 0
+    for uuid, w in (watches or {}).items():
+        if (w or {}).get("url") in CD_EXAMPLE_WATCHES:
+            api.call("DELETE", f"/api/v1/watch/{uuid}")
+            removed += 1
+    say(f"changedetection: {removed} example watch(es) removed" if removed else "changedetection: no example watches")
+
+
 def provision_metabase() -> None:
     email = key("METABASE_ADMIN_EMAIL") or ADMIN_EMAIL
     c = Client(MB)
@@ -357,6 +373,8 @@ def provision_umami() -> None:
         tok = retry(lambda: c.post("/api/auth/login", json_body={"username": "admin", "password": "umami"}), "Umami first sign-in")["token"]
         Client(UM, {"Authorization": "Bearer " + tok}).post("/api/me/password", json_body={"currentPassword": "umami", "newPassword": key("UMAMI_ADMIN_PASS")})
         say("umami: first password replaced")
+        # the change ends the session it was made with: sign in again with the new password
+        tok = c.post("/api/auth/login", json_body={"username": user, "password": key("UMAMI_ADMIN_PASS")})["token"]
     store("UMAMI_ADMIN_USER", user)
     api = Client(UM, {"Authorization": "Bearer " + tok})
     sites = api.get("/api/websites").get("data") or []
@@ -368,7 +386,7 @@ def provision_umami() -> None:
 
 
 PROVISION = {"erpnext": provision_erpnext, "listmonk": provision_listmonk, "twenty": provision_twenty,
-             "metabase": provision_metabase, "umami": provision_umami}
+             "metabase": provision_metabase, "umami": provision_umami, "changedetection": provision_changedetection}
 
 
 # ---- the synthetic tenant ----------------------------------------------------------------------------------------------

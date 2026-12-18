@@ -53,22 +53,24 @@ Projects (`projects`) has no profile and always starts.
   | Projects | 0.1 GB |
   | Listmonk | 0.1 GB |
 
-  The first start needs more than idle use, because every database migrates at once.
+  The `intelligence` profile used 1.9 GB, most of it Metabase (1.45 GB with its database). The first start needs more
+  than idle use, because every database migrates at once.
 
   | profiles | containers' memory limits | give Docker at least |
   | --- | --- | --- |
-  | `security-compliance` | 1.2 GB | 4 GB |
-  | `intelligence` or `customer-success` | 4 GB | 6 GB |
+  | `security-compliance` | 1.25 GB | 4 GB |
+  | `intelligence` or `customer-success` | 4.1 to 4.25 GB | 6 GB |
   | `finance` or `content` | 6.5 to 7 GB | 8 GB |
   | `workflows` (the default) | 12.6 GB | 8 GB (12 GB is comfortable) |
   | `revenue` | 9.6 GB | 12 GB |
-  | all profiles | 19.2 GB | 24 GB |
+  | all profiles | 19.5 GB | 24 GB |
 
   With less memory than this, the first start is slow and can fail its health checks. The databases' first-boot
   migrations swap. Start one profile at a time, or stop other containers.
 - **Disk.** About 15 GB for the images of `workflows`, plus the data volumes.
-- **First start.** It pulls the images and runs every system's database migrations. It takes 10 to 30 minutes. Twenty's
-  migrations are the longest. Later starts take one to three minutes.
+- **First start.** It pulls the images and runs every system's database migrations. With the images already pulled
+  and enough memory, `workflows` was healthy in about one minute on Apple silicon. Pulling the images takes longer.
+  Under memory pressure, Twenty's migrations alone took 13 minutes. Later starts take one to three minutes.
 - **Architecture.** Every image runs on `linux/amd64` and `linux/arm64`, so no emulation is needed on Apple silicon or
   on ARM servers.
 
@@ -204,7 +206,7 @@ Overlays:
 - `compose.metabase-theme.yml` applies the console's theme to Metabase.
 - `compose.build.yml` is what `--build` adds.
 
-## Not included
+## Not included, and caveats
 
 - **CrowdSec and OpenSCAP.** They are host-level tools, and the `security-compliance` suite runs without them.
   edge-sentinel and compliance report them as not connected.
@@ -212,6 +214,9 @@ Overlays:
 - **The Postiz API key.** Postiz creates its public API key only in its own settings page. Create it there, put it in
   the keys file as `POSTIZ_API_KEY`, and run `./suite.sh up` again. Until then, the content suite shows Postiz as not
   connected.
+- **changedetection.io's example watches.** A new changedetection.io adds two example watches and fetches them once
+  when it first starts. Those pages are on news.ycombinator.com and changedetection.io. `suite.sh` removes both watches
+  right after it reads the API key.
 - **Twenty's sample records.** A new Twenty workspace has Twenty's own sample companies and people. The seeded tenant
   is added next to them.
 

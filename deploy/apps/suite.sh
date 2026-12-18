@@ -201,7 +201,11 @@ lago_mark_overdue() { # after the seed: the invoices the bootstrap listed (id, i
 provision_changedetection() {
   has_service changedetection || return 0
   local key
-  key="$(compose exec -T changedetection python3 -c 'import json; print(json.load(open("/datastore/url-watches.json"))["settings"]["application"]["api_access_token"])' 2>/dev/null | tail -n 1)" || true
+  # the datastore file is changedetection.json since 0.50 (url-watches.json before)
+  key="$(compose exec -T changedetection python3 -c '
+import json, os
+f = next(p for p in ("/datastore/changedetection.json", "/datastore/url-watches.json") if os.path.exists(p))
+print(json.load(open(f))["settings"]["application"]["api_access_token"])' 2>/dev/null | tail -n 1)" || true
   [ -n "$key" ] || die "changedetection: could not read its API key"
   store CD_API_KEY "$key"
   say "  changedetection: API key read"
