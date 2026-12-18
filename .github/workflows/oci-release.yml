@@ -89,7 +89,9 @@ jobs:
     needs: qualify
     runs-on: ubuntu-latest
     # Publishing credentials are reachable only through the protected `release` environment: its deployment policy admits
-    # main, release/* and v* tags, so a run dispatched from any other branch stops before this job starts.
+    # main, release/* and v* tags, so a run dispatched from any other branch stops before this job starts. A run dispatched
+    # from main or release/* is admitted by the environment but has already been stopped by `qualify`, which requires the
+    # release tag itself (refs/tags/vX.Y.Z); the first step below checks it again.
     environment: release
     timeout-minutes: 120
     strategy:
