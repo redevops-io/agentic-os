@@ -10,7 +10,10 @@
 //!     AGENT_PORTS). Before the token is sent anywhere, the port must prove it is the app that issued it:
 //!     GET /api/agent-gateway/hello?kid=<first 16 hex of sha256(token)>&nonce=<random> is answered with
 //!     HMAC-SHA256(key = sha256(token), "rails-agent-hello/1|<nonce>|<port>"). Another process on the port cannot answer, and
-//!     relaying the question to the app's real port gives a proof for the wrong port;
+//!     relaying the question to the app's real port gives a proof for the wrong port. The hello and the request that carries the
+//!     token go over ONE kept-alive connection, so the peer that proved itself is the one that receives the token (a program that
+//!     takes the port between the two never sees it). An answer the helper cannot read (too large, a broken chunk, no length) means
+//!     "not the app": the helper moves to the next port and sends nothing;
 //!   * every tool list and call is the app's governed gateway answering (permission, budget, approval, audit); a denial is passed on
 //!     unchanged, and a revoked agent is refused by the app on its next message.
 //! When the app is not running, `initialize` is still answered (so the client shows the server) and every other request gets a
@@ -26,6 +29,9 @@ const HELLO_PATH: &str = "/api/agent-gateway/hello";
 const HELLO_CONTEXT: &str = "rails-agent-hello/1|";
 const TOKEN_PREFIX: &str = "rla_";
 const MAX_RESPONSE: usize = 16 * 1024 * 1024;
+/// The app's hello answer is about 110 bytes; anything larger is not the app.
+const MAX_HELLO: usize = 1024;
+const MAX_HEAD: usize = 16 * 1024;
 const PROTOCOLS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -251,64 +257,194 @@ enum HttpError {
     Broken(String),
 }
 
-fn dechunk(mut raw: &[u8]) -> Option<Vec<u8>> {
+enum Chunked {
+    /// The body, and how many bytes of the input it took.
+    Done(Vec<u8>, usize),
+    /// Not all of it has arrived yet.
+    More,
+    /// Malformed, or larger than allowed.
+    Bad,
+}
+
+/// Decode a chunked body at the start of `raw`. Every size is checked before it is used (a size near usize::MAX must neither wrap
+/// nor panic), and a body larger than `max` is refused.
+fn dechunk(raw: &[u8], max: usize) -> Chunked {
     let mut out = Vec::new();
+    let mut at = 0usize;
     loop {
-        let line_end = raw.windows(2).position(|w| w == b"\r\n")?;
-        let size_text = std::str::from_utf8(&raw[..line_end]).ok()?;
-        let size = usize::from_str_radix(size_text.split(';').next()?.trim(), 16).ok()?;
-        raw = &raw[line_end + 2..];
+        let rest = &raw[at..];
+        let Some(line_len) = rest.windows(2).position(|w| w == b"\r\n") else {
+            return if rest.len() > 256 { Chunked::Bad } else { Chunked::More };
+        };
+        let Ok(line) = std::str::from_utf8(&rest[..line_len]) else { return Chunked::Bad };
+        let digits = line.split(';').next().unwrap_or("").trim();
+        if digits.is_empty() || digits.len() > 16 {
+            return Chunked::Bad;
+        }
+        let Ok(size) = usize::from_str_radix(digits, 16) else { return Chunked::Bad };
+        if size > max || out.len().checked_add(size).map_or(true, |total| total > max) {
+            return Chunked::Bad;
+        }
+        let start = at + line_len + 2;
         if size == 0 {
-            return Some(out);
+            // no trailers: the last chunk is followed by an empty line
+            return match raw.get(start..start + 2) {
+                None => Chunked::More,
+                Some(b"\r\n") => Chunked::Done(out, start + 2),
+                Some(_) => Chunked::Bad,
+            };
         }
-        if raw.len() < size + 2 {
-            return None;
+        let Some(end) = start.checked_add(size).and_then(|e| e.checked_add(2)) else { return Chunked::Bad };
+        if raw.len() < end {
+            return Chunked::More;
         }
-        out.extend_from_slice(&raw[..size]);
-        raw = &raw[size + 2..];
+        if &raw[end - 2..end] != b"\r\n" {
+            return Chunked::Bad;
+        }
+        out.extend_from_slice(&raw[start..start + size]);
+        at = end;
     }
 }
 
-fn request(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8], timeout: Duration) -> Result<Reply, HttpError> {
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|_| HttpError::Unreachable)?;
-    let _ = s.set_read_timeout(Some(timeout));
-    let _ = s.set_write_timeout(Some(Duration::from_secs(30)));
-    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: rails-mcp/{VERSION}\r\nConnection: close\r\n");
-    for (k, v) in headers {
-        head.push_str(&format!("{k}: {v}\r\n"));
+/// One connection to a loopback port. The hello and the request that carries the token use the SAME connection (kept alive between
+/// them), so the token goes only to the peer that proved it is the app.
+struct Conn {
+    s: TcpStream,
+    port: u16,
+    buf: Vec<u8>,
+    reusable: bool,
+}
+
+impl Conn {
+    fn open(port: u16) -> Result<Conn, HttpError> {
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let s = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|_| HttpError::Unreachable)?;
+        let _ = s.set_write_timeout(Some(Duration::from_secs(30)));
+        Ok(Conn { s, port, buf: Vec::new(), reusable: true })
     }
-    if method == "POST" {
-        head.push_str(&format!("Content-Length: {}\r\n", body.len()));
-    }
-    head.push_str("\r\n");
-    let mut out = head.into_bytes();
-    out.extend_from_slice(body);
-    s.write_all(&out).map_err(|e| HttpError::Broken(e.kind().to_string()))?;
-    let mut raw = Vec::new();
-    let mut chunk = [0u8; 16384];
-    loop {
-        match s.read(&mut chunk) {
-            Ok(0) => break,
+
+    /// Read more of the answer; false at the end of the stream.
+    fn fill(&mut self) -> Result<bool, HttpError> {
+        let mut chunk = [0u8; 16384];
+        match self.s.read(&mut chunk) {
+            Ok(0) => Ok(false),
             Ok(n) => {
-                raw.extend_from_slice(&chunk[..n]);
-                if raw.len() > MAX_RESPONSE {
+                self.buf.extend_from_slice(&chunk[..n]);
+                Ok(true)
+            }
+            Err(e) => Err(HttpError::Broken(e.kind().to_string())),
+        }
+    }
+
+    /// Send one request and read its answer, at most `max` bytes of body. `keep_alive` asks the peer to keep the connection open for
+    /// the next request; `need_length` refuses an answer whose end is only the end of the stream (the app always says its length).
+    fn exchange(&mut self, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8], keep_alive: bool, timeout: Duration,
+                max: usize, need_length: bool) -> Result<Reply, HttpError> {
+        if !self.reusable {
+            return Err(HttpError::Broken("the connection was closed".into()));
+        }
+        let _ = self.s.set_read_timeout(Some(timeout));
+        let port = self.port;
+        let connection = if keep_alive { "keep-alive" } else { "close" };
+        let mut head = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: rails-mcp/{VERSION}\r\nConnection: {connection}\r\n");
+        for (k, v) in headers {
+            head.push_str(&format!("{k}: {v}\r\n"));
+        }
+        if method == "POST" {
+            head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
+        head.push_str("\r\n");
+        let mut out = head.into_bytes();
+        out.extend_from_slice(body);
+        self.s.write_all(&out).map_err(|e| HttpError::Broken(e.kind().to_string()))?;
+        if !keep_alive {
+            self.reusable = false;
+        }
+        self.read_reply(max, need_length)
+    }
+
+    fn read_reply(&mut self, max: usize, need_length: bool) -> Result<Reply, HttpError> {
+        let split = loop {
+            if let Some(p) = self.buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break p;
+            }
+            if self.buf.len() > MAX_HEAD {
+                return Err(HttpError::Broken("the answer's head was too large".into()));
+            }
+            if !self.fill()? {
+                return Err(HttpError::Broken("the connection closed before an answer".into()));
+            }
+        };
+        let head = String::from_utf8_lossy(&self.buf[..split]).to_string();
+        let mut lines = head.split("\r\n");
+        let status_line = lines.next().unwrap_or("");
+        let status = status_line.split_whitespace().nth(1).and_then(|c| c.parse::<u16>().ok()).ok_or_else(|| HttpError::Broken("no status".into()))?;
+        let mut length: Option<usize> = None;
+        let mut chunked = false;
+        let mut close = !status_line.starts_with("HTTP/1.1 ");
+        for l in lines {
+            let Some((k, v)) = l.split_once(':') else { continue };
+            let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().to_ascii_lowercase());
+            match k.as_str() {
+                "content-length" => {
+                    let n = v.parse::<usize>().map_err(|_| HttpError::Broken("a bad length".into()))?;
+                    if length.is_some_and(|m| m != n) {
+                        return Err(HttpError::Broken("two lengths".into()));
+                    }
+                    length = Some(n);
+                }
+                "transfer-encoding" => chunked = v.contains("chunked"),
+                "connection" => close = close || v.contains("close"),
+                _ => {}
+            }
+        }
+        let start = split + 4;
+        let body = if chunked {
+            loop {
+                match dechunk(&self.buf[start..], max) {
+                    Chunked::Done(b, used) => {
+                        self.buf.drain(..start + used);
+                        break b;
+                    }
+                    Chunked::Bad => return Err(HttpError::Broken("a broken or too large chunked answer".into())),
+                    Chunked::More => {
+                        if !self.fill()? {
+                            return Err(HttpError::Broken("the connection closed in the middle of an answer".into()));
+                        }
+                    }
+                }
+            }
+        } else if let Some(n) = length {
+            if n > max {
+                return Err(HttpError::Broken("the answer was too large".into()));
+            }
+            while self.buf.len() - start < n {
+                if !self.fill()? {
+                    return Err(HttpError::Broken("the connection closed in the middle of an answer".into()));
+                }
+            }
+            let b = self.buf[start..start + n].to_vec();
+            self.buf.drain(..start + n);
+            b
+        } else if need_length {
+            return Err(HttpError::Broken("an answer without a length".into()));
+        } else {
+            // the end of the answer is the end of the stream
+            close = true;
+            while self.fill()? {
+                if self.buf.len() - start > max {
                     return Err(HttpError::Broken("the answer was too large".into()));
                 }
             }
-            Err(e) => return Err(HttpError::Broken(e.kind().to_string())),
+            let b = self.buf[start..].to_vec();
+            self.buf.clear();
+            b
+        };
+        if close {
+            self.reusable = false;
         }
+        Ok(Reply { status, body })
     }
-    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| HttpError::Broken("not an HTTP answer".into()))?;
-    let head = String::from_utf8_lossy(&raw[..split]).to_string();
-    let status = head.split_whitespace().nth(1).and_then(|c| c.parse::<u16>().ok()).ok_or_else(|| HttpError::Broken("no status".into()))?;
-    let chunked = head.lines().any(|l| {
-        let l = l.to_ascii_lowercase();
-        l.starts_with("transfer-encoding:") && l.contains("chunked")
-    });
-    let rest = &raw[split + 4..];
-    let body = if chunked { dechunk(rest).ok_or_else(|| HttpError::Broken("a broken chunked answer".into()))? } else { rest.to_vec() };
-    Ok(Reply { status, body })
 }
 
 // ── finding the app, and forwarding ─────────────────────────────────────────────────────────────────────────────────────
@@ -320,32 +456,36 @@ struct Helper {
 }
 
 impl Helper {
-    /// The port of the app that issued this token, proven before the token is sent.
-    fn find_app(&self) -> Result<u16, String> {
+    /// A connection to the app that issued this token, proven on that connection before the token is sent over it.
+    fn find_app(&self) -> Result<Conn, String> {
         let key = sha256(self.token.as_bytes());
         let kid = &hex(&key)[..16];
         let mut answered = false;
         for &port in &self.ports {
             let Some(n) = nonce() else { return Err("no random numbers are available on this Mac".into()) };
             let path = format!("{HELLO_PATH}?kid={kid}&nonce={n}");
-            match request(port, "GET", &path, &[("Accept", "application/json")], b"", Duration::from_secs(5)) {
+            let mut conn = match Conn::open(port) {
+                Ok(c) => c,
+                Err(_) => continue,
+            };
+            answered = true;
+            match conn.exchange("GET", &path, &[("Accept", "application/json")], b"", true, Duration::from_secs(5), MAX_HELLO, true) {
                 Err(HttpError::Unreachable) => continue,
-                Err(HttpError::Broken(_)) => {
-                    answered = true;
-                    continue;
+                Err(HttpError::Broken(why)) => {
+                    log(&format!("port {port} answered in a way the helper cannot read ({why}); it is not treated as the app and nothing was sent to it"));
                 }
+                Ok(r) if r.status != 200 => continue,
                 Ok(r) => {
-                    answered = true;
-                    if r.status != 200 {
-                        continue;
-                    }
                     let text = String::from_utf8_lossy(&r.body).to_string();
                     let got = top_level(&text, "proof").unwrap_or_default();
                     let want = format!("\"{}\"", hex(&hmac_sha256(&key, format!("{HELLO_CONTEXT}{n}|{port}").as_bytes())));
-                    if ct_eq(got.as_bytes(), want.as_bytes()) {
-                        return Ok(port);
+                    if !ct_eq(got.as_bytes(), want.as_bytes()) {
+                        log(&format!("port {port} answered but could not prove it is the rAIls app that issued this token; nothing was sent to it"));
+                    } else if conn.reusable {
+                        return Ok(conn);
+                    } else {
+                        log(&format!("port {port} proved it is the app but closed the connection; nothing was sent to it"));
                     }
-                    log(&format!("port {port} answered but could not prove it is the rAIls app that issued this token; nothing was sent to it"));
                 }
             }
         }
@@ -359,10 +499,10 @@ impl Helper {
     }
 
     fn forward(&self, line: &str) -> Result<Option<String>, String> {
-        let port = self.find_app()?;
+        let mut conn = self.find_app()?;
         let auth = format!("Bearer {}", self.token);
         let headers = [("Authorization", auth.as_str()), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")];
-        match request(port, "POST", MCP_PATH, &headers, line.as_bytes(), self.timeout) {
+        match conn.exchange("POST", MCP_PATH, &headers, line.as_bytes(), false, self.timeout, MAX_RESPONSE, false) {
             Ok(r) if r.status == 202 => Ok(None),
             Ok(r) if r.status == 200 => {
                 let text = String::from_utf8_lossy(&r.body).replace(['\r', '\n'], "");
@@ -493,9 +633,151 @@ mod tests {
         assert!(init.contains("\"protocolVersion\":\"2025-03-26\"") && !init.contains('\n'));
     }
 
+    fn done(c: Chunked) -> Option<(Vec<u8>, usize)> {
+        match c {
+            Chunked::Done(b, n) => Some((b, n)),
+            _ => None,
+        }
+    }
+
     #[test]
-    fn chunked_answers_are_decoded() {
-        assert_eq!(dechunk(b"4\r\nWiki\r\n5;x=y\r\npedia\r\n0\r\n\r\n").unwrap(), b"Wikipedia");
-        assert!(dechunk(b"ff\r\nshort").is_none());
+    fn chunked_answers_are_decoded_and_bad_sizes_are_refused_without_a_panic() {
+        let raw = b"4\r\nWiki\r\n5;x=y\r\npedia\r\n0\r\n\r\nNEXT";
+        assert_eq!(done(dechunk(raw, 100)), Some((b"Wikipedia".to_vec(), raw.len() - 4)));
+        assert!(matches!(dechunk(b"ff\r\nshort", 1000), Chunked::More));
+        assert!(matches!(dechunk(b"4\r\nWiki\r\n0\r\n", 100), Chunked::More));
+        // a size that would wrap (the overflow a squatter can send) and sizes above the cap: refused, never a panic
+        assert!(matches!(dechunk(b"ffffffffffffffff\r\nx\r\n0\r\n\r\n", MAX_RESPONSE), Chunked::Bad));
+        assert!(matches!(dechunk(b"fffffffffffffffff\r\nx\r\n", MAX_RESPONSE), Chunked::Bad));
+        assert!(matches!(dechunk(b"401\r\n", MAX_HELLO), Chunked::Bad));
+        assert!(matches!(dechunk(b"200\r\n", 0x300), Chunked::More));
+        assert!(matches!(dechunk(b"4\r\nWikiXX0\r\n\r\n", 100), Chunked::Bad));
+        assert!(matches!(dechunk(b"zz\r\n", 100), Chunked::Bad));
+        assert!(matches!(dechunk(&[b'1'; 300], 100), Chunked::Bad));
+    }
+
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    /// (connection number, "METHOD target", whether the request carried the token)
+    type Seen = Arc<Mutex<Vec<(usize, String, bool)>>>;
+
+    fn read_request(s: &mut TcpStream, buf: &mut Vec<u8>) -> Option<(String, Vec<u8>)> {
+        let split = loop {
+            if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break p;
+            }
+            let mut c = [0u8; 4096];
+            match s.read(&mut c) {
+                Ok(0) | Err(_) => return None,
+                Ok(n) => buf.extend_from_slice(&c[..n]),
+            }
+        };
+        let head = String::from_utf8_lossy(&buf[..split]).to_string();
+        let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
+        while buf.len() < split + 4 + len {
+            let mut c = [0u8; 4096];
+            match s.read(&mut c) {
+                Ok(0) | Err(_) => return None,
+                Ok(n) => buf.extend_from_slice(&c[..n]),
+            }
+        }
+        let body = buf[split + 4..split + 4 + len].to_vec();
+        buf.drain(..split + 4 + len);
+        Some((head, body))
+    }
+
+    /// A stand-in for the app: it knows the token, proves itself on the hello and answers MCP, on kept-alive connections.
+    fn fake_app(token: &str) -> (u16, Seen) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let (token, log) = (token.to_string(), seen.clone());
+        std::thread::spawn(move || {
+            for (i, stream) in listener.incoming().enumerate() {
+                let Ok(mut s) = stream else { continue };
+                let (token, log) = (token.clone(), log.clone());
+                std::thread::spawn(move || {
+                    let mut buf = Vec::new();
+                    while let Some((head, _body)) = read_request(&mut s, &mut buf) {
+                        let mut words = head.split_whitespace();
+                        let (method, target) = (words.next().unwrap().to_string(), words.next().unwrap().to_string());
+                        log.lock().unwrap().push((i, format!("{method} {target}"), head.contains(&token)));
+                        let answer = if target.starts_with(HELLO_PATH) {
+                            let nonce = target.split("nonce=").nth(1).unwrap();
+                            let key = sha256(token.as_bytes());
+                            let proof = hex(&hmac_sha256(&key, format!("{HELLO_CONTEXT}{nonce}|{port}").as_bytes()));
+                            format!("{{\"schema\":\"rails-agent-hello/1\",\"proof\":\"{proof}\"}}")
+                        } else {
+                            r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}"#.to_string()
+                        };
+                        let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}", answer.len());
+                        if s.write_all(reply.as_bytes()).is_err() || head.to_ascii_lowercase().contains("connection: close") {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    /// Another program on an agent port that answers every request with `answer` and records whether it was ever sent the token.
+    fn squatter(answer: &'static [u8], token: &str) -> (u16, Arc<Mutex<bool>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let got_token = Arc::new(Mutex::new(false));
+        let (token, flag) = (token.to_string(), got_token.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { continue };
+                let mut buf = Vec::new();
+                while let Some((head, body)) = read_request(&mut s, &mut buf) {
+                    if head.contains(&token) || String::from_utf8_lossy(&body).contains(&token) {
+                        *flag.lock().unwrap() = true;
+                    }
+                    if s.write_all(answer).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        (port, got_token)
+    }
+
+    const TOKEN: &str = "rla_test-token-for-the-helper-unit-tests-0123456789";
+    const LIST: &str = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+
+    #[test]
+    fn the_hello_and_the_token_go_over_one_connection_to_the_proven_peer() {
+        let (port, seen) = fake_app(TOKEN);
+        let h = Helper { token: TOKEN.into(), ports: vec![port], timeout: Duration::from_secs(10) };
+        assert_eq!(h.forward(LIST).unwrap().as_deref(), Some(r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}"#));
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(seen[0].1.starts_with(&format!("GET {HELLO_PATH}?")) && !seen[0].2, "the hello carries no token");
+        assert_eq!(seen[1].1, format!("POST {MCP_PATH}"));
+        assert!(seen[1].2, "the request carries the token");
+        assert_eq!(seen[0].0, seen[1].0, "the token went over the connection that proved itself, not a new one");
+    }
+
+    #[test]
+    fn a_squatter_with_a_wrapping_chunk_size_neither_crashes_the_helper_nor_gets_the_token() {
+        let (bad, bad_got) = squatter(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nx\r\n0\r\n\r\n", TOKEN);
+        let (huge, huge_got) = squatter(b"HTTP/1.1 200 OK\r\nContent-Length: 999999999\r\n\r\n{}", TOKEN);
+        let (nolen, nolen_got) = squatter(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"proof\":\"00\"}", TOKEN);
+        let (port, seen) = fake_app(TOKEN);
+        let h = Helper { token: TOKEN.into(), ports: vec![bad, huge, nolen, port], timeout: Duration::from_secs(10) };
+        assert!(h.forward(LIST).unwrap().is_some(), "the helper went on to the app");
+        assert!(!*bad_got.lock().unwrap() && !*huge_got.lock().unwrap() && !*nolen_got.lock().unwrap());
+        assert_eq!(seen.lock().unwrap().iter().filter(|s| s.2).count(), 1);
+    }
+
+    #[test]
+    fn a_squatter_that_cannot_prove_never_gets_the_token() {
+        let (port, got) = squatter(b"HTTP/1.1 200 OK\r\nContent-Length: 80\r\n\r\n{\"schema\":\"rails-agent-hello/1\",\"proof\":\"0000000000000000000000000000000000000\"}", TOKEN);
+        let h = Helper { token: TOKEN.into(), ports: vec![port], timeout: Duration::from_secs(10) };
+        assert!(h.forward(LIST).unwrap_err().contains("does not know this agent"));
+        assert!(!*got.lock().unwrap());
     }
 }

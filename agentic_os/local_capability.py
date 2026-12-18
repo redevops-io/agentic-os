@@ -682,7 +682,11 @@ class LocalCapabilityMiddleware:
             await self._reply(send, 405, "method_not_allowed", "GET only", extra=[(b"allow", b"GET")])
             return
         from urllib.parse import parse_qs
-        q = parse_qs((scope.get("query_string") or b"").decode("latin-1"), max_num_fields=4)
+        try:
+            q = parse_qs((scope.get("query_string") or b"").decode("latin-1"), max_num_fields=4)
+        except ValueError:                                 # more fields than a hello has: refused, not a server error
+            await self._reply(send, 400, "bad_request", "a hello carries kid and nonce only")
+            return
         kid, nonce = (q.get("kid") or [""])[0], (q.get("nonce") or [""])[0]
         store = self._agents()
         proof = store.hello_proof(kid, nonce, _local_port(scope) or 0) if store is not None else None

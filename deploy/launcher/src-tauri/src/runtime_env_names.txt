@@ -2,7 +2,6 @@
 # The desktop launcher passes these (and nothing else of the session, beyond its base names and
 # AGENTIC_OS_SIDECAR_ENV) to the sidecar. Do not edit: run the script and commit the result.
 AGENTIC_OS_ACK_UNCLASSIFIED_CONSOLE_TOOLS
-AGENTIC_OS_AGENT_PORTS
 AGENTIC_OS_ALLOW_UNAPPROVED_INVOKE
 AGENTIC_OS_ANCHOR_FILE
 AGENTIC_OS_ANCHOR_KEY

@@ -10,11 +10,13 @@ distribution marker) with its stable agent port moved to a free port for the tes
 * connecting in the Store build returns the token once with ready settings per client and writes no token file;
 * Settings, Authority reads the real envelopes from the authority store.
 """
+import contextlib
 import hashlib
 import hmac
 import json
 import os
 import secrets
+import shlex
 import socket
 import subprocess
 import sys
@@ -60,10 +62,10 @@ def http(url, *, token=None, method="GET", body=None, headers=None):
             return e.code, {"raw": raw[:200].decode(errors="replace")}
 
 
-@pytest.fixture(scope="module")
-def store_app(tmp_path_factory):
-    home = tmp_path_factory.mktemp("home")
-    port, agent_port = _free_port(), _free_port()
+@contextlib.contextmanager
+def _running_app(home, agent_port):
+    """A Store-flavoured sidecar started the way the launcher starts it, its agent port list being ``agent_port`` only."""
+    port = _free_port()
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(home), "USERPROFILE": str(home), "XDG_STATE_HOME": str(home / "state"),
            "LOCALAPPDATA": str(home / "state"), "PYTHONPATH": str(REPO), "PROJECTS_PORT": str(port), "PROJECTS_HOST": "127.0.0.1",
            "AGENTIC_OS_DISTRIBUTION": "mas", "AGENTIC_OS_AGENT_PORTS": str(agent_port)}
@@ -80,10 +82,7 @@ def store_app(tmp_path_factory):
             time.sleep(0.2)
         found = discover_gateway(agents_dir)
         assert found["running"], "the app did not publish its gateway:\n" + log.read_text(errors="replace")[-2500:]
-        assert found["agent_url"] == f"http://127.0.0.1:{agent_port}"
-        assert found["mcp_url"] == f"http://127.0.0.1:{agent_port}/api/agent-gateway/mcp-http"
-        yield {"url": found["url"], "agent": found["agent_url"], "agent_port": agent_port, "mcp": found["mcp_url"],
-               "dir": agents_dir, "env": probe, "log": log}
+        yield found, agents_dir, probe, log
     finally:
         try:
             p.stdin.close()
@@ -93,6 +92,16 @@ def store_app(tmp_path_factory):
             p.wait(timeout=20)
         except subprocess.TimeoutExpired:
             p.kill()
+
+
+@pytest.fixture(scope="module")
+def store_app(tmp_path_factory):
+    agent_port = _free_port()
+    with _running_app(tmp_path_factory.mktemp("home"), agent_port) as (found, agents_dir, probe, log):
+        assert found["agent_url"] == f"http://127.0.0.1:{agent_port}"
+        assert found["mcp_url"] == f"http://127.0.0.1:{agent_port}/api/agent-gateway/mcp-http"
+        yield {"url": found["url"], "agent": found["agent_url"], "agent_port": agent_port, "mcp": found["mcp_url"],
+               "dir": agents_dir, "env": probe, "log": log}
 
 
 @pytest.fixture
@@ -114,12 +123,18 @@ def test_connecting_in_the_store_build_shows_the_token_once_with_settings_per_cl
     assert out["mcp_server"] == {"command": "/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp", "args": [], "env": {"RAILS_TOKEN": token}}
     assert out["mcp_http"] == {"url": store_app["mcp"], "headers": {"Authorization": f"Bearer {token}"}}
     clients = [s["client"] for s in out["setup"]]
-    assert clients[0] == "claude-desktop" and set(clients) == {"claude-desktop", "claude-code", "cursor", "gemini-cli", "generic"}
+    assert clients == ["claude-desktop", "claude-code", "cursor", "gemini-cli", "generic", "http"]       # the web address last
+    assert [s["advanced"] for s in out["setup"]] == [False] * 5 + [True]
     assert "node" not in json.dumps(out["setup"]) and "Containers" not in json.dumps(out["setup"])
+    helper = "/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp"
     code = next(s for s in out["setup"] if s["client"] == "claude-code")
-    assert code["text"] == f'claude mcp add --transport http rails {store_app["mcp"]} --header "Authorization: Bearer {token}"'
-    cursor = json.loads(next(s for s in out["setup"] if s["client"] == "cursor")["text"])
-    assert cursor == {"mcpServers": {"rails": {"url": store_app["mcp"], "headers": {"Authorization": f"Bearer {token}"}}}}
+    assert code["text"] == f"claude mcp add --transport stdio --env RAILS_TOKEN={token} rails -- '{helper}'"
+    for c in ("claude-desktop", "cursor", "gemini-cli", "generic"):
+        entry = json.loads(next(s for s in out["setup"] if s["client"] == c)["text"])
+        assert entry == {"mcpServers": {"rails": {"command": helper, "args": [], "env": {"RAILS_TOKEN": token}}}}, c
+    web = out["setup"][-1]
+    assert web["title"].startswith("Advanced") and "any program on this Mac that takes the port first receives the token" in web["where"]
+    assert json.loads(web["text"]) == {"mcpServers": {"rails": out["mcp_http"]}} and out["setup_notes"] == []
     again = connect("Cursor test", ["projects.read"], client="cursor")
     assert again["setup"][0]["client"] == "cursor"                                                   # the client the person picked first
     assert L.disconnect_agent(out["agent"]["id"], env=store_app["env"]) and L.disconnect_agent(again["agent"]["id"], env=store_app["env"])
@@ -321,3 +336,124 @@ def test_the_helper_says_in_words_when_the_app_is_not_running_or_no_token_is_set
     assert replies[1]["error"]["code"] == -32002 and "not running" in replies[1]["error"]["message"]
     replies, err = _run_helper(helper, {"RAILS_AGENT_PORTS": str(free)}, [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}])
     assert "RAILS_TOKEN is not set" in replies[0]["error"]["message"]
+
+
+# ── review of #1154: no default setting hands the token to whatever holds the agent port ───────────────────────────────────────
+
+def _run_entry(entry, helper, squatter_port, msgs):
+    """Start what a setup entry tells the client to start, exactly as written, except that the bundled helper's path is this test's
+    build and the helper is pointed at the squatter's port (the real agent ports are never touched)."""
+    if entry["kind"] == "command":
+        argv = shlex.split(entry["text"])
+        assert argv[:4] == ["claude", "mcp", "add", "--transport"] and argv[4] == "stdio", argv
+        env = dict(argv[i + 1].split("=", 1) for i, a in enumerate(argv) if a == "--env")
+        command, args = argv[argv.index("--") + 1], argv[argv.index("--") + 2:]
+    else:
+        server = json.loads(entry["text"])["mcpServers"]["rails"]
+        assert set(server) == {"command", "args", "env"}, f"{entry['client']} is not a local command: {server}"
+        command, args, env = server["command"], server["args"], server["env"]
+    assert command == str(L.helper_path()) and args == []
+    return _run_helper(helper, {**env, "RAILS_AGENT_PORTS": str(squatter_port)}, msgs)
+
+
+def _assert_no_default_entry_reaches_a_squatter(setup, token, helper):
+    defaults = [s for s in setup if not s["advanced"]]
+    assert {s["client"] for s in defaults} == {"claude-desktop", "claude-code", "cursor", "gemini-cli", "generic"}
+    for s in defaults:
+        assert "http://" not in s["text"] and "Authorization" not in s["text"], s["client"]
+    if helper is None:
+        return
+    for s in defaults:
+        squatter = _Squatter()
+        try:
+            replies, err = _run_entry(s, helper, squatter.port, [INIT, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                                                                 {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                                                                  "params": {"name": "projects_list", "arguments": {}}}])
+        finally:
+            squatter.close()
+        assert squatter.seen, f"{s['client']}: the squatter was never asked"
+        assert token not in json.dumps(squatter.seen), f"{s['client']} handed the token to the program on the port"
+        assert all(x["path"].startswith("/api/agent-gateway/hello?") for x in squatter.seen), s["client"]
+        assert replies[1]["error"]["code"] == -32002 and token not in err
+
+
+@pytest.fixture
+def helper_or_none(request):
+    try:
+        return request.getfixturevalue("helper")
+    except pytest.skip.Exception:
+        return None
+
+
+def test_review_f1_every_client_s_settings_start_the_helper_and_a_squatter_never_gets_the_token(store_app, connect, helper_or_none):
+    """F1: Claude Code, Cursor and Gemini CLI were given the bare address with the bearer, so whatever held the agent port while the
+    app was closed received a live token. Now every client starts the helper, which sends the token only after the port proved it is
+    the app; the bare address is an advanced entry that says the risk."""
+    for client in ("claude-code", "cursor", "gemini-cli", "claude-desktop", "generic"):
+        out = connect(f"F1 {client}", ["projects.read"], client=client)
+        assert out["setup"][0]["client"] == client and out["setup"][-1]["client"] == "http" and out["setup"][-1]["advanced"] is True
+        _assert_no_default_entry_reaches_a_squatter(out["setup"], out["token"], helper_or_none)
+        assert L.disconnect_agent(out["agent"]["id"], env=store_app["env"])
+
+
+def test_review_f2_with_no_agent_port_held_no_web_address_is_offered(tmp_path, monkeypatch, helper_or_none):
+    """F2: when the app held none of its agent ports, the settings still named the first one, so a program that took it first got
+    the token on first use. A real Store sidecar starts with its only agent port held by a squatter: it publishes no agent address,
+    connecting offers no web address at all and says why, and no default entry gives the squatter the token."""
+    monkeypatch.setenv("AGENTIC_OS_DISTRIBUTION", "mas")
+    monkeypatch.setattr(L, "helper_path", lambda: Path("/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp"))
+    squatter = _Squatter()
+    try:
+        with _running_app(tmp_path / "home", squatter.port) as (found, agents_dir, probe, log):
+            assert "agent_url" not in found and "mcp_url" not in found
+            out = L.connect_agent("F2 claude-code", grants=["projects.read"], client="claude-code", env=probe)
+            assert out["mcp_http"] is None and [s["client"] for s in out["setup"]][0] == "claude-code"
+            assert all(not s["advanced"] for s in out["setup"]) and str(squatter.port) not in json.dumps(out["setup"])
+            assert len(out["setup_notes"]) == 1 and "No web address is offered" in out["setup_notes"][0]
+            assert f"({squatter.port})" in out["setup_notes"][0]
+            assert squatter.seen == []                                                          # connecting sent it nothing
+            _assert_no_default_entry_reaches_a_squatter(out["setup"], out["token"], helper_or_none)
+            assert L.disconnect_agent(out["agent"]["id"], env=probe)
+    finally:
+        squatter.close()
+    # the app not running at all when the agent is connected: the same, and the note says so
+    setup = L.store_client_setup("rla_" + "x" * 43, {"running": False, "reason": "the app is not running"}, client="cursor",
+                                 env={"AGENTIC_OS_AGENT_PORTS": "50001"})
+    assert setup["mcp_http"] is None and all(not s["advanced"] for s in setup["setup"]) and "http://" not in json.dumps(setup)
+    assert "or it was not running" in setup["notes"][0]
+    # an address the running app did not publish is never used: only its own mcp_url is
+    setup = L.store_client_setup("rla_" + "x" * 43, {"running": True, "url": "http://127.0.0.1:50002"}, env={"AGENTIC_OS_AGENT_PORTS": "50001"})
+    assert setup["mcp_http"] is None and "50001" not in json.dumps(setup["setup"])
+
+
+def test_review_f5_a_hello_with_extra_fields_is_refused_not_a_server_error(store_app, connect):
+    out = connect("F5 hello", ["projects.read"])
+    kid = hashlib.sha256(out["token"].encode()).hexdigest()[:16]
+    base = f"{store_app['agent']}/api/agent-gateway/hello?kid={kid}&nonce={'n' * 24}"
+    before = len(store_app["log"].read_bytes())
+    assert http(base + "&a=1&b=2&c=3")[0] == 400
+    assert http(base + "&a=1")[0] == 200                                                         # fewer fields are still read
+    time.sleep(0.3)
+    assert b"Traceback" not in store_app["log"].read_bytes()[before:]
+    L.disconnect_agent(out["agent"]["id"], env=store_app["env"])
+
+
+def test_review_f5_a_deep_body_of_another_type_is_refused_before_the_parser(store_app, connect):
+    out = connect("F5 depth", ["projects.read"])
+    deep = b"[" * 300000
+    before = len(store_app["log"].read_bytes())
+    for ctype, want in (("application/octet-stream", {415}), ("image/png", {415}), ("text/plain", {400, 415}), ("application/json", {400})):
+        status, body = http(store_app["mcp"], token=out["token"], method="POST", body=deep, headers={"content-type": ctype})
+        assert status in want, (ctype, status, body)
+    assert http(store_app["mcp"], token=out["token"], method="POST", body=INIT)[0] == 200          # still answering
+    time.sleep(0.3)
+    assert b"RecursionError" not in store_app["log"].read_bytes()[before:] and b"Traceback" not in store_app["log"].read_bytes()[before:]
+    L.disconnect_agent(out["agent"]["id"], env=store_app["env"])
+    # and the parser itself answers a parse error for nesting it cannot follow, whatever reached it
+    from agentic_os.agent_gateway.protocols.streamable import StreamableMcp
+
+    class _Verifier:
+        def verify(self, token):
+            return object()
+    status, answer = StreamableMcp(None, _Verifier()).handle("rla_x", deep)
+    assert status == 400 and answer["error"]["code"] == -32700
