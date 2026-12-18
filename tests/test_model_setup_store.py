@@ -298,7 +298,7 @@ def test_the_model_command_sets_up_a_local_and_a_remote_model_and_never_prints_a
     remote = run({"op": "authorize", "url": "https://models.example.invalid", "model": "m", "key": KEY, "categories": ["question"]}, egress, creds)
     assert remote == {"ok": False, "error": "external_not_allowed", "words": remote["words"]}
     remote = run({"op": "authorize", "url": "https://models.example.invalid", "model": "m", "key": KEY, "categories": ["question"],
-                  "allow_external": True}, egress, creds)
+                  "allow_external": True, "save_anyway": True}, egress, creds)            # nothing answers at a documentation address
     assert remote["ok"] and remote["authorization"]["key_stored"] is True and remote["authorization"]["boundary"] == "outside"
     tested = run({"op": "test", "id": local["authorization"]["id"]}, egress, creds)
     assert tested["test"]["ok"] is True

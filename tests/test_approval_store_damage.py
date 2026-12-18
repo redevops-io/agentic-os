@@ -1153,8 +1153,9 @@ def test_every_state_is_one_a_decision_leads_to_or_one_that_can_end_without_it()
     """A new state must be put on one side or the other: the check at start and before each decision reads this list."""
     from agentic_os import approval_stores
     from agentic_os.governed_writes.service import FINAL
-    assert set(approval_stores.DECIDED_STATES) | {"failed", "expired", "outcome_unknown"} == set(FINAL)
-    assert not set(approval_stores.DECIDED_STATES) & {"pending", "deciding", "failed", "expired", "outcome_unknown"}
+    # "withdrawn": a waiting request its workflow run took back when it was cancelled (nobody decided it, as with an expiry)
+    assert set(approval_stores.DECIDED_STATES) | {"failed", "expired", "outcome_unknown", "withdrawn"} == set(FINAL)
+    assert not set(approval_stores.DECIDED_STATES) & {"pending", "deciding", "failed", "expired", "outcome_unknown", "withdrawn"}
 
 
 def test_a_list_that_shows_a_decision_the_ledger_lacks_takes_no_further_decision(world):

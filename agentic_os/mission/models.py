@@ -43,14 +43,52 @@ class OpenAICompatModel:
         return _content(data)
 
     @classmethod
-    def from_env(cls, transport: Transport | None = None) -> "OpenAICompatModel | None":
+    def from_env(cls, transport: Transport | None = None) -> "OpenAICompatModel | ThinkModelOverEgress | None":
+        """The planner's model. In the installed desktop app, the endpoint the person allowed for mission planning (it names the role
+        ``planner``, or no role; agentic_os/model_egress.py), through the egress decision and audit; when they chose one that cannot be used
+        now, none. Otherwise ``MISSION_PLANNER_*`` (unchanged; no other variable starts a planner model). None: the offline template planner."""
+        from agentic_os.installation_config import choice_from_store, in_desktop
+        if transport is None and in_desktop():
+            # in the installed desktop app the person's choice for mission planning wins over the shell's MISSION_PLANNER_* (review N-4); a
+            # choice that cannot be used now gives no model (the template planner), never the shell's endpoint in its place (N-1)
+            chosen, problem = choice_from_store("planner")
+            if chosen is not None or problem:
+                return ThinkModelOverEgress.for_planner() if chosen is not None else None
         base = os.environ.get("MISSION_PLANNER_BASE_URL")
-        model = os.environ.get("MISSION_PLANNER_MODEL", "Qwen3-Coder-Next-NVFP4")
-        if not base:
+        if base:
+            return cls(base, os.environ.get("MISSION_PLANNER_MODEL", "Qwen3-Coder-Next-NVFP4"), api_key=os.environ.get("MISSION_PLANNER_API_KEY"),
+                       thinking=os.environ.get("MISSION_PLANNER_THINKING", "1") != "0", transport=transport)
+        if transport is not None:
+            return None                                     # a test's transport is for an env-configured endpoint only
+        return ThinkModelOverEgress.for_planner() if in_desktop() else None
+
+
+class ThinkModelOverEgress:
+    """The planner's ``complete(prompt)`` over the endpoint the person authorized for mission planning in the installed desktop app: one
+    attempt, audited by agentic_os/model_egress.py (endpoint, sizes, digest; never the content), the key read from the credential store now."""
+
+    def __init__(self, chat: object):
+        self._chat = chat
+
+    @classmethod
+    def for_planner(cls) -> "ThinkModelOverEgress | None":
+        try:
+            from pathlib import Path
+            from agentic_os.model_egress import FILE, ModelEgress
+            from agentic_os.user_context import store as _ucs
+            directory = Path(_ucs.from_env().dir)
+            if not (directory / FILE).exists():
+                return None
+            egress = ModelEgress(directory)
+            d = egress.for_role("planner")
+            if not d.permitted:
+                return None
+            return cls(egress.chat_model(d, parts={"planner": 1}))
+        except Exception:                                   # noqa: BLE001 - no model: the template planner runs
             return None
-        return cls(base, model, api_key=os.environ.get("MISSION_PLANNER_API_KEY"),
-                   thinking=os.environ.get("MISSION_PLANNER_THINKING", "1") != "0",
-                   transport=transport)
+
+    def complete(self, prompt: str) -> str:
+        return self._chat.complete("", prompt) or ""       # type: ignore[attr-defined]
 
 
 def _content(data: dict) -> str:

@@ -254,7 +254,7 @@ def _client(monkeypatch, replies):
         if isinstance(r, Exception):
             raise r
         return r
-    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    monkeypatch.setattr("agentic_os.sidekick_assistant._urlopen", fake)
     _NO_THINKING.discard("http://x:8000")
     return OpenAICompatModel("http://x:8000", "m"), calls
 

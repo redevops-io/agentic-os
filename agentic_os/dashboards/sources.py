@@ -101,8 +101,11 @@ class Context:
         c = self.app_connections
         if c is None:
             return None
+        from agentic_os.app_connections import ConnectionProblem  # noqa: PLC0415
         try:
             return c.dashboard_client(sid)
+        except ConnectionProblem:
+            raise                                    # a connection that cannot be used as stored: said to the person (``_client``)
         except Exception:  # noqa: BLE001 - an unreadable connection reads as not connected; the Apps screen says why
             return None
 
@@ -595,7 +598,11 @@ def sentinel(ctx: Context) -> SourceResult:
 def _client(ctx: Context, sid: str, factory: Callable[[], Any], env_hint: str) -> Tuple[Any, Optional[SourceStatus]]:
     c = ctx.clients.get(sid)
     if c is None:
-        c = ctx.connected_client(sid)
+        from agentic_os.app_connections import ConnectionProblem  # noqa: PLC0415
+        try:
+            c = ctx.connected_client(sid)
+        except ConnectionProblem as e:
+            return None, _status(sid, UNAVAILABLE, detail=str(e), remedy="connect it again on the Apps screen")
     if c is None:
         try:
             c = factory()
@@ -1050,13 +1057,15 @@ def desktop_need(sid: str, state: str, detail: str) -> Dict[str, Any]:
         name = {"erpnext": "ERPNext", "twenty": "Twenty CRM", "chatwoot": "Chatwoot", "lago": "Lago billing", "umami": "Umami analytics",
                 "listmonk": "Listmonk", "postiz": "Postiz"}.get(app, app)
         if state == NOT_CONNECTED:
-            return {"detail": "not connected", "remedy": f"open Apps, then Available, then {name}, and enter its address and key. It runs on a "
-                    "server of yours or your company's; this app reads from it over the internet.", "connect_app": app, "can_enable": True}
-        return {"detail": detail, "remedy": f"open Apps, then Connected, then {name}, and press Check again.", "connect_app": app, "can_enable": True}
+            return {"detail": "not connected", "remedy": f"open Connections, then Apps, then Available, then {name}, and enter its address and key. "
+                    "It runs on this computer (for example in Docker) or on a server; enter the address you open it at.", "connect_app": app,
+                    "can_enable": True}
+        return {"detail": detail, "remedy": f"open Connections, then Apps, then Connected, then {name}, and press Check again.", "connect_app": app,
+                "can_enable": True}
     if sid == "context_sources":
         from agentic_os.distribution import is_mac_app_store  # noqa: PLC0415
         first = " First allow the folder in the app's own window, under Folders." if is_mac_app_store() else ""
-        return {"detail": "no folder is added yet", "remedy": "open Sources, then Add source, then Local files." + first, "connect_screen": "sources",
+        return {"detail": "no folder is added yet", "remedy": "open Connections, then Data sources, then Add source, then Local files." + first, "connect_screen": "sources",
                 "can_enable": True}
     if sid in _NOT_IN_THIS_APP:
         # the reported-results store keeps saying what it holds (docs: an empty or new dashboards file says no test results were reported)

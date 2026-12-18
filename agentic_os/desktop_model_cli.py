@@ -7,7 +7,7 @@ Request (one line, at most :data:`MAX_REQUEST` bytes)::
 
     {"credentials_key": "<base64url>",            # the credential store's key from the operating system's secret store (agentic_os/desktop_credentials.py)
      "credentials_store": "macos-keychain" | "windows-credential-manager" | "secret-service" | "key-file",     # optional: which one
-     "op": "status" | "detect" | "models" | "authorize" | "test" | "revoke",
+     "op": "status" | "detect" | "models" | "authorize" | "test" | "revoke",   (authorize tests first; "save_anyway": true keeps a failing one)
      ...the op's fields}
 
     status      -> {"ok": true, "credentials": {"available", "store", "words"}, "serving": id or null, "endpoints": [...], "categories": {...},
@@ -42,6 +42,8 @@ ACTOR = "person (launcher)"
 
 def _egress() -> ModelEgress:
     from agentic_os.user_context import store as _ucs
+    # a change made here still rewrites the suite's generated environment: installation_config.on_models_changed finds the recorded copies
+    # through the installation's default state directory (no watched config is needed in this short-lived process; review R3-6)
     return ModelEgress(_ucs.from_env().dir)
 
 
@@ -78,10 +80,17 @@ def handle(req: Dict[str, Any], *, egress: Optional[ModelEgress] = None, credent
             return {**listed, "ok": bool(listed.get("ok"))}
         if op == "authorize":
             cats, roles = req.get("categories"), req.get("roles")
+            checked = None
+            if req.get("save_anyway") is not True:
+                # Save tests first: a failing endpoint is kept only when the person chooses "save anyway"
+                checked = eg.check_before_save(req.get("url"), model=str(req.get("model") or ""), key=req.get("key"), keep_key=req.get("keep_key") is True,
+                                               allow_external=req.get("allow_external") is True)
+                if not checked["ok"]:
+                    return {"ok": False, "error": "test_failed", "words": checked["words"], "check": checked}
             a = eg.authorize(req.get("url"), categories=cats if isinstance(cats, list) else [], model=str(req.get("model") or ""),
                              allow_external=req.get("allow_external") is True, key=req.get("key"), keep_key=req.get("keep_key") is True,
                              note=str(req.get("note") or ""), actor=ACTOR, roles=roles if isinstance(roles, list) else ())
-            return {**_status(eg), "authorization": a.public()}
+            return {**_status(eg), "authorization": a.public(), "check": checked}
         if op == "test":
             tested = eg.test(str(req.get("id") or ""), actor=ACTOR)
             return {**_status(eg), "test": tested}
@@ -100,7 +109,7 @@ def parse_request(raw: bytes) -> Optional[Dict[str, Any]]:
         return None
     try:
         obj = json.loads(bytes(raw).decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(obj, dict) or obj.get("op") not in OPS:
         return None

@@ -341,14 +341,23 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
     @app.post("/api/model-egress")
     def _egress_authorize(request: Request, body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         who = require_local_person(request).principal
+        checked = None
         try:
+            if body.get("save_anyway") is not True:
+                # Save tests first (GET /v1/models, then one short chat request to the named model): a failing endpoint is kept only when the
+                # person chooses "save anyway" (422 test_failed with the result otherwise)
+                checked = egress.check_before_save(body.get("url"), model=str(body.get("model") or ""), key=body.get("key"),
+                                                   key_env=str(body.get("key_env") or ""), keep_key=body.get("keep_key") is True,
+                                                   allow_external=body.get("allow_external") is True)
+                if not checked["ok"]:
+                    raise HTTPException(422, {"error": "test_failed", "detail": checked["words"], "check": checked})
             a = egress.authorize(body.get("url"), categories=body.get("categories") or [], model=str(body.get("model") or ""), allow_external=body.get("allow_external") is True,
                                  key_env=str(body.get("key_env") or ""), note=str(body.get("note") or ""), actor=who,
                                  key=body.get("key"), keep_key=body.get("keep_key") is True,
                                  roles=body.get("roles") if isinstance(body.get("roles"), list) else ())
         except ContextError as e:
             raise _err(e) from None
-        return {"authorization": a.public(), **_egress_view()}
+        return {"authorization": a.public(), "check": checked, **_egress_view()}
     changing("POST /api/model-egress", "model_egress.authorize")
 
     @app.post("/api/model-egress/models")

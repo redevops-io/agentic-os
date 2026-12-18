@@ -171,6 +171,18 @@ def test_the_judge_catches_each_kind_of_leak_in_a_get_response():
     assert not di.judge_sweep({"/api/projects/main/missions": (200, [])}, sent)
 
 
+def test_the_runtime_must_name_the_same_sources_as_the_installations_own_list():
+    """Review of #1190 (judge follow-up): the runtime may report the registered sources, by state, but only the ones /sources lists. A
+    same-count swap (another source under the right count) is caught by name, not only by the sentinel scan."""
+    sent, _, _ = sentinels()
+    listed = [{"id": "src-1", "name": "notes", "kind": "files"}]
+    ok = {"apps": [], "models": [], "sources": [{"name": "notes", "state": "ok"}]}
+    swapped = {"apps": [], "models": [], "sources": [{"name": "someone-elses-folder", "state": "ok"}]}
+    assert not di.judge_sweep({"/api/projects/main/sources": (200, listed), "/api/projects/main/runtime": (200, ok)}, sent, sources_expected=1)
+    problems = di.judge_sweep({"/api/projects/main/sources": (200, listed), "/api/projects/main/runtime": (200, swapped)}, sent, sources_expected=1)
+    assert any("other names than /api/projects/main/sources" in p for p in problems), problems
+
+
 def test_a_page_that_repeats_the_address_asked_for_is_not_the_installations_word():
     sent, _, _ = sentinels()
     page = '<input type="hidden" name="next" value="/approvals/apps/hubspot"><p>Sign in to approve</p>'
