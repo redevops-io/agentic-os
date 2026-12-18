@@ -287,7 +287,8 @@ def _store_error(e: BaseException) -> Exception:
     if isinstance(e, SecretDeletedError):
         return KeyringDeleted("the secret store holds a deleted keyring")
     if isinstance(e, SecretStoreConfigError):
-        return KeyringMisconfigured("the secret store is not set up for the keyring (missing root, or not Vault KV v2)")
+        return KeyringMisconfigured("the secret store is not set up for the keyring (missing root, not Vault KV v2, or "
+                                    "a lock file that can never be taken)")
     return KeyringUnreadable(f"the secret store could not read the keyring ({type(e).__name__})")
 
 
@@ -329,7 +330,9 @@ class SecretStoreKeyringStorage:
     Nothing is created on disk until the first write, so a verify-only process builds with a read-only HOME.
 
     A store that is not production grade (the dev ``env`` and file stores) is refused unless
-    ``allow_development_store`` is set."""
+    ``allow_development_store`` is set. The bare ``runtime_contracts`` ``FileSecretStore`` is refused even then: its
+    ``put`` truncates the file in place, so a crash or a concurrent reader could see a partial keyring (use
+    ``WindowsSafeFileSecretStore``, whose ``put`` is an atomic replace)."""
 
     def __init__(self, store: Any, *, namespace: str = DEFAULT_NAMESPACE, path: str = DEFAULT_PATH,
                  allow_development_store: bool = False, write_lock_path: Optional[str] = None,
@@ -341,6 +344,9 @@ class SecretStoreKeyringStorage:
         if not getattr(store, "is_production_grade", False) and not allow_development_store:
             raise SealingConfigError(Reason.CONFIG_INVALID, "the sealing keyring needs a production-grade secret store "
                                      "(encrypted-file or vault; see the contract for the others)")
+        if _non_atomic_file_store(store):
+            raise SealingConfigError(Reason.CONFIG_INVALID, "this dev file store does not write atomically (its put "
+                                     "truncates in place); use WindowsSafeFileSecretStore for a development keyring")
         self._store = store
         self._namespace = namespace
         self._path = path
@@ -462,13 +468,13 @@ class SecretStoreKeyringStorage:
         assert self._write_lock_path is not None
         if self._root is not None and not os.path.isdir(self._root):
             raise KeyringMisconfigured("the secret store root does not exist")
-        failed = False
+        failure: Optional[SealingError] = None
         try:
             files.ensure_private_dir(os.path.dirname(self._write_lock_path))
-        except OSError:
-            failed = True
-        if failed:
-            raise SealingError(Reason.LOCK_UNAVAILABLE, "the keyring lock file's directory could not be created")
+        except OSError as e:
+            failure = _lock_error(e, "the keyring lock file's directory")
+        if failure is not None:
+            raise failure
 
     @contextmanager
     def _emulated_lock(self) -> Iterator[None]:
@@ -711,19 +717,39 @@ def _process_lock(location: str) -> threading.Lock:
         return _PROCESS_LOCKS.setdefault(location, threading.Lock())
 
 
+def _non_atomic_file_store(store: Any) -> bool:
+    """The bare ``runtime_contracts`` dev ``FileSecretStore`` (or a subclass that does not declare ``atomic_writes``):
+    its ``put`` truncates in place."""
+    from runtime_contracts.secrets_local.store import FileSecretStore  # noqa: PLC0415
+    return isinstance(store, FileSecretStore) and getattr(type(store), "atomic_writes", False) is not True
+
+
+def _lock_error(e: BaseException, what: str) -> SealingError:
+    """A failure to take (or prepare) a lock file, by cause: only contention is ``lock_unavailable`` (hold and retry);
+    a lock that can never be taken (a symlink, no permission, a read-only directory, no file lock on this platform) is
+    ``config_invalid``; any other ``OSError`` is ``write_failed``. Persistent problems are never reported as something a
+    retry fixes."""
+    from .secrets.stores import SecretLockUnavailableError, SecretStoreConfigError, lock_failure  # noqa: PLC0415
+    typed = lock_failure(e, what)
+    if isinstance(typed, SecretLockUnavailableError):
+        return SealingError(Reason.LOCK_UNAVAILABLE, f"{what} is held by another writer")
+    if isinstance(typed, SecretStoreConfigError):
+        return SealingError(Reason.CONFIG_INVALID, str(typed))
+    return SealingError(Reason.WRITE_FAILED, str(typed))
+
+
 @contextmanager
 def _held_file_lock(path: str, timeout: float) -> Iterator[None]:
     from ._platform import locks  # noqa: PLC0415
-    held = False
+    failure: Optional[SealingError] = None
     cm: Any = None
     try:
         cm = locks.file_lock(path, timeout=timeout, no_follow=True)
         cm.__enter__()
-        held = True
-    except (locks.LockTimeout, locks.LockUnavailable, OSError):
-        held = False
-    if not held:
-        raise SealingError(Reason.LOCK_UNAVAILABLE, "the keyring lock file could not be locked")
+    except OSError as e:                        # LockTimeout and LockUnavailable are OSErrors too
+        failure = _lock_error(e, "the keyring lock file")
+    if failure is not None:
+        raise failure
     try:
         yield
     finally:
@@ -822,8 +848,9 @@ class SealKeyring:
             Reason.KEYRING_MISSING: "no sealing keyring is stored; refusing (initialise(create_if_missing=True) at the "
                                     "install / first-run step creates one)",
             Reason.KEYRING_UNREADABLE: "the sealing keyring could not be read; refusing",
-            Reason.CONFIG_INVALID: "the secret store is not set up for the keyring (its root does not exist, or the "
-                                   "Vault mount is not KV v2); refusing",
+            Reason.CONFIG_INVALID: "the secret store is not set up for the keyring (its root does not exist, the "
+                                   "Vault mount is not KV v2, or a lock file can never be taken: a symlink, no "
+                                   "permission, a read-only directory); refusing",
         }.get(reason, "the stored sealing keyring is not valid; refusing"))
 
     def _load(self) -> _Ring:
@@ -987,8 +1014,10 @@ class SealKeyring:
         """Validate, conditionally write, re-read. Returns the ring as stored (read back).
 
         Raises ``rotation_conflict`` when another writer got there first (nothing was written), ``lock_unavailable`` when
-        the write lock could not be taken, ``keyring_missing`` when the store holds a deleted keyring, ``config_invalid``
-        when the store is not set up for it, and ``write_failed`` when the record would not read back or the store failed.
+        another holder kept the write lock for the whole timeout (contention only), ``keyring_missing`` when the store
+        holds a deleted keyring, ``config_invalid`` when the store is not set up for it (including a lock file that can
+        never be taken, or a directory the write cannot create a file in), and ``write_failed`` when the record would not
+        read back or the store failed (including any other error opening the lock file).
 
         After a successful write the record is read back and the outcome is decided by what it holds: if the new key is
         in it (current, or already retired by a rotation that followed), the write happened and the stored status is
