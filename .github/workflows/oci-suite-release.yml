@@ -1,0 +1,279 @@
+# Publishes the public community suite images rails-suite-<suite> to ghcr.io/redevops-io (one image per domain suite of agentic_os/suites.py,
+# built by Dockerfile.suite from this repository only: no private image, repository or package). Built from a release TAG of this repository.
+# Manual dispatch only, ON THE TAG (`gh workflow run oci-suite-release.yml --ref vX.Y.Z -f ref=vX.Y.Z -f "confirm=PUBLISH vX.Y.Z"`): the build is of an
+# immutable commit, so main may move on while it runs. The tagged commit must be contained in the protected branch main.
+# Same gates as oci-release.yml: qualification of the exact commit, the protected `release` environment, three privacy gates, keyless signing,
+# provenance attestation and an SBOM, linux/amd64 + linux/arm64. Publishing is a release step: the integrator runs it, never a push or a schedule.
+# Consumers verify the signature and that the tagged commit is contained in main:
+#   cosign verify ghcr.io/redevops-io/rails-suite-<suite>@sha256:<index digest> \
+#     --certificate-identity 'https://github.com/redevops-io/agentic-os/.github/workflows/oci-suite-release.yml@refs/tags/vX.Y.Z' \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+#   gh api repos/redevops-io/agentic-os/compare/<tagged commit>...main -q .status      # "ahead" or "identical"
+name: oci-suite-release
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Release tag to build, for example v0.6.1"
+        required: true
+      confirm:
+        description: "Type exactly: PUBLISH <ref>"
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: oci-suite-release
+  cancel-in-progress: false
+jobs:
+  qualify:
+    # QUALIFICATION of the exact commit, before the protected `release` environment is asked for and before any job holds a publishing credential
+    # (read-only token). It resolves the release tag to ONE commit SHA that every later job uses (needs.qualify.outputs.sha: the tag is never
+    # resolved again), requires that commit to be contained in main, and requires the checks that main's ruleset makes mandatory to have
+    # concluded `success` on that exact commit. Anything else stops the run here, with nothing built, pushed or signed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      sha: ${{ steps.q.outputs.sha }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REF: ${{ inputs.ref }}
+      CONFIRM: ${{ inputs.confirm }}
+      REQUIRED_CHECKS: |
+        pytest
+        native core (windows-latest)
+        native core (macos-15)
+        import every module (windows-latest)
+        import every module (macos-15)
+        gitleaks
+        docs
+    steps:
+      - name: The tag, its commit, main and the required checks
+        id: q
+        run: |
+          set -euo pipefail
+          [ "$CONFIRM" = "PUBLISH $REF" ] || { echo "::error::the confirmation does not match: type PUBLISH $REF"; exit 1; }
+          case "$REF" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "::error::ref must be a release tag like v0.6.1"; exit 1;; esac
+          [ "$GITHUB_REF" = "refs/tags/$REF" ] || { echo "::error::dispatch on the release tag itself (--ref $REF); got $GITHUB_REF"; exit 1; }
+          API="repos/${GITHUB_REPOSITORY}"
+          # the tag, through any annotated-tag objects, to the one commit it names
+          obj="$(gh api "$API/git/ref/tags/$REF" --jq '.object.type + " " + .object.sha')"
+          set -- $obj
+          while [ "$1" = tag ]; do
+            obj="$(gh api "$API/git/tags/$2" --jq '.object.type + " " + .object.sha')"
+            set -- $obj
+          done
+          [ "$1" = commit ] || { echo "::error::$REF does not name a commit"; exit 1; }
+          SHA="$2"
+          printf '%s\n' "$SHA" | grep -Eqx '[0-9a-f]{40}' || { echo "::error::not a commit SHA: $SHA"; exit 1; }
+          [ "$SHA" = "$GITHUB_SHA" ] || { echo "::error::this run is at $GITHUB_SHA but $REF is $SHA: dispatch on the tag"; exit 1; }
+          status="$(gh api "$API/compare/${SHA}...main" --jq .status)"
+          case "$status" in ahead|identical) ;; *) echo "::error::$REF ($SHA) is not contained in main (compare: $status): only reviewed, merged commits are released"; exit 1;; esac
+          bad=0
+          {
+            echo "### Qualification of ${SHA}"
+            echo "| required check | conclusion on this commit |"
+            echo "| --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          while IFS= read -r check; do
+            [ -n "$check" ] || continue
+            # every run of that name on this exact commit (the latest of each check suite): all must have succeeded, and there must be one
+            got="$(gh api -X GET "$API/commits/$SHA/check-runs" -f check_name="$check" -F per_page=100 --jq '[.check_runs[] | (.conclusion // "pending")] | if length == 0 then "missing" else (unique | join(",")) end')"
+            echo "| $check | $got |" >> "$GITHUB_STEP_SUMMARY"
+            [ "$got" = success ] || { echo "::error::required check '$check' is '$got' on $SHA, not success"; bad=1; }
+          done <<< "$REQUIRED_CHECKS"
+          [ "$bad" = 0 ] || { echo "::error::$REF ($SHA) is not qualified: nothing is built, pushed or signed"; exit 1; }
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+  images:
+    needs: qualify
+    runs-on: ubuntu-latest
+    # Publishing credentials are reachable only through the protected `release` environment: its deployment policy admits
+    # main, release/* and v* tags, so a run dispatched from any other branch stops before this job starts. A run dispatched
+    # from main or release/* is admitted by the environment but has already been stopped by `qualify`, which requires the
+    # release tag itself (refs/tags/vX.Y.Z); the first step below checks it again.
+    environment: release
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: rails-suite-revenue, suite: revenue}
+          - {name: rails-suite-intelligence, suite: intelligence}
+          - {name: rails-suite-finance, suite: finance}
+          - {name: rails-suite-customer-success, suite: customer-success}
+          - {name: rails-suite-content, suite: content}
+          - {name: rails-suite-security-compliance, suite: security-compliance}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      NAME: ${{ matrix.name }}
+      SUITE: ${{ matrix.suite }}
+      REF: ${{ inputs.ref }}
+      CONFIRM: ${{ inputs.confirm }}
+      QUALIFIED_SHA: ${{ needs.qualify.outputs.sha }}
+    steps:
+      - name: Check the confirmation and the ref
+        run: |
+          [ "$CONFIRM" = "PUBLISH $REF" ] || { echo "the confirmation does not match: type PUBLISH $REF"; exit 1; }
+          case "$REF" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "ref must be a release tag like v0.6.1"; exit 1;; esac
+          [ "$GITHUB_REF" = "refs/tags/$REF" ] || { echo "dispatch on the release tag itself (--ref $REF); got $GITHUB_REF"; exit 1; }
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          ref: ${{ needs.qualify.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build inputs
+        id: vars
+        run: |
+          COMMIT="$(git rev-parse HEAD)"
+          # The signed provenance names GITHUB_SHA, the commit this workflow RAN FROM, not the tag it checked out. If the
+          # two differ the image cannot be verified against its release, so nothing is built.
+          [ "$COMMIT" = "$QUALIFIED_SHA" ] || { echo "::error::checked out $COMMIT but the qualified commit is $QUALIFIED_SHA"; exit 1; }
+          [ "$COMMIT" = "$GITHUB_SHA" ] || { echo "::error::this run is at $GITHUB_SHA but $REF is $COMMIT: dispatch on the tag"; exit 1; }
+          git fetch --quiet origin main
+          git merge-base --is-ancestor "$COMMIT" origin/main || { echo "::error::$REF ($COMMIT) is not contained in main: only reviewed, merged commits are released"; exit 1; }
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+          echo "short=${COMMIT:0:12}" >> "$GITHUB_OUTPUT"
+          echo "version=${REF#v}" >> "$GITHUB_OUTPUT"
+          echo "sde=$(git log -1 --format=%ct -- Dockerfile.suite pyproject.toml agentic_os apps deploy/assets modules.yaml README.md LICENSE LICENSE-COMMONS-CLAUSE LICENSE.md LICENSING.md)" >> "$GITHUB_OUTPUT"
+      - name: The suite path references no private image, repository or package
+        run: python3 -I scripts/check_suite_public.py --suite "$SUITE"
+      - uses: docker/setup-qemu-action@1f40c72289eff860ee54a304f1438e3cff362e0a  # v4.3.0
+      - uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003  # v4.4.0
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6  # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Refuse to overwrite an existing tag
+        run: |
+          if docker buildx imagetools inspect "ghcr.io/redevops-io/${NAME}:${{ steps.vars.outputs.version }}" >/dev/null 2>&1; then
+            echo "ghcr.io/redevops-io/${NAME}:${{ steps.vars.outputs.version }} already exists; tags are never moved"; exit 1
+          fi
+      - name: Privacy gate 1 of 3 - build the image locally from the same inputs; nothing is pushed
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a  # v7.3.0
+        with:
+          context: .
+          file: Dockerfile.suite
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            SOURCE_DATE_EPOCH=${{ steps.vars.outputs.sde }}
+            SUITE=${{ matrix.suite }}
+          tags: |
+            ghcr.io/redevops-io/${{ matrix.name }}:${{ steps.vars.outputs.version }}
+            ghcr.io/redevops-io/${{ matrix.name }}:${{ steps.vars.outputs.version }}-${{ steps.vars.outputs.short }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/redevops-io/agentic-os
+            org.opencontainers.image.revision=${{ steps.vars.outputs.commit }}
+            org.opencontainers.image.version=${{ steps.vars.outputs.version }}
+          annotations: |
+            index:org.opencontainers.image.source=https://github.com/redevops-io/agentic-os
+            index:org.opencontainers.image.revision=${{ steps.vars.outputs.commit }}
+            index:org.opencontainers.image.version=${{ steps.vars.outputs.version }}
+          outputs: type=oci,dest=${{ runner.temp }}/gate.image.tar,rewrite-timestamp=true
+          provenance: false
+          sbom: false
+      # The image is scanned BEFORE anything is pushed (identity and secret rules over its configuration and every layer, both platforms).
+      # The push below builds from the same builder cache; the third step proves the pushed configuration and layers are the scanned ones.
+      - name: Privacy gate 2 of 3 - no personal or secret data in the image about to be pushed
+        env:
+          PRIVACY_DENYLIST: ${{ secrets.PRIVACY_DENYLIST }}
+          PRIVACY_PUBLIC_EMAILS: ${{ vars.PRIVACY_PUBLIC_EMAILS }}
+        # No --image: no exact file pin is approved for the suite images, so none applies (tests/test_privacy_pins.py).
+        run: python3 -I scripts/release/image_gate.py scan-layout "$RUNNER_TEMP/gate.image.tar" --record "$RUNNER_TEMP/scanned-image.json" --require-denylist
+      - name: Build and push (linux/amd64, linux/arm64; SBOM and max provenance attached by BuildKit)
+        id: build
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a  # v7.3.0
+        with:
+          context: .
+          file: Dockerfile.suite
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            SOURCE_DATE_EPOCH=${{ steps.vars.outputs.sde }}
+            SUITE=${{ matrix.suite }}
+          tags: |
+            ghcr.io/redevops-io/${{ matrix.name }}:${{ steps.vars.outputs.version }}
+            ghcr.io/redevops-io/${{ matrix.name }}:${{ steps.vars.outputs.version }}-${{ steps.vars.outputs.short }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/redevops-io/agentic-os
+            org.opencontainers.image.revision=${{ steps.vars.outputs.commit }}
+            org.opencontainers.image.version=${{ steps.vars.outputs.version }}
+          annotations: |
+            index:org.opencontainers.image.source=https://github.com/redevops-io/agentic-os
+            index:org.opencontainers.image.revision=${{ steps.vars.outputs.commit }}
+            index:org.opencontainers.image.version=${{ steps.vars.outputs.version }}
+          outputs: type=image,push=true,rewrite-timestamp=true
+          provenance: mode=max
+          sbom: true
+      - name: Privacy gate 3 of 3 - the pushed image is the scanned image (before it is signed or announced)
+        run: python3 -I scripts/release/image_gate.py verify-pushed --record "$RUNNER_TEMP/scanned-image.json" --ref "ghcr.io/redevops-io/${NAME}@${{ steps.build.outputs.digest }}"
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6  # v4.1.2
+      - name: Sign by digest (index and every per-architecture manifest)
+        run: cosign sign --yes --recursive "ghcr.io/redevops-io/${NAME}@${{ steps.build.outputs.digest }}"
+      - uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373  # v4.1.1
+        with:
+          subject-name: ghcr.io/redevops-io/${{ matrix.name }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+      - name: Post-condition - the registry holds the built digest, signed and attested by this workflow for the qualified commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          IMG="ghcr.io/redevops-io/${NAME}"
+          DIGEST="${{ steps.build.outputs.digest }}"
+          for t in "${{ steps.vars.outputs.version }}" "${{ steps.vars.outputs.version }}-${{ steps.vars.outputs.short }}"; do
+            pushed="$(docker buildx imagetools inspect "$IMG:$t" --format '{{.Manifest.Digest}}')"
+            [ "$pushed" = "$DIGEST" ] || { echo "::error::$IMG:$t is $pushed but this run built and signed $DIGEST"; exit 1; }
+          done
+          cosign verify "$IMG@$DIGEST" \
+            --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-github-workflow-sha "$QUALIFIED_SHA" \
+            --certificate-github-workflow-repository "$GITHUB_REPOSITORY" > /dev/null
+          # the provenance attestation is registry-side and can lag the push by a moment
+          for i in 1 2 3 4 5 6; do
+            gh attestation verify "oci://$IMG@$DIGEST" --repo "$GITHUB_REPOSITORY" --signer-workflow "${GITHUB_WORKFLOW_REF%@*}" --source-digest "$QUALIFIED_SHA" > /dev/null && ok=1 && break
+            sleep 10
+          done
+          [ "${ok:-0}" = 1 ] || { echo "::error::no valid provenance attestation for $IMG@$DIGEST at $QUALIFIED_SHA"; exit 1; }
+      # A new GHCR package's visibility is GitHub's choice, and this workflow never changes it. The README promises that anyone can pull
+      # the suite images without an account, so the run fails unless an anonymous client (no credentials, no config files) can read the
+      # pushed digest. The owner then makes the package public; nobody pins a digest that is not pullable.
+      - name: Post-condition - anyone can pull the image without credentials
+        run: |
+          REPO="redevops-io/${NAME}"
+          DIGEST="${{ steps.build.outputs.digest }}"
+          anon() { env -i PATH="$PATH" curl -q -sS --max-time 30 "$@"; }      # -q and env -i: no .curlrc, .netrc or token from this job
+          tok="$(anon "https://ghcr.io/token?service=ghcr.io&scope=repository:${REPO}:pull" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("token", ""))' || true)"
+          code="$(anon -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${tok}" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+            "https://ghcr.io/v2/${REPO}/manifests/${DIGEST}" || true)"
+          if [ "$code" != 200 ]; then
+            echo "- **ghcr.io/${REPO} is not anonymously pullable** (HTTP ${code:-none}): the package is not public. The owner must make it public before any digest is pinned in deploy/apps." >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::ghcr.io/${REPO}@${DIGEST} is not pullable without credentials (HTTP ${code:-none}); the package is not public"
+            exit 1
+          fi
+          echo "- anonymous pull of \`ghcr.io/${REPO}@${DIGEST}\`: ok" >> "$GITHUB_STEP_SUMMARY"
+      - name: Vulnerability scan report (information for the release record, read by a person)
+        continue-on-error: true
+        run: |
+          docker run --rm -v "$PWD:/out" aquasec/trivy:0.76.2 image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+            --format json --output "/out/trivy-${NAME}.json" "ghcr.io/redevops-io/${NAME}@${{ steps.build.outputs.digest }}" || true
+      - name: Release record
+        run: |
+          {
+            echo "### ${NAME} ${{ steps.vars.outputs.version }}"
+            echo "- index digest: \`${{ steps.build.outputs.digest }}\`"
+            echo "- source: \`${{ steps.vars.outputs.commit }}\` (tag ${REF})"
+            echo "- reference by digest: \`ghcr.io/redevops-io/${NAME}@${{ steps.build.outputs.digest }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: trivy-${{ matrix.name }}
+          path: trivy-${{ matrix.name }}.json
+          if-no-files-found: warn

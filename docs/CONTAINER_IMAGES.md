@@ -1,6 +1,6 @@
 # Running the published container images
 
-Two images are published for each release, for `linux/amd64` and `linux/arm64`:
+Two images are published for each release, for `linux/amd64` and `linux/arm64` (the community suite images are below):
 
 | Image | What it runs | Port in the container |
 |---|---|---|
@@ -163,3 +163,42 @@ docker logs projects        # the one-time sign-in link, valid for 300 s
   `AGENT_GATEWAY_AUDIT_PATH=/state/gateway-audit.jsonl`. With these the server started under `production`.
 * Behind your own authentication instead of the one-time link: `AGENTIC_OS_LOCAL_CAPABILITY=off`, as described in
   [UPGRADING.md](UPGRADING.md#self-hosted-projects-server-agentic-os-projects-from-04).
+
+## The community suite images (`rails-suite-<suite>`)
+
+One image per domain suite of `agentic_os/suites.py`, built by `Dockerfile.suite` from this repository and its public dependencies
+only (the kernel from the checkout, then only the chosen suite's apps), published for `linux/amd64` and `linux/arm64` by
+`.github/workflows/oci-suite-release.yml` from a release tag, signed keyless and attested like the two images above:
+
+| Image | Suite apps | Cores they act through |
+|---|---|---|
+| `ghcr.io/redevops-io/rails-suite-revenue` | agentic-crm, outreach-engine, market-radar, growth-assistant | ERPNext, Twenty, changedetection, Listmonk, Postiz |
+| `ghcr.io/redevops-io/rails-suite-intelligence` | control-tower, growth-engine, market-radar | Metabase, Umami, changedetection |
+| `ghcr.io/redevops-io/rails-suite-finance` | billing, books | Lago, ERPNext |
+| `ghcr.io/redevops-io/rails-suite-customer-success` | support, guide, lifecycle | Chatwoot, Listmonk |
+| `ghcr.io/redevops-io/rails-suite-content` | social-autopilot, growth-assistant | Postiz, ERPNext, Listmonk |
+| `ghcr.io/redevops-io/rails-suite-security-compliance` | compliance, agentic-privacy, edge-sentinel | none required (CrowdSec, OpenSCAP optional) |
+
+Each serves its apps on port 8300 (`/health`, `/suite`, `/m/<app>/capabilities`, `/m/<app>/invoke`). It exits at start unless
+`AGENTIC_OS_PROFILE` and `AGENTIC_OS_PERMISSIONS` (`1` after `agentic-os permissions init`, or `off`) are set, and `/invoke` answers 503
+until `AGENTIC_OS_CONTROL_TOKEN` is set (send it as `Authorization: Bearer <token>`). The cores' addresses and keys are the apps' own
+settings (`TWENTY_URL`, `TWENTY_API_KEY`, `LAGO_API_URL`, `LAGO_API_KEY`, ...); `deploy/apps` runs every suite next to its cores.
+
+```sh
+docker build -f Dockerfile.suite --build-arg SUITE=finance -t rails-suite-finance .      # or pull the published image
+docker run --rm -p 127.0.0.1:8303:8300 -e AGENTIC_OS_PROFILE=development -e AGENTIC_OS_PERMISSIONS=off \
+  -e AGENTIC_OS_CONTROL_TOKEN="$(openssl rand -hex 24)" rails-suite-finance
+```
+
+`apps/video-ad` is in no suite: it needs a video engine that is not public. Before every build, `scripts/check_suite_public.py`
+checks statically that each suite composes only public code. It reads `Dockerfile.suite` instruction by instruction:
+- the base is the pinned base of `Dockerfile`
+- `COPY --from` names only the file's own stages, and `RUN` mounts only caches
+- nothing downloads (no `ADD`, URL, `curl` or `wget`)
+- pip installs only the checkout, without extras, plus `uvicorn`
+- apps import only the standard library and listed public modules, including through literal `importlib.import_module`/`__import__`
+
+With `--deploy` it also checks every file under `deploy/apps`, for images, build contexts, registry logins and repository names.
+It is a lint of the files as written, not a substitute for review. The release workflow also scans the built layers. After
+publishing, the workflow fails unless an anonymous client can pull the pushed digest. It never changes a package's visibility: a new
+package that GitHub created private must be made public by the owner before its digest is pinned in `deploy/apps`.
