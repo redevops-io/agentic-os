@@ -15,6 +15,7 @@ import json
 import os
 import stat
 import threading
+import weakref
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -123,7 +124,7 @@ def desk(tmp_path, clean_env, creds):
     clean_env.setenv("AGENTIC_OS_USER_CONTEXT_DIR", str(tmp_path / "context"))
     clean_env.setenv("AGENTIC_OS_LOCAL_AGENTS_DIR", str(tmp_path / "agents"))       # the installed desktop app's sidecar (installation_config.in_desktop)
     clean_env.setattr(ModelEgress, "_listeners", [])
-    clean_env.setattr(ic, "_WATCHED", {})
+    clean_env.setattr(ic, "_WATCHED", weakref.WeakValueDictionary())
     eg = ModelEgress(tmp_path / "context", credentials=creds)
     cfg = ic.for_desktop(egress=eg)
     return eg, cfg
@@ -695,7 +696,7 @@ def world(tmp_path, monkeypatch, creds, clean_env):
     monkeypatch.setattr(pa, "_SIDEKICK", None)
     monkeypatch.setattr(pa, "_SIDEKICK_TRIED", False)
     monkeypatch.setattr(ModelEgress, "_listeners", [])
-    monkeypatch.setattr(ic, "_WATCHED", {})
+    monkeypatch.setattr(ic, "_WATCHED", weakref.WeakValueDictionary())
     from tests._desktop_world import DesktopWorld
     return DesktopWorld(tmp_path, monkeypatch, apps=True)
 
@@ -1054,3 +1055,22 @@ def test_a_chosen_manifest_that_holds_a_key_as_text_is_left_alone_and_the_words_
     out = cfg.import_manifest(text=json.dumps(doc))
     assert out["connections"][0]["connected"] is True and out["manifest_deleted"] is False
     assert "delete it" in out["words"] and APP_KEY not in json.dumps(out)
+
+
+_WATCHED_KIND = type(ic._WATCHED)                                   # the module's own registry, before any fixture replaces it
+
+
+def test_a_watched_config_does_not_keep_its_server_alive(desk, tmp_path, monkeypatch):
+    """CI (pytest at 63453900): every desktop create_app registered its config in a module-level dict, so no test server's stores, and
+    their open files, were ever released; the suite ran out of file descriptors (select() on a descriptor above 1024). The registry
+    now holds a config only while its server does."""
+    import gc
+    eg, _ = desk
+    monkeypatch.setattr(ic, "_WATCHED", _WATCHED_KIND())
+    cfg = ic.InstallationConfig(egress=eg, state_dir=str(tmp_path / "state2"))
+    ic.watch(cfg)
+    assert list(ic._WATCHED.values()) == [cfg]
+    held = weakref.ref(cfg)
+    del cfg
+    gc.collect()
+    assert held() is None and list(ic._WATCHED.values()) == []

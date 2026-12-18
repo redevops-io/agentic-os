@@ -36,6 +36,7 @@ import re
 import stat
 import threading
 import time
+import weakref
 import hashlib
 import logging
 from dataclasses import dataclass, field
@@ -591,7 +592,9 @@ def for_desktop(*, connections: Any = None, egress: Optional[ModelEgress] = None
     return InstallationConfig(egress=egress, state_dir=default_state_dir(), connections=connections)
 
 
-_WATCHED: Dict[str, InstallationConfig] = {}
+# Weakly held: a config lives as long as the server that mounted it (its routes keep it); a registry entry alone never keeps a server's
+# stores (and their open files) alive after the server is gone.
+_WATCHED: "weakref.WeakValueDictionary[str, InstallationConfig]" = weakref.WeakValueDictionary()
 
 
 def watch(cfg: InstallationConfig) -> None:
@@ -604,7 +607,7 @@ def on_models_changed(egress: ModelEgress) -> None:
     """Called by agentic_os/model_egress.py after EVERY authorize and revoke, in whichever process made it: rewrite the suite environment file
     recorded for these models (or remove it when it cannot be rewritten). Raises when that failed, so that the change's caller logs and audits it."""
     models_dir = os.path.abspath(str(egress.dir))
-    configs = [c for c in _WATCHED.values() if os.path.abspath(str(c.egress.dir)) == models_dir]
+    configs = [c for c in list(_WATCHED.values()) if os.path.abspath(str(c.egress.dir)) == models_dir]
     if not configs:
         try:
             state = default_state_dir()
