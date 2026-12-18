@@ -18,8 +18,13 @@ Windows and `~/.local/share/io.redevops.agentic-apps/context` on Linux. `<state 
 both inside its container.
 
 `GET /api/installation-config` (and the sidecar's `config` command) returns one view over the three files, `aos.installation-config/v1`. That view
-includes the credential store's state, the endpoints, the endpoint each role uses, the connected apps with their addresses, the linked services and
-the generated environment's path. It never includes a key.
+includes the credential store's state, the endpoints, the endpoint each role uses (`models.roles`, the endpoint id per role, and
+`models.role_models`, the address, model and boundary per role), the connected apps with their addresses, the linked services and the generated
+environment's path. It never includes a key. The `apps` role names only an endpoint the person gave that role; an endpoint with no role is never
+used for the suite.
+
+An agent connected through the agent gateway sees the models and apps by state only (`projects.get_status`): counts and `ok`/`warn`, never an
+address, a model id or an endpoint id. The `/api/installation-config` routes answer the person's own session only.
 
 ## The credential store (every desktop build)
 
@@ -47,11 +52,20 @@ An endpoint is a base address, a model and (if the server needs one) a key. Manu
   (`Name=http://127.0.0.1:9000;...`, loopback only) replaces the list.
 - **List models** reads `GET <address>/v1/models` for any address, with an optional key. The key is used for that one request and kept nowhere.
 - **Test** sends one fixed one-line prompt and reports in plain words whether a model answered.
+- **Save tests first.** Saving an endpoint (`POST /api/model-egress`, the `model` command's `authorize` op) lists its models with `GET /v1/models`
+  and, when a role that answers questions or plans is named, sends the one-line test prompt. The result is returned as `check` and shown. A failing
+  endpoint is refused with `test_failed` and the words of what failed, unless the request carries `"save_anyway": true` (the screens' "Save
+  anyway" button).
+- **Listing an outside address** asks it only after the person confirmed it (`"allow_external": true`); a typed outside address is otherwise
+  refused with `external_not_allowed` before any request leaves.
 - **What may be sent** to an endpoint is named per category: the question, entries from Your context, passages from registered documents, and records
   and figures from your applications (`app_state`).
 - **Roles** (optional) say who uses the endpoint. `sidekick` answers questions and needs the question category. `apps` is used by your governed apps
-  and the suite's services and needs `app_state`. `planner` plans missions and needs the question category. With several endpoints, the one that
-  names a role is used for it. With no roles named, the endpoint inside your network answers first, as before.
+  and the suite's services and needs `app_state`. `planner` plans missions and needs the question category. Roles restrict: an endpoint that
+  names roles is used only for those roles. An endpoint with no roles named may answer Sidekick and plan, inside your network first, as
+  before; the suite and the governed apps use only an endpoint that names `apps`.
+- **A changed boundary needs consent again.** When an endpoint saved as inside your network no longer resolves as inside (for example a host
+  removed from `REDEVOPS_LLM_IN_BOUNDARY_HOSTS`), it is not used until the person confirms it again (`needs_consent`).
 - **Inside or outside your network** is checked, never taken from what was typed. Inside means loopback, RFC 1918, link-local and unique-local
   IPv6 (fc00::/7), `localhost`, `.local`, `.internal` and `.svc` names, and hosts listed in `REDEVOPS_LLM_IN_BOUNDARY_HOSTS`. Documentation
   addresses (TEST-NET), benchmarking, CGNAT, reserved and public addresses are outside. An outside endpoint needs a separate, explicit
@@ -64,20 +78,35 @@ kept only if the app accepted it. The record keeps the non-secret address; the k
 
 ## The suite's services: one set of names
 
-Services the desktop app does not run in its own process (the suite servers, context-runtime, agents) read the model from their environment. The
-canonical names are listed below. Every reader takes the canonical name first, then the older aliases:
+Services the desktop app does not run in its own process (the suite servers, context-runtime, agents) read the model from their environment,
+under four canonical names (`agentic_os/llm_env.py`):
 
-| Canonical | Older aliases still read (and written) |
+| Name | Value |
 |---|---|
-| `REDEVOPS_LLM_BASE_URL` | `SIDEKICK_MODEL_BASE_URL`, `RDO_LLM_BASE_URL`, `MISSION_PLANNER_BASE_URL`, `OPENAI_BASE_URL`, `CHAT_LLM_BASE_URL` |
-| `REDEVOPS_LLM_MODEL` | `SIDEKICK_MODEL_NAME`, `RDO_LLM_MODEL`, `MISSION_PLANNER_MODEL`, `CHAT_LLM_MODEL` |
-| `REDEVOPS_LLM_API_KEY` | `OPENAI_API_KEY`, `REDEVOPS_LLM_KEY`, `SIDEKICK_MODEL_API_KEY`, `RDO_LLM_API_KEY`, `MISSION_PLANNER_API_KEY`, `AGENT_LLM_KEY`, `CR_UPSTREAM_API_KEY` |
-| `REDEVOPS_LLM_ALLOW_EXTERNAL` | none. It is the base address of an outside endpoint that the person explicitly allowed for their apps' records; a governed app uses an outside endpoint only when this names exactly that address |
+| `REDEVOPS_LLM_BASE_URL` | the OpenAI-compatible API base **with** its `/v1` (`http://127.0.0.1:8000/v1`): a client calls `<base>/chat/completions` |
+| `REDEVOPS_LLM_MODEL` | the model id |
+| `REDEVOPS_LLM_API_KEY` | the key; unset for a keyless local server |
+| `REDEVOPS_LLM_ALLOW_EXTERNAL` | the base address of an outside endpoint the person explicitly allowed for their apps' records; a governed app uses an outside endpoint only when this names exactly that address |
+
+A key is taken only from the family of its address: with `REDEVOPS_LLM_BASE_URL`, the key is `REDEVOPS_LLM_API_KEY`, then `OPENAI_API_KEY` (the
+governed apps' key before the canonical name existed). The other products keep their own names, read only by their own readers and never paired
+with this family: `SIDEKICK_MODEL_*` (the hosted Sidekick), `RDO_LLM_*` (the mission bootstrap) and `MISSION_PLANNER_*` (the planner). A hosted
+deployment configured with those names behaves as before; `REDEVOPS_LLM_BASE_URL` does not override them.
+
+The launcher passes the canonical address, model and key to the services it starts, but never `REDEVOPS_LLM_ALLOW_EXTERNAL`, `OPENAI_BASE_URL` or
+`CHAT_LLM_*` from the shell it was started from: consent to an outside endpoint is given in Settings › Models only.
 
 **The generated environment.** `POST /api/installation-config/suite-env {"path": "/abs/suite/model.env"}`, or the `config` command's `suite_env`
-op, writes the file. It is written all-or-nothing, mode 0600, into a folder only you can write. It holds the canonical names and every alias, from
-the endpoint the `apps` role uses. Once a path is recorded, every authorization or revocation rewrites the file. When no endpoint is allowed for
-your apps' records, the values are empty and the services run without a model. Compose reads it with:
+op, writes the file. The file must be named `model.env`, in a folder only you can write (on Windows, a folder whose ACL gives no one else access),
+and not a link. A `model.env` this app did not write (it starts with a generated header) is never replaced. The file is written all-or-nothing,
+mode 0600. It holds the canonical names that have a value, from the endpoint that names the `apps` role: no older alias and no empty value, so it
+never blanks a key another `env_file` provides. A service that reads an older name maps it in its own compose file.
+
+Once a path is recorded, every authorization or revocation rewrites the file, also when the change is made by another process of the app (the
+`model` command, the browser UI). When the rewrite fails (for example after a revocation), the file is removed rather than left with the revoked
+endpoint, and the failure is recorded (`suite_env.error`) and audited. When no endpoint names the `apps` role, the file holds only its header and the
+services run without a model. `DELETE /api/installation-config/suite-env`, or the `config` command's `suite_env_forget` op, stops the rewrites and
+deletes the file. Compose reads it with:
 
 ```yaml
 services:
@@ -94,21 +123,25 @@ for it, and a model choice changes rarely.
 schema). `POST /api/installation-config/import {"path": ...}`, or the `config` command's `import_manifest` op, imports it. Every service becomes a
 linked service. A service that carries credentials is connected through "Connect & verify": checked with the app, kept only if it accepted them.
 When the manifest names `env_dir`, the generated environment is written there. The manifest must be a regular file of your user that nobody else
-can write.
+can write. A manifest that carried keys is deleted once every app accepted them (`manifest_deleted` in the answer); when one did not, it is kept and
+the answer says so, so the person can fix it and import again.
 
 ## Governed apps, Sidekick and the mission planner
 
 - **Governed apps** (`agentic_os/app/llm_settings.py`, `llm.py`) take their model from these sources, first match wins:
   1. the settings file named by `REDEVOPS_LLM_SETTINGS_FILE`;
-  2. the environment (canonical names, then aliases);
-  3. in the installed desktop app, the endpoint the person allowed for their apps. Its key is read from the credential store at the moment of use.
+  2. in the installed desktop app, the endpoint that names the `apps` role. The choice in Settings › Models wins over the shell the app was started
+     from. Its key is read from the credential store at the moment of use;
+  3. the environment (the canonical names). In the installed app `REDEVOPS_LLM_ALLOW_EXTERNAL` from the shell is ignored.
 
-  An outside endpoint is used only with the person's explicit consent for that endpoint, and `REDEVOPS_PRIVACY_MODE=strict_private` still
-  refuses it.
-- **Sidekick** in the installed app asks only an endpoint authorized for the question. A hosted deployment reads `SIDEKICK_MODEL_*` first, then
-  the canonical names.
-- **The mission planner** reads `MISSION_PLANNER_*` first, then the canonical names, then (in the installed app) the endpoint allowed for the
-  `planner` role. That last path goes through the egress audit.
+  Settings are read once per call, so one request never mixes one endpoint's address with another's key. An endpoint from the installation is
+  sent at most what the person allowed it (its categories set the ceiling, so `SECRET` data never goes to it), and every send is audited in the
+  egress audit. An outside endpoint is used only with the person's explicit consent for that endpoint, and
+  `REDEVOPS_PRIVACY_MODE=strict_private` still refuses it.
+- **Sidekick** in the installed app asks only an endpoint authorized for the question and the `sidekick` role (or no role). A hosted deployment
+  reads `SIDEKICK_MODEL_*`, as before. The model client never follows a redirect, so a key is never sent to a second address.
+- **The mission planner** reads `MISSION_PLANNER_*`, as before; in the installed app, without those, it uses the endpoint allowed for the `planner`
+  role. That path goes through the egress audit.
 
 ## The `model` and `config` commands
 

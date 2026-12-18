@@ -5,6 +5,7 @@ services, and the three changes the browser makes besides the model and app scre
     POST   /api/installation-config/linked                {id, url, label?}: link a suite service at an address
     DELETE /api/installation-config/linked/{service_id}   forget it
     POST   /api/installation-config/suite-env             {path?}: write the suite's generated model environment (and remember where)
+    DELETE /api/installation-config/suite-env             stop writing it, and delete the file this app wrote
     POST   /api/installation-config/import                {path}: import the suite's connection manifest (workstream A's bootstrap)
 
 Behind the desktop gate only, like "Your context": every route needs the person's own session (``require_local_person``) and every change is
@@ -28,6 +29,7 @@ ROUTES: Dict[str, str] = {
     "POST /api/installation-config/linked": "installation_config.link",
     "DELETE /api/installation-config/linked/{service_id}": "installation_config.unlink",
     "POST /api/installation-config/suite-env": "installation_config.suite_env",
+    "DELETE /api/installation-config/suite-env": "installation_config.suite_env_forget",
     "POST /api/installation-config/import": "installation_config.import_manifest",
 }
 
@@ -72,6 +74,11 @@ def mount(app: Any, *, config: Any) -> Dict[str, RoutePolicy]:
         except ContextError as e:
             raise _err(e) from None
         return {"written": written, **config.status()}
+
+    @app.delete("/api/installation-config/suite-env")
+    def _suite_env_forget(request: Request) -> Dict[str, Any]:
+        require_local_person(request)
+        return {"forgotten": config.forget_suite_env(), **config.status()}
 
     @app.post("/api/installation-config/import")
     def _import(request: Request, body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:

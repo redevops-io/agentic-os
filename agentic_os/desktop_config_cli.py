@@ -1,4 +1,4 @@
-"""``redevops-sidecar config``: the launcher's Apps view (every desktop build) reads and changes the installation's configuration.
+"""``redevops-sidecar config``: the launcher's Apps view reads and changes the installation's configuration.
 
 Same shape as the ``model`` command (agentic_os/desktop_model_cli.py): the launcher starts this command once per action and writes ONE JSON
 request line on its stdin; nothing travels on the command line, so neither an app's key nor the credential store's master key is ever in argv,
@@ -7,7 +7,7 @@ the environment, a file or a log. The answer is one JSON object on stdout.
 Request (one line, at most :data:`MAX_REQUEST` bytes)::
 
     {"credentials_key": "<base64url>", "credentials_store": "...",      # as for `model` (agentic_os/desktop_credentials.py)
-     "op": "status" | "link" | "unlink" | "connect" | "disconnect" | "check" | "import_manifest" | "suite_env",
+     "op": "status" | "link" | "unlink" | "connect" | "disconnect" | "check" | "import_manifest" | "suite_env" | "suite_env_forget",
      ...the op's fields}
 
     status           -> {"ok": true, "schema": "aos.installation-config/v1", "credentials", "models", "connections", "linked_services", "suite_env"}
@@ -18,6 +18,7 @@ Request (one line, at most :data:`MAX_REQUEST` bytes)::
     check            {provider}                  -> status + {"outcome": ...}
     import_manifest  {path}                      -> status + {"imported": {linked, connections, refused, suite_env}}
     suite_env        {path?}                     -> status + {"written": {path, written_at, model, words}}
+    suite_env_forget {}                          -> status + {"forgotten": {forgotten, removed, words}}  (stops the rewrites, deletes the file)
 
 A refusal is ``{"ok": false, "error": code, "words": "..."}``. Every rule is the one the browser goes through (agentic_os/app_connections.py,
 agentic_os/installation_config.py): a connection is checked with the app itself and kept only if it accepted it. No key is ever printed.
@@ -33,7 +34,7 @@ from agentic_os import desktop_credentials
 from agentic_os.user_context.model import ContextError
 
 MAX_REQUEST = 256 * 1024
-OPS = ("status", "link", "unlink", "connect", "disconnect", "check", "import_manifest", "suite_env")
+OPS = ("status", "link", "unlink", "connect", "disconnect", "check", "import_manifest", "suite_env", "suite_env_forget")
 
 
 def _config(connections: Any = None, config: Any = None):
@@ -86,6 +87,9 @@ def handle(req: Dict[str, Any], *, config: Any = None, credentials: Optional[des
         if op == "suite_env":
             written = cfg.write_suite_env(req.get("path") or None)
             return {**cfg.status(), "written": written}
+        if op == "suite_env_forget":
+            forgotten = cfg.forget_suite_env()
+            return {**cfg.status(), "forgotten": forgotten}
     except ContextError as e:
         return {"ok": False, "error": e.code, "words": e.message}
     except desktop_credentials.CredentialsUnavailable as e:

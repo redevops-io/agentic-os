@@ -41,7 +41,7 @@ class Fake:
 
     def __init__(self, body=None, status=200, need_key=""):
         self.body = {"object": "list", "data": [{"id": "fake-a", "object": "model"}, {"id": "fake-b", "object": "model"}]} if body is None else body
-        self.status, self.need_key, self.seen = status, need_key, []
+        self.status, self.need_key, self.seen, self.posts = status, need_key, [], []
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -54,6 +54,13 @@ class Fake:
                     return self._raw(401, b'{"error":"no"}')
                 raw = outer.body if isinstance(outer.body, bytes) else json.dumps(outer.body).encode()
                 self._raw(outer.status, raw)
+
+            def do_POST(self):                  # the short chat request Save makes before it keeps an endpoint
+                self.rfile.read(int(self.headers.get("content-length") or 0))
+                outer.posts.append((self.path, self.headers.get("Authorization", "")))
+                if outer.need_key and self.headers.get("Authorization") != "Bearer " + outer.need_key:
+                    return self._raw(401, b'{"error":"no"}')
+                self._raw(200, json.dumps({"choices": [{"message": {"role": "assistant", "content": "ready"}}]}).encode())
 
             def _raw(self, code, raw):
                 self.send_response(code)

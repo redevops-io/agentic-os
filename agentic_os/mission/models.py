@@ -44,24 +44,17 @@ class OpenAICompatModel:
 
     @classmethod
     def from_env(cls, transport: Transport | None = None) -> "OpenAICompatModel | ThinkModelOverEgress | None":
-        """The planner's model: ``MISSION_PLANNER_*`` (unchanged), else the canonical ``REDEVOPS_LLM_*`` names (agentic_os/llm_env.py), else
-        in the installed desktop app the endpoint the person allowed for mission planning (role ``planner``, agentic_os/model_egress.py),
-        through the egress audit. None: the offline template planner."""
+        """The planner's model: ``MISSION_PLANNER_*`` (unchanged; no other variable starts a planner model), else, in the installed desktop
+        app only, the endpoint the person allowed for mission planning (it names the role ``planner``, or no role; agentic_os/model_egress.py),
+        through the egress decision and audit. None: the offline template planner."""
         base = os.environ.get("MISSION_PLANNER_BASE_URL")
-        thinking = os.environ.get("MISSION_PLANNER_THINKING", "1") != "0"
         if base:
             return cls(base, os.environ.get("MISSION_PLANNER_MODEL", "Qwen3-Coder-Next-NVFP4"), api_key=os.environ.get("MISSION_PLANNER_API_KEY"),
-                       thinking=thinking, transport=transport)
-        from agentic_os import llm_env
-        from agentic_os.model_egress import normalize_base
-        canonical = (os.environ.get(llm_env.BASE_URL) or "").strip()
-        if canonical:
-            m = llm_env.read()
-            return cls(normalize_base(canonical) + "/v1", m.model or "Qwen3-Coder-Next-NVFP4", api_key=m.api_key or None, thinking=thinking,
-                       transport=transport)
+                       thinking=os.environ.get("MISSION_PLANNER_THINKING", "1") != "0", transport=transport)
         if transport is not None:
             return None                                     # a test's transport is for an env-configured endpoint only
-        return ThinkModelOverEgress.for_planner()
+        from agentic_os.installation_config import in_desktop
+        return ThinkModelOverEgress.for_planner() if in_desktop() else None
 
 
 class ThinkModelOverEgress:

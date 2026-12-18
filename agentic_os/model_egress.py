@@ -329,8 +329,10 @@ class ModelEgress:
 
     def _notify(self) -> None:
         """Tell every listener. A listener's failure never undoes the change, but it is never silent either: it is logged (its kind, never a
-        value) and audited, so that a file a listener keeps (the suite's model.env) cannot quietly fall behind."""
-        for fn in list(type(self)._listeners):
+        value) and audited, so that a file a listener keeps (the suite's model.env) cannot quietly fall behind. The suite's generated
+        environment (agentic_os/installation_config.py) is always told, in every process, whether or not anything registered a listener."""
+        from agentic_os.installation_config import on_models_changed
+        for fn in [on_models_changed] + [f for f in type(self)._listeners if f is not on_models_changed]:
             try:
                 fn(self)
             except Exception as e:                                  # noqa: BLE001
@@ -457,6 +459,35 @@ class ModelEgress:
             raise ContextError("external_not_allowed", "That address is outside your trust boundary. Confirm that it may be asked (the same "
                                                        "confirmation as for authorizing it), then list its models.")
         return list_models(u, k, timeout=timeout)
+
+    def check_before_save(self, url: Any, *, model: str = "", key: Any = None, key_env: str = "", keep_key: bool = False,
+                          allow_external: bool = False, timeout: float = 15.0) -> Dict[str, Any]:
+        """What Save does before it keeps an endpoint: ask the address for its models (``GET /v1/models``) and, when a model is named (every role
+        chats with it), make one short chat request to it. ``{"ok", "words", "models": {...}, "chat": {...} | None}``; nothing is kept and
+        nothing the server says is shown back but the model ids. The key is the one typed, else the one kept for this address and model
+        (``keep_key``), else the named variable's. Raises ContextError for an address or key that may not be asked at all (as listing does)."""
+        u = _clean_url(url)
+        k = key
+        if not (isinstance(k, str) and k.strip()):
+            k = ""
+            if keep_key:
+                old = next((r for r in self.list() if r.url == u and r.model == str(model or "") and r.key_stored), None)
+                k = (self._key_for(old) or "") if old is not None else ""
+            elif key_env:
+                env = os.environ if self._environ is None else self._environ
+                k = env.get(str(key_env), "") if _KEY_ENV.match(str(key_env)) else ""
+        listed = self.list_models(url=u, key=k, allow_external=allow_external, timeout=timeout)
+        chat = probe_chat(u, str(model), k, timeout=timeout) if model else None
+        if not listed.get("ok"):
+            words = "The address did not answer like a model server: " + listed["words"]
+        elif chat is not None and not chat["ok"]:
+            words = "The model list answered, but the model did not: " + chat["words"]
+        elif model and listed.get("models") and model not in listed["models"]:
+            words = f"The model answered, though the server does not list {model!r}." if chat else f"The server does not list {model!r}."
+        else:
+            words = "The model answered." if chat else listed["words"]
+        ok = bool(listed.get("ok")) and (chat is None or bool(chat["ok"]))
+        return {"ok": ok, "words": words, "models": listed, "chat": chat}
 
     def environment(self) -> List[Dict[str, str]]:
         env = os.environ if self._environ is None else self._environ

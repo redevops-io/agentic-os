@@ -1,37 +1,36 @@
-"""One set of names for the model a process uses, with the older names still read.
+"""The canonical names of the model a suite service uses, and the environment the desktop app generates for the suite.
 
-Every part of the suite used its own variables for the same three things (an OpenAI-compatible base address, a model name and a key):
-``REDEVOPS_LLM_*`` and ``OPENAI_API_KEY`` (governed apps), ``SIDEKICK_MODEL_*`` (hosted Sidekick), ``RDO_LLM_*`` (mission bootstrap),
-``MISSION_PLANNER_*`` (the planner), ``REDEVOPS_LLM_KEY`` / ``CR_UPSTREAM_API_KEY`` (context-runtime), ``AGENT_LLM_KEY`` (agents),
-``CHAT_LLM_*`` (growth assistant). The canonical names are:
+The suite's services (governed apps started by the desktop app, context-runtime, agents) are told which model to use through four names:
 
-    REDEVOPS_LLM_BASE_URL       the OpenAI-compatible base address (``http://127.0.0.1:8000`` or ``.../v1``: both are accepted)
+    REDEVOPS_LLM_BASE_URL       the OpenAI-compatible API base, WITH its ``/v1`` (``http://127.0.0.1:8000/v1``), as the governed apps' transport
+                                and the OpenAI SDKs expect it (the chat path follows the base)
     REDEVOPS_LLM_MODEL          the model id
-    REDEVOPS_LLM_API_KEY        the key ("" or unset: a keyless local server)
-    REDEVOPS_LLM_ALLOW_EXTERNAL the base address of an endpoint OUTSIDE the person's network that they explicitly allowed for their
-                                apps' records (``agentic_os/model_egress.py`` authorization with ``allow_external`` and ``app_state``);
-                                a governed app uses an outside endpoint only when this names exactly it
+    REDEVOPS_LLM_API_KEY        the key (unset: a keyless local server)
+    REDEVOPS_LLM_ALLOW_EXTERNAL the base address of an endpoint OUTSIDE the person's network that they explicitly allowed for their apps'
+                                records (``agentic_os/model_egress.py`` authorization with ``allow_external`` and ``app_state``); a governed
+                                app uses an outside endpoint only when this names exactly it
 
-A reader takes the canonical name first, then the aliases in the order below. The generated environment of the suite
-(:func:`suite_environment`, written by ``agentic_os/installation_config.py``) sets the canonical names AND every alias, so a service
-that still reads an older name gets the same value.
+A key is taken only from the same family of names as the address: ``REDEVOPS_LLM_API_KEY``, then ``OPENAI_API_KEY`` (the governed apps' key
+before the canonical name existed, as before). The other products' own names (``SIDEKICK_MODEL_*`` for the hosted Sidekick, ``RDO_LLM_*`` for
+the mission bootstrap, ``MISSION_PLANNER_*`` for the planner) are read only by their own readers, never paired with this family: an address of
+one family never travels with a key of another.
+
+:func:`suite_environment` is what the desktop app writes into the suite's ``model.env`` (agentic_os/installation_config.py): the canonical
+names only, and only the ones that have a value, so that the file never blanks a key another ``env_file`` provides. A service that reads an
+older name maps it in its own compose file.
 """
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, Mapping, Optional, Tuple
 
 BASE_URL = "REDEVOPS_LLM_BASE_URL"
 MODEL = "REDEVOPS_LLM_MODEL"
 API_KEY = "REDEVOPS_LLM_API_KEY"
 ALLOW_EXTERNAL = "REDEVOPS_LLM_ALLOW_EXTERNAL"
-
-#: Older names, read after the canonical one, in this order.
-BASE_URL_ALIASES: Tuple[str, ...] = ("SIDEKICK_MODEL_BASE_URL", "RDO_LLM_BASE_URL", "MISSION_PLANNER_BASE_URL", "OPENAI_BASE_URL", "CHAT_LLM_BASE_URL")
-MODEL_ALIASES: Tuple[str, ...] = ("SIDEKICK_MODEL_NAME", "RDO_LLM_MODEL", "MISSION_PLANNER_MODEL", "CHAT_LLM_MODEL")
-API_KEY_ALIASES: Tuple[str, ...] = ("OPENAI_API_KEY", "REDEVOPS_LLM_KEY", "SIDEKICK_MODEL_API_KEY", "RDO_LLM_API_KEY", "MISSION_PLANNER_API_KEY",
-                                    "AGENT_LLM_KEY", "CR_UPSTREAM_API_KEY")
+#: The governed apps' key before the canonical name existed: read after ``REDEVOPS_LLM_API_KEY``, for ``REDEVOPS_LLM_BASE_URL`` only.
+KEY_FALLBACK = "OPENAI_API_KEY"
 #: The placeholder some deployments put in a key variable for a keyless server: never sent as a key.
 NO_KEY_PLACEHOLDERS = ("", "EMPTY", "none", "None", "-")
 
@@ -40,9 +39,8 @@ NO_KEY_PLACEHOLDERS = ("", "EMPTY", "none", "None", "-")
 class ModelEnv:
     base_url: str = ""
     model: str = ""
-    api_key: str = ""
+    api_key: str = field(default="", repr=False)
     allow_external: str = ""
-    base_url_from: str = ""            # which variable gave the address ("" = none)
     api_key_from: str = ""             # which variable gave the key (the name only, never the value)
 
     @property
@@ -50,66 +48,49 @@ class ModelEnv:
         return bool(self.base_url)
 
 
-#: Every name :func:`read` looks at, spelled out (scripts/generate_sidecar_env_names.py finds the names a loop reads this way, so the
-#: desktop launcher passes them to the sidecar).
-_READ_NAMES = ("REDEVOPS_LLM_BASE_URL", "REDEVOPS_LLM_MODEL", "REDEVOPS_LLM_API_KEY", "REDEVOPS_LLM_ALLOW_EXTERNAL",
-               "SIDEKICK_MODEL_BASE_URL", "RDO_LLM_BASE_URL", "MISSION_PLANNER_BASE_URL", "OPENAI_BASE_URL", "CHAT_LLM_BASE_URL",
-               "SIDEKICK_MODEL_NAME", "RDO_LLM_MODEL", "MISSION_PLANNER_MODEL", "CHAT_LLM_MODEL",
-               "OPENAI_API_KEY", "REDEVOPS_LLM_KEY", "SIDEKICK_MODEL_API_KEY", "RDO_LLM_API_KEY", "MISSION_PLANNER_API_KEY", "AGENT_LLM_KEY",
-               "CR_UPSTREAM_API_KEY")
-
-
-def _values(env: Mapping[str, str]) -> Dict[str, str]:
-    out: Dict[str, str] = {}
-    for n in _READ_NAMES:
-        out[n] = (env.get(n) or "").strip()
-    return out
-
-
-def _first(values: Mapping[str, str], names: Tuple[str, ...]) -> Tuple[str, str]:
-    for n in names:
-        if values.get(n):
-            return values[n], n
-    return "", ""
-
-
-def read(env: Optional[Mapping[str, str]] = None, *, prefer: Tuple[str, ...] = ()) -> ModelEnv:
-    """The model named by ``env`` (the process environment by default): canonical names first, then the aliases. ``prefer``: names a
-    particular reader keeps reading FIRST for compatibility (for example the hosted Sidekick's ``SIDEKICK_MODEL_BASE_URL``)."""
-    e = _values(os.environ if env is None else env)
-
-    def order(canonical: str, aliases: Tuple[str, ...]) -> Tuple[str, ...]:
-        mine = tuple(n for n in prefer if n in aliases or n == canonical)
-        return mine + tuple(n for n in (canonical,) + aliases if n not in mine)
-    base, base_from = _first(e, order(BASE_URL, BASE_URL_ALIASES))
-    model, _ = _first(e, order(MODEL, MODEL_ALIASES))
-    key, key_from = _first(e, order(API_KEY, API_KEY_ALIASES))
+def read(env: Optional[Mapping[str, str]] = None) -> ModelEnv:
+    """The model the canonical names describe in ``env`` (the process environment by default). The key comes from the same family only."""
+    e = os.environ if env is None else env
+    base = (e.get("REDEVOPS_LLM_BASE_URL") or "").strip()
+    model = (e.get("REDEVOPS_LLM_MODEL") or "").strip()
+    key, key_from = "", ""
+    for n in ("REDEVOPS_LLM_API_KEY", "OPENAI_API_KEY"):
+        v = (e.get(n) or "").strip()
+        if v:
+            key, key_from = v, n
+            break
     if key in NO_KEY_PLACEHOLDERS:
-        key = ""
-    return ModelEnv(base_url=base, model=model, api_key=key, allow_external=e.get(ALLOW_EXTERNAL, ""), base_url_from=base_from,
-                    api_key_from=key_from if key else "")
+        key, key_from = "", ""
+    return ModelEnv(base_url=base, model=model, api_key=key, allow_external=(e.get("REDEVOPS_LLM_ALLOW_EXTERNAL") or "").strip(),
+                    api_key_from=key_from)
+
+
+def api_base(url: str) -> str:
+    """The OpenAI-compatible API base of an address, with exactly one ``/v1``: ``http://h:8000`` and ``http://h:8000/v1/`` both give
+    ``http://h:8000/v1``. The stores keep addresses without it (agentic_os/model_egress.py ``normalize_base``)."""
+    from agentic_os.model_egress import normalize_base
+    return normalize_base(url) + "/v1" if (url or "").strip() else ""
 
 
 def suite_environment(*, base_url: str, model: str, api_key: str = "", allow_external: bool = False) -> Dict[str, str]:
-    """The variables a separately started service gets: the canonical names and every alias, all with the same values.
+    """The variables a separately started service gets: the canonical names that have a value (an empty one is left out, so that it never
+    blanks a value another environment file gives). ``base_url`` may be given with or without ``/v1``; it is written with it.
     ``allow_external``: the person allowed this OUTSIDE endpoint for their apps' records; it is then named in ``REDEVOPS_LLM_ALLOW_EXTERNAL``."""
-    out: Dict[str, str] = {BASE_URL: base_url, MODEL: model, API_KEY: api_key}
-    for n in BASE_URL_ALIASES:
-        out[n] = base_url
-    for n in MODEL_ALIASES:
-        out[n] = model
-    for n in API_KEY_ALIASES:
-        out[n] = api_key
-    out[ALLOW_EXTERNAL] = base_url if allow_external else ""
+    base = api_base(base_url)
+    if not base:
+        return {}
+    out: Dict[str, str] = {BASE_URL: base}
+    if model:
+        out[MODEL] = model
+    if api_key:
+        out[API_KEY] = api_key
+    if allow_external:
+        out[ALLOW_EXTERNAL] = base
     return out
 
 
 def all_names() -> Tuple[str, ...]:
-    return _READ_NAMES
+    return (BASE_URL, MODEL, API_KEY, ALLOW_EXTERNAL)
 
 
-assert set(_READ_NAMES) == {BASE_URL, MODEL, API_KEY, ALLOW_EXTERNAL, *BASE_URL_ALIASES, *MODEL_ALIASES, *API_KEY_ALIASES}
-
-
-__all__ = ["ALLOW_EXTERNAL", "API_KEY", "API_KEY_ALIASES", "BASE_URL", "BASE_URL_ALIASES", "MODEL", "MODEL_ALIASES", "ModelEnv", "all_names", "read",
-           "suite_environment"]
+__all__ = ["ALLOW_EXTERNAL", "API_KEY", "BASE_URL", "KEY_FALLBACK", "MODEL", "ModelEnv", "all_names", "api_base", "read", "suite_environment"]

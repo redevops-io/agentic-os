@@ -2096,7 +2096,7 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
 
     class _Projections:
         def projects(self): return prov.projects()
-        def overview(self, pid): return prov.overview(pid or default_pid)
+        def overview(self, pid): return _agent_overview(prov.overview(pid or default_pid))
 
     class _Missions:
         def list(self): return prov.missions(default_pid)
@@ -3044,10 +3044,10 @@ class LiveProjectionProvider(RegisteredProducersProvider):
             # the installed desktop app: the endpoints the person authorized, the one answering questions "In use" (agentic_os/model_egress.py)
             models = list(self.model_view())
         else:
-            from agentic_os import llm_env
-            m = llm_env.read(prefer=("SIDEKICK_MODEL_BASE_URL", "SIDEKICK_MODEL_NAME"))
-            if m.base_url and m.model:
-                models.append({"name": m.model, "role": "primary", "state": "mut"})          # configured by the operator, not probed
+            # a hosted deployment, as before: the hosted Sidekick's own names (configured by the operator, not probed)
+            name = _os.environ.get("SIDEKICK_MODEL_NAME", "").strip()
+            if name and _os.environ.get("SIDEKICK_MODEL_BASE_URL", "").strip():
+                models.append({"name": name, "role": "primary", "state": "mut"})
         for r in self._host_status():
             units.append({"name": r["name"], "state": r["state"], "detail": r["detail"]})
         apps = [{"name": a.get("display_name") or a.get("provider", ""), "state": a.get("health") if a.get("health") in ("ok", "warn", "bad") else "ok"}
@@ -3059,6 +3059,22 @@ class LiveProjectionProvider(RegisteredProducersProvider):
     def overview(self, project_id: str) -> dict:
         return {"project": self.projects()[0], "attention": self.attention(project_id), "missions": self.missions(project_id),
                 "workflows": [], "discovery": [], "apps": self.apps(project_id), "sources": self.sources(project_id), "runtime": self.runtime(project_id)}
+
+
+def _agent_overview(ov: Any) -> Any:
+    """What a connected agent sees of the overview (``projects.get_status``): the installation's models and connected apps by state only. Their
+    addresses, boundaries and roles, and the apps' accounts and fields, stay with the person (GET /api/model-egress, /api/installation-config)."""
+    if not isinstance(ov, dict):
+        return ov
+    out = dict(ov)
+    rt = out.get("runtime")
+    if isinstance(rt, dict):
+        out["runtime"] = {**rt, "models": [{"state": m.get("state", "")} for m in rt.get("models") or [] if isinstance(m, dict)],
+                          "apps": [{"name": a.get("name", ""), "state": a.get("state", "")} for a in rt.get("apps") or [] if isinstance(a, dict)]}
+    if isinstance(out.get("apps"), list):
+        out["apps"] = [{"name": a.get("display_name") or a.get("name") or a.get("provider", ""), "state": a.get("state", "")}
+                       for a in out["apps"] if isinstance(a, dict)]
+    return out
 
 
 def select_provider(*, persist_path: Optional[str] = None) -> ProjectionProvider:

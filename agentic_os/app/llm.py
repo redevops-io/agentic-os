@@ -31,6 +31,7 @@ from agentic_os.governance.routing import (
     GovernedModelRouter,
     ModelEndpoint,
     ModelRequest,
+    RoutingRefused,
     TaskClass,
 )
 
@@ -129,7 +130,7 @@ class GovernedLLM:
                          routing_reason=routed.routing_reason)
 
 
-def _is_in_boundary_host(base: str) -> bool:
+def _is_in_boundary_host(base: str, hosts: "Tuple[str, ...] | None" = None) -> bool:
     """Whether ``base`` is actually INSIDE the trust boundary — a CHECKED property, not the operator's word.
     True only for loopback, a private/LAN/link-local address, an internal-suffix name (``.local``,
     ``.internal``, ``.svc``, ``.cluster.local``), or a host explicitly allowlisted in
@@ -141,8 +142,10 @@ def _is_in_boundary_host(base: str) -> bool:
     host = (urlparse(base).hostname or "").lower()
     if not host:
         return False
-    from agentic_os.app.llm_settings import load_llm_settings
-    allow = set(load_llm_settings().in_boundary_hosts)
+    if hosts is None:
+        from agentic_os.app.llm_settings import in_boundary_hosts
+        hosts = in_boundary_hosts()             # never through the installation's endpoint store, which asks this while reading itself
+    allow = set(hosts)
     if host in allow:
         return True
     if host == "localhost" or host.endswith((".local", ".internal", ".svc", ".cluster.local")):
@@ -169,7 +172,17 @@ def _is_private_network_ip(ip: "ipaddress.IPv4Address | ipaddress.IPv6Address") 
     return any(ip in n for n in nets)
 
 
-def default_in_boundary_endpoint() -> "ModelEndpoint | None":
+def _installation_ceiling(st: Any) -> "DataClassification | None":
+    """For settings from the installation's own store: the most sensitive classification the person allowed that endpoint to receive (the
+    highest of its categories, agentic_os/model_egress.py). None for any other source."""
+    if getattr(st, "source", "") != "installation":
+        return None
+    from agentic_os.model_egress import CLASSIFICATION
+    cats = [CLASSIFICATION[c] for c in getattr(st, "categories", ()) if c in CLASSIFICATION]
+    return max(cats, key=lambda d: d.rank) if cats else DataClassification.PUBLIC
+
+
+def default_in_boundary_endpoint(st: Any = None) -> "ModelEndpoint | None":
     """The app's self-hosted in-boundary model, from ``REDEVOPS_LLM_BASE_URL`` — or ``None`` when unset OR
     when the configured host is NOT actually inside the boundary. Labelling an endpoint IN_BOUNDARY means
     anything it receives (up to SECRET) stays inside the boundary, so that label must be verified, not taken
@@ -179,16 +192,18 @@ def default_in_boundary_endpoint() -> "ModelEndpoint | None":
     import os
     from agentic_os.governance.routing import ExecutionBoundary
     from agentic_os.app.llm_settings import load_llm_settings
-    st = load_llm_settings()
+    st = load_llm_settings() if st is None else st
     base = st.base_url
-    if not base or not _is_in_boundary_host(base):
+    if not base or not _is_in_boundary_host(base, st.in_boundary_hosts):
         return None
+    # the installation's own endpoint receives only what the person allowed it (their categories' ceiling), never SECRET by default
+    ceiling = _installation_ceiling(st)
     return ModelEndpoint(model_id=st.model,
                          provider="self-hosted", boundary=ExecutionBoundary.IN_BOUNDARY,
-                         accepts=DataClassification.SECRET, network_route=base)
+                         accepts=DataClassification.SECRET if ceiling is None else ceiling, network_route=base)
 
 
-def consented_external_endpoint() -> "ModelEndpoint | None":
+def consented_external_endpoint(st: Any = None) -> "ModelEndpoint | None":
     """The configured endpoint OUTSIDE the trust boundary that the person explicitly allowed for their apps' records, or None.
 
     Consent is never inferred from configuration: it is the person's authorization of that endpoint for ``app_state`` in the installation's
@@ -199,16 +214,20 @@ def consented_external_endpoint() -> "ModelEndpoint | None":
     from agentic_os.app.llm_settings import load_llm_settings
     from agentic_os.governance.routing import ExecutionBoundary
     from agentic_os.model_egress import normalize_base
-    st = load_llm_settings()
+    st = load_llm_settings() if st is None else st
     base = st.base_url
-    if not base or not st.allow_external or _is_in_boundary_host(base):
+    if not base or not st.allow_external or _is_in_boundary_host(base, st.in_boundary_hosts):
         return None
     if normalize_base(st.allow_external) != normalize_base(base):
         return None
     if (os.environ.get("REDEVOPS_PRIVACY_MODE", "") or "").strip().lower() == PrivacyMode.STRICT_PRIVATE.value:
         return None
+    ceiling = _installation_ceiling(st)
+    accepts = DataClassification.CUSTOMER_CONFIDENTIAL
+    if ceiling is not None and ceiling.rank < accepts.rank:
+        accepts = ceiling
     return ModelEndpoint(model_id=st.model, provider="person-authorized", boundary=ExecutionBoundary.EXTERNAL,
-                         accepts=DataClassification.CUSTOMER_CONFIDENTIAL, network_route=base, external_data_processor=True)
+                         accepts=accepts, network_route=base, external_data_processor=True)
 
 
 def governed_text(prompt: str, *, classifications: Tuple[DataClassification, ...] = (),
@@ -223,15 +242,16 @@ def governed_text(prompt: str, *, classifications: Tuple[DataClassification, ...
     only reach the in-boundary endpoint; an external route is refused.
     """
     from agentic_os.app.transports import OpenAICompatibleTransport
-    ep = default_in_boundary_endpoint()
+    from agentic_os.app.llm_settings import LLMKeyUnavailable, load_llm_settings
+    st = load_llm_settings()                                  # read ONCE: the endpoint, its route and its key all come from the same settings
+    ep = default_in_boundary_endpoint(st)
     consented = None
     if ep is None:
-        consented = consented_external_endpoint()            # only the outside endpoint the person explicitly allowed for their apps
+        consented = consented_external_endpoint(st)          # only the outside endpoint the person explicitly allowed for their apps
         if consented is None:
             return None
-    from agentic_os.app.llm_settings import LLMKeyUnavailable
     try:
-        transport = OpenAICompatibleTransport.from_env()
+        transport = OpenAICompatibleTransport.from_settings(st)
     except LLMKeyUnavailable as e:
         logging.getLogger(__name__).warning("model call not made: %s", e)         # the configured key cannot be read: degrade, send nothing
         return None
@@ -241,14 +261,31 @@ def governed_text(prompt: str, *, classifications: Tuple[DataClassification, ...
         gov = GovernedLLM(GovernedModelRouter((consented,), mode=PrivacyMode.OPEN), transport=transport)
     else:
         gov = GovernedLLM.from_env(endpoints=(ep,), transport=transport)
+    installation = st.source == "installation"
     try:
+        # routed first (fail closed): the installation's endpoint is refused, before anything is sent, data above what the person allowed it
         res = gov.complete(prompt, task_class=task_class,
                            classifications=classifications or (DEFAULT_UNCLASSIFIED_AS,),
                            system=system, max_tokens=max_tokens, temperature=temperature)
+    except RoutingRefused:
+        return None       # no compliant endpoint: nothing was sent
     except Exception:
-        return None       # RoutingRefused (no compliant endpoint) / transport error → degrade, don't leak
+        if installation:
+            _audit_installation_send(st, system + prompt, ok=False)
+        return None       # transport error → degrade, don't leak
+    if installation:
+        _audit_installation_send(st, system + prompt, ok=True)  # every send to the person's endpoint is in the model-egress audit
     txt = (res.text or "").strip()
     return txt or None
+
+
+def _audit_installation_send(st: Any, payload: str, *, ok: bool) -> None:
+    from agentic_os.installation_config import audit_send
+    try:
+        audit_send(endpoint_id=getattr(st, "endpoint_id", ""), boundary="outside" if st.allow_external else "inside",
+                   categories=tuple(getattr(st, "categories", ())), prompt=payload, source="governed_app", ok=ok)
+    except Exception:                                         # noqa: BLE001 - logged: an audit that cannot be written is never silent
+        logging.getLogger(__name__).warning("a governed app's send could not be written to the model-egress audit")
 
 
 __all__ = [

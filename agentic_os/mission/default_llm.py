@@ -60,7 +60,7 @@ _USER_KEY_ENVS = tuple(p.api_key_env for p in REGISTRY) + ("OPENAI_API_KEY",)
 
 @dataclass(frozen=True)
 class LLMChoice:
-    source: str                   # "user_creds" | "installation" | "pair" | "local" | "guided"
+    source: str                   # "user_creds" | "pair" | "local" | "guided"
     base_url: str = ""
     model: str = ""
     provider: str = ""
@@ -95,23 +95,8 @@ def resolve_llm(env: Optional[Dict[str, str]] = None, *,
     local model → guided free tier. ``pair_detect``/``local_probe`` are injectable for tests.
     ``prefer`` may reorder the guided recommendation (e.g. the user picked a provider in the UI).
     """
-    injected = env is not None
     env = dict(os.environ if env is None else env)
     probe = local_probe or _default_local_probe
-
-    # 0) the canonical names (agentic_os/llm_env.py): what the desktop app generates for the suite, or what an operator sets
-    if env.get("REDEVOPS_LLM_BASE_URL"):
-        from agentic_os import llm_env
-        m = llm_env.read(env)
-        return LLMChoice(source="user_creds", base_url=m.base_url, model=m.model, provider="custom", api_key_env=m.api_key_from,
-                         message="using your configured LLM endpoint")
-    # 0b) the installed desktop app: the endpoint the person allowed for mission planning (never in a test that passes its own env)
-    if not injected:
-        from agentic_os.installation_config import model_from_store
-        mine = model_from_store("planner")
-        if mine is not None:
-            return LLMChoice(source="installation", base_url=mine.base_url, model=mine.model, provider="custom",
-                             message="using the model you allowed for mission planning in Settings > Models")
 
     # 1) bring-your-own generic endpoint
     if env.get("RDO_LLM_BASE_URL") and env.get("RDO_LLM_API_KEY"):
