@@ -1,35 +1,43 @@
-"""The credentials a person enters in the Mac App Store build (a model's API key, an app's token), kept encrypted in the app's container.
+"""The credentials a person enters in the desktop app (a model's API key, an app's token), kept encrypted on this computer.
 
-Why: the sandboxed Store app is started by LaunchServices. It has no user shell environment, and the launcher starts the sidecar from an
-allowlisted environment. A key named by an environment variable can therefore never reach it. The Store build keeps each credential
-as an AES-GCM encrypted file instead (:class:`agentic_os.secrets.stores.EncryptedFileSecretStore`) in its own container, behind a
-:class:`agentic_os.secrets.factory.ProductionCredentialBroker`. The store's 32-byte master key is not beside the files: it is a
-generic-password Keychain item that the launcher creates on the first start and reads with the Security framework
-(``deploy/launcher/src-tauri/src/credentials_key.rs``).
+Every desktop build has this store (macOS Developer ID and Mac App Store, Windows, Linux deb and snap). Why the key arrives from the
+launcher: the sidecar is started from an allowlisted environment (the sandboxed Store app by LaunchServices, with no user shell at all), so a
+key named by an environment variable often cannot reach it. Each credential is an AES-GCM encrypted file instead
+(:class:`agentic_os.secrets.stores.EncryptedFileSecretStore`) under the app's per-user state directory, behind a
+:class:`agentic_os.secrets.factory.ProductionCredentialBroker`. The store's 32-byte master key is not beside the files: the launcher
+keeps it in the operating system's secret store and reads it at start (``deploy/launcher/src-tauri/src/credentials_key.rs``):
+
+    macos-keychain               a generic-password item in the person's login Keychain (both macOS builds)
+    windows-credential-manager   a generic credential in Windows Credential Manager (protected by DPAPI for the user)
+    secret-service               an item in the desktop keyring over the Secret Service API (GNOME Keyring, KWallet)
+    key-file                     only where no secret service answers (for example the strict snap): a file only the user can read
 
 How the key arrives: the launcher writes one JSON line on the sidecar's stdin, the tether pipe that only it holds, before the
-folder-grants record: ``{"credentials_key": "<base64url of 32 bytes>"}``. The sidecar reads it only when started with
-``serve --exit-on-stdin-eof --credentials-key-on-stdin``, which only the Mac App Store launcher passes. A ``model`` command that the
-launcher starts receives the same value inside the one JSON request it reads on stdin. The key is never on a command line, in the
-environment, in a file or in a log. The first key received is kept for the life of the process: a later, different one is refused.
+folder-grants record: ``{"credentials_key": "<base64url of 32 bytes>", "credentials_store": "<one of the four above>"}``
+(``credentials_store`` may be absent: a launcher that does not say). The sidecar reads it only when started with
+``serve --exit-on-stdin-eof --credentials-key-on-stdin``, which every desktop launcher passes. A ``model`` or ``config`` command that
+the launcher starts receives the same values inside the one JSON request it reads on stdin. The key is never on a command line, in
+the environment, in a file the sidecar writes or in a log. The first key received is kept for the life of the process: a later,
+different one is refused.
 
 The internal API (this module's :data:`CREDENTIALS`):
 
-    CREDENTIALS.available            True once the launcher has handed over the key (the Store build)
+    CREDENTIALS.available            True once the launcher has handed over the key
     CREDENTIALS.put(name, value)     keep ``value`` (str) under ``name``; replaces an earlier value
     CREDENTIALS.get(name)            the value, or None (none kept, or it cannot be decrypted with this key)
     CREDENTIALS.has(name)            whether a value is kept under ``name`` (nothing is decrypted)
     CREDENTIALS.delete(name)         forget it; True when something was removed
     CREDENTIALS.names()              the names kept, sorted (never the values)
     CREDENTIALS.broker()             the ProductionCredentialBroker over the same store, for capability code
+    CREDENTIALS.state()              {"available", "store", "words"}: what a screen may say (never a path, a name or a value)
 
 A name is one to four ``/``-separated parts of lower-case letters, digits, ``.``, ``_`` and ``-`` (each 1 to 63 characters, not
 starting with ``.``, ``_`` or ``-``), for example ``model/me_0123456789`` or ``apps/slack``. Every method raises
 :class:`CredentialsUnavailable` (with words a person can read) while no key has arrived, and :class:`ValueError` for a bad name.
 A value is never logged, never put in an exception and never returned by any HTTP route: routes say only whether one is kept.
 
-In the default desktop build no key arrives, :attr:`DesktopCredentials.available` stays False, and the existing secret handling (a
-key named by an environment variable) is unchanged.
+A sidecar started without a launcher (a source checkout, a server) receives no key: :attr:`DesktopCredentials.available` stays False,
+and the existing secret handling (a key named by an environment variable, ``REDEVOPS_SECRET_BACKEND``) is unchanged.
 """
 from __future__ import annotations
 
@@ -43,6 +51,17 @@ import threading
 from typing import List, Optional
 
 RECORD_KEY = "credentials_key"
+#: The optional second field of a key record: which secret store of the operating system holds the master key.
+STORE_FIELD = "credentials_store"
+#: What a screen says for each store the launcher may name (the words are shown under a key field).
+STORE_WORDS = {
+    "macos-keychain": "Keys you enter are kept encrypted on this computer. The key that unlocks them is in your macOS Keychain.",
+    "windows-credential-manager": "Keys you enter are kept encrypted on this computer. The key that unlocks them is in Windows Credential Manager.",
+    "secret-service": "Keys you enter are kept encrypted on this computer. The key that unlocks them is in your desktop's keyring (Secret Service).",
+    "key-file": ("Keys you enter are kept encrypted on this computer, but this computer has no keyring service, so the key that unlocks them is in "
+                 "a file that only your user account can read. Anyone who can read your files can read these keys."),
+}
+STORE_KINDS = tuple(STORE_WORDS)
 KEY_LEN = 32
 #: One record line is small; anything longer is not a key record.
 MAX_LINE = 1024
@@ -54,12 +73,12 @@ _PART = r"[a-z0-9][a-z0-9._-]{0,62}"
 _NAME = re.compile(rf"^{_PART}(?:/{_PART}){{0,3}}$")
 _B64URL = re.compile(r"^[A-Za-z0-9_-]{43}$")          # 32 bytes, base64url without padding
 
-UNAVAILABLE = ("This app's credential store is not open, so a key cannot be kept here. Quit the app and open it again; if this stays, "
-               "the Mac's Keychain did not give the app its key.")
+UNAVAILABLE = ("This app's credential store is not open, so a key cannot be kept here. Open the app from its launcher window (Start & open); "
+               "if this stays, the computer's keychain did not give the app its key.")
 
 
 class CredentialsUnavailable(RuntimeError):
-    """No key has arrived from the launcher (the default build, or the Keychain could not be read)."""
+    """No key has arrived from the launcher (no launcher, or the operating system's secret store could not be read)."""
 
 
 def decode_key(value: object) -> Optional[bytes]:
@@ -86,9 +105,26 @@ def parse_record(line: bytes) -> Optional[bytes]:
         obj = json.loads(bytes(line).decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         return None
-    if not isinstance(obj, dict) or set(obj) != {RECORD_KEY}:
+    if not isinstance(obj, dict) or RECORD_KEY not in obj or set(obj) - {RECORD_KEY, STORE_FIELD}:
+        return None
+    if STORE_FIELD in obj and obj[STORE_FIELD] not in STORE_KINDS:
         return None
     return decode_key(obj[RECORD_KEY])
+
+
+def store_kind(value: object) -> str:
+    """The store a launcher named (one of :data:`STORE_KINDS`), or ``""`` for anything else."""
+    return value if isinstance(value, str) and value in STORE_KINDS else ""
+
+
+def parse_store(line: bytes) -> str:
+    """The ``credentials_store`` of one valid record line, or ``""``."""
+    if parse_record(line) is None:
+        return ""
+    try:
+        return store_kind(json.loads(bytes(line).decode("utf-8")).get(STORE_FIELD))
+    except (UnicodeDecodeError, ValueError, AttributeError):
+        return ""
 
 
 def default_root(env=None, home: Optional[str] = None, platform: Optional[str] = None) -> str:
@@ -120,6 +156,7 @@ class DesktopCredentials:
         self._store = None
         self._broker = None
         self._refused = 0
+        self._kind = ""
 
     @property
     def available(self) -> bool:
@@ -129,9 +166,9 @@ class DesktopCredentials:
     def root(self) -> str:
         return self._root or default_root()
 
-    def open(self, key: bytes) -> bool:
+    def open(self, key: bytes, store: str = "") -> bool:
         """Open the store with ``key``. True when it is open with this key; False for a bad key or a key other than the one already in use
-        (the first key stays)."""
+        (the first key stays). ``store``: which secret store of the operating system the launcher read the key from (kept with the first key)."""
         if not isinstance(key, (bytes, bytearray)) or len(key) != KEY_LEN or not any(key):
             return False
         from .secrets.factory import ProductionCredentialBroker
@@ -148,8 +185,8 @@ class DesktopCredentials:
                 os.chmod(root, 0o700)
             except OSError:
                 pass
-            store = EncryptedFileSecretStore(root, key=bytes(key))
-            self._store, self._broker = store, ProductionCredentialBroker(store)
+            opened = EncryptedFileSecretStore(root, key=bytes(key))
+            self._store, self._broker, self._kind = opened, ProductionCredentialBroker(opened), store_kind(store)
         return True
 
     def _require(self):
@@ -221,8 +258,13 @@ class DesktopCredentials:
         return self._broker
 
     def state(self) -> dict:
-        """What a screen may say about the store: whether it is open. Never a path, a name or a value."""
-        return {"available": self.available}
+        """What a screen may say about the store: whether it is open, which secret store of the operating system holds its key, and that in
+        words. Never a path, a name or a value."""
+        if not self.available:
+            return {"available": False, "store": "", "words": UNAVAILABLE}
+        kind = self._kind
+        return {"available": True, "store": kind,
+                "words": STORE_WORDS.get(kind, "Keys you enter are kept encrypted on this computer, with the key that unlocks them outside the app's files.")}
 
 
 #: The process's one store, opened by the launcher's key record on stdin (``packaging/sidecar_main.py``) or by a ``model`` request.
@@ -243,9 +285,9 @@ def feed(line: bytes, credentials: Optional[DesktopCredentials] = None) -> bool:
         return False
     key = parse_record(raw)
     if key is not None:
-        (CREDENTIALS if credentials is None else credentials).open(key)
+        (CREDENTIALS if credentials is None else credentials).open(key, parse_store(raw))
     return True
 
 
-__all__ = ["CREDENTIALS", "CredentialsUnavailable", "DesktopCredentials", "RECORD_KEY", "UNAVAILABLE", "decode_key", "default_root",
-           "feed", "is_record", "parse_record", "valid_name"]
+__all__ = ["CREDENTIALS", "CredentialsUnavailable", "DesktopCredentials", "RECORD_KEY", "STORE_FIELD", "STORE_KINDS", "STORE_WORDS", "UNAVAILABLE",
+           "decode_key", "default_root", "feed", "is_record", "parse_record", "parse_store", "store_kind", "valid_name"]

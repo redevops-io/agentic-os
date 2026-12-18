@@ -19,6 +19,7 @@ receipt), which is what most governance tests and dry runs need.
 """
 from __future__ import annotations
 
+import ipaddress
 import logging
 from dataclasses import dataclass
 from typing import Any, Optional, Protocol, Tuple
@@ -147,10 +148,25 @@ def _is_in_boundary_host(base: str) -> bool:
     if host == "localhost" or host.endswith((".local", ".internal", ".svc", ".cluster.local")):
         return True
     try:
-        ip = ipaddress.ip_address(host)
-        return ip.is_private or ip.is_loopback or ip.is_link_local
+        ip = ipaddress.ip_address(host.strip("[]"))
     except ValueError:
         return False   # a public DNS name is not trusted as in-boundary unless explicitly allowlisted
+    return _is_private_network_ip(ip)
+
+
+#: The address ranges that are this computer's or a private network's. Python's ``ip.is_private`` is NOT used: it also says True for the
+#: documentation ranges (TEST-NET-1/2/3, 2001:db8::/32), 0.0.0.0/8, the benchmarking range 198.18.0.0/15, the reserved 240.0.0.0/4 and the
+#: broadcast address, none of which is a network the person owns, so an endpoint there would be labelled "inside" (audit TF-11).
+_PRIVATE_V4 = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "127.0.0.0/8"))
+_PRIVATE_V6 = tuple(ipaddress.ip_network(n) for n in ("::1/128", "fe80::/10", "fc00::/7"))
+
+
+def _is_private_network_ip(ip: "ipaddress.IPv4Address | ipaddress.IPv6Address") -> bool:
+    """Loopback, RFC 1918, link-local, unique-local (fc00::/7), and the IPv4-mapped forms of these. Everything else is outside."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    nets = _PRIVATE_V4 if isinstance(ip, ipaddress.IPv4Address) else _PRIVATE_V6
+    return any(ip in n for n in nets)
 
 
 def default_in_boundary_endpoint() -> "ModelEndpoint | None":
