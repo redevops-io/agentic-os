@@ -816,6 +816,7 @@ def verify() -> int:
     write_private(MANIFEST, {
         "schema": "aos.suite-manifest/v1",
         "suite": "community",
+        "env_dir": host_state,           # the suite's own state folder (the .rails-suite-state marker): where model.env goes
         "services": services,
         "secrets": {"store": "file", "path": f"{host_state}/keys.env", "format": "dotenv", "mode": "0600"},
         "generated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

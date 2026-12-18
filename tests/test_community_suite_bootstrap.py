@@ -115,7 +115,7 @@ def test_the_manifest_names_keys_and_never_holds_a_value(boot, capsys, monkeypat
     assert "sekret" not in text and "sekret" not in capsys.readouterr().out
     doc = json.loads(text)
     assert doc["schema"] == "aos.suite-manifest/v1" and doc["suite"] == "community"
-    assert "env_dir" not in doc                                        # the importer chooses where it writes, never the manifest
+    assert doc["env_dir"] == str(state)                                # the suite's own state folder, where model.env goes
     assert doc["secrets"] == {"store": "file", "path": f"{state}/keys.env", "format": "dotenv", "mode": "0600"}
     by_id = {s["id"]: s for s in doc["services"]}
     lago = by_id["lago"]
@@ -173,7 +173,9 @@ def test_non_secret_identifiers_are_plain_fields_and_only_the_four_ref_fields_na
         auth = mod.CORES[core][5]
         assert not [k for k in auth if k.endswith("ref") and k not in mod.REF_FIELDS], core
     doc = (APPS / "MANIFEST.md").read_text(encoding="utf-8")
-    assert '"env_dir"' not in doc and "Import suite connections" in doc and "keys.env" in doc
+    assert "Import suite connections" in doc and "keys.env" in doc and "ignored" not in doc
+    for check in ("`.rails-suite-state`", "symbolic link", "group or others", "HOME", "Store build"):
+        assert check in doc, check
 
 
 def test_the_manifest_schema_is_documented():
