@@ -36,6 +36,12 @@ starting with ``.``, ``_`` or ``-``), for example ``model/me_0123456789`` or ``a
 :class:`CredentialsUnavailable` (with words a person can read) while no key has arrived, and :class:`ValueError` for a bad name.
 A value is never logged, never put in an exception and never returned by any HTTP route: routes say only whether one is kept.
 
+**Which key the saved credentials were locked with.** Beside the records, ``key-check`` holds a key check value: an HMAC-SHA256 of a fixed
+label under the master key (``v1:<hex>``), which tells whether a key is the right one without revealing it. It is written once, create-only,
+when the store is first opened with a key that the saved records (if any) accept. Every later open compares it: a different key keeps the store
+closed (``state()["problem"] == "key_mismatch"``), so nothing is saved under the wrong key, also when no record exists yet. A ``key-check``
+that is not a private regular file, or not a check value, keeps the store closed the same way.
+
 A sidecar started without a launcher (a source checkout, a server) receives no key: :attr:`DesktopCredentials.available` stays False,
 and the existing secret handling (a key named by an environment variable, ``REDEVOPS_SECRET_BACKEND``) is unchanged.
 """
@@ -43,6 +49,8 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -79,6 +87,10 @@ UNAVAILABLE = ("This app's credential store is not open, so a key cannot be kept
 #: replaced or a second key was made). The store is NOT opened, so nothing is saved over them and nothing is shown as empty.
 KEY_MISMATCH = ("The keys saved in this app were locked with a different key than the one your computer's keychain gave the app now, so they "
                 "cannot be opened. Nothing was changed. If the keychain item was replaced or removed, restore it and start the app again.")
+#: The key check value beside the records: which key they were locked with, without revealing it.
+CHECK_FILE = "key-check"
+_CHECK_LABEL = b"aos.desktop-credentials.key-check/v1"
+_CHECK_MAX = 256
 #: How many saved credentials are tried when the store is opened (one that opens is enough).
 _PROBE = 16
 
@@ -193,9 +205,15 @@ class DesktopCredentials:
             except OSError:
                 pass
             opened = EncryptedFileSecretStore(root, key=bytes(key))
-            if _opens_none(opened):
-                # saved credentials exist and this key opens none of them: never start as if the store were empty
-                self._mismatch = True
+            check = _key_check(root, bytes(key))
+            if check == "absent":
+                if _opens_none(opened):
+                    # saved credentials exist and this key opens none of them: never start as if the store were empty
+                    self._mismatch = True
+                    return False
+                check = _write_key_check(root, bytes(key))      # create-only: a second process that wrote first decides
+            if check != "ok":
+                self._mismatch = True                           # another key's check value, or one that cannot be trusted
                 return False
             self._mismatch = False
             self._store, self._broker, self._kind = opened, ProductionCredentialBroker(opened), store_kind(store)
@@ -279,6 +297,74 @@ class DesktopCredentials:
         kind = self._kind
         return {"available": True, "store": kind,
                 "words": STORE_WORDS.get(kind, "Keys you enter are kept encrypted on this computer, with the key that unlocks them outside the app's files.")}
+
+
+def _check_value(key: bytes) -> bytes:
+    return b"v1:" + hmac.new(bytes(key), _CHECK_LABEL, hashlib.sha256).hexdigest().encode("ascii")
+
+
+def _key_check(root: str, key: bytes) -> str:
+    """``ok`` (the check value is this key's), ``absent`` (none written yet) or ``mismatch`` (another key's, or a file that cannot be trusted:
+    a link, not a regular file, readable by others, too long, not a check value)."""
+    path = os.path.join(root, CHECK_FILE)
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    except FileNotFoundError:
+        return "absent" if not os.path.lexists(path) else "mismatch"
+    except OSError:
+        return "mismatch"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return "mismatch"
+        from ._platform import files as _files
+        if _files.HAS_POSIX_MODES:
+            if st.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+                return "mismatch"
+        elif _files.private_file_problem(path):
+            return "mismatch"
+        raw = os.read(fd, _CHECK_MAX + 1)
+    except OSError:
+        return "mismatch"
+    finally:
+        os.close(fd)
+    if len(raw) > _CHECK_MAX:
+        return "mismatch"
+    return "ok" if hmac.compare_digest(raw.strip(), _check_value(key)) else "mismatch"
+
+
+def _write_key_check(root: str, key: bytes) -> str:
+    """Write this key's check value if none exists (a private temporary file hard-linked into place, so an existing one is never
+    replaced), then read it back: the answer of :func:`_key_check`."""
+    from ._platform import files as _files
+    path = os.path.join(root, CHECK_FILE)
+    tmp = os.path.join(root, f".{CHECK_FILE}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0), 0o600)
+    except OSError:
+        return _key_check(root, key)
+    try:
+        try:
+            os.write(fd, _check_value(key) + b"\n")
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        if not _files.HAS_POSIX_MODES:
+            _files.make_private(tmp)
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            pass                                                # another process wrote first: its value decides
+        except OSError:
+            return "mismatch"
+    except OSError:
+        return "mismatch"
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    return _key_check(root, key)
 
 
 def _opens_none(store) -> bool:

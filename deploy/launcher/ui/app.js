@@ -367,10 +367,23 @@
     $(id).hidden = false;
   };
   let modelWords = {};
+  // "Save anyway": offered only after Save's test failed, and it repeats that same save with the person's choice to keep it.
+  let pendingAnyway = null;
+  const offerSaveAnyway = (again) => { pendingAnyway = again; $("model-save-anyway").hidden = !again; if (again) $("model-save-anyway").focus(); };
+  // What Save's test found (`check` in the answer), in words.
+  const checkWords = (res, anyway) => {
+    const words = str(obj(res.check).words);
+    if (anyway) return " It was kept although its test did not pass" + (words ? ": " + words : ".");
+    return words ? " Test: " + words : " Press Test to check that it answers.";
+  };
   const parseModel = (raw) => {
     const res = obj(JSON.parse(raw));
     if (str(res.keychain_problem)) modelShowError(str(res.keychain_problem) + " A key cannot be saved until this is solved.");
-    if (res.ok === false) throw new Error(str(res.words) || "That did not work.");
+    if (res.ok === false) {
+      const err = new Error(str(res.words) || "That did not work.");
+      err.code = str(res.error);                      // test_failed: Save's test did not pass; the person may choose "Save anyway"
+      throw err;
+    }
     if (res.categories) modelWords = obj(res.categories);
     showStoreWords(res, "model-store");
     return res;
@@ -448,15 +461,26 @@
         for (const m of arr(f.models).map(str).filter(Boolean)) {
           const pick = el("button", { type: "button", text: authorized.includes(m) ? "Allowed" : "Use this model", "aria-label": "Use " + m + " from " + server });
           if (authorized.includes(m)) pick.disabled = true;
-          pick.onclick = async () => {
+          const use = async (anyway) => {
             $("model-error").hidden = true;
+            offerSaveAnyway(null);
             pick.disabled = true;
             try {
-              renderModels(parseModel(await invoke("model_use_local", withRoles({ url, model: m, categories: modelCats() }))));
-              modelSetStatus("Sidekick may now use " + m + " on this computer.");
+              const args = withRoles({ url, model: m, categories: modelCats() });
+              if (anyway) args.saveAnyway = true;
+              const res = parseModel(await invoke("model_use_local", args));
+              renderModels(res);
+              modelSetStatus("Sidekick may now use " + m + " on this computer." + checkWords(res, anyway));
               pick.textContent = "Allowed";
-            } catch (err) { modelShowError("Could not use that model: " + (err.message || err)); pick.disabled = false; }
+            } catch (err) {
+              if (err.code === "test_failed") {
+                modelShowError("Not saved: the test failed. " + (err.message || err) + " Start the model in its server and try again, or choose Save anyway.");
+                offerSaveAnyway(() => use(true));
+              } else modelShowError("Could not use that model: " + (err.message || err));
+              pick.disabled = false;
+            }
           };
+          pick.onclick = () => use(false);
           box.append(el("div", { class: "model-row", role: "group", "aria-label": m + " (" + server + ")" },
             el("span", { class: "model-name", text: m }), el("span", { class: "model-facts", text: server + " at " + url }), pick));
         }
@@ -467,30 +491,38 @@
     } catch (e) { modelShowError("Could not look for a model server: " + (e.message || e)); modelSetStatus(""); }
     finally { btn.disabled = false; }
   };
-  $("model-save").onclick = async () => {
+  const save = async (anyway) => {
     const btn = $("model-save");
     $("model-error").hidden = true;
+    offerSaveAnyway(null);
     const outsideRow = $("model-outside-row");
     btn.disabled = true;
-    modelSetStatus("Saving…");
+    modelSetStatus(anyway ? "Saving without a passing test…" : "Testing, then saving…");
     try {
-      const res = parseModel(await invoke("model_set_remote", withRoles({
+      const args = withRoles({
         url: $("model-url").value, model: $("model-name").value, key: $("model-key").value, categories: modelCats(),
         allowExternal: !outsideRow.hidden && $("model-outside").checked,
-      })));
+      });
+      if (anyway) args.saveAnyway = true;
+      const res = parseModel(await invoke("model_set_remote", args));
       $("model-key").value = "";
       outsideRow.hidden = true;
       $("model-outside").checked = false;
       renderModels(res);
       const a = obj(res.authorization);
-      modelSetStatus("Saved " + str(a.url) + (a.key_stored === true ? " with its key." : " without a key.") + " Press Test to check that it answers.");
+      modelSetStatus("Saved " + str(a.url) + (a.key_stored === true ? " with its key." : " without a key.") + checkWords(res, anyway));
     } catch (e) {
       const msg = String(e.message || e);
       if (/outside your trust boundary/.test(msg)) { outsideRow.hidden = false; $("model-outside").focus(); }
-      modelShowError("Not saved: " + msg);
+      if (e.code === "test_failed") {
+        modelShowError("Not saved: the test failed. " + msg + " Check the address, the model name and the key, or choose Save anyway.");
+        offerSaveAnyway(() => save(true));
+      } else modelShowError("Not saved: " + msg);
       modelSetStatus("");
     } finally { btn.disabled = false; }
   };
+  $("model-save").onclick = () => save(false);
+  $("model-save-anyway").onclick = () => { const again = pendingAnyway; offerSaveAnyway(null); if (again) again(); };
   // List the models of the server at the typed address (its /v1/models), with the typed key if any; the key stays in its field
   // for Save and is not kept by this. The names fill a picker; picking one fills "Model name".
   const hidePick = () => { $("model-pick").hidden = true; $("model-pick-label").hidden = true; $("model-pick").replaceChildren(); };
@@ -501,7 +533,9 @@
     btn.disabled = true;
     modelSetStatus("Asking the server for its models…");
     try {
-      const res = parseModel(await invoke("model_list", { url: $("model-url").value, key: $("model-key").value, id: "" }));
+      const listArgs = { url: $("model-url").value, key: $("model-key").value, id: "" };
+      if (!$("model-outside-row").hidden && $("model-outside").checked) listArgs.allowExternal = true;      // asked only after the person confirmed it
+      const res = parseModel(await invoke("model_list", listArgs));
       const names = [...new Set(arr(res.models).map((m) => str(m) || str(obj(m).id)).filter(Boolean))].slice(0, 500);
       if (!names.length) { modelSetStatus(str(res.words) || "The server listed no model."); return; }
       const pick = $("model-pick");
@@ -511,11 +545,18 @@
       $("model-pick-label").hidden = false;
       modelSetStatus(names.length === 1 ? "The server lists 1 model." : "The server lists " + names.length + " models.");
       pick.focus();
-    } catch (e) { modelShowError("Could not list the models: " + (e.message || e)); modelSetStatus(""); }
+    } catch (e) {
+      const msg = String(e.message || e);
+      if (/outside your trust boundary/.test(msg)) { $("model-outside-row").hidden = false; $("model-outside").focus(); }
+      modelShowError("Could not list the models: " + msg);
+      modelSetStatus("");
+    }
     finally { btn.disabled = false; }
   };
   $("model-pick").onchange = () => { if ($("model-pick").value) $("model-name").value = $("model-pick").value; };
-  $("model-url").oninput = () => { $("model-outside-row").hidden = true; $("model-outside").checked = false; hidePick(); };
+  $("model-url").oninput = () => { $("model-outside-row").hidden = true; $("model-outside").checked = false; hidePick(); offerSaveAnyway(null); };
+  $("model-name").addEventListener("input", () => offerSaveAnyway(null));
+  $("model-key").addEventListener("input", () => offerSaveAnyway(null));
   const showModel = () => {
     $("view-main").hidden = true;
     $("view-model").hidden = false;

@@ -212,10 +212,13 @@ STUB = """
         if (!/^https:\\/\\//.test(args.url) && !/^http:\\/\\/(127\\.|192\\.168\\.)/.test(args.url)) return Promise.reject("Any other address must use https://.");
         if (!args.allowExternal && /^https:/.test(args.url)) return Promise.resolve(JSON.stringify({ok: false, error: "external_not_allowed",
           words: "That address is outside your trust boundary: what you authorize would leave this computer's network. Confirm that you want this explicitly."}));
+        if (args.model === "broken-model" && !args.saveAnyway) return Promise.resolve(JSON.stringify({ok: false, error: "test_failed",
+          words: "The model list answered, but the model did not: <b>HTTP 404</b>.", check: {ok: false}}));
         window.__keysSent = (window.__keysSent || 0) + (args.key ? 1 : 0);
         const ep = {id: "me_00000000bb", url: args.url, model: args.model, boundary: "outside", categories: args.categories, key_env: "", key_stored: !!args.key};
         fixture.modelEndpoints.push(ep);
-        return Promise.resolve(JSON.stringify({...window.__modelView(), authorization: ep}));
+        return Promise.resolve(JSON.stringify({...window.__modelView(), authorization: ep,
+          check: args.saveAnyway ? {ok: false, words: "HTTP 404."} : {ok: true, words: "The model answered."}}));
       }
       case "model_test": return Promise.resolve(JSON.stringify({...window.__modelView(), test: args.id === "me_00000000bb"
         ? {ok: false, words: "The server refused the key (HTTP 401). Check the key.", status: 401, ms: 12}
@@ -260,6 +263,8 @@ STUB = """
       case "linked_urls_status": return Promise.resolve(JSON.stringify(args.urls.map((u) => ({url: u, state: "up", text: "Running."}))));
       case "linked_url_open": return Promise.resolve(null);
       case "model_list": {
+        if (/^https:/.test(args.url) && args.url.indexOf("outside-list") >= 0 && !args.allowExternal) return Promise.resolve(JSON.stringify({ok: false,
+          error: "external_not_allowed", words: "That address is outside your trust boundary: what you authorize would leave this computer's network. Confirm that you want this explicitly."}));
         window.__keysSent = (window.__keysSent || 0) + (args.key ? 1 : 0);
         return Promise.resolve(JSON.stringify({ok: true, models: ["gpt-x", {id: "gpt-y"}, "<b>z</b>"], words: "The server lists 3 models."}));
       }
@@ -1366,6 +1371,45 @@ def test_the_mas_model_view_picks_a_local_model_saves_a_remote_one_and_never_sho
     page.keyboard.press("Escape")
     _wait(page, "() => !document.getElementById('view-main').hidden")
     assert page.evaluate("document.activeElement.id") == "open-model"
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_save_tests_first_and_keeps_a_failing_endpoint_only_after_save_anyway(browser, served):
+    """Release gate: Save runs the test, shows its result, and refuses a failing endpoint unless the person chooses "Save anyway". Listing an
+    outside address asks it only after the outside-network confirmation (review C-6)."""
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="default"), viewport=(640, 1100))
+    _wait(page, "() => window.__calls.some((c) => c.name === 'flavour')")
+    page.click("#open-model")
+    _wait(page, "() => document.querySelectorAll('#model-list .model-row').length === 1")
+    page.fill("#model-url", "https://outside-list.example.invalid")
+    page.click("#model-list-names")
+    _wait(page, "() => !document.getElementById('model-outside-row').hidden")
+    assert "outside your trust boundary" in page.locator("#model-error").inner_text()
+    page.check("#model-outside")
+    page.click("#model-list-names")
+    _wait(page, "() => !document.getElementById('model-pick').hidden")
+    lists = [c["args"] for c in page.evaluate("window.__calls") if c["name"] == "model_list"]
+    assert "allowExternal" not in lists[0] and lists[1]["allowExternal"] is True
+    page.fill("#model-name", "broken-model")
+    page.click("#model-save")
+    _wait(page, "() => !document.getElementById('model-save-anyway').hidden")
+    err = page.locator("#model-error").inner_text()
+    assert "the test failed" in err and "<b>HTTP 404</b>" in err and page.locator("#view-model b").count() == 0
+    assert page.locator("#model-list .model-row").count() == 1, "nothing was kept"
+    page.click("#model-save-anyway")
+    _wait(page, "() => document.querySelectorAll('#model-list .model-row').length === 2")
+    saves = [c["args"] for c in page.evaluate("window.__calls") if c["name"] == "model_set_remote"]
+    assert "saveAnyway" not in saves[0] and saves[1]["saveAnyway"] is True and saves[1]["model"] == "broken-model"
+    assert "kept although its test did not pass" in page.locator("#model-status").inner_text()
+    assert page.evaluate("document.getElementById('model-save-anyway').hidden") is True
+    page.fill("#model-name", "gpt-x")
+    page.click("#model-save")
+    _wait(page, "() => !document.getElementById('model-outside-row').hidden")     # each save confirms the outside address again
+    page.check("#model-outside")
+    page.click("#model-save")
+    _wait(page, "() => /Test: The model answered/.test(document.getElementById('model-status').textContent)")
+    assert "saveAnyway" not in [c["args"] for c in page.evaluate("window.__calls") if c["name"] == "model_set_remote"][-1]
     assert _viol(page) == [] and problems == []
     ctx.close()
 

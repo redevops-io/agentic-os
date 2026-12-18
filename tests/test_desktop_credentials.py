@@ -129,6 +129,93 @@ def test_one_saved_credential_that_opens_is_enough_and_an_empty_store_opens_with
     assert f.open(OTHER) is True and f.get("model/me_1") == "sk-one"   # a corrupt file does not hide the ones that open
 
 
+def test_a_different_key_is_refused_even_before_any_credential_is_saved(tmp_path):
+    """Release gate check 10.1: a sidecar started with another store key, with no record saved yet (or every record deleted), used to say
+    available and save new keys under the wrong key. The key check value beside the records keeps it closed."""
+    a = dc.DesktopCredentials(str(tmp_path / "c"))
+    assert a.open(KEY) is True
+    check = (tmp_path / "c" / dc.CHECK_FILE)
+    before = check.read_bytes()
+    a.put("model/me_1", "sk-one")
+    assert a.delete("model/me_1") is True                          # nothing saved any more
+    b = dc.DesktopCredentials(str(tmp_path / "c"))
+    assert b.open(OTHER) is False and b.available is False
+    assert b.state()["problem"] == "key_mismatch" and b.state()["available"] is False
+    with pytest.raises(dc.CredentialsUnavailable) as e:
+        b.put("model/me_2", "sk-wrong-key")
+    assert str(e.value) == dc.KEY_MISMATCH
+    assert not list((tmp_path / "c").rglob("*.enc")) and check.read_bytes() == before
+    assert dc.DesktopCredentials(str(tmp_path / "c")).open(KEY) is True
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_the_key_check_value_is_private_reveals_nothing_and_is_never_replaced(tmp_path):
+    c = dc.DesktopCredentials(str(tmp_path / "c"))
+    c.open(KEY)
+    check = tmp_path / "c" / dc.CHECK_FILE
+    raw = check.read_bytes()
+    assert stat.S_IMODE(check.stat().st_mode) == 0o600 and raw.startswith(b"v1:") and len(raw.strip()) == 3 + 64
+    assert KEY not in raw and enc(KEY).encode() not in raw and KEY.hex().encode() not in raw
+    assert dc._write_key_check(str(tmp_path / "c"), OTHER) == "mismatch" and check.read_bytes() == raw     # create-only
+    assert not [p for p in (tmp_path / "c").iterdir() if p.name.endswith(".tmp")]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes and links")
+@pytest.mark.parametrize("spoil", ["others_can_read", "link", "garbage", "folder", "too_long"])
+def test_a_key_check_that_cannot_be_trusted_keeps_the_store_closed(tmp_path, spoil):
+    root = tmp_path / "c"
+    dc.DesktopCredentials(str(root)).open(KEY)
+    check = root / dc.CHECK_FILE
+    if spoil == "others_can_read":
+        check.chmod(0o644)
+    elif spoil == "link":
+        real = tmp_path / "elsewhere"
+        real.write_bytes(check.read_bytes())
+        real.chmod(0o600)
+        check.unlink()
+        check.symlink_to(real)
+    elif spoil == "garbage":
+        check.write_bytes(b"not a check value")
+    elif spoil == "folder":
+        check.unlink()
+        check.mkdir(mode=0o700)
+    elif spoil == "too_long":
+        check.write_bytes(check.read_bytes() * 10)
+    c = dc.DesktopCredentials(str(root))
+    assert c.open(KEY) is False and c.state()["problem"] == "key_mismatch"
+
+
+def test_a_store_saved_before_the_check_value_existed_gets_one_only_from_the_key_that_opens_it(tmp_path):
+    root = tmp_path / "c"
+    a = dc.DesktopCredentials(str(root))
+    a.open(KEY)
+    a.put("model/me_1", "sk-one")
+    (root / dc.CHECK_FILE).unlink()                                # as an earlier build left it
+    assert dc.DesktopCredentials(str(root)).open(OTHER) is False
+    assert not (root / dc.CHECK_FILE).exists()                     # the wrong key never writes its check value
+    b = dc.DesktopCredentials(str(root))
+    assert b.open(KEY) is True and b.get("model/me_1") == "sk-one" and (root / dc.CHECK_FILE).exists()
+    assert dc.DesktopCredentials(str(root)).open(OTHER) is False
+
+
+def test_two_processes_with_different_keys_on_an_empty_store_never_both_open(tmp_path):
+    import threading
+    root = tmp_path / "c"
+    root.mkdir(mode=0o700)
+    results = {}
+    go = threading.Barrier(2)
+
+    def run(name, key):
+        c = dc.DesktopCredentials(str(root))
+        go.wait()
+        results[name] = c.open(key)
+
+    ts = [threading.Thread(target=run, args=("a", KEY)), threading.Thread(target=run, args=("b", OTHER))]
+    [t.start() for t in ts]
+    [t.join(10) for t in ts]
+    assert sorted(results.values()) == [False, True]
+
+
 @pytest.mark.parametrize("name", ["", "A", "../x", "a/../b", "/a", "a/", ".a", "-a", "a b", "a\nb", "a/b/c/d/e", "x" * 64, None, 5])
 def test_bad_names_are_refused(store, name):
     with pytest.raises(ValueError):

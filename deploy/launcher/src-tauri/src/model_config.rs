@@ -92,7 +92,21 @@ fn loopback(host: &str) -> bool {
 }
 
 /// The request for a model server on this Mac the person picked from the found list: loopback only, no key.
-pub fn use_local(url: &str, model: &str, categories: &[String], roles: Option<&[String]>) -> Result<Map<String, Value>, String> {
+/// `save_anyway`: the person chose to keep the endpoint although the test Save runs first failed (the sidecar refuses it otherwise).
+fn with_save_anyway(mut obj: Map<String, Value>, save_anyway: bool) -> Map<String, Value> {
+    if save_anyway {
+        obj.insert("save_anyway".to_string(), Value::Bool(true));
+    }
+    obj
+}
+
+pub fn use_local(
+    url: &str,
+    model: &str,
+    categories: &[String],
+    roles: Option<&[String]>,
+    save_anyway: bool,
+) -> Result<Map<String, Value>, String> {
     let addr = crate::linked_apps::parse(url).map_err(str::to_string)?;
     if !loopback(&addr.host) {
         return Err("Only a model server on this Mac can be picked here.".to_string());
@@ -103,7 +117,7 @@ pub fn use_local(url: &str, model: &str, categories: &[String], roles: Option<&[
         "model": model_ok(model, true)?,
         "categories": categories_ok(categories)?,
     });
-    with_roles(obj.as_object().cloned().unwrap_or_default(), roles)
+    with_roles(with_save_anyway(obj.as_object().cloned().unwrap_or_default(), save_anyway), roles)
 }
 
 /// The request for a server at an address. An empty key keeps the key already kept for the same address and model (so a person
@@ -115,6 +129,7 @@ pub fn set_remote(
     categories: &[String],
     allow_external: bool,
     roles: Option<&[String]>,
+    save_anyway: bool,
 ) -> Result<Map<String, Value>, String> {
     let addr = crate::linked_apps::parse(url).map_err(str::to_string)?;
     let key = key_ok(key)?;
@@ -133,12 +148,13 @@ pub fn set_remote(
     } else {
         obj.insert("key".to_string(), Value::String(key));
     }
-    with_roles(obj, roles)
+    with_roles(with_save_anyway(obj, save_anyway), roles)
 }
 
 /// The request that lists the models an OpenAI-compatible server offers (`GET <address>/v1/models`): either at a typed address
-/// (with a typed key, used for this one request and not kept) or at an allowed endpoint (`id`, with its kept key).
-pub fn list_models(url: &str, key: &str, id: &str) -> Result<Map<String, Value>, String> {
+/// (with a typed key, used for this one request and not kept) or at an allowed endpoint (`id`, with its kept key). An address outside
+/// this computer's network is asked only with `allow_external` (the person's confirmation); the sidecar refuses it otherwise.
+pub fn list_models(url: &str, key: &str, id: &str, allow_external: bool) -> Result<Map<String, Value>, String> {
     let mut obj = Map::new();
     obj.insert("op".to_string(), Value::String("models".to_string()));
     if !id.trim().is_empty() {
@@ -150,6 +166,9 @@ pub fn list_models(url: &str, key: &str, id: &str) -> Result<Map<String, Value>,
     }
     let addr = crate::linked_apps::parse(url).map_err(str::to_string)?;
     obj.insert("url".to_string(), Value::String(addr.url()));
+    if allow_external {
+        obj.insert("allow_external".to_string(), Value::Bool(true));
+    }
     let key = key_ok(key)?;
     if !key.is_empty() {
         obj.insert("key".to_string(), Value::String(key));
@@ -231,38 +250,38 @@ mod tests {
 
     #[test]
     fn a_local_pick_is_loopback_only_and_carries_no_key() {
-        let r = use_local("http://127.0.0.1:11434", "llama3.2:latest", &cats(&["question", "knowledge", "question"]), None).unwrap();
+        let r = use_local("http://127.0.0.1:11434", "llama3.2:latest", &cats(&["question", "knowledge", "question"]), None, false).unwrap();
         assert_eq!(r["url"], "http://127.0.0.1:11434");
         assert_eq!(r["categories"], json!(["question", "knowledge"]));
         assert!(!r.contains_key("key") && !r.contains_key("keep_key"));
-        assert!(use_local("http://localhost:1234/", "m", &cats(&["question"]), None).is_ok());
-        assert!(use_local("http://[::1]:1234", "m", &cats(&["question"]), None).is_ok());
+        assert!(use_local("http://localhost:1234/", "m", &cats(&["question"]), None, false).is_ok());
+        assert!(use_local("http://[::1]:1234", "m", &cats(&["question"]), None, false).is_ok());
         for bad in ["http://192.168.1.5:11434", "http://studio.local:1234", "https://models.example.invalid"] {
-            assert!(use_local(bad, "m", &cats(&["question"]), None).is_err(), "{bad}");
+            assert!(use_local(bad, "m", &cats(&["question"]), None, false).is_err(), "{bad}");
         }
-        assert!(use_local("http://127.0.0.1:11434", "", &cats(&["question"]), None).is_err());
-        assert!(use_local("http://127.0.0.1:11434", "m", &[], None).is_err());
-        assert!(use_local("http://127.0.0.1:11434", "m", &cats(&["everything"]), None).is_err());
+        assert!(use_local("http://127.0.0.1:11434", "", &cats(&["question"]), None, false).is_err());
+        assert!(use_local("http://127.0.0.1:11434", "m", &[], None, false).is_err());
+        assert!(use_local("http://127.0.0.1:11434", "m", &cats(&["everything"]), None, false).is_err());
     }
 
     #[test]
     fn a_remote_address_follows_the_launchers_url_rules_and_the_key_is_checked() {
-        let r = set_remote("https://models.example.invalid/v1", "gpt-x", " sk-test-0001 ", &cats(&["question"]), true, None).unwrap();
+        let r = set_remote("https://models.example.invalid/v1", "gpt-x", " sk-test-0001 ", &cats(&["question"]), true, None, false).unwrap();
         assert_eq!(r["url"], "https://models.example.invalid/v1");
         assert_eq!(r["key"], "sk-test-0001");
         assert_eq!(r["allow_external"], true);
         // plain http only to this Mac and private networks (security review of #1146, L-3)
-        assert!(set_remote("http://198.51.100.7:8000", "m", "k", &cats(&["question"]), true, None).is_err());
-        assert!(set_remote("http://192.168.1.20:8000", "m", "k", &cats(&["question"]), false, None).is_ok());
+        assert!(set_remote("http://198.51.100.7:8000", "m", "k", &cats(&["question"]), true, None, false).is_err());
+        assert!(set_remote("http://192.168.1.20:8000", "m", "k", &cats(&["question"]), false, None, false).is_ok());
         for bad in ["https://user:pw@models.example.invalid", "https://models.example.invalid/?key=x", "ftp://x", "https://a b"] {
-            assert!(set_remote(bad, "m", "k", &cats(&["question"]), true, None).is_err(), "{bad}");
+            assert!(set_remote(bad, "m", "k", &cats(&["question"]), true, None, false).is_err(), "{bad}");
         }
         for bad_key in ["zq9-has space", "zq9-line\nbreak", &"x".repeat(MAX_KEY + 1)] {
-            let e = set_remote("https://models.example.invalid", "m", bad_key, &cats(&["question"]), true, None).unwrap_err();
+            let e = set_remote("https://models.example.invalid", "m", bad_key, &cats(&["question"]), true, None, false).unwrap_err();
             assert!(!e.contains(bad_key.trim()), "the error does not echo the key");
         }
-        assert!(set_remote("https://models.example.invalid", "", "k", &cats(&["question"]), true, None).is_err(), "a remote model needs its name");
-        let keep = set_remote("https://models.example.invalid", "m", "", &cats(&["question"]), true, None).unwrap();
+        assert!(set_remote("https://models.example.invalid", "", "k", &cats(&["question"]), true, None, false).is_err(), "a remote model needs its name");
+        let keep = set_remote("https://models.example.invalid", "m", "", &cats(&["question"]), true, None, false).unwrap();
         assert_eq!(keep["keep_key"], true);
         assert!(!keep.contains_key("key"));
     }
@@ -311,29 +330,41 @@ mod tests {
 
     #[test]
     fn roles_are_checked_and_passed_only_when_given() {
-        let r = use_local("http://127.0.0.1:8080", "m", &cats(&["question"]), Some(&cats(&["apps", "sidekick", "apps"]))).unwrap();
+        let r = use_local("http://127.0.0.1:8080", "m", &cats(&["question"]), Some(&cats(&["apps", "sidekick", "apps"])), false).unwrap();
         assert_eq!(r["roles"], json!(["apps", "sidekick"]));
-        assert!(!use_local("http://127.0.0.1:8080", "m", &cats(&["question"]), None).unwrap().contains_key("roles"));
-        assert!(use_local("http://127.0.0.1:8080", "m", &cats(&["question"]), Some(&cats(&["admin"]))).is_err());
-        let r = set_remote("https://models.example.invalid", "m", "", &cats(&["app_state"]), true, Some(&cats(&["planner"]))).unwrap();
+        assert!(!use_local("http://127.0.0.1:8080", "m", &cats(&["question"]), None, false).unwrap().contains_key("roles"));
+        assert!(use_local("http://127.0.0.1:8080", "m", &cats(&["question"]), Some(&cats(&["admin"])), false).is_err());
+        let r = set_remote("https://models.example.invalid", "m", "", &cats(&["app_state"]), true, Some(&cats(&["planner"])), false).unwrap();
         assert_eq!(r["roles"], json!(["planner"]));
-        assert_eq!(set_remote("https://models.example.invalid", "m", "", &cats(&["app_state"]), true, Some(&[])).unwrap()["roles"], json!([]));
+        assert_eq!(set_remote("https://models.example.invalid", "m", "", &cats(&["app_state"]), true, Some(&[]), false).unwrap()["roles"], json!([]));
+    }
+
+    #[test]
+    fn save_anyway_and_the_outside_confirmation_are_sent_only_when_the_person_chose_them() {
+        let r = set_remote("https://models.example.invalid", "m", "", &cats(&["question"]), true, None, true).unwrap();
+        assert_eq!(r["save_anyway"], true);
+        assert!(!set_remote("https://models.example.invalid", "m", "", &cats(&["question"]), true, None, false).unwrap().contains_key("save_anyway"));
+        assert_eq!(use_local("http://127.0.0.1:8080", "m", &cats(&["question"]), None, true).unwrap()["save_anyway"], true);
+        assert!(!use_local("http://127.0.0.1:8080", "m", &cats(&["question"]), None, false).unwrap().contains_key("save_anyway"));
+        assert_eq!(list_models("https://models.example.invalid", "", "", true).unwrap()["allow_external"], true);
+        assert!(!list_models("https://models.example.invalid", "", "", false).unwrap().contains_key("allow_external"));
+        assert!(!list_models("", "", "me_0123456789", true).unwrap().contains_key("allow_external"), "an allowed endpoint needs no new consent");
     }
 
     #[test]
     fn listing_models_takes_an_address_and_a_key_once_or_an_allowed_id() {
-        let r = list_models("http://127.0.0.1:8000/", "", "").unwrap();
+        let r = list_models("http://127.0.0.1:8000/", "", "", false).unwrap();
         assert_eq!(r["op"], "models");
         assert_eq!(r["url"], "http://127.0.0.1:8000");
         assert!(!r.contains_key("key"));
-        let r = list_models("https://models.example.invalid", " sk-test-0002 ", "").unwrap();
+        let r = list_models("https://models.example.invalid", " sk-test-0002 ", "", false).unwrap();
         assert_eq!(r["key"], "sk-test-0002");
-        let r = list_models("", "", "me_0123456789").unwrap();
+        let r = list_models("", "", "me_0123456789", false).unwrap();
         assert_eq!(r["id"], "me_0123456789");
         assert!(!r.contains_key("url"));
-        assert!(list_models("", "", "me_nothex0000").is_err());
-        assert!(list_models("http://198.51.100.7:8000", "k", "").is_err(), "no key over plain http to a public address");
-        assert!(list_models("https://models.example.invalid", "has space", "").is_err());
+        assert!(list_models("", "", "me_nothex0000", false).is_err());
+        assert!(list_models("http://198.51.100.7:8000", "k", "", false).is_err(), "no key over plain http to a public address");
+        assert!(list_models("https://models.example.invalid", "has space", "", false).is_err());
     }
 
     #[derive(Default)]

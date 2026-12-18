@@ -909,8 +909,14 @@ async fn model_detect(app: tauri::AppHandle) -> Result<String, String> {
 
 /// The models an OpenAI-compatible server offers: at a typed address (a typed key is used once, not kept) or at an allowed one.
 #[tauri::command]
-async fn model_list(app: tauri::AppHandle, url: String, key: String, id: String) -> Result<String, String> {
-    let req = model_config::list_models(&url, &key, &id)?;
+async fn model_list(
+    app: tauri::AppHandle,
+    url: String,
+    key: String,
+    id: String,
+    allow_external: Option<bool>,
+) -> Result<String, String> {
+    let req = model_config::list_models(&url, &key, &id, allow_external == Some(true))?;
     model_action(app, req).await
 }
 
@@ -921,8 +927,9 @@ async fn model_use_local(
     model: String,
     categories: Vec<String>,
     roles: Option<Vec<String>>,
+    save_anyway: Option<bool>,
 ) -> Result<String, String> {
-    let req = model_config::use_local(&url, &model, &categories, roles.as_deref())?;
+    let req = model_config::use_local(&url, &model, &categories, roles.as_deref(), save_anyway == Some(true))?;
     model_action(app, req).await
 }
 
@@ -936,8 +943,9 @@ async fn model_set_remote(
     categories: Vec<String>,
     allow_external: bool,
     roles: Option<Vec<String>>,
+    save_anyway: Option<bool>,
 ) -> Result<String, String> {
-    let req = model_config::set_remote(&url, &model, &key, &categories, allow_external, roles.as_deref())?;
+    let req = model_config::set_remote(&url, &model, &key, &categories, allow_external, roles.as_deref(), save_anyway == Some(true))?;
     model_action(app, req).await
 }
 

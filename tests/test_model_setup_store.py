@@ -149,6 +149,22 @@ def test_without_the_credential_store_a_key_cannot_be_entered_and_the_words_say_
     assert eg.credentials_state()["available"] is False and eg.credentials_state()["store"] == ""
 
 
+def test_a_store_started_with_another_key_refuses_the_save_and_says_the_key_differs(tmp_path, srv):
+    """Release gate check 10.1: started with a different store key, the endpoint screen says why no key can be kept, and a save with a key
+    is refused with those words; nothing is written under the wrong key."""
+    first = dc.DesktopCredentials(str(tmp_path / "c"))
+    assert first.open(bytes(range(1, 33)))
+    other = dc.DesktopCredentials(str(tmp_path / "c"))
+    assert other.open(bytes(range(201, 233))) is False
+    eg = ModelEgress(tmp_path / "context", credentials=other)
+    st = eg.credentials_state()
+    assert st["available"] is False and st["problem"] == "key_mismatch" and st["words"] == dc.KEY_MISMATCH
+    with pytest.raises(ContextError) as e:
+        eg.authorize(srv.url, categories=["question"], key=KEY)
+    assert e.value.code == "credentials_unavailable" and e.value.message == dc.KEY_MISMATCH and eg.list() == []
+    assert not list((tmp_path / "c").rglob("*.enc"))
+
+
 @pytest.mark.parametrize("bad", ["two words", "line\nbreak", "tab\tkey", "x" * (me.MAX_KEY + 1)])
 def test_a_key_that_is_not_a_key_is_refused_without_being_echoed(egress, srv, bad):
     with pytest.raises(ContextError) as e:
