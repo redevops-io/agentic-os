@@ -90,20 +90,57 @@ def _no_duplicate_keys(pairs: list) -> dict:
     return dict(pairs)
 
 
+def _owned_safely(st: os.stat_result) -> bool:
+    """Owned by this process's user or by root. Where there are no user ids (Windows), the mode checks are all there is."""
+    geteuid = getattr(os, "geteuid", None)
+    return geteuid is None or st.st_uid in (0, geteuid())
+
+
+def _check_directories(path: str, target: str) -> None:
+    """Every directory above the resolved file: owned by this process's user or root, and not writable by its group or other users
+    unless it is sticky (then nobody may rename over a file they do not own)."""
+    d = os.path.dirname(target)
+    while True:
+        st = os.stat(d)
+        if not _owned_safely(st):
+            raise ValueError(f"{path}: the directory {d} above the role registry must be owned by this process's user or root")
+        if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH) and not st.st_mode & stat.S_ISVTX:
+            raise ValueError(f"{path}: the directory {d} above the role registry must not be writable by its group or other users")
+        parent = os.path.dirname(d)
+        if parent == d:
+            return
+        d = parent
+
+
 def roles_from_file(path: str) -> Optional[RoleRegistry]:
     """A basic, local role registry from a JSON file ``{"<tenant>": {"<person id>": "<role>"}}``, read once; None for no path. Refused at
     start-up (``ValueError``) rather than read as "nobody has a role": a file that cannot be read or has another shape; a file (after every
     symbolic link is resolved) that its group or other users may write, since it says who may set a tenant's ceiling and who witnesses a
-    customer's consent; a tenant or person named twice (JSON would let the later entry win silently)."""
+    customer's consent; a tenant or person named twice (JSON would let the later entry win silently).
+
+    The file is opened first and the checks are made on the OPEN descriptor (``fstat``), which is then read: a file swapped in after the
+    check is never the one read. Refused too: a file, or any directory above it, owned by another user than this process's or root (they
+    could replace it); a directory above it that its group or other users may write, unless it is sticky (``/tmp``), where nobody may
+    rename over another user's file."""
     if not path:
         return None
     target = os.path.realpath(path)
-    st = os.stat(target)
-    if not stat.S_ISREG(st.st_mode):
-        raise ValueError(f"{path}: a role registry is a regular file")
-    if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-        raise ValueError(f"{path}: a role registry must not be writable by its group or other users (resolved to {target})")
-    with open(target, encoding="utf-8") as f:
+    _check_directories(path, target)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)   # a FIFO swapped in does not block the open
+    fd = os.open(target, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{path}: a role registry is a regular file")
+        if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            raise ValueError(f"{path}: a role registry must not be writable by its group or other users (resolved to {target})")
+        if not _owned_safely(st):
+            raise ValueError(f"{path}: a role registry must be owned by this process's user or root (resolved to {target})")
+        f = os.fdopen(fd, encoding="utf-8")
+    except BaseException:
+        os.close(fd)
+        raise
+    with f:
         raw = json.load(f, object_pairs_hook=_no_duplicate_keys)
     if not isinstance(raw, dict) or not all(isinstance(t, str) and isinstance(people, dict) for t, people in raw.items()) \
             or not all(isinstance(p, str) and isinstance(r, str) for people in raw.values() for p, r in people.items()):

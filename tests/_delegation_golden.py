@@ -23,7 +23,25 @@ MONEY_NAMES = ("BILLING.REFUND", "Payments.charge", "retail.Refund.create", "ref
                "billing", "payments", "orders.pay", "retail.claim.store_credit", "retail.claim.reimburse", "retail.claim.settle",
                "retail.claim.compensate", "retail.order.cashback", "retail.claim.rebate", "retail.claim.issue_voucher",
                "retail.claim.issue_giftcard", "retail.claim.goodwill_gesture", "retail.claim.send_funds", "retail.claim.make_whole",
-               "retail.claim.settlement", "retail.claim.reimbursement")
+               "retail.claim.settlement", "retail.claim.reimbursement",
+               # other words, spellings and languages
+               "retail.claim.remboursement", "retail.claim.erstattung", "retail.claim.reembolso", "retail.claim.rimborso",
+               "retail.claim.vergutung", "retail.claim.dedommagement", "retail.claim.indemnify", "retail.claim.indemnity",
+               "retail.claim.indemnisation", "retail.claim.restitution", "retail.claim.restitute", "retail.claim.repay",
+               "retail.claim.repayment", "retail.claim.payback", "retail.claim.pay_back", "retail.claim.money_back", "retail.claim.moneyback",
+               "retail.claim.gift_card", "retail.claim.coupon", "retail.claim.discount_code", "retail.claim.reimb", "retail.claim.refnd",
+               "retail.claim.r3fund", "retail.claim.send_money", "retail.claim.sendmoney", "retail.claim.paid", "retail.claim.make_good",
+               "retail.claim.makegood", "retail.claim.make-whole", "retail.claim.MakeWhole", "retail.claim.award", "retail.claim.top_up",
+               "retail.claim.topup", "retail.claim.deposit", "retail.claim.cashout", "retail.claim.balance_adjust",
+               "retail.claim.adjust_balance", "retail.claim.write_off", "retail.claim.writeoff", "retail.claim.waive_fee",
+               "retail.claim.pagar", "retail.claim.zahlung", "retail.claim.paiement", "retail.claim.pagamento", "retail.claim.reintegro",
+               "retail.claim.devolucion", "retail.claim.ruckzahlung", "retail.claim.rueckerstattung", "retail.claim.remboursement_client",
+               "orders.sendPay", "retail.claim.p4yout")
+#: money names that are not identifiers (accented): checked by is_money_action only (a ceiling refuses them as invalid anyway)
+MONEY_TEXT = ("retail.claim.Rückzahlung", "retail.claim.devolución", "retail.claim.Vergütung", "retail.claim.dédommagement", "orders.páy")
+#: neighbours that move no money and must stay allowed
+NOT_MONEY = ("retail.claim.withdraw", "retail.claim.fundamental_check", "retail.catalog.display", "retail.claim.replay_status",
+             "retail.order.track_parcel", "retail.loyalty.rewards", "retail.claim.attach_photo", "retail.claim.history")
 
 HERE = pathlib.Path(__file__).parent
 ACTIONS = ("retail.claim.add_evidence", "retail.claim.status", "retail.claim.submit", "retail.order.read_own")
@@ -133,7 +151,9 @@ def cases() -> dict:
     for name in MONEY_NAMES:
         refusals[f"ceiling_money_{name}"] = lambda name=name: ceiling(actions=ACTIONS + (name,))
         out[f"money_{name}"] = {"why": f"{name} moves money", "money": is_money_action(name)}
-    for name in ACTIONS:
+    for name in MONEY_TEXT:
+        out[f"money_{name}"] = {"why": f"{name} moves money", "money": is_money_action(name)}
+    for name in ACTIONS + NOT_MONEY:
         out[f"money_{name}"] = {"why": f"{name} moves no money", "money": is_money_action(name)}
     for name, fn in refusals.items():
         out[f"refusal_{name}"] = {"why": name.replace("_", " "), "code": _refusal(fn)}

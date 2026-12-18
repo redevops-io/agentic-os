@@ -294,6 +294,14 @@
       "money": true,
       "why": "orders.pay moves money"
     },
+    "money_orders.páy": {
+      "money": true,
+      "why": "orders.páy moves money"
+    },
+    "money_orders.sendPay": {
+      "money": true,
+      "why": "orders.sendPay moves money"
+    },
     "money_payments": {
       "money": true,
       "why": "payments moves money"
@@ -310,17 +318,109 @@
       "money": true,
       "why": "retail.Refund.create moves money"
     },
+    "money_retail.catalog.display": {
+      "money": false,
+      "why": "retail.catalog.display moves no money"
+    },
+    "money_retail.claim.MakeWhole": {
+      "money": true,
+      "why": "retail.claim.MakeWhole moves money"
+    },
+    "money_retail.claim.Rückzahlung": {
+      "money": true,
+      "why": "retail.claim.Rückzahlung moves money"
+    },
+    "money_retail.claim.Vergütung": {
+      "money": true,
+      "why": "retail.claim.Vergütung moves money"
+    },
     "money_retail.claim.add_evidence": {
       "money": false,
       "why": "retail.claim.add_evidence moves no money"
+    },
+    "money_retail.claim.adjust_balance": {
+      "money": true,
+      "why": "retail.claim.adjust_balance moves money"
+    },
+    "money_retail.claim.attach_photo": {
+      "money": false,
+      "why": "retail.claim.attach_photo moves no money"
+    },
+    "money_retail.claim.award": {
+      "money": true,
+      "why": "retail.claim.award moves money"
+    },
+    "money_retail.claim.balance_adjust": {
+      "money": true,
+      "why": "retail.claim.balance_adjust moves money"
+    },
+    "money_retail.claim.cashout": {
+      "money": true,
+      "why": "retail.claim.cashout moves money"
     },
     "money_retail.claim.compensate": {
       "money": true,
       "why": "retail.claim.compensate moves money"
     },
+    "money_retail.claim.coupon": {
+      "money": true,
+      "why": "retail.claim.coupon moves money"
+    },
+    "money_retail.claim.dedommagement": {
+      "money": true,
+      "why": "retail.claim.dedommagement moves money"
+    },
+    "money_retail.claim.deposit": {
+      "money": true,
+      "why": "retail.claim.deposit moves money"
+    },
+    "money_retail.claim.devolucion": {
+      "money": true,
+      "why": "retail.claim.devolucion moves money"
+    },
+    "money_retail.claim.devolución": {
+      "money": true,
+      "why": "retail.claim.devolución moves money"
+    },
+    "money_retail.claim.discount_code": {
+      "money": true,
+      "why": "retail.claim.discount_code moves money"
+    },
+    "money_retail.claim.dédommagement": {
+      "money": true,
+      "why": "retail.claim.dédommagement moves money"
+    },
+    "money_retail.claim.erstattung": {
+      "money": true,
+      "why": "retail.claim.erstattung moves money"
+    },
+    "money_retail.claim.fundamental_check": {
+      "money": false,
+      "why": "retail.claim.fundamental_check moves no money"
+    },
+    "money_retail.claim.gift_card": {
+      "money": true,
+      "why": "retail.claim.gift_card moves money"
+    },
     "money_retail.claim.goodwill_gesture": {
       "money": true,
       "why": "retail.claim.goodwill_gesture moves money"
+    },
+    "money_retail.claim.history": {
+      "money": false,
+      "why": "retail.claim.history moves no money"
+    },
+    "money_retail.claim.indemnify": {
+      "money": true,
+      "why": "retail.claim.indemnify moves money"
+    },
+    "money_retail.claim.indemnisation": {
+      "money": true,
+      "why": "retail.claim.indemnisation moves money"
+    },
+    "money_retail.claim.indemnity": {
+      "money": true,
+      "why": "retail.claim.indemnity moves money"
     },
     "money_retail.claim.issue_giftcard": {
       "money": true,
@@ -334,13 +434,77 @@
       "money": true,
       "why": "retail.claim.issue_voucher moves money"
     },
+    "money_retail.claim.make-whole": {
+      "money": true,
+      "why": "retail.claim.make-whole moves money"
+    },
+    "money_retail.claim.make_good": {
+      "money": true,
+      "why": "retail.claim.make_good moves money"
+    },
     "money_retail.claim.make_whole": {
       "money": true,
       "why": "retail.claim.make_whole moves money"
     },
+    "money_retail.claim.makegood": {
+      "money": true,
+      "why": "retail.claim.makegood moves money"
+    },
+    "money_retail.claim.money_back": {
+      "money": true,
+      "why": "retail.claim.money_back moves money"
+    },
+    "money_retail.claim.moneyback": {
+      "money": true,
+      "why": "retail.claim.moneyback moves money"
+    },
+    "money_retail.claim.p4yout": {
+      "money": true,
+      "why": "retail.claim.p4yout moves money"
+    },
+    "money_retail.claim.pagamento": {
+      "money": true,
+      "why": "retail.claim.pagamento moves money"
+    },
+    "money_retail.claim.pagar": {
+      "money": true,
+      "why": "retail.claim.pagar moves money"
+    },
+    "money_retail.claim.paid": {
+      "money": true,
+      "why": "retail.claim.paid moves money"
+    },
+    "money_retail.claim.paiement": {
+      "money": true,
+      "why": "retail.claim.paiement moves money"
+    },
+    "money_retail.claim.pay_back": {
+      "money": true,
+      "why": "retail.claim.pay_back moves money"
+    },
+    "money_retail.claim.payback": {
+      "money": true,
+      "why": "retail.claim.payback moves money"
+    },
+    "money_retail.claim.r3fund": {
+      "money": true,
+      "why": "retail.claim.r3fund moves money"
+    },
     "money_retail.claim.rebate": {
       "money": true,
       "why": "retail.claim.rebate moves money"
+    },
+    "money_retail.claim.reembolso": {
+      "money": true,
+      "why": "retail.claim.reembolso moves money"
+    },
+    "money_retail.claim.refnd": {
+      "money": true,
+      "why": "retail.claim.refnd moves money"
+    },
+    "money_retail.claim.reimb": {
+      "money": true,
+      "why": "retail.claim.reimb moves money"
     },
     "money_retail.claim.reimburse": {
       "money": true,
@@ -350,9 +514,61 @@
       "money": true,
       "why": "retail.claim.reimbursement moves money"
     },
+    "money_retail.claim.reintegro": {
+      "money": true,
+      "why": "retail.claim.reintegro moves money"
+    },
+    "money_retail.claim.remboursement": {
+      "money": true,
+      "why": "retail.claim.remboursement moves money"
+    },
+    "money_retail.claim.remboursement_client": {
+      "money": true,
+      "why": "retail.claim.remboursement_client moves money"
+    },
+    "money_retail.claim.repay": {
+      "money": true,
+      "why": "retail.claim.repay moves money"
+    },
+    "money_retail.claim.repayment": {
+      "money": true,
+      "why": "retail.claim.repayment moves money"
+    },
+    "money_retail.claim.replay_status": {
+      "money": false,
+      "why": "retail.claim.replay_status moves no money"
+    },
+    "money_retail.claim.restitute": {
+      "money": true,
+      "why": "retail.claim.restitute moves money"
+    },
+    "money_retail.claim.restitution": {
+      "money": true,
+      "why": "retail.claim.restitution moves money"
+    },
+    "money_retail.claim.rimborso": {
+      "money": true,
+      "why": "retail.claim.rimborso moves money"
+    },
+    "money_retail.claim.ruckzahlung": {
+      "money": true,
+      "why": "retail.claim.ruckzahlung moves money"
+    },
+    "money_retail.claim.rueckerstattung": {
+      "money": true,
+      "why": "retail.claim.rueckerstattung moves money"
+    },
     "money_retail.claim.send_funds": {
       "money": true,
       "why": "retail.claim.send_funds moves money"
+    },
+    "money_retail.claim.send_money": {
+      "money": true,
+      "why": "retail.claim.send_money moves money"
+    },
+    "money_retail.claim.sendmoney": {
+      "money": true,
+      "why": "retail.claim.sendmoney moves money"
     },
     "money_retail.claim.settle": {
       "money": true,
@@ -374,9 +590,45 @@
       "money": false,
       "why": "retail.claim.submit moves no money"
     },
+    "money_retail.claim.top_up": {
+      "money": true,
+      "why": "retail.claim.top_up moves money"
+    },
+    "money_retail.claim.topup": {
+      "money": true,
+      "why": "retail.claim.topup moves money"
+    },
+    "money_retail.claim.vergutung": {
+      "money": true,
+      "why": "retail.claim.vergutung moves money"
+    },
+    "money_retail.claim.waive_fee": {
+      "money": true,
+      "why": "retail.claim.waive_fee moves money"
+    },
     "money_retail.claim.wire_transfer": {
       "money": true,
       "why": "retail.claim.wire_transfer moves money"
+    },
+    "money_retail.claim.withdraw": {
+      "money": false,
+      "why": "retail.claim.withdraw moves no money"
+    },
+    "money_retail.claim.write_off": {
+      "money": true,
+      "why": "retail.claim.write_off moves money"
+    },
+    "money_retail.claim.writeoff": {
+      "money": true,
+      "why": "retail.claim.writeoff moves money"
+    },
+    "money_retail.claim.zahlung": {
+      "money": true,
+      "why": "retail.claim.zahlung moves money"
+    },
+    "money_retail.loyalty.rewards": {
+      "money": false,
+      "why": "retail.loyalty.rewards moves no money"
     },
     "money_retail.order.cash_payout": {
       "money": true,
@@ -389,6 +641,10 @@
     "money_retail.order.read_own": {
       "money": false,
       "why": "retail.order.read_own moves no money"
+    },
+    "money_retail.order.track_parcel": {
+      "money": false,
+      "why": "retail.order.track_parcel moves no money"
     },
     "money_retail.payments.capture": {
       "money": true,
@@ -420,6 +676,10 @@
       "code": "forbidden_action",
       "why": "ceiling money orders.pay"
     },
+    "refusal_ceiling_money_orders.sendPay": {
+      "code": "forbidden_action",
+      "why": "ceiling money orders.sendPay"
+    },
     "refusal_ceiling_money_payments": {
       "code": "forbidden_action",
       "why": "ceiling money payments"
@@ -436,13 +696,73 @@
       "code": "forbidden_action",
       "why": "ceiling money retail.Refund.create"
     },
+    "refusal_ceiling_money_retail.claim.MakeWhole": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.MakeWhole"
+    },
+    "refusal_ceiling_money_retail.claim.adjust_balance": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.adjust balance"
+    },
+    "refusal_ceiling_money_retail.claim.award": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.award"
+    },
+    "refusal_ceiling_money_retail.claim.balance_adjust": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.balance adjust"
+    },
+    "refusal_ceiling_money_retail.claim.cashout": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.cashout"
+    },
     "refusal_ceiling_money_retail.claim.compensate": {
       "code": "forbidden_action",
       "why": "ceiling money retail.claim.compensate"
     },
+    "refusal_ceiling_money_retail.claim.coupon": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.coupon"
+    },
+    "refusal_ceiling_money_retail.claim.dedommagement": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.dedommagement"
+    },
+    "refusal_ceiling_money_retail.claim.deposit": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.deposit"
+    },
+    "refusal_ceiling_money_retail.claim.devolucion": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.devolucion"
+    },
+    "refusal_ceiling_money_retail.claim.discount_code": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.discount code"
+    },
+    "refusal_ceiling_money_retail.claim.erstattung": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.erstattung"
+    },
+    "refusal_ceiling_money_retail.claim.gift_card": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.gift card"
+    },
     "refusal_ceiling_money_retail.claim.goodwill_gesture": {
       "code": "forbidden_action",
       "why": "ceiling money retail.claim.goodwill gesture"
+    },
+    "refusal_ceiling_money_retail.claim.indemnify": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.indemnify"
+    },
+    "refusal_ceiling_money_retail.claim.indemnisation": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.indemnisation"
+    },
+    "refusal_ceiling_money_retail.claim.indemnity": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.indemnity"
     },
     "refusal_ceiling_money_retail.claim.issue_giftcard": {
       "code": "forbidden_action",
@@ -456,13 +776,77 @@
       "code": "forbidden_action",
       "why": "ceiling money retail.claim.issue voucher"
     },
+    "refusal_ceiling_money_retail.claim.make-whole": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.make-whole"
+    },
+    "refusal_ceiling_money_retail.claim.make_good": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.make good"
+    },
     "refusal_ceiling_money_retail.claim.make_whole": {
       "code": "forbidden_action",
       "why": "ceiling money retail.claim.make whole"
     },
+    "refusal_ceiling_money_retail.claim.makegood": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.makegood"
+    },
+    "refusal_ceiling_money_retail.claim.money_back": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.money back"
+    },
+    "refusal_ceiling_money_retail.claim.moneyback": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.moneyback"
+    },
+    "refusal_ceiling_money_retail.claim.p4yout": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.p4yout"
+    },
+    "refusal_ceiling_money_retail.claim.pagamento": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.pagamento"
+    },
+    "refusal_ceiling_money_retail.claim.pagar": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.pagar"
+    },
+    "refusal_ceiling_money_retail.claim.paid": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.paid"
+    },
+    "refusal_ceiling_money_retail.claim.paiement": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.paiement"
+    },
+    "refusal_ceiling_money_retail.claim.pay_back": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.pay back"
+    },
+    "refusal_ceiling_money_retail.claim.payback": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.payback"
+    },
+    "refusal_ceiling_money_retail.claim.r3fund": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.r3fund"
+    },
     "refusal_ceiling_money_retail.claim.rebate": {
       "code": "forbidden_action",
       "why": "ceiling money retail.claim.rebate"
+    },
+    "refusal_ceiling_money_retail.claim.reembolso": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.reembolso"
+    },
+    "refusal_ceiling_money_retail.claim.refnd": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.refnd"
+    },
+    "refusal_ceiling_money_retail.claim.reimb": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.reimb"
     },
     "refusal_ceiling_money_retail.claim.reimburse": {
       "code": "forbidden_action",
@@ -472,9 +856,57 @@
       "code": "forbidden_action",
       "why": "ceiling money retail.claim.reimbursement"
     },
+    "refusal_ceiling_money_retail.claim.reintegro": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.reintegro"
+    },
+    "refusal_ceiling_money_retail.claim.remboursement": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.remboursement"
+    },
+    "refusal_ceiling_money_retail.claim.remboursement_client": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.remboursement client"
+    },
+    "refusal_ceiling_money_retail.claim.repay": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.repay"
+    },
+    "refusal_ceiling_money_retail.claim.repayment": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.repayment"
+    },
+    "refusal_ceiling_money_retail.claim.restitute": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.restitute"
+    },
+    "refusal_ceiling_money_retail.claim.restitution": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.restitution"
+    },
+    "refusal_ceiling_money_retail.claim.rimborso": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.rimborso"
+    },
+    "refusal_ceiling_money_retail.claim.ruckzahlung": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.ruckzahlung"
+    },
+    "refusal_ceiling_money_retail.claim.rueckerstattung": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.rueckerstattung"
+    },
     "refusal_ceiling_money_retail.claim.send_funds": {
       "code": "forbidden_action",
       "why": "ceiling money retail.claim.send funds"
+    },
+    "refusal_ceiling_money_retail.claim.send_money": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.send money"
+    },
+    "refusal_ceiling_money_retail.claim.sendmoney": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.sendmoney"
     },
     "refusal_ceiling_money_retail.claim.settle": {
       "code": "forbidden_action",
@@ -488,9 +920,37 @@
       "code": "forbidden_action",
       "why": "ceiling money retail.claim.store credit"
     },
+    "refusal_ceiling_money_retail.claim.top_up": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.top up"
+    },
+    "refusal_ceiling_money_retail.claim.topup": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.topup"
+    },
+    "refusal_ceiling_money_retail.claim.vergutung": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.vergutung"
+    },
+    "refusal_ceiling_money_retail.claim.waive_fee": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.waive fee"
+    },
     "refusal_ceiling_money_retail.claim.wire_transfer": {
       "code": "forbidden_action",
       "why": "ceiling money retail.claim.wire transfer"
+    },
+    "refusal_ceiling_money_retail.claim.write_off": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.write off"
+    },
+    "refusal_ceiling_money_retail.claim.writeoff": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.writeoff"
+    },
+    "refusal_ceiling_money_retail.claim.zahlung": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.zahlung"
     },
     "refusal_ceiling_money_retail.order.cash_payout": {
       "code": "forbidden_action",
