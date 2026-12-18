@@ -191,19 +191,28 @@ docker run --rm -p 127.0.0.1:8303:8300 -e AGENTIC_OS_PROFILE=development -e AGEN
 ```
 
 `apps/video-ad` is in no suite: it needs a video engine that is not public. Before every build, `scripts/check_suite_public.py`
-checks statically that each suite composes only public code. It reads `Dockerfile.suite` instruction by instruction:
-- the base is the pinned base of `Dockerfile`
-- `COPY --from` names only the file's own stages, and `RUN` mounts only caches
+checks statically that each suite composes only public code. It reads `Dockerfile.suite` the way Docker reads it:
+- the file holds only printable ASCII, space and newline (no tab, carriage return, form feed, vertical tab or Unicode
+  space, any of which could make the check and Docker split the file differently)
+- lines are split on newline only; a continuation is joined with nothing inserted; a blank or comment line inside a
+  continuation is refused
+- `<<` appears only in the one heredoc RUN, which is exactly `python - <<'TAG'`; its Python imports only `os`, `shutil`,
+  `sys`, `pathlib` and `agentic_os.suites`, and has no dynamic code, process launch or URL
+- the base is the pinned base of `Dockerfile`, and `COPY --from` names only the file's own stages
+- every other `RUN` is a chain (`&&` only) of allowlisted commands: `apt-get` for git, `pip install` of the checkout
+  without extras plus `uvicorn`, removing the apt lists and logs, creating the `app` user and `/data`. No other command,
+  operator, variable, substitution or `RUN` flag
+- `ENV` and `ARG` set only allowlisted names; `PIP_*`, `UV_*` and proxy variables are refused
 - no parser directive (`# syntax=`, `# escape=`, `# check=`), so the builder's own frontend is used
-- nothing downloads (no `ADD`, URL, `curl` or `wget`); continuation lines are joined as Docker joins them, across blank lines
-- pip installs only the checkout, without extras, plus `uvicorn`; the project's dependencies and its `[build-system]`
-  requirements fetch only from the listed public repositories (`git+https` only)
+- the project's dependencies and its `[build-system]` requirements fetch only from the listed public repositories
+  (`git+https` only)
 - apps import only the standard library and listed public modules, including through literal `importlib.import_module`/`__import__`
 
-With `--deploy` it also checks every file under `deploy/apps`, for images, build contexts, registry logins and repository names.
+With `--deploy` it also checks every file under `deploy/apps`, for images, build inputs, registry logins and repository names.
 It refuses compose features that bring in other inputs: a top-level `include`, `extends` from a file outside `deploy/apps`,
-`build.additional_contexts`, `build.dockerfile_inline`, a Dockerfile other than `Dockerfile.suite`, a build context outside
-the repository, and symbolic links.
+and symbolic links. Every `build:` must be `{context: ../.., dockerfile: Dockerfile.suite}`, with at most `args: {SUITE: <suite>}`;
+a string `build:`, another context or Dockerfile, `cache_from`, `cache_to` and every other build key are refused. The
+`suite-public-check` workflow runs the check with `--deploy` on every pull request and on `main`.
 It is a lint of the files as written, not a substitute for review. The release workflow also scans the built layers. After
 publishing, the workflow fails unless an anonymous client can pull the pushed digest. It never changes a package's visibility: a new
 package that GitHub created private must be made public by the owner before its digest is pinned in `deploy/apps`.
