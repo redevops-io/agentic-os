@@ -1,17 +1,21 @@
-"""``redevops-sidecar model``: the launcher's Model view (Mac App Store build) sets up the model that answers Sidekick.
+"""``redevops-sidecar model``: the launcher's Model view sets up the model that answers Sidekick.
 
 The launcher starts this command once per action and writes ONE JSON request line on its stdin; nothing travels on the command line, so neither a model's
 API key nor the credential store's master key is ever in argv, the environment, a file or a log. The answer is one JSON object on stdout.
 
 Request (one line, at most :data:`MAX_REQUEST` bytes)::
 
-    {"credentials_key": "<base64url>",            # the credential store's key from the app's Keychain item (agentic_os/desktop_credentials.py)
-     "op": "status" | "detect" | "authorize" | "test" | "revoke",
+    {"credentials_key": "<base64url>",            # the credential store's key from the operating system's secret store (agentic_os/desktop_credentials.py)
+     "credentials_store": "macos-keychain" | "windows-credential-manager" | "secret-service" | "key-file",     # optional: which one
+     "op": "status" | "detect" | "models" | "authorize" | "test" | "revoke",
      ...the op's fields}
 
-    status      -> {"ok": true, "credentials": {"available"}, "serving": id or null, "endpoints": [...], "categories": {...}}
+    status      -> {"ok": true, "credentials": {"available", "store", "words"}, "serving": id or null, "endpoints": [...], "categories": {...},
+                    "roles": {...}}
     detect      -> {"ok": true, "found": [{server, url, models, authorized}], "checked": [{server, url, answered}]}
-    authorize   {url, model, categories: [...], key?: str, keep_key?: bool, allow_external?: bool}
+    models      {url, key?: str, allow_external?: bool} or {id} -> {"ok": bool, "models": [...], "words": "..."}   (the key is used for this one request,
+                not kept; an outside address only with allow_external, the person's confirmation)
+    authorize   {url, model, categories: [...], key?: str, keep_key?: bool, allow_external?: bool, roles?: [...]}
                 -> {"ok": true, "authorization": {...}, + status}  or  {"ok": false, "error": code, "words": "..."}
     test        {id} -> {"ok": true, "test": {"ok", "words", "status", "ms"}, + status}
     revoke      {id} -> {"ok": true, "revoked": bool, + status}
@@ -28,11 +32,11 @@ import sys
 from typing import Any, Callable, Dict, Optional
 
 from agentic_os import desktop_credentials
-from agentic_os.model_egress import CATEGORIES, CATEGORY_WORDS, ModelEgress, detect_local
+from agentic_os.model_egress import CATEGORIES, CATEGORY_WORDS, ROLE_WORDS, ModelEgress, detect_local
 from agentic_os.user_context.model import ContextError
 
 MAX_REQUEST = 64 * 1024
-OPS = ("status", "detect", "authorize", "test", "revoke")
+OPS = ("status", "detect", "models", "authorize", "test", "revoke")
 ACTOR = "person (launcher)"
 
 
@@ -42,11 +46,11 @@ def _egress() -> ModelEgress:
 
 
 def _status(egress: ModelEgress) -> Dict[str, Any]:
-    d = egress.decide({"question"})
+    d = egress.decide({"question"}, role="sidekick")
     serving = d.authorization.id if d.permitted and d.authorization else None
     eps = [{**a.public(), "serves_questions": a.id == serving} for a in egress.list()]
     return {"ok": True, "credentials": egress.credentials_state(), "serving": serving, "endpoints": eps, "state": egress.state(),
-            "categories": {c: CATEGORY_WORDS[c] for c in CATEGORIES}}
+            "categories": {c: CATEGORY_WORDS[c] for c in CATEGORIES}, "roles": dict(ROLE_WORDS)}
 
 
 def handle(req: Dict[str, Any], *, egress: Optional[ModelEgress] = None, credentials: Optional[desktop_credentials.DesktopCredentials] = None,
@@ -55,7 +59,7 @@ def handle(req: Dict[str, Any], *, egress: Optional[ModelEgress] = None, credent
     creds = desktop_credentials.CREDENTIALS if credentials is None else credentials
     key = desktop_credentials.decode_key(req.get("credentials_key"))
     if key is not None:
-        creds.open(key)
+        creds.open(key, desktop_credentials.store_kind(req.get(desktop_credentials.STORE_FIELD)))
     eg = egress if egress is not None else _egress()
     if credentials is not None and eg._credentials is None:          # noqa: SLF001 - a test injects its own store
         eg._credentials = credentials                                  # noqa: SLF001
@@ -69,11 +73,14 @@ def handle(req: Dict[str, Any], *, egress: Optional[ModelEgress] = None, credent
             for f in found.get("found", []):
                 f["authorized"] = [m for m in f.get("models", []) if (f.get("url"), m) in authorized]
             return {"ok": True, **found}
+        if op == "models":
+            listed = eg.list_models(url=req.get("url"), key=req.get("key"), auth_id=str(req.get("id") or ""), allow_external=req.get("allow_external") is True)
+            return {**listed, "ok": bool(listed.get("ok"))}
         if op == "authorize":
-            cats = req.get("categories")
+            cats, roles = req.get("categories"), req.get("roles")
             a = eg.authorize(req.get("url"), categories=cats if isinstance(cats, list) else [], model=str(req.get("model") or ""),
                              allow_external=req.get("allow_external") is True, key=req.get("key"), keep_key=req.get("keep_key") is True,
-                             note=str(req.get("note") or ""), actor=ACTOR)
+                             note=str(req.get("note") or ""), actor=ACTOR, roles=roles if isinstance(roles, list) else ())
             return {**_status(eg), "authorization": a.public()}
         if op == "test":
             tested = eg.test(str(req.get("id") or ""), actor=ACTOR)

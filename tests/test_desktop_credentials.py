@@ -64,11 +64,11 @@ def test_feed_consumes_key_records_only_and_opens_the_store_once(tmp_path):
 # ---------------------------------------------------------------------------------------------------------------------- the store
 def test_nothing_works_before_the_key_arrives_and_the_words_name_no_secret(tmp_path):
     c = dc.DesktopCredentials(str(tmp_path / "c"))
-    assert c.state() == {"available": False}
+    assert c.state() == {"available": False, "store": "", "words": dc.UNAVAILABLE}
     for call in (lambda: c.put("a", "v"), lambda: c.get("a"), lambda: c.has("a"), lambda: c.delete("a"), c.names, c.broker):
         with pytest.raises(dc.CredentialsUnavailable) as e:
             call()
-        assert "Keychain" in str(e.value)
+        assert "keychain" in str(e.value)
     assert not (tmp_path / "c").exists()
 
 
@@ -81,7 +81,7 @@ def test_put_get_has_delete_and_names(store):
     assert store.has("apps/slack") and store.names() == ["apps/slack", "model/me_1"]
     assert store.delete("apps/slack") is True and store.delete("apps/slack") is False
     assert store.names() == ["model/me_1"] and store.get("apps/slack") is None
-    assert store.state() == {"available": True}
+    assert store.state()["available"] is True and store.state()["store"] == ""
     from agentic_os.secrets.factory import ProductionCredentialBroker
     assert isinstance(store.broker(), ProductionCredentialBroker) and store.broker().assurance_level == "production"
 
