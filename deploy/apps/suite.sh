@@ -91,7 +91,7 @@ rand_hex() { # $1=bytes: a random hex string, from openssl or /dev/urandom; neve
 # ---- the state folder: suite.sh deletes only a folder it made -----------------------------------------------------------
 only_state_files() { # every entry of $state is a regular file that suite.sh or the bootstrap writes
   local f
-  for f in "$state"/* "$state"/.[!.]*; do
+  for f in "$state"/* "$state"/.[!.]* "$state"/..?*; do
     [ -e "$f" ] || [ -L "$f" ] || continue
     [ -f "$f" ] && [ ! -L "$f" ] || return 1
     case "${f##*/}" in keys.env|connection-manifest.json|connections.json|seed.json|model.env|profiles|lago_overdue.txt|"$MARKER"|*.tmp|*.tmp.*) ;; *) return 1;; esac
@@ -336,11 +336,12 @@ case "$cmd" in
     wait_healthy 600
     run_bootstrap seed
     lago_mark_overdue
-    run_bootstrap verify
+    vrc=0; run_bootstrap verify || vrc=$?        # the manifest is written either way; its path is printed before the exit code
     check_private_file "$keys"; check_private_file "$state/connection-manifest.json"
     say "done in $(( $(date +%s) - t0 )) s. Keys: $keys (0600)"
     say "Connection manifest: $(cd "$state" && pwd -P)/connection-manifest.json"
-    say "Next: import it in the desktop: Apps › Import suite connections"
+    say "Next: import it in the desktop: Apps › Import suite connections, and choose that file"
+    [ "$vrc" = 0 ] || die "not every service is ready (see the lines above; Postiz needs its API key by hand, README \"Not included\")"
     ;;
   status)
     load_profiles; set_pa
@@ -374,7 +375,8 @@ case "$cmd" in
     fi
     if [ -f "$keys" ]; then
       profiles=($KNOWN_PROFILES); set_pa
-      compose "${pa[@]}" down --volumes --remove-orphans
+      # an incomplete keys.env (an interrupted first up) makes compose refuse to read the file: the label cleanup below still runs
+      compose "${pa[@]}" down --volumes --remove-orphans || say "compose could not read $keys; removing this project's resources by label"
     fi
     # whatever is left of this compose project (also when keys.env is gone): containers, volumes, networks with its label only
     ids="$(docker ps -aq --filter "label=com.docker.compose.project=$project" 2>/dev/null || true)"

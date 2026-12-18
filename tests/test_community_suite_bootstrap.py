@@ -171,6 +171,7 @@ echo "docker $*" >> "$log"
 case "$*" in *"suite_bootstrap.py verify"*)      # the bootstrap's last step writes the manifest into the state folder (mounted at /state)
   for a in "$@"; do case "$a" in *:/state) (umask 077; echo '{"schema": "aos.suite-manifest/v1"}' > "${a%:/state}/connection-manifest.json");; esac; done;;
 esac
+case "$*" in *"suite_bootstrap.py verify"*) [ -z "${FAKE_VERIFY_FAIL:-}" ] || exit 1;; *"down --volumes"*) [ -z "${FAKE_DOWN_FAIL:-}" ] || exit 1;; esac
 case "$*" in
   *"config --images"*) [ -z "${FAKE_IMAGES:-}" ] || printf '%s\\n' $FAKE_IMAGES; exit 0;;
   "image inspect"*) exit 1;;
@@ -296,3 +297,27 @@ def test_no_password_is_made_from_a_command_that_may_fail_silently():
     assert "rm -rf" not in text
     bundle = (APPS / "bundle-passwords.sh").read_text(encoding="utf-8")
     assert '[ "${#v}" -eq 64 ] ||' in bundle and "val=$(hex32) || exit 1" in bundle
+
+
+def test_up_prints_the_manifest_path_even_when_a_service_is_not_ready(suite_run):
+    """revenue/content end with Postiz `no_key`: verify exits 1, but the person still gets the path and the next step."""
+    r = suite_run("up", "security-compliance", FAKE_VERIFY_FAIL="1")
+    assert r.returncode != 0 and "not every service is ready" in r.stderr
+    state = (suite_run.tmp / "state").resolve()
+    assert f"Connection manifest: {state}/connection-manifest.json" in r.stdout and "Apps › Import suite connections" in r.stdout
+
+
+def test_reset_still_cleans_up_when_compose_cannot_read_the_keys_file(suite_run):
+    assert suite_run("up", "security-compliance").returncode == 0
+    r = suite_run("reset", "--yes", FAKE_DOWN_FAIL="1")
+    assert r.returncode == 0, r.stderr
+    assert "removing this project's resources by label" in r.stdout and not (suite_run.tmp / "state").exists()
+
+
+def test_reset_refuses_a_file_whose_name_starts_with_two_dots(suite_run):
+    assert suite_run("up", "security-compliance").returncode == 0
+    state = suite_run.tmp / "state"
+    (state / "..notes").write_text("keep me")
+    r = suite_run("reset", "--yes")
+    assert r.returncode != 0 and "nothing removed" in r.stderr and (state / "..notes").read_text() == "keep me"
+    assert (state / "keys.env").exists()

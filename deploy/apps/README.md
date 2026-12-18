@@ -122,7 +122,9 @@ cd agentic-os/deploy/apps
    invoice, an open sales order, an urgent support conversation, and a mailing list. Every name and address is
    invented, and every e-mail address is under `.example`.
 6. It runs one authenticated read per system and per suite, and writes the connection manifest. It prints the
-   manifest's absolute path and the next step: import it in the desktop app (Apps › Import suite connections).
+   manifest's absolute path and the next step: in the desktop app, open **Apps › Import suite connections** and choose
+   that file. The script writes nothing into the desktop app's own folders. The full desktop app also looks for the manifest
+   in the suite's default state folder (`deploy/apps/.suite/<project>/`).
 
 Run `./suite.sh up` again at any time: it keeps the keys and the seeded records and creates nothing twice.
 
@@ -195,7 +197,8 @@ The suites call an OpenAI-compatible `/v1` endpoint: your own vLLM, Ollama or LM
 read it from `.suite/<project>/model.env`, after the defaults in `model.defaults.env`, which point at a server on the
 Docker host with no key.
 
-- **With the desktop app:** import `.suite/<project>/connection-manifest.json` (Apps › Import suite connections). The app connects the systems and writes
+- **With the desktop app:** open **Apps › Import suite connections** and choose the file `up` printed,
+  `.suite/<project>/connection-manifest.json`. The app connects the systems and writes
   `model.env` for the model you choose, and writes it again when you change the model.
 - **Without the desktop app:** write `model.env` yourself (mode 0600) with `REDEVOPS_LLM_BASE_URL`,
   `REDEVOPS_LLM_MODEL` and, if the provider needs one, `REDEVOPS_LLM_API_KEY`.
