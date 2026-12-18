@@ -107,7 +107,7 @@ Template notes (from the templates' own real-service run):
 - The correction needs a second approver, so it is offered on team deployments only (owner decision, 2026-12-18). On the desktop,
   `month-end-payment-correction-team-only` checks that its card says it needs a second approver and is available on team
   deployments. The card must have no enabled Run button, the preview must not allow a launch, and `POST /api/workflows/runs` must be
-  refused.
+  refused. Where the API lists the template's `availability`, it must be `team_only`.
 
 The apps are connected the way the launcher connects them. Every build whose `serve` takes `--credentials-key-on-stdin` receives a
 credential-store key record first on the tether. The launcher takes that key from the OS secret store. The harness never opens one: it
@@ -154,25 +154,36 @@ project of its own. It then restarts the suite's Projects service as a team runs
 - governed writes are on (`AGENTIC_OS_WRITES_DIR`), and so are payment corrections (`AGENTIC_OS_PAYMENT_CORRECTIONS=1`);
 - the bank's statement export holds the seeded payment at the amount the bank received (`AGENTIC_OS_BANK_STATEMENTS_DIR`);
 - ERPNext is connected by its compose address, with the suite's keys passed by reference;
-- the tenant has an approver credential (`AGENTIC_OS_APPROVER_TOKENS`), with `writes:decide` in its limits.
+- the tenant has an approver credential (`AGENTIC_OS_APPROVER_TOKENS`), with `writes:decide` in its limits, and the deployment has an
+  admin token (`AGENTIC_OS_CONTROL_TOKEN`);
+- `AGENTIC_OS_PEOPLE` says which person holds each credential.
 
 `--projects-image` runs another public Projects image, one that contains the templates, until the suite pins it.
 
-There are two distinct people:
+Separation of duties compares people, never credential names (review B2 on #1188). The mapping is
+`{"robin": ["operator", "admin"], "sam": ["approver:<tenant>"]}`:
 
-- the operator signs in with the suite's own HTTP Basic credential (principal `operator`) and launches;
-- the approver uses its bearer (principal `approver:<tenant>`) and decides.
+- robin holds two credentials: the suite's operator sign-in (HTTP Basic) and the admin token;
+- sam holds the tenant's approver credential.
 
 The steps are:
 
-1. The operator launches the correction for the seeded mis-keyed payment. An approval waits, and ERPNext is unchanged.
-2. The operator's own approval is refused (separation of duties).
-3. The approver refuses the run, and nothing changes.
-4. A new run is approved by the approver. The original Payment Entry is cancelled and one amendment is submitted, both read back
-   from ERPNext.
-5. A repeated launch changes nothing.
+1. robin launches the correction for the seeded mis-keyed payment with the operator sign-in. An approval waits, and ERPNext is
+   unchanged.
+2. robin's approval with that credential is refused.
+3. robin's approval with his other credential, the admin token, is refused too: one person with two credentials.
+4. Projects restarts with sam's credential named for nobody. That credential's approval is refused (fail closed). Projects then
+   restarts with both people again.
+5. sam refuses the run, and nothing changes.
+6. A new run is approved by sam. The original Payment Entry is cancelled and one amendment is submitted, both read back from
+   ERPNext.
+7. A repeated launch changes nothing.
 
-The approver credential is random. It is written to a 0600 env file of this run, never into the evidence, and cleanup deletes it.
+Each refusal must be a separation-of-duties refusal, not a failed sign-in (a 401 fails the step). The request must still be waiting
+afterwards, and ERPNext must be unchanged.
+
+The admin and approver tokens are random. They are written to a 0600 env file of this run, never into the evidence, and cleanup
+deletes them.
 
 ## The result
 

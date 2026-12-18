@@ -462,8 +462,10 @@ class Journey:
         body = offered["json"]
         rows = body.get("templates", []) if isinstance(body, dict) else body if isinstance(body, list) else []
         row = next((t for t in rows if isinstance(t, dict) and t.get("id") == kid), None)
-        ev: Dict[str, Any] = {"listed": row is not None}
+        ev: Dict[str, Any] = {"listed": row is not None, "availability": (row or {}).get("availability")}
         bad = []
+        if row is not None and "availability" in row and row["availability"] != "team_only":
+            bad.append(f"the API lists it as {row['availability']!r}, not team_only")
         ui.go("workflows")
         card = ui.page.locator(f"[data-template-id='{kid}']")
         if ui._visible(card, 4000):

@@ -66,10 +66,21 @@ def test_the_month_end_correction_is_a_team_template_one_desktop_step_and_its_ow
     assert not {f"month-end-payment-correction-{k}" for k in ("launch", "approve", "refuse", "repeat")} & desktop
     g, ids = GATES[TEAM], [r["id"] for r in team_journey.step_table()]
     assert len(ids) == len(set(ids)) and g["required"] == ids and g["min_pass"] == len(ids)
-    assert {"team-people", "correction-launcher-refused", "correction-refuse", "correction-approve", "correction-repeat"} <= set(ids)
+    assert {"team-people", "correction-launcher-refused", "correction-same-person-refused", "correction-unmapped-refused",
+            "correction-refuse", "correction-approve", "correction-repeat"} <= set(ids)
     assert g["require_equals"] == {"schema": journey.SCHEMA, "platform": team_journey.PLATFORM, "verdict": "PASS"}
     assert g["scope"] == "qualification" and g["class"] == "real-service" and g["file"] == "journey.json" and "binds" not in g
     assert team_journey.TEMPLATE["id"] == "month-end-payment-correction"
+
+
+def test_the_team_gate_compares_people_one_person_holds_two_credentials_and_the_unmapped_one_names_nobody(tmp_path):
+    """Review B2 on #1188: separation of duties compares people (AGENTIC_OS_PEOPLE), never credential names."""
+    a = argparse.Namespace(out=tmp_path / "team", repo=REPO, suite_build=False, suite_timeout=10, projects_image="", keep_suite=False, only=[])
+    j = team_journey.TeamJourney(a)
+    j.ctx["tenant"] = "summit-roofing"
+    holders = {c: p for p, cs in j.people().items() for c in cs}
+    assert holders["operator"] == holders["admin"] != holders["approver:summit-roofing"]       # robin: two credentials; sam: one
+    assert "approver:summit-roofing" not in {c for cs in j.people(unmapped_approver=True).values() for c in cs}
 
 
 def test_the_team_gate_records_a_blocked_step_as_a_failure_and_writes_the_same_schema(tmp_path):

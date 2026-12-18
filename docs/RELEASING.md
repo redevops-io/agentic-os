@@ -146,7 +146,8 @@ It runs on three platforms:
 | `integrated-journey-linux-deb` | Linux, deb | `run_linux_lima.sh` |
 
 The month-end payment correction needs a second approver, so it is offered on team deployments only. It has its own required gate,
-run on a team deployment: the public Projects image with the public suite, and two distinct, verified people.
+run on a team deployment: the public Projects image with the public suite, and two distinct, verified people. The people come from the
+deployment's credential-to-person mapping (`AGENTIC_OS_PEOPLE`), never from credential names.
 
 | Gate | Deployment | Command |
 |---|---|---|
@@ -154,7 +155,8 @@ run on a team deployment: the public Projects image with the public suite, and t
 
 It checks that:
 
-- the person who launched the correction cannot approve it;
+- the person who launched the correction cannot approve it, with that credential or with another one he holds;
+- a credential the mapping names for nobody cannot approve it (fail closed);
 - the second person approves it, and the cancelled original and its amendment are read back from ERPNext;
 - a refused run and a repeated launch change nothing.
 

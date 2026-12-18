@@ -3312,39 +3312,41 @@
    "class": "real-service",
    "binds": "unsigned-installer"
   },
- {
-  "id": "integrated-journey-team-template4",
-  "scope": "qualification",
-  "dir": "integrated-journey-team-template4",
-  "file": "journey.json",
-  "variant": "team deployment (the public Projects image with the public suite)",
-  "proves": "template 4, the month-end payment correction, where it is offered: a team deployment. The community suite started by the public bootstrap with one synthetic tenant and its public Projects image, configured as a team runs it (governed writes and payment corrections on, the bank's statement export, ERPNext connected, an approver credential for the tenant); two distinct, verified people, the operator who launches and the tenant's approver who decides, and nobody anonymous admitted; the operator launches the correction for the seeded mis-keyed payment and an approval waits with ERPNext unchanged; the operator cannot approve what they launched (separation of duties) and ERPNext stays unchanged; the approver refuses and nothing changes; launched again and approved by the approver, the original Payment Entry is cancelled and one amendment submitted, read back from ERPNext's own API exactly once; launching it again changes nothing; this run's suite project and the approver's credential removed (packaging/acceptance/integrated_journey/team_journey.py; it exits non-zero on any failed step, and a step that could not run because one it needs failed is a failure, never a pass)",
-  "list": "steps",
-  "id_key": "id",
-  "status": "status",
-  "min_pass": 9,
-  "required": [
-   "suite-up",
-   "team-deployment",
-   "team-people",
-   "correction-launch",
-   "correction-launcher-refused",
-   "correction-refuse",
-   "correction-approve",
-   "correction-repeat",
-   "cleanup"
-  ],
-  "require_equals": {
-   "schema": "redevops.integrated-journey/1",
-   "platform": "team-hosted",
-   "verdict": "PASS"
-  },
-  "require_keys": [
-   "suite",
-   "template"
-  ],
-  "class": "real-service"
- }
+  {
+   "id": "integrated-journey-team-template4",
+   "scope": "qualification",
+   "dir": "integrated-journey-team-template4",
+   "file": "journey.json",
+   "variant": "team deployment (the public Projects image with the public suite)",
+   "proves": "template 4, the month-end payment correction, where it is offered: a team deployment. The community suite started by the public bootstrap with one synthetic tenant and its public Projects image, configured as a team runs it (governed writes and payment corrections on, the bank's statement export, ERPNext connected, an approver credential for the tenant); two distinct, verified PEOPLE, by the deployment's credential-to-person mapping (AGENTIC_OS_PEOPLE), not by credential names: one holds the operator sign-in and the admin token, the other the tenant's approver credential, and nobody anonymous admitted; the first launches the correction for the seeded mis-keyed payment and an approval waits with ERPNext unchanged; he cannot approve it with the credential he launched with, nor with his other credential (one person, two credentials), and a credential the mapping names for nobody cannot approve it either (fail closed), each refusal leaving the request waiting and ERPNext unchanged; the second person refuses and nothing changes; launched again and approved by the second person, the original Payment Entry is cancelled and one amendment submitted, read back from ERPNext's own API exactly once; launching it again changes nothing; this run's suite project and its admin and approver credentials removed (packaging/acceptance/integrated_journey/team_journey.py; it exits non-zero on any failed step, and a step that could not run because one it needs failed is a failure, never a pass)",
+   "list": "steps",
+   "id_key": "id",
+   "status": "status",
+   "min_pass": 11,
+   "required": [
+    "suite-up",
+    "team-deployment",
+    "team-people",
+    "correction-launch",
+    "correction-launcher-refused",
+    "correction-same-person-refused",
+    "correction-unmapped-refused",
+    "correction-refuse",
+    "correction-approve",
+    "correction-repeat",
+    "cleanup"
+   ],
+   "require_equals": {
+    "schema": "redevops.integrated-journey/1",
+    "platform": "team-hosted",
+    "verdict": "PASS"
+   },
+   "require_keys": [
+    "suite",
+    "template"
+   ],
+   "class": "real-service"
+  }
  ],
  "never_covered": [
   "the macOS launcher window by a program (no WebDriver for WKWebView): only a person",
