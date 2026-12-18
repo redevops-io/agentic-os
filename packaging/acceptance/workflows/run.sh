@@ -69,7 +69,16 @@ d = json.loads(sys.argv[3]); d["base_url"] = f"http://127.0.0.1:{sys.argv[2]}"
 fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w") as f: json.dump(d, f)
 EOF
-WF_ERP_URL="http://127.0.0.1:$WF_ERP_PORT" python3 "$HERE/erpnext_setup.py" "$ST/erpnext.json"
+# the key pair must work before anything is seeded: a worker that started before the site's encryption key was written cannot read it
+for try in 1 2 3; do
+  WF_ERP_URL="http://127.0.0.1:$WF_ERP_PORT" python3 "$HERE/erpnext_setup.py" "$ST/erpnext.json"
+  ERP_AUTH="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("token " + d["api_key"] + ":" + d["api_secret"])' "$ST/erpnext.json")"
+  if curl -fsS -o /dev/null -H "Authorization: $ERP_AUTH" "http://127.0.0.1:$WF_ERP_PORT/api/method/frappe.auth.get_logged_user"; then break; fi
+  [ "$try" -lt 3 ] || { echo "the ERPNext key pair does not work" >&2; exit 1; }
+  "${DC[@]}" restart erp-backend erp-queue >>"$ST/up.log" 2>&1
+  wait_http "http://127.0.0.1:$WF_ERP_PORT/api/method/ping" 300
+done
+unset ERP_AUTH
 LAGO_KEY="$(rand 24)"
 "${DC[@]}" exec -T -e LAGO_CREATE_ORG=true -e LAGO_ORG_NAME="Workflow Synthetic Co" -e LAGO_ORG_USER_EMAIL="billing.admin@example.invalid" \
   -e LAGO_ORG_USER_PASSWORD="$(rand 16)" -e LAGO_ORG_API_KEY="$LAGO_KEY" lago-api bundle exec rake signup:seed_organization >"$ST/lago_seed.log" 2>&1

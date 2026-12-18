@@ -126,7 +126,9 @@ services:
       - >
         wait-for-it -t 120 erp-db:3306; wait-for-it -t 120 erp-redis-cache:6379; wait-for-it -t 120 erp-redis-queue:6379;
         bench new-site --mariadb-user-host-login-scope='%' --admin-password="$$ADMIN_PWD" --db-root-username=root --db-root-password="$$DB_ROOT_PWD"
-        --install-app erpnext --set-default frontend
+        --install-app erpnext --set-default frontend &&
+        (grep -q encryption_key sites/frontend/site_config.json ||
+        bench --site frontend set-config encryption_key "$$(python3 -c 'import base64,os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())')")
   erp-backend:
     <<: *erp
     depends_on: {erp-create-site: {condition: service_completed_successfully}}
