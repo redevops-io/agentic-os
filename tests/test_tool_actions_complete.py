@@ -72,6 +72,9 @@ def test_the_governed_writes_plane_is_classified_exactly():
     from agentic_os.agent_gateway.market_capabilities import manifests as market
     from agentic_os.agent_gateway.media_capabilities import manifests as media
     offered = {m.name: ("write" if m.side_effecting else "read") for m in (*manifests(), *economics(), *media(), *market(), *applications())}
+    # the writes only a workflow run proposes (agentic_os/workflows): offered to no agent, and each one a write
+    from agentic_os.governed_writes.actions import ACTIONS
+    offered.update({a.name: "write" for a in ACTIONS.values() if a.served_by == "workflows"})
     assert TOOL_ACTIONS["governed-writes"] == offered
 
 
