@@ -226,7 +226,9 @@ def test_the_mounted_surface_can_only_read_stage_or_start_bounded_work(env, tmp_
     assert all(TOOL_CLASS[n] in ("stage", "bounded_write") for n in writes)
     assert not {m.name for m in manifests()} & FORBIDDEN_TOOLS
     assert all(m.risk_tier == RiskTier.BOUNDED_WRITE and m.effective_approval_policy == ApprovalPolicy.AUTO for m in manifests() if m.side_effecting)
-    assert {k for k in app.state.route_policies if "agent-gateway" in k} == {"POST /api/agent-gateway/capabilities/{name}/invoke", "POST /api/agent-gateway/mcp"}
+    # mcp-http (Streamable HTTP) calls the same gateway.invoke as the other two; its DELETE only answers 405 (no sessions)
+    assert {k for k in app.state.route_policies if "agent-gateway" in k} == {"POST /api/agent-gateway/capabilities/{name}/invoke", "POST /api/agent-gateway/mcp",
+                                                                            "POST /api/agent-gateway/mcp-http", "DELETE /api/agent-gateway/mcp-http"}
 
 
 def test_over_a_real_socket_a_capability_can_actually_be_invoked(env, tmp_path):

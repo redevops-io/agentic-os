@@ -8,8 +8,9 @@ Nothing here is a second approval engine or a second permission system:
 
 * approvals are ``ApprovalCenter``'s cards and its ``decide()``, the ones the signed-in pages use, so the same refusals,
   the same digest of what was shown and the same authority checks apply;
-* connecting an agent gives it a stored, scoped, expiring authority (``local_agents.connect_agent``) and its token FILE;
-  a token is never returned. This is the ONLY place an agent can be given a permission that changes anything: the command
+* connecting an agent gives it a stored, scoped, expiring authority (``local_agents.connect_agent``) and its token FILE; a
+  token is never returned, except in the Mac App Store build, which writes no token file (no other app may read its container)
+  and returns the token ONCE in the client settings the person pastes. This is the ONLY place an agent can be given a permission that changes anything: the command
   line grants reading only, so an agent that can run commands cannot give itself more;
 * an application's records are read and added through the same store and checks as its signed-in pages.
 """
@@ -24,6 +25,7 @@ from fastapi.responses import Response
 
 from agentic_os import app_definitions as D
 from agentic_os.app_kit.route_authz import RoutePolicy
+from agentic_os.local_agents import CLIENTS        # one list: the command line, the launcher and this page
 from agentic_os.local_capability import SESSION_SCOPE_KEY
 from agentic_os.products.principal import LOCAL_OWNER
 
@@ -32,7 +34,6 @@ from .pending import PendingDecisions
 
 #: the tenant of everything an installation's own agents do (local_agents.TENANT)
 TENANT = "local"
-CLIENTS = ("generic", "gemini-cli", "claude-desktop", "local-model")
 MAX_SOURCE_IDS = 200
 _WHY = "only the person who opened the installed app from its launcher: the session the local gate validated"
 
@@ -138,6 +139,13 @@ def mount(app: Any, *, center: Optional[ApprovalCenter], pending: Optional[Any] 
             return {"agents": store.listing(), "clients": list(CLIENTS), "default_days": L.DEFAULT_DAYS,
                     "max_days": L.MAX_DAYS, "gateway": L.discover_gateway(store.dir),
                     "grantable": [{"grant": g, "meaning": text, "changes": g in L.WRITING} for g, text in grantable().items()]}
+
+        @app.get("/api/local-agents/authority")
+        def _authority(request: Request) -> Dict[str, Any]:
+            """What each agent is allowed, as the authority store holds it (Settings, Authority)."""
+            require_local_person(request)
+            from agentic_os import local_agents as L  # noqa: PLC0415
+            return L.authority_view()
 
         @app.post("/api/local-agents")
         def _connect(request: Request, body: Dict[str, Any] = Body(default={})) -> Dict[str, Any]:

@@ -63,4 +63,10 @@ AGENT_GATEWAY_ROUTE_POLICIES = {
     "POST /api/agent-gateway/mcp": P(
         "projects.agent_gateway_mcp", "read_only",
         rationale="the gateway's MCP endpoint: every method goes through the same bearer check, permission check, egress policy and audit as the REST route, and only read capabilities are registered"),
+    "POST /api/agent-gateway/mcp-http": P(
+        "projects.agent_gateway_mcp_http", "read_only",
+        rationale="MCP over Streamable HTTP for standard MCP clients (agent_gateway/protocols/streamable.py): every message goes through the same bearer check, permission check, egress policy and audit as the REST route"),
+    "DELETE /api/agent-gateway/mcp-http": P(
+        "projects.agent_gateway_mcp_http_end", "read_only",
+        rationale="a client ending its Streamable-HTTP session; no session is kept, the route answers 405 and changes nothing"),
 }

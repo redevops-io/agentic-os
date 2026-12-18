@@ -10,7 +10,8 @@ The earlier sandboxed runs only asked for ``/`` and for API refusals, never for 
 What it does (stdlib only; macOS only; ad hoc signatures only; nothing is installed):
 
 1. copies the app (the input is never changed) and gives the copy a SCRATCH bundle id (``io.redevops.sandboxspike.*`` only: the real
-   app's container is never touched), so its container is ``~/Library/Containers/<scratch id>``;
+   app's container is never touched), so its container is ``~/Library/Containers/<scratch id>``; the MCP helper's embedded
+   Info.plist gets the matching ``<scratch id>.rails-mcp`` (its own container, when a client starts it);
 2. replaces the copy's main executable with ``sandbox_check_host.c`` (compiled here): the launcher's Start is a button, so this
    stand-in spawns ``Contents/MacOS/redevops-sidecar`` beside itself with its own stdio, as the launcher does;
 3. signs the copy with this repository's ``sign-mas.sh`` (ad hoc; the Store entitlements: app-sandbox on the app, app-sandbox +
@@ -42,6 +43,9 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import mas_bundle  # noqa: E402
+
 SCRATCH_PREFIX = "io.redevops.sandboxspike."
 DEFAULT_BUNDLE_ID = SCRATCH_PREFIX + "uicheck"
 #: what each served file of the UI must be labelled as (a browser refuses a module script or a stylesheet with another type)
@@ -76,6 +80,12 @@ def prepare(app: Path, work: Path, bundle_id: str) -> Path:
         raise SetupError(f"{app} is not an assembled Store app (no CFBundleExecutable or no Contents/MacOS/redevops-sidecar)")
     info["CFBundleIdentifier"] = bundle_id
     info_p.write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_XML))
+    helper = unsigned / "Contents" / "MacOS" / mas_bundle.HELPER_NAME
+    if helper.is_file():                                # its own identifier must follow the scratch id, or sign-mas.sh's check refuses it
+        try:
+            mas_bundle.set_helper_bundle_id(helper, bundle_id)
+        except SystemExit as e:
+            raise SetupError(str(e)) from None
     host = work / "sandbox-check-host"
     _run(["/usr/bin/xcrun", "clang", "-O2", "-Wall", "-mmacosx-version-min=12.0", "-o", str(host), str(HERE / "sandbox_check_host.c")], log)
     shutil.copyfile(host, unsigned / "Contents" / "MacOS" / exe_name)

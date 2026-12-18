@@ -99,7 +99,8 @@ button.danger.armed[aria-disabled="true"] { cursor: progress; }
 .agent-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .agent-row .agent-name { flex: 1 1 60%; }
 .agent-row .note { margin: 0; flex: 1 1 100%; }
-#agent-result-config { white-space: pre-wrap; overflow-wrap: anywhere; }
+#agent-result-config, #agent-result-setups pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-setup h4 { margin: 14px 0 4px; }
 
 /* Apps view, Mac App Store build: the connected-client rows (address, status, save, open) */
 .linked-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
