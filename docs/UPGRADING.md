@@ -1,6 +1,6 @@
 # Upgrading
 
-This page covers moving to `v0.8.0` (and `v0.8.1`, `v0.8.2`, `v0.8.3`, `v0.8.4`) from:
+This page covers moving to `v0.8.0` (and `v0.8.1`, `v0.8.2`, `v0.8.3`, `v0.8.4`, `v0.8.5`) from:
 
 | You run | Called below |
 |---|---|
@@ -10,6 +10,26 @@ This page covers moving to `v0.8.0` (and `v0.8.1`, `v0.8.2`, `v0.8.3`, `v0.8.4`)
 | desktop `r0prime-v0.1.8` | **desktop** |
 
 The desktop app keeps its own version number.
+
+## From 0.8.4 to 0.8.5
+
+Customers' agents under delegation grants, durable business keys, a kernel path for Stripe refunds and a sealing keyring (the v0.8.5 entry in [CHANGELOG.md](../CHANGELOG.md) lists every change). Before you replace the code or the image:
+
+- Set `AGENT_GATEWAY_BUSINESS_HANDLER_DEADLINE_S` (seconds) at or above the longest a business-keyed handler can run, provider timeouts and retries included. The minimum is 60 and the default, when it is unset or empty, is 3600. A value that is not a number, is not finite or is below 60 refuses start-up. Its effect: when a business-keyed action was dispatched and its handler never answered (for example, the process crashed inside it), `reconcile_unknown` refuses it with `handler_may_be_running` until this deadline has passed since the action's `dispatched_at`. An action whose handler returned a failure can be reconciled at once. The deadline is measured on the wall clock, so a forward clock step shortens the wait.
+- `reconcile_unknown` answers `evidence_unavailable` while no evidence verifier is installed. Neither the kernel nor the Projects API installs one, so until the owning workflow installs one through `app.state.agent_gateway_business_keys.configure(evidence_verifier=...)`, an unknown business-keyed action stays refused (`duplicate_action`), and neither `resolve` (`outcome_unknown`) nor `reconcile_unknown` moves it. A verifier must pass the suite in `tests/conformance/_evidence_verifier_suite.py` ([docs/AGENT_GATEWAY_EXTERNAL_AGENTS.md](AGENT_GATEWAY_EXTERNAL_AGENTS.md#customers-agents-delegation)).
+- Business-key values are identifiers, checked against an allow-list after NFKC normalisation and case folding: letters, numbers, the characters `- _ . / : # @ + & '` and single spaces inside the value. Anything else is refused before the handler runs: `business_key_invisible_character` (control and format characters, combining marks left after normalisation, Hangul fillers, the braille blank, line and paragraph separators), `business_key_character_not_allowed` (any other character) or `business_key_invalid` (two spaces in a row). Check that your order, claim and line ids fit; ids in scripts that keep combining marks after normalisation are refused. A capability that declares `business_key` on a gateway without business keys is refused (`business_key_unavailable`); the Projects API installs them whenever `AGENTIC_OS_AUTHORITY_DB` is set.
+- If you use `SealKeyring` (`agentic_os/sealing.py`, new in this release) or the stores' `read_versioned` and `put_if`, handle the reason codes by cause:
+  - `lock_unavailable` (`SecretLockUnavailableError`) means contention only: hold and retry.
+  - A lock or directory that can never be taken gives `config_invalid` (`SecretStoreConfigError`): a symlink in the lock's place, `EACCES` or `EPERM`, a read-only file system or directory, `ENOTDIR` or `EISDIR`, a name too long, a `lock_path` whose directory is missing (nothing creates it), or a platform with no file lock. `EACCES`, `EPERM` or `EROFS` while writing the encrypted-file store's temp file or replacing the secret gives `config_invalid` too. Fix the configuration; a retry does not help.
+  - Any other `OSError` while opening the lock (`EIO`, `ENOSPC`, `EDQUOT`, `EMFILE`, `ESTALE` and similar) gives `write_failed`.
+  - Known limitation: on Windows, `winerror` 5 (`ERROR_ACCESS_DENIED`) while opening the lock file is still `lock_unavailable`, also when it is a real ACL denial. A lock that stays unavailable on Windows may be a permissions problem.
+  - Misuse (a malformed Vault `expected` token, or a `put_if` timeout outside (0, 3600] seconds) raises `SecretUsageError`, which is a `SecretAccessError` and a `ValueError`, not `SecretWriteConflictError`.
+  - The bare `runtime_contracts` `FileSecretStore` is refused for sealing (`config_invalid`), even with `allow_development_store=True`, because it truncates in place. Use `WindowsSafeFileSecretStore` for a development keyring.
+- If you set `AGENT_GATEWAY_DELEGATION_ROLES_FILE`, the Projects API refuses to start when the file is unsafe. On Windows it checks the owner and DACL of the open file and of every folder above it up to the drive root, and fails closed: the owner must be the service's account, SYSTEM, Administrators or TrustedInstaller, nobody else may change the file, and nobody else may delete, rename or replace what a folder above it holds (being allowed only to create new entries is accepted). Set the folder's ACL and owner with `icacls` as shown in [docs/AGENT_GATEWAY_EXTERNAL_AGENTS.md](AGENT_GATEWAY_EXTERNAL_AGENTS.md#customers-agents-delegation), including `/setowner` for a folder or file created from a prompt that was not elevated. ACE flags that are not exact SDDL flag tokens are now refused, here and in the Windows private-file check; Windows' own SDDL conversion never writes such flags. On Linux and macOS the file and every directory above it must be owned by the service's user or root, and no directory above it may be writable by its group or other users unless it is sticky. Under WSL, keep the file on the Linux file system.
+- Delegation ceilings and grants refuse more capability names as money words (F-1): the match now drops case, width, accents and separators, reads look-alike digits as letters, splits camel case and covers more words and languages. The word list is not the boundary: a customer's agent can only ever be given the capabilities in `CUSTOMER_FACING`, which stays the hard guard.
+- Stripe refunds through `run_test_mission` and `run_acceptance` go through the kernel's financial path. Set `AGENTIC_OS_REFUND_PIN_STORE` or `AGENTIC_OS_AUTHORITY_DB`, run `initialise_refund_state()` once to create the refund state, and pass a mission id and an approval record. Without them a refund is refused, and a refund through the adapter registry from any adapter other than the hardened Stripe one sends nothing (`provider_not_hardened`).
+
+Nothing in the logs or ledgers is migrated. Business keys, delegation and the sealing keyring are new, so no earlier record needs converting.
 
 ## From 0.8.3 to 0.8.4
 
