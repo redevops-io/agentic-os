@@ -327,12 +327,13 @@ def _check_listmonk(f: Dict[str, str], http: Any = None) -> Verified:
     return _graded(st, why, account=str(f.get("api_user", "")))
 
 
-_ADDR = "Address (https://…)"
+_ADDR = "Address (https://… or http://localhost:PORT)"
 
 
 def business_specs(http: Any = None) -> List[AppSpec]:
-    """The business applications the dashboards read, connectable from the Apps screen. They run elsewhere (a server the person
-    or their company runs) and are reached over HTTPS; the app only reads from them."""
+    """The business applications the dashboards read, connectable from the Apps screen. They run on a server the person or their
+    company runs, or on this computer (for example in Docker), and are reached over HTTPS, or over plain HTTP on this computer only
+    (``address_problem``); the app only reads from them."""
     def reads(name: str, boards: str) -> str:
         return (f"The {boards} read from {name}. {_Product()} only reads; it never changes anything in {name}. The key is kept encrypted on this "
                 "computer and is not shown again.")
@@ -355,7 +356,7 @@ def business_specs(http: Any = None) -> List[AppSpec]:
                 manual_steps=("In Chatwoot: Profile settings → Access token → copy it.", "The account id is the number in the address after /accounts/."),
                 kind="business"),
         AppSpec("lago", "Lago billing", "Customers, invoices and subscriptions for the Financial health dashboard.",
-                (FieldSpec("base_url", "API address (https://…)", secret=False, example="https://billing-api.example.com"), FieldSpec("api_key", "API key")),
+                (FieldSpec("base_url", "API address (https://… or http://localhost:PORT)", secret=False, example="https://billing-api.example.com"), FieldSpec("api_key", "API key")),
                 lambda f: _check_lago(f, http), reads("Lago", "Financial health dashboard"),
                 manual_steps=("In Lago: Developers → API keys → copy the key.", "Use the address of Lago's API, not of its web app."), kind="business"),
         AppSpec("umami", "Umami analytics", "Page views and conversions for the Market and conversion dashboard.",
@@ -376,11 +377,21 @@ def business_specs(http: Any = None) -> List[AppSpec]:
 DASHBOARD_SOURCES: Dict[str, str] = {"twenty": "twenty", "erpnext": "erpnext", "economics": "erpnext", "chatwoot": "chatwoot", "lago": "lago",
                                      "umami": "umami", "listmonk": "listmonk", "postiz": "postiz"}
 
+#: The apps whose connection a dashboard reads.
+_FEEDS = frozenset(DASHBOARD_SOURCES.values())
+
 _CONNECTOR_DOES = ("{app} checked this {what} with {name} and keeps it encrypted on this computer. Nothing in this version reads from "
                    "{name} or acts through it yet, so Today, Projects and the dashboards do not change. You can check it again or disconnect at any time.")
 #: Said once on the Apps screen of the desktop app, for every card (no app is named: the cards are the shipped catalogue).
 STORAGE_NOTE = ("{app} checks the key with the app first and keeps it only if the app accepts it, encrypted on this computer. It is never shown "
                 "again; Sidekick and the model never see it.")
+#: The two headings of the Apps screen's Available list, in both editions (no app is named: the cards are the shipped catalogue). The
+#: applications that feed a dashboard come first; a connector that nothing in this version reads is listed under "Connect only".
+GROUPS = {"feeds": {"title": "Feeds a dashboard",
+                    "note": "Connect one of these and the dashboard that reads it appears under Work, Dashboards."},
+          "connect_only": {"title": "Connect only: nothing in this version reads from it yet",
+                           "note": ("{app} checks the key with the app and keeps it, so it is ready for a later version. Today, Projects and the "
+                                    "dashboards do not change when you connect one of these.")}}
 CONNECTOR_NOTE = ("What a connection does in this version: {app} checks the key with the app and keeps it. A dashboard that lists the app under "
                   "\"how to enable it\" then reads from it; nothing else reads from a connected app or acts through it yet. A connected card says "
                   "what its connection does.")
@@ -847,8 +858,9 @@ class AppConnections:
         return [self.row(s) for s in self._specs.values()]
 
     def catalogue_rows(self) -> List[Dict[str, Any]]:
-        """The connector apps, for the apps list: a shipped guide card each, or the connection made here."""
-        return [self.row(s) for s in self._specs.values() if s.kind == "connector"]
+        """The connector apps, for the apps list: a shipped guide card each, or the connection made here. One that a dashboard reads comes first."""
+        conn = [s for s in self._specs.values() if s.kind == "connector"]
+        return [self.row(s) for s in sorted(conn, key=lambda s: s.provider not in _FEEDS)]
 
     def business_rows(self) -> List[Dict[str, Any]]:
         """The business applications the dashboards read (not connector apps, so not on the apps list)."""
@@ -856,9 +868,11 @@ class AppConnections:
 
     def connect_info(self) -> Dict[str, Any]:
         """What the Apps screen of the desktop app adds to the shipped cards: where a key is kept and what a connection does in this version
-        (said once, for every app), and the business applications. No connector app is named here."""
+        (said once, for every app), the headings of the Available list, and the business applications. No connector app is named here: which
+        connector feeds a dashboard is said by the dashboards themselves (a need's ``connect_app``)."""
+        groups = {k: {"title": g["title"], "note": g["note"].format(app=_Product())} for k, g in GROUPS.items()}
         return {"storage_note": STORAGE_NOTE.format(app=_Product()), "connector_note": CONNECTOR_NOTE.format(app=_Product()),
-                "business_apps": self.business_rows()}
+                "groups": groups, "business_apps": self.business_rows()}
 
     def activity(self) -> List[Dict[str, Any]]:
         return [{"id": f"app-connection:{e.get('id', '')}", "time": self._when(e.get("at")), "text": str(e.get("text", "")), "source_runtime": "connector",
@@ -904,8 +918,8 @@ class AppConnections:
 
 def build_desktop_connections(*, records_path: Optional[str] = None, credentials: Optional[Callable[[], Any]] = None,
                               transport_factory: Callable[[], Any] = default_transport, http: Any = None) -> AppConnections:
-    """The service the desktop app mounts: the offered connector apps, then the business applications the dashboards read."""
-    specs = connector_specs(transport_factory) + business_specs(http)
+    """The service the desktop app mounts: the business applications the dashboards read, then the offered connector apps."""
+    specs = business_specs(http) + connector_specs(transport_factory)
     return AppConnections(specs=specs, credentials=credentials or configured_credentials,
                           records_path=records_path if records_path is not None else default_records_path())
 
