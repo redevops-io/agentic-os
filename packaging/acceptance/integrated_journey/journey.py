@@ -40,10 +40,13 @@ import json
 import os
 import platform as _platform
 import re
+import secrets
 import shutil
 import sys
 import time
 import traceback
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -190,7 +193,7 @@ class Journey:
     def _start_app(self, label: str):
         inst = self.ctx["inst"]
         ports = self.ctx.setdefault("agent_ports", platforms.free_ports(3))
-        run = platforms.start(inst, self.out / "home", self.out / f"sidecar-{label}.log", ports)
+        run = platforms.start(inst, self.out / "home", self.out / f"sidecar-{label}.log", ports, extra_env=self.ctx.get("operator_env"))
         self.ctx["run"] = run
         return run
 
@@ -403,9 +406,78 @@ class Journey:
             out[e["id"]] = sum(vals) if vals else None
         return out
 
+    # ── the second person (a template with separation of duties) ─────────────────────────────────────────────────────────────
+    def _second_approver(self) -> None:
+        """What an operator does so that a month-end correction can run on this installation: turn corrections on, point the app at
+        the bank's statement export, name a second person who approves for the tenant, and restart the app. The launching person
+        then may not decide the run (by design); the second person decides with their own approver credential. The credential is
+        random, held in memory for the journey, and never written to evidence; only the variable NAMES are recorded."""
+        if self.ctx.get("approver_token"):
+            return
+        pc = (self.ctx.get("manifest") or {}).get("payment_corrections")
+        if not isinstance(pc, dict) or not pc.get("tenant") or not pc.get("statements_dir"):
+            raise StepFailed("the suite manifest has no payment_corrections {tenant, statements_dir}: a correction needs "
+                             "AGENTIC_OS_PAYMENT_CORRECTIONS=1, the bank's statement export and a second approver for the tenant")
+        tok = secrets.token_urlsafe(32)
+        env = {"AGENTIC_OS_PAYMENT_CORRECTIONS": "1", "AGENTIC_OS_BANK_STATEMENTS_DIR": str(pc["statements_dir"]),
+               "AGENTIC_OS_APPROVER_TOKENS": f"{pc['tenant']}={tok}"}
+        if pc.get("tenant_limits"):
+            env["AGENTIC_OS_TENANT_LIMITS"] = pc["tenant_limits"] if isinstance(pc["tenant_limits"], str) else json.dumps(pc["tenant_limits"])
+        self.doc["operator_config"] = {"variables": sorted(env), "why": "payment corrections and a second approver for the tenant"}
+        self.ctx["operator_env"] = env
+        self.ctx["run"].stop()
+        run = self._start_app("operator")
+        self.ctx["ui"].open(run.launch_url, run.origin)
+        self.ctx["approver_token"], self.ctx["approver_tenant"] = tok, str(pc["tenant"])
+
+    def _as_approver(self, method: str, route: str, body: Any = None) -> Dict[str, Any]:
+        req = urllib.request.Request(self.ctx["run"].origin + route, method=method, data=None if body is None else json.dumps(body).encode(),
+                                     headers={"authorization": "Bearer " + self.ctx["approver_token"], "content-type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                return {"status": r.status, "json": json.loads(r.read() or b"null")}
+        except urllib.error.HTTPError as e:
+            try:
+                doc = json.loads(e.read() or b"null")
+            except ValueError:
+                doc = None
+            return {"status": e.code, "json": doc}
+
+    def _writes_ids(self) -> List[str]:
+        r = self._as_approver("GET", "/api/writes?limit=200")
+        if r["status"] != 200:
+            raise StepFailed(f"the second person cannot list the proposed changes (GET /api/writes answered {r['status']}: {r['json']})")
+        return [str(x.get("request_id")) for x in (r["json"] or {}).get("requests") or [] if isinstance(x, dict)]
+
+    def _second_person_decides(self, tpl, known_writes: List[str], approve: bool) -> Dict[str, Any]:
+        """The launching person is refused by the UI first (separation of duties), then the second person decides."""
+        ui = self.ctx["ui"]
+        st = self.ctx[f"{tpl['id']}:launch"]
+        self_try: Dict[str, Any]
+        try:
+            self_try = {"launcher_decided": ui.decide(tpl["match"], "approve" if approve else "reject", st["known"])}
+        except Exception as e:  # noqa: BLE001 - expected: the launching person may not decide their own correction
+            self_try = {"launcher_refused": str(e)[:300]}
+        fresh = [i for i in self._writes_ids() if i not in known_writes]
+        if "launcher_decided" in self_try:
+            raise StepFailed("the person who launched the correction decided it alone: it needs a different person", self_try)
+        if not fresh:
+            raise StepFailed("no proposed change of the run is visible to the second person", self_try)
+        shown = self._as_approver("GET", f"/api/writes/{fresh[0]}")
+        digest = (shown["json"] or {}).get("digest") if isinstance(shown["json"], dict) else None
+        if shown["status"] != 200 or not digest:
+            raise StepFailed(f"the second person cannot read the proposed change ({shown['status']})", self_try)
+        dec = self._as_approver("POST", f"/api/writes/{fresh[0]}/decision", {"approved": approve, "digest": digest, "attested": True})
+        if dec["status"] != 200:
+            raise StepFailed(f"the second person's decision was refused ({dec['status']}: {str(dec['json'])[:300]})", self_try)
+        return {**self_try, "request": fresh[0], "decided_by_second_person": True, "state": (dec["json"] or {}).get("state")}
+
     def _launch_and_wait(self, tpl) -> Dict[str, Any]:
         ui = self.ctx["ui"]
+        if tpl.get("approver") == "second-person":
+            self._second_approver()
         known = [str(w.get("id")) for w in ui.waiting_approvals()]
+        known_writes = self._writes_ids() if tpl.get("approver") == "second-person" else []
         subject = cores.resolve(tpl["subject"], self.ctx["manifest"]) if tpl.get("subject") else ""
         r = ui.launch_template(tpl, "" if subject is None else str(subject))
         deadline = time.time() + 180
@@ -415,6 +487,7 @@ class Journey:
             if not fresh:
                 time.sleep(2)
         r["known"] = known
+        r["known_writes"] = known_writes
         r["approval"] = fresh[0].get("id") if fresh else None
         return r
 
@@ -430,7 +503,7 @@ class Journey:
         mid = self._snap(tpl)
         d = self._deltas(tpl, before, mid)
         changed = {k: v for k, v in d.items() if v}
-        self.ctx[f"{tpl['id']}:launch"] = {"before": before, "known": r["known"]}
+        self.ctx[f"{tpl['id']}:launch"] = {"before": before, "known": r["known"], "known_writes": r["known_writes"]}
         if changed:
             raise StepFailed(f"the real apps changed BEFORE approval: {changed}", {**r, "before": before, "waiting": mid})
         return f"launched from {r['where']} ('{r['button']}'); approval {r['approval']} waits; nothing changed in the real apps", {**r, "before": before}
@@ -443,12 +516,10 @@ class Journey:
         if not st.get("approval"):
             raise StepFailed("launched again after the refusal, but no approval waited within 180 s", st)
         if tpl.get("approver") == "second-person":
-            try:
-                ui.decide(tpl["match"], "approve", st["known"])
-            except Exception as e:  # noqa: BLE001 - expected: the launching person may not approve
-                raise StepFailed(f"the launching person could not approve ({e}); no second-approver path is offered to the journey yet") from None
-            raise StepFailed("the person who launched the correction approved it alone: it needs a different person")
-        r = ui.decide(tpl["match"], "approve", st["known"])
+            self.ctx[f"{tpl['id']}:launch"] = {**self.ctx[f"{tpl['id']}:launch"], "known": st["known"]}
+            r = self._second_person_decides(tpl, st["known_writes"], approve=True)
+        else:
+            r = ui.decide(tpl["match"], "approve", st["known"])
         want = {e["id"]: e["delta"] for e in tpl["effects"]}
         deadline = time.time() + EFFECT_WAIT_S
         d: Dict[str, Any] = {}
@@ -471,7 +542,10 @@ class Journey:
         """The run launched in the launch step is refused: nothing may change, and the record is free to run again."""
         ui = self.ctx["ui"]
         st = self.ctx[f"{tpl['id']}:launch"]
-        dec = ui.decide(tpl["match"], "reject", st["known"])
+        if tpl.get("approver") == "second-person":
+            dec = self._second_person_decides(tpl, st["known_writes"], approve=False)
+        else:
+            dec = ui.decide(tpl["match"], "reject", st["known"])
         time.sleep(SETTLE_S + 15)
         d = self._deltas(tpl, st["before"], self._snap(tpl))
         changed = {k: v for k, v in d.items() if v}
@@ -487,7 +561,13 @@ class Journey:
             r = self._launch_and_wait(tpl)
         except Exception as e:  # noqa: BLE001 - a launch the UI refuses as already done is a pass, if it changed nothing
             r = {"refused_launch": str(e)[:300], "approval": None}
-        if r.get("approval"):
+        if r.get("approval") and tpl.get("approver") == "second-person":
+            self.ctx[f"{tpl['id']}:launch"] = {**self.ctx[f"{tpl['id']}:launch"], "known": r["known"]}
+            try:
+                r["decision"] = self._second_person_decides(tpl, r["known_writes"], approve=True)
+            except StepFailed as e:                                   # a repeat the app refuses to perform is what is wanted
+                r["decision"] = {"refused": str(e)[:300]}
+        elif r.get("approval"):
             r["decision"] = ui.decide(tpl["match"], "approve", r["known"])
         time.sleep(SETTLE_S + 15)
         d = self._deltas(tpl, before, self._snap(tpl))

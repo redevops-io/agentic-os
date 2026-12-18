@@ -85,6 +85,21 @@ Each template runs for its seeded record (`subject`, one of the template's candi
 3. a new run is launched and approved;
 4. a repeated launch sends nothing.
 
+Template notes (from the templates' own real-service run):
+
+- All four templates are model-free. Their launch needs the apps, not the model step. The model steps are still required: they qualify
+  Sidekick.
+- Lead follow-up and invoice recovery send to an open conversation of the contact in the sending inbox, or open a new one. The probe
+  therefore counts outgoing messages over every conversation of the contact.
+- The month-end correction cancels the original Payment Entry and submits its amendment. The count of submitted entries does not grow,
+  so the probes are the original's cancellation and one submitted amendment (`amended_from`).
+- The correction is decided by a second person. The person who launched it may not approve or refuse it. Before its launch, the
+  journey does what an operator does: it sets `AGENTIC_OS_PAYMENT_CORRECTIONS=1`, `AGENTIC_OS_BANK_STATEMENTS_DIR` and
+  `AGENTIC_OS_APPROVER_TOKENS` (and `AGENTIC_OS_TENANT_LIMITS` when the suite gives it), then restarts the app. The launcher forwards
+  these names to the sidecar. The suite manifest provides them as `payment_corrections: {tenant, statements_dir[, tenant_limits]}`. The
+  approver credential is random and in memory only; the evidence records the variable names only. The journey checks that the UI refuses
+  the launching person, then the second person decides through `/api/writes/{id}/decision` with that credential.
+
 The apps are connected the way the launcher connects them. Every build whose `serve` takes `--credentials-key-on-stdin` receives a
 credential-store key record first on the tether. The launcher takes that key from the OS secret store. The harness never opens one: it
 holds a random key in memory for the journey and sends the same key again on restart.

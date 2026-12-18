@@ -14,7 +14,7 @@
     {"id": "crm-note-on-lead", "core": "twenty", "probe": "notes_for_person", "args": ["$seed.twenty.lead_person_id"], "delta": 1},
     {"id": "follow-up-sent", "delta": 1, "any_of": [
      {"id": "follow-up-mail", "core": "mail", "probe": "messages_to", "args": ["$seed.twenty.lead_email"]},
-     {"id": "follow-up-chat", "core": "chatwoot", "probe": "outgoing_messages", "args": ["$seed.chatwoot.lead_conversation_id"]}
+     {"id": "follow-up-chat", "core": "chatwoot", "probe": "outgoing_to_contact", "args": ["$seed.twenty.lead_email"]}
     ]}
    ]
   },
@@ -29,7 +29,7 @@
    "effects": [
     {"id": "reminder-sent", "delta": 1, "any_of": [
      {"id": "reminder-mail", "core": "mail", "probe": "messages_to", "args": ["$seed.erpnext.overdue_customer_email"]},
-     {"id": "reminder-chat", "core": "chatwoot", "probe": "outgoing_messages", "args": ["$seed.chatwoot.overdue_customer_conversation_id"]}
+     {"id": "reminder-chat", "core": "chatwoot", "probe": "outgoing_to_contact", "args": ["$seed.erpnext.overdue_customer_email"]}
     ]},
     {"id": "erp-comment-on-invoice", "core": "erpnext", "probe": "comments_on", "args": ["Sales Invoice", "$seed.erpnext.overdue_invoice"], "delta": 1}
    ]
@@ -60,10 +60,8 @@
    "approver": "second-person",
    "cores": ["erpnext"],
    "effects": [
-    {"id": "correction-applied", "delta": 1, "any_of": [
-     {"id": "journal-entry", "core": "erpnext", "probe": "docs", "args": ["Journal Entry", [["docstatus", "=", 1], ["company", "=", "$seed.erpnext.company"]]]},
-     {"id": "payment-entry", "core": "erpnext", "probe": "docs", "args": ["Payment Entry", [["docstatus", "=", 1], ["company", "=", "$seed.erpnext.company"]]]}
-    ]}
+    {"id": "original-cancelled", "core": "erpnext", "probe": "cancelled", "args": ["Payment Entry", "$seed.erpnext.correction_payment_entry"], "delta": 1},
+    {"id": "amendment-submitted", "core": "erpnext", "probe": "amendments_of", "args": ["Payment Entry", "$seed.erpnext.correction_payment_entry"], "delta": 1}
    ]
   }
  ]

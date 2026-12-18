@@ -128,6 +128,15 @@ class ERPNext(Core):
     def docs(self, doctype: str, filters: List[List[Any]]) -> int:
         return self.count(doctype, filters)
 
+    def cancelled(self, doctype: str, name: str) -> int:
+        """1 once the document is cancelled (docstatus 2), else 0: a correction cancels the original rather than adding a document."""
+        d = self.ok(f"/api/resource/{urllib.parse.quote(doctype)}/{urllib.parse.quote(str(name))}")
+        return 1 if int(((d or {}).get("data") or {}).get("docstatus", 0)) == 2 else 0
+
+    def amendments_of(self, doctype: str, name: str) -> int:
+        """Submitted amendments of a document (amended_from = name, docstatus 1)."""
+        return self.count(doctype, [["amended_from", "=", name], ["docstatus", "=", 1]])
+
 
 class Chatwoot(Core):
     name = "chatwoot"
@@ -153,6 +162,17 @@ class Chatwoot(Core):
 
     def private_notes(self, conversation_id: str) -> int:
         return sum(1 for m in self._messages(conversation_id) if m.get("private"))
+
+    def outgoing_to_contact(self, email: str) -> int:
+        """Outgoing, non-private messages in EVERY conversation of the contact with this address: a send may go to an open
+        conversation in the sending inbox or open a new one, so no single conversation id is the place to look."""
+        found = self.ok(f"/api/v1/accounts/{self.account}/contacts/search", {"q": email})
+        n = 0
+        for c in [c for c in (found or {}).get("payload") or [] if isinstance(c, dict) and c.get("email") == email]:
+            convs = self.ok(f"/api/v1/accounts/{self.account}/contacts/{c['id']}/conversations")
+            for conv in (convs or {}).get("payload") or []:
+                n += self.outgoing_messages(conv["id"])
+        return n
 
 
 class Lago(Core):

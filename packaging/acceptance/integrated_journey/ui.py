@@ -310,63 +310,71 @@ class UI:
 
     # ── workflow templates and approvals ────────────────────────────────────────────────────────────────────────────────────────
     def launch_template(self, tpl: Dict[str, Any], subject: str = "") -> Dict[str, Any]:
-        """Workflows: open the template (by its kernel id or title), choose the seeded record it runs for, preview, launch."""
+        """Automations > Workflows: the template's card (``data-template-id``), "Run" (or "Run with sample data" when the seeded record
+        is offered only there), the seeded record in "Record to run on", then "Launch" once the preview allows it."""
         tried = []
         kid = tpl.get("kernel_id") or tpl["id"]
-        for section in ("workflows", "automations", "missions", "today"):
+        subj_rx = re.compile(rf"(^|[^0-9A-Za-z]){re.escape(subject)}($|[^0-9A-Za-z])") if subject else None
+        for section in ("workflows", "automations"):
             self.go(section)
-            card = self.page.locator(f"[data-template-id='{kid}'], [data-template-id='{tpl['id']}']")
-            if not self._visible(card, 1500):
-                card = self.page.locator(".card, article, li, tr, section").filter(
-                    has_text=re.compile("|".join(re.escape(t) for t in tpl["match"]), re.I))
+            card = self.page.locator(f"[data-template-id='{kid}']")
+            if not self._visible(card, 3000):
+                card = self.page.locator(".card").filter(has_text=re.compile("|".join(re.escape(t) for t in tpl["match"]), re.I))
             if not self._visible(card, 1500):
                 tried.append(f"#/{section}: no '{tpl['title']}'")
                 continue
             card = card.first
-            btn, bname = self._button([r"^(open|choose|use|run|launch|start)( this)?( now| template| workflow)?$", r"^use (this )?template$"], scope=card)
-            if btn is None:
-                tried.append(f"#/{section}: '{tpl['title']}' shown without a button to open or run it")
-                continue
-            btn.click()
-            self.page.wait_for_timeout(1500)
-            picked = ""
-            if subject:                                              # the record the run is for: the seeded candidate
-                cand = self.page.locator("label, li, tr, option, [role=option], [role=radio], .candidate").filter(has_text=subject)
-                if self._visible(cand, 4000):
-                    cand.first.click()
-                    picked = subject
-                    self.page.wait_for_timeout(800)
-                else:
-                    sel = self.page.locator("select")
-                    for i in range(sel.count()):
-                        try:
-                            sel.nth(i).select_option(label=re.compile(re.escape(subject)))  # type: ignore[arg-type]
-                            picked = subject
-                            break
-                        except Exception:  # noqa: BLE001 - not this select
-                            continue
-                if not picked:
-                    tried.append(f"#/{section}: '{tpl['title']}' opened, but its seeded record ({subject}) is not offered")
-                    self.shot(f"no candidate {tpl['id']}")
+            for run_name in (r"^run$", r"^run with sample data$"):
+                btn = card.get_by_role("button", name=re.compile(run_name, re.I))
+                if not self._visible(btn, 1500):
+                    tried.append(f"#/{section}: no '{run_name.strip('^$')}' button on '{tpl['title']}'")
                     continue
-            prev, _ = self._button([r"^preview( (the )?(run|plan))?$", r"^review( (the )?plan)?$"])
-            if prev is not None:
-                prev.click()
-                self.page.wait_for_timeout(2500)
-            go, gname = self._button([r"^(launch|run|start|confirm)( now| run| workflow| it)?$", r"^(send|request) (for )?approval$"])
-            if go is None:
-                tried.append(f"#/{section}: '{tpl['title']}' has no launch button after the preview")
-                self.shot(f"no launch {tpl['id']}")
-                continue
-            go.click()
-            self.page.wait_for_timeout(2000)
-            return {"where": section, "title": tpl["title"], "button": gname or bname, "subject": picked, "shot": self.shot(f"launched {tpl['id']}")}
+                if btn.first.is_disabled():
+                    tried.append(f"#/{section}: '{run_name.strip('^$')}' is disabled on '{tpl['title']}' (the template says it is not ready)")
+                    continue
+                btn.first.click()
+                launcher = self.page.locator("[data-testid='workflow-launcher']")
+                if not self._visible(launcher, 8000):
+                    tried.append(f"#/{section}: '{run_name.strip('^$')}' opened no launcher")
+                    continue
+                picked = ""
+                sel = launcher.locator("select")
+                deadline = time.time() + 30
+                while time.time() < deadline and sel.count() == 0:
+                    self.page.wait_for_timeout(500)
+                if sel.count():
+                    opts = sel.first.locator("option")
+                    for i in range(opts.count()):
+                        txt = opts.nth(i).inner_text()
+                        if subj_rx is None or subj_rx.search(txt):
+                            sel.first.select_option(value=opts.nth(i).get_attribute("value") or "")
+                            picked = txt.strip()
+                            break
+                if not picked:
+                    tried.append(f"#/{section}: '{run_name.strip('^$')}' does not offer the seeded record ({subject})")
+                    close = launcher.get_by_role("button", name=re.compile(r"^close$", re.I))
+                    if self._visible(close, 1000):
+                        close.first.click()
+                    continue
+                go = launcher.get_by_role("button", name=re.compile(r"^launch$", re.I))
+                deadline = time.time() + 60                      # the preview is read from the real apps before Launch is allowed
+                while time.time() < deadline and (not self._visible(go, 1000) or go.first.is_disabled()):
+                    self.page.wait_for_timeout(1000)
+                if not self._visible(go, 1000) or go.first.is_disabled():
+                    said = launcher.inner_text()[:300].replace("\n", " ")
+                    self.shot(f"no launch {tpl['id']}")
+                    raise UiError(f"the preview for {picked} does not allow a launch: {said}")
+                go.first.click()
+                self.page.wait_for_timeout(2000)
+                return {"where": section, "title": tpl["title"], "button": run_name.strip("^$"), "subject": picked,
+                        "shot": self.shot(f"launched {tpl['id']}")}
         offered = self.api("GET", "/api/workflows/templates")
         if offered["status"] != 200:
             raise UiError(f"this build offers no workflow templates (GET /api/workflows/templates answered {offered['status']}); "
                           + "; ".join(tried))
-        ids = sorted({str(t.get("id")) for t in (offered["json"] or {}).get("templates", offered["json"] or []) if isinstance(t, dict)}) \
-            if isinstance(offered["json"], (dict, list)) else []
+        body = offered["json"]
+        rows = body.get("templates", []) if isinstance(body, dict) else body if isinstance(body, list) else []
+        ids = sorted({str(t.get("id")) for t in rows if isinstance(t, dict)})
         where = "the kernel offers it" if kid in ids else f"the kernel offers {ids}, not {kid}"
         raise UiError(f"{where}, but it cannot be launched from the UI: " + "; ".join(tried))
 
