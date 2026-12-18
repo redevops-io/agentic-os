@@ -1456,14 +1456,15 @@ def test_a_dashboards_file_that_cannot_be_used_is_reported_and_once_usable_the_r
 @pytest.mark.parametrize("damage", [empty, missing], ids=lambda d: d.__name__)
 def test_an_empty_or_missing_dashboards_file_starts_empty_and_says_no_results_were_reported(profile, seed, damage):
     """A LIMIT, pinned so that the recovery document stays true: nothing else shows that the dashboards had data, so a new file is made. The QA
-    dashboard then says that no test results were reported (it is not shown with zeros), and the views list is empty."""
+    dashboard is then not offered (it is not shown with zeros): the desktop app does not list it while no test results were reported (a server
+    says that none were), and the views list is empty."""
     damage(records_root(profile) / DASH_FILE)
     with running(profile) as s:
         person = s.sign_in()
         status, listing = s.call("/api/dashboards", headers=person)
         assert status == 200 and "qa" not in [d["id"] for d in listing["dashboards"]]
-        qa = next(d for d in listing["not_connected"] if d["id"] == "qa")
-        assert "no test results have been reported" in json.dumps(qa)
+        assert "qa" not in [d["id"] for d in listing["not_connected"]], listing["not_connected"]
+        assert s.call("/api/dashboards/qa", headers=person)[0] == 404
         assert s.call("/api/dashboards/views", headers=person)[1] == {"views": [], "durable": True}
 
 

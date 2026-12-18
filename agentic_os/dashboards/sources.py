@@ -1038,6 +1038,10 @@ _NOT_IN_THIS_APP = {
 }
 
 
+#: sources only a separate server product feeds: a desktop-app dashboard built on nothing else is not offered there (service._server_only_here)
+SERVER_ONLY_SOURCES = frozenset({"qa", "qa_ingest", "sentinel", "ai_usage", "sim_runs"})
+
+
 def desktop_need(sid: str, state: str, detail: str) -> Dict[str, Any]:
     """The ``detail``/``remedy`` (and, where there is one, the screen that does it) of a dashboard need in the desktop app."""
     from agentic_os.app_connections import DASHBOARD_SOURCES  # noqa: PLC0415

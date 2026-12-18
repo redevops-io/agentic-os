@@ -236,14 +236,20 @@ def test_a_batch_dismiss_of_a_reminder_stays_in_the_ledger_and_can_be_undone():
 
 
 @pytest.mark.parametrize("text,body", [
-    ("remind me tomorrow to call the bank", "tomorrow to call the bank"),
+    ("remind me tomorrow to call the bank", "call the bank"),
     ("Remind me to call the bank tomorrow", "call the bank tomorrow"),
-    ("remind me today about the invoice", "today about the invoice"),
+    ("remind me today about the invoice", "the invoice"),
     ("remind me that the lease ends friday", "the lease ends friday"),
-    ("remind me thursday to file the report", "thursday to file the report"),
+    ("remind me thursday to file the report", "file the report"),
+    ("Remind me on Friday, to send the amendment", "send the amendment"),
+    ("remind me in 2 hours to stretch", "stretch"),
+    ("remind me tomorrow", "tomorrow"),
+    ("remind me to tomorrow's agenda", "tomorrow's agenda"),
+    ("remind me todays totals", "todays totals"),
 ])
 def test_the_reminder_keeps_its_first_word_whole(text, body):
-    # "to", "about", "that" are dropped only as whole words: "tomorrow" was cut to "morrow to call the bank"
+    # "to", "about", "that" are dropped only as whole words: "tomorrow" was cut to "morrow to call the bank"; and a LEADING time phrase
+    # is the reminder's due time, not its title (build-3 audit: the title read "tomorrow to call the bank")
     c = classify(text, now=time.time(), zone=local_time.resolve("UTC"))
     assert c["intent"] == "reminder"
     assert c["reminder_text"] == body

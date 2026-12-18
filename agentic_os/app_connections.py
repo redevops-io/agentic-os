@@ -261,6 +261,23 @@ def _graded(status: int, why: str, *, account: str = "", ok_detail: str = "") ->
     return Verified(False, reason="rejected", detail=f"http {status}")
 
 
+_HTTP_ONLY = re.compile(r"^http (\d{3})$")
+_STATUS_WORDS = {401: "the key was not accepted", 403: "this key is not allowed to do that", 404: "there is no such page at that address",
+                 429: "too many requests for now", 500: "the app had an internal error", 502: "the app did not answer",
+                 503: "the app is not available for now", 504: "the app did not answer in time"}
+
+
+def _status_words(said: str) -> str:
+    """A bare ``http 401`` (all a provider said) in words a person can read, with the code kept for support: ``the key was not accepted,
+    error 401``. Anything else the provider said is left as it is."""
+    m = _HTTP_ONLY.match(said or "")
+    if not m:
+        return said
+    code = int(m.group(1))
+    words = _STATUS_WORDS.get(code)
+    return f"{words}, error {code}" if words else f"error {code}"
+
+
 def _base(fields: Mapping[str, str], key: str = "base_url") -> str:
     return str(fields.get(key, "")).strip().rstrip("/")
 
@@ -676,7 +693,7 @@ class AppConnections:
         return _short(out)
 
     def _plain(self, spec: AppSpec, v: Verified, fields: Mapping[str, str]) -> str:
-        said = self._scrub(v.detail, _secret_values(spec, fields))
+        said = _status_words(self._scrub(v.detail, _secret_values(spec, fields)))
         secret_labels = " and ".join(f.label for f in spec.fields if f.secret) or "credential"
         if v.reason == "insecure":
             return f"Nothing was sent: {said}."
