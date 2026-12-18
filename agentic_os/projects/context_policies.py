@@ -30,6 +30,7 @@ ROUTES: Dict[str, Tuple[str, int]] = {
     "POST /api/model-egress": ("model_egress.authorize", 0),
     "DELETE /api/model-egress/{auth_id}": ("model_egress.revoke", 0),
     "POST /api/model-egress/{auth_id}/test": ("model_egress.test", 0),
+    "POST /api/model-egress/models": ("model_egress.list_models", 0),
 }
 
 

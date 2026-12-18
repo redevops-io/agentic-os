@@ -146,7 +146,7 @@ def test_without_the_credential_store_a_key_cannot_be_entered_and_the_words_say_
     with pytest.raises(ContextError) as e:
         eg.authorize(srv.url, categories=["question"], key=KEY)
     assert e.value.code == "credentials_unavailable" and KEY not in e.value.message and eg.list() == []
-    assert eg.credentials_state() == {"available": False}
+    assert eg.credentials_state()["available"] is False and eg.credentials_state()["store"] == ""
 
 
 @pytest.mark.parametrize("bad", ["two words", "line\nbreak", "tab\tkey", "x" * (me.MAX_KEY + 1)])
@@ -255,7 +255,8 @@ def test_a_model_server_on_this_computer_is_found_and_its_models_listed(srv):
             silent = f"http://127.0.0.1:{so.getsockname()[1]}"
         res = me.detect_local([("Ollama", srv.url), ("LM Studio", garbage.url), ("Nothing", silent), ("Remote", "http://192.0.2.10:11434"),
                                ("Named", "http://localhost:1")], timeout=1.0)
-        assert res["found"] == [{"server": "Ollama", "url": srv.url, "models": ["fake-model-a", "fake-model-b"]}]
+        assert [{k: v for k, v in f.items() if k != "words"} for f in res["found"]] == [{"server": "Ollama", "url": srv.url, "models": ["fake-model-a", "fake-model-b"]}]
+        assert srv.url in res["found"][0]["words"]                     # the address is shown for the person to confirm
         assert [c["server"] for c in res["checked"]] == ["Ollama", "LM Studio", "Nothing"]          # loopback IP addresses only
         assert [c["answered"] for c in res["checked"]] == [True, True, False]
         assert srv.requests[0][1] == "/v1/models" and "Authorization" not in srv.requests[0][3]
@@ -270,7 +271,7 @@ def run(req, egress, creds, detect=None):
 
 def test_the_model_command_sets_up_a_local_and_a_remote_model_and_never_prints_a_key(egress, creds, srv):
     st = run({"op": "status"}, egress, creds)
-    assert st["ok"] and st["endpoints"] == [] and st["credentials"] == {"available": True} and st["serving"] is None
+    assert st["ok"] and st["endpoints"] == [] and st["credentials"]["available"] is True and st["serving"] is None
     found = run({"op": "detect"}, egress, creds, detect=lambda: me.detect_local([("Ollama", srv.url)], timeout=1.0))
     assert found["found"][0]["models"] == ["fake-model-a", "fake-model-b"] and found["found"][0]["authorized"] == []
     local = run({"op": "authorize", "url": srv.url, "model": "fake-model-a", "categories": ["question", "knowledge"]}, egress, creds)
@@ -332,7 +333,7 @@ def world(tmp_path, monkeypatch, creds):
 
 def test_the_browser_can_enter_a_key_test_it_and_sidekick_uses_it(world, srv, tmp_path, monkeypatch):
     view = world.get("/api/model-egress").json()
-    assert view["credentials"] == {"available": True}
+    assert view["credentials"]["available"] is True
     r = world.post("/api/model-egress", {"url": srv.url, "model": "fake-model-a", "categories": ["question"], "key": KEY})
     assert r.status_code == 200, r.text
     body = r.json()
@@ -356,7 +357,7 @@ def test_the_browser_routes_refuse_a_key_where_no_store_is_open(tmp_path, monkey
     monkeypatch.setattr(dc, "CREDENTIALS", closed)
     from tests._desktop_world import DesktopWorld
     w = DesktopWorld(tmp_path, monkeypatch, apps=True)
-    assert w.get("/api/model-egress").json()["credentials"] == {"available": False}
+    assert w.get("/api/model-egress").json()["credentials"]["available"] is False
     r = w.post("/api/model-egress", {"url": srv.url, "categories": ["question"], "key": KEY})
     assert r.status_code == 409 and r.json()["detail"]["error"] == "credentials_unavailable" and KEY not in r.text
     assert w.post("/api/model-egress", {"url": srv.url, "categories": ["question"], "key_env": "MY_MODEL_KEY"}).status_code == 200

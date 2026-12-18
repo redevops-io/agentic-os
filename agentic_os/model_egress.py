@@ -12,20 +12,32 @@ The decision (``decide``) is the governed router's (``agentic_os.governance.rout
 endpoint's classification ceiling (here: the most sensitive category it was authorized for) enforced. Whether an endpoint is INSIDE the person's trust
 boundary is CHECKED (``llm._is_in_boundary_host``), never taken from what was typed; an endpoint outside it needs a separate, explicit ``allow_external``.
 One attempt, one endpoint: a failure never falls through to another provider. A key is either named by an environment variable NAME and read at the
-moment of use, or (the Mac App Store build, which has no environment to read it from) entered once and kept in the app's encrypted credential store
-(``agentic_os/desktop_credentials.py``) under ``model/<endpoint id>``, read at the moment of use too. No key, URL credential or secret is ever stored in
+moment of use, or entered once and kept in the app's encrypted credential store (``agentic_os/desktop_credentials.py``, in a desktop build whose launcher hands over its key) under
+``model/<endpoint id>``, read at the moment of use too. No key, URL credential or secret is ever stored in
 this module's files or shown back: an endpoint says only whether a key is kept. An endpoint with a kept key needs ``https://`` unless its host is on this
 computer or its private network (:func:`plain_http_allowed`, the launcher's rule). The audit records the endpoint, the categories, counts, sizes and a
 digest of what was sent, never the content.
 
-Two helpers serve the screens that set a model up: :func:`detect_local` looks for a model server on this computer (Ollama, LM Studio: loopback only, no
-key), and :meth:`ModelEgress.test` makes one minimal real request to an authorized endpoint and says in plain words whether it answered.
+Any OpenAI-compatible server is an endpoint: a base address, a model and (optionally) a key. Three helpers serve the screens that set one up:
+:func:`detect_local` looks for a model server on this computer (loopback only, no key, the common ports of :data:`LOCAL_SERVERS`; a server counts as
+found only when ``/v1/models`` answers with a list of models, never because a port is open), :func:`list_models` lists the models an address serves
+(``GET /v1/models``, with a key that is used for that one request and not kept), and :meth:`ModelEgress.test` makes one minimal real request to an
+authorized endpoint and says in plain words whether it answered.
+
+Roles (optional): an endpoint may name who uses it, ``sidekick`` (answers questions), ``apps`` (the person's governed apps and the suite services
+they start) and ``planner`` (mission planning). Roles RESTRICT: an endpoint that names roles is used only for those roles, never for another one.
+An endpoint that names none (one authorized before roles existed) serves every role, except where a role must be named explicitly: an endpoint's key is
+copied into the suite's generated environment only for an endpoint that names ``apps`` (``for_role(..., named_only=True)``).
+
+The boundary is checked again whenever the authorizations are read: an endpoint saved as inside whose address no longer counts as inside (the rule
+became stricter, TF-11) is not used until the person authorizes it again (``needs_consent`` in its public form).
 """
 from __future__ import annotations
 
 import hashlib
 import ipaddress
 import json
+import logging
 import os
 import re
 import secrets
@@ -57,8 +69,14 @@ _KEY_ENV = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 ENV_ENDPOINTS = ("SIDEKICK_MODEL_BASE_URL", "REDEVOPS_LLM_BASE_URL")
 #: The longest key accepted (real API keys are far shorter).
 MAX_KEY = 4096
-#: Where a model server on this computer listens by default: (name, base address). Loopback only.
-LOCAL_SERVERS = (("Ollama", "http://127.0.0.1:11434"), ("LM Studio", "http://127.0.0.1:1234"))
+#: Where a model server on this computer listens by default: (name, base address). Loopback only. Several servers share a port (8080: llama.cpp's
+#: server, LocalAI; 8000: vLLM, mlx-lm, SGLang; 5000: text-generation-webui, KoboldCpp), so the name says which kinds answer there.
+LOCAL_SERVERS = (("Ollama", "http://127.0.0.1:11434"), ("LM Studio", "http://127.0.0.1:1234"), ("llama.cpp or LocalAI", "http://127.0.0.1:8080"),
+                 ("vLLM, mlx or SGLang", "http://127.0.0.1:8000"), ("Jan", "http://127.0.0.1:1337"), ("text-generation-webui or KoboldCpp", "http://127.0.0.1:5000"))
+#: Who may use an endpoint, and the categories that use needs.
+ROLES = ("sidekick", "apps", "planner")
+ROLE_CATEGORIES = {"sidekick": ("question",), "apps": ("app_state",), "planner": ("question",)}
+ROLE_WORDS = {"sidekick": "Sidekick", "apps": "your apps and the suite services", "planner": "mission planning"}
 #: Where else to look, for a server on another port: ``Name=http://127.0.0.1:8080;Other=http://[::1]:9000``. Replaces the
 #: defaults when set; anything that is not a loopback address is ignored.
 LOCAL_SERVERS_ENV = "AGENTIC_OS_LOCAL_MODEL_SERVERS"
@@ -92,9 +110,16 @@ def plain_http_allowed(host: str) -> bool:
     return ip.is_loopback or ip in ipaddress.ip_network("fe80::/10") or ip in ipaddress.ip_network("fc00::/7")
 
 
+_log = logging.getLogger(__name__)
+
+
 def _default_credentials():
     from agentic_os.desktop_credentials import CREDENTIALS
     return CREDENTIALS
+
+
+NEEDS_CONSENT = ("This address no longer counts as inside your network (the rule for which addresses are inside became stricter). Nothing is sent "
+                 "to it until you authorize it again, as an outside address if it is one.")
 
 
 @dataclass(frozen=True)
@@ -109,10 +134,20 @@ class Authorization:
     authorized_at: float = 0.0
     authorized_by: str = ""
     key_stored: bool = False            # a key is kept for it in the credential store (never the key itself)
+    roles: Tuple[str, ...] = ()         # who uses it (ROLES); empty = not said
+    needs_consent: bool = False         # saved as inside, but its address no longer counts as inside: not used until authorized again
 
     def public(self) -> Dict[str, Any]:
-        return {"id": self.id, "url": self.url, "model": self.model, "boundary": self.boundary, "categories": list(self.categories), "key_env": self.key_env,
-                "note": self.note, "authorized_at": self.authorized_at, "authorized_by": self.authorized_by, "key_stored": self.key_stored}
+        out = {"id": self.id, "url": self.url, "model": self.model, "boundary": self.boundary, "categories": list(self.categories), "key_env": self.key_env,
+               "note": self.note, "authorized_at": self.authorized_at, "authorized_by": self.authorized_by, "key_stored": self.key_stored,
+               "roles": list(self.roles)}
+        if self.needs_consent:
+            out["needs_consent"] = True
+        return out
+
+    def serves(self, role: str, *, named_only: bool = False) -> bool:
+        """Whether this endpoint may be used for ``role``: it names the role, or (unless ``named_only``) it names no role at all."""
+        return role in self.roles or (not self.roles and not named_only)
 
 
 @dataclass
@@ -163,8 +198,21 @@ class ModelEgress:
         return self._credentials if self._credentials is not None else _default_credentials()
 
     def credentials_state(self) -> Dict[str, Any]:
-        """What a screen may say: whether a key can be kept here (``available``). Never a name or a value."""
-        return {"available": bool(getattr(self.credentials, "available", False))}
+        """What a screen may say: whether a key can be kept here (``available``), which secret store of the operating system holds the key that
+        unlocks kept keys (``store``) and that in words (``words``). Never a name or a value."""
+        creds = self.credentials
+        available = bool(getattr(creds, "available", False))
+        state = getattr(creds, "state", None)
+        out: Dict[str, Any] = {"available": available}
+        try:
+            said = state() if callable(state) else {}
+        except Exception:                                           # noqa: BLE001 - a screen still learns whether a key can be kept
+            said = {}
+        if isinstance(said, dict):
+            out["store"] = str(said.get("store") or "") if available else ""
+            if isinstance(said.get("words"), str):
+                out["words"] = said["words"]
+        return out
 
     # ── the person's authorizations ───────────────────────────────────────────────────────────────────────
     def _read(self) -> Tuple[List[Authorization], str]:
@@ -178,9 +226,13 @@ class ModelEgress:
             for d in doc.get("endpoints", []):
                 cats = tuple(c for c in d.get("categories", []) if c in CATEGORIES)
                 if cats and d.get("boundary") in ("inside", "outside"):
+                    roles = tuple(r for r in ROLES if r in set(d.get("roles") or ()))
+                    # the boundary is checked again on every read (never trusted from the file): a saved "inside" whose address is outside under
+                    # today's rule (TF-11) stays listed, so that the person can see and revoke it, but it is not used until they authorize it again
+                    stale = d["boundary"] == "inside" and not self._in_boundary(str(d["url"]))
                     out.append(Authorization(str(d["id"]), str(d["url"]), str(d.get("model", "")), d["boundary"], cats, str(d.get("key_env", "")),
                                              str(d.get("note", ""))[:200], float(d.get("authorized_at", 0)), str(d.get("authorized_by", "")),
-                                             d.get("key_stored") is True))
+                                             d.get("key_stored") is True, roles, stale))
             return out, "ok"
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             return [], "corrupt"                                                # an unreadable file authorizes nothing
@@ -192,17 +244,27 @@ class ModelEgress:
         return self._read()[1]
 
     def _write(self, rows: List[Authorization]) -> None:
-        files.atomic_write(self.path, json.dumps({"schema": SCHEMA, "endpoints": [r.public() for r in rows]}, indent=1, sort_keys=True).encode("utf-8"))
+        files.atomic_write(self.path, json.dumps({"schema": SCHEMA, "endpoints": [{k: v for k, v in r.public().items() if k != "needs_consent"} for r in rows]},
+                                                 indent=1, sort_keys=True).encode("utf-8"))
 
     def authorize(self, url: Any, *, categories: Iterable[str], model: str = "", allow_external: bool = False, key_env: str = "", note: str = "",
-                  actor: str = "person", key: Any = None, keep_key: bool = False) -> Authorization:
+                  actor: str = "person", key: Any = None, keep_key: bool = False, roles: Iterable[str] = ()) -> Authorization:
         """Authorize ``url`` for ``categories``. ``key``: a key to keep in the credential store for this endpoint (never stored in this module's
-        files, never echoed). ``keep_key``: re-authorizing the same address and model keeps the key already kept for it."""
+        files, never echoed). ``keep_key``: re-authorizing the same address and model keeps the key already kept for it. ``roles``: who uses it
+        (:data:`ROLES`); each role needs its categories (:data:`ROLE_CATEGORIES`)."""
         u = _clean_url(url)
         model = str(model or "").strip()
         cats = tuple(c for c in CATEGORIES if c in set(categories or ()))
         if not cats or set(categories or ()) - set(CATEGORIES):
             raise ContextError("bad_categories", f"Choose what this endpoint may receive: {', '.join(CATEGORIES)}.")
+        if isinstance(roles, str) or not all(isinstance(r, str) for r in (roles or ())) or set(roles or ()) - set(ROLES):
+            raise ContextError("bad_roles", f"A role is one of: {', '.join(ROLES)}.")
+        role_list = tuple(r for r in ROLES if r in set(roles or ()))
+        for r in role_list:
+            missing = [c for c in ROLE_CATEGORIES[r] if c not in cats]
+            if missing:
+                raise ContextError("bad_roles", f"To be used by {ROLE_WORDS[r]}, this endpoint must also be allowed to receive "
+                                                + ", ".join(CATEGORY_WORDS[c] for c in missing) + ".")
         if key_env and not _KEY_ENV.match(str(key_env)):
             raise ContextError("bad_key_env", "Name the environment variable that holds the key (upper-case letters, digits and underscores), not the key itself.")
         if key is not None and not isinstance(key, str):
@@ -240,7 +302,7 @@ class ModelEgress:
                     carried = self._key_for(old)
             secret = key or carried or ""
             a = Authorization("me_" + secrets.token_hex(5), u, model[:100], "inside" if inside else "outside", cats, key_env, str(note)[:200],
-                              round(self._clock(), 3), actor, bool(secret))
+                              round(self._clock(), 3), actor, bool(secret), role_list)
             if secret:
                 self.credentials.put(credential_name(a.id), secret)      # the key first: no authorization ever names a key that is not kept
             try:
@@ -252,8 +314,31 @@ class ModelEgress:
             for r in replaced:
                 if r.key_stored:
                     self._forget_key(r.id)
-        self.audit("authorize", endpoint=a.id, boundary=a.boundary, categories=",".join(cats), actor=actor, key_stored=a.key_stored)
+        self.audit("authorize", endpoint=a.id, boundary=a.boundary, categories=",".join(cats), actor=actor, key_stored=a.key_stored, roles=",".join(role_list))
+        self._notify()
         return a
+
+    # ── who is told about a change (the suite's generated environment, agentic_os/installation_config.py) ──────────
+    _listeners: List[Callable[["ModelEgress"], None]] = []
+
+    @classmethod
+    def on_change(cls, fn: Callable[["ModelEgress"], None]) -> None:
+        """Call ``fn(egress)`` after every authorize and revoke (in this process). A listener's failure never undoes the change."""
+        if fn not in cls._listeners:
+            cls._listeners.append(fn)
+
+    def _notify(self) -> None:
+        """Tell every listener. A listener's failure never undoes the change, but it is never silent either: it is logged (its kind, never a
+        value) and audited, so that a file a listener keeps (the suite's model.env) cannot quietly fall behind."""
+        for fn in list(type(self)._listeners):
+            try:
+                fn(self)
+            except Exception as e:                                  # noqa: BLE001
+                _log.warning("a model-egress listener failed after a change: %s", type(e).__name__)
+                try:
+                    self.audit("listener_failed", error=type(e).__name__)
+                except Exception:                                   # noqa: BLE001 - the audit failing too is logged above already
+                    pass
 
     def _forget_key(self, auth_id: str) -> None:
         try:
@@ -286,23 +371,30 @@ class ModelEgress:
             if any(r.key_stored for r in rows if r.id == auth_id):
                 self._forget_key(auth_id)
         self.audit("revoke", endpoint=auth_id, actor=actor)
+        self._notify()
         return True
 
     # ── the decision ──────────────────────────────────────────────────────────────────────────────────────
-    def decide(self, categories: Iterable[str], *, data_use: Any = None) -> Decision:
+    def decide(self, categories: Iterable[str], *, data_use: Any = None, role: str = "", named_only: bool = False) -> Decision:
         """``data_use`` (optional): a ``DataUseCheck`` naming provider-labelled data that would go with the request. The person's
-        authorization is necessary, not sufficient: the provider's terms must also allow that data to reach this endpoint."""
+        authorization is necessary, not sufficient: the provider's terms must also allow that data to reach this endpoint. ``role`` (optional):
+        only an endpoint that may serve this role is eligible (:meth:`Authorization.serves`): one that names it first, then one that names no role
+        (never with ``named_only``). An endpoint that names other roles only is never used for it."""
         need = tuple(c for c in CATEGORIES if c in set(categories))
         if not need:
             return Decision(False, "nothing to send")
         rows = [a for a in self.list() if set(need) <= set(a.categories)]
+        rows = [a for a in rows if not a.needs_consent]           # an endpoint whose boundary changed waits for consent again (review C-4)
+        if role:
+            rows = [a for a in rows if a.serves(role, named_only=named_only)]
         if not rows:
-            return Decision(False, "no endpoint is authorized to receive: " + ", ".join(CATEGORY_WORDS[c] for c in need), categories=need)
+            who = f" for {ROLE_WORDS.get(role, role)}" if role else ""
+            return Decision(False, "no endpoint is authorized" + who + " to receive: " + ", ".join(CATEGORY_WORDS[c] for c in need), categories=need)
         # Which authorized address serves the question is decided HERE, not left to the router: an address inside the person's network first (as before), then the
         # one the app is configured with, then the most recently authorized (then by id), never an arbitrary one. The others stay authorized but are not used.
         env = os.environ if self._environ is None else self._environ
         configured = {normalize_base(env[n]) for n in ENV_ENDPOINTS if (env.get(n) or "").strip()}
-        rows = sorted(rows, key=lambda a: (a.boundary != "inside", a.url not in configured, -a.authorized_at, a.id))[:1]
+        rows = sorted(rows, key=lambda a: (bool(role) and role not in a.roles, a.boundary != "inside", a.url not in configured, -a.authorized_at, a.id))[:1]
         endpoints, by_model = [], {}
         for a in rows:
             ceiling = max((CLASSIFICATION[c] for c in a.categories), key=lambda d: d.rank)
@@ -323,6 +415,49 @@ class ModelEgress:
             if not d.allowed:
                 return Decision(False, f"the provider's terms do not allow that data to reach this endpoint: {d.reason}", categories=need)
         return Decision(True, "authorized by you", picked, need)
+
+    def for_role(self, role: str, *, data_use: Any = None, named_only: bool = False) -> Decision:
+        """The endpoint ``role`` uses (:data:`ROLES`): the decision for the role's categories among the endpoints that may serve the role.
+        ``named_only``: only an endpoint that names the role (for copying its key elsewhere)."""
+        if role not in ROLE_CATEGORIES:
+            return Decision(False, "not a role")
+        return self.decide(ROLE_CATEGORIES[role], data_use=data_use, role=role, named_only=named_only)
+
+    def key_for(self, a: Authorization) -> Optional[str]:
+        """The key to send to ``a`` now (``""``: none needed; None: a kept key that cannot be read now). For a reader in this process only:
+        never shown, logged or returned by a route."""
+        return self._key_for(a)
+
+    def list_models(self, *, url: Any = None, key: Any = None, auth_id: str = "", allow_external: bool = False, timeout: float = 10.0) -> Dict[str, Any]:
+        """The models an address serves (``GET /v1/models``), for a screen that lets the person pick one. ``auth_id``: an authorized endpoint
+        (its address and its key). Else ``url`` and an optional ``key`` that is used for this one request and not kept. An address outside the
+        person's trust boundary is asked only with ``allow_external`` (the person confirmed that this address is outside and may be asked), the
+        same confirmation that authorizing it needs."""
+        if auth_id:
+            a = self.find(auth_id)
+            if a is None:
+                return {"ok": False, "models": [], "words": "That model address is not authorized here (it may have been revoked)."}
+            if a.needs_consent:
+                return {"ok": False, "models": [], "words": NEEDS_CONSENT}
+            k = self._key_for(a)
+            if k is None:
+                return {"ok": False, "models": [], "words": "The key kept for this address cannot be read on this computer. Enter the key again."}
+            return list_models(a.url, k, timeout=timeout)
+        u = _clean_url(url)
+        if key is not None and not isinstance(key, str):
+            raise ContextError("bad_key", "The key must be text.")
+        k = (key or "").strip()
+        if k and (len(k) > MAX_KEY or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7f for ch in k)):
+            raise ContextError("bad_key", "That does not look like a key: it has spaces, line breaks or control characters, or is too long.")
+        if k:
+            p = urlparse(u)
+            if p.scheme != "https" and not plain_http_allowed(p.hostname or ""):
+                raise ContextError("https_required", "A key is sent only over https:// to an address outside this computer and its private network. "
+                                                     "Use the https:// address of that server.")
+        if allow_external is not True and not self._in_boundary(u):
+            raise ContextError("external_not_allowed", "That address is outside your trust boundary. Confirm that it may be asked (the same "
+                                                       "confirmation as for authorizing it), then list its models.")
+        return list_models(u, k, timeout=timeout)
 
     def environment(self) -> List[Dict[str, str]]:
         env = os.environ if self._environ is None else self._environ
@@ -369,6 +504,8 @@ class ModelEgress:
         a = self.find(auth_id)
         if a is None:
             return {"ok": False, "words": "That model address is not authorized here (it may have been revoked).", "status": None, "ms": 0}
+        if a.needs_consent:
+            return {"ok": False, "words": NEEDS_CONSENT, "status": None, "ms": 0}
         key = self._key_for(a)
         if key is None:
             return {"ok": False, "words": "The key kept for this address cannot be read on this computer. Enter the key again.", "status": None, "ms": 0}
@@ -469,7 +606,10 @@ def probe_chat(url: str, model: str, key: str, *, timeout: float = 20.0) -> Dict
     return {"ok": True, "words": f"The model answered ({ms} ms).", "status": status, "ms": ms}
 
 
-def _models_of(raw: bytes) -> Optional[List[str]]:
+def _models_of(raw: bytes, *, strict: bool = False) -> Optional[List[str]]:
+    """The model ids of a ``/v1/models`` answer. ``strict`` (detection, where nobody typed the address): only the OpenAI list shape counts,
+    ``{"object": "list", "data": [{"id": ..., "object": "model"}, ...]}``, and only the entries marked ``"object": "model"``; any other JSON with
+    ``data[].id`` (a web app on a common port) is not a model server."""
     try:
         doc = json.loads(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
@@ -477,6 +617,10 @@ def _models_of(raw: bytes) -> Optional[List[str]]:
     data = doc.get("data") if isinstance(doc, dict) else None
     if not isinstance(data, list):
         return None
+    if strict:
+        if doc.get("object") != "list":
+            return None
+        data = [m for m in data if isinstance(m, dict) and m.get("object") == "model"]        # only entries that say they are models count
     out: List[str] = []
     for m in data:
         mid = m.get("id") if isinstance(m, dict) else None
@@ -487,6 +631,41 @@ def _models_of(raw: bytes) -> Optional[List[str]]:
     return out
 
 
+def list_models(url: str, key: str = "", *, timeout: float = 10.0) -> Dict[str, Any]:
+    """``GET <base>/v1/models`` once: ``{"ok", "models", "words"}``. No redirect is followed (a key must not travel elsewhere); a loopback address is
+    asked directly, never through a proxy. Nothing the server says is shown back except the model ids, checked one by one."""
+    base = normalize_base(url)
+    req = urllib.request.Request(base + "/v1/models", headers={"Accept": "application/json"})
+    if key:
+        req.add_header("Authorization", f"Bearer {key}")
+    host = urlparse(base).hostname or ""
+    try:
+        direct = ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        direct = host == "localhost"
+    try:
+        with _opener(proxies={} if direct else None).open(req, timeout=timeout) as resp:
+            raw = resp.read(_READ_CAP + 1)
+    except urllib.error.HTTPError as e:
+        if 300 <= e.code < 400:
+            words = f"The server sent the request elsewhere (HTTP {e.code}); that was not followed. Use the address it serves the API at."
+        elif e.code in (401, 403):
+            words = (f"The server refused the key (HTTP {e.code}). Check the key." if key else f"The server asks for a key (HTTP {e.code}). Add the key.")
+        elif e.code == 404:
+            words = "No OpenAI-compatible model list at this address (HTTP 404). Check the address, or type the model name."
+        else:
+            words = f"The server answered with an error (HTTP {e.code}). Type the model name instead."
+        return {"ok": False, "models": [], "words": words}
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return {"ok": False, "models": [], "words": _why_not(e, timeout)}
+    models = _models_of(raw) if len(raw) <= _READ_CAP else None
+    if models is None:
+        return {"ok": False, "models": [], "words": "Something answered, but not with an OpenAI-compatible model list. Type the model name instead."}
+    if not models:
+        return {"ok": True, "models": [], "words": "The server answered, but it lists no model. Load a model in it, or type the model name."}
+    return {"ok": True, "models": models, "words": f"The server lists {len(models)} model{'s' if len(models) != 1 else ''}."}
+
+
 def _probe_local(name: str, base: str, timeout: float) -> Dict[str, Any]:
     req = urllib.request.Request(base + "/v1/models", headers={"Accept": "application/json"})
     try:
@@ -494,7 +673,7 @@ def _probe_local(name: str, base: str, timeout: float) -> Dict[str, Any]:
             raw = resp.read(_READ_CAP + 1)
     except (urllib.error.URLError, OSError, ValueError):
         return {"server": name, "url": base, "answered": False, "models": []}
-    models = _models_of(raw) if len(raw) <= _READ_CAP else None
+    models = _models_of(raw, strict=True) if len(raw) <= _READ_CAP else None
     return {"server": name, "url": base, "answered": True, "models": models or []}
 
 
@@ -513,8 +692,11 @@ def local_servers() -> Tuple[Tuple[str, str], ...]:
 
 
 def detect_local(servers: Optional[Iterable[Tuple[str, str]]] = None, *, timeout: float = _LOCAL_WAIT) -> Dict[str, Any]:
-    """Look for an OpenAI-compatible model server on this computer (Ollama, LM Studio by default): ``GET <base>/v1/models`` on loopback addresses only,
-    no key, no proxy, no redirect, each bounded by ``timeout``. ``{"found": [{server, url, models}], "checked": [{server, url, answered}]}``."""
+    """Look for an OpenAI-compatible model server on this computer (the common ports of :data:`LOCAL_SERVERS` by default): ``GET <base>/v1/models`` on
+    loopback addresses only, no key, no proxy, no redirect, each bounded by ``timeout``. A server is FOUND only when it answers with a model list
+    in the OpenAI list shape holding at least one model; an open port, an error page or another service's JSON is not a model server. Each found server
+    carries its address in ``words`` for the person to confirm before choosing it.
+    ``{"found": [{server, url, models}], "checked": [{server, url, answered}]}``."""
     import concurrent.futures
     todo = []
     for name, base in (local_servers() if servers is None else servers):
@@ -528,8 +710,14 @@ def detect_local(servers: Optional[Iterable[Tuple[str, str]]] = None, *, timeout
         return {"found": [], "checked": []}
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(todo)) as ex:
         results = list(ex.map(lambda t: _probe_local(t[0], t[1], timeout), todo))
-    return {"found": [{"server": r["server"], "url": r["url"], "models": r["models"]} for r in results if r["answered"] and r["models"]],
-            "checked": [{"server": r["server"], "url": r["url"], "answered": r["answered"]} for r in results]}
+    seen: set = set()
+    found = []
+    for r in results:
+        if r["answered"] and r["models"] and r["url"] not in seen:            # the same address named twice is found once
+            seen.add(r["url"])
+            found.append({"server": r["server"], "url": r["url"], "models": r["models"],
+                          "words": f"A model server answers at {r['url']}. Use it only if you know what runs there: nothing is sent until you choose it."})
+    return {"found": found, "checked": [{"server": r["server"], "url": r["url"], "answered": r["answered"]} for r in results]}
 
 
 def default_dir() -> str:
@@ -537,5 +725,5 @@ def default_dir() -> str:
     return _d()
 
 
-__all__ = ["ModelEgress", "Authorization", "Decision", "CATEGORIES", "CATEGORY_WORDS", "CLASSIFICATION", "LOCAL_SERVERS", "credential_name",
-           "default_dir", "detect_local", "plain_http_allowed", "probe_chat"]
+__all__ = ["ModelEgress", "Authorization", "Decision", "NEEDS_CONSENT", "CATEGORIES", "CATEGORY_WORDS", "CLASSIFICATION", "LOCAL_SERVERS", "ROLES", "ROLE_CATEGORIES",
+           "ROLE_WORDS", "credential_name", "default_dir", "detect_local", "list_models", "plain_http_allowed", "probe_chat"]
