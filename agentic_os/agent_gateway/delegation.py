@@ -90,6 +90,14 @@ def _no_duplicate_keys(pairs: list) -> dict:
     return dict(pairs)
 
 
+def _posix_permissions() -> bool:
+    """Whether POSIX owners and modes mean anything on this system. On Windows (``os.name == "nt"``) they do not: ``os.stat`` reports
+    every directory as mode 0o777, a file's mode only mirrors its read-only attribute, and there are no user ids. What protects a file
+    there is its access control list, which the standard library cannot read. So on Windows the owner and mode checks are skipped; the
+    deployment protects the roles file and its folder with access control lists."""
+    return os.name != "nt"
+
+
 def _owned_safely(st: os.stat_result) -> bool:
     """Owned by this process's user or by root. Where there are no user ids (Windows), the mode checks are all there is."""
     geteuid = getattr(os, "geteuid", None)
@@ -121,20 +129,27 @@ def roles_from_file(path: str) -> Optional[RoleRegistry]:
     The file is opened first and the checks are made on the OPEN descriptor (``fstat``), which is then read: a file swapped in after the
     check is never the one read. Refused too: a file, or any directory above it, owned by another user than this process's or root (they
     could replace it); a directory above it that its group or other users may write, unless it is sticky (``/tmp``), where nobody may
-    rename over another user's file."""
+    rename over another user's file.
+
+    On Windows the owner and mode checks (of the file and of the directories) are skipped: they do not exist there (see
+    :func:`_posix_permissions`), and access control lists protect the file instead. Everything else holds: opened first, the open
+    descriptor checked and read, a regular file only, a tenant or person named twice refused."""
     if not path:
         return None
     target = os.path.realpath(path)
-    _check_directories(path, target)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)   # a FIFO swapped in does not block the open
+    posix = _posix_permissions()
+    if posix:
+        _check_directories(path, target)
+    flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)   # a FIFO swapped in does not block the open
+             | getattr(os, "O_BINARY", 0))
     fd = os.open(target, flags)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"{path}: a role registry is a regular file")
-        if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        if posix and st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
             raise ValueError(f"{path}: a role registry must not be writable by its group or other users (resolved to {target})")
-        if not _owned_safely(st):
+        if posix and not _owned_safely(st):
             raise ValueError(f"{path}: a role registry must be owned by this process's user or root (resolved to {target})")
         f = os.fdopen(fd, encoding="utf-8")
     except BaseException:

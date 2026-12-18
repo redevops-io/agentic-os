@@ -491,6 +491,12 @@ against the same golden vectors.
   The file is opened first, and every check is made on the open descriptor, which is then read. A file renamed over the
   path after the check is never the one read.
 
+  On Windows the owner and mode checks (of the file and of the directories above it) are skipped: Windows has no POSIX
+  owners or modes, and every directory reads as writable by everyone. Protect the roles file and its folder with access
+  control lists so only the service account and administrators may write them. The other checks still apply: the file
+  is opened first and read from the checked descriptor, it must be a regular file, and a tenant or person named twice is
+  refused. Windows also refuses to rename over the file while it is open.
+
   Only the roles listed in `AGENT_GATEWAY_DELEGATION_ADMIN_ROLES` (comma-separated) may set or revoke a ceiling. If the
   variable is unset or empty, nobody may.
 - **Applications** read who is acting from `agent_gateway/delegation_ports.py` and never build these values themselves:
