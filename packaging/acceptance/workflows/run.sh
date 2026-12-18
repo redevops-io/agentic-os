@@ -98,6 +98,12 @@ LAGO_INVOICE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[
   >"$ST/lago_overdue.log" 2>&1
 "${DC[@]}" ps --format '{{.Service}} {{.Image}}' >"$ST/images.txt"
 
+# every core still answers (one that stopped since its set-up is a failure of the stack, said so here, not of a template)
+wait_http "http://127.0.0.1:$WF_TWENTY_PORT/healthz" 300
+wait_http "http://127.0.0.1:$WF_CHATWOOT_PORT/api" 300
+wait_http "http://127.0.0.1:$WF_ERP_PORT/api/method/ping" 300
+wait_http "http://127.0.0.1:$WF_LAGO_PORT/health" 300
+
 echo "== the four templates"
 rm -rf "$ST/run-state"; mkdir -p "$ST/home"
 set +e
@@ -108,4 +114,5 @@ rm -rf "$ST/run-state"; mkdir -p "$ST/home"
 env -i HOME="$ST/home" PATH=/usr/bin:/bin PYTHONPATH="$ROOT" "$PY" -W ignore "$HERE/real_workflows.py" "$ST" "$ST/evidence-lost.json" lost
 B=$?
 set -e
+"${DC[@]}" ps -a --format '{{.Service}} {{.State}} {{.Status}}' >"$ST/ps-after.txt" 2>&1 || true
 [ "$A" -eq 0 ] && [ "$B" -eq 0 ] && echo "PASS" || { echo "FAIL (templates $A, lost $B)"; exit 1; }

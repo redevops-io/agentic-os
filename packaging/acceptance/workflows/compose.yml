@@ -57,6 +57,7 @@ services:
   tw-server:
     image: twentycrm/twenty:v2.54.0@sha256:e64479a4daa9211864eb45ffdf15ce7a44a3664850dab06213105027538fce1e
     depends_on: {tw-db: {condition: service_healthy}, tw-redis: {condition: service_healthy}}
+    restart: on-failure
     ports: ["127.0.0.1:${WF_TWENTY_PORT}:3000"]
     environment: &twenty_env
       SERVER_URL: "http://127.0.0.1:${WF_TWENTY_PORT}"
