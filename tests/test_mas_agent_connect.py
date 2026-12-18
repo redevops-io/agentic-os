@@ -63,12 +63,13 @@ def http(url, *, token=None, method="GET", body=None, headers=None):
 
 
 @contextlib.contextmanager
-def _running_app(home, agent_port):
-    """A Store-flavoured sidecar started the way the launcher starts it, its agent port list being ``agent_port`` only."""
+def _running_app(home, agent_port, store=True):
+    """A sidecar started the way the launcher starts it (Store-flavoured unless ``store`` is False), its agent port list being ``agent_port`` only."""
+    home.mkdir(parents=True, exist_ok=True)
     port = _free_port()
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(home), "USERPROFILE": str(home), "XDG_STATE_HOME": str(home / "state"),
            "LOCALAPPDATA": str(home / "state"), "PYTHONPATH": str(REPO), "PROJECTS_PORT": str(port), "PROJECTS_HOST": "127.0.0.1",
-           "AGENTIC_OS_DISTRIBUTION": "mas", "AGENTIC_OS_AGENT_PORTS": str(agent_port)}
+           "AGENTIC_OS_AGENT_PORTS": str(agent_port), **({"AGENTIC_OS_DISTRIBUTION": "mas"} if store else {})}
     probe = dict(env, AGENTIC_OS_PACKAGED="1")
     desktop_profile.apply(probe, home=str(home))
     agents_dir = Path(probe["AGENTIC_OS_LOCAL_AGENTS_DIR"])
@@ -218,16 +219,17 @@ def test_settings_authority_reads_the_real_envelopes(store_app, connect):
     assert L.authority_view({})["available"] is False                                                  # nothing configured: said, not guessed
 
 
-def test_agent_ports_are_the_store_builds_unless_named_or_turned_off(monkeypatch):
+def test_agent_ports_are_the_same_in_every_build_unless_named_or_turned_off(monkeypatch):
     monkeypatch.delenv("AGENTIC_OS_DISTRIBUTION", raising=False)
-    assert L.agent_ports({}) == ()                                                                     # other builds keep their discovery file
+    assert L.agent_ports({}) == (47615, 47616, 47617)                                                   # the helper reaches every build
     monkeypatch.setenv("AGENTIC_OS_DISTRIBUTION", "mas")
     assert L.agent_ports({}) == (47615, 47616, 47617)
     assert L.agent_ports({"AGENTIC_OS_AGENT_PORTS": "off"}) == ()
     assert L.agent_ports({"AGENTIC_OS_AGENT_PORTS": "50001, 80, x, 50001, 50002"}) == (50001, 50002)
 
 
-def test_the_default_build_keeps_its_token_file_and_never_returns_a_token(tmp_path, monkeypatch):
+def test_a_source_checkout_keeps_its_token_file_and_never_returns_a_token(tmp_path, monkeypatch):
+    # not frozen, so no bundled helper: the Node.js bridge settings, as before (tests/test_agent_helper_every_build.py: installed builds)
     monkeypatch.delenv("AGENTIC_OS_DISTRIBUTION", raising=False)
     env = {"AGENTIC_OS_LOCAL_AGENTS_DIR": str(tmp_path / "agents"), "AGENTIC_OS_AUTHORITY_DB": str(tmp_path / "authority.sqlite")}
     out = L.connect_agent("default build", grants=["projects.read"], env=env)

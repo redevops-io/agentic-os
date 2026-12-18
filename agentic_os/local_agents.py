@@ -57,9 +57,9 @@ GATEWAY_SCHEMA = "agentic-os.local-gateway/1"
 CLIENTS = ("generic", "gemini-cli", "claude-desktop", "claude-code", "cursor", "local-model")
 
 
-#: the stable loopback ports an installed Store app listens on for connected agents (the first free one), besides its per-run UI
+#: the stable loopback ports an installed desktop app listens on for connected agents (the first free one), besides its per-run UI
 #: port: MCP clients and the bundled helper ``rails-mcp`` need an address that does not change every run. The helper tries them
-#: in this order (deploy/mcp-helper/src/main.rs keeps the same list).
+#: in this order (deploy/mcp-helper/src/main.rs keeps the same list). Every desktop build, the same (docs/EDITIONS.md).
 AGENT_PORTS = (47615, 47616, 47617)
 ENV_AGENT_PORTS = "AGENTIC_OS_AGENT_PORTS"
 #: where the MCP Streamable-HTTP endpoint of the gateway is served (agentic_os/agent_gateway/protocols/streamable.py)
@@ -76,8 +76,9 @@ def hello_proof(key: bytes, nonce: str, port: int) -> str:
 
 
 def agent_ports(env: Optional[Dict[str, str]] = None) -> Tuple[int, ...]:
-    """The stable agent ports to try, in order: ``AGENTIC_OS_AGENT_PORTS`` (comma separated, or ``off``), else ``AGENT_PORTS`` in the
-    Store build and none in every other build (they keep their node bridge and its discovery file)."""
+    """The stable agent ports to try, in order: ``AGENTIC_OS_AGENT_PORTS`` (comma separated, or ``off``), else ``AGENT_PORTS``. Every
+    desktop build listens on one, so the bundled helper reaches it the same way everywhere; a server that is not a loopback desktop
+    profile never binds them (local_serve._bind_agent_port)."""
     raw = ((env if env is not None else os.environ).get(ENV_AGENT_PORTS) or "").strip().lower()
     if raw in ("off", "0", "none"):
         return ()
@@ -88,8 +89,7 @@ def agent_ports(env: Optional[Dict[str, str]] = None) -> Tuple[int, ...]:
             if part.isdigit() and 1024 <= int(part) <= 65535 and int(part) not in out:
                 out.append(int(part))
         return tuple(out[:8])
-    from agentic_os.distribution import is_mac_app_store  # noqa: PLC0415
-    return AGENT_PORTS if is_mac_app_store() else ()
+    return AGENT_PORTS
 
 
 class LocalAgentError(ValueError):
@@ -605,7 +605,12 @@ def connect_agent(name: str, *, grants: Iterable[str] = DEFAULT_GRANTS, client: 
             setup = store_client_setup(token, gateway, client=client, env=env)
             server = setup["mcp_server"]
         else:
-            server = mcp_server_config(str(token_file), str(store.dir))
+            # every other build: the same bundled helper, reading the token from the private file (no secret is printed); the Node.js
+            # bridge stays an optional alternative for a client that prefers it, and the only one where no helper is bundled (a source
+            # checkout)
+            node = mcp_server_config(str(token_file), str(store.dir))
+            setup = file_client_setup(str(token_file), gateway, node, client=client, env=env)
+            server = setup["mcp_server"] or node
     except Exception as exc:
         # no credential without the authority that bounds it, and no agent the person is told did not connect
         _undo_connect(store, rec, db, exc)
@@ -614,18 +619,58 @@ def connect_agent(name: str, *, grants: Iterable[str] = DEFAULT_GRANTS, client: 
     if store_build:
         out.update({"token": token, "token_shown_once": True, "mcp_http": setup["mcp_http"], "setup": setup["setup"],
                     "setup_notes": setup["notes"]})
+    elif setup["mcp_server"] is not None:
+        out.update({"mcp_server_node": node, "setup": setup["setup"], "setup_notes": setup["notes"]})
     return out
 
 
 # ── how a client reaches the Store app: the bundled stdio helper, or the MCP endpoint on the stable agent port ───────────────
 
-def helper_path() -> Optional[Path]:
-    """The bundled stdio helper (``<App>.app/Contents/MacOS/rails-mcp``, beside the frozen sidecar), or None outside the app."""
+def helper_path(env: Optional[Dict[str, str]] = None) -> Optional[Path]:
+    """The bundled stdio helper beside the frozen sidecar (macOS ``<App>.app/Contents/MacOS/rails-mcp``, Linux ``/usr/bin/rails-mcp``,
+    Windows ``rails-mcp.exe`` in the install folder), or None outside an installed app (a source checkout).
+
+    The path handed to a client must still lead to the helper after an update: in a snap the revision directory changes, so the
+    snap's ``current`` link is handed out; an AppImage is mounted at a new temporary place at every start, so the helper is copied
+    to the agents directory (``stable_helper``) by the caller."""
     import sys  # noqa: PLC0415
     if not getattr(sys, "frozen", False):
         return None
-    p = Path(sys.executable).resolve().parent / HELPER_NAME
-    return p if p.is_file() else None
+    p = Path(sys.executable).resolve().parent / (HELPER_NAME + (".exe" if os.name == "nt" else ""))
+    if not p.is_file():
+        return None
+    e = os.environ if env is None else env
+    snap, name = (e.get("SNAP") or "").rstrip("/"), (e.get("SNAP_NAME") or "").strip()
+    if snap and name and str(p).startswith(snap + "/"):
+        current = Path("/snap") / name / "current" / str(p)[len(snap) + 1:]
+        if current.is_file():
+            return current
+    return p
+
+
+def stable_helper(helper: Path, agents_dir: "str | Path", env: Optional[Dict[str, str]] = None) -> Path:
+    """The helper at a path that outlives this run. Only an AppImage needs it (``APPIMAGE`` is set by its runtime): the helper is copied to
+    ``<agents dir>/bin/`` and refreshed when the app's copy differs, as the Node.js bridge is (``installed_bridge``)."""
+    e = os.environ if env is None else env
+    if not (e.get("APPIMAGE") or "").strip():
+        return helper
+    dest = Path(agents_dir) / "bin" / helper.name
+    data = helper.read_bytes()
+    try:
+        if dest.is_file() and dest.read_bytes() == data:
+            return dest
+    except OSError:
+        pass
+    _private_dir(dest.parent)
+    tmp = dest.with_name(f"{helper.name}.tmp-{os.getpid()}-{os.urandom(6).hex()}")
+    try:
+        tmp.write_bytes(data)
+        os.chmod(tmp, 0o700)
+        _replace(tmp, dest)
+    except BaseException:
+        _remove(tmp)
+        raise
+    return dest
 
 
 #: the clients the setup is written for, in the order they are offered; the one the person picked comes first
@@ -681,6 +726,45 @@ def store_client_setup(token: str, gateway: Dict[str, Any], *, client: str = "",
     if stdio is None:
         notes.append("This copy of the app has no bundled helper (rails-mcp), so no settings that start it are offered.")
     return {"mcp_server": stdio, "mcp_http": http, "setup": setup, "notes": notes}
+
+
+#: what the Node.js alternative says about itself (every build but the Mac App Store one)
+NODE_ALTERNATIVE = ("Only if you prefer Node.js: these settings start the app's Node.js bridge instead of the helper. They need Node.js "
+                    "18 or later on this computer, on the PATH the client starts servers with.")
+
+
+def file_client_setup(token_file: str, gateway: Dict[str, Any], node: Dict[str, Any], *, client: str = "",
+                      env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """The client settings of every build but the Mac App Store one: the same bundled helper and the same clients as ``store_client_setup``,
+    but the helper reads the token from the agent's private token file (``RAILS_TOKEN_FILE``), so no secret is printed or pasted. The
+    Node.js bridge is offered last, as an alternative that says it needs Node.js. Without a bundled helper (a source checkout) nothing is offered here and the
+    caller hands out the Node.js settings as before. No web-address entry is offered: the helper is the one way that checks the app
+    before the token leaves the computer."""
+    found = helper_path(env)
+    if found is None:
+        return {"mcp_server": None, "setup": [], "notes": ["This copy of the app has no bundled helper (rails-mcp): it is a source "
+                                                            "checkout, so the Node.js bridge settings are given instead."]}
+    helper = stable_helper(found, Path(token_file).parent.parent, env)
+    stdio = {"command": str(helper), "args": [], "env": {"RAILS_TOKEN_FILE": token_file}}
+    servers = json.dumps({"mcpServers": {"rails": stdio}}, indent=2)
+    entries: Dict[str, Dict[str, Any]] = {
+        "claude-desktop": {"title": "Claude Desktop", "kind": "json",
+                           "where": "Claude Desktop: Settings, Developer, Edit Config (claude_desktop_config.json). Quit and reopen Claude "
+                                    "Desktop after saving.", "text": servers},
+        "claude-code": {"title": "Claude Code", "kind": "command", "where": "Run this once in a terminal.",
+                        "text": f"claude mcp add --transport stdio --env RAILS_TOKEN_FILE={shlex.quote(token_file)} rails -- "
+                                f"{shlex.quote(str(helper))}"},
+        "cursor": {"title": "Cursor", "kind": "json", "where": "Cursor: ~/.cursor/mcp.json (or the project's .cursor/mcp.json).", "text": servers},
+        "gemini-cli": {"title": "Gemini CLI", "kind": "json", "where": "Gemini CLI: ~/.gemini/settings.json.", "text": servers},
+        "generic": {"title": "Another MCP client (local command)", "kind": "json", "where": "Any client that starts local MCP servers.",
+                    "text": servers},
+    }
+    order = sorted(entries, key=lambda k: (k != client, SETUP_CLIENTS.index(k)))
+    setup = [{"client": k, **entries[k], "advanced": False} for k in order]
+    # last, and not "advanced": the pages fold advanced entries under a heading about the web address, which this is not
+    setup.append({"client": "node", "title": "Alternative: the Node.js bridge (needs Node.js)", "kind": "json", "advanced": False,
+                  "where": NODE_ALTERNATIVE, "text": json.dumps({"mcpServers": {"rails": node}}, indent=2)})
+    return {"mcp_server": stdio, "setup": setup, "notes": []}
 
 
 def _may_be_connected(name: str, agent_id: str, why: str) -> str:
@@ -781,7 +865,8 @@ def write_client_settings(path: "str | Path", server: Dict[str, Any], *, name: s
 
 def cli(argv: List[str], *, env: Optional[Dict[str, str]] = None, out=None) -> int:
     """``agent connect|list|disconnect|status``. Prints JSON. A token is printed only by `connect` in the Store build, once, in the client
-    settings it returns (that build writes no token file another app could read); every other build never prints one."""
+    settings it returns (that build writes no token file another app could read); every other build never prints one (its settings name
+    the token file)."""
     import argparse
     import sys
     out = out or sys.stdout
