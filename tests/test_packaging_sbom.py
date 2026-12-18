@@ -5,6 +5,7 @@ listings / a built sidecar when those exist on the machine (skipped otherwise).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import struct
@@ -215,3 +216,80 @@ def test_inventory_top_level_strips_every_platform_extension_tag():
     rec = ["_duckdb.cpython-312-aarch64-linux-gnu.so", "_duckdb.cpython-312-x86_64-linux-gnu.so", "_x.cpython-312-darwin.so",
            "_y.cp312-win_amd64.pyd", "duckdb/__init__.py", "duckdb-1.5.5.dist-info/RECORD"]
     assert inventory._top_level_from_record(rec) == ["_duckdb", "_x", "_y", "duckdb"]
+
+
+# ---- the agent MCP helper rails-mcp: listed like the launcher (its own component, its crate graph, the hash of the built binary) ----------------
+def _helper_meta(deps=()):
+    root = "path+file:///src/deploy/mcp-helper#rails-mcp@1.0.0"
+    pkgs = [{"id": root, "name": "rails-mcp", "version": "1.0.0", "license": None, "license_file": "../../LICENSING.md", "repository": None,
+             "source": None, "targets": [{"kind": ["bin"]}]}]
+    nodes = [{"id": root, "deps": [{"pkg": f"registry+https://github.com/rust-lang/crates.io-index#{n}@{v}", "dep_kinds": [{"kind": None}]} for n, v in deps]}]
+    for n, v in deps:
+        pid = f"registry+https://github.com/rust-lang/crates.io-index#{n}@{v}"
+        pkgs.append({"id": pid, "name": n, "version": v, "license": "MIT", "license_file": None, "repository": None,
+                     "source": "registry+https://github.com/rust-lang/crates.io-index", "targets": [{"kind": ["lib"]}]})
+        nodes.append({"id": pid, "deps": []})
+    return {"packages": pkgs, "resolve": {"root": root, "nodes": nodes}}
+
+
+def helper_args(d, deps=(), binary=b"\x7fELF rails-mcp built"):
+    (d / "helper-meta.json").write_text(json.dumps(_helper_meta(deps)))
+    (d / "rails-mcp").write_bytes(binary)
+    (d / "helper-Cargo.lock").write_text('version = 4\n\n[[package]]\nname = "rails-mcp"\nversion = "1.0.0"\n')
+    return ["--helper-cargo-metadata-json", str(d / "helper-meta.json"), "--helper-bin", str(d / "rails-mcp"), "--helper-cargo-lock", str(d / "helper-Cargo.lock")]
+
+
+def gen_with_helper(d, deps=()):
+    out = d / "out-helper"
+    extra = helper_args(d, deps)
+    rc = generate_sbom.main(args(d) + extra + ["--out", str(out)])
+    return rc, out / "sbom.cdx.json", extra
+
+
+def test_the_agent_helper_is_listed_with_its_hash_its_lock_and_its_place_in_the_product(inputs):
+    rc, sbom, extra = gen_with_helper(inputs)
+    assert rc == 0
+    bom = json.loads(sbom.read_text())
+    helper = next(c for c in bom["components"] if c["bom-ref"] == "rdo:helper")
+    props = {p["name"]: p["value"] for p in helper["properties"]}
+    assert helper["purl"] == "pkg:generic/rails-mcp@1.0.0" and helper["version"] == "1.0.0" and helper["type"] == "application"
+    assert {"alg": "SHA-256", "content": hashlib.sha256(b"\x7fELF rails-mcp built").hexdigest()} in helper["hashes"]
+    assert props["redevops:cargo-lock-sha256"] == hashlib.sha256((inputs / "helper-Cargo.lock").read_bytes()).hexdigest()
+    assert props["redevops:third-party-crates"] == "0" and props["redevops:shipped_in"] == "helper"
+    deps = {d["ref"]: d.get("dependsOn", []) for d in bom["dependencies"]}
+    assert "rdo:helper" in deps["rdo:product"] and deps["rdo:helper"] == []
+    assert "redevops:limitation:L-HELPER-CRATES" in {p["name"] for p in bom["metadata"]["properties"]}
+    assert verify_sbom.main(["--sbom", str(sbom)] + args(inputs) + extra) == 0
+
+
+def test_the_agent_helpers_crates_are_listed_and_the_verifier_requires_them(inputs, capsys):
+    rc, sbom, extra = gen_with_helper(inputs, deps=[("itoa", "1.0.15")])
+    assert rc == 0
+    bom = json.loads(sbom.read_text())
+    itoa = next(c for c in bom["components"] if c["name"] == "itoa")
+    assert itoa["purl"] == "pkg:cargo/itoa@1.0.15" and {p["name"]: p["value"] for p in itoa["properties"]}["redevops:shipped_in"] == "helper"
+    assert verify_sbom.main(["--sbom", str(sbom)] + args(inputs) + extra) == 0
+    edited = _edit(sbom, lambda b: b.update(components=[c for c in b["components"] if c["name"] != "itoa"]))
+    assert verify_sbom.main(["--sbom", str(edited)] + args(inputs) + extra) == 1
+    assert "linked into the agent helper" in capsys.readouterr().out
+
+
+def test_the_verifier_fails_when_the_helper_is_missing_or_is_another_binary(inputs, capsys):
+    rc, sbom, extra = gen_with_helper(inputs)
+    edited = _edit(sbom, lambda b: b.update(components=[c for c in b["components"] if c["bom-ref"] != "rdo:helper"]))
+    assert verify_sbom.main(["--sbom", str(edited)] + args(inputs) + extra) == 1
+    assert "does not list it" in capsys.readouterr().out
+    (inputs / "rails-mcp").write_bytes(b"\x7fELF another build")
+    assert verify_sbom.main(["--sbom", str(sbom)] + args(inputs) + extra) == 1
+    assert "the built binary is" in capsys.readouterr().out
+
+
+def test_the_shipped_helper_crate_is_standard_library_only_and_the_build_scripts_list_it():
+    lock = (ROOT / "deploy" / "mcp-helper" / "Cargo.lock").read_text()
+    assert lock.count("[[package]]") == 1 and 'name = "rails-mcp"' in lock      # the SBOM's "0 third-party crates" is the lock's own statement
+    for script in ("build-sbom.sh", "build-notices.sh"):
+        text = (ROOT / "packaging" / script).read_text()
+        assert '--helper-cargo-manifest "$ROOT/deploy/mcp-helper/Cargo.toml" --helper-cargo-lock "$ROOT/deploy/mcp-helper/Cargo.lock"' in text, script
+    assert '--helper-bin "$HBIN"' in (ROOT / "packaging" / "build-sbom.sh").read_text()
+    comps = json.loads((ROOT / "packaging" / "notices" / "components.json").read_text())
+    assert comps["entries"]["key:helper"]["not_third_party"].startswith("first-party")

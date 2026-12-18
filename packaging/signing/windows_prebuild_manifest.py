@@ -166,9 +166,11 @@ def role_of(name: str) -> str:
         return "nsis-uninstaller"
     if "sidecar" in low:
         return "sidecar"
+    if low.startswith(("helper-", "rails-mcp")):        # the agent MCP helper (r0prime_win_signcommand.sh role 'helper'), a Tauri externalBin in every build
+        return "helper"
     if "agentic-r0prime" in low or "launcher" in low:
         return "launcher"
-    raise Refuse(f"cannot tell what the signable payload {name!r} is (not the launcher, the sidecar or the NSIS uninstaller)")
+    raise Refuse(f"cannot tell what the signable payload {name!r} is (not the launcher, the sidecar, the agent helper or the NSIS uninstaller)")
 
 
 def read_requests(path: str) -> Dict[str, str]:

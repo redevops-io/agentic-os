@@ -2,7 +2,7 @@
 # Generate and verify the shipped-component SBOM (CycloneDX 1.5) from the BUILT artifacts.
 # Run after build-sidecar.sh and build-launcher.sh. Reads packaging/dist/redevops-sidecar (SIDECAR_LAYOUT=onedir:
 # the directory packaging/dist/onedir/redevops-sidecar), the
-# wheelhouse, the freeze-venv inventory, the launcher binary + Cargo.lock graph; writes
+# wheelhouse, the freeze-venv inventory, the launcher binary + Cargo.lock graph, the agent helper (rails-mcp) + its Cargo.lock graph; writes
 # packaging/dist/sbom/{sbom.cdx.json,archive-attribution.json,sbom-inputs.json,sbom-verify.txt}.
 # Exits non-zero if the verifier finds an unlisted component.
 set -euo pipefail
@@ -25,5 +25,9 @@ ARGS=(--sidecar "$SIDECAR" --wheelhouse "$PK/wheelhouse"
       --cargo-manifest "$ROOT/deploy/launcher/src-tauri/Cargo.toml" --cargo-lock "$ROOT/deploy/launcher/src-tauri/Cargo.lock"
       --cargo-target "$TRIPLE" --tauri-conf "$ROOT/deploy/launcher/src-tauri/tauri.conf.json")
 [ -f "$LBIN" ] && ARGS+=(--launcher-bin "$LBIN")
+# the agent MCP helper rails-mcp ships next to the launcher in every build (Tauri externalBin, staged by stage-sidecar.sh): listed with its own crate graph
+ARGS+=(--helper-cargo-manifest "$ROOT/deploy/mcp-helper/Cargo.toml" --helper-cargo-lock "$ROOT/deploy/mcp-helper/Cargo.lock")
+HBIN="$ROOT/deploy/launcher/src-tauri/binaries/rails-mcp-$TRIPLE$EXE"
+[ -f "$HBIN" ] && ARGS+=(--helper-bin "$HBIN")
 "$SPY" -I "$PK/sbom/generate_sbom.py" "${ARGS[@]}" --out "$DIST/sbom"
 "$SPY" -I "$PK/sbom/verify_sbom.py" --sbom "$DIST/sbom/sbom.cdx.json" "${ARGS[@]}" | tee "$DIST/sbom/sbom-verify.txt"

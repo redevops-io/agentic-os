@@ -416,7 +416,7 @@ def test_the_names_a_real_build_produces_two_launchers_get_their_own_roles(world
     payloads = tmp_path / "real-payloads"
     payloads.mkdir()
     requests = []
-    for kind, code in (("launcher", b"launcher msi"), ("launcher", b"launcher nsis"), ("sidecar", b"sidecar"), ("uninstaller", b"uninstall")):
+    for kind, code in (("launcher", b"launcher msi"), ("launcher", b"launcher nsis"), ("sidecar", b"sidecar"), ("helper", b"agent helper"), ("uninstaller", b"uninstall")):
         data = make_pe(code, overlay=b"ARCHIVE" * 4)
         digest = hashlib.sha256(data).hexdigest()
         name = f"{kind}-{digest}.exe"
@@ -427,8 +427,8 @@ def test_the_names_a_real_build_produces_two_launchers_get_their_own_roles(world
     ns.arch, ns.repo, ns.commit, ns.tree, ns.run_id, ns.run_attempt, ns.workflow_sha = "x64", str(world.repo), world.commit, world.tree, "9", "1", "f" * 40
     ns.installers, ns.payloads, ns.requests, ns.state = str(world.installers), str(payloads), str(tmp_path / "REQ.sha256"), str(world.state)
     m = wpm.build(ns)
-    assert sorted(p["role"] for p in m["payloads"]) == ["launcher-1", "launcher-2", "nsis-uninstaller", "sidecar"]
-    assert len({p["sha256"] for p in m["payloads"]}) == 4
+    assert sorted(p["role"] for p in m["payloads"]) == ["helper", "launcher-1", "launcher-2", "nsis-uninstaller", "sidecar"]
+    assert len({p["sha256"] for p in m["payloads"]}) == 5
     again = wpm.build(ns)                                  # the same files give the same roles
     assert {p["sha256"]: p["role"] for p in again["payloads"]} == {p["sha256"]: p["role"] for p in m["payloads"]}
 

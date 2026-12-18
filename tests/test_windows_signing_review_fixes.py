@@ -386,7 +386,7 @@ def arm64_prebuild(tmp_path, template="Arm64;1033", machine=0xAA64):
     make_msi(inst / "A_arm64.msi", template)
     (inst / "A_arm64-setup.exe").write_bytes(b"nsis")
     payloads = []
-    for role, name in (("launcher-1", "launcher-1.exe"), ("sidecar", "sidecar.exe"), ("nsis-uninstaller", "uninstaller.exe")):
+    for role, name in (("launcher-1", "launcher-1.exe"), ("sidecar", "sidecar.exe"), ("helper", "helper.exe"), ("nsis-uninstaller", "uninstaller.exe")):
         data = bytearray(make_pe(role.encode()))
         data[0x84:0x86] = (0x14C if role == "nsis-uninstaller" else machine).to_bytes(2, "little")         # the NSIS uninstaller stub is x86
         (pay / name).write_bytes(bytes(data))
@@ -403,9 +403,15 @@ def test_the_arm64_pre_sign_checks_run_on_the_unsigned_prebuild_and_fail_on_the_
     assert wat.main(arm64_prebuild(tmp_path)) == 0
     out = json.loads((tmp_path / "checks.json").read_text())
     assert [r["check"] for r in out["results"]] == list(pr.ARM64_PRESIGN) and all(r["status"] == "pass" for r in out["results"])
-    assert out["msi_template"] == "Arm64;1033" and out["pe_machines"] == {"launcher-1": "0xaa64", "sidecar": "0xaa64"}
+    assert out["msi_template"] == "Arm64;1033" and out["pe_machines"] == {"helper": "0xaa64", "launcher-1": "0xaa64", "sidecar": "0xaa64"}
     assert wat.main(arm64_prebuild(tmp_path, template="x64;1033")) == 1
     assert wat.main(arm64_prebuild(tmp_path, machine=0x8664)) == 1
+    # the agent helper ships in every build: an arm64 prebuild without it does not pass
+    args = arm64_prebuild(tmp_path)
+    man = json.loads(Path(args[2]).read_text())
+    man["payloads"] = [p for p in man["payloads"] if p["role"] != "helper"]
+    Path(args[2]).write_text(json.dumps(man))
+    assert wat.main(args) == 1 and json.loads((tmp_path / "checks.json").read_text())["pe_machines"] == {"launcher-1": "0xaa64", "sidecar": "0xaa64"}
     args = arm64_prebuild(tmp_path)
     (tmp_path / "pay-unsigned" / "sidecar.exe").write_bytes(b"another file")
     assert wat.main(args) == 2                                                                                  # not the manifest's bytes: refused, no result

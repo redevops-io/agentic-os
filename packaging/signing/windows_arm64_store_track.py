@@ -7,7 +7,7 @@
 The arm64 build is NOT one of the seven variants and never enters their record or manifest.
 
 `presign` runs on the UNSIGNED prebuild bytes, before anything is signed: the rows of presign_record.ARM64_PRESIGN (the MSI's platform, read from its summary
-information, and the PE machine of the launchers and the sidecar). Its output goes into the arm64 pre-sign record (presign_record.py make-arm64), which the signing
+information, and the PE machine of the launchers, the sidecar and the agent helper). Its output goes into the arm64 pre-sign record (presign_record.py make-arm64), which the signing
 workflow's guard verifies. The other form runs in the signing workflow's own install-smoke job, on the SIGNED bytes: every row of presign_record.ARM64_STORE_TRACK, each
 on its own evidence; a result file that is missing or has a failure makes the row fail and the job fail. Only a signing run whose arm64-store-track results have every
 row passed may be uploaded to the Store; those rows cannot be in the pre-sign record, because they need the signed files."""
@@ -116,13 +116,14 @@ def presign(argv) -> int:
     template = msi_template(Path(a.installers) / m["installers"]["msi"]["name"])
     machines = {}
     for p in m["payloads"]:
-        if not (p["role"] == "sidecar" or p["role"].startswith("launcher")):
+        if not (p["role"] in ("sidecar", "helper") or p["role"].startswith("launcher")):
             continue                                                 # the NSIS uninstaller is an x86 stub by design (NSIS); it is checked after signing like every payload
         f = Path(a.payloads) / p["name"]
         if not f.is_file() or wpm.sha256_file(f) != p["sha256"]:
             raise wpm.Refuse(f"payload {p['name']} in {a.payloads} is not the manifest's")
         machines[p["role"]] = wpm.pe_machine(f)
-    pe_ok = "sidecar" in machines and any(r.startswith("launcher") for r in machines) and all(v == 0xAA64 for v in machines.values())
+    # the agent helper rails-mcp ships in every build: an arm64 build without it, or with an x64 one, does not pass (the row keeps its recorded name)
+    pe_ok = "sidecar" in machines and "helper" in machines and any(r.startswith("launcher") for r in machines) and all(v == 0xAA64 for v in machines.values())
     results = [(pr.ARM64_PRESIGN[0], template.split(";")[0] == "Arm64"), (pr.ARM64_PRESIGN[1], pe_ok)]
     out = {"arch": "arm64", "stage": "presign", "manifest_sha256": wpm.sha256_file(a.manifest), "msi_template": template,
            "pe_machines": {r: hex(v) for r, v in sorted(machines.items())}, "results": [{"check": n, "status": "pass" if ok else "fail"} for n, ok in results]}

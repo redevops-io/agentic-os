@@ -195,7 +195,7 @@ def test_the_declared_footprint_is_well_formed_and_is_not_a_wildcard():
         for p in patterns:
             r = sd.Rule(p)
             assert r.pattern.pattern not in (".*", ".+", "") and not r.pattern.fullmatch("a"), (cat, p)
-    assert DECLARED["allowed_child_processes"] == [] and set(DECLARED["signed_payload_names"]) >= {"agentic-r0prime.exe", "redevops-sidecar.exe", "uninstall.exe"}
+    assert DECLARED["allowed_child_processes"] == [] and set(DECLARED["signed_payload_names"]) == {"agentic-r0prime.exe", "redevops-sidecar.exe", "rails-mcp.exe", "uninstall.exe"}
     assert not any(n in DECLARED["allowed_child_processes"] for n in caps.PROHIBITED_PROCESSES)
 
 

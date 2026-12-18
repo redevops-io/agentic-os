@@ -20,6 +20,7 @@ checked against it by `tests/test_r0prime_identity.py`. The frozen identity is r
 | NSIS `VIProductVersion` | `0.1.0.0` | `0.1.11.0` | derived |
 | Bundle identifier | `io.redevops.agentic-apps` | `io.redevops.agentic-apps.r0prime` | `tauri.conf.json` `identifier` |
 | Sidecar code-signing identifier (for the later signing run) | `io.redevops.agentic-apps.sidecar` | `io.redevops.agentic-apps.r0prime.sidecar` | `packaging/identity.json`, `SIGNING-READINESS.md` |
+| Agent helper code-signing identifier (`rails-mcp`) | none (the frozen line has no helper) | `io.redevops.agentic-apps.r0prime.rails-mcp` | `packaging/identity.json` (`helper_signing_identifier`, `helper_binary_name`) |
 | macOS app bundle | `Agentic Apps.app` | `Agentic Apps R0-prime.app` | derived from `productName` |
 | macOS disk image | `Agentic Apps_0.1.0_aarch64.dmg` (released as `Agentic.Apps_0.1.0_aarch64.dmg`) | `Agentic Apps R0-prime_0.1.11_aarch64.dmg` (a release host that replaces spaces would show `Agentic.Apps.R0-prime_0.1.11_aarch64.dmg`) | derived |
 | dmg volume name | `Agentic Apps` | `Agentic Apps R0-prime` | derived |

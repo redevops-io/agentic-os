@@ -24,7 +24,8 @@ SIDECAR_IN="$DIST/redevops-sidecar$EXE"; [ "${SIDECAR_LAYOUT:-onefile}" = onedir
 "$TPY" -I "$PK/sbom/generate_sbom.py" --sidecar "$SIDECAR_IN" --wheelhouse "$WH" --inventory-json "$DIST/inventory-env.json" \
     --build-manifest "$DIST/build-manifest.json" --git-pins "$PK/git-pins.json" \
     --cargo-manifest "$ROOT/deploy/launcher/src-tauri/Cargo.toml" --cargo-lock "$ROOT/deploy/launcher/src-tauri/Cargo.lock" \
-    --cargo-target "$TRIPLE" --tauri-conf "$ROOT/deploy/launcher/src-tauri/tauri.conf.json" --out "$DIST/sbom-pass1"
+    --cargo-target "$TRIPLE" --tauri-conf "$ROOT/deploy/launcher/src-tauri/tauri.conf.json" \
+    --helper-cargo-manifest "$ROOT/deploy/mcp-helper/Cargo.toml" --helper-cargo-lock "$ROOT/deploy/mcp-helper/Cargo.lock" --out "$DIST/sbom-pass1"
 # 2. site-packages of the shipped set (dist-info licence files) from the wheelhouse, offline and hash-checked
 uv venv --python "$PYTHON_VERSION" "$TMP/site" >/dev/null; SPY="$(venv_py "$TMP/site")"
 uv pip install --python "$SPY" --no-index --find-links "$WH" --require-hashes --no-deps -r "$(effective_lock)" >/dev/null
@@ -38,6 +39,7 @@ TSITE="$("$TPY" -c 'import sysconfig;print(sysconfig.get_paths()["purelib"])' | 
 #    Rust crates the cryptography / pydantic_core wheels declare as statically linked, from crates.io (checksum-verified
 #    against the SBOM or the sparse index; fetch_crate_sources.py). Both need the network.
 cargo fetch --locked --manifest-path "$ROOT/deploy/launcher/src-tauri/Cargo.toml"
+cargo fetch --locked --manifest-path "$ROOT/deploy/mcp-helper/Cargo.toml"     # the agent helper (standard library only today: fetches nothing)
 CH="${CARGO_HOME:-$HOME/.cargo}"
 CRATES=(); for d in "$CH"/registry/src/index.crates.io-*; do [ -d "$d" ] && CRATES+=(--crates-dir "$d"); done
 EXCL=(); for x in ${NOTICES_EXCLUDE-knowledge-frontier}; do EXCL+=(--exclude "$x"); done

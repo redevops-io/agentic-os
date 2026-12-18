@@ -517,6 +517,7 @@ jobs:
           python3 -I dispatch/packaging/signing/check_no_compile.py "$RUNNER_TEMP/bundle-msi.log" "$RUNNER_TEMP/bundle-nsis.log"
           mkdir -p after-state
           for p in deploy/launcher/src-tauri/target/release/agentic-r0prime.exe.pristine deploy/launcher/src-tauri/target/release/redevops-sidecar.exe \
+                   deploy/launcher/src-tauri/target/release/rails-mcp.exe \
                    deploy/launcher/src-tauri/target/release/licenses deploy/launcher/src-tauri/target/release/build deploy/launcher/src-tauri/target/release/resources \
                    deploy/launcher/src-tauri/binaries deploy/launcher/src-tauri/licenses; do
             [ -e "$p" ] || continue
@@ -996,6 +997,8 @@ jobs:
             if ($p.ExitCode -ne 0) { throw "$kind installer exit code $($p.ExitCode)" }
             $sides = @(Get-ChildItem -Path "$env:ProgramFiles", "$env:LOCALAPPDATA" -Recurse -Filter 'redevops-sidecar.exe' -ErrorAction SilentlyContinue)
             if ($sides.Count -ne 1) { throw "expected one installed sidecar, found $($sides.Count)" }
+            $helper = Join-Path (Split-Path $sides[0].FullName) 'rails-mcp.exe'
+            if (-not (Test-Path -LiteralPath $helper)) { throw "the agent helper rails-mcp.exe is not installed next to the sidecar ($kind)" }
             python -I dispatch/packaging/acceptance/native_check.py $sides[0].FullName "native_$kind.json"
             $rc = $LASTEXITCODE
             if ($kind -eq 'msi') { $q = Start-Process msiexec -ArgumentList '/x', "`"$($installer.FullName)`"", '/qn', '/norestart' -Wait -PassThru }
@@ -1010,6 +1013,7 @@ jobs:
             }
             if ($q.ExitCode -ne 0) { throw "$kind uninstall exit code $($q.ExitCode)" }
             if (Test-Path $sides[0].FullName) { throw "the sidecar is still on disk after the $kind uninstall" }
+            if (Test-Path -LiteralPath $helper) { throw "the agent helper is still on disk after the $kind uninstall" }
             if ($rc -ne 0) { throw "native_check on the $kind install failed ($rc)" }
           }
           Smoke 'msi' $msi

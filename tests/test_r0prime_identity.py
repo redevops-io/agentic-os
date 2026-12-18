@@ -187,6 +187,8 @@ def _fake_bundle(tmp: Path, line: dict, **over) -> Path:
     (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps(plist))
     (app / "Contents" / "MacOS" / line["main_binary_name"]).write_bytes(b"x")
     (app / "Contents" / "MacOS" / line["sidecar_binary_name"]).write_bytes(b"x")
+    if line.get("helper_binary_name"):
+        (app / "Contents" / "MacOS" / line["helper_binary_name"]).write_bytes(b"x")
     return app
 
 
@@ -198,6 +200,18 @@ def test_checker_accepts_the_r0prime_bundle_and_dmg_name(tmp_path):
     app = _fake_bundle(tmp_path, NEW)
     assert _failed(cbi.check(app, tmp_path / NEW["dmg_macos_arm64"], False)) == []
     assert cbi.main(["--app", str(app), "--dmg", str(tmp_path / NEW["dmg_macos_arm64"])]) == 0
+
+
+def test_the_agent_helper_has_its_own_identity_and_the_checker_requires_it(tmp_path):
+    # rails-mcp ships in every R0-prime build (a Tauri externalBin): its own signing identifier, in the line's family, distinct from the sidecar's
+    assert NEW["helper_binary_name"] == "rails-mcp" and NEW["helper_exe_windows"] == "rails-mcp.exe"
+    assert NEW["helper_signing_identifier"] == NEW["bundle_identifier"] + ".rails-mcp"
+    assert NEW["helper_signing_identifier"] not in (NEW["sidecar_signing_identifier"], NEW["bundle_identifier"])
+    assert "helper_binary_name" not in OLD and "helper_exe_windows" not in OLD          # the frozen line never had it
+    assert CONF["bundle"]["externalBin"][-1] == "binaries/" + NEW["helper_binary_name"]
+    app = _fake_bundle(tmp_path, NEW)
+    (app / "Contents" / "MacOS" / NEW["helper_binary_name"]).unlink()
+    assert "agent helper executable present" in _failed(cbi.check(app, None, False))
 
 
 def test_checker_refuses_the_frozen_bundle_as_r0prime_and_accepts_it_as_frozen(tmp_path):

@@ -50,7 +50,8 @@
 #     R0P_ALLOW_NONSYSTEM_TOOLS=stub-test). The identity and profile names are unset after they are read: no child process inherits them.
 #   * In --real the tools must resolve to system locations (R0P_ALLOW_NONSYSTEM_TOOLS=stub-test is for the unit tests only and is
 #     printed in the evidence).
-#   * Inside-out signing, never --deep: sidecar (entitlements, hardened runtime, secure timestamp), launcher, bundle, then the dmg.
+#   * Inside-out signing, never --deep: sidecar (entitlements, hardened runtime, secure timestamp), the agent helper rails-mcp (its own identifier,
+#     hardened runtime, secure timestamp, NO entitlements: a command-line helper needs none), launcher, bundle, then the dmg.
 #     Verification is per binary and for the bundle (--verify --strict), without --deep.
 #   * Notarization uploads the signed dmg to Apple. One submission, time-boxed (--notary-timeout), no automatic retry; a failed or
 #     timed-out submission is never reused and never re-uploaded without the owner's explicit OK (SIGNING-PROCEDURE-R0PRIME.md).
@@ -120,7 +121,7 @@ set +x
 set -euo pipefail
 umask 077
 
-SCRIPT_VERSION="r0prime-3.1"
+SCRIPT_VERSION="r0prime-3.2"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 # shared safety functions (their sha256 is bound by the scope file); the environment must BE the allowlist: no variable can skip this
@@ -190,11 +191,14 @@ idj() { plutil -extract "$1" raw -o - "$IDJSON" 2>/dev/null; }
 PRODUCT="$(idj r0prime.product_name)"; VERSION="$(idj r0prime.version)"; BUNDLE_VERSION="$(idj r0prime.bundle_version)"
 BUNDLE_ID="$(idj r0prime.bundle_identifier)"; SIDECAR_ID="$(idj r0prime.sidecar_signing_identifier)"
 MAIN_EXE="$(idj r0prime.main_binary_name)"; SIDECAR_EXE="$(idj r0prime.sidecar_binary_name)"
+HELPER_EXE="$(idj r0prime.helper_binary_name)"; HELPER_ID="$(idj r0prime.helper_signing_identifier)"
 FROZEN_PRODUCT="$(idj frozen.product_name)"; FROZEN_BUNDLE_ID="$(idj frozen.bundle_identifier)"; FROZEN_MAIN="$(idj frozen.main_binary_name)"
 [[ "$PRODUCT" =~ ^[A-Za-z0-9][A-Za-z0-9\ ._-]{0,63}$ ]] || die "identity.json: product_name is empty or has unexpected characters"
 [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] && [[ "$BUNDLE_VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || die "identity.json: version/bundle_version are not 1 to 3 integers"
-[[ "$BUNDLE_ID" =~ ^[A-Za-z0-9.-]{3,100}$ ]] && [[ "$SIDECAR_ID" =~ ^[A-Za-z0-9.-]{3,110}$ ]] || die "identity.json: bundle/sidecar identifiers have unexpected characters"
-[[ "$MAIN_EXE" =~ ^[A-Za-z0-9._-]{1,40}$ ]] && [[ "$SIDECAR_EXE" =~ ^[A-Za-z0-9._-]{1,40}$ ]] || die "identity.json: binary names have unexpected characters"
+[[ "$BUNDLE_ID" =~ ^[A-Za-z0-9.-]{3,100}$ ]] && [[ "$SIDECAR_ID" =~ ^[A-Za-z0-9.-]{3,110}$ ]] && [[ "$HELPER_ID" =~ ^[A-Za-z0-9.-]{3,110}$ ]] || die "identity.json: bundle/sidecar/helper identifiers have unexpected characters"
+[[ "$MAIN_EXE" =~ ^[A-Za-z0-9._-]{1,40}$ ]] && [[ "$SIDECAR_EXE" =~ ^[A-Za-z0-9._-]{1,40}$ ]] && [[ "$HELPER_EXE" =~ ^[A-Za-z0-9._-]{1,40}$ ]] || die "identity.json: binary names have unexpected characters"
+[ "$HELPER_EXE" != "$MAIN_EXE" ] && [ "$HELPER_EXE" != "$SIDECAR_EXE" ] && [ "$HELPER_ID" != "$SIDECAR_ID" ] && [ "$HELPER_ID" != "$BUNDLE_ID" ] \
+  || die "identity.json: the helper's binary name and signing identifier must differ from the launcher's and the sidecar's"
 [ "$PRODUCT" != "$FROZEN_PRODUCT" ] && [ "$BUNDLE_ID" != "$FROZEN_BUNDLE_ID" ] && [ "$MAIN_EXE" != "$FROZEN_MAIN" ] \
   || die "identity.json does not describe a line distinct from the frozen v0.3.2 line; refusing (decision 8: never reuse frozen identities)"
 APP_NAME="$PRODUCT.app"
@@ -404,7 +408,7 @@ OUT_DMG_NAME="$DMG_NAME"; [ "$MODE" = adhoc-test ] && OUT_DMG_NAME="ADHOC-TEST-O
 OUT_DMG="$OUT_DIR/$OUT_DMG_NAME"
 say "$SCRIPT_VERSION  mode: $MODE_TEXT"
 out "line:     $RELEASE_LINE  product=$PRODUCT version=$VERSION bundle id=$BUNDLE_ID"
-out "expected: app=$APP_NAME launcher=$MAIN_EXE sidecar=$SIDECAR_EXE sidecar identifier=$SIDECAR_ID dmg=$DMG_NAME volume=$VOLNAME"
+out "expected: app=$APP_NAME launcher=$MAIN_EXE sidecar=$SIDECAR_EXE sidecar identifier=$SIDECAR_ID helper=$HELPER_EXE helper identifier=$HELPER_ID dmg=$DMG_NAME volume=$VOLNAME"
 out "script:   sha256=$SELF_SHA"
 out "plist:    $ENTITLEMENTS sha256=$ENT_SHA"
 out "input:    $INPUT_DMG sha256=$ACTUAL_SHA (verified equal to --expected-sha256; input basename is not required to match $DMG_NAME)"
@@ -471,14 +475,16 @@ run xattr -cr "$APP"
 # ---------------------------------------------------------------- 3. layout checks (fail closed)
 say "step 2: layout and identity checks on the staged app"
 if [ "$PLAN" = 1 ]; then
-  out "  (checked when executing: $MAIN_EXE and $SIDECAR_EXE are the only executables and the only Mach-O files; both are arm64-only;"
+  out "  (checked when executing: $MAIN_EXE, $SIDECAR_EXE and $HELPER_EXE are the only executables and the only Mach-O files; all three are arm64-only;"
   out "   Info.plist: CFBundleIdentifier=$BUNDLE_ID, CFBundleExecutable=$MAIN_EXE, version $VERSION/$BUNDLE_VERSION, LSMinimumSystemVersion 11.0, RedevopsReleaseLine=$RELEASE_LINE;"
   out "   Resources/Licenses exists, its files are not executable; in --real its about.json passes check_about.py$( [ "$DISTRIBUTION" = 1 ] && echo ' --distribution'); no Frameworks/PlugIns/Helpers/XPCServices; an ad-hoc _CodeSignature/CodeResources seal is removed and replaced)"
 else
-  [ -f "$MACOS/$MAIN_EXE" ] && [ -f "$MACOS/$SIDECAR_EXE" ] || fail "expected executables missing in the bundle ($MAIN_EXE, $SIDECAR_EXE)"
-  # Contents/MacOS: exactly the two expected files
+  for b in "$MAIN_EXE" "$SIDECAR_EXE" "$HELPER_EXE"; do
+    [ -f "$MACOS/$b" ] && [ ! -L "$MACOS/$b" ] || fail "expected executables missing in the bundle ($MAIN_EXE, $SIDECAR_EXE, $HELPER_EXE): $b is not a regular file"
+  done
+  # Contents/MacOS: exactly the three expected files (the launcher, the sidecar and the agent helper), nothing else
   NMACOS="$(find "$MACOS" -mindepth 1 | wc -l | tr -d ' ')"
-  [ "$NMACOS" = 2 ] || fail "Contents/MacOS holds $NMACOS entries, expected exactly the launcher and the sidecar"
+  [ "$NMACOS" = 3 ] || fail "Contents/MacOS holds $NMACOS entries, expected exactly the launcher, the sidecar and the agent helper"
   for d in Frameworks PlugIns Helpers XPCServices SharedSupport Library; do
     [ ! -e "$APP/Contents/$d" ] || fail "unexpected Contents/$d in the bundle (nested code we would not know to sign)"
   done
@@ -498,14 +504,14 @@ else
     rm -f "$CSD/CodeResources"; rmdir "$CSD"
   fi
   # no other executables, libraries or Mach-O files anywhere in the bundle
-  EXTRA="$(find "$APP" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) ! -path "$MACOS/$MAIN_EXE" ! -path "$MACOS/$SIDECAR_EXE" | head -5)"
+  EXTRA="$(find "$APP" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) ! -path "$MACOS/$MAIN_EXE" ! -path "$MACOS/$SIDECAR_EXE" ! -path "$MACOS/$HELPER_EXE" | head -5)"
   [ -z "$EXTRA" ] || fail "unexpected executable/library files in the bundle (add them to the signing order first): $EXTRA"
   while IFS= read -r -d '' f; do
-    case "$f" in "$MACOS/$MAIN_EXE"|"$MACOS/$SIDECAR_EXE") continue;; esac
+    case "$f" in "$MACOS/$MAIN_EXE"|"$MACOS/$SIDECAR_EXE"|"$MACOS/$HELPER_EXE") continue;; esac
     magic="$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')"
     case "$magic" in feedface|feedfacf|cefaedfe|cffaedfe|cafebabe|bebafeca) fail "Mach-O file not in the signing plan: ${f#"$APP"/}";; esac
   done < <(find "$APP" -type f -print0)
-  for b in "$MAIN_EXE" "$SIDECAR_EXE"; do
+  for b in "$MAIN_EXE" "$SIDECAR_EXE" "$HELPER_EXE"; do
     ARCHS="$(lipo -archs "$MACOS/$b" 2>/dev/null)" || fail "lipo -archs failed for $b"
     [ "$ARCHS" = arm64 ] || fail "$b is not arm64-only (lipo says: $ARCHS)"
   done
@@ -524,14 +530,14 @@ else
   # --distribution it must be a distribution record without a placeholder slot, and every legal record must carry a valid signature.
   if [ "$MODE" = real ]; then r0p_about_check "$RES/Licenses" "$DISTRIBUTION" "$S_build_commit" "$S_check_about_sha256" "$S_generate_about_sha256" "$S_about_record_sha256" "$S_gate_tool_sha256" "$S_legal_signers_sha256" || fail "the About record (Resources/Licenses/about.json) inside the dmg failed the check against the gate (see above); signing refused"; fi
   ev ""; ev "INPUT binaries (before signing; ad-hoc/linker-signed by the build):"
-  ev "  $MAIN_EXE sha256=$(sha "$MACOS/$MAIN_EXE")"; ev "  $SIDECAR_EXE sha256=$(sha "$MACOS/$SIDECAR_EXE")"
+  ev "  $MAIN_EXE sha256=$(sha "$MACOS/$MAIN_EXE")"; ev "  $SIDECAR_EXE sha256=$(sha "$MACOS/$SIDECAR_EXE")"; ev "  $HELPER_EXE sha256=$(sha "$MACOS/$HELPER_EXE")"
   ev "  Info.plist sha256=$(sha "$PL"); Licenses files: $NLIC"
   { printf -- '--- Info.plist keys\n'; plutil -p "$PL" | grep -E 'CFBundleIdentifier|CFBundleShortVersionString|CFBundleVersion|LSMinimumSystemVersion|CFBundleExecutable|RedevopsReleaseLine' || true; echo; } | r0p_privacy_redact >>"$EVIDENCE"
-  out "  layout OK: 2 executables (arm64), $NLIC licence files, identity matches identity.json"
+  out "  layout OK: 3 executables (arm64), $NLIC licence files, identity matches identity.json"
 fi
 
 # ---------------------------------------------------------------- 4. sign inside-out
-say "step 3: sign inside-out (sidecar, launcher, bundle); hardened runtime; $( [ "$MODE" = adhoc-test ] && echo 'no timestamp (ad-hoc)' || echo 'secure timestamp')"
+say "step 3: sign inside-out (sidecar, agent helper, launcher, bundle); hardened runtime; $( [ "$MODE" = adhoc-test ] && echo 'no timestamp (ad-hoc)' || echo 'secure timestamp')"
 # csign OPTIONS... PATH: codesign with the current identity. In --real and in the plan the transcript shows a placeholder, never the identity.
 csign() {
   local shown="$IDENTITY"
@@ -550,6 +556,7 @@ if [ "$MODE" = real ]; then
   LEDGER_STARTED=1
 fi
 cs --identifier "$SIDECAR_ID" --entitlements "$ENTITLEMENTS" "$MACOS/$SIDECAR_EXE"
+cs --identifier "$HELPER_ID" "$MACOS/$HELPER_EXE"   # the agent helper: its own identifier, hardened runtime, no entitlements (a stdio helper on loopback needs none)
 cs "$MACOS/$MAIN_EXE"
 cs "$APP"      # bundle last: seals Info.plist + Resources (including Licenses/); re-signs the main executable with the bundle id
 
@@ -609,11 +616,12 @@ check_bin() { # path label want_entitlements(0/1) want_identifier
   out "  $label: OK (runtime, identifier $id, entitlements $entj)"
 }
 if [ "$PLAN" = 1 ]; then
-  out "  (executed in --adhoc-test and --real: sidecar identifier=$SIDECAR_ID with entitlements exactly $EXPECTED_ENT_JSON; launcher and bundle identifier=$BUNDLE_ID with NO entitlements;"
+  out "  (executed in --adhoc-test and --real: sidecar identifier=$SIDECAR_ID with entitlements exactly $EXPECTED_ENT_JSON; helper identifier=$HELPER_ID with NO entitlements; launcher and bundle identifier=$BUNDLE_ID with NO entitlements;"
   out "   hardened-runtime flag on each; no get-task-allow; in --real also Developer ID authority chain, secure timestamp, one Team ID equal to the scope file's)"
 else
   ev ""; ev "SIGNED binaries (checks: runtime flag, identifier, entitlements, no get-task-allow$( [ "$MODE" = real ] && echo ', Developer ID chain, timestamp, Team ID'))"
   check_bin "$MACOS/$SIDECAR_EXE" sidecar 1 "$SIDECAR_ID"
+  check_bin "$MACOS/$HELPER_EXE" helper 0 "$HELPER_ID"
   check_bin "$MACOS/$MAIN_EXE" launcher 0 "$BUNDLE_ID"
   codesign --verify --strict --verbose=2 "$APP" >"$OUT_DIR/codesign/bundle.verify.txt" 2>&1 || { cat "$OUT_DIR/codesign/bundle.verify.txt" >&2; fail "codesign --verify --strict failed for the bundle"; }
   codesign -dvvv "$APP" >"$OUT_DIR/codesign/bundle.dvvv.txt" 2>&1 || fail "codesign -dvvv failed for the bundle"
@@ -627,9 +635,9 @@ else
   grep -Eq 'flags=0x[0-9a-f]+\([^)]*runtime[^)]*\)' "$OUT_DIR/codesign/bundle.dvvv.txt" || fail "hardened runtime flag missing on the bundle"
   ev "  bundle: identifier=$BID; sealed resource files=$SEALED (Licenses/ holds $NLIC); $(grep -E '^(Info.plist|Sealed Resources|TeamIdentifier|Timestamp|Signature)' "$OUT_DIR/codesign/bundle.dvvv.txt" | tr '\n' ' ')"
   out "  bundle: OK (identifier $BID, $SEALED sealed files >= $NLIC licence files)"
-  ev ""; ev "SIGNED binary hashes: $MAIN_EXE sha256=$(sha "$MACOS/$MAIN_EXE")"; ev "                     $SIDECAR_EXE sha256=$(sha "$MACOS/$SIDECAR_EXE")"
-  { echo "$(sha "$MACOS/$MAIN_EXE")  Contents/MacOS/$MAIN_EXE"; echo "$(sha "$MACOS/$SIDECAR_EXE")  Contents/MacOS/$SIDECAR_EXE"; echo "$(sha "$APP/Contents/Info.plist")  Contents/Info.plist"; } >"$OUT_DIR/codesign/SIGNED-BINARIES.sha256"
-  for l in sidecar launcher bundle; do evblock "codesign -dvvv ($l)" cat "$OUT_DIR/codesign/$l.dvvv.txt"; done
+  ev ""; ev "SIGNED binary hashes: $MAIN_EXE sha256=$(sha "$MACOS/$MAIN_EXE")"; ev "                     $SIDECAR_EXE sha256=$(sha "$MACOS/$SIDECAR_EXE")"; ev "                     $HELPER_EXE sha256=$(sha "$MACOS/$HELPER_EXE")"
+  { echo "$(sha "$MACOS/$MAIN_EXE")  Contents/MacOS/$MAIN_EXE"; echo "$(sha "$MACOS/$SIDECAR_EXE")  Contents/MacOS/$SIDECAR_EXE"; echo "$(sha "$MACOS/$HELPER_EXE")  Contents/MacOS/$HELPER_EXE"; echo "$(sha "$APP/Contents/Info.plist")  Contents/Info.plist"; } >"$OUT_DIR/codesign/SIGNED-BINARIES.sha256"
+  for l in sidecar helper launcher bundle; do evblock "codesign -dvvv ($l)" cat "$OUT_DIR/codesign/$l.dvvv.txt"; done
 fi
 
 # ---------------------------------------------------------------- 6. build + sign the dmg
@@ -740,7 +748,9 @@ if [ "$PLAN" = 0 ]; then
   ev "codesign --verify --strict of the app copied out of the output dmg: PASSED"
   [ "$(sha "$COPY/Contents/MacOS/$MAIN_EXE")" = "$(sed -n "s#^\\([0-9a-f]*\\)  Contents/MacOS/$MAIN_EXE\$#\\1#p" "$OUT_DIR/codesign/SIGNED-BINARIES.sha256")" ] || fail "the launcher in the output dmg differs from the signed launcher"
   [ "$(sha "$COPY/Contents/MacOS/$SIDECAR_EXE")" = "$(sed -n "s#^\\([0-9a-f]*\\)  Contents/MacOS/$SIDECAR_EXE\$#\\1#p" "$OUT_DIR/codesign/SIGNED-BINARIES.sha256")" ] || fail "the sidecar in the output dmg differs from the signed sidecar"
-  ev "copied-out binaries: $MAIN_EXE sha256=$(sha "$COPY/Contents/MacOS/$MAIN_EXE")  $SIDECAR_EXE sha256=$(sha "$COPY/Contents/MacOS/$SIDECAR_EXE") (equal to the signed ones)"
+  [ "$(sha "$COPY/Contents/MacOS/$HELPER_EXE")" = "$(sed -n "s#^\\([0-9a-f]*\\)  Contents/MacOS/$HELPER_EXE\$#\\1#p" "$OUT_DIR/codesign/SIGNED-BINARIES.sha256")" ] || fail "the agent helper in the output dmg differs from the signed helper"
+  [ "$(find "$COPY/Contents/MacOS" -mindepth 1 | wc -l | tr -d ' ')" = 3 ] || fail "Contents/MacOS of the app copied out of the output dmg does not hold exactly the launcher, the sidecar and the agent helper"
+  ev "copied-out binaries: $MAIN_EXE sha256=$(sha "$COPY/Contents/MacOS/$MAIN_EXE")  $SIDECAR_EXE sha256=$(sha "$COPY/Contents/MacOS/$SIDECAR_EXE")  $HELPER_EXE sha256=$(sha "$COPY/Contents/MacOS/$HELPER_EXE") (equal to the signed ones)"
 fi
 if [ "$MODE" = real ] && [ "$DO_NOTARIZE" = 1 ]; then
   APP_STAPLE_RC=0

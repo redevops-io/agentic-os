@@ -517,6 +517,7 @@ jobs:
           python3 -I dispatch/packaging/signing/check_no_compile.py "$RUNNER_TEMP/bundle-msi.log" "$RUNNER_TEMP/bundle-nsis.log"
           mkdir -p after-state
           for p in deploy/launcher/src-tauri/target/release/agentic-r0prime.exe.pristine deploy/launcher/src-tauri/target/release/redevops-sidecar.exe \
+                   deploy/launcher/src-tauri/target/release/rails-mcp.exe \
                    deploy/launcher/src-tauri/target/release/licenses deploy/launcher/src-tauri/target/release/build deploy/launcher/src-tauri/target/release/resources \
                    deploy/launcher/src-tauri/binaries deploy/launcher/src-tauri/licenses; do
             [ -e "$p" ] || continue
@@ -982,17 +983,20 @@ jobs:
           if (-not $product) { throw 'the product name is not in tauri.conf.json at the build commit' }
           $un = (& pwsh -NoProfile -File dispatch/packaging/signing/find_installed_uninstaller.ps1 -ProductName $product)
           if ($LASTEXITCODE -ne 0 -or -not $un) { throw "no uninstaller of $product was installed" }
+          if (-not (Test-Path -LiteralPath (Join-Path (Split-Path $un) 'rails-mcp.exe'))) { throw 'the agent helper rails-mcp.exe is not installed next to the uninstaller' }
           .\venv-v\Scripts\python.exe -I dispatch/packaging/signing/windows_payload_compare.py check-uninstaller --manifest prebuild-dl/prebuild-manifest.json --installed "$un" `
             --signed-payloads signed-inner-dl --verifier dispatch/packaging/signing/verify_signature_v2.py --out post-sign-installed/uninstaller-result.json
           $rc = $LASTEXITCODE
           $q = Start-Process $un -ArgumentList '/S' -Wait -PassThru
           $left = Test-Path -LiteralPath (Join-Path (Split-Path $un) 'redevops-sidecar.exe')
+          $leftHelper = Test-Path -LiteralPath (Join-Path (Split-Path $un) 'rails-mcp.exe')
           $setupHash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
           $resultHash = (Get-FileHash post-sign-installed/uninstaller-result.json -Algorithm SHA256).Hash.ToLower()
           @{ artifact = 'the signed NSIS setup, installed and uninstalled on a windows-2022 runner'; sha256 = $resultHash; installer_sha256 = $setupHash } | ConvertTo-Json | Set-Content post-sign-installed/tested.json
           if ($rc -ne 0) { throw 'the installed uninstaller is not the qualified one, signed' }
           if ($q.ExitCode -ne 0) { throw "uninstall exit code $($q.ExitCode)" }
           if ($left) { throw 'the sidecar is still on disk after the uninstall' }
+          if ($leftHelper) { throw 'the agent helper rails-mcp.exe is still on disk after the uninstall' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: always()
         with:

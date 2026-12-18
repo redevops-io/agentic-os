@@ -17,6 +17,7 @@ then normalised name). Licences are not checked: they are declared values, never
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -131,6 +132,38 @@ def main(argv: list[str] | None = None) -> int:
             exp_crates.add((cr["name"], cr["version"]))
             if cr["scope"] == "required" and (cr["name"], cr["version"]) not in listed_c:
                 add("FAIL", "missing", f"crate {cr['name']} {cr['version']} is linked into the launcher (cargo metadata) but not in the SBOM", component=f"cargo:{cr['name']}@{cr['version']}")
+
+    # agent helper (rails-mcp): listed as its own component, with every crate cargo resolves for it, and the built binary is the one the SBOM hashes
+    if a.helper_cargo_manifest or a.helper_cargo_metadata_json or a.helper_bin:
+        listed_h = [c for c in idx if c["key"] == "helper"]
+        if len(listed_h) != 1:
+            add("FAIL", "missing", "the agent helper rails-mcp ships in the build but the SBOM does not list it (component redevops:key=helper)", component="helper")
+        hmeta = None
+        if a.helper_cargo_metadata_json:
+            hmeta = json.loads(Path(a.helper_cargo_metadata_json).read_text(encoding="utf-8"))
+        elif a.helper_cargo_manifest:
+            hmeta = rustsbom.cargo_metadata(a.helper_cargo_manifest, a.cargo_target)
+        if hmeta:
+            listed_c = {(c["name"], c["version"]) for c in idx if c["eco"] == "cargo"}
+            for cr in rustsbom.crates(hmeta, {}):
+                exp_crates.add((cr["name"], cr["version"]))
+                if cr["scope"] == "required" and (cr["name"], cr["version"]) not in listed_c:
+                    add("FAIL", "missing", f"crate {cr['name']} {cr['version']} is linked into the agent helper (cargo metadata) but not in the SBOM", component=f"cargo:{cr['name']}@{cr['version']}")
+            root = rustsbom.launcher_crate(hmeta)
+            if len(listed_h) == 1 and listed_h[0]["version"] != root["version"]:
+                add("FAIL", "version", f"agent helper: SBOM says {listed_h[0]['version']}, Cargo.toml says {root['version']}", component="helper")
+        if a.helper_bin and Path(a.helper_bin).is_file():
+            data = Path(a.helper_bin).read_bytes()
+            listed = {(c["name"], c["version"]) for c in idx if c["purl"].startswith("pkg:cargo/")}
+            seen = rustsbom.crate_paths_in_binary(data)
+            for n, v in sorted(seen - listed):
+                add("FAIL", "crate", f"agent helper binary names crate {n} {v} in a source path; the SBOM does not list it")
+            if len(listed_h) == 1:
+                want = {h.get("alg"): h.get("content") for h in listed_h[0]["raw"].get("hashes", [])}.get("SHA-256")
+                got = hashlib.sha256(data).hexdigest()
+                if want != got:
+                    add("FAIL", "version", f"agent helper: the SBOM hashes {want or 'nothing'}, the built binary is {got}", component="helper")
+            add("INFO", "crate-check", f"{len(seen)} crate paths in the agent helper binary")
 
     # launcher crate cross-check
     if a.launcher_bin and Path(a.launcher_bin).is_file():
