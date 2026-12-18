@@ -29,7 +29,13 @@ from .contracts import (
 from .egress import _RANK as _EGRESS_RANK
 from .idempotency import (
     CONFLICT, MAX_KEY_CHARS, NEW, REPLAY, IdempotencyStore, InMemoryIdempotencyStore, fingerprint, normalise_key)
+from .principals import is_customer_agent
 from .registry import Authorizer, CapabilityRegistry, HandlerResult, PUBLIC_ERROR_CODES, _default_authorizer, client_safe_error
+
+
+def delegation_key(delegation_id: str) -> str:
+    """The stored authority (envelope) of a customer's agent: its grant, compiled by delegation.py."""
+    return f"delegation:{delegation_id}"
 
 _log = logging.getLogger(__name__)
 AUDIT_UNAVAILABLE = ("audit_unavailable: nothing was done, because this deployment cannot record the call. An operator has to repair its audit "
@@ -183,6 +189,8 @@ class AgentGateway:
     #: a `ProbeRegistry` (mission/probes.py). When set, the input fields that identify an effect at its provider (declared by the probe adapter) are recorded in the
     #: reservation of a direct call, so an unknown outcome can be probed later without the request.
     probe_refs: object = None
+    #: a `DelegationService` (delegation.py). A customer's agent is refused unless it is set; it re-reads the live grant for every call.
+    delegations: object = None
     #: reservations of calls that were never sent and could not be given back (a full disk): (lease id, dispatched), tried again before each call
     unsent: list = field(default_factory=list, repr=False)
 
@@ -246,7 +254,8 @@ class AgentGateway:
     def _seam_fault(self, request: GatewayRequest, exc: Exception) -> GatewayResult:
         """A fault raised outside the handler ``try``. The call fails closed with a short fixed code on every adapter (the exception text goes to the
         server log with the request id, never to the client), and the error is audited when the audit sink still works."""
-        code = client_safe_error(exc, where=request.capability, request_id=request.request_id, default="gateway_error")
+        code = client_safe_error(exc, where=request.capability, request_id=request.request_id, default="gateway_error",
+                                 redact=is_customer_agent(getattr(request, "principal", None)))
         result = GatewayResult(request.request_id, GatewayStatus.ERROR,
                                GatewayDecision(allowed=False, reason="gateway_error", risk_tier=RiskTier.READ), error=code)
         try:
@@ -292,6 +301,24 @@ class AgentGateway:
 
         tier = manifest.risk_tier
 
+        # 1-customer. A customer's agent (principals.py) acts only under its live delegation, in every profile: durable authority and the
+        # delegation service must be wired, it never starts a mission, every write it asks for carries an idempotency key, and the grant
+        # itself admits the call (action, customer, order, amount cap, validity), re-read now.
+        customer = is_customer_agent(gp)
+        if customer:
+            rule = ""
+            if self.authority is None or self.delegations is None:
+                rule = "authority:delegation_unavailable"
+            elif manifest.kind is CapabilityKind.MISSION:
+                rule = "authority:delegation_not_allowed"
+            elif manifest.side_effecting and not request.idempotency_key:
+                rule = "authority:idempotency_key_required"
+            else:
+                why = self.delegations.admit(gp, request.capability, request.arguments)
+                rule = f"authority:{why}" if why else ""
+            if rule:
+                return self._finalize(request, start, self._deny(rule, tier), exposed_reason="permitted")
+
         # 1a. what the caller controls and the audit log records must be text it can hold: refused in every profile, before anything is done
         if not recordable(request.idempotency_key or "", request.request_id, gp.client_id, gp.subject, gp.tenant, gp.effective_workspace):
             decision = GatewayDecision(allowed=False, reason="invalid_arguments", risk_tier=tier)
@@ -307,8 +334,10 @@ class AgentGateway:
         if self.authority is not None:
             from agentic_os.mission.authority import Action, Standing, Verdict   # local: keeps the gateway importable alone
             key = (self.authority_key(gp) if self.authority_key else f"{gp.tenant}:{gp.subject}")
+            if customer:
+                key = delegation_key(gp.delegation_id)    # never another principal's envelope, whatever the deployment's key function says
             agent_meta: dict = {}
-            if self.child_credentials is not None and (request.credential or str(gp.subject).startswith("agent:")):
+            if self.child_credentials is not None and not customer and (request.credential or str(gp.subject).startswith("agent:")):
                 vc = self.child_credentials.verify(request.credential, tenant=gp.tenant, client=gp.client_id)
                 if not vc.ok:                                   # one answer for every reason: the caller learns nothing about why
                     return self._finalize(request, start, self._deny("authority:invalid_credential", tier), exposed_reason="permitted")
@@ -338,7 +367,8 @@ class AgentGateway:
                 return early
             # An ORDINARY approval policy (REQUIRED) may be satisfied in advance by an explicit grant the owner
             # raised to this tier; MANDATORY never is, and IF_POLICY is unchanged.
-            ordinary = manifest.effective_approval_policy is ApprovalPolicy.REQUIRED
+            # A customer's agent never has an approval satisfied in advance: no standing grant stands in for a person for it.
+            ordinary = manifest.effective_approval_policy is ApprovalPolicy.REQUIRED and not customer
             # A keyed write is reserved as an attempt of that call, so once it has executed it is refused here: after a restart, from
             # another process on the same ledger, and after the idempotency store has forgotten its result.
             # Where the capability's own store enforces the key, a repeat is let through and returns the existing outcome.
@@ -457,7 +487,8 @@ class AgentGateway:
                 hres = handler(request, envelope)   # type: ignore[misc]
                 mission_id = ""
         except Exception as exc:  # a handler/mission fault must not crash the gateway
-            return self._finalize(request, start, self._error(decision, client_safe_error(exc, where=request.capability, request_id=request.request_id)),
+            return self._finalize(request, start, self._error(decision, client_safe_error(exc, where=request.capability, request_id=request.request_id,
+                                                                                    redact=is_customer_agent(gp))),
                                   exposed_reason="permitted", acted=acted)
 
         if track["lease"]:
@@ -532,9 +563,12 @@ class AgentGateway:
                 side_effecting=bool(manifest.side_effecting))).verdict is Verdict.ALLOW
             if not now_ok:
                 return None                      # the authority step that follows decides, reports and audits the refusal; nothing stored is consulted
-        state, prior = self.idempotency.begin(gp.tenant, key, fp, write=bool(manifest.side_effecting))
+        # a customer's agent has its own key space inside the tenant: another customer's agent can neither collide with its keys nor learn
+        # from a conflict that a key is in use
+        space = f"{gp.tenant}#dlg:{gp.delegation_id}" if is_customer_agent(gp) else gp.tenant
+        state, prior = self.idempotency.begin(space, key, fp, write=bool(manifest.side_effecting))
         if state == NEW:
-            track["claim"] = (gp.tenant, key, fp)
+            track["claim"] = (space, key, fp)
             return None
         if state == REPLAY:
             return self._replay(request, start, manifest, prior)
@@ -672,7 +706,8 @@ class AgentGateway:
             subject=gp.subject, tenant=gp.tenant, workspace=gp.effective_workspace,
             status=result.status, decision=result.decision, exposed_reason=exposed_reason,
             mission_id=result.mission_id, latency_ms=(time.time() - start) * 1000.0,
-            idempotency_key=None if request.idempotency_key is None else _text(request.idempotency_key), evidence_refs=result.evidence_refs)
+            idempotency_key=None if request.idempotency_key is None else _text(request.idempotency_key), evidence_refs=result.evidence_refs,
+            delegation_id=_text(getattr(gp, "delegation_id", "") or ""), acting_for=_text(getattr(gp, "acting_for", "") or ""))
         try:
             audit_ref = self.audit.record(event)
         except Exception as exc:

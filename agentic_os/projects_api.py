@@ -2043,6 +2043,11 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
     token_bytes = token.encode("utf-8")
     from agentic_os.agent_gateway.agent_tokens import AgentTokenStore
     agents = AgentTokenStore(agents_file) if agents_file else None
+    # Customers' agents acting under a delegation (agent_gateway/delegation.py): only where durable authority is configured too. The
+    # service is built below, on the gateway's own authority store and ledger; the closures here read it at call time.
+    delegations = None
+    delegations_db = (os.environ.get("AGENT_GATEWAY_DELEGATIONS_DB", "").strip()
+                      if os.environ.get("AGENTIC_OS_AUTHORITY_DB", "").strip() else "")
     from fastapi import Body, Header, HTTPException
     from agentic_os.overlays import Principal
     from agentic_os.agent_gateway import (
@@ -2143,6 +2148,8 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
         """Maps the configured bearer to a read-only principal, or a connected local agent's token to that agent; anything else →
         None (deny)."""
         def verify(self, t):
+            if delegations is not None and isinstance(t, str) and t.startswith("cdg_"):
+                return delegations.verify(t)               # a customer's agent: its live grant, or nobody
             if agents is not None:
                 own = agents.verify(t)
                 if own is not None:
@@ -2351,6 +2358,8 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
                 and oauth.server.store.get_connection(p.id[len("agent:"):]) is not None)
 
     def _authorize(p, perm):
+        if p.id.startswith("agent:dlg:"):                  # a customer's agent: its live grant's customer-facing actions only
+            return delegations is not None and delegations.authorize(p, perm)
         if _is_local_agent(p.id):                          # connected in the installed app: its grants as they are now
             return perm in _LOCAL_GRANTS and perm in local_agents.grants_of(p.id)
         if p.id.startswith("agent:"):                      # a per-agent principal has exactly its own grants
@@ -2385,6 +2394,20 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
                 return local_envelope_key(gp.subject)
             return envelope_key_of(gp)
         limits["authority_key"] = _authority_key
+    if delegations_db:
+        # Customers' agents (agent_gateway/delegation.py): only with durable authority, which then applies to every caller (fail closed). The
+        # service shares the guard's envelope store and ledger (narrowing reads the calls a grant has used), and checks people against the
+        # deployment's local role registry (AGENT_GATEWAY_DELEGATION_ROLES_FILE) or the directory_identity extension point. Only the roles
+        # named in AGENT_GATEWAY_DELEGATION_ADMIN_ROLES (comma-separated) may set or revoke a ceiling; unset, nobody may.
+        if "authority" not in limits:
+            from agentic_os.agent_gateway.agent_tokens import envelope_key_of
+            from agentic_os.mission.authority import authority_from_env
+            limits["authority"], limits["authority_key"] = authority_from_env(), envelope_key_of
+        from agentic_os.agent_gateway.delegation import DelegationService, admin_roles_from_env, roles_from_file
+        delegations = DelegationService(delegations_db, limits["authority"].envelopes, ledger=limits["authority"].ledger,
+                                        roles=roles_from_file(os.environ.get("AGENT_GATEWAY_DELEGATION_ROLES_FILE", "").strip()),
+                                        admin_roles=admin_roles_from_env(os.environ.get("AGENT_GATEWAY_DELEGATION_ADMIN_ROLES"))).install()
+        limits["delegations"] = delegations
     gateway = AgentGateway(registry=registry, authorize=_authorize, egress=PolicyEgressEngine(), audit=audit, **limits)
     verifier = _StaticVerifier()
     rest = RestGatewayAdapter(gateway, verifier)
@@ -2531,10 +2554,14 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
         _LOCAL_GRANTS.update(acting)
         app.state.local_grantable = {g: GRANT_TEXT.get(g, g) for g in (*_local.GRANTABLE, *acting)}
 
-    # what the sign-in gate may let through to this surface: a PER-AGENT credential only, never the shared bearer
+    # what the sign-in gate may let through to this surface: a PER-AGENT credential only (a connected agent's, an OAuth connection's, a
+    # customer's agent's live delegation), never the shared bearer
     app.state.agent_gateway_gate_check = ((lambda t: (agents is not None and agents.verify(t) is not None)
-                                           or (oauth is not None and oauth.verify(t) is not None))
-                                          if (agents is not None or oauth is not None) else None)
+                                           or (oauth is not None and oauth.verify(t) is not None)
+                                           or (delegations is not None and isinstance(t, str) and t.startswith("cdg_")
+                                               and delegations.verify(t) is not None))
+                                          if (agents is not None or oauth is not None or delegations is not None) else None)
+    app.state.agent_gateway_delegations = delegations     # for the application glue: ports, grants (never a route of its own)
     return True
 
 

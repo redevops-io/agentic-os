@@ -169,6 +169,8 @@ class Preauthorizations:
                                                     "writes:decide among its policy_refs)")
         if not created_by or created_by.startswith("agent:") or created_by.startswith("preauthorization:"):
             raise PreauthorizationError("refused", "only a person grants a preauthorization")
+        if requester.startswith("agent:dlg:"):
+            raise PreauthorizationError("refused", "a customer's agent is never preauthorized: a person decides each of its requests")
         if not requester.startswith("agent:") or requester == created_by:
             raise PreauthorizationError("invalid", "name the one agent it is for, as its requests name it (agent:...)")
         wanted = sorted({str(a) for a in actions})

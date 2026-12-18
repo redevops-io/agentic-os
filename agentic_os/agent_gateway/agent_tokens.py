@@ -222,7 +222,11 @@ def envelope_key_for_requester(requester: str) -> str:
 
 def envelope_key_of(principal: GatewayPrincipal) -> str:
     """Which stored authority covers a caller. Only a per-agent principal has one: the shared bearer maps to a key that
-    is never written, so in production every call it makes is denied."""
+    is never written, so in production every call it makes is denied. A customer's agent has its delegation's envelope, checked FIRST:
+    otherwise its client id would be looked up as a tenant agent's."""
+    from .principals import is_customer_agent   # noqa: PLC0415
+    if is_customer_agent(principal):
+        return f"delegation:{principal.delegation_id}" if principal.delegation_id else "gateway-unbound-delegation"
     if str(principal.subject).startswith("agent:"):
         return envelope_key(principal.client_id)
     return "gateway-shared-bearer"

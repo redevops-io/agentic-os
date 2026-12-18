@@ -123,6 +123,7 @@ class InboxApprovalStore:
             raise ApprovalError("an approval needs an identified approver")
         if by == ar.subject:
             raise ApprovalError("the requesting principal cannot approve its own request")
+        self._excluded(ar, by)
         if ar.consumed or ar.status != "pending":
             raise ApprovalError(f"approval {approval_id} is already {'used' if ar.consumed else ar.status}")
         if self._expired(ar):
@@ -136,10 +137,23 @@ class InboxApprovalStore:
 
     def _reject(self, approval_id: str, *, by: str) -> dict:
         ar = self._require(approval_id)
+        if not by:
+            raise ApprovalError("a rejection needs an identified approver")
+        self._excluded(ar, by)
         if ar.consumed:
             raise ApprovalError(f"approval {approval_id} was already used")
         ar.status, ar.decided_by = "rejected", by
         return ar.view()
+
+    @staticmethod
+    def _excluded(ar: ApprovalRequest, by: str) -> None:
+        """The approver rules every decision here applies (principals.approval_refusal): never an agent of any kind, never the
+        requester; for a request a customer's agent made (R4) also never the customer it acts for nor the person who witnessed that
+        customer's consent, and nobody while the delegation cannot be read. Callers still authenticate ``by``."""
+        from .principals import approval_refusal   # noqa: PLC0415
+        refusal = approval_refusal(str(ar.subject or ""), by)
+        if refusal:
+            raise ApprovalError(refusal)
 
     def _require(self, approval_id: str) -> ApprovalRequest:
         ar = self._by_id.get(approval_id)

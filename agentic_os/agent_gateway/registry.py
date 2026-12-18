@@ -58,16 +58,24 @@ def _public_code(exc: BaseException, default: str) -> str:
     return default
 
 
-def client_safe_error(exc: BaseException, *, where: str = "", request_id: str = "", default: str = "capability_error") -> str:
+def client_safe_error(exc: BaseException, *, where: str = "", request_id: str = "", default: str = "capability_error",
+                      redact: bool = False) -> str:
     """The only part of an exception an external caller may see: a code from the fixed set ``PUBLIC_ERROR_CODES`` (or
     ``contained_failure(rc=N)``), otherwise ``default``. The code is chosen from the allow-list, never copied out of the message.
 
     The full exception, with its traceback, goes to the server log (logger ``agentic_os.agent_gateway``, WARNING), together with the
     capability and the request id the caller also receives, so a report can be matched to a log line. The log therefore holds the raw
-    exception text by design: treat it as sensitive. Control characters are escaped so the text cannot forge a log line."""
+    exception text by design: treat it as sensitive. Control characters are escaped so the text cannot forge a log line.
+
+    ``redact`` (a call a customer's agent made): the log gets the exception type and where it was raised, never its text, so nothing a
+    handler put in an exception message (a connector's credential, another customer's data) is written for such a call."""
     try:
         import traceback as _tb
-        detail = "".join(_tb.format_exception(type(exc), exc, exc.__traceback__))
+        if redact:
+            frames = _tb.extract_tb(exc.__traceback__)
+            detail = type(exc).__name__ + (f" at {frames[-1].filename}:{frames[-1].lineno}" if frames else "") + " (message withheld)"
+        else:
+            detail = "".join(_tb.format_exception(type(exc), exc, exc.__traceback__))
     except Exception:  # noqa: BLE001
         detail = type(exc).__name__
     _log.warning("capability %s raised %s (request %s): %s", _neutralise(where or "?"), type(exc).__name__, _neutralise(request_id or "?"),
@@ -138,6 +146,11 @@ class CapabilityRegistry:
     # ── the per-principal filter ────────────────────────────────────────────────
     def _permitted(self, m: CapabilityManifest, gp: GatewayPrincipal,
                    authorize: Authorizer) -> bool:
+        # 0. a customer's agent sees only the customer-facing capabilities, whatever else a deployment registers (and whether or not they
+        #    declare a permission): visibility == permission, so the rest cannot be named or called by it either.
+        from .principals import CUSTOMER_FACING, is_customer_agent   # noqa: PLC0415
+        if is_customer_agent(gp) and m.name not in CUSTOMER_FACING:
+            return False
         # 1. OAuth scopes: the token must carry every scope the capability declares.
         if not set(m.scopes).issubset(set(gp.scopes)):
             return False
