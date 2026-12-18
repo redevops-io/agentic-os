@@ -13,7 +13,7 @@ What happens now, behind the desktop gate only (``create_app(capability=...)``):
    computer, for an app the person runs here): Slack ``auth.test``, Stripe ``/v1/balance``, a Twenty ``/rest/companies``
    page of one, ... For the connector apps this is the adapter's ``connect()`` of ``redevops-connectors``; for the
    business applications the dashboards read, the same probe their client uses.
-3. Only a credential the app accepted is stored. In every desktop build that is the app's own encrypted credential store
+3. Only a credential the app accepted is stored. In a desktop build whose launcher handed over the key, that is the app's own encrypted credential store
    (:data:`agentic_os.desktop_credentials.CREDENTIALS`, name ``apps/<provider>``, master key in the operating system's secret store, handed
    over by the launcher); without a launcher, a production-grade store the deployment is configured with. It is read back only through the credential broker's
    grant -> redeem -> destroy -> revoke. With neither, nothing is checked or saved and the card says why. A
@@ -443,7 +443,7 @@ class BrokerVault:
 
 
 class DesktopVault:
-    """The desktop credential store (``agentic_os.desktop_credentials``, every desktop build once the launcher opened it): kept with
+    """The desktop credential store (``agentic_os.desktop_credentials``, a desktop build once its launcher opened it): kept with
     its ``put``/``delete`` under ``apps/<provider>``, read through its broker."""
 
     PREFIX = "apps/"
@@ -492,7 +492,7 @@ def configured_credentials() -> Any:
     """Where this process keeps app credentials, asked at each use (the Store build's key arrives on stdin after the server starts):
 
     1. a provider set with :func:`set_credentials_provider`;
-    2. the desktop credential store once the launcher has opened it (every desktop build);
+    2. the desktop credential store once the launcher has opened it (a desktop build whose launcher opened it);
     3. the store this process is configured with (``REDEVOPS_SECRET_BACKEND``) when it is production-grade and writable.
 
     None otherwise. A development store (environment variables, a plaintext file) is never used for a person's app credentials."""

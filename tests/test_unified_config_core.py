@@ -40,7 +40,7 @@ class Fake:
     """``GET /v1/models`` answers ``body`` (an object, or raw bytes) with ``status``; with ``need_key`` only for that bearer key."""
 
     def __init__(self, body=None, status=200, need_key=""):
-        self.body = {"object": "list", "data": [{"id": "fake-a"}, {"id": "fake-b"}]} if body is None else body
+        self.body = {"object": "list", "data": [{"id": "fake-a", "object": "model"}, {"id": "fake-b", "object": "model"}]} if body is None else body
         self.status, self.need_key, self.seen = status, need_key, []
         outer = self
 
@@ -159,11 +159,20 @@ def test_only_an_answer_that_lists_models_is_a_model_server(fakes):
     page = fakes(body=b"<html>a web app</html>")
     empty = fakes(body={"object": "list", "data": []})
     error = fakes(status=500, body={"error": "x"})
-    res = me.detect_local([("A", real.url), ("B", health.url), ("C", page.url), ("D", empty.url), ("E", error.url), ("A again", real.url + "/v1")],
-                          timeout=2.0)
-    assert res["found"] == [{"server": "A", "url": real.url, "models": ["fake-a", "fake-b"]}]
-    assert {c["server"]: c["answered"] for c in res["checked"]} == {"A": True, "B": True, "C": True, "D": True, "E": False, "A again": True}
-    assert all(path == "/v1/models" and auth == "" for f in (real, health, page, empty) for path, auth in f.seen)
+    webapp = fakes(body={"data": [{"id": "invoice-17"}, {"id": "invoice-18"}]})                 # a dev web app's JSON with data[].id (review C-5)
+    half = fakes(body={"object": "list", "data": [{"id": "x", "object": "invoice"}]})
+    res = me.detect_local([("A", real.url), ("B", health.url), ("C", page.url), ("D", empty.url), ("E", error.url), ("A again", real.url + "/v1"),
+                           ("W", webapp.url), ("H", half.url)], timeout=2.0)
+    assert res["found"] == [{"server": "A", "url": real.url, "models": ["fake-a", "fake-b"],
+                             "words": f"A model server answers at {real.url}. Use it only if you know what runs there: nothing is sent until you choose it."}]
+    assert {c["server"]: c["answered"] for c in res["checked"]} == {"A": True, "B": True, "C": True, "D": True, "E": False, "A again": True, "W": True, "H": True}
+    assert all(path == "/v1/models" and auth == "" for f in (real, health, page, empty, webapp, half) for path, auth in f.seen)
+
+
+def test_an_address_the_person_typed_may_answer_a_looser_list(egress, fakes):
+    """Only detection (nobody typed the address) needs the strict OpenAI shape; a list at an address the person typed counts as before."""
+    loose = fakes(body={"data": [{"id": "served-model"}]})
+    assert egress.list_models(url=loose.url)["models"] == ["served-model"]
 
 
 # ------------------------------------------------------------------------------------------------- list the models of any address
@@ -238,21 +247,49 @@ def test_the_endpoint_for_a_role_prefers_one_that_names_it(egress, fakes, monkey
     plain = egress.authorize(one.url, categories=["question", "app_state"], model="a")
     named = egress.authorize(two.url, categories=["question", "app_state"], model="b", roles=["apps"])
     assert egress.for_role("apps").authorization.id == named.id
-    assert egress.for_role("sidekick").authorization.id == named.id           # no one names sidekick: the most recent, as before
+    # roles RESTRICT (review C-1): the apps-only endpoint never answers Sidekick; the one that names no role does
+    assert egress.for_role("sidekick").authorization.id == plain.id
     planner = egress.authorize(one.url, categories=["question"], model="c", roles=["planner"])
     assert egress.for_role("planner").authorization.id == planner.id
+    assert egress.for_role("sidekick").authorization.id == plain.id
     assert egress.decide({"question"}).authorization.id == planner.id          # the decision without a role is unchanged (most recent first)
     assert egress.for_role("nobody").permitted is False
     assert plain.id in {x.id for x in egress.list()}
 
 
-def test_a_change_is_told_to_listeners_and_a_failing_listener_changes_nothing(egress, fakes, monkeypatch):
+def test_an_endpoint_named_for_other_roles_is_never_used_for_a_role_and_named_only_needs_the_name(egress, fakes):
+    """Review C-1 / M-4: a planner-only endpoint never answers Sidekick (nor the Sidekick screens), a sidekick-only one is never the apps' endpoint,
+    and ``named_only`` (copying a key elsewhere) takes only an endpoint that names the role."""
+    srv = fakes()
+    p = egress.authorize(srv.url, categories=["question"], model="p", roles=["planner"])
+    d = egress.for_role("sidekick")
+    assert d.permitted is False and "for Sidekick" in d.reason
+    assert egress.decide({"question"}, role="sidekick").permitted is False
+    assert cli.handle({"op": "status"}, egress=egress)["serving"] is None
+    egress.revoke(p.id)
+    s = egress.authorize(srv.url, categories=["question", "app_state"], model="s", roles=["sidekick"])
+    assert egress.for_role("apps").permitted is False
+    egress.revoke(s.id)
+    unnamed = egress.authorize(srv.url, categories=["question", "app_state"], model="u")
+    assert egress.for_role("apps").authorization.id == unnamed.id
+    assert egress.for_role("apps", named_only=True).permitted is False
+    named = egress.authorize(srv.url, categories=["app_state"], model="n", roles=["apps"])
+    assert egress.for_role("apps", named_only=True).authorization.id == named.id
+
+
+def test_a_change_is_told_to_listeners_and_a_failing_listener_changes_nothing(egress, fakes, monkeypatch, caplog):
     seen = []
     monkeypatch.setattr(ModelEgress, "_listeners", [])
     ModelEgress.on_change(lambda e: seen.append(len(e.list())))
     ModelEgress.on_change(lambda e: 1 / 0)
-    a = egress.authorize(fakes().url, categories=["question"], model="x")
-    assert egress.revoke(a.id) is True and seen == [1, 0]
+    import logging
+    with caplog.at_level(logging.WARNING, logger="agentic_os.model_egress"):
+        a = egress.authorize(fakes().url, categories=["question"], model="x")
+        assert egress.revoke(a.id) is True and seen == [1, 0]
+    # never silent (review C-2): logged by kind and audited, nothing of a value
+    assert [r.getMessage() for r in caplog.records].count("a model-egress listener failed after a change: ZeroDivisionError") == 2
+    events = [json.loads(line) for line in egress.audit_path.read_text().splitlines()]
+    assert [e["error"] for e in events if e["event"] == "listener_failed"] == ["ZeroDivisionError", "ZeroDivisionError"]
 
 
 # ------------------------------------------------------------------------------------------------- the boundary (TF-11)
@@ -311,3 +348,34 @@ def test_only_the_person_may_list_models(world, fakes):
     srv = fakes()
     anon = TestClient(world.app, base_url=BASE, raise_server_exceptions=False)             # no session: nobody
     assert anon.post("/api/model-egress/models", json={"url": srv.url}).status_code in (401, 403) and srv.seen == []
+
+
+# ------------------------------------------------------------------------------------------------- review follow-ups on the boundary and listing
+def test_a_saved_inside_endpoint_that_is_now_outside_needs_consent_again(tmp_path, creds):
+    """Review C-4: TF-11 applies to endpoints saved before it. One saved as inside at a documentation address is listed (so that it can be seen and
+    revoked), marked, and not used, tested or listed for models until the person authorizes it again."""
+    ctx = tmp_path / "context"
+    eg = ModelEgress(ctx, credentials=creds, in_boundary=lambda u: True)                 # the old, looser rule
+    old = eg.authorize("http://198.51.100.7:8000", categories=["question"], model="m")
+    assert old.boundary == "inside"
+    now = ModelEgress(ctx, credentials=creds)                                           # today's rule
+    row = now.find(old.id)
+    assert row.needs_consent is True and row.public()["needs_consent"] is True
+    assert now.decide({"question"}).permitted is False and now.for_role("sidekick").permitted is False
+    assert now.test(old.id)["words"] == me.NEEDS_CONSENT and now.list_models(auth_id=old.id)["words"] == me.NEEDS_CONSENT
+    assert "needs_consent" not in (ctx / "model-egress.json").read_text()               # never written: always checked on read
+    assert now.revoke(old.id) is True
+
+
+def test_an_outside_address_is_asked_for_its_models_only_after_consent(egress, world, fakes):
+    """Review C-6: listing the models of an address outside the trust boundary needs the same confirmation as authorizing it."""
+    with pytest.raises(ContextError) as e:
+        egress.list_models(url="https://198.51.100.9")
+    assert e.value.code == "external_not_allowed"
+    out = egress.list_models(url="https://198.51.100.9:1", allow_external=True, timeout=0.5)              # asked (nothing answers there)
+    assert out["ok"] is False and out["models"] == []
+    bad = cli.handle({"op": "models", "url": "https://198.51.100.9"}, egress=egress)
+    assert bad["ok"] is False and bad["error"] == "external_not_allowed"
+    r = world.post("/api/model-egress/models", {"url": "https://198.51.100.9"})
+    assert r.status_code == 422 and r.json()["detail"]["error"] == "external_not_allowed"
+    assert world.post("/api/model-egress/models", {"url": fakes().url}).json()["ok"] is True                    # inside: no confirmation needed
