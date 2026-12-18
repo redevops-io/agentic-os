@@ -2,7 +2,7 @@
 # The integrated journey on Linux, in a Lima VM on a Mac (Apple silicon: arm64 Ubuntu), one command:
 #
 #   packaging/acceptance/integrated_journey/run_linux_lima.sh --deb <app_arm64.deb> --out <new dir on the Mac> [--vm NAME] [--snap <app.snap>]
-#                                                             [--model host-mlx|builtin] [--keep-vm]
+#                                                             [--model host-mlx|builtin] [--keep-vm] [-- <journey.py args>]
 #
 # What it does: starts the VM (an existing one by --vm, default "isuite-f", created from Lima's ubuntu-24.04 template when missing),
 # copies THIS checkout (git archive of HEAD plus the working tree's packaging/acceptance/integrated_journey and deploy/apps) and the
@@ -14,6 +14,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
+EXTRA=()
 VM="isuite-f"; DEB=""; SNAP=""; OUT=""; MODEL="host-mlx"; KEEP=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -23,6 +24,7 @@ while [ $# -gt 0 ]; do
     --vm) VM="$2"; shift 2 ;;
     --model) MODEL="$2"; shift 2 ;;
     --keep-vm) KEEP=1; shift ;;
+    --) shift; EXTRA=("$@"); break ;;                       # the rest goes to journey.py as is (for example --suite-build)
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -75,7 +77,7 @@ if [ "$MODEL" = host-mlx ]; then
 fi
 
 set +e
-SH bash -lc "cd ~/isj/repo && sg docker -c '~/isj-venv/bin/python packaging/acceptance/integrated_journey/journey.py --platform $PLATFORM --installer ~/isj/pkg/$PKGNAME --out ~/isj/out ${MODEL_ARGS[*]}'" 2>&1 | tee "$OUT/journey.console.txt"
+SH bash -lc "cd ~/isj/repo && sg docker -c '~/isj-venv/bin/python packaging/acceptance/integrated_journey/journey.py --platform $PLATFORM --installer ~/isj/pkg/$PKGNAME --out ~/isj/out ${MODEL_ARGS[*]} ${EXTRA[*]:-}'" 2>&1 | tee "$OUT/journey.console.txt"
 RC=${PIPESTATUS[0]}
 set -e
 SH bash -c 'cd ~/isj && tar cf out.tar out' && limactl copy "$VM:isj/out.tar" "$STAGE/out.tar" && tar -C "$OUT" --strip-components=1 -xf "$STAGE/out.tar"
