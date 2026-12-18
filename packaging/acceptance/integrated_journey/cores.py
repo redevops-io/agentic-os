@@ -110,17 +110,26 @@ class Twenty(Core):
         rows = next((v for v in data.values() if isinstance(v, list)), [])
         return int((d or {}).get("totalCount") or len(rows))
 
+    def _targets(self, kind: str, target: str, rid: str) -> int:
+        """Links of a note or task to a record: ``target<Target>Id`` in current Twenty, ``<target>Id`` in older versions."""
+        try:
+            return self._count(f"/rest/{kind}Targets", f"target{target}Id[eq]:{rid}")
+        except CoreError as e:
+            if "400" not in str(e):
+                raise
+            return self._count(f"/rest/{kind}Targets", f"{target[0].lower() + target[1:]}Id[eq]:{rid}")
+
     def notes_for_person(self, person_id: str) -> int:
-        return self._count("/rest/noteTargets", f"personId[eq]:{person_id}")
+        return self._targets("note", "Person", person_id)
 
     def tasks_for_person(self, person_id: str) -> int:
-        return self._count("/rest/taskTargets", f"personId[eq]:{person_id}")
+        return self._targets("task", "Person", person_id)
 
     def tasks_for_company(self, company_id: str) -> int:
-        return self._count("/rest/taskTargets", f"companyId[eq]:{company_id}")
+        return self._targets("task", "Company", company_id)
 
     def notes_for_company(self, company_id: str) -> int:
-        return self._count("/rest/noteTargets", f"companyId[eq]:{company_id}")
+        return self._targets("note", "Company", company_id)
 
 
 class ERPNext(Core):

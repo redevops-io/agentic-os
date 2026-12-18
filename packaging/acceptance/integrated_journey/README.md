@@ -114,6 +114,29 @@ The apps are connected the way the launcher connects them. Every build whose `se
 credential-store key record first on the tether. The launcher takes that key from the OS secret store. The harness never opens one: it
 holds a random key in memory for the journey and sends the same key again on restart.
 
+### The credential store
+
+Every desktop build keeps the person's keys in an encrypted store whose key the launcher takes from the OS store and sends on the
+tether. The journey checks the sidecar's half on every platform:
+
+- `credentials-round-trip`: a model key and an app key are saved, the app restarts with the same store key, and both are read back
+  and used. The model server receives the same key (a hash prefix in `calls.jsonl`), and the app's check with the real core passes.
+- `credentials-other-key`: the app restarts with a different store key, as an OS store that lost or replaced its item would give.
+  The app must fail closed and say why. It must not save a new key. With the right key back, both saved keys must work again: nothing
+  is orphaned.
+- `credentials-no-key`: the same, with no store key at all (the OS store is locked or refused).
+
+`os-store` is the launcher's half: the real launcher with the OS store (Keychain on the notarized DMG and the Store build, Secret
+Service on GNOME, the key file in the strict snap, Credential Manager on Windows). That step drives an OS store, so it runs only where
+`JOURNEY_OS_STORE_SCRATCH=1` says the system is a scratch user or VM. Elsewhere it fails as "not run here". It must never run in a
+person's own login keychain. The steps are in workstream B's `REAL_STORE_CHECKS.md`:
+
+1. start;
+2. save a model key and an app key;
+3. quit and restart;
+4. read both back;
+5. repeat with the store locked or denied. The app must fail closed with a clear message, create no new key, and orphan nothing.
+
 ## The result
 
 `<out>/journey.json` (`redevops.integrated-journey/1`) holds one row per step with:

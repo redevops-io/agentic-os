@@ -182,7 +182,9 @@ class RecordingFront:
                 rec: Dict[str, Any] = {"at": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()), "method": method, "path": path, "status": status,
                                        "ms": int((time.time() - t0) * 1000), "asked_model": asked, "served_model": Path(str(front.served_model)).name,
                                        "request_sha256": _sha(raw) if raw else None, "request_bytes": len(raw), "response_sha256": _sha(out), "response_bytes": len(out),
-                                       "stream": bool(isinstance(body, dict) and body.get("stream"))}
+                                       "stream": bool(isinstance(body, dict) and body.get("stream")),
+                                       # which key came with the call: a 12-hex prefix of the header's sha256, never the key
+                                       "auth_sha256_12": _sha(self.headers["authorization"].encode())[:12] if self.headers.get("authorization") else None}
                 if path.rstrip("/").endswith("/chat/completions") or path.rstrip("/").endswith("/completions"):
                     rec.update(completion_facts(out, ctype))
                 with front.lock:

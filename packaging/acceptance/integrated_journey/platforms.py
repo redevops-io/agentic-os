@@ -273,17 +273,21 @@ def serve_takes(inst: Installed, flag: str, env: Dict[str, str]) -> bool:
     return known[flag]
 
 
-def key_record(inst: Installed) -> bytes:
+def key_record(inst: Installed, mode: str = "same") -> bytes:
     """The credential store's key record, as every launcher sends it first on the tether. A launcher takes the key from the OS
     secret store; this harness never touches one (no Keychain, no Secret Service), so it holds a random key of its own for the
     journey, the same on restart as the OS store would give, in memory only. Only the key field: a sidecar older than the
     ``credentials_store`` field refuses a record that has it."""
+    if mode == "none":                       # the OS store was locked or refused: the launcher starts the sidecar and sends no key
+        return b""
     if not inst.credentials_key:
         inst.credentials_key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
-    return json.dumps({"credentials_key": inst.credentials_key}).encode() + b"\n"
+    key = inst.credentials_key if mode == "same" else base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+    return json.dumps({"credentials_key": key}).encode() + b"\n"   # "other": a NEW key, as an OS store that lost or replaced its item gives
 
 
-def start(inst: Installed, home: Path, log: Path, agent_ports: List[int], extra_env: Optional[Dict[str, str]] = None, timeout: int = 240) -> Running:
+def start(inst: Installed, home: Path, log: Path, agent_ports: List[int], extra_env: Optional[Dict[str, str]] = None, timeout: int = 240,
+          key_mode: str = "same") -> Running:
     """Start the installed sidecar as its launcher does and return the launch URL (one-time code) it hands the window."""
     home.mkdir(parents=True, exist_ok=True)
     env = base_env(inst.store_home if inst.store_home else home)
@@ -310,11 +314,11 @@ def start(inst: Installed, home: Path, log: Path, agent_ports: List[int], extra_
             p.kill()
             raise PlatformError(f"the Store sidecar wrote no hand-off record within {timeout} s (exit {p.poll()}; log {log})")
         rec = json.loads(line.split(b"\n", 1)[0])
-        p.stdin.write(key_record(inst))                 # as the Store launcher does: the store's key first, then the folder grants
+        p.stdin.write(key_record(inst, key_mode))       # as the Store launcher does: the store's key first, then the folder grants
         p.stdin.write(b'{"folder_grants": []}\n')     # the Store launcher's start-up record: no folder chosen
         p.stdin.flush()
         origin = f"http://127.0.0.1:{int(rec['port'])}"
-        facts = {"handoff_keys": sorted(rec), "credentials_key_sent": True}
+        facts = {"handoff_keys": sorted(rec), "credentials_key_sent": key_mode != "none", "key_mode": key_mode}
         try:
             chk = sys.modules.get("sandbox_ui_check")
             if chk is not None:
@@ -327,7 +331,7 @@ def start(inst: Installed, home: Path, log: Path, agent_ports: List[int], extra_
     p = subprocess.Popen(inst.sidecar_argv + ["serve", "--exit-on-stdin-eof"] + (["--credentials-key-on-stdin"] if with_key else []),
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
     if with_key:
-        p.stdin.write(key_record(inst))
+        p.stdin.write(key_record(inst, key_mode))
         p.stdin.flush()
     buf: List[str] = []
 
@@ -341,7 +345,7 @@ def start(inst: Installed, home: Path, log: Path, agent_ports: List[int], extra_
     while time.time() < deadline and p.poll() is None:
         m = LAUNCH_RE.search("".join(buf))
         if m:
-            return Running(p, m.group(1), m.group(0), home, log, agent_ports, round(time.time() - t0, 1), {"credentials_key_sent": with_key})
+            return Running(p, m.group(1), m.group(0), home, log, agent_ports, round(time.time() - t0, 1), {"credentials_key_sent": with_key and key_mode != "none", "key_mode": key_mode})
         time.sleep(0.5)
     if p.poll() is None:
         p.kill()

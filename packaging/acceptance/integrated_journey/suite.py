@@ -290,6 +290,10 @@ class Suite:
         out["containers_left"] = len(left.stdout.split())
         vols = subprocess.run(["docker", "volume", "ls", "--filter", f"label=com.docker.compose.project={self.project}", "-q"], capture_output=True, text=True, env=self.env)
         out["volumes_left"] = len(vols.stdout.split())
+        keys = self.state / "keys.env"                                # the suite's secrets never stay in the evidence folder
+        if keys.exists():
+            keys.unlink()
+        out["keys_file_removed"] = not keys.exists()
         return out
 
 

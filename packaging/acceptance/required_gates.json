@@ -3155,7 +3155,7 @@
    "list": "steps",
    "id_key": "id",
    "status": "status",
-   "min_pass": 29,
+   "min_pass": 33,
    "required": [
     "install",
     "first-start",
@@ -3184,6 +3184,10 @@
     "month-end-payment-correction-approve",
     "month-end-payment-correction-repeat",
     "restart",
+    "credentials-round-trip",
+    "credentials-other-key",
+    "credentials-no-key",
+    "os-store",
     "uninstall",
     "cleanup"
    ],
@@ -3210,7 +3214,7 @@
    "list": "steps",
    "id_key": "id",
    "status": "status",
-   "min_pass": 29,
+   "min_pass": 33,
    "required": [
     "install",
     "first-start",
@@ -3239,6 +3243,10 @@
     "month-end-payment-correction-approve",
     "month-end-payment-correction-repeat",
     "restart",
+    "credentials-round-trip",
+    "credentials-other-key",
+    "credentials-no-key",
+    "os-store",
     "uninstall",
     "cleanup"
    ],
@@ -3264,7 +3272,7 @@
    "list": "steps",
    "id_key": "id",
    "status": "status",
-   "min_pass": 29,
+   "min_pass": 33,
    "required": [
     "install",
     "first-start",
@@ -3293,6 +3301,10 @@
     "month-end-payment-correction-approve",
     "month-end-payment-correction-repeat",
     "restart",
+    "credentials-round-trip",
+    "credentials-other-key",
+    "credentials-no-key",
+    "os-store",
     "uninstall",
     "cleanup"
    ],

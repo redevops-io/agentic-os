@@ -90,6 +90,10 @@ def step_table() -> List[Dict[str, Any]]:
         ]
     rows += [
         {"id": "restart", "proves": "after a restart the model, app connections, agent and decided approvals are still there", "workstream": "B", "needs": ["first-start"]},
+        {"id": "credentials-round-trip", "proves": "a model key and an app key saved in the app's credential store are read back and used after a restart", "workstream": "B", "needs": ["apps-connect", "model-server"]},
+        {"id": "credentials-other-key", "proves": "started with a different store key (an OS store that lost or replaced its item), the app fails closed with clear words, and the saved keys are not lost: with the right key they work again", "workstream": "B", "needs": ["credentials-round-trip"]},
+        {"id": "credentials-no-key", "proves": "started with no store key (OS store locked or denied), the app fails closed with clear words, saves nothing, and the saved keys work again once the key is back", "workstream": "B", "needs": ["credentials-round-trip"]},
+        {"id": "os-store", "proves": "the installed launcher keeps its store key in the OS store (Keychain, Secret Service, key file, Credential Manager) and the round trip holds through it, including a locked or denied store", "workstream": "B", "needs": ["install"]},
         {"id": "uninstall", "proves": "the app is removed and nothing it started is left running", "workstream": "F", "needs": ["install"]},
         {"id": "cleanup", "proves": "this run's suite project and model server are gone", "workstream": "F", "needs": []},
     ]
@@ -190,10 +194,11 @@ class Journey:
                                                           "installer_sha256": inst.installer_sha256, "sidecar_sha256": inst.sidecar_sha256}, indent=1) + "\n")
         return f"installed {inst.installer.name} (sha256 {inst.installer_sha256[:12]}); sidecar {inst.sidecar_sha256[:12]}", inst.facts
 
-    def _start_app(self, label: str):
+    def _start_app(self, label: str, key_mode: str = "same"):
         inst = self.ctx["inst"]
         ports = self.ctx.setdefault("agent_ports", platforms.free_ports(3))
-        run = platforms.start(inst, self.out / "home", self.out / f"sidecar-{label}.log", ports, extra_env=self.ctx.get("operator_env"))
+        run = platforms.start(inst, self.out / "home", self.out / f"sidecar-{label}.log", ports, extra_env=self.ctx.get("operator_env"),
+                              key_mode=key_mode)
         self.ctx["run"] = run
         return run
 
@@ -403,9 +408,13 @@ class Journey:
 
     # templates
     def _effects(self, tpl: Dict[str, Any]) -> List[Dict[str, Any]]:
-        probes = []
+        """The probes to read. Of an ``any_of``, the places this suite has: a suite without a mail catcher sends through Chatwoot only,
+        and that is not an error. An effect none of whose places exists is kept, so that it reads as an error."""
+        probes, have = [], self.ctx.get("cores") or {}
         for e in tpl["effects"]:
-            probes += e.get("any_of") or [e]
+            parts = e.get("any_of") or [e]
+            present = [p for p in parts if p.get("core") in have]
+            probes += present if (e.get("any_of") and present) else parts
         return probes
 
     def _snap(self, tpl) -> Dict[str, Any]:
@@ -477,7 +486,7 @@ class Journey:
             raise StepFailed(f"the second person cannot list the proposed changes (GET /api/writes answered {r['status']}: {r['json']})")
         return [str(x.get("request_id")) for x in (r["json"] or {}).get("requests") or [] if isinstance(x, dict)]
 
-    def _second_person_decides(self, tpl, known_writes: List[str], approve: bool) -> Dict[str, Any]:
+    def _second_person_decides(self, tpl, known_writes: Optional[List[str]], approve: bool) -> Dict[str, Any]:
         """The launching person is refused by the UI first (separation of duties), then the second person decides."""
         ui = self.ctx["ui"]
         st = self.ctx[f"{tpl['id']}:launch"]
@@ -486,9 +495,12 @@ class Journey:
             self_try = {"launcher_decided": ui.decide(tpl["match"], "approve" if approve else "reject", st["known"])}
         except Exception as e:  # noqa: BLE001 - expected: the launching person may not decide their own correction
             self_try = {"launcher_refused": str(e)[:300]}
-        fresh = [i for i in self._writes_ids() if i not in known_writes]
         if "launcher_decided" in self_try:
             raise StepFailed("the person who launched the correction decided it alone: it needs a different person", self_try)
+        if known_writes is None:
+            raise StepFailed("the launching person was refused, as required, but no second person can decide on this installation: "
+                             + (self.ctx.get("second_person_problem") or "the proposed changes are not visible to them"), self_try)
+        fresh = [i for i in self._writes_ids() if i not in known_writes]
         if not fresh:
             raise StepFailed("no proposed change of the run is visible to the second person", self_try)
         shown = self._as_approver("GET", f"/api/writes/{fresh[0]}")
@@ -505,7 +517,12 @@ class Journey:
         if tpl.get("approver") == "second-person":
             self._second_approver()
         known = [str(w.get("id")) for w in ui.waiting_approvals()]
-        known_writes = self._writes_ids() if tpl.get("approver") == "second-person" else []
+        known_writes: Optional[List[str]] = []
+        if tpl.get("approver") == "second-person":
+            try:
+                known_writes = self._writes_ids()
+            except StepFailed as e:                                   # recorded; the decision step fails on it with the app's words
+                known_writes, self.ctx["second_person_problem"] = None, str(e)
         subject = cores.resolve(tpl["subject"], self.ctx["manifest"]) if tpl.get("subject") else ""
         r = ui.launch_template(tpl, "" if subject is None else str(subject))
         deadline = time.time() + 180
@@ -655,6 +672,115 @@ class Journey:
             raise StepFailed(f"restarted in {run2.started_s} s; kept: {', '.join(kept) or 'nothing checked'}; " + "; ".join(bad), ev)
         return f"stopped ({stopped.get('stopped_by')}), started again in {run2.started_s} s; kept: {', '.join(kept)}; {said}", ev
 
+    # ── the credential store (#1187 review F1/F4) ──────────────────────────────────────────────────────────────────────────────
+    MODEL_KEY_ALIAS = "journey-keyed"
+
+    def _restart_with(self, label: str, key_mode: str):
+        ui = self.ctx["ui"]
+        stopped = self.ctx["run"].stop()
+        run = self._start_app(label, key_mode)
+        ui.open(run.launch_url, run.origin)
+        return run, stopped
+
+    def _app_check(self, provider: str) -> Dict[str, Any]:
+        """Check a saved app key with the app again (the key is read from the store and sent to the real core)."""
+        ui = self.ctx["ui"]
+        r = ui.api("POST", f"/api/apps/{provider}/check")
+        row = (_safe(ui.business_apps) or {}).get(provider) or {}
+        detail = (r["json"] or {}).get("detail") if isinstance(r["json"], dict) else None
+        return {"status": r["status"], "detail": str(detail)[:300] if detail else None, "state": row.get("state"), "health": row.get("health"),
+                "verified": str(row.get("verified") or "")[:200]}
+
+    def _model_key_used(self) -> Dict[str, Any]:
+        """Test the keyed endpoint: did the model server receive exactly the key saved for it?"""
+        ui, ep = self.ctx["ui"], self.ctx["model"]
+        n0 = len(ep.calls_now())
+        r = ui.api("POST", f"/api/model-egress/{self.ctx['keyed_endpoint']}/test")
+        calls = ep.calls_now()[n0:]
+        sent = [c.get("auth_sha256_12") for c in calls if c.get("method") == "POST"]
+        test = (r["json"] or {}).get("test") if isinstance(r["json"], dict) else None
+        return {"status": r["status"], "calls": len(calls), "key_sent": bool(sent and sent[-1]),
+                "right_key": bool(sent) and sent[-1] == self.ctx["model_key_hash"],
+                "said": str((test or {}).get("words") or (test or {}).get("message") or (r["json"] or {}).get("detail") or "")[:300] if isinstance(r["json"], dict) else ""}
+
+    def s_credentials_round_trip(self):
+        ui, ep = self.ctx["ui"], self.ctx["model"]
+        provider = next((p for p, v in (_safe(ui.business_apps) or {}).items() if v.get("state") == "VERIFIED_READ"), None)
+        if provider is None:
+            raise StepFailed("no app key is saved to read back (no app is connected)")
+        key = "jk-" + secrets.token_urlsafe(24)                     # a synthetic key the local model server ignores
+        self.ctx["model_key_hash"] = model_server._sha(("Bearer " + key).encode())[:12]
+        r = ui.api("POST", "/api/model-egress", {"url": ep.url, "model": self.MODEL_KEY_ALIAS, "categories": ["question"], "key": key,
+                                                 "note": "integrated journey: credential store round trip"})
+        auth = (r["json"] or {}).get("authorization") if isinstance(r["json"], dict) else None
+        if r["status"] != 200 or not auth:
+            raise StepFailed(f"the app did not keep a model key ({r['status']}: {str((r['json'] or {}).get('detail') if isinstance(r['json'], dict) else '')[:300]})")
+        self.ctx["keyed_endpoint"], self.ctx["app_key_provider"] = auth.get("id"), provider
+        before = {"model": self._model_key_used(), "app": self._app_check(provider)}
+        run, stopped = self._restart_with("credentials-same", "same")
+        after = {"model": self._model_key_used(), "app": self._app_check(provider)}
+        ev = {"provider": provider, "before": before, "after": after, "restarted_in_s": run.started_s}
+        bad = []
+        if not after["model"]["right_key"]:
+            bad.append(f"after the restart the model server did not receive the saved key ({after['model']})")
+        if not (after["app"]["status"] == 200 and after["app"]["state"] == "VERIFIED_READ" and after["app"]["health"] == "ok"):
+            bad.append(f"after the restart the saved {provider} key did not check out ({after['app']})")
+        if bad:
+            raise StepFailed("; ".join(bad), ev)
+        self.ctx["credentials_ok"] = True
+        return f"a model key and the {provider} key were saved, the app restarted, and both were read back and used (the model server got the same key; {provider} accepted its key)", ev
+
+    def _fail_closed_then_recover(self, label: str, key_mode: str, what: str):
+        ui, ep = self.ctx["ui"], self.ctx["model"]
+        provider = self.ctx["app_key_provider"]
+        self._restart_with(f"credentials-{label}", key_mode)
+        eg = ui.api("GET", "/api/model-egress")["json"] or {}
+        creds = eg.get("credentials") if isinstance(eg, dict) else None
+        during = {"credentials": creds, "model": self._model_key_used(), "app": self._app_check(provider)}
+        # a new key may not be saved meanwhile: try to keep one, which must be refused
+        r = ui.api("POST", "/api/model-egress", {"url": ep.url, "model": self.MODEL_KEY_ALIAS + "-2", "categories": ["question"],
+                                                 "key": "jk-" + secrets.token_urlsafe(24), "note": "must be refused"})
+        during["new_key_saved"] = r["status"] == 200
+        during["new_key_answer"] = str((r["json"] or {}).get("detail") if isinstance(r["json"], dict) else "")[:300]
+        if r["status"] == 200 and isinstance(r["json"], dict) and (r["json"].get("authorization") or {}).get("id"):
+            ui.api("DELETE", f"/api/model-egress/{r['json']['authorization']['id']}")
+        self._restart_with(f"credentials-{label}-back", "same")
+        back = {"model": self._model_key_used(), "app": self._app_check(provider)}
+        ev = {"during": during, "back": back}
+        bad = []
+        if during["model"]["right_key"]:
+            bad.append(f"with {what} the saved model key was still sent")
+        if during["app"]["status"] == 200 and during["app"]["health"] == "ok":
+            bad.append(f"with {what} the saved {provider} key still checked out")
+        words = " ".join(str(x) for x in (during["model"]["said"], during["app"]["detail"], during["app"]["verified"], during["new_key_answer"],
+                                          json.dumps(creds or {}))).lower()
+        if not re.search(r"store|key|keychain|credential", words):
+            bad.append(f"with {what} nothing told the person why their keys cannot be used")
+        if during["new_key_saved"]:
+            bad.append(f"with {what} the app saved a new key anyway")
+        if not back["model"]["right_key"] or back["app"]["health"] != "ok":
+            bad.append(f"with the right key back, the saved keys did not work again (orphaned): {back}")
+        if bad:
+            raise StepFailed("; ".join(bad), ev)
+        return f"with {what}: keys unusable and said so, no new key saved; with the right key back both work again", ev
+
+    def s_credentials_other_key(self):
+        return self._fail_closed_then_recover("other", "other", "a different store key")
+
+    def s_credentials_no_key(self):
+        return self._fail_closed_then_recover("none", "none", "no store key")
+
+    def s_os_store(self):
+        """The launcher's own half: the key in the OS store. It runs the real launcher, so it needs a system whose store may be
+        touched: a scratch macOS user or VM (never the owner's login keychain), a GNOME desktop with Secret Service, the strict snap
+        (key-file), the Windows signing VM. This harness does not open an OS store; the steps are B's REAL_STORE_CHECKS.md."""
+        allowed = os.environ.get("JOURNEY_OS_STORE_SCRATCH", "")
+        if allowed != "1":
+            raise StepFailed("not run here: the OS credential store may only be exercised on a scratch user or VM "
+                             "(set JOURNEY_OS_STORE_SCRATCH=1 there); steps: integrated-suite B/REAL_STORE_CHECKS.md")
+        raise StepFailed("the launcher-driven OS store checks are not automated yet: run REAL_STORE_CHECKS.md by hand on this scratch "
+                         "system and record the result")
+
     def s_uninstall(self):
         run = self.ctx.get("run")
         stopped = run.stop() if run and run.alive() else {"stopped_by": "not running"}
@@ -725,6 +851,10 @@ class Journey:
                 self.run_step(f"{t['id']}-approve", lambda t=t: self.s_tpl_approve(t))
                 self.run_step(f"{t['id']}-repeat", lambda t=t: self.s_tpl_repeat(t))
             self.run_step("restart", self.s_restart)
+            self.run_step("credentials-round-trip", self.s_credentials_round_trip)
+            self.run_step("credentials-other-key", self.s_credentials_other_key)
+            self.run_step("credentials-no-key", self.s_credentials_no_key)
+            self.run_step("os-store", self.s_os_store)
             self.run_step("uninstall", self.s_uninstall)
         finally:
             self.run_step("cleanup", self.s_cleanup)

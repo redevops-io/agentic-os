@@ -22,6 +22,11 @@ on:
         default: "llama"
         type: choice
         options: [llama, builtin]
+      suite_build:
+        description: "build the suite images from this checkout (needed until rails-suite-* images are published)"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -89,6 +94,8 @@ jobs:
         id: journey
         run: |
           ARGS="${{ steps.model.outputs.args }}"; [ -n "$ARGS" ] || ARGS="--model-server builtin"
+          # a scheduled run has no inputs: build the suite images there too, until they are published
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.suite_build }}" = "true" ]; then ARGS="$ARGS --suite-build"; fi
           set +e
           python packaging/acceptance/integrated_journey/journey.py --platform linux-deb --installer agentic-apps_amd64.deb --out journey $ARGS
           echo "rc=$?" >> "$GITHUB_OUTPUT"
@@ -107,6 +114,7 @@ jobs:
           path: |
             journey/
             !journey/home/
+            !journey/suite-state/keys.env
           if-no-files-found: warn
 
       - name: The model server stops
