@@ -72,6 +72,16 @@ does not remove it. The contract the bootstrap meets is in [`suite.py`](suite.py
 - `SUITE_PORT_BASE`;
 - `<state-dir>/suite-manifest.json`, with per core `base_url` (loopback) and `credentials`, plus `seed`.
 
+The public community suite (`deploy/apps/suite.sh up workflows`) is found first. For it, the harness:
+
+- passes `--project isuite-*` and `SUITE_STATE_DIR`;
+- gives every `*_PORT` in `.env.example` one of this run's own ports;
+- reads its `connections.json` (`aos.suite-manifest/v1`, `deploy/apps/MANIFEST.md`). A secret there stays a reference into the suite's
+  `keys.env`; it is read when a request is made and never copied into evidence;
+- takes the seed ids (the lead, the overdue invoice, the urgent conversation, the mis-keyed payment) from each core's `tenant` and from
+  `bootstrap/tenant.json`;
+- removes it with `suite.sh --project <it> reset --yes`, then whatever is still labelled with that project.
+
 The effects each workflow template must have are in [`templates.json`](templates.json). That file is the contract with the templates:
 
 - each effect is a count read from the application's own API;

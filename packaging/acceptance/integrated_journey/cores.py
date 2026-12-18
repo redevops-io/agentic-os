@@ -27,11 +27,27 @@ class CoreError(RuntimeError):
     pass
 
 
+def _keys_line(path: str, name: str) -> str:
+    """The value of NAME= in a dotenv keys file (the last one), read at use and never kept."""
+    p = Path(path)
+    if not p.is_file():
+        return ""
+    val = ""
+    for line in p.read_text(encoding="utf-8").splitlines():
+        if line.startswith(name + "="):
+            val = line[len(name) + 1:].strip()
+    return val
+
+
 def _secret(cfg: Dict[str, Any], key: str) -> str:
     """``key`` inline, or ``key + '_file'`` naming a file that holds it. Empty when neither is there."""
     v = cfg.get(key)
     if isinstance(v, str) and v:
         return v
+    if isinstance(v, dict) and isinstance(v.get("ref"), str) and cfg.get("_keys_file"):
+        return _keys_line(str(cfg["_keys_file"]), v["ref"])           # a reference into the suite's keys file (aos.suite-manifest/v1)
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return str(v)
     f = cfg.get(key + "_file")
     if isinstance(f, str) and f and Path(f).is_file():
         return Path(f).read_text(encoding="utf-8").strip()

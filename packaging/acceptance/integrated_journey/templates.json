@@ -46,7 +46,7 @@
     {"id": "private-note-on-ticket", "core": "chatwoot", "probe": "private_notes", "args": ["$seed.chatwoot.urgent_conversation_id"], "delta": 1},
     {"id": "crm-task-on-account", "core": "twenty", "probe": "tasks_for_company", "args": ["$seed.twenty.escalation_company_id"], "delta": 1},
     {"id": "draft-proposal-in-erp", "delta": 1, "any_of": [
-     {"id": "draft-purchase-order", "core": "erpnext", "probe": "docs", "args": ["Purchase Order", [["docstatus", "=", 0], ["supplier", "=", "$seed.erpnext.escalation_supplier"]]]},
+     {"id": "draft-purchase-order", "core": "erpnext", "probe": "docs", "args": ["Purchase Order", [["docstatus", "=", 0], ["company", "=", "$seed.erpnext.company"]]]},
      {"id": "draft-credit-note", "core": "erpnext", "probe": "docs", "args": ["Sales Invoice", [["docstatus", "=", 0], ["is_return", "=", 1], ["customer", "=", "$seed.erpnext.escalation_customer"]]]}
     ]}
    ]

@@ -166,3 +166,37 @@ def test_the_store_build_runs_only_under_a_scratch_bundle_id():
     assert platforms.STORE_BUNDLE_ID.startswith(platforms.SCRATCH_PREFIX) and platforms.STORE_BUNDLE_ID.count(".") == 3
     env = platforms.base_env(Path("/nonexistent-home"))
     assert env["REDEVOPS_SECRETS_NO_KEYRING"] == "1" and env["HOME"] == "/nonexistent-home"      # never the login Keychain
+
+
+def test_the_public_suite_manifest_is_read_with_its_secrets_as_references(tmp_path):
+    keys = tmp_path / "keys.env"
+    keys.write_text("TWENTY_API_KEY=old\nTWENTY_API_KEY=tw-synthetic\nLISTMONK_API_TOKEN=lm-synthetic\n")
+    tenant = tmp_path / "tenant.json"
+    tenant.write_text(json.dumps({"accounts": [
+        {"key": "a", "contact": {"email": "a@a.example"}, "invoices": [{"ref": "INV-1", "days_ago": 45, "terms_days": 30, "lines": []}],
+         "conversations": [{"ref": "c-urgent", "priority": "urgent"}]},
+        {"key": "b", "contact": {"email": "b@b.example"}, "invoices": [{"ref": "INV-2", "days_ago": 5, "terms_days": 30,
+         "lines": [{"qty": 1, "rate": 2400}], "payment": {"reference": "PAY-1", "amount": 2040, "days_ago": 2}}]},
+        {"key": "c", "lead_only": True, "contact": {"email": "c@c.example"}}]}))
+    doc = {"schema": "aos.suite-manifest/v1", "secrets": {"store": "file", "path": str(keys)}, "services": [
+        {"id": "twenty", "kind": "core", "url": "http://127.0.0.1:41001", "tenant": {"person_ids": {"c": "p-c"}, "company_ids": {"a": "co-a"}},
+         "connection": {"provider": "twenty", "fields": {"base_url": "http://127.0.0.1:41001", "api_key": {"ref": "TWENTY_API_KEY"}}}},
+        {"id": "listmonk", "kind": "core", "connection": {"provider": "listmonk", "fields": {
+            "base_url": "http://127.0.0.1:41002", "api_user": "journey", "api_token": {"ref": "LISTMONK_API_TOKEN"}}}},
+        {"id": "erpnext", "kind": "core", "tenant": {"company": "Co", "sales_invoice_ids": {"INV-1": "SINV-1"}, "payment_entry_ids": {"PAY-1": "PE-1"},
+                                                     "customers": {"a": "Cust A"}}},
+        {"id": "chatwoot", "kind": "core", "tenant": {"conversation_ids": {"c-urgent": 7}}}]}
+    m = suite.from_suite_manifest(doc, tenant)
+    assert "tw-synthetic" not in json.dumps(m)                                   # references only, never a value
+    assert cores._secret(m["apps"]["twenty"]["credentials"], "api_key") == "tw-synthetic"
+    assert cores._secret(m["apps"]["listmonk"]["credentials"], "token") == "lm-synthetic"
+    assert cores._secret(m["apps"]["listmonk"]["credentials"], "username") == "journey"
+    assert m["seed"]["twenty"] == {"lead_person_id": "p-c", "lead_email": "c@c.example", "escalation_company_id": "co-a"}
+    assert m["seed"]["erpnext"]["overdue_invoice"] == "SINV-1" and m["seed"]["erpnext"]["correction_payment_entry"] == "PE-1"
+    assert m["seed"]["chatwoot"]["urgent_conversation_id"] == 7
+    assert m["bank_payment"]["amount_on_statement"] == 2400 and m["bank_payment"]["reference"] == "PAY-1"
+    d = tmp_path / "repo" / "deploy" / "apps"
+    d.mkdir(parents=True)
+    (d / "suite.sh").write_text("#!/bin/sh\n")
+    argv, how = suite.bootstrap_command(tmp_path / "repo", "", "isuite-f-2", tmp_path / "s")
+    assert how == "deploy/apps/suite.sh up" and argv[-4:] == ["--project", "isuite-f-2", "up", "workflows"]

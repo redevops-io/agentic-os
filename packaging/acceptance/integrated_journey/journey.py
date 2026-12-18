@@ -213,6 +213,8 @@ class Journey:
     def s_suite_up(self):
         if self.a.suite_manifest:
             m = json.loads(Path(self.a.suite_manifest).read_text(encoding="utf-8"))
+            if m.get("schema") == "aos.suite-manifest/v1":
+                m = suite_mod.from_suite_manifest(m, Path(self.a.repo) / "deploy" / "apps" / "bootstrap" / "tenant.json")
             bad = suite_mod.manifest_problems(m)
             if bad:
                 raise StepFailed("the given suite manifest is incomplete: " + "; ".join(bad))
@@ -429,7 +431,18 @@ class Journey:
         random, held in memory for the journey, and never written to evidence; only the variable NAMES are recorded."""
         if self.ctx.get("approver_token"):
             return
-        pc = (self.ctx.get("manifest") or {}).get("payment_corrections")
+        m = self.ctx.get("manifest") or {}
+        pc = m.get("payment_corrections")
+        bp = m.get("bank_payment") or {}
+        if not isinstance(pc, dict) and bp.get("reference") and bp.get("amount_on_statement"):
+            # the bank's own statement export for the seeded, mis-keyed payment (synthetic, from the suite's tenant file): the books
+            # say one amount, the bank says the invoice's amount. The desktop app is tenant "local".
+            folder = self.out / "statements" / "local"
+            folder.mkdir(parents=True, exist_ok=True)
+            day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 86400 * int(bp.get("days_ago") or 0)))
+            (folder / "statement.csv").write_text("date,amount,reference,description\n"
+                                                  f"{day},{bp['amount_on_statement']},{bp['reference']},incoming transfer\n", encoding="utf-8")
+            pc = {"tenant": "local", "statements_dir": str(self.out / "statements"), "written_by": "the journey, from the suite's tenant file"}
         if not isinstance(pc, dict) or not pc.get("tenant") or not pc.get("statements_dir"):
             raise StepFailed("the suite manifest has no payment_corrections {tenant, statements_dir}: a correction needs "
                              "AGENTIC_OS_PAYMENT_CORRECTIONS=1, the bank's statement export and a second approver for the tenant")

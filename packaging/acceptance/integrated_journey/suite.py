@@ -52,6 +52,8 @@ def bootstrap_command(repo: Path, explicit: str, project: str, state: Path) -> O
     if explicit:
         return (["/bin/sh", "-c", explicit.format(project=project, state=state, profile=PROFILE)] if os.name != "nt"
                 else ["cmd", "/c", explicit.format(project=project, state=state, profile=PROFILE)]), "given with --suite-cmd"
+    if (d / "suite.sh").is_file() and os.name != "nt":            # the public community suite's one command (deploy/apps/README.md)
+        return ["bash", str(d / "suite.sh"), "--project", project, "up", PROFILE], "deploy/apps/suite.sh up"
     if (d / "bootstrap.py").is_file():
         return [shutil.which("python3") or "python3", str(d / "bootstrap.py"), "up", *args], "deploy/apps/bootstrap.py"
     if os.name == "nt" and (d / "bootstrap.ps1").is_file():
@@ -73,7 +75,14 @@ def compose_facts(repo: Path, env: Dict[str, str]) -> Dict[str, Any]:
     r = subprocess.run(["docker", "compose", "-f", str(f), "config", "--profiles"], capture_output=True, text=True, env=env, timeout=120)
     out["profiles"] = sorted(set(r.stdout.split())) if r.returncode == 0 else []
     if r.returncode != 0:
-        out["config_error"] = (r.stderr or r.stdout).strip()[-400:]
+        # a compose file whose required settings (${KEY:?}) only exist once the bootstrap generated them: read the declared profiles
+        out["config_error"] = "needs its generated settings; profiles read from the file"
+        names = set()
+        for m in re.finditer(r"^\s*profiles:\s*\[([^\]]*)\]", f.read_text(encoding="utf-8"), re.M):
+            names |= {x.strip().strip("'\"") for x in m.group(1).split(",") if x.strip()}
+        for m in re.finditer(r"^(\s*)profiles:\s*\n((?:\1\s+-\s*\S+\s*\n)+)", f.read_text(encoding="utf-8"), re.M):
+            names |= {x.strip().lstrip("-").strip().strip("'\"") for x in m.group(2).splitlines() if x.strip()}
+        out["profiles"] = sorted(names)
     if PROFILE in out.get("profiles", []):
         r2 = subprocess.run(["docker", "compose", "-f", str(f), "--profile", PROFILE, "config", "--format", "json"], capture_output=True, text=True, env=env, timeout=120)
         if r2.returncode == 0:
@@ -93,8 +102,77 @@ def find_manifest(state: Path, stdout: str) -> Optional[Path]:
             continue
         if isinstance(d, dict) and d.get("manifest") and Path(d["manifest"]).is_file():
             return Path(d["manifest"])
-    p = state / "suite-manifest.json"
-    return p if p.is_file() else None
+    for name in ("suite-manifest.json", "connections.json"):
+        p = state / name
+        if p.is_file():
+            return p
+    return None
+
+
+#: what each provider's setup fields are called in A's manifest, and what the read-back clients (cores.py) call them
+_FIELD_NAMES = {"twenty": {"api_key": "api_key"}, "erpnext": {"api_key": "api_key", "api_secret": "api_secret"},
+                "chatwoot": {"api_token": "api_access_token"}, "lago": {"api_key": "api_key"},
+                "listmonk": {"api_user": "username", "api_token": "token"}}
+
+
+def _invoice_total(account: Dict[str, Any], payment_ref: Any) -> Optional[float]:
+    """The amount of the invoice a payment pays: what the bank received (the books keyed in another amount)."""
+    for inv in account.get("invoices") or []:
+        if (inv.get("payment") or {}).get("reference") == payment_ref:
+            return sum(float(l.get("qty", 0)) * float(l.get("rate", 0)) for l in inv.get("lines") or [])
+    return None
+
+
+def from_suite_manifest(doc: Dict[str, Any], tenant_file: Optional[Path]) -> Dict[str, Any]:
+    """``aos.suite-manifest/v1`` (deploy/apps/MANIFEST.md) as this harness reads a suite: per core the address and the credentials,
+    where a secret stays a reference into the suite's keys file (read when a request is made, never copied), plus the seed ids the
+    templates name. The lead, the overdue invoice, the urgent conversation and the mis-keyed payment are found in the tenant file."""
+    keys = str((doc.get("secrets") or {}).get("path") or "")
+    if (doc.get("secrets") or {}).get("store", "file") != "file":
+        raise SuiteError(f"the suite manifest keeps its secrets in a '{doc['secrets'].get('store')}' store this harness does not read")
+    apps: Dict[str, Any] = {}
+    tenants: Dict[str, Any] = {}
+    for svc in doc.get("services") or []:
+        conn = svc.get("connection") if isinstance(svc, dict) else None
+        if isinstance(svc, dict) and isinstance(svc.get("tenant"), dict):
+            tenants[str(svc.get("id"))] = svc["tenant"]
+        if not isinstance(conn, dict) or conn.get("provider") not in _FIELD_NAMES:
+            continue
+        prov, fields = conn["provider"], conn.get("fields") or {}
+        creds: Dict[str, Any] = {"_keys_file": keys}
+        cfg: Dict[str, Any] = {"base_url": str(fields.get("base_url") or svc.get("url") or ""), "status": svc.get("status"), "credentials": creds}
+        for k, v in fields.items():
+            if k == "base_url":
+                continue
+            if k == "account_id":
+                cfg["account_id"] = v
+                continue
+            creds[k] = v                                             # the manifest's own name (what the app's connect form asks)
+            if k in _FIELD_NAMES[prov]:
+                creds[_FIELD_NAMES[prov][k]] = v                     # and the read-back client's name
+        apps[prov] = cfg
+    t = json.loads(tenant_file.read_text(encoding="utf-8")) if tenant_file and tenant_file.is_file() else {}
+    accts = {a.get("key"): a for a in t.get("accounts") or [] if isinstance(a, dict)}
+    lead = next((a for a in accts.values() if a.get("lead_only")), {})
+    overdue = next((a for a in accts.values() for i in a.get("invoices") or [] if i.get("days_ago", 0) > i.get("terms_days", 0)), {})
+    overdue_inv = next((i for i in overdue.get("invoices") or [] if i.get("days_ago", 0) > i.get("terms_days", 0)), {})
+    urgent = next(((a, c) for a in accts.values() for c in a.get("conversations") or [] if c.get("priority") == "urgent"), ({}, {}))
+    payer = next(((a, i["payment"]) for a in accts.values() for i in a.get("invoices") or [] if isinstance(i.get("payment"), dict)), ({}, {}))
+    tw, erp, cw = tenants.get("twenty") or {}, tenants.get("erpnext") or {}, tenants.get("chatwoot") or {}
+    seed = {
+        "twenty": {"lead_person_id": (tw.get("person_ids") or {}).get(lead.get("key")), "lead_email": (lead.get("contact") or {}).get("email"),
+                   "escalation_company_id": (tw.get("company_ids") or {}).get(urgent[0].get("key"))},
+        "erpnext": {"company": erp.get("company"), "overdue_invoice": (erp.get("sales_invoice_ids") or {}).get(overdue_inv.get("ref")),
+                    "overdue_customer_email": (overdue.get("contact") or {}).get("email"),
+                    "escalation_customer": (erp.get("customers") or {}).get(urgent[0].get("key")),
+                    "correction_payment_entry": (erp.get("payment_entry_ids") or {}).get(payer[1].get("reference"))},
+        "chatwoot": {"urgent_conversation_id": (cw.get("conversation_ids") or {}).get(urgent[1].get("ref"))},
+    }
+    out = {"schema": "converted from " + str(doc.get("schema")), "apps": apps, "seed": seed, "keys_file": keys,
+           "tenant": doc.get("tenant"), "bank_payment": {"reference": payer[1].get("reference"), "amount_in_books": payer[1].get("amount"),
+                                                         "days_ago": payer[1].get("days_ago"),
+                                                         "amount_on_statement": _invoice_total(payer[0], payer[1].get("reference"))}}
+    return out
 
 
 def manifest_problems(m: Dict[str, Any]) -> List[str]:
@@ -143,6 +221,14 @@ class Suite:
         if problems:
             raise SuiteError("; ".join(problems), facts)
         self.state.mkdir(parents=True, exist_ok=True)
+        if cmd[1] == "deploy/apps/suite.sh up":
+            # every published port of this project gets one of this run's own loopback ports (another stack may use the defaults);
+            # suite.sh takes a setting named in .env.example from the environment on first up
+            ex = self.repo / "deploy" / "apps" / ".env.example"
+            names = re.findall(r"^([A-Z][A-Z0-9_]*_PORT)=", ex.read_text(encoding="utf-8"), re.M) if ex.is_file() else []
+            for i, n in enumerate(sorted(set(names))):
+                self.env[n] = str(self.port_base + i)
+            facts["ports"] = {n: self.env[n] for n in sorted(set(names))}
         t0 = time.time()
         log = self.out / "suite-bootstrap.log"
         with log.open("w", encoding="utf-8") as lf:
@@ -158,6 +244,13 @@ class Suite:
             raise SuiteError(f"the bootstrap ({cmd[1]}) wrote no suite manifest ({self.state / 'suite-manifest.json'} or a {{\"manifest\": path}} line)", facts)
         self.manifest_path = mp
         self.manifest = json.loads(mp.read_text(encoding="utf-8"))
+        if self.manifest.get("schema") == "aos.suite-manifest/v1":
+            facts["manifest_schema"] = "aos.suite-manifest/v1"
+            facts["core_status"] = {str(x.get("id")): x.get("status") for x in self.manifest.get("services") or [] if isinstance(x, dict) and x.get("kind") == "core"}
+            self.manifest = from_suite_manifest(self.manifest, self.repo / "deploy" / "apps" / "bootstrap" / "tenant.json")
+            missing = [f"seed.{c}.{k}" for c, d in self.manifest["seed"].items() for k, v in d.items() if v in (None, "")]
+            if missing:
+                facts["seed_missing"] = missing
         bad = manifest_problems(self.manifest)
         if bad:
             raise SuiteError("the suite manifest is incomplete: " + "; ".join(bad), facts)
@@ -175,9 +268,21 @@ class Suite:
             argv = [cmd[0][0], cmd[0][1], "down", *cmd[0][3:]]
             r = subprocess.run(argv, cwd=str(self.repo), env=self.env, capture_output=True, text=True, timeout=900)
             out["bootstrap_down_exit"] = r.returncode
-        r = subprocess.run(["docker", "compose", "-p", self.project, "down", "-v", "--remove-orphans"], cwd=str(self.repo / "deploy" / "apps"),
+        if cmd and cmd[1] == "deploy/apps/suite.sh up":
+            r = subprocess.run(["bash", str(self.repo / "deploy" / "apps" / "suite.sh"), "--project", self.project, "reset", "--yes"],
+                               cwd=str(self.repo), env=self.env, capture_output=True, text=True, timeout=900)
+            out["suite_reset_exit"] = r.returncode
+        r = subprocess.run(["docker", "compose", "-p", self.project, "down", "-v", "--remove-orphans"], cwd=str(self.out),
                            env=self.env, capture_output=True, text=True, timeout=900)
         out["compose_down_exit"] = r.returncode
+        lab = f"label=com.docker.compose.project={self.project}"     # whatever is still labelled with THIS project, and nothing else
+        ids = subprocess.run(["docker", "ps", "-aq", "--filter", lab], capture_output=True, text=True, env=self.env).stdout.split()
+        if ids:
+            subprocess.run(["docker", "rm", "-f", "-v", *ids], capture_output=True, text=True, env=self.env, timeout=300)
+        for kind in ("volume", "network"):
+            names = subprocess.run(["docker", kind, "ls", "-q", "--filter", lab], capture_output=True, text=True, env=self.env).stdout.split()
+            if names:
+                subprocess.run(["docker", kind, "rm", *names], capture_output=True, text=True, env=self.env, timeout=300)
         left = subprocess.run(["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={self.project}", "-q"], capture_output=True, text=True, env=self.env)
         out["containers_left"] = len(left.stdout.split())
         vols = subprocess.run(["docker", "volume", "ls", "--filter", f"label=com.docker.compose.project={self.project}", "-q"], capture_output=True, text=True, env=self.env)
