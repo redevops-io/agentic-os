@@ -122,6 +122,33 @@ After publishing, run the check of the published release and wait for it:
 gh workflow run published-artifacts-acceptance.yml --ref main -f release_tag=r0prime-vX.Y.Z
 ```
 
+**The integrated journey is a required gate.** A desktop candidate is not qualified until the integrated journey has passed on the
+frozen candidate. The Store build is not submitted until the journey has passed on it either. The journey goes from the installer to
+cross-app work:
+
+- installed from the installer;
+- the community suite started by the public bootstrap, with one synthetic tenant;
+- a real model connected in the UI;
+- the five apps and an MCP agent connected;
+- the four workflow templates run, approved and read back from the real applications, with a refused run and a repeated launch that
+  change nothing;
+- a restart;
+- the removal.
+
+It runs on three platforms:
+
+| Gate | Platform | Command |
+|---|---|---|
+| `integrated-journey-macos-dmg` | macOS, DMG | `journey.py --platform macos-dmg` |
+| `integrated-journey-macos-store` | macOS, the Store build as assembled for upload | `journey.py --platform macos-store` |
+| `integrated-journey-linux-deb` | Linux, deb | `run_linux_lima.sh` |
+
+`gate_retention.py --scope qualification` (and every later scope) requires each run's `journey.json`, with every step passed, a
+language model, and its `tested.json`. Each run goes in the manual evidence folder named after its gate. The Windows run on the signing
+VM follows the runbook in [`packaging/acceptance/integrated_journey/README.md`](../packaging/acceptance/integrated_journey/README.md);
+it does not block a release. The `integrated-journey` workflow runs the Linux journey nightly in CI. That run is a progress signal;
+the hand-run evidence is what qualifies a candidate.
+
 **Version identities.** The desktop app's version and its release tag are different numbers: app 0.1.4 is published under
 the tag `r0prime-v0.1.5` (app 0.1.1 under `v0.6.1`). Neither can be derived from the other. `deploy/compat/releases.json` is
 the machine-readable pairing: for each desktop release its app version, release tag, build commit, signed-manifest hash,

@@ -1,0 +1,358 @@
+"""The person's side of the integrated journey: a real browser (Playwright, Chromium) on the UI the installed app serves.
+
+Every step here clicks and types what a person would, finds controls by their accessible names and visible words (never by CSS internals
+where a name exists), takes a screenshot after each step, and records which of the known ways of doing it the build offered. When a
+control a step needs is not on the screen, the step fails naming the control it looked for and the screen it was on.
+
+The API is called only to READ what the screen claims (through the page's own session, as the existing UI gates do) and, for an agent,
+to learn what the app handed the person (the connect answer the screen also shows).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+
+class UiError(RuntimeError):
+    pass
+
+
+def _slug(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:80]
+
+
+#: the business applications' credential fields (app_connections.py) and the suite manifest's names for the same values
+FIELD_ALIASES = {"api_key": ("api_key",), "api_secret": ("api_secret",), "api_token": ("api_token", "api_access_token", "token"),
+                 "api_user": ("api_user", "username", "user"), "account_id": ("account_id",), "username": ("username", "user"), "password": ("password",)}
+
+
+class UI:
+    def __init__(self, evidence: Path, browser: str = "chromium", headless: bool = True):
+        from playwright.sync_api import sync_playwright  # noqa: PLC0415 - optional dependency, only for the UI steps
+        self.evidence = evidence
+        self.shots = evidence / "screens"
+        self.shots.mkdir(parents=True, exist_ok=True)
+        self._pw = sync_playwright().start()
+        self.browser = getattr(self._pw, browser).launch(headless=headless)
+        self.ctx = None
+        self.page = None
+        self.origin = ""
+        self.console_errors: List[str] = []
+        self.responses: List[Dict[str, Any]] = []
+        self.n = 0
+
+    # ── session ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+    def open(self, launch_url: str, origin: str) -> str:
+        if self.ctx is not None:
+            self.ctx.close()
+        self.ctx = self.browser.new_context(viewport={"width": 1360, "height": 900})
+        self.page = self.ctx.new_page()
+        self.origin = origin
+        self.page.on("console", lambda m: self.console_errors.append(m.text[:200]) if m.type == "error" else None)
+        self.page.on("pageerror", lambda e: self.console_errors.append("pageerror: " + str(e)[:200]))
+        self.page.goto(launch_url, wait_until="load")
+        self.page.wait_for_timeout(2500)
+        st = self.api("GET", "/api/desktop")
+        if st["status"] != 200:
+            raise UiError(f"the launch code did not open a session in the page (GET /api/desktop answered {st['status']})")
+        doc = st["json"] if isinstance(st["json"], dict) else {}
+        self.features = doc
+        return f"session opened in the page; the app offers: {sorted(k for k, v in doc.items() if v is True)}"
+
+    def api(self, method: str, route: str, body: Any = None) -> Dict[str, Any]:
+        return self.page.evaluate("""async ([m, r, b]) => { const x = await fetch(r, { method: m, headers: { 'content-type': 'application/json' },
+            body: b === null ? undefined : JSON.stringify(b) }); let j = null; try { j = await x.json(); } catch (e) { } return { status: x.status, json: j }; }""",
+                                  [method, route, body])
+
+    def shot(self, label: str) -> str:
+        self.n += 1
+        p = self.shots / f"{self.n:03d}-{_slug(label)}.png"
+        try:
+            self.page.screenshot(path=str(p), full_page=True)
+        except Exception:  # noqa: BLE001 - a screenshot never fails a step
+            return ""
+        return str(p)
+
+    def go(self, section: str) -> None:
+        self.page.goto(f"{self.origin}/#/{section}", wait_until="load")
+        self.page.wait_for_timeout(1500)
+
+    def open_tab(self, name: str) -> bool:
+        for loc in (self.page.get_by_role("tab", name=name), self.page.get_by_role("button", name=name), self.page.get_by_role("link", name=name),
+                    self.page.get_by_text(name, exact=True)):
+            if self._visible(loc, 1200):
+                loc.first.click()
+                self.page.wait_for_timeout(800)
+                return True
+        return False
+
+    def _visible(self, locator, timeout: int = 2500) -> bool:
+        try:
+            locator.first.wait_for(state="visible", timeout=timeout)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _button(self, names: List[str], scope=None):
+        root = scope or self.page
+        for n in names:
+            loc = root.get_by_role("button", name=re.compile(n, re.I))
+            if self._visible(loc, 1500):
+                return loc.first, n
+        return None, None
+
+    def wait_text(self, pattern: str, timeout_s: float = 30, scope=None) -> Optional[str]:
+        rx = re.compile(pattern, re.I)
+        root = scope or self.page
+        deadline = time.time() + timeout_s
+        while time.time() < deadline:
+            txt = root.inner_text("body") if scope is None else root.inner_text()
+            m = rx.search(txt)
+            if m:
+                return m.group(0)
+            self.page.wait_for_timeout(500)
+        return None
+
+    # ── model ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+    def connect_model(self, url: str, model: str) -> Dict[str, Any]:
+        """Connect a generic OpenAI-compatible endpoint through the screens. Tries the unified Model view first (base URL + model + key,
+        "Connect"/"Connect & verify"), then the authorization form of Settings > Models. Returns what was done and seen."""
+        out: Dict[str, Any] = {"tried": []}
+        # 1. a unified model connection (Settings > Models or a Model view) with a base URL and a model field and a connect button
+        for section, tab in (("settings", "Models"), ("context", "Where your words may go")):
+            self.go(section)
+            if tab:
+                self.open_tab(tab)
+            base = self.page.get_by_label(re.compile(r"^(base url|endpoint|server address|address)", re.I))
+            connect, cname = self._button([r"^connect( & verify| and verify)?$", r"^connect model$"])
+            if self._visible(base) and connect is not None:
+                out["tried"].append(f"{section}: unified connect form")
+                base.first.fill(url)
+                m = self.page.get_by_label(re.compile(r"^model", re.I))
+                if self._visible(m):
+                    m.first.fill(model)
+                connect.click()
+                out["way"] = f"{section}: '{cname}'"
+                break
+            form = self.page.get_by_role("form", name=re.compile("authorize a model address", re.I))
+            if self._visible(form):
+                out["tried"].append(f"{section}: Authorize a model address")
+                form.get_by_label(re.compile(r"^address", re.I)).first.fill(url)
+                form.get_by_label(re.compile(r"^model name", re.I)).first.fill(model)
+                boxes = form.locator("fieldset input[type=checkbox]")
+                for i in range(boxes.count()):
+                    if not boxes.nth(i).is_checked():
+                        boxes.nth(i).check()
+                form.get_by_role("button", name=re.compile(r"^authorize$", re.I)).first.click()
+                out["way"] = f"{section}: Authorize a model address (all content kinds)"
+                break
+            out["tried"].append(f"{section}: no model connection form")
+        if "way" not in out:
+            raise UiError("no screen offers to connect a model: " + "; ".join(out["tried"]))
+        self.page.wait_for_timeout(2500)
+        out["shot_connected"] = self.shot("model connected")
+        # a test through the screen, when it offers one
+        test = self.page.get_by_role("button", name=re.compile(r"^(test|check)( " + re.escape(url) + r")?", re.I))
+        if self._visible(test, 4000):
+            test.first.click()
+            out["test_words"] = self.wait_text(r"(answered|working|connected|reached|ok\b|did not answer|failed|could not)[^\n]{0,120}", 120)
+            out["shot_tested"] = self.shot("model tested")
+        else:
+            out["test_words"] = None
+        eg = self.api("GET", "/api/model-egress")
+        out["egress_status"] = eg["status"]
+        if isinstance(eg["json"], dict):
+            eps = eg["json"].get("endpoints") or []
+            out["endpoints"] = [{k: e.get(k) for k in ("id", "url", "model", "categories", "serves_questions", "in_use")} for e in eps]
+            out["serving"] = eg["json"].get("serving")
+        return out
+
+    def ask_sidekick(self, question: str, wait_s: float = 180) -> Dict[str, Any]:
+        box = self.page.get_by_label("Ask Sidekick")
+        if not self._visible(box, 5000):
+            self.go("today")
+            if not self._visible(box, 5000):
+                raise UiError("no 'Ask Sidekick' box on the screen")
+        before = self.page.locator(".msg.sk").count()
+        box.first.fill(question)
+        box.first.press("Enter")
+        deadline = time.time() + wait_s
+        while time.time() < deadline and self.page.locator(".msg.sk").count() <= before:
+            self.page.wait_for_timeout(500)
+        self.page.wait_for_timeout(800)
+        n = self.page.locator(".msg.sk").count()
+        text = self.page.locator(".msg.sk").last.inner_text() if n > before else ""
+        return {"answered": n > before, "answer_chars": len(text), "shot": self.shot("sidekick answer")}
+
+    # ── apps ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+    def business_apps(self) -> Dict[str, Dict[str, Any]]:
+        r = self.api("GET", "/api/apps/connect-info")
+        if r["status"] != 200 or not isinstance(r["json"], dict):
+            raise UiError(f"GET /api/apps/connect-info answered {r['status']}")
+        return {a["provider"]: a for a in r["json"].get("business_apps") or [] if isinstance(a, dict) and a.get("provider")}
+
+    def connect_app(self, provider: str, display: str, cfg: Dict[str, Any], read_secret) -> Dict[str, Any]:
+        """Connections > Apps: open the app's card, fill its fields from the suite manifest, Connect & verify; return what the screen said."""
+        self.go("apps")
+        avail = self.page.get_by_role("tab", name=re.compile("^available$", re.I))
+        if self._visible(avail):
+            avail.first.click()
+            self.page.wait_for_timeout(600)
+        card = self.page.locator(".card, article, li").filter(has_text=re.compile(re.escape(display), re.I))
+        if not self._visible(card, 4000):
+            raise UiError(f"no card for {display} on Connections > Apps")
+        card = card.first
+        opener = card.get_by_role("button", name=re.compile(r"^connect$", re.I))
+        if self._visible(opener, 1500):
+            opener.first.click()
+            self.page.wait_for_timeout(400)
+        filled = []
+        inputs = card.locator("input")
+        for i in range(inputs.count()):
+            el = inputs.nth(i)
+            name = (el.get_attribute("name") or el.get_attribute("id") or "").rsplit("-", 1)[-1]
+            label = (el.get_attribute("aria-label") or "").lower()
+            key = name if name in FIELD_ALIASES or name == "base_url" else next(
+                (k for k in FIELD_ALIASES if k.replace("_", " ") in label), "base_url" if ("address" in label or "url" in label) else "")
+            if not key:
+                continue
+            if key == "base_url":
+                value = str(cfg.get("base_url") or "")
+            else:
+                value = next((read_secret(cfg.get("credentials") or {}, a) for a in FIELD_ALIASES[key] if read_secret(cfg.get("credentials") or {}, a)), "")
+                if not value and key == "account_id":
+                    value = str(cfg.get("account_id") or "")
+            if value:
+                el.fill(str(value))
+                filled.append(key)
+        submit = card.get_by_role("button", name=re.compile(r"connect (&|and) verify", re.I))
+        if not self._visible(submit, 2000):
+            raise UiError(f"{display}: no 'Connect & verify' button on its card")
+        submit.first.click()
+        said = self.wait_text(r"(Connected to [^\n]{0,80}|could not[^\n]{0,160}|refused[^\n]{0,160}|not (checked|saved)[^\n]{0,160}|failed[^\n]{0,160})", 60)
+        return {"filled": filled, "said": said, "shot": self.shot(f"connect {provider}")}
+
+    # ── agent ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+    def connect_agent(self, name: str, secret_out: Path) -> Dict[str, Any]:
+        """Connections > Agents: the connect form; the connect answer (which the screen shows once) is kept in a 0600 file for the MCP
+        client, never in evidence."""
+        self.go("agents")
+        form_name = self.page.get_by_label(re.compile(r"^name", re.I))
+        if not self._visible(form_name, 5000):
+            raise UiError("no agent connect form (Name) on Connections > Agents")
+        form_name.first.fill(name)
+        # the grants it may use: the read-only ones (what the MCP read tool needs), else the first offered
+        grants = self.page.locator("label.grant").filter(has=self.page.locator("input[type=checkbox]"))
+        ticked = []
+        for i in range(grants.count()):
+            g = grants.nth(i)
+            if re.search(r"\.read\b", g.inner_text()):
+                box = g.locator("input[type=checkbox]")
+                if not box.is_checked():
+                    box.check()
+                ticked.append(g.inner_text().split()[0])
+        if not ticked and grants.count():
+            grants.first.locator("input[type=checkbox]").check()
+            ticked.append(grants.first.inner_text().split()[0])
+        captured: Dict[str, Any] = {}
+
+        def grab(resp):
+            if resp.request.method == "POST" and resp.url.split("?")[0].endswith("/api/local-agents"):
+                try:
+                    captured["doc"] = resp.json()
+                    captured["status"] = resp.status
+                except Exception:  # noqa: BLE001
+                    captured["status"] = resp.status
+        self.page.on("response", grab)
+        btn, _ = self._button([r"^connect$"])
+        if btn is None:
+            raise UiError("no Connect button in the agent form")
+        btn.click()
+        deadline = time.time() + 30
+        while time.time() < deadline and "status" not in captured:
+            self.page.wait_for_timeout(300)
+        self.page.remove_listener("response", grab)
+        shot = self.shot("agent connected")
+        if captured.get("status") != 200 or not isinstance(captured.get("doc"), dict):
+            raise UiError(f"connecting the agent answered {captured.get('status')}")
+        doc = captured["doc"]
+        fd = os.open(secret_out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(doc, f)
+        server = doc.get("mcp_server") or {}
+        return {"agent_id": (doc.get("agent") or {}).get("id"), "mcp_command": Path(str(server.get("command", ""))).name, "grants": ticked,
+                "token_shown_once": bool(doc.get("token_shown_once")), "shot": shot}
+
+    # ── workflow templates and approvals ────────────────────────────────────────────────────────────────────────────────────────
+    def launch_template(self, tpl: Dict[str, Any]) -> Dict[str, Any]:
+        """Automations > Workflows (or a templates screen): find the template by its title, start it."""
+        tried = []
+        for section in ("workflows", "missions", "today"):
+            self.go(section)
+            for title in tpl["match"]:
+                card = self.page.locator("[data-template-id='%s'], .card, article, li, tr" % tpl["id"]).filter(has_text=re.compile(re.escape(title), re.I))
+                if self._visible(card, 1500):
+                    btn, bname = self._button([r"^(run|launch|start)( now| template| workflow)?$", r"^use (this )?template$"], scope=card.first)
+                    if btn is None:
+                        tried.append(f"{section}: '{title}' shown without a run/launch button")
+                        continue
+                    btn.click()
+                    self.page.wait_for_timeout(1500)
+                    confirm, _ = self._button([r"^(run|launch|start|confirm)$"])
+                    if confirm is not None:
+                        confirm.click()
+                        self.page.wait_for_timeout(1500)
+                    return {"where": section, "title": title, "button": bname, "shot": self.shot(f"launched {tpl['id']}")}
+            tried.append(f"{section}: no '{tpl['title']}'")
+        raise UiError("the template cannot be launched from the UI: " + "; ".join(tried))
+
+    def waiting_approvals(self) -> List[Dict[str, Any]]:
+        r = self.api("GET", "/api/approvals")
+        if r["status"] != 200 or not isinstance(r["json"], dict):
+            raise UiError(f"GET /api/approvals answered {r['status']}")
+        return [w for w in r["json"].get("waiting") or [] if isinstance(w, dict)]
+
+    def decide(self, match: List[str], decision: str, known_ids: List[str]) -> Dict[str, Any]:
+        """Approvals: open the NEW waiting card (not in known_ids) whose title matches the template, press Approve or Reject."""
+        deadline = time.time() + 180
+        fresh: List[Dict[str, Any]] = []
+        while time.time() < deadline:
+            fresh = [w for w in self.waiting_approvals() if str(w.get("id")) not in known_ids]
+            if fresh:
+                break
+            time.sleep(2)
+        if not fresh:
+            raise UiError("no approval waits for the run within 180 s")
+        rx = re.compile("|".join(re.escape(m) for m in match), re.I)
+        mine = [w for w in fresh if rx.search(json.dumps(w))] or fresh
+        target = mine[0]
+        self.go("approvals")
+        review = self.page.get_by_role("button", name=re.compile(r"^review: ", re.I)).filter(has_text=re.compile(r"review", re.I))
+        title = str(target.get("title") or "")
+        btn = self.page.get_by_role("button", name=re.compile(r"^review: " + re.escape(title[:60]), re.I)) if title else review
+        if not self._visible(btn, 5000):
+            raise UiError(f"the approval '{title[:60]}' is not on the Approvals screen")
+        btn.first.click()
+        self.page.wait_for_timeout(1200)
+        before_shot = self.shot(f"approval {decision} before")
+        label = {"approve": r"^approve$", "reject": r"^reject$"}[decision]
+        act = self.page.get_by_role("button", name=re.compile(label, re.I))
+        if not self._visible(act, 4000):
+            raise UiError(f"no {decision.title()} button on the approval")
+        if not act.first.is_enabled():
+            raise UiError(f"the {decision.title()} button is disabled on the approval (an attestation or a second person may be required)")
+        act.first.click()
+        self.page.wait_for_timeout(2500)
+        return {"approval_id": target.get("id"), "title": title[:120], "decision": decision, "shot_before": before_shot, "shot_after": self.shot(f"approval {decision} after")}
+
+    def close(self) -> None:
+        try:
+            if self.ctx is not None:
+                self.ctx.close()
+            self.browser.close()
+        finally:
+            self._pw.stop()

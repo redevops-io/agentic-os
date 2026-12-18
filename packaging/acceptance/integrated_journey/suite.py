@@ -1,0 +1,195 @@
+"""Start, find and stop the community suite (deploy/apps, profile ``workflows``) with the PUBLIC bootstrap, for the integrated journey.
+
+What the journey needs from the bootstrap (the contract; the bootstrap's own pull request is where it is met):
+
+  * a command in ``deploy/apps`` that, for one compose project name, generates the secrets, starts the ``workflows`` profile, waits until
+    every core is healthy, creates the API credentials and seeds ONE synthetic tenant across the cores. The journey looks for, in order:
+    ``--suite-cmd`` (given), ``deploy/apps/bootstrap.py``, ``deploy/apps/bootstrap.sh`` (``bootstrap.ps1`` on Windows), a ``bootstrap``
+    target in ``deploy/apps/Makefile``. It passes ``--profile workflows --project <name> --state-dir <dir>`` and the same as environment
+    variables (``SUITE_PROFILE``, ``COMPOSE_PROJECT_NAME``, ``SUITE_STATE_DIR``) plus ``SUITE_PORT_BASE``, a free range of loopback ports
+    it may use, so the run never collides with another stack on the machine;
+  * a manifest, ``<state-dir>/suite-manifest.json`` (or a path printed as ``{"manifest": "<path>"}`` on the last line of stdout), with,
+    per core, ``base_url`` (loopback) and ``credentials`` (values or ``*_file`` paths), and ``seed`` (the synthetic tenant's ids the
+    templates act on: see templates.json for the keys each template reads);
+  * ``down`` with the same arguments, removing that project's containers and volumes and nothing else. Without it the journey runs
+    ``docker compose -p <name> down -v`` for its own project.
+
+Nothing here reads a credential's value except to pass it to the application it belongs to (cores.py); nothing is printed.
+"""
+from __future__ import annotations
+
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from cores import REQUIRED_CORES
+
+PROFILE = "workflows"
+#: words that mark a private image (the public suite starts none; the bootstrap's own CI check is the authority, this is a second look)
+PRIVATE_MARKERS = ("enterprise", "/staged-", "private")
+
+
+class SuiteError(RuntimeError):
+    def __init__(self, message: str, facts: Optional[Dict[str, Any]] = None):
+        super().__init__(message)
+        self.facts = facts or {}
+
+
+def compose_file(repo: Path) -> Path:
+    return repo / "deploy" / "apps" / "compose.yml"
+
+
+def bootstrap_command(repo: Path, explicit: str, project: str, state: Path) -> Optional[Tuple[List[str], str]]:
+    """(argv, how it was found) or None."""
+    d = repo / "deploy" / "apps"
+    args = ["--profile", PROFILE, "--project", project, "--state-dir", str(state)]
+    if explicit:
+        return (["/bin/sh", "-c", explicit.format(project=project, state=state, profile=PROFILE)] if os.name != "nt"
+                else ["cmd", "/c", explicit.format(project=project, state=state, profile=PROFILE)]), "given with --suite-cmd"
+    if (d / "bootstrap.py").is_file():
+        return [shutil.which("python3") or "python3", str(d / "bootstrap.py"), "up", *args], "deploy/apps/bootstrap.py"
+    if os.name == "nt" and (d / "bootstrap.ps1").is_file():
+        return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(d / "bootstrap.ps1"), *args], "deploy/apps/bootstrap.ps1"
+    if (d / "bootstrap.sh").is_file():
+        return ["bash", str(d / "bootstrap.sh"), *args], "deploy/apps/bootstrap.sh"
+    mk = d / "Makefile"
+    if mk.is_file() and re.search(r"^bootstrap:", mk.read_text(encoding="utf-8"), re.M):
+        return ["make", "-C", str(d), "bootstrap", f"PROFILE={PROFILE}", f"COMPOSE_PROJECT_NAME={project}", f"STATE_DIR={state}"], "deploy/apps/Makefile bootstrap"
+    return None
+
+
+def compose_facts(repo: Path, env: Dict[str, str]) -> Dict[str, Any]:
+    """Which profiles compose.yml declares and which images the workflows profile would start (docker compose config)."""
+    f = compose_file(repo)
+    out: Dict[str, Any] = {"compose_file": str(f), "exists": f.is_file()}
+    if not f.is_file():
+        return out
+    r = subprocess.run(["docker", "compose", "-f", str(f), "config", "--profiles"], capture_output=True, text=True, env=env, timeout=120)
+    out["profiles"] = sorted(set(r.stdout.split())) if r.returncode == 0 else []
+    if r.returncode != 0:
+        out["config_error"] = (r.stderr or r.stdout).strip()[-400:]
+    if PROFILE in out.get("profiles", []):
+        r2 = subprocess.run(["docker", "compose", "-f", str(f), "--profile", PROFILE, "config", "--format", "json"], capture_output=True, text=True, env=env, timeout=120)
+        if r2.returncode == 0:
+            services = (json.loads(r2.stdout).get("services") or {})
+            out["services"] = sorted(services)
+            out["images"] = sorted({str(s.get("image", "")) for s in services.values() if s.get("image")})
+            out["built_locally"] = sorted(k for k, s in services.items() if s.get("build") and not s.get("image"))
+            out["private_images"] = [i for i in out["images"] if any(m in i.lower() for m in PRIVATE_MARKERS)]
+    return out
+
+
+def find_manifest(state: Path, stdout: str) -> Optional[Path]:
+    for line in reversed([l for l in stdout.splitlines() if l.strip()][-5:]):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d.get("manifest") and Path(d["manifest"]).is_file():
+            return Path(d["manifest"])
+    p = state / "suite-manifest.json"
+    return p if p.is_file() else None
+
+
+def manifest_problems(m: Dict[str, Any]) -> List[str]:
+    out = []
+    apps = m.get("apps") or {}
+    for core in REQUIRED_CORES:
+        a = apps.get(core)
+        if not isinstance(a, dict):
+            out.append(f"no {core} in apps")
+            continue
+        if not str(a.get("base_url", "")).startswith(("http://127.0.0.1:", "http://localhost:")):
+            out.append(f"{core}.base_url is not a loopback address")
+        if not isinstance(a.get("credentials"), dict) or not a["credentials"]:
+            out.append(f"{core} has no credentials")
+    if not isinstance(m.get("seed"), dict) or not m["seed"]:
+        out.append("no seed (the synthetic tenant's ids)")
+    return out
+
+
+class Suite:
+    def __init__(self, repo: Path, out: Path, project: str, port_base: int, explicit_cmd: str = "", env: Optional[Dict[str, str]] = None):
+        if not re.fullmatch(r"isuite-[a-z0-9-]{1,40}", project):
+            raise SuiteError("the compose project must be a unique isuite-* name (never another stack's)")
+        self.repo, self.out, self.project, self.port_base, self.explicit = repo, out, project, port_base, explicit_cmd
+        self.state = out / "suite-state"
+        self.env = dict(env or {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "LANG")})
+        self.env.update({"COMPOSE_PROJECT_NAME": project, "SUITE_PROFILE": PROFILE, "SUITE_STATE_DIR": str(self.state), "SUITE_PORT_BASE": str(port_base)})
+        self.manifest_path: Optional[Path] = None
+        self.manifest: Dict[str, Any] = {}
+        self.how = ""
+        self.started = False
+
+    def up(self, timeout: int = 3600) -> Dict[str, Any]:
+        facts = compose_facts(self.repo, self.env)
+        cmd = bootstrap_command(self.repo, self.explicit, self.project, self.state)
+        facts["bootstrap"] = cmd[1] if cmd else None
+        problems = []
+        if not facts.get("exists"):
+            problems.append("deploy/apps/compose.yml does not exist")
+        elif PROFILE not in facts.get("profiles", []):
+            problems.append(f"deploy/apps/compose.yml has no '{PROFILE}' profile (profiles: {', '.join(facts.get('profiles') or []) or 'none'})")
+        if facts.get("private_images"):
+            problems.append(f"the {PROFILE} profile starts private images: {facts['private_images']}")
+        if cmd is None:
+            problems.append("no public bootstrap command (deploy/apps/bootstrap.py|.sh|.ps1 or a Makefile 'bootstrap' target)")
+        if problems:
+            raise SuiteError("; ".join(problems), facts)
+        self.state.mkdir(parents=True, exist_ok=True)
+        t0 = time.time()
+        log = self.out / "suite-bootstrap.log"
+        with log.open("w", encoding="utf-8") as lf:
+            self.started = True
+            r = subprocess.run(cmd[0], cwd=str(self.repo), env=self.env, stdout=subprocess.PIPE, stderr=lf, text=True, timeout=timeout)
+            lf.write("\n--- stdout ---\n" + r.stdout)
+        facts["bootstrap_seconds"] = round(time.time() - t0, 1)
+        facts["bootstrap_exit"] = r.returncode
+        if r.returncode != 0:
+            raise SuiteError(f"the bootstrap ({cmd[1]}) exited {r.returncode} after {facts['bootstrap_seconds']} s (log: {log})", facts)
+        mp = find_manifest(self.state, r.stdout)
+        if mp is None:
+            raise SuiteError(f"the bootstrap ({cmd[1]}) wrote no suite manifest ({self.state / 'suite-manifest.json'} or a {{\"manifest\": path}} line)", facts)
+        self.manifest_path = mp
+        self.manifest = json.loads(mp.read_text(encoding="utf-8"))
+        bad = manifest_problems(self.manifest)
+        if bad:
+            raise SuiteError("the suite manifest is incomplete: " + "; ".join(bad), facts)
+        facts["manifest"] = str(mp)
+        facts["cores"] = sorted((self.manifest.get("apps") or {}).keys())
+        return facts
+
+    def down(self) -> Dict[str, Any]:
+        """Remove THIS project only. Returns what was done."""
+        if not self.started:
+            return {"done": "nothing was started"}
+        cmd = bootstrap_command(self.repo, "", self.project, self.state)
+        out: Dict[str, Any] = {}
+        if cmd and cmd[1] in ("deploy/apps/bootstrap.py",):
+            argv = [cmd[0][0], cmd[0][1], "down", *cmd[0][3:]]
+            r = subprocess.run(argv, cwd=str(self.repo), env=self.env, capture_output=True, text=True, timeout=900)
+            out["bootstrap_down_exit"] = r.returncode
+        r = subprocess.run(["docker", "compose", "-p", self.project, "down", "-v", "--remove-orphans"], cwd=str(self.repo / "deploy" / "apps"),
+                           env=self.env, capture_output=True, text=True, timeout=900)
+        out["compose_down_exit"] = r.returncode
+        left = subprocess.run(["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={self.project}", "-q"], capture_output=True, text=True, env=self.env)
+        out["containers_left"] = len(left.stdout.split())
+        vols = subprocess.run(["docker", "volume", "ls", "--filter", f"label=com.docker.compose.project={self.project}", "-q"], capture_output=True, text=True, env=self.env)
+        out["volumes_left"] = len(vols.stdout.split())
+        return out
+
+
+def docker_available(env: Dict[str, str]) -> str:
+    try:
+        r = subprocess.run(["docker", "info", "--format", "{{.ServerVersion}} {{.OSType}}/{{.Architecture}}"], capture_output=True, text=True, env=env, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise SuiteError(f"docker is not available: {type(e).__name__}") from None
+    if r.returncode != 0:
+        raise SuiteError("docker is not running: " + (r.stderr.strip()[-200:]))
+    return r.stdout.strip() + f" on {platform.system()}"

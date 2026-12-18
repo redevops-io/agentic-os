@@ -1,0 +1,125 @@
+# Integrated journey (release gate)
+
+From the installer to cross-app work, on the installed product build. The journey uses real application services with synthetic
+business data and a real OpenAI-compatible model server. A person's actions are performed in the app's UI, in a real browser.
+Nothing in it is a mock of an integration. A desktop release (and the Store build) is not qualified until this journey passes on
+macOS (DMG), the macOS Store build and Linux (deb). These are the `integrated-journey-*` gates in
+[`required_gates.json`](../required_gates.json).
+
+## Where it lives and why
+
+It lives here, beside the other acceptance gates, because:
+
+- `gate_retention.py` judges every registered gate from a script in this repository.
+- The harness must be public, like the product it qualifies.
+- It must run from a checkout of the candidate commit: the suite it starts is that commit's `deploy/apps`.
+
+The UI is driven with Playwright, step by step, with deterministic locators (accessible names, visible words). There is no LLM-driven
+browser agent, so a step's result does not depend on a model's judgement or a paid service.
+
+## One command per platform
+
+| Platform | Command |
+|---|---|
+| macOS, desktop DMG | `python3 packaging/acceptance/integrated_journey/journey.py --platform macos-dmg --installer <app.dmg> --out <new dir>` |
+| macOS, Store build | `python3 packaging/acceptance/integrated_journey/journey.py --platform macos-store --installer "<rAIls Apps.app>" --out <new dir>` |
+| Linux, deb (Lima VM on a Mac) | `packaging/acceptance/integrated_journey/run_linux_lima.sh --deb <app_arm64.deb> --out <new dir> [--vm NAME]` |
+| Linux, snap | `run_linux_lima.sh --snap <app.snap> --out <new dir>` |
+| Linux, CI | `.github/workflows/integrated-journey.yml` (nightly and by hand; amd64 deb of a native-packaging run) |
+| Windows (signing VM) | `pwsh -File packaging/acceptance/integrated_journey/run_windows.ps1 -Installer <setup.exe or .msi> -Out <new dir> -ModelGguf <file.gguf>` |
+
+What the macOS commands need:
+
+- Python 3.10 or later with `playwright` and its Chromium.
+- Docker.
+- A free disk for the suite's images.
+
+Run them under `env -i` with a short allowlist (`PATH`, `HOME`, `LANG`, `TMPDIR`, `PLAYWRIGHT_BROWSERS_PATH`). The app runs with a scratch
+`HOME` and a null keyring, so the login Keychain is never touched. The Store build runs sandboxed as a copy under a scratch bundle id
+(`io.redevops.sandboxspike.isuitef`), never under the real app's container.
+
+### The model
+
+`--model-server auto` (the default) picks the first of these that is available:
+
+1. **`mlx`**: a small instruct model already on this computer (Qwen2.5-0.5B-Instruct in the Hugging Face cache), served by
+   `mlx_lm.server`. macOS on Apple silicon only.
+2. **`llama`**: `llama-server` with a `.gguf` file you name in `--model-path`.
+3. **`builtin`**: a minimal OpenAI-compatible server. It speaks real HTTP and returns deterministic text, but it is not a language
+   model. The gates refuse a run on it (`model_server.is_language_model` must be true).
+
+Other options:
+
+- **`url`**: use a model server someone else started on this machine's loopback. `run_linux_lima.sh` uses it to forward the Mac's MLX
+  server into the VM.
+- Nothing is ever downloaded by the journey itself. The CI workflow downloads a 400 MB GGUF.
+
+Every call the app makes to the model passes through a recording front (`model/calls.jsonl`). The front records:
+
+- the path and the status;
+- the tokens and the finish reason;
+- the request and response sizes, with their sha256.
+
+The words themselves are not recorded.
+
+### The suite
+
+`suite-up` runs the public bootstrap in `deploy/apps` with the `workflows` profile, under a compose project of this run only
+(`isuite-f-<n>`). `cleanup` removes exactly that project. `--suite-manifest FILE` uses a suite that someone else started; that run
+does not remove it. The contract the bootstrap meets is in [`suite.py`](suite.py):
+
+- the command and its arguments;
+- `SUITE_PORT_BASE`;
+- `<state-dir>/suite-manifest.json`, with per core `base_url` (loopback) and `credentials`, plus `seed`.
+
+The effects each workflow template must have are in [`templates.json`](templates.json). That file is the contract with the templates:
+
+- each effect is a count read from the application's own API;
+- the count must rise by exactly `delta` after approval;
+- it must not change before approval, after a refusal, or on a repeated launch.
+
+## The result
+
+`<out>/journey.json` (`redevops.integrated-journey/1`) holds one row per step with:
+
+- `id`, `status` (`pass` or `fail`) and `seconds`;
+- `detail`;
+- `evidence` (paths relative to `<out>`, including screenshots under `screens/`);
+- `workstream`;
+- `blocked_by`, when a step could not run because a step it needs failed. Such a step is recorded as `fail`, never as `pass`.
+
+The file also holds:
+
+- the installer and sidecar sha256;
+- the model server facts;
+- the suite facts;
+- `summary`, `verdict`, and the first failures grouped by workstream.
+
+`<out>/tested.json` names the installer for `gate_retention.py`. `status.py <out> [<out> ...]` prints a step-by-platform table.
+The process exits 0 only when every step passed.
+
+## Windows runbook (signing VM, Docker Desktop)
+
+Windows runs the same journey. It does not block a release.
+
+1. On the VM, install or check the following:
+   - Docker Desktop, set to Linux containers. Give it at least 16 GB of memory.
+   - Git and Python 3.12.
+   - `python -m pip install playwright==1.56.0`, then `python -m playwright install chromium`.
+   - `llama-server.exe` (a llama.cpp release for Windows), on `PATH`.
+   - The model file, `qwen2.5-0.5b-instruct-q4_k_m.gguf`, copied to the VM.
+2. Check out the candidate commit of this repository. Copy the unsigned candidate installer (`.exe` or `.msi`) to the VM.
+3. Run the following from the checkout. Use a new `-Out` directory for every run:
+
+   ```powershell
+   pwsh -File packaging/acceptance/integrated_journey/run_windows.ps1 -Installer C:\candidate\setup.exe -Out C:\journey\run1 -ModelGguf C:\models\qwen2.5-0.5b-instruct-q4_k_m.gguf
+   ```
+
+   The script checks its prerequisites first and stops (exit 2) naming the ones that are missing.
+4. Copy `C:\journey\run1` back next to the other platforms' evidence. `status.py` adds the run to the table.
+
+What differs on Windows:
+
+- The installer runs silently (`/S`, or `msiexec /qn`) and is removed with its own uninstaller.
+- The app's sidecar is the installed `redevops-sidecar.exe`.
+- The suite needs `deploy/apps/bootstrap.ps1`, or a bootstrap that runs under Docker Desktop.

@@ -46,7 +46,8 @@ FLOOR_CANDIDATE = {"native-check", "dashboards", "data-seed", "data-kept", "stat
 FLOOR_MANUAL = {"independent-blackbox", "realmodel-public", "realmodel-pack", "realmodel-pack2", "realmodel-pack3", "model-pending-real", "mcp-installed", "native-approval-rehearsal",
                 "native-approval-person", "macos-launcher-window-person", "gate-s-automatic", "gate-s-s6-person", "published-artifacts-acceptance", "privacy-scan",
                 "appimage-window-close-person-amd64", "appimage-window-close-person-arm64",
-                "windows-signed-qualification", "windows-signing-link", "windows-signed-uninstaller", "windows-signed-acceptance", "windows-nsis-script-person"}
+                "windows-signed-qualification", "windows-signing-link", "windows-signed-uninstaller", "windows-signed-acceptance", "windows-nsis-script-person",
+                "integrated-journey-macos-dmg", "integrated-journey-macos-store", "integrated-journey-linux-deb"}
 
 
 ARTIFACTS = {v: hashlib.sha256(("unsigned " + v).encode()).hexdigest() for v in MANIFEST["variants"]}       # the frozen unsigned candidate's installers

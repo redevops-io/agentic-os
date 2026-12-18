@@ -1,0 +1,62 @@
+{
+ "schema": "redevops.journey-templates/1",
+ "about": "The four cross-app workflow templates the integrated journey launches from the UI, and what each must change in the REAL applications after a person approves it. Each effect is a count read from the application's own API (cores.py); after approval it must have grown by exactly `delta`, before approval and after a refusal it must not have changed, and a repeated launch must not grow it again. `any_of` means one effect may land in any of the listed places, and the SUM of the growth over them is what must equal `delta` (one follow-up sent, by whichever channel). `$seed.x.y` is read from the suite manifest the public bootstrap writes. This file is the contract between the journey and the templates: the templates' pull request confirms or amends it, never the gate's run.",
+ "templates": [
+  {
+   "id": "lead-to-followup",
+   "title": "Lead to follow-up",
+   "match": ["Lead to follow-up", "Lead follow-up"],
+   "approver": "same-person",
+   "cores": ["twenty", "listmonk", "chatwoot"],
+   "effects": [
+    {"id": "crm-note-on-lead", "core": "twenty", "probe": "notes_for_person", "args": ["$seed.twenty.lead_person_id"], "delta": 1},
+    {"id": "follow-up-sent", "delta": 1, "any_of": [
+     {"id": "follow-up-mail", "core": "mail", "probe": "messages_to", "args": ["$seed.twenty.lead_email"]},
+     {"id": "follow-up-chat", "core": "chatwoot", "probe": "outgoing_messages", "args": ["$seed.chatwoot.lead_conversation_id"]}
+    ]}
+   ]
+  },
+  {
+   "id": "overdue-invoice-recovery",
+   "title": "Overdue invoice recovery",
+   "match": ["Overdue invoice recovery", "Overdue invoice"],
+   "approver": "same-person",
+   "cores": ["lago", "erpnext", "twenty", "chatwoot"],
+   "effects": [
+    {"id": "reminder-sent", "delta": 1, "any_of": [
+     {"id": "reminder-mail", "core": "mail", "probe": "messages_to", "args": ["$seed.erpnext.overdue_customer_email"]},
+     {"id": "reminder-chat", "core": "chatwoot", "probe": "outgoing_messages", "args": ["$seed.chatwoot.overdue_customer_conversation_id"]}
+    ]},
+    {"id": "erp-comment-on-invoice", "core": "erpnext", "probe": "comments_on", "args": ["Sales Invoice", "$seed.erpnext.overdue_invoice"], "delta": 1}
+   ]
+  },
+  {
+   "id": "support-escalation",
+   "title": "Support escalation",
+   "match": ["Support escalation"],
+   "approver": "same-person",
+   "cores": ["chatwoot", "twenty", "erpnext"],
+   "effects": [
+    {"id": "private-note-on-ticket", "core": "chatwoot", "probe": "private_notes", "args": ["$seed.chatwoot.urgent_conversation_id"], "delta": 1},
+    {"id": "crm-task-on-account", "core": "twenty", "probe": "tasks_for_company", "args": ["$seed.twenty.escalation_company_id"], "delta": 1},
+    {"id": "draft-proposal-in-erp", "delta": 1, "any_of": [
+     {"id": "draft-purchase-order", "core": "erpnext", "probe": "docs", "args": ["Purchase Order", [["docstatus", "=", 0], ["supplier", "=", "$seed.erpnext.escalation_supplier"]]]},
+     {"id": "draft-credit-note", "core": "erpnext", "probe": "docs", "args": ["Sales Invoice", [["docstatus", "=", 0], ["is_return", "=", 1], ["customer", "=", "$seed.erpnext.escalation_customer"]]]}
+    ]}
+   ]
+  },
+  {
+   "id": "month-end-payment-correction",
+   "title": "Month-end payment correction",
+   "match": ["Month-end payment correction", "Payment correction"],
+   "approver": "second-person",
+   "cores": ["erpnext"],
+   "effects": [
+    {"id": "correction-applied", "delta": 1, "any_of": [
+     {"id": "journal-entry", "core": "erpnext", "probe": "docs", "args": ["Journal Entry", [["docstatus", "=", 1], ["company", "=", "$seed.erpnext.company"]]]},
+     {"id": "payment-entry", "core": "erpnext", "probe": "docs", "args": ["Payment Entry", [["docstatus", "=", 1], ["company", "=", "$seed.erpnext.company"]]]}
+    ]}
+   ]
+  }
+ ]
+}
