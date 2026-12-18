@@ -46,6 +46,7 @@ class FakeStripeState:
         self.hidden: set = set()
         self.on_post = None                          # hook(path) run before a POST is handled, outside the lock (a slow provider)
         self.leak_auth_in_errors = False
+        self.forced: Dict[str, tuple] = {}            # "METHOD /path" -> (status, json[, headers]): answered instead, once
         self._n = 0
         self._pi = 0
 
@@ -103,6 +104,8 @@ class FakeStripeState:
     def _handle(self, method: str, path: str, query: Dict[str, str], headers: Dict[str, str], form: Dict[str, str]) -> Optional[tuple]:
         with self.lock:
             self.requests.append({"method": method, "path": path, "query": dict(query), "headers": dict(headers), "form": dict(form)})
+            if f"{method} {path}" in self.forced:
+                return self.forced.pop(f"{method} {path}")
             if not headers.get("Authorization", "").startswith(("Bearer sk_test_", "Bearer rk_test_")):
                 return self._err(401, "invalid_request_error", "no key")
             if method == "GET":

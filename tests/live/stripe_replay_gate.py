@@ -45,6 +45,11 @@ Step 2, the keyed run, from the same checkout; only PATH, HOME and the key reach
 
     vcred run STRIPE_TEST_API_KEY=<mount/path>#<KEY> -- sh -c 'exec env -i PATH=/usr/bin:/bin HOME="$HOME" STRIPE_TEST_API_KEY="$STRIPE_TEST_API_KEY" .venv/bin/python -E -s -m tests.live.stripe_replay_gate --out "<report-dir>"'
 
+Every request sends the connectors' pinned Stripe-Version unless ``--stripe-version`` says otherwise: ``account-default`` sends none,
+and a version string sends that one. For every non-2xx answer the request log keeps the Stripe error's type, code, param, decline
+code, doc URL and message (redacted), the Stripe-Version sent, and the answer's Request-Id and Stripe-Version headers; a failed run
+also prints them.
+
 ``--loopback`` runs the whole gate against the fake Stripe of tests/_loopback_stripe.py with a generated fake key and no network; it
 never reads ``$STRIPE_TEST_API_KEY``. The opt-in pytest form is tests/live/test_stripe_test_mode_replay.py (never run it with ``-l`` /
 ``--showlocals``). Exit codes: 0 every assertion passed, 1 an assertion failed or the run broke, 2 refused before any request, 3 the
@@ -127,14 +132,34 @@ def _error_type(data: Any) -> str:
     return str(err.get("type") or "") if isinstance(err, dict) else ""
 
 
+#: the fields of a Stripe error object the report keeps (each redacted)
+ERROR_FIELDS = ("type", "code", "param", "decline_code", "doc_url", "message")
+#: ``--stripe-version`` values: the connectors pin (the default; no change to any request), or no Stripe-Version header at all
+VERSION_PIN, VERSION_ACCOUNT_DEFAULT = "pin", "account-default"
+_VERSION = re.compile(r"\d{4}-\d{2}-\d{2}(?:\.[a-z]+)?")
+
+
+def _error_details(data: Any, key: str) -> Dict[str, str]:
+    """The Stripe error object's fields, redacted; ``{}`` when the answer carries none."""
+    err = data.get("error") if isinstance(data, dict) else None
+    if not isinstance(err, dict):
+        return {}
+    return {f: redact(str(err.get(f)), key)[:500] for f in ERROR_FIELDS if err.get(f) not in (None, "")}
+
+
+def _header(headers: Mapping[str, Any], name: str) -> str:
+    low = name.lower()
+    return next((str(v) for k, v in (headers or {}).items() if str(k).lower() == low), "")
+
+
 class GateTransport:
     """Wraps the real transport. Keeps a redacted request log for the report, can drop the answer of the next refund POST after it
     reached Stripe (``drop_next_refund_post``), and can hold refunds carrying given keys back from refund LISTS (``hide_keys``, list
     lag) until the next refund POST with that key. The last refund POST's headers and body are kept in memory for the replay; they are
     never logged or reported."""
 
-    def __init__(self, inner: Any, key: str) -> None:
-        self._inner, self._key = inner, key
+    def __init__(self, inner: Any, key: str, stripe_version: str = VERSION_PIN) -> None:
+        self._inner, self._key, self._version = inner, key, stripe_version
         self.log: List[Dict[str, Any]] = []
         self.drop_next_refund_post = False
         self.hide_keys: set = set()
@@ -145,8 +170,14 @@ class GateTransport:
         rel = url[len(API):] if url.startswith(API) else "<not the Stripe API>"
         path, _, query = rel.partition("?")
         hdrs = dict(headers or {})
+        if self._version != VERSION_PIN:                     # --stripe-version: the same for the gate's own calls and the adapter's
+            hdrs = {k: v for k, v in hdrs.items() if str(k).lower() != "stripe-version"}
+            if self._version != VERSION_ACCOUNT_DEFAULT:
+                hdrs["Stripe-Version"] = self._version
+            headers = hdrs
         entry: Dict[str, Any] = {"n": len(self.log) + 1, "method": method, "path": "/v1/" + path,
-                                 "query": redact(query, self._key), "idempotency": redact(hdrs.get("Idempotency-Key", ""), self._key)}
+                                 "query": redact(query, self._key), "idempotency": redact(hdrs.get("Idempotency-Key", ""), self._key),
+                                 "stripe_version_sent": redact(_header(hdrs, "Stripe-Version"), self._key) or "(none: account default)"}
         if method == "POST" and path == "refunds":
             self.last_refund_post = (hdrs, body)
         started = time.monotonic()
@@ -163,6 +194,12 @@ class GateTransport:
         rh = {str(k).lower(): v for k, v in (getattr(resp, "headers", None) or {}).items()}
         entry.update(status=resp.status, ms=round((time.monotonic() - started) * 1000), replayed=rh.get("idempotent-replayed") == "true",
                      stripe_error=_error_type(resp.json))
+        if not 200 <= int(resp.status or 0) < 300:
+            entry["error_details"] = _error_details(resp.json, self._key)
+            if not entry["error_details"] and resp.text:
+                entry["error_details"] = {"body": redact(str(resp.text), self._key)[:300]}
+            entry["response_request_id"] = redact(rh.get("request-id", ""), self._key)
+            entry["response_stripe_version"] = redact(rh.get("stripe-version", ""), self._key)
         if method == "POST" and path == "refunds":
             sent_key = hdrs.get("Idempotency-Key", "")
             if sent_key in self.hide_keys:
@@ -297,8 +334,10 @@ class _Gate:
                        idem=f"gate-pi-{run_id}")
         body = pi.json if isinstance(pi.json, dict) else {}
         if pi.status != 200 or body.get("livemode") is not False or body.get("status") != "succeeded" or not str(body.get("latest_charge", "")).startswith(("ch_", "py_")):
+            d = _error_details(body, self.key)
             raise RuntimeError(f"the test payment could not be created as a succeeded test-mode payment (HTTP {pi.status}, "
-                               f"error {_error_type(body) or 'none'}, livemode {body.get('livemode')!r}, status {body.get('status')!r})")
+                               f"error type {d.get('type', 'none')}, code {d.get('code', 'none')}, param {d.get('param', 'none')}, "
+                               f"message {d.get('message', 'none')!r}, livemode {body.get('livemode')!r}, status {body.get('status')!r})")
         charge = str(body["latest_charge"])
         self.objects.update(payment_intent=str(body.get("id", "")), charge=charge)
         self.say(f"payment {self.objects['payment_intent']} charge {charge}")
@@ -463,7 +502,7 @@ def _report_folder(folder: str) -> str:
 
 
 def run_gate(env: Mapping[str, str], *, out_root: str, transport: Any = None, label: str = "stripe_test_mode", settle_s: float = 1.0,
-             out: Optional[TextIO] = None) -> int:
+             out: Optional[TextIO] = None, stripe_version: str = VERSION_PIN) -> int:
     """Run the gate with the key in ``env[KEY_ENV]`` over ``transport`` (the real ``UrllibTransport`` when None); write the report under
     ``out_root``. Returns the exit code."""
     raw_key = env.get(KEY_ENV, "")
@@ -486,7 +525,7 @@ def run_gate(env: Mapping[str, str], *, out_root: str, transport: Any = None, la
         from redevops_connectors import UrllibTransport  # noqa: PLC0415
         transport = UrllibTransport()
     run_id = started.strftime("%Y%m%dt%H%M%S") + "-" + uuid.uuid4().hex[:8]
-    tp = GateTransport(transport, key)
+    tp = GateTransport(transport, key, stripe_version)
     workdir = tempfile.mkdtemp(prefix="stripe-gate-")
     gate = _Gate(key, tp, say, workdir, settle_s)
     error = ""
@@ -505,12 +544,22 @@ def run_gate(env: Mapping[str, str], *, out_root: str, transport: Any = None, la
         shutil.rmtree(workdir, ignore_errors=True)
     finished = _dt.datetime.now(_dt.timezone.utc)
     ok = not error and len(gate.assertions) == 4 and all(a["passed"] for a in gate.assertions)
+    stripe_errors = [{k: e.get(k) for k in ("n", "method", "path", "status", "stripe_version_sent", "response_request_id",
+                                            "response_stripe_version", "error_details")} for e in tp.log if "error_details" in e]
+    if not ok:
+        for e in stripe_errors:                               # A2 expects idempotency_error answers; any other is the failure's cause
+            d = e["error_details"] or {}
+            say(f"stripe answered HTTP {e['status']} to {e['method']} {e['path']}: type {d.get('type', '-')}, code {d.get('code', '-')}, "
+                f"param {d.get('param', '-')}, message {d.get('message', d.get('body', '-'))!r} (Stripe-Version sent: "
+                f"{e['stripe_version_sent']}; request id {e['response_request_id'] or '-'})")
     report: Dict[str, Any] = {
         "gate": GATE, "result": "pass" if ok else ("error" if error else "fail"), "mode": label, "run_id": run_id,
         "started_utc": started.isoformat(timespec="seconds"), "finished_utc": finished.isoformat(timespec="seconds"),
         "key_kind": "restricted" if key.startswith(_TEST_KEY_PREFIXES[1]) else "secret", "connectors": _connectors_info(),
         "objects_created": gate.objects, "assertions": gate.assertions, "kernel_receipts": gate.receipts, "ledger": ledger,
-        "requests": tp.log, "error": error,
+        "requests": tp.log, "stripe_errors": stripe_errors, "error": error,
+        "stripe_version": "connectors pin" if stripe_version == VERSION_PIN else (
+            "none sent (account default)" if stripe_version == VERSION_ACCOUNT_DEFAULT else stripe_version),
         "redaction_check": {"scanned": ["console", "report.json", "summary.md"], "key_value_found": False, "key_pattern_found": False,
                             "console_lines_withheld": say.withheld},
     }
@@ -535,15 +584,21 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m tests.live.stripe_replay_gate", description=__doc__.split("\n\n")[0])
     ap.add_argument("--out", default=os.environ.get("STRIPE_GATE_OUT_DIR", "stripe-gate-reports"),
                     help="directory the report folder is created in (default: $STRIPE_GATE_OUT_DIR or ./stripe-gate-reports)")
+    ap.add_argument("--stripe-version", default=VERSION_PIN, metavar="VERSION",
+                    help=f"the Stripe-Version every request sends: '{VERSION_PIN}' (default) keeps the connectors' pinned version, "
+                         f"'{VERSION_ACCOUNT_DEFAULT}' sends none (the account's default applies), or a version such as 2025-03-31.basil")
     ap.add_argument("--loopback", action="store_true",
                     help="run against the in-process fake Stripe with a generated fake key (no network; the environment's key is not read)")
     args = ap.parse_args(argv)
+    if args.stripe_version not in (VERSION_PIN, VERSION_ACCOUNT_DEFAULT) and not _VERSION.fullmatch(args.stripe_version):
+        ap.error(f"--stripe-version must be {VERSION_PIN!r}, {VERSION_ACCOUNT_DEFAULT!r} or a version such as 2025-03-31.basil")
     if not args.loopback:
-        return run_gate(os.environ, out_root=args.out)
+        return run_gate(os.environ, out_root=args.out, stripe_version=args.stripe_version)
     from tests._loopback_stripe import LoopbackStripe, LoopbackTransport  # noqa: PLC0415
     fake = {KEY_ENV: _TEST_KEY_PREFIXES[0] + "LOOPBACK" + secrets.token_hex(12)}
     with LoopbackStripe() as s:
-        return run_gate(fake, out_root=args.out, transport=LoopbackTransport(s.port, timeout=10), label="stripe_loopback", settle_s=0.0)
+        return run_gate(fake, out_root=args.out, transport=LoopbackTransport(s.port, timeout=10), label="stripe_loopback", settle_s=0.0,
+                        stripe_version=args.stripe_version)
 
 
 if __name__ == "__main__":

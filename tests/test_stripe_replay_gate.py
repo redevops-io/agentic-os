@@ -246,3 +246,65 @@ def test_a_failing_live_run_under_vv_prints_no_key_and_no_other_variable(tmp_pat
     text = r.stdout + r.stderr
     assert r.returncode == 1 and "1 failed" in text and "the gate exited 1" in text, text[-2000:]
     assert key not in text and key[8:] not in text and canary not in text and "environ(" not in text
+
+
+# ── a Stripe error answer is reported with its details, never with the key ─────────────────────────────────────────────────────────
+def test_a_stripe_400_is_reported_with_its_details_and_no_key(tmp_path, capsys):
+    key = _key()
+    masked = "sk_" + "test_" + "****" + key[-4:]                       # how Stripe masks a key in its messages
+
+    def failing(s):
+        s.state.forced["POST /v1/payment_intents"] = (
+            400, {"error": {"type": "invalid_request_error", "code": "parameter_unknown", "param": "payment_method_types",
+                            "doc_url": "https://stripe.com/docs/error-codes/parameter-unknown",
+                            "message": f"Invalid request with key {masked}; the key sent was {key}"}},
+            {"Request-Id": "req_GATE0001", "Stripe-Version": "2025-03-31.basil"})
+    code, st, files, console = _run(tmp_path, capsys, key, failing)
+    assert code == 1 and len(st.requests) == 1                             # nothing was created
+    report = json.loads(next(v for p, v in files.items() if p.endswith("report.json")))
+    assert report["result"] == "error" and "parameter_unknown" in report["error"] and "payment_method_types" in report["error"]
+    (err,) = report["stripe_errors"]
+    d = err["error_details"]
+    assert err["path"] == "/v1/payment_intents" and err["status"] == 400
+    assert (d["type"], d["code"], d["param"]) == ("invalid_request_error", "parameter_unknown", "payment_method_types")
+    assert d["doc_url"].endswith("parameter-unknown") and d["message"].count(G.REDACTED) == 2
+    assert err["response_request_id"] == "req_GATE0001" and err["response_stripe_version"] == "2025-03-31.basil"
+    from redevops_connectors.providers.stripe import _version_header
+    assert err["stripe_version_sent"] == _version_header().get("Stripe-Version", "(none: account default)")
+    assert "type invalid_request_error, code parameter_unknown, param payment_method_types" in console and "req_GATE0001" in console
+    # the masked form is redacted too: the key-pattern scan flags any sk_test_ / rk_test_ text, so none may remain
+    for text in [console, *files.values()]:
+        assert "****" + key[-4:] not in text
+    _no_key_anywhere(key, files, console)
+
+
+def _sent_versions(st):
+    return {next((v for k, v in r["headers"].items() if k.lower() == "stripe-version"), None) for r in st.requests}
+
+
+def test_by_default_no_request_is_changed_and_the_gates_own_calls_send_the_connectors_pin(tmp_path, capsys):
+    from redevops_connectors.providers.stripe import _version_header
+    pin = _version_header().get("Stripe-Version")
+    code, st, files, console = _run(tmp_path, capsys, _key())
+    assert code == 0 and _sent_versions(st) == {pin, None}     # the adapter itself sends the pin on some requests only
+    assert _sent_versions(type("S", (), {"requests": [r for r in st.requests if r["path"] == "/v1/payment_intents"]})) == {pin}
+    report = json.loads(next(v for p, v in files.items() if p.endswith("report.json")))
+    assert report["stripe_version"] == "connectors pin"
+
+
+@pytest.mark.parametrize("choice, expected", [("account-default", {None}), ("2025-03-31.basil", {"2025-03-31.basil"})])
+def test_the_stripe_version_option_applies_to_every_request(tmp_path, capsys, choice, expected):
+    with LoopbackStripe() as s:
+        code = G.run_gate({G.KEY_ENV: _key()}, out_root=str(tmp_path / "reports"), transport=LoopbackTransport(s.port, timeout=5),
+                          settle_s=0.0, stripe_version=choice)
+    assert code == 0 and _sent_versions(s.state) == expected
+    report = json.loads(next(v for p, v in _files(tmp_path / "reports").items() if p.endswith("report.json")))
+    assert report["stripe_version"] == ("none sent (account default)" if choice == "account-default" else choice)
+    assert {e["stripe_version_sent"] for e in report["requests"]} == ({"(none: account default)"} if choice == "account-default" else {choice})
+
+
+@pytest.mark.parametrize("bad", ["latest", "2025-03-31.Basil", "2025-03-31;x", ""])
+def test_a_malformed_stripe_version_is_refused(bad, tmp_path, capsys):
+    with pytest.raises(SystemExit) as e:
+        G.main(["--loopback", "--stripe-version", bad, "--out", str(tmp_path)])
+    assert e.value.code == 2 and os.listdir(tmp_path) == []
