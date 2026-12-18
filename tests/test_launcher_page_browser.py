@@ -256,7 +256,14 @@ STUB = """
             fixture.linkedServices = fixture.linkedServices.filter((l) => l.id !== args.args.id);
             return Promise.resolve(JSON.stringify(view()));
           }
-          case "import_manifest": return Promise.resolve(JSON.stringify({ok: false, error: "bad_request", words: "That file is not a suite manifest."}));
+          case "import_manifest": {
+            const a = args.args || {};
+            if (!/aos\\.suite-manifest\\/v1/.test(a.manifest || "")) return Promise.resolve(JSON.stringify({ok: false, error: "bad_manifest", words: "That file is not a suite manifest."}));
+            if (!a.keys) return Promise.resolve(JSON.stringify({ok: false, error: "secrets_not_chosen", words: "Choose that file together with the manifest."}));
+            fixture.linkedServices.push({id: "lago", label: "Lago", url: "http://127.0.0.1:3020"});
+            return Promise.resolve(JSON.stringify({...view(), imported: {linked: ["lago", "metabase"], connections: [{provider: "lago", connected: true, detail: "Connected."}],
+              refused: [{id: "postiz", words: "The key POSTIZ_API_KEY is empty in keys.env."}], suite_env: null, manifest_deleted: false}}));
+          }
           default: return Promise.resolve(JSON.stringify({ok: false, error: "bad_request", words: "Unknown."}));
         }
       }
@@ -1490,11 +1497,29 @@ def test_the_connections_send_secret_fields_once_as_password_inputs_and_empty_th
     assert page.evaluate("window.__calls") == [{"name": "linked_url_open", "args": {"url": "https://crm.example.invalid"}}]
     page.click("button[aria-label='Remove the link to ledger']")
     _wait(page, "() => document.querySelectorAll('#conn-services .conn-row').length === 3")
-    page.evaluate("window.__calls.length = 0")
-    page.click("#conn-import")
+    # Import suite connections: the system's file chooser; the page sends the chosen files' texts, never a path (integrator
+    # decision on #1187), and shows what was imported without any key
+    assert "deploy/apps/.suite/" in page.inner_text("#conn-manifest-note"), "the full desktop names the suite's default folder"
+    manifest = '{"schema": "aos.suite-manifest/v1", "secrets": {"store": "file", "path": "/abs/keys.env", "format": "dotenv"}, "services": []}'
+    keys_text = "LAGO_API_KEY=lago-key-DO-NOT-STORE\nPOSTIZ_API_KEY=\n"
+    def choose(files):
+        page.evaluate("window.__calls.length = 0")
+        with page.expect_file_chooser() as fc:
+            page.click("#conn-import")
+        assert fc.value.is_multiple()
+        fc.value.set_files([{"name": n, "mimeType": "text/plain", "buffer": t.encode()} for n, t in files])
+    choose([("keys.env", keys_text)])
+    _wait(page, "() => /choose connection-manifest.json/.test(document.getElementById('conn-error').textContent)")
+    assert [c for c in page.evaluate("window.__calls") if c["name"] == "config_action"] == [], "nothing is sent without the manifest"
+    choose([("connection-manifest.json", "{}")])
     _wait(page, "() => /not a suite manifest/.test(document.getElementById('conn-error').textContent)")
-    # the page sends no path: the launcher reads only the app's own suite/connection-manifest.json
-    assert [c for c in page.evaluate("window.__calls") if c["name"] == "config_action"] == [{"name": "config_action", "args": {"op": "import_manifest", "args": {}}}]
+    assert [c["args"] for c in page.evaluate("window.__calls") if c["name"] == "config_action"] == [{"op": "import_manifest", "args": {"manifest": "{}"}}]
+    choose([("connection-manifest.json", manifest), ("keys.env", keys_text)])
+    _wait(page, "() => /^Imported: 2 linked, 1 of 1 apps connected/.test(document.getElementById('conn-status').textContent)")
+    assert "POSTIZ_API_KEY is empty" in page.inner_text("#conn-status") and page.evaluate("document.getElementById('conn-error').hidden")
+    sent = [c["args"] for c in page.evaluate("window.__calls") if c["name"] == "config_action"]
+    assert sent[0] == {"op": "import_manifest", "args": {"manifest": manifest, "keys": keys_text}} and "path" not in sent[0]["args"]
+    assert "lago-key-DO-NOT-STORE" not in page.content()
     assert all(u.startswith(a.base) or u.startswith("data:") for u in requested), "the page contacts no app itself"
     assert other.hits == []
     assert _viol(page) == [] and problems == []
@@ -1507,6 +1532,7 @@ def test_without_the_config_command_the_connections_become_a_plain_note(browser,
     page.click("#open-apps")
     _wait(page, "() => !document.getElementById('conn-unsupported').hidden")
     assert page.evaluate("document.getElementById('conn-body').hidden") is True
+    assert page.evaluate("document.getElementById('conn-manifest-default').hidden") is True, "no default suite folder in the Store build"
     assert page.evaluate("document.getElementById('conn-error').hidden") is True
     assert "Use Apps in the browser" in page.inner_text("#conn-unsupported")
     assert _viol(page) == [] and problems == []

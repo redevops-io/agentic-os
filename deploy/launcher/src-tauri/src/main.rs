@@ -981,12 +981,8 @@ async fn model_remove(app: tauri::AppHandle, id: String) -> Result<String, Strin
 /// One configuration action (`op` with its arguments, checked in config_cmd::request) through the sidecar's `config` command.
 #[tauri::command]
 async fn config_action(app: tauri::AppHandle, op: String, args: serde_json::Value) -> Result<String, String> {
-    let mut req = config_cmd::request(&op, &args)?;
-    if op == "import_manifest" {
-        // never a path from the page: the one place the suite bootstrap puts the manifest, in the app's own folder
-        let dir = app.path().app_data_dir().map_err(|e| format!("no per-user data directory: {e}"))?;
-        config_cmd::with_manifest_path(&mut req, &dir);
-    }
+    // import_manifest carries the texts of the files the person chose in the page's file chooser, never a path
+    let req = config_cmd::request(&op, &args)?;
     let (out, problem) = sidecar_action(app, "config", req).await?;
     Ok(config_cmd::answer(&out, problem.as_deref()))
 }

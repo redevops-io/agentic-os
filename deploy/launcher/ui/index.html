@@ -79,9 +79,10 @@
               <input id="conn-link-url" type="url" maxlength="300" autocomplete="off" spellcheck="false" placeholder="https://crm.example.com">
               <button id="conn-link" type="button">Link</button>
             </div>
-            <div class="conn-form" role="group" aria-label="Import a suite manifest">
-              <p id="conn-manifest-note" class="note">The suite's setup puts its connection manifest in this app's own folder (suite/connection-manifest.json). Import reads it from there.</p>
-              <button id="conn-import" type="button" aria-describedby="conn-manifest-note">Import the suite manifest</button>
+            <div class="conn-form" role="group" aria-label="Import suite connections">
+              <p id="conn-manifest-note" class="note">Choose the suite's connection-manifest.json and its keys.env together. Both are in the folder that <code>./suite.sh up</code> printed<span id="conn-manifest-default">, by default deploy/apps/.suite/&lt;compose project&gt;/ in the suite's folder</span>. The keys go only to this app's credential store.</p>
+              <input id="conn-import-files" type="file" multiple accept=".json,.env,application/json,text/plain" hidden aria-hidden="true" tabindex="-1">
+              <button id="conn-import" type="button" aria-describedby="conn-manifest-note">Import suite connections…</button>
             </div>
           </div>
         </section>

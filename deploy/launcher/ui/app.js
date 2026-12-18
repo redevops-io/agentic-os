@@ -108,6 +108,7 @@
   let storeIdentity = {};
   const flavourKnown = (async () => {
     try { isMas = (await invoke("flavour")) === "mas"; } catch (e) { isMas = false; }
+    $("conn-manifest-default").hidden = isMas;           // the suite's default state folder is named in the full desktop build only
     if (isMas) $("view-linked").append($("conn"));     // the one connections block lives in the view this build shows
     $("open-apps").hidden = false;                       // shown once the flavour (and so the Apps screen) is known
     if (!isMas) return;
@@ -791,17 +792,52 @@
     } catch (e) { connFail("Not linked: ")(e); }
     finally { btn.disabled = false; }
   };
-  $("conn-import").onclick = async () => {
-    const btn = $("conn-import");
+  // Import suite connections: the system's file chooser (the only way in the Store build's sandbox, and the same in every build).
+  // The person picks connection-manifest.json and keys.env; their TEXTS go to the launcher once (never a path) and are dropped here
+  // right after. The launcher bounds them again; the sidecar resolves the manifest's key references from the chosen keys.env only.
+  const MAX_MANIFEST_TEXT = 96 * 1024, MAX_KEYS_TEXT = 16 * 1024;
+  const importSummary = (res) => {
+    const imp = obj(res.imported);
+    const linked = Array.isArray(imp.linked) ? imp.linked.length : 0;
+    const conns = Array.isArray(imp.connections) ? imp.connections : [];
+    const ok = conns.filter((c) => obj(c).connected === true).length;
+    const refused = (Array.isArray(imp.refused) ? imp.refused : []).map((r) => str(obj(r).id) + ": " + str(obj(r).words)).filter((t) => t !== ": ");
+    return "Imported: " + linked + " linked, " + ok + " of " + conns.length + " apps connected." +
+      (refused.length ? " Not done: " + refused.join(" ") : "") + (str(imp.words) ? " " + str(imp.words) : "");
+  };
+  $("conn-import").onclick = () => {
     $("conn-error").hidden = true;
+    const input = $("conn-import-files");
+    input.value = "";
+    input.click();
+  };
+  $("conn-import-files").onchange = async () => {
+    const input = $("conn-import-files");
+    const files = Array.from(input.files || []);
+    input.value = "";
+    if (!files.length) return;
+    const btn = $("conn-import");
+    const manifest = files.find((f) => /\.json$/i.test(f.name));
+    const keys = files.find((f) => f !== manifest && !/\.json$/i.test(f.name));
+    if (!manifest || files.length > 2 || (files.length === 2 && !keys)) {
+      connShowError("Not imported: choose connection-manifest.json, and keys.env from the same folder with it.");
+      return;
+    }
+    if (manifest.size > MAX_MANIFEST_TEXT || (keys && keys.size > MAX_KEYS_TEXT)) {
+      connShowError("Not imported: that is larger than a suite manifest and its keys file.");
+      return;
+    }
     btn.disabled = true;
-    connSetStatus("Importing the suite manifest…");
+    connSetStatus("Importing the suite connections…");
+    let args = null;
     try {
-      const res = await connCall("import_manifest", {});
+      args = { manifest: await manifest.text() };
+      if (keys) args.keys = await keys.text();
+      const res = await connCall("import_manifest", args);
       renderConn(res);
-      connSetStatus(str(res.words) || "Imported the suite manifest.");
+      connSetStatus(importSummary(res));
     } catch (e) { connFail("Not imported: ")(e); }
-    finally { btn.disabled = false; }
+    finally { args = null; btn.disabled = false; }
   };
 
   // ── AI agents: connect, list, disconnect ───────────────────────────────────────────────

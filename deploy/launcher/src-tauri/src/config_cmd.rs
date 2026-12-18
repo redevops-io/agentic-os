@@ -11,8 +11,9 @@
 //   status                          -> {"ok", "schema", "credentials", "models", "connections", "linked_services", "suite_env"}
 //   link {id, label?, url}          -> status          unlink {id} -> status
 //   connect {provider, fields}      -> {"ok", "outcome": {...}, + status}       disconnect {provider} / check {provider} likewise
-//   import_manifest                 -> {"ok", "imported": {...}, + status}      (the file is always <app data dir>/suite/
-//                                      connection-manifest.json; a path from the page is never used)
+//   import_manifest {manifest, keys?} -> {"ok", "imported": {...}, + status}    (the TEXTS of connection-manifest.json and
+//                                      keys.env the person chose in the system's file chooser; never a path, so it works in the
+//                                      Store build's sandbox, and the sidecar opens no path from that manifest for keys)
 // Errors: {"ok": false, "error": code, "words": "..."}. An older sidecar without the command answers nothing usable: the page
 // is told `unsupported` and hides the section.
 
@@ -23,18 +24,20 @@ pub const OPS: &[&str] = &["status", "link", "unlink", "connect", "disconnect", 
 pub const MAX_FIELDS: usize = 16;
 pub const MAX_FIELD_VALUE: usize = 4096;
 pub const MAX_LABEL: usize = 120;
-/// The one place the launcher reads a suite manifest from: in the app's own data directory, where the suite bootstrap puts it.
-pub const MANIFEST_DIR: &str = "suite";
-pub const MANIFEST_FILE: &str = "connection-manifest.json";
+/// The largest chosen manifest and keys file the import takes. A manifest `./suite.sh up` writes is a few KiB, its keys file
+/// well under one. With JSON escaping, both fit the sidecar's one request line (256 KiB, agentic_os/desktop_config_cli.py).
+pub const MAX_MANIFEST_TEXT: usize = 96 * 1024;
+pub const MAX_KEYS_TEXT: usize = 16 * 1024;
 
-/// The manifest's path for an app data directory.
-pub fn manifest_path(data_dir: &std::path::Path) -> std::path::PathBuf {
-    data_dir.join(MANIFEST_DIR).join(MANIFEST_FILE)
-}
-
-/// Set the import's path (the launcher's own, see `manifest_path`).
-pub fn with_manifest_path(req: &mut Map<String, Value>, data_dir: &std::path::Path) {
-    req.insert("path".to_string(), Value::String(manifest_path(data_dir).to_string_lossy().into_owned()));
+/// A chosen file's text: bounded, and no control character but line breaks and tabs. The words never echo the content.
+fn file_text(args: &Value, name: &str, max: usize, what: &str) -> Result<Option<String>, String> {
+    match args.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(t)) if t.len() <= max && !t.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) => {
+            Ok(Some(t.clone()))
+        }
+        Some(_) => Err(format!("The {what} you chose is not a text file of the expected size, so it was not sent.")),
+    }
 }
 
 /// A connect field that is an address (its name says url or address) goes through the same rules as a linked address
@@ -140,7 +143,16 @@ pub fn request(op: &str, args: &Value) -> Result<Map<String, Value>, String> {
         "disconnect" | "check" => {
             obj.insert("provider".to_string(), Value::String(provider(args)?));
         }
-        "import_manifest" => {} // the path is the launcher's own (with_manifest_path), never the page's
+        "import_manifest" => {
+            // the chosen files' contents only; a path from the page is never sent
+            let manifest = file_text(args, "manifest", MAX_MANIFEST_TEXT, "manifest")?
+                .filter(|t| !t.trim().is_empty())
+                .ok_or_else(|| "Choose the suite's connection-manifest.json (and its keys.env with it).".to_string())?;
+            obj.insert("manifest".to_string(), Value::String(manifest));
+            if let Some(keys) = file_text(args, "keys", MAX_KEYS_TEXT, "keys file")? {
+                obj.insert("keys".to_string(), Value::String(keys));
+            }
+        }
         _ => return Err("Not a configuration action.".to_string()),
     }
     Ok(obj)
@@ -194,12 +206,25 @@ mod tests {
             assert_eq!(Value::Object(request(op, &json!({"provider": "twenty"})).unwrap()), json!({"op": op, "provider": "twenty"}));
             assert!(request(op, &json!({"provider": "Twenty"})).is_err());
         }
-        // a path from the page is never used: only the app's own suite/connection-manifest.json
-        let mut r = request("import_manifest", &json!({"path": "/etc/passwd"})).unwrap();
-        assert_eq!(Value::Object(r.clone()), json!({"op": "import_manifest"}));
-        let data = std::path::Path::new(if cfg!(windows) { "C:\\data\\app" } else { "/data/app" });
-        with_manifest_path(&mut r, data);
-        assert_eq!(r["path"], data.join("suite").join("connection-manifest.json").to_string_lossy().as_ref());
+        // the import sends the chosen files' texts, never a path (integrator decision on #1187, review N-1 of #1191)
+        let r = request("import_manifest", &json!({"path": "/etc/passwd", "manifest": "{\"schema\": \"aos.suite-manifest/v1\"}\n",
+                                                    "keys": "A_KEY=v\r\n"})).unwrap();
+        assert_eq!(Value::Object(r), json!({"op": "import_manifest", "manifest": "{\"schema\": \"aos.suite-manifest/v1\"}\n", "keys": "A_KEY=v\r\n"}));
+        let r = request("import_manifest", &json!({"manifest": "{}", "keys": null})).unwrap();
+        assert_eq!(Value::Object(r), json!({"op": "import_manifest", "manifest": "{}"}));
+        for bad in [json!({}), json!({"path": "/etc/passwd"}), json!({"manifest": "  \n"}), json!({"manifest": 7})] {
+            assert!(request("import_manifest", &bad).is_err(), "{bad}");
+        }
+        let secret = "SECRET_VALUE_9";
+        for bad in [
+            json!({"manifest": format!("{{}}\u{0}{secret}")}),
+            json!({"manifest": "x".repeat(MAX_MANIFEST_TEXT + 1)}),
+            json!({"manifest": "{}", "keys": format!("K={secret}\u{1b}")}),
+            json!({"manifest": "{}", "keys": "K=".to_string() + &"v".repeat(MAX_KEYS_TEXT)}),
+        ] {
+            let e = request("import_manifest", &bad).unwrap_err();
+            assert!(!e.contains(secret) && e.contains("not sent"), "{e}");
+        }
         for bad in ["model", "delete_everything", ""] {
             assert!(request(bad, &json!({})).is_err(), "{bad}");
         }
