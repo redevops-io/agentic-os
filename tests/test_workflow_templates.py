@@ -527,6 +527,30 @@ def test_N1_a_request_whose_proposer_was_nobody_known_is_never_approved(tmp_path
     assert out["state"] == "executed_verified"                                       # proposed again, with people known: another person approves
 
 
+def test_F1_a_persons_unusable_chatwoot_connection_never_falls_back_to_the_deployments(tmp_path):
+    """The deployment configured its own Chatwoot (environment), and the person connected theirs without an account id: the workflows and the
+    governed writes say the person's connection needs its account id, and neither reads from nor writes to the deployment's Chatwoot instead."""
+    import types
+    from agentic_os.app_connections import CHATWOOT_NO_ACCOUNT
+    from agentic_os.governed_writes.apps import ConnectedWriters
+    w = World()
+    static = w.writers()                                                              # includes the deployment's Chatwoot
+    assert static.get("chatwoot") is not None
+    broken = {"chatwoot": {"base_url": "https://support.example.invalid", "api_token": "t" * 20, "account_id": ""}}
+    conns = types.SimpleNamespace(has=lambda app: app in broken, fields=lambda app: dict(broken[app]))
+    writers = ConnectedWriters(static, lambda: conns)
+    assert writers.get("chatwoot") is None and writers.get("erpnext") is static["erpnext"]
+    s = Setup(tmp_path)
+    s.runner.connections = Connections(static, lambda app: broken.get(app))
+    assert s.runner.connections.client("chatwoot") is None
+    rows = {r["id"]: r for r in s.runner.templates()}
+    assert rows["lead_followup"]["ready"] is False and rows["lead_followup"]["problems"] == [CHATWOOT_NO_ACCOUNT]
+    with pytest.raises(WorkflowError) as e:
+        s.runner.candidates("lead_followup", sample=True)
+    assert "account id" in e.value.detail
+    assert w.cw.outgoing_to("dana.lead@example.invalid") == []
+
+
 def test_N3_the_lookups_made_from_the_governed_writes_never_wait_for_a_run(tmp_path):
     """launcher_of (the footer) and on_decided run on the governed writes' threads: they use their own connection and lock, so a run that holds
     the runner's lock while it proposes a write cannot deadlock with them."""

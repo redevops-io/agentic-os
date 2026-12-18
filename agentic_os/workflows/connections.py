@@ -78,6 +78,8 @@ class Connections:
         return cls(writers, fields)
 
     def client(self, app: str) -> Any:
+        if self.problem(app):                           # the person's connection is unusable: not the deployment's one in its place
+            return None
         if app in ("twenty", "erpnext", "chatwoot"):
             w = self._writers.get(app) if self._writers is not None else None
             if w is None:
@@ -101,9 +103,9 @@ class Connections:
 
     def problem(self, app: str) -> str:
         """Why a stored connection of ``app`` cannot be used as it is, or "" (not connected, or usable)."""
-        if app != "chatwoot" or (self._writers is not None and self._writers.get(app) is not None):
+        if app != "chatwoot":
             return ""
-        f = self._fields(app)
+        f = self._fields(app)                           # the person's own connection: its problem is said even where the deployment has one
         if not f:
             return ""
         from agentic_os.app_connections import CHATWOOT_NO_ACCOUNT, chatwoot_account  # noqa: PLC0415

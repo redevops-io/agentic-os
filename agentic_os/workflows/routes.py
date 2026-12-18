@@ -81,7 +81,8 @@ def mount(app: Any, runner: WorkflowRunner, person: Callable[[Request], str]) ->
     app.state.workflow_runner = runner
     from agentic_os.governed_writes.authorization import tenant_holds_financial  # noqa: PLC0415
 
-    def who(request: Request, route: str) -> str:
+    def require_person(request: Request, route: str) -> str:
+        """Authenticate and authorize the caller for this route (route_authz: human_only + writes:decide) and return the person."""
         refused = route_refusal(request, route)        # reads AND writes: a write was judged by the route layer too; the same answer again
         if refused is not None:
             raise refused
@@ -111,19 +112,19 @@ def mount(app: Any, runner: WorkflowRunner, person: Callable[[Request], str]) ->
 
     @app.get("/api/workflows/templates")
     def _templates(request: Request) -> Dict[str, Any]:
-        who(request, "GET /api/workflows/templates")
+        require_person(request, "GET /api/workflows/templates")
         return {"templates": runner.templates()}
 
     @app.get("/api/workflows/templates/{template_id}/candidates")
     def _candidates(template_id: str, request: Request, sample: bool = False) -> Dict[str, Any]:
-        who(request, "GET /api/workflows/templates/{template_id}/candidates")
+        require_person(request, "GET /api/workflows/templates/{template_id}/candidates")
         financial(template_id)
         from agentic_os.agent_gateway.capabilities import mask_emails  # noqa: PLC0415  (the gateway readers' rule for lists of records)
         return {"candidates": mask_emails(guarded(lambda: runner.candidates(template_id, sample=sample))), "sample": sample}
 
     @app.post("/api/workflows/templates/{template_id}/preview")
     def _preview(template_id: str, request: Request, body: Dict[str, Any] = Body(default={})) -> Dict[str, Any]:
-        name = who(request, "POST /api/workflows/templates/{template_id}/preview")
+        name = require_person(request, "POST /api/workflows/templates/{template_id}/preview")
         financial(template_id)
         subject = body.get("subject_id")
         if set(body) - {"subject_id"} or not isinstance(subject, str) or not 0 < len(subject) <= 200:
@@ -132,7 +133,7 @@ def mount(app: Any, runner: WorkflowRunner, person: Callable[[Request], str]) ->
 
     @app.post("/api/workflows/runs")
     def _launch(request: Request, body: Dict[str, Any] = Body(default={})) -> Dict[str, Any]:
-        name = who(request, "POST /api/workflows/runs")
+        name = require_person(request, "POST /api/workflows/runs")
         t, subject, digest, sample = body.get("template_id"), body.get("subject_id"), body.get("digest"), body.get("sample", False)
         if (set(body) - {"template_id", "subject_id", "digest", "sample"} or not isinstance(t, str) or not isinstance(subject, str)
                 or not isinstance(digest, str) or len(digest) != 64 or not isinstance(sample, bool)):
@@ -142,12 +143,12 @@ def mount(app: Any, runner: WorkflowRunner, person: Callable[[Request], str]) ->
 
     @app.get("/api/workflows/runs")
     def _runs(request: Request, limit: int = 30) -> Dict[str, Any]:
-        who(request, "GET /api/workflows/runs")
+        require_person(request, "GET /api/workflows/runs")
         return {"runs": [v for v in guarded(lambda: runner.runs(limit=limit)) if visible(v)]}
 
     @app.get("/api/workflows/runs/{run_id}")
     def _run(run_id: str, request: Request) -> Dict[str, Any]:
-        who(request, "GET /api/workflows/runs/{run_id}")
+        require_person(request, "GET /api/workflows/runs/{run_id}")
         view = guarded(lambda: runner.run(run_id))
         if not visible(view):
             raise HTTPException(404, {"error": "not_found", "detail": "no such run"})
@@ -155,14 +156,14 @@ def mount(app: Any, runner: WorkflowRunner, person: Callable[[Request], str]) ->
 
     @app.post("/api/workflows/runs/{run_id}/refresh")
     def _refresh(run_id: str, request: Request) -> Dict[str, Any]:
-        who(request, "POST /api/workflows/runs/{run_id}/refresh")
+        require_person(request, "POST /api/workflows/runs/{run_id}/refresh")
         if not visible(guarded(lambda: runner.run(run_id))):
             raise HTTPException(404, {"error": "not_found", "detail": "no such run"})
         return guarded(lambda: runner.refresh(run_id))
 
     @app.post("/api/workflows/runs/{run_id}/cancel")
     def _cancel(run_id: str, request: Request) -> Dict[str, Any]:
-        name = who(request, "POST /api/workflows/runs/{run_id}/cancel")
+        name = require_person(request, "POST /api/workflows/runs/{run_id}/cancel")
         if not visible(guarded(lambda: runner.run(run_id))):
             raise HTTPException(404, {"error": "not_found", "detail": "no such run"})
         return guarded(lambda: runner.cancel(run_id, person=name))

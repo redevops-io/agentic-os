@@ -91,7 +91,8 @@ environment writers still apply where set.
   shadow default.
 - A Chatwoot connection needs its account id (a number). There is no default account. A connection saved without one (the field used to
   be optional) is reported as needing it, for reads and writes alike: the workflows and the dashboards say "connect Chatwoot again with its
-  account id", and nothing is read from or written to account 1.
+  account id", and nothing is read from or written to account 1. Where the deployment also configured its own Chatwoot, a person's
+  connection that cannot be used is not replaced by the deployment's: the workflows and the governed writes say it needs its account id.
 
 A template is ready only once the apps it needs are connected. Messages go out only through the person's own connected Chatwoot inbox, and
 only after a person approved the exact text and recipient.

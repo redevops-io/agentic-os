@@ -452,6 +452,8 @@ class ConnectedWriters(_abc.Mapping):
                     made = writer_from_fields(app, fields) if fields else None
                     if made is not None:
                         out[app] = made
+                    elif fields:                  # the person connected it, and that connection cannot be used as stored (for example Chatwoot
+                        out.pop(app, None)        # without its account id): never fall back to the deployment's own connection silently
             if any(app in out for app in CONNECTED_APPS):
                 from agentic_os.governed_writes.workflow_actions import AppSet  # noqa: PLC0415 - the grouped request reads this same map
                 out["workflows"] = AppSet(out)
