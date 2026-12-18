@@ -420,6 +420,13 @@ def test_the_desktop_dashboards_explainer_has_no_operator_instructions(env, tmp_
     for did in only_server:                                   # not served either: asked for directly, it is not a dashboard of this app
         with pytest.raises(NotFound):
             dash.build(did, parse_filters({}, now=time.time()), dash.access("local-owner"))
+    # the local owner may report test results to the app: then the QA dashboard is listed and served as before
+    dash.store.ingest_qa({"project": "demo", "suite": "unit", "run_id": "r1", "platform": "macos",
+                          "results": [{"test_id": "t1", "status": "passed"}]}, by="user:local-owner", now=time.time())
+    dash.cache.invalidate()
+    cat = dash.catalog(dash.access("local-owner"))
+    assert "qa" in {d["id"] for d in cat["dashboards"]}, cat["dashboards"]
+    assert dash.build("qa", parse_filters({}, now=time.time()), dash.access("local-owner")) is not None
 
 
 def test_the_hosted_dashboards_keep_the_operator_remedies(tmp_path, monkeypatch):

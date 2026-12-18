@@ -295,7 +295,7 @@ start check above. This was tested on the source and on the published 0.1.6, 0.1
 | Damage | What happens now | Before this check |
 |---|---|---|
 | garbage, cut short, a folder, other tables, the right table names with other columns, unreadable, read-only, locked | the app does not start and says what is wrong; the file is kept byte for byte | a traceback; for other columns the file was first changed (its log mode is set before its tables are looked at); read-only started, then the dashboards answered with errors |
-| empty or missing | the app starts with a new, empty one. The QA dashboard is then not offered and says "no test results have been reported to this deployment"; saved views are an empty list; trends are empty with no change shown. Nothing shows a clean zero | the same |
+| empty or missing | the app starts with a new, empty one. The QA dashboard is then not offered: the desktop app does not list it until test results are reported again, and a server says "no test results have been reported to this deployment"; saved views are an empty list; trends are empty with no change shown. Nothing shows a clean zero | the same |
 | an older copy | starts, and shows what that copy held: the QA dashboard shows the older results, including a pass that a later failing run had replaced. Nothing marks it as old | the same |
 | removed while the app runs | views saved afterwards are listed at once and are gone after a restart | the same |
 

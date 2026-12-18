@@ -165,18 +165,21 @@ class DashboardService:
             return UNAUTHORIZED
         return self.cache.get(sid).status.state
 
-    def _server_only_here(self, df: Any) -> bool:
+    def _server_only_here(self, df: Any, acc: Access) -> bool:
         """The desktop app (``app_connections`` attached): a dashboard that only separate server products can feed (QA, security, AI usage,
-        self-improvement: ``SERVER_ONLY_SOURCES``) is not a feature of this app and a person can do nothing about it here, so it is neither
-        listed (not even as "not available") nor served. Build-3 audit: five "not available" entries named other products and a
-        deployment to a person who installed one app. A server deployment is unchanged."""
-        return self.ctx.app_connections is not None and set(df.needs_any) <= SERVER_ONLY_SOURCES
+        self-improvement: ``SERVER_ONLY_SOURCES``), while none of its sources has anything, is not a feature of this app and a person can do
+        nothing about it here from the screens, so it is neither listed (not even as "not available") nor served. Build-3 audit: five "not
+        available" entries named other products and a deployment to a person who installed one app. Once a source has something (the
+        local owner reported test results to the app), the dashboard is listed and served as before. A server deployment is unchanged."""
+        if self.ctx.app_connections is None or not set(df.needs_any) <= SERVER_ONLY_SOURCES:
+            return False
+        return all(self._source_state(sid, acc) == NOT_CONNECTED for sid in df.needs_any)
 
     def catalog(self, acc: Access) -> Dict[str, Any]:
         shown, hidden, locked = [], [], []
         self.cache.warm([sid for df in DEFINITIONS for sid in df.needs_any if acc.source(sid)])
         for df in DEFINITIONS:
-            if self._server_only_here(df):
+            if self._server_only_here(df, acc):
                 continue
             states = {sid: self._source_state(sid, acc) for sid in df.needs_any}
             if all(st in (NOT_CONNECTED, UNAUTHORIZED) for st in states.values()) and self._only_money_missing(df, acc):
@@ -238,7 +241,7 @@ class DashboardService:
     # ── build / drill ─────────────────────────────────────────────────────────────────────────────
     def build(self, dashboard_id: str, filters: Filters, acc: Access, *, fresh: bool = False) -> Dashboard:
         df = BY_ID.get(dashboard_id)
-        if df is None or self._server_only_here(df):
+        if df is None or self._server_only_here(df, acc):
             raise NotFound(dashboard_id)
         states = [st for st in (self._source_state(sid, acc) for sid in df.needs_any) if st != NOT_CONNECTED]
         if states and all(st == UNAUTHORIZED for st in states):
