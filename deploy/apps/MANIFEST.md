@@ -1,6 +1,6 @@
 # Connection manifest: `aos.suite-manifest/v1`
 
-`./suite.sh up` and `./suite.sh verify` write `connections.json` after every core is healthy and its key has passed
+`./suite.sh up` and `./suite.sh verify` write `connection-manifest.json` after every core is healthy and its key has passed
 an authenticated read. It tells another program where each system of this installation is and how to authenticate to
 it; the desktop app imports it (`config import_manifest`).
 
@@ -46,12 +46,12 @@ mode 0700.
 
 | file | mode | written by | content |
 | --- | --- | --- | --- |
-| `connections.json` | 0600 | suite.sh | the manifest below |
+| `connection-manifest.json` | 0600 | suite.sh | the manifest below; `up` prints its absolute path |
 | `keys.env` | 0600 | suite.sh | `NAME=value` lines (dotenv: no quotes, no `export`), every generated secret and API key; the compose `--env-file` |
 | `seed.json` | 0600 | suite.sh | the ids of the seeded records (the same as each core's `tenant` below) |
 | `model.env` | 0600 | the desktop app (or you) | the model the suites call; see "The model" |
 
-## `connections.json`
+## `connection-manifest.json`
 
 ```json
 {
@@ -148,5 +148,5 @@ Every suite reads the model from two env files, in this order (a later file wins
 
 The desktop app writes `model.env` into `env_dir` when it imports the manifest, and rewrites it on every model change.
 Run `./suite.sh up` (or `docker compose ... up -d`) afterwards, so the suites restart with it. Names:
-`REDEVOPS_LLM_BASE_URL`, `REDEVOPS_LLM_MODEL`, `REDEVOPS_LLM_API_KEY` and `REDEVOPS_LLM_ALLOW_EXTERNAL`, plus their
-older aliases. No suite sets a model name in `environment:`, which would override the file.
+`REDEVOPS_LLM_BASE_URL`, `REDEVOPS_LLM_MODEL`, `REDEVOPS_LLM_API_KEY`, `REDEVOPS_LLM_ALLOW_EXTERNAL` and
+`REDEVOPS_LLM_MAX_CLASSIFICATION`: the canonical names only, no `OPENAI_*` or other alias. No suite sets a model name in `environment:`, which would override the file.

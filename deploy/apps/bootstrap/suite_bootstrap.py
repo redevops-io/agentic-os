@@ -7,7 +7,7 @@ Runs in a throwaway container of the Projects image on the suite's compose netwo
 reached by service name and nothing needs Python on the host. Standard library only (plus PyYAML, which the image has).
 
 Files: /state/keys.env (0600, the compose --env-file; read and updated here), /state/seed.json (the seeded records' ids, no secret),
-/state/connections.json (0600, the manifest, schema aos.suite-manifest/v1: addresses and key references, never a value). Nothing secret is printed: every line this
+/state/connection-manifest.json (0600, the manifest, schema aos.suite-manifest/v1: addresses and key references, never a value). Nothing secret is printed: every line this
 prints is a core name, a step and a count or an id.
 
 Every step is idempotent: a key that already works is kept, a record that already exists (found by its name or e-mail) is reused.
@@ -31,7 +31,7 @@ from pathlib import Path
 STATE = Path(os.environ.get("SUITE_STATE", "/state"))
 KEYS = STATE / "keys.env"
 SEED = STATE / "seed.json"
-MANIFEST = STATE / "connections.json"
+MANIFEST = STATE / "connection-manifest.json"
 HERE = Path(__file__).resolve().parent
 DATASET = json.loads((HERE / "tenant.json").read_text(encoding="utf-8"))
 SUITES = json.loads((HERE / "suites.json").read_text(encoding="utf-8"))   # the x-suites table of compose.yml (tests keep them equal)

@@ -259,8 +259,11 @@ def test_every_suite_reads_the_model_from_the_installations_model_env():
     after the defaults, and no `environment:` entry overrides it (environment wins over env_file in compose)."""
     assert "SUITE_ENV_DIR=" in ENV_EXAMPLE and 'store SUITE_ENV_DIR "$state"' in (APPS_DIR / "suite.sh").read_text(encoding="utf-8")
     defaults = (APPS_DIR / "model.defaults.env").read_text(encoding="utf-8")
-    for name in ("REDEVOPS_LLM_BASE_URL", "REDEVOPS_LLM_MODEL", "REDEVOPS_LLM_API_KEY", "REDEVOPS_LLM_ALLOW_EXTERNAL"):
+    for name in ("REDEVOPS_LLM_BASE_URL", "REDEVOPS_LLM_MODEL", "REDEVOPS_LLM_API_KEY", "REDEVOPS_LLM_ALLOW_EXTERNAL",
+                 "REDEVOPS_LLM_MAX_CLASSIFICATION"):
         assert re.search(rf"(?m)^{name}=", defaults)
+    names = re.findall(r"(?m)^([A-Z][A-Z0-9_]*)=", defaults)
+    assert all(n.startswith("REDEVOPS_LLM_") for n in names), f"canonical model names only, no alias: {names}"
     assert not re.search(r"(?m)^REDEVOPS_LLM_API_KEY=\S", defaults), "no key in the defaults"
     for suite in SUITE_NAMES:
         svc = SERVICES[f"suite-{suite}"]

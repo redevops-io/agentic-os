@@ -109,7 +109,7 @@ def test_the_manifest_names_keys_and_never_holds_a_value(boot, capsys, monkeypat
     for core in ("lago", "listmonk", "metabase"):
         monkeypatch.setitem(mod.CHECKS, core, lambda: "ready")
     assert mod.verify() == 0
-    manifest = state / "connections.json"
+    manifest = state / "connection-manifest.json"
     assert stat.S_IMODE(manifest.stat().st_mode) == 0o600
     text = manifest.read_text()
     assert "sekret" not in text and "sekret" not in capsys.readouterr().out
@@ -136,7 +136,7 @@ def test_every_reference_in_the_manifest_resolves_to_a_non_empty_key(boot, capsy
     for core in ("lago", "twenty"):
         monkeypatch.setitem(mod.CHECKS, core, lambda: "ready")
     assert mod.verify() == 1                                            # twenty's key is empty: not every service is ready
-    doc = json.loads((state / "connections.json").read_text())
+    doc = json.loads((state / "connection-manifest.json").read_text())
     keys = dict(line.split("=", 1) for line in (state / "keys.env").read_text().splitlines() if "=" in line)
     for svc in doc["services"]:
         for name in mod.refs_of([svc.get("auth"), svc.get("connection")]):
@@ -168,6 +168,9 @@ for n in AGENTIC_OS_CONTROL_TOKEN LAGO_API_KEY TWENTY_PORT; do
   eval "v=\\${$n+set}"; [ -z "$v" ] || echo "ENV-LEAK $n" >> "$log"
 done
 echo "docker $*" >> "$log"
+case "$*" in *"suite_bootstrap.py verify"*)      # the bootstrap's last step writes the manifest into the state folder (mounted at /state)
+  for a in "$@"; do case "$a" in *:/state) (umask 077; echo '{"schema": "aos.suite-manifest/v1"}' > "${a%:/state}/connection-manifest.json");; esac; done;;
+esac
 case "$*" in
   *"config --images"*) [ -z "${FAKE_IMAGES:-}" ] || printf '%s\\n' $FAKE_IMAGES; exit 0;;
   "image inspect"*) exit 1;;
@@ -211,6 +214,12 @@ def test_a_value_exported_in_the_shell_never_replaces_the_keys_file(suite_run):
     assert k["TWENTY_PORT"] == "3110" and k["TWENTY_SERVER_URL"] == "http://localhost:3110"           # a first-run setting is taken
     assert "ENV-LEAK" not in suite_run.log.read_text()                                                 # docker never saw them
     assert "ignored from your shell: AGENTIC_OS_CONTROL_TOKEN LAGO_API_KEY" in r.stdout
+    state = (suite_run.tmp / "state").resolve()
+    assert f"Connection manifest: {state}/connection-manifest.json" in r.stdout          # an absolute path, and the next step
+    assert "Next: import it in the desktop: Apps › Import suite connections" in r.stdout
+    for f in (state / "keys.env", state / "connection-manifest.json"):                 # what the importer requires of keys.env
+        st = f.lstat()
+        assert stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o600 and st.st_uid == os.getuid()
     assert shell_token not in r.stdout + r.stderr and "shell-lago" not in r.stdout + r.stderr
     r2 = suite_run("up", AGENTIC_OS_CONTROL_TOKEN="another-" + shell_token, TWENTY_PORT="3999")
     assert r2.returncode == 0, r2.stderr

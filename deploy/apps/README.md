@@ -121,7 +121,8 @@ cd agentic-os/deploy/apps
    tenant has three customer accounts, the opportunities, an overdue invoice, a payment that does not match its
    invoice, an open sales order, an urgent support conversation, and a mailing list. Every name and address is
    invented, and every e-mail address is under `.example`.
-6. It runs one authenticated read per system and per suite, and writes the connection manifest.
+6. It runs one authenticated read per system and per suite, and writes the connection manifest. It prints the
+   manifest's absolute path and the next step: import it in the desktop app (Apps › Import suite connections).
 
 Run `./suite.sh up` again at any time: it keeps the keys and the seeded records and creates nothing twice.
 
@@ -157,7 +158,7 @@ variables, never their values. To change a setting, edit the keys file.
 | file | mode | content |
 | --- | --- | --- |
 | `.suite/<project>/keys.env` | 0600 | every setting, generated secret and API key of this installation; it is the `--env-file` of compose |
-| `.suite/<project>/connections.json` | 0600 | each system's address, how it authenticates and the **name** of its key in `keys.env` (never a value), and the ids of the seeded tenant; the desktop app imports it; schema `aos.suite-manifest/v1` in [MANIFEST.md](MANIFEST.md) |
+| `.suite/<project>/connection-manifest.json` | 0600 | each system's address, how it authenticates and the **name** of its key in `keys.env` (never a value), and the ids of the seeded tenant; the desktop app imports it; schema `aos.suite-manifest/v1` in [MANIFEST.md](MANIFEST.md) |
 | `.suite/<project>/seed.json` | 0600 | the ids of the seeded records |
 | `.suite/<project>/model.env` | 0600 | the model the suites call; written by the desktop app or by you (see "Model endpoint") |
 | `.suite/<project>/profiles`, `lago_overdue.txt`, `.rails-suite-state` | 0600 | the profiles last started, the seeded overdue invoice's dates, and the mark that lets `reset` delete the folder |
@@ -194,7 +195,7 @@ The suites call an OpenAI-compatible `/v1` endpoint: your own vLLM, Ollama or LM
 read it from `.suite/<project>/model.env`, after the defaults in `model.defaults.env`, which point at a server on the
 Docker host with no key.
 
-- **With the desktop app:** import `.suite/<project>/connections.json`. The app connects the systems and writes
+- **With the desktop app:** import `.suite/<project>/connection-manifest.json` (Apps › Import suite connections). The app connects the systems and writes
   `model.env` for the model you choose, and writes it again when you change the model.
 - **Without the desktop app:** write `model.env` yourself (mode 0600) with `REDEVOPS_LLM_BASE_URL`,
   `REDEVOPS_LLM_MODEL` and, if the provider needs one, `REDEVOPS_LLM_API_KEY`.

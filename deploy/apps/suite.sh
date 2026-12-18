@@ -16,7 +16,8 @@
 # Files (directory $SUITE_STATE_DIR, default ./.suite/<project>, mode 0700; suite.sh marks it with .rails-suite-state, and
 # `reset` deletes only a folder with that mark that holds only the files below):
 #   keys.env          0600: every setting, generated secret and API key of this installation (the compose --env-file)
-#   connections.json  0600: addresses and key REFERENCES (names in keys.env), never a key value; schema in MANIFEST.md
+#   connection-manifest.json  0600: addresses and key REFERENCES (names in keys.env), never a key value; schema in MANIFEST.md;
+#                     the desktop app imports it (Apps > Import suite connections)
 #   model.env         0600, optional: the model the suites call; the desktop app writes it on manifest import (env_dir)
 # Nothing secret is printed. Running `up` again is safe: existing secrets, keys and seeded records are kept, never replaced.
 # keys.env is the ONLY source of this installation's settings and secrets: every name it holds (and every variable the compose
@@ -56,6 +57,11 @@ umask 077
 say() { printf '%s\n' "$*"; }
 die() { printf 'suite: %s\n' "$*" >&2; exit 1; }
 
+check_private_file() { # the importer reads keys.env only as a regular 0600 file of this user, not a link; so is the manifest
+  [ -f "$1" ] && [ ! -L "$1" ] && [ -O "$1" ] || die "$1 is not a regular file owned by you"
+  case "$(ls -ln "$1" | cut -c1-10)" in -rw-------) ;; *) chmod 600 "$1"; case "$(ls -ln "$1" | cut -c1-10)" in -rw-------) ;; *) die "$1 is not mode 0600";; esac;; esac
+}
+
 # ---- keys.env is the only source ---------------------------------------------------------------------------------------
 # Compose takes a variable from the shell before the --env-file, so an exported name would silently replace the installation's
 # value (and keys.env would stay empty for it). Every name of .env.example and every ${NAME} of the compose files is taken out of
@@ -88,7 +94,7 @@ only_state_files() { # every entry of $state is a regular file that suite.sh or 
   for f in "$state"/* "$state"/.[!.]*; do
     [ -e "$f" ] || [ -L "$f" ] || continue
     [ -f "$f" ] && [ ! -L "$f" ] || return 1
-    case "${f##*/}" in keys.env|connections.json|seed.json|model.env|profiles|lago_overdue.txt|"$MARKER"|*.tmp|*.tmp.*) ;; *) return 1;; esac
+    case "${f##*/}" in keys.env|connection-manifest.json|connections.json|seed.json|model.env|profiles|lago_overdue.txt|"$MARKER"|*.tmp|*.tmp.*) ;; *) return 1;; esac
   done
   return 0
 }
@@ -331,7 +337,10 @@ case "$cmd" in
     run_bootstrap seed
     lago_mark_overdue
     run_bootstrap verify
-    say "done in $(( $(date +%s) - t0 )) s. Connection manifest: $state/connections.json; keys: $keys (0600)"
+    check_private_file "$keys"; check_private_file "$state/connection-manifest.json"
+    say "done in $(( $(date +%s) - t0 )) s. Keys: $keys (0600)"
+    say "Connection manifest: $(cd "$state" && pwd -P)/connection-manifest.json"
+    say "Next: import it in the desktop: Apps › Import suite connections"
     ;;
   status)
     load_profiles; set_pa
@@ -377,7 +386,7 @@ case "$cmd" in
     left="$(docker volume ls -q --filter "label=com.docker.compose.project=$project" 2>/dev/null || true)"
     [ -z "$left" ] || die "these volumes of $project are still there (in use?): $(echo $left)"
     if [ -n "$real" ]; then
-      ( cd "$real" && rm -f -- keys.env connections.json seed.json model.env profiles lago_overdue.txt ./*.tmp ./*.tmp.* "$MARKER" )
+      ( cd "$real" && rm -f -- keys.env connection-manifest.json connections.json seed.json model.env profiles lago_overdue.txt ./*.tmp ./*.tmp.* "$MARKER" )
       rmdir -- "$real"
     fi
     say "installation $project removed (containers, volumes, networks and its state folder)"
