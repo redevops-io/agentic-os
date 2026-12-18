@@ -149,7 +149,7 @@ class StreamableMcp:
         gp = self.principal(token)
         try:
             payload = json.loads(body.decode("utf-8")) if body else None
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):   # nesting too deep for the parser: a parse error, not a crash
             return 400, _error(None, PARSE_ERROR, "parse error")
         if isinstance(payload, list):
             if not payload or len(payload) > MAX_BATCH:

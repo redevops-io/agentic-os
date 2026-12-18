@@ -154,9 +154,18 @@ STUB = """
         if (fixture.flavour === "mas") {         // the Store build: settings with the token, once; no token file
           const tok = "rla_TESTONLY_not_a_real_token";
           const stdio = {command: "/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp", args: [], env: {RAILS_TOKEN: tok}};
+          const setup = [{client: "claude-desktop", title: "Claude Desktop", kind: "json", advanced: false, where: "Claude Desktop: Settings, Developer, Edit Config.", text: JSON.stringify({mcpServers: {rails: stdio}}, null, 2)},
+                         {client: "claude-code", title: "Claude Code", kind: "command", advanced: false, where: "Run this once in a terminal.", text: "claude mcp add --transport stdio --env RAILS_TOKEN=" + tok + " rails -- '/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp'"}];
+          if (fixture.agentPortHeld === false) {   // the app holds no agent port: no web address, and a note that says so
+            return Promise.resolve(JSON.stringify({agent: rec, token_file: "", token: tok, token_shown_once: true, expires_in_days: 30, mcp_server: stdio,
+              mcp_http: null, setup, setup_notes: ["No web address is offered: the app holds none of its agent ports (47615, 47616, 47617) right now."]}));
+          }
+          const web = {url: "http://127.0.0.1:47615/api/agent-gateway/mcp-http", headers: {Authorization: "Bearer " + tok}};
+          setup.push({client: "http", title: "Advanced: web address (only for a client that cannot start a local command)", kind: "json", advanced: true,
+                      where: "Use this only for a client that cannot start a local command. Any program on this Mac that takes the port first receives the token.",
+                      text: JSON.stringify({mcpServers: {rails: web}}, null, 2)});
           return Promise.resolve(JSON.stringify({agent: rec, token_file: "", token: tok, token_shown_once: true, expires_in_days: 30, mcp_server: stdio,
-            setup: [{client: "claude-desktop", title: "Claude Desktop", kind: "json", where: "Claude Desktop: Settings, Developer, Edit Config.", text: JSON.stringify({mcpServers: {rails: stdio}}, null, 2)},
-                    {client: "claude-code", title: "Claude Code", kind: "command", where: "Run this once in a terminal.", text: 'claude mcp add --transport http rails http://127.0.0.1:47615/api/agent-gateway/mcp-http --header "Authorization: Bearer ' + tok + '"'}]}));
+            mcp_http: web, setup, setup_notes: []}));
         }
         return Promise.resolve(JSON.stringify({agent: rec, token_file: "/private/agent_9.token", expires_in_days: 30, mcp_server: {command: "node", args: ["bridge.js"], env: {RAILS_AGENT_TOKEN_FILE: "/private/agent_9.token"}}}));
       }
@@ -254,7 +263,8 @@ MODEL_FOUND = [{"server": "Ollama", "url": "http://127.0.0.1:11434", "models": [
 STORE_IDENTITY = {"bundle_identifier": "io.redevops.agentic-apps.r0prime.mas", "version": "1.0", "build": "3"}
 
 
-def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choose_fails: bool = False, store_identity=None) -> str:
+def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choose_fails: bool = False, store_identity=None,
+          agent_port_held: bool = True) -> str:
     record = (FIXTURE / "about.json").read_text(encoding="utf-8")
     if record_override is not None:
         rec = json.loads(record)
@@ -265,7 +275,8 @@ def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choo
                                           "linked": json.loads(json.dumps(LINKED)), "linkedStatus": LINKED_STATUS,
                                           "folders": json.loads(json.dumps(FOLDERS)), "chooseFails": choose_fails,
                                           "modelEndpoints": json.loads(json.dumps(MODEL_ENDPOINTS)), "modelFound": json.loads(json.dumps(MODEL_FOUND)),
-                                          "storeIdentity": STORE_IDENTITY if store_identity is None else store_identity})}
+                                          "storeIdentity": STORE_IDENTITY if store_identity is None else store_identity,
+                                          "agentPortHeld": agent_port_held})}
 
 
 @pytest.fixture(scope="module")
@@ -1000,14 +1011,40 @@ def test_the_mas_flavour_connects_an_agent_with_settings_shown_once_and_gone_whe
     page.fill("#agent-name", "Claude Desktop")
     page.select_option("#agent-client", "claude-desktop")
     page.click("#agent-connect")
-    _wait(page, "() => document.querySelectorAll('#agent-result-setups pre').length === 2")
+    _wait(page, "() => document.querySelectorAll('#agent-result-setups pre').length === 3")
     shown = page.inner_text("#agent-result")
     assert "Claude Desktop" in shown and "Claude Code" in shown and "rails-mcp" in shown and "node" not in shown
     assert "shown only this once" in shown and page.is_hidden("#agent-result-config")
-    assert page.locator("#agent-result-setups button").count() == 2
+    # review F1 of #1154: every client's settings start the helper; the bare web address is folded under Advanced, with its warning
+    visible = [p.inner_text() for p in page.locator("#agent-result-setups pre").all() if p.is_visible()]
+    assert len(visible) == 2 and not any("http://" in t or "Authorization" in t for t in visible)
+    details = page.locator("#agent-result-setups details.agent-advanced")
+    assert details.count() == 1 and details.evaluate("d => !d.open") and "Advanced" in details.locator("summary").inner_text()
+    details.locator("summary").click()
+    assert "takes the port first receives the token" in details.inner_text() and "http://127.0.0.1:47615" in details.inner_text()
+    assert page.locator("#agent-result-setups button").count() == 3
     page.click("#agents-back")
     _wait(page, "() => document.getElementById('view-agents').hidden")
     assert "rla_" not in page.content()                # gone from the page once the view is left
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_mas_flavour_offers_no_web_address_when_the_app_holds_no_agent_port(browser, served):
+    # review F2 of #1154: with no agent port held there is no web address at all, and the note says why
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas", agent_port_held=False))
+    page.click("#open-agents")
+    _wait(page, "() => document.getElementById('agents-list').textContent.includes('No agent is connected.')")
+    page.fill("#agent-name", "Claude Code")
+    page.select_option("#agent-client", "claude-code")
+    page.click("#agent-connect")
+    _wait(page, "() => document.querySelectorAll('#agent-result-setups pre').length === 2")
+    shown = page.inner_text("#agent-result")
+    assert "No web address is offered" in shown and "http://" not in shown and "Advanced" not in shown
+    assert page.locator("#agent-result-setups details").count() == 0
+    page.click("#agents-back")
+    _wait(page, "() => document.getElementById('view-agents').hidden")
+    assert "rla_" not in page.content()
     assert _viol(page) == [] and problems == []
     ctx.close()
 

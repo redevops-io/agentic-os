@@ -542,6 +542,9 @@
         $("agent-result-note").textContent = "It may read: " + grantsText(res.agent.grants) + ". It stops working in " + res.expires_in_days + " days. Copy the settings for your client now: they contain the agent's credential and are shown only this once. Anyone who has them can read what this agent may read, until you disconnect it.";
         $("agent-result-config").textContent = "";
         $("agent-result-config").hidden = true;
+        // Every client's settings start the bundled helper, which checks it is talking to this app before it sends the credential.
+        // The bare web address (advanced: it sends the credential to whatever holds the port) is folded away, with its warning.
+        let advanced = null;
         for (const s of res.setup) {
           const pre = el("pre", { tabindex: "0", text: s.text });
           pre.setAttribute("aria-label", s.title + " settings");
@@ -551,8 +554,16 @@
             try { await navigator.clipboard.writeText(s.text); agentsSetStatus("Copied the " + s.title + " settings."); }
             catch (e) { agentsSetStatus("Select the " + s.title + " settings and copy them."); }
           };
-          $("agent-result-setups").append(el("div", { class: "agent-setup" }, el("h4", { text: s.title }), el("p", { class: "note", text: s.where }), pre, copy));
+          const block = el("div", { class: "agent-setup" }, el("h4", { text: s.title }), el("p", { class: "note", text: s.where }), pre, copy);
+          if (s.advanced) {
+            if (!advanced) advanced = el("details", { class: "agent-advanced" }, el("summary", { text: "Advanced: a web address instead of the helper" }));
+            advanced.append(block);
+          } else {
+            $("agent-result-setups").append(block);
+          }
         }
+        for (const n of (Array.isArray(res.setup_notes) ? res.setup_notes : [])) $("agent-result-setups").append(el("p", { class: "note", text: n }));
+        if (advanced) $("agent-result-setups").append(advanced);
       } else {
         $("agent-result-note").textContent = "It may read: " + grantsText(res.agent.grants) + ". It stops working in " + res.expires_in_days + " days. Add this entry to the client's MCP settings (the credential is read from a private file on this device, not shown here).";
         $("agent-result-config").hidden = false;

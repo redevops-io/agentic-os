@@ -2449,6 +2449,13 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
 
     @app.post("/api/agent-gateway/mcp-http")
     async def _agw_mcp_http(request: Request):
+        # MCP messages are JSON (the spec has clients send application/json). Any other declared type is refused before the body is
+        # read: the JSON depth limit (JsonDepthMiddleware) inspects JSON, text and untyped bodies only, so a body declared as
+        # something else would reach the parser unchecked.
+        ctype = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+        if ctype not in ("", "application/json"):
+            return _JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "send MCP messages as application/json"}},
+                                 status_code=415)
         body = b""
         async for chunk in request.stream():
             body += chunk

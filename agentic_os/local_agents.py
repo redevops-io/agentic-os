@@ -29,6 +29,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import threading
 import time
 import unicodedata
@@ -611,7 +612,8 @@ def connect_agent(name: str, *, grants: Iterable[str] = DEFAULT_GRANTS, client: 
     out = {"agent": rec.public(), "token_file": str(token_file or ""), "authority_digest": digest, "expires_in_days": float(days),
            "gateway": gateway, "mcp_server": server}
     if store_build:
-        out.update({"token": token, "token_shown_once": True, "mcp_http": setup["mcp_http"], "setup": setup["setup"]})
+        out.update({"token": token, "token_shown_once": True, "mcp_http": setup["mcp_http"], "setup": setup["setup"],
+                    "setup_notes": setup["notes"]})
     return out
 
 
@@ -628,43 +630,57 @@ def helper_path() -> Optional[Path]:
 
 #: the clients the setup is written for, in the order they are offered; the one the person picked comes first
 SETUP_CLIENTS = ("claude-desktop", "claude-code", "cursor", "gemini-cli", "generic")
+#: what the advanced web-address entry says about itself (shown with it, in every view that shows the settings)
+HTTP_RISK = ("Use this only for a client that cannot start a local command. The client sends the token to this address without "
+             "checking who answers: if the app is closed, any program on this Mac that takes the port first receives the token. "
+             "The settings above start the helper, which checks that it is talking to this app before it sends the token.")
 
 
 def store_client_setup(token: str, gateway: Dict[str, Any], *, client: str = "", env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
-    """What a person pastes into each MCP client to connect it to the Store app, with the token in it (shown once, kept nowhere here):
+    """What a person pastes into each MCP client to connect it to the Store app, with the token in it (shown once, kept nowhere here).
 
-    * a stdio entry that starts the bundled helper by its absolute path, the token in its environment (Claude Desktop, and any client
-      that starts local MCP servers);
-    * the Streamable-HTTP address on the stable agent port with an ``Authorization`` header (Claude Code, Cursor, Gemini CLI, VS Code).
+    Every client's settings start the bundled helper ``rails-mcp`` (stdio) by its absolute path, with the token in its environment.
+    The helper asks the port to prove it is the app that issued the token BEFORE it sends the token (``hello_proof``), over the
+    connection that then carries the token, so a program that holds the agent port while the app is closed, or that took it
+    first, never receives it. Claude Desktop, Claude Code, Cursor and Gemini CLI all start local commands.
+
+    The bare Streamable-HTTP address with an ``Authorization`` header is offered only as an ADVANCED entry, last, that says the risk
+    (``HTTP_RISK``), and only when the running app published that it listens on its agent port (``gateway["mcp_url"]``). It is never
+    guessed from the port list: when the app holds no agent port there is no HTTP entry, and ``notes`` says why.
     """
     helper = helper_path()
-    url = str(gateway.get("mcp_url") or "")
-    if not url:
-        ports = agent_ports(env)
-        url = f"http://127.0.0.1:{ports[0]}{MCP_HTTP_PATH}" if ports else ""
-    auth = {"Authorization": f"Bearer {token}"}
+    url = str(gateway.get("mcp_url") or "")                  # the running app's own published address, never a guessed port
     stdio = {"command": str(helper), "args": [], "env": {"RAILS_TOKEN": token}} if helper is not None else None
-    http = {"url": url, "headers": auth} if url else None
+    http = {"url": url, "headers": {"Authorization": f"Bearer {token}"}} if url else None
     entries: Dict[str, Dict[str, Any]] = {}
     if stdio is not None:
+        servers = json.dumps({"mcpServers": {"rails": stdio}}, indent=2)
         entries["claude-desktop"] = {"title": "Claude Desktop", "kind": "json",
                                      "where": "Claude Desktop: Settings, Developer, Edit Config (claude_desktop_config.json). "
                                               "Quit and reopen Claude Desktop after saving.",
-                                     "text": json.dumps({"mcpServers": {"rails": stdio}}, indent=2)}
-    if http is not None:
+                                     "text": servers}
         entries["claude-code"] = {"title": "Claude Code", "kind": "command", "where": "Run this once in a terminal.",
-                                  "text": f'claude mcp add --transport http rails {url} --header "Authorization: Bearer {token}"'}
+                                  "text": f"claude mcp add --transport stdio --env RAILS_TOKEN={shlex.quote(token)} rails -- "
+                                          f"{shlex.quote(str(helper))}"}
         entries["cursor"] = {"title": "Cursor", "kind": "json", "where": "Cursor: ~/.cursor/mcp.json (or the project's .cursor/mcp.json).",
-                             "text": json.dumps({"mcpServers": {"rails": {"url": url, "headers": auth}}}, indent=2)}
-        entries["gemini-cli"] = {"title": "Gemini CLI", "kind": "json", "where": "Gemini CLI: ~/.gemini/settings.json.",
-                                 "text": json.dumps({"mcpServers": {"rails": {"httpUrl": url, "headers": auth}}}, indent=2)}
-    if stdio is not None:
+                             "text": servers}
+        entries["gemini-cli"] = {"title": "Gemini CLI", "kind": "json", "where": "Gemini CLI: ~/.gemini/settings.json.", "text": servers}
         entries["generic"] = {"title": "Another MCP client (local command)", "kind": "json",
-                              "where": "Any client that starts local MCP servers.",
-                              "text": json.dumps({"mcpServers": {"rails": stdio}}, indent=2)}
+                              "where": "Any client that starts local MCP servers.", "text": servers}
     order = sorted(entries, key=lambda k: (k != client, SETUP_CLIENTS.index(k)))
-    return {"mcp_server": stdio if stdio is not None else http, "mcp_http": http,
-            "setup": [{"client": k, **entries[k]} for k in order]}
+    setup = [{"client": k, **entries[k], "advanced": False} for k in order]
+    notes: List[str] = []
+    if http is not None:
+        setup.append({"client": "http", "title": "Advanced: web address (only for a client that cannot start a local command)",
+                      "kind": "json", "advanced": True, "where": HTTP_RISK, "text": json.dumps({"mcpServers": {"rails": http}}, indent=2)})
+    else:
+        ports = ", ".join(str(p) for p in agent_ports(env)) or "none"
+        notes.append(f"No web address is offered: the app holds none of its agent ports ({ports}) right now"
+                     + ("" if gateway.get("running") else ", or it was not running when this agent was connected")
+                     + ". The settings above start the helper, which reaches the app once it holds one.")
+    if stdio is None:
+        notes.append("This copy of the app has no bundled helper (rails-mcp), so no settings that start it are offered.")
+    return {"mcp_server": stdio, "mcp_http": http, "setup": setup, "notes": notes}
 
 
 def _may_be_connected(name: str, agent_id: str, why: str) -> str:
