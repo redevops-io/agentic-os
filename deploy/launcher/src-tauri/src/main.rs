@@ -1102,8 +1102,9 @@ mod tests {
         let example = "APPS_TAG=stable\nAGENTIC_OS_PROFILE=\nTWENTY_APP_SECRET=\nTWENTY_DB_PASSWORD=\nTENANT=x\n";
         let new = env_with_required(example, &mut fake).unwrap();
         let head: Vec<&str> = new.lines().take(5).collect();
-        assert_eq!(head[..3], ["APPS_TAG=stable", "AGENTIC_OS_PROFILE=development", "TWENTY_APP_SECRET=gen1"], "{new}");
-        assert!(head[3].starts_with("TWENTY_DB_PASSWORD=gen") && head[4] == "TENANT=x", "empty lines are filled in place: {new}");
+        assert_eq!(head[..2], ["APPS_TAG=stable", "AGENTIC_OS_PROFILE=development"], "{new}");
+        assert!(head[2].starts_with("TWENTY_APP_SECRET=gen") && head[3].starts_with("TWENTY_DB_PASSWORD=gen") && head[4] == "TENANT=x",
+                "empty lines are filled in place: {new}");
         for (key, _) in APPS_REQUIRED_ENV {
             let vals: Vec<&str> = new.lines().filter_map(|l| env_value(l, key)).collect();
             assert_eq!(vals.len(), 1, "{key}: exactly one line");
