@@ -30,7 +30,7 @@ done
 [ ! -e "$OUT" ] || [ -z "$(ls -A "$OUT")" ] || { echo "$OUT is not empty: use a new directory" >&2; exit 2; }
 mkdir -p "$OUT"; OUT="$(cd "$OUT" && pwd)"
 if [ -n "$DEB" ]; then PLATFORM=linux-deb; PKG="$DEB"; else PLATFORM=linux-snap; PKG="$SNAP"; fi
-PKGNAME="$(basename "$PKG")"
+PKGNAME="$(basename "$PKG" | LC_ALL=C tr -c 'A-Za-z0-9._\n-' '_')"   # the VM-side name goes through ssh and sg: no spaces or quotes
 
 if ! limactl list -q 2>/dev/null | grep -qx "$VM"; then
   limactl create --name "$VM" --cpus 8 --memory 24 --disk 120 --vm-type vz --tty=false template://ubuntu-24.04 >"$OUT/lima-create.log" 2>&1
