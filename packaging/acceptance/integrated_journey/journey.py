@@ -74,7 +74,7 @@ def step_table() -> List[Dict[str, Any]]:
         {"id": "model-connect-ui", "proves": "a generic OpenAI-compatible endpoint is connected through the UI and its test reaches the server", "workstream": "B", "needs": ["first-start", "model-server"]},
         {"id": "model-answers", "proves": "Sidekick's answer used a completion the connected model really returned", "workstream": "B", "needs": ["first-start", "model-server"]},
         {"id": "model-reaches-suite", "proves": "the chosen model is what the installation hands its other readers", "workstream": "B", "needs": ["first-start", "model-server"]},
-        {"id": "apps-connect", "proves": "Twenty, ERPNext, Chatwoot, Lago and Listmonk are connected and verified in Connections > Apps", "workstream": "B", "needs": ["first-start", "suite-tenant"]},
+        {"id": "apps-connect", "proves": "Twenty, ERPNext, Chatwoot, Lago and Listmonk are connected and verified in Connections > Apps", "workstream": "B", "needs": ["first-start", "suite-up"]},
         {"id": "agent-mcp", "proves": "an agent connected in the UI reaches the app through the built-in MCP helper", "workstream": "C", "needs": ["first-start"]},
     ]
     for t in TEMPLATES:
@@ -324,6 +324,9 @@ class Journey:
 
     def s_apps_connect(self):
         ui, m = self.ctx["ui"], self.ctx["manifest"]
+        missing = [c for c in cores.REQUIRED_CORES if not isinstance((m.get("apps") or {}).get(c), dict)]
+        if missing:
+            raise StepFailed(f"the suite manifest has no {', '.join(missing)}: nothing to connect")
         before = ui.business_apps()
         done, bad = {}, []
         names = {"twenty": "Twenty", "erpnext": "ERPNext", "chatwoot": "Chatwoot", "lago": "Lago", "listmonk": "Listmonk"}
