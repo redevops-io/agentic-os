@@ -260,6 +260,10 @@ class ModelEgress:
         if isinstance(roles, str) or not all(isinstance(r, str) for r in (roles or ())) or set(roles or ()) - set(ROLES):
             raise ContextError("bad_roles", f"A role is one of: {', '.join(ROLES)}.")
         role_list = tuple(r for r in ROLES if r in set(roles or ()))
+        if "'" in u or any(ch in model for ch in "'\r\n\x00"):
+            # the suite's environment file (model.env) cannot hold a quote mark or a line break: refused here, not when it is written (review R5-1)
+            raise ContextError("bad_model", "The address or the model name has a quote mark (') or a line break, which the suite's environment file "
+                                            "cannot hold.")
         for r in role_list:
             missing = [c for c in ROLE_CATEGORIES[r] if c not in cats]
             if missing:
@@ -275,6 +279,9 @@ class ModelEgress:
                 raise ContextError("bad_key", "Give either the key or the name of the variable that holds it, not both.")
             if len(key) > MAX_KEY or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7f for ch in key):
                 raise ContextError("bad_key", "That does not look like a key: it has spaces, line breaks or control characters, or is too long.")
+            if "'" in key:
+                raise ContextError("bad_key", "That key has a quote mark ('), which the suite's environment file (model.env) cannot hold; "
+                                              "keys never contain one. Check what was pasted.")
             if not self.credentials_state()["available"]:
                 from agentic_os.desktop_credentials import UNAVAILABLE
                 raise ContextError("credentials_unavailable", UNAVAILABLE)
@@ -329,8 +336,10 @@ class ModelEgress:
 
     def _notify(self) -> None:
         """Tell every listener. A listener's failure never undoes the change, but it is never silent either: it is logged (its kind, never a
-        value) and audited, so that a file a listener keeps (the suite's model.env) cannot quietly fall behind."""
-        for fn in list(type(self)._listeners):
+        value) and audited, so that a file a listener keeps (the suite's model.env) cannot quietly fall behind. The suite's generated
+        environment (agentic_os/installation_config.py) is always told, in every process, whether or not anything registered a listener."""
+        from agentic_os.installation_config import on_models_changed
+        for fn in [on_models_changed] + [f for f in type(self)._listeners if f is not on_models_changed]:
             try:
                 fn(self)
             except Exception as e:                                  # noqa: BLE001
@@ -459,6 +468,35 @@ class ModelEgress:
                                                        "confirmation as for authorizing it), then list its models.")
         return list_models(u, k, timeout=timeout)
 
+    def check_before_save(self, url: Any, *, model: str = "", key: Any = None, key_env: str = "", keep_key: bool = False,
+                          allow_external: bool = False, timeout: float = 15.0) -> Dict[str, Any]:
+        """What Save does before it keeps an endpoint: ask the address for its models (``GET /v1/models``) and, when a model is named (every role
+        chats with it), make one short chat request to it. ``{"ok", "words", "models": {...}, "chat": {...} | None}``; nothing is kept and
+        nothing the server says is shown back but the model ids. The key is the one typed, else the one kept for this address and model
+        (``keep_key``), else the named variable's. Raises ContextError for an address or key that may not be asked at all (as listing does)."""
+        u = _clean_url(url)
+        k = key
+        if not (isinstance(k, str) and k.strip()):
+            k = ""
+            if keep_key:
+                old = next((r for r in self.list() if r.url == u and r.model == str(model or "") and r.key_stored), None)
+                k = (self._key_for(old) or "") if old is not None else ""
+            elif key_env:
+                env = os.environ if self._environ is None else self._environ
+                k = env.get(str(key_env), "") if _KEY_ENV.match(str(key_env)) else ""
+        listed = self.list_models(url=u, key=k, allow_external=allow_external, timeout=timeout)
+        chat = probe_chat(u, str(model), k, timeout=timeout) if model else None
+        if not listed.get("ok"):
+            words = "The address did not answer like a model server: " + listed["words"]
+        elif chat is not None and not chat["ok"]:
+            words = "The model list answered, but the model did not: " + chat["words"]
+        elif model and listed.get("models") and model not in listed["models"]:
+            words = f"The model answered, though the server does not list {model!r}." if chat else f"The server does not list {model!r}."
+        else:
+            words = "The model answered." if chat else listed["words"]
+        ok = bool(listed.get("ok")) and (chat is None or bool(chat["ok"]))
+        return {"ok": ok, "words": words, "models": listed, "chat": chat}
+
     def environment(self) -> List[Dict[str, str]]:
         env = os.environ if self._environ is None else self._environ
         authorized = {a.url for a in self.list()}
@@ -513,12 +551,14 @@ class ModelEgress:
         self.audit("test", endpoint=a.id, ok=bool(out["ok"]), status=int(out["status"] or 0), ms=int(out["ms"]), actor=actor)
         return out
 
-    def audit(self, event: str, **kw: Any) -> None:
+    def audit(self, event: str, *, strict: bool = False, **kw: Any) -> None:
+        """Append one audit line. ``strict``: raise OSError when it cannot be written (the caller then sends nothing)."""
         rec = {"ts": round(self._clock(), 3), "event": event, **{k: v for k, v in kw.items() if isinstance(v, (str, int, float, bool))}}
         try:
             files.locked_append(self.audit_path, json.dumps(rec, sort_keys=True) + "\n")
         except OSError:
-            pass
+            if strict:
+                raise
 
 
 class _NoKey:

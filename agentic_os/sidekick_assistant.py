@@ -107,6 +107,21 @@ _FINISH = ("stop", "length", "content_filter", "tool_calls", "function_call", "e
 _UNFINISHED = ("length", "content_filter", "tool_calls", "function_call")
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is reported (an HTTP error), never followed: the request carries the endpoint's key, which must not travel to another host."""
+
+    def redirect_request(self, *a: Any, **kw: Any) -> None:
+        return None
+
+
+_NO_REDIRECT = urllib.request.build_opener(_NoRedirect())
+
+
+def _urlopen(req: urllib.request.Request, timeout: float):
+    """Open ``req`` without following a redirect (the model client's one way out)."""
+    return _NO_REDIRECT.open(req, timeout=timeout)
+
+
 class OpenAICompatModel:
     """A ChatModel over any OpenAI-compatible /v1/chat/completions endpoint (local vLLM, Ollama,
     llama.cpp, …). Dependency-free (stdlib urllib). Extracts the final ``content`` and ignores a
@@ -134,7 +149,7 @@ class OpenAICompatModel:
             req = urllib.request.Request(f"{self.base_url}/v1/models")
             if self.api_key:
                 req.add_header("Authorization", f"Bearer {self.api_key}")
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with _urlopen(req, timeout=self.timeout) as r:
                 data = json.loads(r.read().decode("utf-8"))
             self.model = (data.get("data") or [{}])[0].get("id", "") or "default"
         except Exception:
@@ -150,7 +165,7 @@ class OpenAICompatModel:
         info: Dict[str, Any] = {"reason": "empty", "finish": "", "prompt_tokens": 0, "completion_tokens": 0}
         out = ""
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with _urlopen(req, timeout=self.timeout) as r:
                 data = json.loads(r.read().decode("utf-8"))
             choice = (data.get("choices") or [{}])[0]
             msg = choice.get("message") or {}
@@ -218,13 +233,15 @@ def sidekick_model_from_env(env: Optional[Dict[str, str]] = None) -> Optional[Ch
 
     ``SIDEKICK_MODEL_BASE_URL`` — an OpenAI-compatible base (e.g. http://127.0.0.1:8000).
     ``SIDEKICK_MODEL_NAME`` — optional model id (auto-discovered from /v1/models if omitted).
-    ``SIDEKICK_MODEL_API_KEY`` — optional bearer token for gated endpoints."""
+    ``SIDEKICK_MODEL_API_KEY`` — optional bearer token for gated endpoints.
+    Only these names: an address is never paired with a key of another family, and the canonical ``REDEVOPS_LLM_*`` names (the governed
+    apps' and the suite's, agentic_os/llm_env.py) do not start a hosted Sidekick. The installed desktop app does not use this: it asks only
+    endpoints the person authorized."""
     e = env if env is not None else os.environ
     base = (e.get("SIDEKICK_MODEL_BASE_URL") or "").strip()
     if not base:
         return None
-    return OpenAICompatModel(base, e.get("SIDEKICK_MODEL_NAME", "").strip(),
-                             api_key=e.get("SIDEKICK_MODEL_API_KEY", "").strip())
+    return OpenAICompatModel(base, (e.get("SIDEKICK_MODEL_NAME") or "").strip(), api_key=(e.get("SIDEKICK_MODEL_API_KEY") or "").strip())
 
 
 def make_grounded_sidekick(env: Optional[Dict[str, str]] = None) -> GroundedSidekick:

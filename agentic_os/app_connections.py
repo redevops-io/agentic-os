@@ -754,9 +754,12 @@ class AppConnections:
         hidden = _secret_values(spec, fields)
         account = self._scrub(v.account, hidden)
         with self._lock:
+            # the address the app was reached at (a non-secret field), for the installation's configuration view; never a secret field
+            public = {f.name for f in spec.fields if not f.secret}
+            address = next((fields[k] for k in _ADDRESS_FIELDS if k in public and fields.get(k)), "")
             self._data["apps"][provider] = {"connected_at": now, "verified_at": now, "account": account,
                                             "detail": self._scrub(v.detail, hidden), "last_check": "ok",
-                                            "ref": {"provider": kept_in, "path": provider}}
+                                            "ref": {"provider": kept_in, "path": provider}, "address": self._scrub(address, hidden)[:300]}
             self._event(provider, f"{spec.display_name} connected" + (f" ({account})" if account else ""))
             self._save()
         self._changed(provider)
