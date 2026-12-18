@@ -802,8 +802,14 @@
     const conns = Array.isArray(imp.connections) ? imp.connections : [];
     const ok = conns.filter((c) => obj(c).connected === true).length;
     const refused = (Array.isArray(imp.refused) ? imp.refused : []).map((r) => str(obj(r).id) + ": " + str(obj(r).words)).filter((t) => t !== ": ");
+    // the Store build writes no model.env outside its container: the sidecar says what to put there (never the key itself)
+    const env = obj(imp.suite_env);
+    const lines = env.store_build === true && Array.isArray(env.lines) ? env.lines.map(str).filter((l) => l) : [];
+    $("conn-suite-env").textContent = lines.join("\n");
+    $("conn-suite-env").hidden = !lines.length;
     return "Imported: " + linked + " linked, " + ok + " of " + conns.length + " apps connected." +
-      (refused.length ? " Not done: " + refused.join(" ") : "") + (str(imp.words) ? " " + str(imp.words) : "");
+      (refused.length ? " Not done: " + refused.join(" ") : "") + (str(imp.words) ? " " + str(imp.words) : "") +
+      (env.store_build === true && str(env.words) ? " " + str(env.words) : "");
   };
   $("conn-import").onclick = () => {
     $("conn-error").hidden = true;

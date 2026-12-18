@@ -314,7 +314,8 @@ class DesktopCredentials:
 
     def state(self) -> dict:
         """What a screen may say about the store: whether it is open, which secret store of the operating system holds its key, and that in
-        words. Never a path, a name or a value."""
+        words. Never a saved credential's name or value. The words of a key that no longer opens the store name the credentials folder
+        (review N1: the way out is to move it away), and reach only the person's own screens (/api/model-egress, /api/installation-config)."""
         if not self.available:
             if self._mismatch:
                 return {"available": False, "store": "", "words": self._words or KEY_MISMATCH, "problem": "key_mismatch"}

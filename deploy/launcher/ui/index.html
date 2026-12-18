@@ -83,6 +83,7 @@
               <p id="conn-manifest-note" class="note">Choose the suite's connection-manifest.json and its keys.env together. Both are in the folder that <code>./suite.sh up</code> printed<span id="conn-manifest-default">, by default deploy/apps/.suite/&lt;compose project&gt;/ in the suite's folder</span>. The keys go only to this app's credential store.</p>
               <input id="conn-import-files" type="file" multiple accept=".json,.env,application/json,text/plain" hidden aria-hidden="true" tabindex="-1">
               <button id="conn-import" type="button" aria-describedby="conn-manifest-note">Import suite connections…</button>
+              <pre id="conn-suite-env" class="note" hidden aria-label="Lines for the suite's model.env"></pre>
             </div>
           </div>
         </section>

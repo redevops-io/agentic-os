@@ -262,7 +262,9 @@ STUB = """
             if (!a.keys) return Promise.resolve(JSON.stringify({ok: false, error: "secrets_not_chosen", words: "Choose that file together with the manifest."}));
             fixture.linkedServices.push({id: "lago", label: "Lago", url: "http://127.0.0.1:3020"});
             return Promise.resolve(JSON.stringify({...view(), imported: {linked: ["lago", "metabase"], connections: [{provider: "lago", connected: true, detail: "Connected."}],
-              refused: [{id: "postiz", words: "The key POSTIZ_API_KEY is empty in keys.env."}], suite_env: null, manifest_deleted: false}}));
+              refused: [{id: "postiz", words: "The key POSTIZ_API_KEY is empty in keys.env."}], manifest_deleted: false,
+              suite_env: {store_build: true, written: false, path: "", lines: ["REDEVOPS_LLM_BASE_URL=http://127.0.0.1:8000/v1", "REDEVOPS_LLM_API_KEY=<the key you entered for this model in Settings \u203a Models>"],
+                          words: "This version of the app (from the Mac App Store) cannot write outside its own folder. Put these lines in model.env."}}}));
           }
           default: return Promise.resolve(JSON.stringify({ok: false, error: "bad_request", words: "Unknown."}));
         }
@@ -1517,6 +1519,11 @@ def test_the_connections_send_secret_fields_once_as_password_inputs_and_empty_th
     choose([("connection-manifest.json", manifest), ("keys.env", keys_text)])
     _wait(page, "() => /^Imported: 2 linked, 1 of 1 apps connected/.test(document.getElementById('conn-status').textContent)")
     assert "POSTIZ_API_KEY is empty" in page.inner_text("#conn-status") and page.evaluate("document.getElementById('conn-error').hidden")
+    # the Store build's answer: the lines for the suite's model.env, shown as text, the key's place named, never a key
+    assert "cannot write outside its own folder" in page.inner_text("#conn-status")
+    assert page.evaluate("document.getElementById('conn-suite-env').hidden") is False
+    assert page.inner_text("#conn-suite-env").splitlines()[0] == "REDEVOPS_LLM_BASE_URL=http://127.0.0.1:8000/v1"
+    assert page.locator("#conn-suite-env *").count() == 0
     sent = [c["args"] for c in page.evaluate("window.__calls") if c["name"] == "config_action"]
     assert sent[0] == {"op": "import_manifest", "args": {"manifest": manifest, "keys": keys_text}} and "path" not in sent[0]["args"]
     assert "lago-key-DO-NOT-STORE" not in page.content()
