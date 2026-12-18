@@ -117,6 +117,45 @@ def test_an_abbreviation_is_resolved_and_an_unresolvable_one_stays_foreign():
     assert _acl.write_exposure_problem(sddl, USER, resolve=lambda t: USER if t == "LA" else t) is None
 
 
+def _checks(sddl):
+    """The three answers for one descriptor: private to the user (``dacl_problem``), the file rule, the folder rule."""
+    return (_acl.dacl_problem(sddl, USER), _acl.write_exposure_problem(sddl, USER),
+            _acl.write_exposure_problem(sddl, USER, directory=True))
+
+
+@pytest.mark.parametrize("flags", ["OCIO", "IOX", "xIO", "IO ", " IO", "IOIO", "io", "I", "IOI", "ZZ", "OIIOx", "IO\t", "OIIOOI"])
+@pytest.mark.parametrize("ace_type", ["A", "OA", "XA"])
+def test_ace_flags_that_do_not_parse_are_refused_never_read_as_inherit_only(flags, ace_type):
+    """Flags are read two letters at a time from the start; a partial, unknown or repeated token refuses the descriptor. Before, any
+    ``IO`` found anywhere in the field made an Everyone write ACE look inherit-only, and it was skipped."""
+    sddl = f"O:{USER}D:PAI(A;;FA;;;{USER})({ace_type};{flags};GA;;;{EVERYONE})"
+    assert all(why and "flags" in why for why in _checks(sddl))
+
+
+@pytest.mark.parametrize("flags", ["IO", "OIIO", "CIIO", "OICIIO", "IOOICI", "OICIIOID", "NPIO"])
+def test_a_real_inherit_only_ace_is_still_skipped(flags):
+    assert _checks(f"O:{USER}D:PAI(A;;FA;;;{USER})(A;{flags};GA;;;{EVERYONE})") == (None, None, None)
+
+
+@pytest.mark.parametrize("flags", ["", "OI", "CI", "OICI", "ID", "OICIID", "NP", "SA", "FA", "TP", "CR"])
+def test_an_ace_with_valid_flags_that_applies_is_still_judged(flags):
+    why = _checks(f"O:{USER}D:PAI(A;;FA;;;{USER})(A;{flags};GA;;;{EVERYONE})")
+    assert all(w and EVERYONE in w for w in why)
+
+
+@pytest.mark.parametrize("lookalike", [USER + "0", USER[:-1], USER + "-1", "S-1-5-18-1", "S-1-5-32-5440"])
+def test_sids_are_matched_exactly(lookalike):
+    """A SID that only starts or ends like a trusted one is someone else, as owner and as trustee."""
+    for sddl in (f"O:{lookalike}D:PAI(A;;FA;;;{USER})", f"O:{USER}D:PAI(A;;FA;;;{USER})(A;;FA;;;{lookalike})"):
+        assert all(why and lookalike in why for why in _checks(sddl))
+
+
+@pytest.mark.parametrize("directory", [False, True])
+def test_maximum_allowed_counts_as_write(directory):
+    why = _acl.write_exposure_problem(f"O:{USER}D:PAI(A;;FA;;;{USER})(A;;0x2000000;;;{USERS})", USER, directory=directory)
+    assert why and USERS in why
+
+
 # ── the Windows branch through the module's seams (runs everywhere) ──────────────────────────────────────────────────
 @pytest.fixture
 def as_windows(monkeypatch):
@@ -187,6 +226,40 @@ def test_windows_branch_judges_the_folders_as_folders(tmp_path, as_windows):
     dacls["fd"] = create_only
     with pytest.raises(ValueError, match="the role registry lets S-1-5-11 change it"):
         roles_from_file(str(target))
+
+
+def test_windows_branch_opens_and_judges_the_resolved_path_not_the_link(tmp_path, as_windows, monkeypatch):
+    """A folder link (a junction on Windows) above the roles file: the file opened is the resolved one, and the folders judged are the
+    resolved chain, so an exposed real folder behind the link is found."""
+    dacls, calls = as_windows
+    real = tmp_path / "real"
+    real.mkdir()
+    _write(real / "roles.json", GOOD)
+    link = tmp_path / "link"
+    try:
+        os.symlink(real, link, target_is_directory=True)
+    except OSError as e:                                                        # Windows without the symlink privilege
+        pytest.skip(f"cannot create a folder link here: {e}")
+    real_open, opened = os.open, []
+
+    def recording_open(path, *a, **k):
+        opened.append(os.fspath(path))
+        return real_open(path, *a, **k)
+    monkeypatch.setattr(os, "open", recording_open)
+    assert _loads(roles_from_file(str(link / "roles.json")))
+    assert opened == [os.path.realpath(real / "roles.json")]
+    assert os.path.realpath(real) in calls and os.path.abspath(link) not in calls
+    dacls[os.path.realpath(real)] = f"O:{USER}D:PAI(A;;FA;;;{USER})(A;;FA;;;{EVERYONE})"
+    with pytest.raises(ValueError, match=r"above the role registry lets S-1-1-0 delete, rename or replace"):
+        roles_from_file(str(link / "roles.json"))
+
+
+def test_windows_branch_passes_the_sid_resolver(tmp_path, as_windows, monkeypatch):
+    """SDDL can name the running user by an abbreviation (``LA``, the built-in Administrator on a runner): it must be resolved."""
+    dacls, _ = as_windows
+    monkeypatch.setattr(delegation, "_running_user", lambda: (USER, lambda t: USER if t == "LA" else t))
+    dacls["fd"] = "O:LAD:PAI(A;;FA;;;LA)(A;;FA;;;SY)"
+    assert _loads(roles_from_file(str(_write(tmp_path / "roles.json", GOOD))))
 
 
 def test_windows_branch_refuses_a_file_or_folder_owned_by_someone_else(tmp_path, as_windows):
@@ -293,6 +366,27 @@ def test_a_file_renamed_over_the_open_one_is_never_read(tmp_path, monkeypatch):
     roles = roles_from_file(str(target))
     assert renamed == [not WINDOWS]
     assert _loads(roles)
+
+
+def test_the_file_is_opened_in_binary_mode_where_that_exists(tmp_path, monkeypatch):
+    """``O_BINARY`` (Windows): no text-mode translation of the bytes read. Off Windows a stand-in bit is set and removed again before
+    the real open."""
+    stand_in = getattr(os, "O_BINARY", None)
+    if stand_in is None:
+        stand_in = 1 << 30
+        assert not (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)) & stand_in
+        monkeypatch.setattr(os, "O_BINARY", stand_in, raising=False)
+        strip = True
+    else:
+        strip = False
+    real_open, seen = os.open, []
+
+    def recording_open(path, flags, *a, **k):
+        seen.append(flags)
+        return real_open(path, flags & ~stand_in if strip else flags, *a, **k)
+    monkeypatch.setattr(os, "open", recording_open)
+    assert _loads(roles_from_file(str(_write(tmp_path / "roles.json", GOOD))))
+    assert seen and seen[0] & stand_in
 
 
 def test_the_descriptor_is_closed_when_the_file_is_refused(tmp_path, monkeypatch):

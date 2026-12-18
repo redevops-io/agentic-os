@@ -30,6 +30,18 @@ def _sid(token: str, resolve=None) -> str:
 
 
 _TRUSTEE = r"(?:S-[0-9-]+|[A-Z]{2})"
+# The ACE flags SDDL writes: object and container inherit, no propagate, inherit-only, inherited, the two audit flags, trust protected
+# and critical.
+_ACE_FLAGS = frozenset({"OI", "CI", "NP", "IO", "ID", "SA", "FA", "TP", "CR"})
+
+
+def _ace_flags(field: str) -> "frozenset[str] | None":
+    """The flags of an ACE as a set of tokens, read two letters at a time from the start: None when anything is left over or a token is
+    not a known flag (so ``OCIO``, ``IOX``, `` IO`` or ``IOIO`` never pass as inherit-only and an ACE that does not parse is refused)."""
+    tokens = [field[i:i + 2] for i in range(0, len(field), 2)]
+    if any(t not in _ACE_FLAGS for t in tokens) or len(set(tokens)) != len(tokens):     # an odd tail is a one-letter token: unknown
+        return None
+    return frozenset(tokens)
 
 
 def _aces(dacl: str) -> "tuple[list[str], str] | None":
@@ -100,7 +112,10 @@ def dacl_problem(sddl: str, user_sid: str, resolve=None) -> str | None:
             continue
         if f[0] not in _ALLOW_ACE_TYPES:
             return f"has an ACE of unknown type {f[0]!r}"
-        if "IO" in re.findall(r"[A-Z]{2}", f[1]):
+        flags = _ace_flags(f[1])
+        if flags is None:
+            return f"has an ACE whose flags {f[1]!r} could not be read"
+        if "IO" in flags:
             continue
         who = _sid(f[5], resolve)
         if who not in _ALWAYS_ALLOWED | {user_sid}:
@@ -143,8 +158,8 @@ def write_exposure_problem(sddl: str, user_sid: str, resolve=None, *, directory:
     (``directory=False``) or delete, rename or replace what this folder holds (``directory=True``), or None.
 
     The question of ``dacl_problem`` asked about writing only (reading is not exposure here), with TrustedInstaller trusted too. Refused:
-    an owner outside that set (an owner can always rewrite the DACL); no DACL or a NULL or empty one; an ACE whose type or rights do not
-    parse; an allow ACE that applies to the object (inherit-only ACEs do not) and grants a right of ``FILE_WRITE_RIGHTS`` (a file) or
+    an owner outside that set (an owner can always rewrite the DACL); no DACL or a NULL or empty one; an ACE whose type, flags or rights do
+    not parse; an allow ACE that applies to the object (inherit-only ACEs do not) and grants a right of ``FILE_WRITE_RIGHTS`` (a file) or
     ``DIR_WRITE_RIGHTS`` (a folder) to anyone else. Deny ACEs are skipped: they only ever take access away."""
     trusted = _ALWAYS_ALLOWED | {user_sid, TRUSTED_INSTALLER}
     m = re.match(rf"O:({_TRUSTEE})", sddl)
@@ -164,7 +179,10 @@ def write_exposure_problem(sddl: str, user_sid: str, resolve=None, *, directory:
             continue
         if f[0] not in _ALLOW_ACE_TYPES:
             return f"has an ACE of unknown type {f[0]!r}"
-        if "IO" in re.findall(r"[A-Z]{2}", f[1]):
+        flags = _ace_flags(f[1])
+        if flags is None:
+            return f"has an ACE whose flags {f[1]!r} could not be read"
+        if "IO" in flags:
             continue
         mask = _rights(f[2])
         if mask is None:
