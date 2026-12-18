@@ -272,6 +272,8 @@ def test_every_changing_context_route_has_a_human_only_policy(w):
     policies = context_api.mount(type("A", (), {"state": type("S", (), {})(), "get": lambda *a, **k: (lambda f: f), "post": lambda *a, **k: (lambda f: f),
                                                 "put": lambda *a, **k: (lambda f: f), "delete": lambda *a, **k: (lambda f: f)})(),
                                  store=w.app.state.user_context.store, app_store=None, registry=default_registry)
+    from agentic_os.workflows import routes as workflow_routes          # the workflow templates' own routes (agentic_os/workflows), where mounted
+    policies = {**policies, **{r: p for r, p in workflow_routes.policies().items() if r in routes}}
     assert set(policies) == routes
     assert {p.access for p in policies.values()} == {"human_only"}
 

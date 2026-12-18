@@ -194,6 +194,8 @@ TOOL_ACTIONS["governed-writes"] = {
     "market.verify_plan": "read", "market.request_status": "read",
     "apps.list": "read", "apps.get": "read", "apps.state.list": "read", "apps.state.add": "write", "apps.state.update": "write",
     "apps.request_install": "write", "apps.request_status": "read",
+    # the workflow templates (agentic_os/workflows): proposed only by a run a person launched, never offered to an external agent
+    "support.request_outreach": "write", "crm.request_note": "write", "crm.request_task": "write", "workflows.request_steps": "write",
 }
 
 PUBLIC_CANDIDATES: tuple[tuple[str, str], ...] = (
