@@ -316,7 +316,22 @@ class Journey:
         ui, ep = self.ctx["ui"], self.ctx["model"]
         if not self.ctx.get("model_registered"):
             raise StepFailed("no model endpoint was saved through the UI (model-connect-ui)")
-        tried = {}
+        base = ep.url.rstrip("/").rsplit("/v1", 1)[0]
+        r = ui.api("GET", "/api/installation-config")                # the installation's one configuration (#1190)
+        if r["status"] == 200 and isinstance(r["json"], dict):
+            models = r["json"].get("models") or {}
+            ours = [e for e in models.get("endpoints") or [] if isinstance(e, dict) and str(e.get("url", "")).rstrip("/").rsplit("/v1", 1)[0] == base]
+            roles = models.get("roles") or {}
+            ev = {"route": "/api/installation-config", "roles": roles, "serving": models.get("serving"),
+                  "suite_env": sorted((r["json"].get("suite_env") or {}).keys()) if isinstance(r["json"].get("suite_env"), dict) else None}
+            if not ours:
+                raise StepFailed("/api/installation-config lists no endpoint at the connected model's address", ev)
+            ids = {e.get("id") for e in ours}
+            if roles.get("apps") not in ids:
+                raise StepFailed("the installation configuration does not give the connected model to the apps and suite services "
+                                 f"(roles.apps is {roles.get('apps')!r}; the apps role needs an endpoint authorized for app_state)", ev)
+            return "the installation configuration gives the connected model to " + ", ".join(k for k, v in roles.items() if v in ids), ev
+        tried = {"/api/installation-config": r["status"]}
         for route in ("/api/runtime-config", "/api/config/runtime", "/api/installation/config", "/api/model-config"):
             r = ui.api("GET", route)
             tried[route] = r["status"]
