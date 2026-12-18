@@ -193,3 +193,37 @@ def test_the_desktop_has_one_person_so_a_correction_is_never_offered_to_launch(t
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("OPERATOR_BASIC_AUTH", "operator:" + "p" * 32)
     assert "second person" in another_decider("local-owner", "local")
+
+
+def test_B2_the_people_mapping_is_built_on_the_principal_the_server_validated(hosted, monkeypatch):
+    """What the release gate relies on: AGENTIC_OS_PEOPLE maps the principals products.principal resolves from validated credentials.
+    One person holding two credentials is one person; two people are two; a credential nobody named, or one that does not verify, is
+    nobody (fail closed); a mapping that cannot be used names nobody."""
+    import json as _json
+
+    from agentic_os.governed_writes import people
+    from agentic_os.products import principal as P
+    hosted()                                                                         # a hosted deployment's credentials, as configured
+
+    def person(headers, environ=None):
+        token = P._SCOPE.set({"type": "http", "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()]})
+        try:
+            return P.current_principal(""), people.current_person("")
+        finally:
+            P._SCOPE.reset(token)
+
+    monkeypatch.setenv(people.ENV, _json.dumps(PEOPLE))                             # robin: operator AND admin; sam: approver:acme
+    assert person(OPERATOR) == ("operator", "robin") and person(ADMIN) == ("admin", "robin")
+    assert person(APPROVER) == ("approver:acme", "sam")
+    assert people.separation_refusal("operator", "admin") and people.separation_refusal("admin", "operator")   # one person, two credentials
+    assert people.separation_refusal("operator", "approver:acme") == ""                                          # two people
+    assert person(REQUESTER) == ("requester:acme", "") and person(BETA) == ("approver:beta", "")                # named by nobody
+    assert person({"Authorization": "Bearer " + "x" * 40}) == (None, "")                                         # does not verify
+    assert people.separation_refusal("operator", "approver:beta")                                                # unknown is never "another"
+    monkeypatch.setenv(people.ENV, _json.dumps({"robin": ["operator", "admin"], "kim": ["approver:acme"], "Robin ": ["requester:acme"]}))
+    assert person(OPERATOR)[1] == person(APPROVER)[1] == ""                          # one person named twice: the mapping names nobody
+    monkeypatch.setenv(people.ENV, _json.dumps({"robin": ["operator"], "kim": ["admin"]}))
+    assert person(OPERATOR)[1] == "robin" and person(ADMIN)[1] == "kim"            # the same two credentials held by two people
+    monkeypatch.delenv(people.ENV)
+    assert person(OPERATOR)[1] == person(ADMIN)[1] == people.OWNER                 # default: the deployment's own credentials are one person
+    assert person(APPROVER)[1] == ""                                                # and every other credential is nobody known

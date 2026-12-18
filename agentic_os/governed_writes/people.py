@@ -5,6 +5,11 @@ desktop session AND the operator sign-in stored on the same computer. Comparing 
 and approve with the other. So a request that names the person who proposed it (``GovernedWrites.request(on_behalf_of=...)``) is decided only
 by a credential this module maps to ANOTHER person, and a workflow that needs a second person is not offered where none is known.
 
+What a credential is: the principal ``agentic_os.products.principal.current_principal`` returns for a request, from a credential the SERVER
+validated (the desktop gate's session -> ``local-owner``; the operator's HTTP Basic sign-in -> ``operator``; a control token -> ``admin``,
+``approver:<tenant>`` or ``requester:<tenant>``; a declared ``principal.single_owner``). Nothing in a request body names a person.
+``current_person`` is that principal mapped to a person.
+
 Where people come from:
 
 * ``AGENTIC_OS_PEOPLE`` (set by whoever runs the deployment): ``{"<person>": ["<credential>", ...]}``, the credentials each person holds:
@@ -81,6 +86,13 @@ def person_of(credential: str, environ: Optional[Mapping[str, str]] = None) -> s
     return OWNER if cred in DEPLOYMENT else ""
 
 
+def current_person(single_owner: str = "") -> str:
+    """The person behind the request being served: its validated principal (``products.principal.current_principal``) mapped by
+    :func:`person_of`. "" when nobody is identified or the principal belongs to nobody named."""
+    from agentic_os.products.principal import current_principal  # noqa: PLC0415
+    return person_of(current_principal(single_owner) or "")
+
+
 def separation_refusal(proposer: str, approver: str, environ: Optional[Mapping[str, str]] = None) -> str:
     """Why ``approver`` may not decide what ``proposer`` (a person) proposed, or "" when they are known to be two different people."""
     a, b = person_of(proposer, environ), person_of(approver, environ)
@@ -122,4 +134,4 @@ def another_decider(person: str, tenant: str, *, only: Optional[tuple] = None) -
     return ""
 
 
-__all__ = ["ENV", "DEPLOYMENT", "OWNER", "PeopleError", "declared", "person_of", "separation_refusal", "deciders", "another_decider"]
+__all__ = ["ENV", "DEPLOYMENT", "OWNER", "PeopleError", "declared", "person_of", "current_person", "separation_refusal", "deciders", "another_decider"]

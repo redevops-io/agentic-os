@@ -101,18 +101,67 @@ Any other value counts as `off`.
 
 ## Separation of duties: people, not credentials
 
-A credential is a way to sign in, and one person can hold several. `AGENTIC_OS_PEOPLE` names who holds which:
+A credential is a way to sign in, and one person can hold several. Separation of duties compares **people**: a credential is mapped to the
+person who holds it, and the proposer and the approver must be two different, known people.
 
-```json
-{"robin": ["operator", "admin"], "sam": ["approver:acme"]}
-```
+### Credentials: what the server identifies
 
-- Credentials are `local-owner`, `operator`, `admin`, `approver:<tenant>`, `requester:<tenant>` or a declared single owner's name.
-- Without the setting, the deployment's own credentials (`local-owner`, `operator`, `admin`) are one person, and every other credential
-  belongs to nobody known.
-- Person names are compared without case or surrounding spaces. A credential listed for two people, or two entries for one person, makes
-  the whole setting unusable: it then names nobody.
-- On the installed app only its own session (`local-owner`) decides, so a correction is never offered there (see below).
+The credential is the principal that `agentic_os.products.principal.current_principal` resolves for the request. It always comes from a
+credential the server validated; nothing in a request body names a person.
+
+| principal | how the server identifies it |
+|---|---|
+| `local-owner` | the installed app's session, from its local gate |
+| `operator` | the operator's HTTP Basic sign-in (`OPERATOR_BASIC_AUTH`) |
+| `admin` | the deployment's admin token (`AGENTIC_OS_CONTROL_TOKEN`), as `Authorization: Bearer` |
+| `approver:<tenant>` | a tenant's approver token (`AGENTIC_OS_APPROVER_TOKENS`) |
+| `requester:<tenant>` | a tenant's requester token (`AGENTIC_OS_TENANT_TOKENS`); it never decides |
+| `<name>` | the `principal.single_owner` declared in the products registry, on a deployment only one person can reach |
+
+`agentic_os.governed_writes.people.current_person()` is that principal mapped to a person.
+
+### Declaring people on a hosted deployment
+
+`AGENTIC_OS_PEOPLE` is a JSON object, `person -> [principal, ...]`, set by whoever runs the deployment:
+
+- One person holding two credentials. Robin runs the deployment with the operator sign-in AND the admin token; Sam is the tenant's
+  bookkeeper:
+
+  ```json
+  {"robin": ["operator", "admin"], "sam": ["approver:acme"]}
+  ```
+
+  Robin's corrections are approved only by Sam. Robin's admin token is refused as well as Robin's operator sign-in, because both belong
+  to Robin.
+
+- The same two credentials held by two people:
+
+  ```json
+  {"robin": ["operator"], "kim": ["admin"]}
+  ```
+
+  What Robin launches with the operator sign-in, Kim can approve with the admin token.
+
+### When the mapping is unknown: fail closed
+
+- **Not set.** The deployment's own credentials (`local-owner`, `operator`, `admin`) are one person, and every other credential belongs to
+  nobody known.
+- **A credential nobody named,** or one that does not verify, belongs to nobody. Nobody is never "another person": both sides must be named,
+  and named differently.
+- **A setting that cannot be used** names nobody. That includes invalid JSON, a credential listed for two people, or two entries for one
+  person: names are compared without case or surrounding spaces, so `"Robin"` and `"robin "` are one person. In that case no correction
+  can be launched or approved.
+- **Where no other known person** holds a credential that can decide for the tenant, a workflow that needs a second approver is blocked
+  before anything is proposed (`can_launch: false`, with the reason).
+
+Tests:
+
+- `tests/test_workflow_routes_hosted.py::test_B2_the_people_mapping_is_built_on_the_principal_the_server_validated` checks the mapping
+  on the principal resolver itself.
+- `test_B2_R1_one_person_with_two_credentials_cannot_launch_and_approve_a_correction` checks the negative case through the HTTP routes:
+  one person with two credentials is refused with both.
+
+On the installed app only its own session (`local-owner`) decides, so a correction is never offered there (see below).
 
 ## Month-end payment correction: team deployments only
 
