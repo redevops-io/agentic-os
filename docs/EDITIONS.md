@@ -1,0 +1,91 @@
+# Editions: the Mac App Store version and the desktop download
+
+The desktop app ships in two editions built from the same source:
+
+- the **desktop download** (Developer ID DMG on macOS, the Windows installer, the Linux snap and deb, a source checkout), and
+- the **Mac App Store version** ("rAIls Apps"), the sandboxed `mas` flavour of the launcher (cargo feature `mas`) with a sidecar that marks itself
+  `AGENTIC_OS_DISTRIBUTION=mas` (`packaging/pyi_rth_mas_distribution.py`, read through `agentic_os/distribution.py`).
+
+**Rule: only deployment mechanics may differ between the editions. What a person can do across the apps (connect a
+model, connect an application, connect an AI agent, run a workflow, ask Sidekick, approve) is the same in both.** A difference is allowed only
+when it is one of:
+
+| Kind | Meaning |
+|---|---|
+| mechanics | How the app is installed, started, sandboxed or given access: the macOS sandbox, folder access through the Folders view, who starts Docker, how the browser is opened, how a client reaches the agent port. The person reaches the same function by another route. |
+| naming | The app names itself as its App Store record does ("rAIls Apps", App Review Guideline 2.3.8) and shows its own version and build. |
+| privacy | The Store app contacts no service on its own initiative (App Privacy: Data Not Collected): a built-in default address is not used, and the person names the address instead. The function is the same once an address is named. |
+| to remove | A functional difference that still exists on `main` and is being removed by the named workstream. It may not be added to; the row goes when the change lands. |
+
+`tests/test_edition_parity.py` counts every place in the code where the builds can take different paths (the markers are listed below) and
+fails when a file's count does not match the table in the next section. A new Store-only (or default-only) branch therefore needs a row here,
+with its kind and its reason, before it can merge; a branch that is removed needs its row lowered or deleted.
+
+## Every place the builds differ
+
+Markers counted: in Python (`agentic_os/`, `packaging/`, `scripts/`), calls of `is_mac_app_store()`, `builtin_endpoint(` and `store_identity(`,
+and the name `AGENTIC_OS_DISTRIBUTION` (the definitions in `agentic_os/distribution.py` are not counted); in the launcher's Rust
+(`deploy/launcher/src-tauri/`), `feature = "mas"` and `CARGO_FEATURE_MAS`; in JavaScript (`deploy/launcher/ui/`, `agentic_os/`), `isMas` and
+`STORE_BUILD`.
+
+<!-- parity-table: begin (tests/test_edition_parity.py reads the first two columns) -->
+| File | Sites | Kind | What differs | Why it is allowed |
+|---|---|---|---|---|
+| `agentic_os/about_ui.py` | 1 | naming | About shows the Store app's own name, bundle identifier, version and build (its Info.plist) instead of the shared record's | Guideline 2.3.8; the same About and licences pages in both |
+| `agentic_os/agent_gateway/external/deployment_inspection.py` | 1 | privacy | The demo inspection has no built-in target in the Store build; the person names one | Data Not Collected; the inspection is the same once named |
+| `agentic_os/app_connections.py` | 2 | naming / to remove | `product()`: the Store name in the texts (naming). `_no_store_text()`: the desktop download says it has no key store, so "Connect & verify" refuses there (**to remove: workstream B**, a credential store in every desktop build) | B removes the second branch; then the row is naming only (1 site) |
+| `agentic_os/content/clients.py` | 2 | privacy | The VibeXGen client has no built-in base address in the Store build; the person names `VIBEXGEN_BASE_URL` | Data Not Collected; the client is the same once named |
+| `agentic_os/dashboards/sources.py` | 1 | mechanics | The local-files remedy adds "First allow the folder in the app's own window, under Folders" | The sandbox: a Store app reads only folders the person granted in a system panel |
+| `agentic_os/desktop_sources.py` | 3 | mechanics / naming | The "not allowed to read this folder" reply names the Store window and its Folders view | The sandbox's folder grants; the Store name |
+| `agentic_os/local_agents.py` | 2 | mechanics | The Store build listens for agents on fixed ports, writes no token file and shows the client settings once (with the token) | The sandbox: no other app may read the Store app's container, so a token file path is useless to a client; the default build keeps its token file and discovery file. Connecting, the grants and what an agent can do are the same |
+| `agentic_os/local_capability.py` | 1 | naming | The local service names the Store app | Guideline 2.3.8 |
+| `agentic_os/local_capability_ui.py` | 1 | naming / mechanics | The sign-in panel names the Store window, and does not offer "Running the server yourself?" (`STORE_BUILD`) | The Store app's server is started only by its own window (the sandboxed sidecar has no command line of its own); audit TF-10 |
+| `agentic_os/local_capability_shim.js` | 2 | mechanics | `STORE_BUILD` (set by `local_capability_ui.shim_source`) hides the developer path on the sign-in panel | The Store app's server is started only by its own window; audit TF-10 |
+| `agentic_os/projects/context_api.py` | 1 | mechanics | Where a kept key lives is described as "the storage that macOS gives rAIls Apps alone" | The container is the sandbox's storage |
+| `agentic_os/projects/local_settings.py` | 1 | naming / mechanics | `app_identity()` gives the pages the app's name and `store: true`; the UI uses it only for the Folders wording (see the UI table) | Guideline 2.3.8; folder grants |
+| `deploy/launcher/src-tauri/build.rs` | 1 | mechanics | Which commands and which capability file each flavour compiles | The flavour's command list is the sum of the rows below |
+| `deploy/launcher/src-tauri/src/credentials_key.rs` | 4 | to remove | The master key of the credential store is created and kept in the Keychain only in the Store flavour | **Workstream B**: the key in every desktop build (Keychain, Windows Credential Manager, Secret Service) |
+| `deploy/launcher/src-tauri/src/folder_grants.rs` | 2 | mechanics | Security-scoped bookmarks of the folders the person allowed | The sandbox |
+| `deploy/launcher/src-tauri/src/lifecycle.rs` | 1 | mechanics | The stdin line that carries folder grants (and the key record) to the sidecar | Follows the two rows above |
+| `deploy/launcher/src-tauri/src/linked_apps.rs` | 5 | to remove | The "Apps" view of the Store window: addresses of apps that run elsewhere, status checks over the system's URL loading | **Workstreams A/B**: one Apps view in both builds against the public community suite (TF-2); the https probe through the system's URL loading stays mechanics |
+| `deploy/launcher/src-tauri/src/main.rs` | 91 | mechanics / naming / to remove | Grouped: (mechanics) the Store flavour is macOS only; the UI is opened through LaunchServices instead of a redirect file; folder grants (Folders view, `--folder-grants-on-stdin`, folders handed over by "Open With"); the Docker commands (`docker_available`, `advanced_docker_*`, `list_installable_apps`, `apps_status`, `apply_selected_apps`) are not compiled, because a sandboxed app cannot start Docker. (naming) `FLAVOUR`, the window title, `store_identity`. (**to remove, workstream B**) the `model_*` commands and the Model view, the credential key record and `--credentials-key-on-stdin`, the `linked_apps_*` commands. Tests of either flavour | Docker: the person starts the community suite with its command in Terminal and connects its apps under Connections, as the Sidekick answer "install-editions" says; the rest as listed |
+| `deploy/launcher/src-tauri/src/opener.rs` | 3 | mechanics | LaunchServices (`NSWorkspace openURL:`) instead of the redirect file | The sandbox: the browser cannot read a file in the app's container |
+| `deploy/launcher/src-tauri/src/sidecar_env.rs` | 4 | mechanics | `STORE_ONLY` settings (`AGENTIC_OS_AGENT_PORTS`, `AGENTIC_OS_DISTRIBUTION`) are forwarded only by the Store launcher; any other launcher refuses them | So that a session variable cannot make another build behave as the Store build |
+| `deploy/launcher/ui/app.js` | 13 | naming / mechanics / to remove | The window's name, tagline and About values (naming); the Folders link (mechanics); Docker controls only where Docker is present and not in the Store build (mechanics); the Model link and the linked-apps Apps view in the Store build only (**to remove, workstreams A/B**) | The window follows the launcher's commands (see `main.rs`) |
+| `packaging/pyi_rth_mas_distribution.py` | 1 | mechanics | Sets `AGENTIC_OS_DISTRIBUTION=mas` in the Store sidecar before any code runs | The marker itself |
+| `scripts/generate_sidecar_env_names.py` | 1 | mechanics | Keeps the Store-only names out of the forwarded list | Same as `sidecar_env.rs` |
+<!-- parity-table: end -->
+
+### Not counted, listed for completeness
+
+| Where | What differs | Kind |
+|---|---|---|
+| `deploy/launcher/src-tauri/tauri.mas.conf.json`, `capabilities-mas/`, `packaging/stores/macos-mas/` | The Store bundle identifier, product name, entitlements, sandbox capability, Info.plist additions | mechanics / naming |
+| `packaging/redevops-sidecar.spec` (`SIDECAR_FLAVOUR=mas`) | The Store sidecar is a onedir bundle with the runtime hook above | mechanics |
+| redevops-projects `src/data/appIdentity.ts`, `src/views/Sources.tsx`, `src/views/ContextPlaces.tsx` (`appIdentity.store`, `folders.store`) | The Folders wording: "reads only folders you allowed in the rAIls Apps window, under Folders" against "You confirm each time you start the app" | mechanics |
+
+### Removed by this change
+
+| Was | Now |
+|---|---|
+| `agentic_os/stack_knowledge.py`: the Store build served 5 `STORE_ANSWERS`, the desktop download 51 entries | One set of entries in both editions (`knowledge()` has no branch). Each entry has a part about this app, true in both editions and free of server words, and, where it applies, a part about a server installation or the stack as a whole, after a lead that says so. Entries about installing and running say how each edition does it (`install-editions`) |
+
+## Connectors: the same list in both editions
+
+Connections, Apps lists the same applications in both editions (`agentic_os/app_connections.py`: `OFFERED_CONNECTORS` and `business_specs`).
+None is hidden in the Store build. The applications that feed a dashboard are listed first; a connector that nothing in this version reads is
+listed under a "Connect only" heading that says so, in both editions.
+
+## Answers to read again after the other workstreams land
+
+The Sidekick setup answers are written against the screens of this version. Read these again when the named change lands:
+
+| Entry | Depends on | What to check |
+|---|---|---|
+| `credentials` | B: a credential store in every desktop build | The answer says every edition keeps keys encrypted with the master key in the system key store (Keychain, Credential Manager, Secret Service): true only once B lands |
+| `set-up-model` | B: one model setting, the Model view in both builds, TF-7/TF-8 | The window's Model view in both editions; what "Use this model" does (TF-8); which local servers are looked for |
+| `connect-app` | A: the community suite; this repo: the Connect only heading | The Available tab's headings; the list of applications that feed a dashboard |
+| `connect-agent` | B | The client settings in each edition |
+| `install-editions` | A: the community suite's start command, and the Apps view of the window | "the app's own window can start the suite" (desktop download) and "its one command in Terminal, which the app's own window shows" (Store) |
+| `run-template` (in `PENDING`, not served) | D: workflow templates launchable from the app | Move it into `STACK_KNOWLEDGE` with D's change and check its words against D's screen |
+| `sidekick-help` | redevops-projects: the setup card on Today and Summary | The card's name and where it is |
