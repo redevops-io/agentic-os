@@ -219,7 +219,7 @@ class Journey:
         if self.a.suite_manifest:
             m = json.loads(Path(self.a.suite_manifest).read_text(encoding="utf-8"))
             if m.get("schema") == "aos.suite-manifest/v1":
-                m = suite_mod.from_suite_manifest(m, Path(self.a.repo) / "deploy" / "apps" / "bootstrap" / "tenant.json")
+                m = suite_mod.from_suite_manifest(m, Path(self.repo) / "deploy" / "apps" / "bootstrap" / "tenant.json")
             bad = suite_mod.manifest_problems(m)
             if bad:
                 raise StepFailed("the given suite manifest is incomplete: " + "; ".join(bad))
