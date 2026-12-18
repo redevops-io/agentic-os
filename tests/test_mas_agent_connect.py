@@ -131,9 +131,10 @@ def test_connecting_in_the_store_build_shows_the_token_once_with_settings_per_cl
     assert clients == ["claude-desktop", "claude-code", "cursor", "gemini-cli", "generic", "http"]       # the web address last
     assert [s["advanced"] for s in out["setup"]] == [False] * 5 + [True]
     assert "node" not in json.dumps(out["setup"]) and "Containers" not in json.dumps(out["setup"])
-    helper = "/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp"
+    helper = str(Path("/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp"))
     code = next(s for s in out["setup"] if s["client"] == "claude-code")
-    assert code["text"] == f"claude mcp add --transport stdio --env RAILS_TOKEN={token} rails -- '{helper}'"
+    quoted = f'"{helper}"' if os.name == "nt" else f"'{helper}'"                                   # quoted for the shell of the system it runs on
+    assert code["text"] == f"claude mcp add --transport stdio --env RAILS_TOKEN={token} rails -- {quoted}"
     for c in ("claude-desktop", "cursor", "gemini-cli", "generic"):
         entry = json.loads(next(s for s in out["setup"] if s["client"] == c)["text"])
         assert entry == {"mcpServers": {"rails": {"command": helper, "args": [], "env": {"RAILS_TOKEN": token}}}}, c

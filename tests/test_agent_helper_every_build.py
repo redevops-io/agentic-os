@@ -85,6 +85,7 @@ def test_the_helper_path_survives_a_snap_update_and_an_appimage_restart(tmp_path
 
 @pytest.mark.parametrize("where", ["/Volumes/rAIls Apps/rAIls Apps.app/Contents/MacOS/rails-mcp",
                                    "/private/var/folders/x/T/AppTranslocation/0A1B/d/rAIls Apps.app/Contents/MacOS/rails-mcp"])
+@pytest.mark.skipif(os.name == "nt", reason="macOS disk images and App Translocation, snap and AppImage paths: POSIX layouts only")
 def test_review_f1_a_helper_on_a_disk_image_or_translocated_is_never_handed_out(tmp_path, where):
     # a path under /Volumes can later lead to another user's program (an image mounted under the same name); a translocated path dies at a
     # restart: both are copied to the private agents directory, and the copy is what a client is given
@@ -99,6 +100,7 @@ def test_review_f1_a_helper_on_a_disk_image_or_translocated_is_never_handed_out(
     assert os.name == "nt" or oct(os.stat(agents / "bin").st_mode & 0o777) == "0o700"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="macOS disk images and App Translocation, snap and AppImage paths: POSIX layouts only")
 def test_review_f1_connect_from_a_disk_image_hands_out_the_private_copy(tmp_path, monkeypatch, default_env):
     real = tmp_path / "app" / "rails-mcp"
     real.parent.mkdir(parents=True)
@@ -112,6 +114,7 @@ def test_review_f1_connect_from_a_disk_image_hands_out_the_private_copy(tmp_path
     assert "/Volumes/" not in json.dumps(out["setup"])
 
 
+@pytest.mark.skipif(os.name == "nt", reason="macOS disk images and App Translocation, snap and AppImage paths: POSIX layouts only")
 def test_review_f2_snap_paths_go_through_current_and_the_instance_name(tmp_path, monkeypatch):
     home = tmp_path / "home" / "u" / "snap" / "railsapps_x"
     rev = home / "42"
@@ -139,6 +142,7 @@ def test_review_f2_snap_paths_go_through_current_and_the_instance_name(tmp_path,
         assert str(got).startswith("/snap/railsapps_x/current/") and "/snap/railsapps/current" not in " ".join(seen)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="macOS disk images and App Translocation, snap and AppImage paths: POSIX layouts only")
 def test_review_f2_connect_in_a_snap_hands_out_the_token_through_current(tmp_path, monkeypatch):
     if os.name == "nt":
         pytest.skip("snap is a Linux package")
@@ -156,6 +160,7 @@ def test_review_f2_connect_in_a_snap_hands_out_the_token_through_current(tmp_pat
     assert out["mcp_server_node"]["env"]["RAILS_AGENTS_DIR"] == str(home / "current" / "agents")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="macOS disk images and App Translocation, snap and AppImage paths: POSIX layouts only")
 def test_review_f3_the_helper_copy_is_refreshed_at_every_start(tmp_path, monkeypatch):
     real = tmp_path / "mnt" / "usr" / "bin" / "rails-mcp"
     real.parent.mkdir(parents=True)
@@ -183,8 +188,9 @@ def test_review_f5_the_claude_code_command_is_quoted_for_the_system_it_runs_on(t
     monkeypatch.setattr(L.os, "name", "nt")
     assert L._shell_word(r"C:\Program Files\rAIls Apps\rails-mcp.exe") == r'"C:\Program Files\rAIls Apps\rails-mcp.exe"'
     assert L._shell_word(r"C:\Users\u\AppData\a.token") == r"C:\Users\u\AppData\a.token"
-    monkeypatch.undo()
+    monkeypatch.setattr(L.os, "name", "posix")
     assert L._shell_word("/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp") == "'/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp'"
+    monkeypatch.undo()
 
 
 def test_every_desktop_build_bundles_the_helper():
