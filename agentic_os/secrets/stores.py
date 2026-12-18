@@ -16,9 +16,12 @@ which the broker calls at the capability boundary. Nothing here logs a path toge
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
+import re
 import stat
+import urllib.error
 import urllib.request
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -26,6 +29,64 @@ from .._platform import files as _files
 from runtime_contracts.protocol.secrets import SecretDescriptor, SecretRef
 from runtime_contracts.secrets_local.store import FileSecretStore as _RCFileSecretStore
 from runtime_contracts.secrets_local.store import SecretAccessError
+
+
+class SecretNotFoundError(SecretAccessError):
+    """The store holds nothing at this reference: a definite absence, reported by the store itself. Any other read failure
+    stays a plain :class:`SecretAccessError`, so a caller can tell "absent" from "could not be read" without reading
+    error text. A subclass of ``SecretAccessError``: code that catches that keeps working unchanged."""
+
+
+class SecretWriteConflictError(SecretAccessError):
+    """A conditional write (``put_if``) was refused because the stored value is no longer the one the caller read."""
+
+
+class SecretDeletedError(SecretAccessError):
+    """The store holds a deleted value at this reference (Vault KV v2: the current version is soft-deleted or destroyed).
+    Not an absence: the value can be restored (``vault kv undelete``), and a create-only write over it is refused."""
+
+
+class SecretLockUnavailableError(SecretAccessError):
+    """A conditional write (``put_if``) could not take the secret's lock file in time (another writer holds it). Nothing
+    was written; retrying later is safe."""
+
+
+class SecretStoreConfigError(SecretAccessError):
+    """The store is not set up the way a conditional write needs: the store root does not exist (an unmounted volume, a
+    mistyped path), or the Vault mount is not KV v2."""
+
+
+def _absent_or_unsafe(target: str) -> os.stat_result:
+    """``lstat`` of ``target``; :class:`SecretNotFoundError` only when the path is definitely absent (``ENOENT``). A
+    permission or I/O error is a plain :class:`SecretAccessError`, never "absent"."""
+    try:
+        return os.lstat(target)
+    except FileNotFoundError:
+        raise SecretNotFoundError("secret not found") from None
+    except OSError:
+        raise SecretAccessError("secret could not be examined") from None
+
+
+def _held_lock(path: str, timeout: float) -> Any:
+    """The entered exclusive lock on ``path`` (a lock file, opened without following a symlink), or
+    :class:`SecretLockUnavailableError` when it cannot be taken in ``timeout`` seconds. The caller must ``__exit__``
+    it."""
+    from .._platform import locks  # noqa: PLC0415
+    cm: Any = None
+    try:
+        cm = locks.file_lock(path, timeout=timeout, no_follow=True)
+        cm.__enter__()
+    except (locks.LockTimeout, locks.LockUnavailable, OSError):
+        cm = None
+    if cm is None:
+        raise SecretLockUnavailableError("the secret's lock file could not be locked")
+    return cm
+
+
+def _put_timeout(timeout: Any) -> float:
+    if type(timeout) not in (int, float) or not (0 < timeout <= 3600):
+        raise SecretAccessError("put_if timeout must be a number of seconds in (0, 3600]")
+    return float(timeout)
 
 
 # ── dev plaintext file store, made safe on Windows too ────────────────────────────────────────────────
@@ -39,23 +100,21 @@ class WindowsSafeFileSecretStore(_RCFileSecretStore):
     duplicating it. On POSIX, behaviour is unchanged: both methods delegate straight to the upstream implementation."""
 
     def _check_safe(self, target: str) -> None:
+        _absent_or_unsafe(target)                       # a definite absence is SecretNotFoundError; anything else reads on
         if _files.HAS_POSIX_MODES:
             super()._check_safe(target)
             return
-        if not os.path.exists(target):
-            raise SecretAccessError("secret not found")
         why = _files.private_file_problem(target)
         if why:
             raise SecretAccessError(f"refusing a secret file that is not private to the running user: it {why}")
 
     def put(self, *, namespace: str, path: str, value: bytes,
             classifications: Tuple[str, ...] = (), metadata: Optional[Dict[str, str]] = None) -> SecretRef:
-        if _files.HAS_POSIX_MODES:
-            return super().put(namespace=namespace, path=path, value=value,
-                               classifications=classifications, metadata=metadata)
+        # temp file + fsync + replace on every platform (upstream truncates in place, so a concurrent reader could see an
+        # empty or partial value); new directories are private, the file is 0600 / a user-only DACL
         target = self._resolve(namespace, path)
         _files.ensure_private_dir(os.path.dirname(target))
-        _files.atomic_write(target, value)
+        _files.atomic_write(target, bytes(value))
         return SecretRef(provider="file", namespace=namespace, path=path, version="1")
 
 
@@ -96,12 +155,11 @@ class EncryptedFileSecretStore:
         return target
 
     def _check_safe(self, target: str) -> None:
-        if not os.path.exists(target):
-            raise SecretAccessError("secret not found")
-        if os.path.islink(target):
+        st = _absent_or_unsafe(target)
+        if stat.S_ISLNK(st.st_mode):
             raise SecretAccessError("refusing to read a symlinked secret")
         if _files.HAS_POSIX_MODES:
-            if os.lstat(target).st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+            if st.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
                 raise SecretAccessError("refusing world/group-accessible secret file")
         else:       # Windows has no mode bits: the file must be under the user's profile with a DACL that shows no access for anyone else
             why = _files.private_file_problem(target)
@@ -141,6 +199,51 @@ class EncryptedFileSecretStore:
         _files.atomic_write(target, self._seal(value))          # temp + fsync + replace, 0600 (a user-only DACL on Windows): never a half-written secret
         return SecretRef(provider=self.provider, namespace=namespace, path=path, version="1")
 
+    # ── conditional write: read with a version token, then write only if the token still holds ──────────────────
+
+    @staticmethod
+    def _token(blob: bytes) -> str:
+        return hashlib.sha256(blob).hexdigest()          # of the ciphertext: a fresh nonce per write makes every version distinct
+
+    def read_versioned(self, ref: SecretRef) -> Tuple[bytes, str]:
+        """``(value, version token)``; :class:`SecretNotFoundError` when absent."""
+        target = self._resolve(ref.namespace, ref.path)
+        self._check_safe(target)
+        with open(target, "rb") as fh:
+            blob = fh.read()
+        return self._open(blob), self._token(blob)
+
+    def put_if(self, *, namespace: str, path: str, value: bytes, expected: Optional[str],
+               timeout: float = 30.0) -> SecretRef:
+        """Write ``value`` only if the stored version is still ``expected`` (``None``: only if nothing is stored), else
+        :class:`SecretWriteConflictError`. The check and the write happen under an exclusive lock file beside the secret
+        (waited for at most ``timeout`` seconds), and the write is an atomic replace; every conditional writer of this
+        secret takes the same lock.
+
+        The store root must already exist (:class:`SecretStoreConfigError` otherwise): a missing root is an unmounted
+        volume or a mistyped path, never a fresh store, so it is never created here. The namespace directory inside an
+        existing root is created (private) when missing."""
+        wait = _put_timeout(timeout)
+        target = self._resolve(namespace, path)
+        if not os.path.isdir(self.root):
+            raise SecretStoreConfigError("the secret store root does not exist; refusing to create it on a write")
+        _files.ensure_private_dir(os.path.dirname(target))
+        lock_cm = _held_lock(target + ".lock", wait)
+        try:
+            current: Optional[str]
+            try:
+                self._check_safe(target)
+                with open(target, "rb") as fh:
+                    current = self._token(fh.read())
+            except SecretNotFoundError:
+                current = None
+            if current != expected:
+                raise SecretWriteConflictError("the stored secret changed since it was read")
+            _files.atomic_write(target, self._seal(value))
+        finally:
+            lock_cm.__exit__(None, None, None)
+        return SecretRef(provider=self.provider, namespace=namespace, path=path, version="1")
+
     def rotate(self, ref: SecretRef) -> SecretRef:
         # Re-seal in place with a fresh nonce (new ciphertext at rest) and bump the version label.
         value = self._read(ref)
@@ -177,13 +280,13 @@ class KeyringSecretStore:
 
     def describe(self, ref: SecretRef) -> SecretDescriptor:
         if self._kr.get_password(self._service(ref.namespace), ref.path) is None:
-            raise SecretAccessError(f"keyring secret not found: {ref.redacted()}")
+            raise SecretNotFoundError(f"keyring secret not found: {ref.redacted()}")
         return SecretDescriptor(ref=ref, classifications=("credential",), rotatable=True)
 
     def _read(self, ref: SecretRef) -> bytes:
         val = self._kr.get_password(self._service(ref.namespace), ref.path)
         if val is None:
-            raise SecretAccessError(f"keyring secret not found: {ref.redacted()}")
+            raise SecretNotFoundError(f"keyring secret not found: {ref.redacted()}")
         return base64.b64decode(val)
 
     def put(self, *, namespace: str, path: str, value: bytes,
@@ -228,6 +331,8 @@ class VaultSecretStore:
         self.token = token or os.environ.get("VAULT_TOKEN", "")
         self.mount = mount
         self._t = transport or _urllib_transport
+        self._kv_checked = False
+        self._not_kv2 = False
         if not self.addr:
             raise SecretAccessError("VaultSecretStore needs an address (VAULT_ADDR)")
 
@@ -244,16 +349,176 @@ class VaultSecretStore:
         self._read(ref)  # raises if absent
         return SecretDescriptor(ref=ref, classifications=("credential",), rotatable=True, renewable=True)
 
-    def _read(self, ref: SecretRef) -> bytes:
+    def _get(self, ref: SecretRef) -> Dict[str, Any]:
+        """The KV v2 read response. HTTP 404 (an absent path) is :class:`SecretNotFoundError`; every other failure,
+        including any other HTTP status, is a plain :class:`SecretAccessError`."""
+        absent = False
+        failure = ""
+        resp: Any = None
         try:
             resp = self._t("GET", self._data_url(ref.namespace, ref.path), self._headers(), None)
+        except urllib.error.HTTPError as e:
+            absent = e.code == 404
+            failure = f"HTTP {e.code}"
         except Exception as e:  # noqa: BLE001
-            raise SecretAccessError(f"vault read failed: {type(e).__name__}") from None
+            failure = type(e).__name__
+        if absent:
+            raise SecretNotFoundError(f"vault secret not found: {ref.redacted()}")
+        if failure:
+            raise SecretAccessError(f"vault read failed: {failure}")
+        if not isinstance(resp, dict):
+            raise SecretAccessError("vault read returned no object")
+        return resp
+
+    def _read(self, ref: SecretRef) -> bytes:
+        resp = self._get(ref)
         data = ((resp.get("data") or {}).get("data")) or {}
         field = self._field(ref)
         if field not in data:
             raise SecretAccessError(f"vault secret has no field '{field}': {ref.redacted()}")
         return str(data[field]).encode()
+
+    def _url(self, kind: str, namespace: str, path: str) -> str:
+        return f"{self.addr}/v1/{self.mount}/{kind}/{namespace}/{path}".replace("//v1", "/v1")
+
+    def _check_kv2(self) -> None:
+        """Once per store: ask Vault what the mount is (``sys/internal/ui/mounts/<mount>``, the preflight the Vault CLI
+        uses; a token with any capability under the mount may read it). A mount that answers and is not KV v2 is
+        :class:`SecretStoreConfigError`. When the endpoint gives no usable answer (an older server, a proxy, a policy),
+        nothing is decided here: a read without ``metadata.version`` and a write response without ``data.version`` are
+        refused anyway."""
+        if not self._kv_checked:
+            url = f"{self.addr}/v1/sys/internal/ui/mounts/{self.mount}".replace("//v1", "/v1")
+            resp: Any = None
+            try:
+                resp = self._t("GET", url, self._headers(), None)
+            except Exception:  # noqa: BLE001 — no answer: undecided; the version checks still apply
+                resp = None
+            data = resp.get("data") if isinstance(resp, dict) else None
+            if isinstance(data, dict) and "type" in data:
+                options = data.get("options")
+                version = options.get("version") if isinstance(options, dict) else None
+                self._not_kv2 = data.get("type") != "kv" or version != "2"
+            self._kv_checked = True
+        if self._not_kv2:
+            raise SecretStoreConfigError("the vault mount is not KV v2: conditional writes need KV v2")
+
+    def _deleted(self, namespace: str, path: str) -> Optional[bool]:
+        """Is the current KV v2 version at this path deleted or destroyed (its metadata kept)? ``False`` when no metadata
+        exists; ``None`` when the metadata cannot be read (no policy for it, a transport error): undecided."""
+        resp: Any = None
+        try:
+            resp = self._t("GET", self._url("metadata", namespace, path), self._headers(), None)
+        except urllib.error.HTTPError as e:
+            return False if e.code == 404 else None
+        except Exception:  # noqa: BLE001
+            return None
+        meta = resp.get("data") if isinstance(resp, dict) else None
+        if not isinstance(meta, dict):
+            return None
+        current = meta.get("current_version")
+        versions = meta.get("versions")
+        if type(current) is not int or current < 1 or not isinstance(versions, dict):
+            return None
+        entry = versions.get(str(current))
+        if not isinstance(entry, dict):
+            return None
+        return entry.get("destroyed") is True or bool(entry.get("deletion_time"))
+
+    def read_versioned(self, ref: SecretRef) -> Tuple[bytes, str]:
+        """``(value, KV v2 version)``. :class:`SecretNotFoundError` when absent; :class:`SecretDeletedError` when the path
+        holds a soft-deleted or destroyed current version; :class:`SecretStoreConfigError` when the mount is not KV v2 (a
+        read without a version could not anchor a later check-and-set)."""
+        absent = False
+        resp: Dict[str, Any] = {}
+        try:
+            resp = self._get(ref)
+        except SecretNotFoundError:
+            absent = True
+        if absent:
+            self._check_kv2()
+            if self._deleted(ref.namespace, ref.path) is True:
+                raise SecretDeletedError(f"vault secret is deleted (undelete it to restore): {ref.redacted()}")
+            raise SecretNotFoundError(f"vault secret not found: {ref.redacted()}")
+        body = resp.get("data")
+        body = body if isinstance(body, dict) else {}
+        meta = body.get("metadata")
+        version = meta.get("version") if isinstance(meta, dict) else None
+        if type(version) is not int or version < 1:
+            raise SecretStoreConfigError("vault read returned no KV v2 version: the mount is not KV v2")
+        data = body.get("data")
+        data = data if isinstance(data, dict) else {}
+        field = self._field(ref)
+        if field not in data:
+            raise SecretAccessError(f"vault secret has no field '{field}': {ref.redacted()}")
+        return str(data[field]).encode(), str(version)
+
+    def _refusal(self, namespace: str, path: str, expected: Optional[str]) -> SecretAccessError:
+        """Why a check-and-set write was answered with HTTP 400, decided by reading the path again (never by the error
+        text): a version other than the expected one is stored (a conflict), the path holds a deleted version, or
+        neither (the write was refused for another reason: a failure, not a conflict)."""
+        current: Optional[int] = None
+        known = True
+        try:
+            resp = self._get(SecretRef(provider=self.provider, namespace=namespace, path=path))
+            body = resp.get("data")
+            meta = body.get("metadata") if isinstance(body, dict) else None
+            v = meta.get("version") if isinstance(meta, dict) else None
+            current = v if type(v) is int and v >= 1 else None
+            known = current is not None
+        except SecretNotFoundError:
+            current = None
+        except SecretAccessError:
+            known = False
+        if not known:
+            return SecretAccessError("vault write refused (HTTP 400) and the path could not be re-read")
+        if current is not None:
+            if expected is None or str(current) != expected:
+                return SecretWriteConflictError("vault check-and-set refused the write: the version moved on")
+            return SecretAccessError("vault write refused (HTTP 400) although the version still matches")
+        if expected is not None:
+            return SecretWriteConflictError("vault check-and-set refused the write: the secret was removed")
+        if self._deleted(namespace, path) is True:
+            return SecretDeletedError("vault secret is deleted (undelete it to restore); a create over it is refused")
+        return SecretAccessError("vault write refused (HTTP 400)")
+
+    def put_if(self, *, namespace: str, path: str, value: bytes, expected: Optional[str],
+               timeout: float = 30.0) -> SecretRef:
+        """KV v2 check-and-set: write only if the current version is ``expected`` (``None``: only if the path does not
+        exist, ``cas=0``). Only a refusal that a re-read shows to be a version mismatch is
+        :class:`SecretWriteConflictError`; a create over a deleted version is :class:`SecretDeletedError`; any other
+        refusal or failure is a plain :class:`SecretAccessError`. A response without an int ``data.version`` is
+        :class:`SecretStoreConfigError`: the mount is not KV v2 and did not apply the check-and-set. ``timeout`` is
+        accepted for interface parity (the server holds no lock for the caller)."""
+        _put_timeout(timeout)
+        cas = 0
+        if expected is not None:
+            exp = str.__str__(expected) if isinstance(expected, str) else ""
+            if not re.fullmatch(r"[1-9][0-9]{0,17}", exp):
+                raise SecretWriteConflictError("not a vault version")
+            cas = int(exp)
+        self._check_kv2()
+        body = json.dumps({"options": {"cas": cas}, "data": {"value": value.decode("utf-8", "replace")}}).encode()
+        refused = False
+        failure = ""
+        resp: Any = None
+        try:
+            resp = self._t("POST", self._url("data", namespace, path), self._headers(), body)
+        except urllib.error.HTTPError as e:
+            refused = e.code == 400
+            failure = f"HTTP {e.code}"
+        except Exception as e:  # noqa: BLE001
+            failure = type(e).__name__
+        if refused:
+            raise self._refusal(namespace, path, expected)
+        if failure:
+            raise SecretAccessError(f"vault write failed: {failure}")
+        data = resp.get("data") if isinstance(resp, dict) else None
+        version = data.get("version") if isinstance(data, dict) else None
+        if type(version) is not int or version < 1:
+            raise SecretStoreConfigError("vault write returned no KV v2 version: the mount is not KV v2, so the "
+                                         "check-and-set was not applied")
+        return SecretRef(provider=self.provider, namespace=namespace, path=path, key="value", version=str(version))
 
     def put(self, *, namespace: str, path: str, value: bytes,
             classifications: Tuple[str, ...] = (), metadata: Optional[Dict[str, str]] = None) -> SecretRef:
