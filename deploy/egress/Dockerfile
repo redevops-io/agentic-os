@@ -1,5 +1,6 @@
 # The egress proxy and the inbound forwarder are standard-library files: no dependencies to patch, nothing else in the image.
-FROM python:3.13-slim
+# Base pinned by the multi-arch index digest of python:3.13-slim (linux/amd64 + linux/arm64), like every other image of the stack.
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin egress
 COPY proxy.py /usr/local/bin/egress-proxy
 COPY forward.py /usr/local/bin/egress-forward

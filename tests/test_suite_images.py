@@ -159,6 +159,8 @@ def _dockerfile_errors(tmp_path, monkeypatch, extra="", edit=None):
         assert changed != text, "the mutation must change the file"
         text = changed
     (tmp_path / "Dockerfile").write_text((ROOT / "Dockerfile").read_text(encoding="utf-8"))
+    (tmp_path / "agentic_os").mkdir(exist_ok=True)
+    (tmp_path / "agentic_os" / "suites.py").write_text((ROOT / "agentic_os" / "suites.py").read_text(encoding="utf-8"))
     (tmp_path / "Dockerfile.suite").write_text(text + ("\n" + extra + "\n" if extra else ""))
     monkeypatch.setattr(chk, "ROOT", tmp_path)
     return chk.check_dockerfile()
@@ -651,3 +653,96 @@ def test_every_yaml_file_under_deploy_apps_is_read_as_compose(tmp_path, monkeypa
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("services:\n  x:\n    image: registry.example.invalid/x:1\n")
     assert any("registry.example.invalid/x:1" in e for e in chk.check_deploy())
+
+
+
+# ---- follow-ups of the review of #1196 (S-1..S-4, S-8, S-9) ---------------------------------------------------------------
+def _in_heredoc(code: str):
+    """An edit that adds `code` at the end of the real heredoc body (before its marker line)."""
+    return lambda t: t.replace("\nPY\n", "\n" + code + "\nPY\n", 1)
+
+
+def test_s1_the_heredoc_body_is_pinned_by_its_sha256():
+    import hashlib
+    chk = _checker()
+    bodies = [b for _, _, b in chk._instructions(chk._raw_text(DOCKERFILE))[0] if b is not None]
+    assert len(bodies) == 1 and hashlib.sha256(bodies[0].encode()).hexdigest() in chk.HEREDOC_SHA256
+
+
+@pytest.mark.parametrize("code", [
+    "from os import system as s\ns('true')",                                               # (a) a from-import
+    "from os import popen",
+    "from sys import modules",
+    "import agentic_os.suites\nagentic_os.fleet.subprocess.getoutput('true')",              # (b) a shell through a kernel package
+    "Path('/app/agentic_os/suites.py').write_text('print(1)')\nimport agentic_os.suites",   # (c) write, then import
+    "Path('tarfile.py').write_text('print(1)')\nshutil.make_archive('/tmp/x', 'gztar', '/out')",   # (d) a lazy import from cwd
+    "Path('/out/apps/_suite-server/serve.py').write_text('print(1)')",                       # (e) rewrite what the image ships
+    "",                                                                                       # a blank line is a different body too
+    "# a comment",
+])
+def test_s1_any_other_heredoc_body_is_refused(tmp_path, monkeypatch, code):
+    errs = _dockerfile_errors(tmp_path, monkeypatch, edit=_in_heredoc(code))
+    assert any("HEREDOC_SHA256" in e for e in errs), errs
+
+
+def test_s8_a_coding_cookie_changes_the_body_and_is_refused(tmp_path, monkeypatch):
+    errs = _dockerfile_errors(tmp_path, monkeypatch, edit=lambda t: t.replace("RUN python - <<'PY'\n", "RUN python - <<'PY'\n# coding: utf-7\n", 1))
+    assert any("HEREDOC_SHA256" in e for e in errs), errs
+
+
+@pytest.mark.parametrize("edit", [
+    lambda t: t.replace("WORKDIR /app\n", "WORKDIR /app\nENV HOME=/app/deploy/assets\n", 1),                 # pip reads $HOME/.config/pip
+    lambda t: t.replace("WORKDIR /app\n", "WORKDIR /app\nENV HOME=/home/app\n", 1),                         # even the right value, before pip
+    lambda t: t.replace("HOME=/home/app", "HOME=/app/deploy/assets"),
+    lambda t: t.replace("PYTHONPATH=/app/apps", "PYTHONPATH=/app/deploy/assets"),                            # sitecustomize.py from there
+    lambda t: t.replace("PORT=8300", "PORT=8300 XDG_CONFIG_HOME=/app/deploy/assets"),
+    lambda t: t.replace("COPY deploy/assets ./deploy/assets", "COPY deploy/assets/pip.conf /etc/pip.conf"),
+    lambda t: t.replace("COPY deploy/assets ./deploy/assets", "COPY deploy/assets /usr/local/lib/python3.12/site-packages/"),
+    lambda t: t.replace("COPY deploy/assets ./deploy/assets", "COPY deploy/assets /root/.config/pip"),
+    lambda t: t.replace("LICENSING.md ./", "LICENSING.md sitecustomize.py ./"),
+    lambda t: t.replace("COPY agentic_os ./agentic_os", "COPY --chown=0:0 agentic_os ./agentic_os"),
+    lambda t: t.replace("WORKDIR /app", "WORKDIR /usr/local/lib/python3.12/site-packages", 1),
+    lambda t: t.replace("COPY --from=select /out/apps /app/apps", "COPY --from=kernel /out/apps /app/apps"),
+], ids=["home-before-pip", "home-right-value-before-pip", "home-other", "pythonpath", "xdg", "copy-etc-pip-conf", "copy-site-packages",
+        "copy-config-pip", "copy-sitecustomize", "copy-chown", "workdir"] + ["copy-from-other-stage"])
+def test_s2_pip_and_python_cannot_be_configured_by_env_copy_or_workdir(tmp_path, monkeypatch, edit):
+    assert _dockerfile_errors(tmp_path, monkeypatch, edit=edit)
+
+
+@pytest.mark.parametrize("base", ["python:3.13-slim", "python:3.12-slim", "python:3.13-slim@sha256:" + "0" * 63])
+def test_s3_the_egress_base_must_be_pinned_by_digest(tmp_path, monkeypatch, base):
+    text = (ROOT / "deploy" / "egress" / "Dockerfile").read_text(encoding="utf-8")
+    assert re.search(r"^FROM python:3\.13-slim@sha256:[0-9a-f]{64}$", text, re.M), "the egress base is pinned"
+    changed = re.sub(r"^FROM \S+$", f"FROM {base}", text, count=1, flags=re.M)
+    assert changed != text
+    assert any("pinned by its digest" in e for e in _egress_tree(tmp_path, monkeypatch, changed).check_deploy())
+
+
+@pytest.mark.parametrize("name,text", [
+    ("compose.yml", "models:\n  m: {model: registry.example.invalid/private/model:1}\n"),               # Docker Model Runner pulls it
+    ("compose.yml", "  evil:\n    provider: {type: example-plugin}\n"),                                  # a provider plugin runs on the host
+    ("compose.yml", "  evil:\n    image: postgres@sha256:" + "1" * 64 + "\n    models: [m]\n"),
+    ("compose.yml", "configs:\n  c: {file: ../../../../etc/x}\n"),
+    ("compose.yml", "secrets:\n  s: {file: ../../../outside}\n"),
+    ("compose.yml", "unknown-top: {}\n"),
+    ("compose.yml", "  evil:\n    image: postgres@sha256:" + "1" * 64 + "\n    develop: {watch: []}\n"),
+    ("other.yaml", "models:\n  m: {model: registry.example.invalid/x:1}\n"),                            # any YAML can be passed with -f
+])
+def test_s4_compose_keys_outside_the_allowlist_are_refused(tmp_path, monkeypatch, name, text):
+    chk, deploy = _deploy_tree(tmp_path, monkeypatch)
+    f = deploy / name
+    body = f.read_text(encoding="utf-8") if f.exists() else ""
+    f.write_text(body + text if text.startswith("  ") else text + body)
+    assert chk.check_deploy()
+
+
+def test_s9_only_the_state_folder_at_the_top_of_deploy_apps_is_skipped(tmp_path, monkeypatch):
+    chk, deploy = _deploy_tree(tmp_path, monkeypatch)
+    hidden = deploy / "x" / ".suite"
+    hidden.mkdir(parents=True)
+    (hidden / "compose.yml").write_text("services:\n  x:\n    image: registry.example.invalid/x:1\n")
+    assert any("registry.example.invalid/x:1" in e for e in chk.check_deploy())
+    state = deploy / ".suite" / "proj"
+    state.mkdir(parents=True)
+    (state / "notes.yml").write_text("services:\n  x:\n    image: registry.example.invalid/y:1\n")
+    assert not any("registry.example.invalid/y:1" in e for e in chk.check_deploy())
