@@ -481,21 +481,49 @@ against the same golden vectors.
   `directory_identity` extension point. Without a registry, setting a ceiling, a support-verified mint and a revocation
   by a person of the tenant are refused with `missing_capability`. The customer's own operations need no registry.
 
-  The Projects API refuses to start if the roles file is unsafe:
-  - its group or other users may write it, judged on the file every symbolic link resolves to;
-  - it is not a regular file;
-  - it, or any directory above it, is owned by a user other than the process's own or root;
-  - a directory above it may be written by its group or other users, unless that directory is sticky (like `/tmp`);
-  - it names a tenant or a person twice.
+  The Projects API refuses to start if the roles file is unsafe. On every system it refuses a file that:
+  - is not a regular file;
+  - names a tenant or a person twice;
+  - does not have the shape `{"<tenant>": {"<person id>": "<role>"}}`.
 
-  The file is opened first, and every check is made on the open descriptor, which is then read. A file renamed over the
-  path after the check is never the one read.
+  On Linux and macOS (POSIX owners and modes) it also refuses a file that:
+  - its group or other users may write;
+  - is owned, or has any directory above it owned, by a user other than the process's own or root;
+  - has a directory above it that its group or other users may write, unless that directory is sticky (like `/tmp`).
 
-  On Windows the owner and mode checks (of the file and of the directories above it) are skipped: Windows has no POSIX
-  owners or modes, and every directory reads as writable by everyone. Protect the roles file and its folder with access
-  control lists so only the service account and administrators may write them. The other checks still apply: the file
-  is opened first and read from the checked descriptor, it must be a regular file, and a tenant or person named twice is
-  refused. Windows also refuses to rename over the file while it is open.
+  The path is resolved first, so a symbolic link is followed, not refused, and the file it points to is the one checked.
+  That file is then opened, every check is made on the open descriptor, and the descriptor is what is read. A file renamed
+  over the path after the check is never the one read. On POSIX the resolved path is opened with `O_NOFOLLOW`, so a link
+  swapped in after the resolve is refused. There is no size limit on the file.
+
+  Windows has no POSIX owners or modes, so the gateway reads the access control lists instead: the owner and DACL of the
+  open file, and of every folder above it up to the drive root. It refuses to start when:
+  - the file, or any folder above it, is owned by someone other than the service's own account, SYSTEM, the
+    Administrators group or TrustedInstaller;
+  - anyone else may change the file: write or append data, write its attributes or extended attributes, delete it, or
+    change its DACL or owner (generic write and generic all count);
+  - anyone else may delete, rename or replace what a folder above it holds: delete the folder, delete a child (rename
+    counts), or change the folder's DACL or owner. Only being allowed to create new files or folders in it is accepted,
+    like a sticky POSIX directory: that cannot replace an entry that already exists. Windows grants this on the drive
+    root to Authenticated Users, and on `C:\ProgramData` to Users, by default;
+  - a descriptor cannot be read or parsed, or has no DACL, an empty DACL or a NULL one. The check fails closed.
+
+  Read access for others is not counted, as on POSIX (a `0644` roles file is accepted). Protect the folder that holds the
+  roles file, and check the folders above it. For example, for a folder only administrators may change and the service
+  account may read:
+
+  ```
+  icacls C:\ProgramData\RolesConfig /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F "<service account>:(OI)(CI)RX"
+  ```
+
+  Windows has no `O_NOFOLLOW`. Directory junctions (`mklink /J`) need no privilege, and symbolic links need none when
+  Developer Mode is on. So a link or junction placed in a folder above the roles file between the resolve and the open
+  is stopped only by that folder's ACL, which the check above verifies. Windows also refuses to rename over the file
+  while it is open. Use an absolute path. A path on a share (`\\server\share\...`) is judged by the descriptors the share
+  reports.
+
+  Under WSL the gateway is a Linux program. A roles file on a Windows drive (`/mnt/c/...`) reports mode `0777` there and
+  is refused. Keep it on the Linux file system.
 
   Only the roles listed in `AGENT_GATEWAY_DELEGATION_ADMIN_ROLES` (comma-separated) may set or revoke a ceiling. If the
   variable is unset or empty, nobody may.

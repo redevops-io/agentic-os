@@ -41,6 +41,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Iterator, Mapping, Optional
 
+from agentic_os._platform import _acl
 from agentic_os.overlays import Principal
 
 from .contracts import GatewayPrincipal
@@ -92,16 +93,51 @@ def _no_duplicate_keys(pairs: list) -> dict:
 
 def _posix_permissions() -> bool:
     """Whether POSIX owners and modes mean anything on this system. On Windows (``os.name == "nt"``) they do not: ``os.stat`` reports
-    every directory as mode 0o777, a file's mode only mirrors its read-only attribute, and there are no user ids. What protects a file
-    there is its access control list, which the standard library cannot read. So on Windows the owner and mode checks are skipped; the
-    deployment protects the roles file and its folder with access control lists."""
+    every directory as mode 0o777, a file's mode only mirrors its read-only attribute, and there are no user ids. There the same question
+    is answered from the access control lists instead (:func:`_check_windows_acls`)."""
     return os.name != "nt"
 
 
 def _owned_safely(st: os.stat_result) -> bool:
-    """Owned by this process's user or by root. Where there are no user ids (Windows), the mode checks are all there is."""
+    """Owned by this process's user or by root (POSIX only; on Windows the owner is read from the security descriptor instead)."""
     geteuid = getattr(os, "geteuid", None)
     return geteuid is None or st.st_uid in (0, geteuid())
+
+
+def _read_dacl(target: "str | int") -> str:
+    """The owner and DACL, as SDDL, of a folder (a path) or of the open file (a descriptor). Windows only; elsewhere it raises."""
+    from agentic_os._platform import _win32  # noqa: PLC0415 - the Windows API module imports only on Windows
+    return _win32.owner_and_dacl_sddl_of_fd(target) if isinstance(target, int) else _win32.owner_and_dacl_sddl(target)
+
+
+def _running_user() -> "tuple[str, Callable[[str], str]]":
+    """The SID of the user this process runs as, and the resolver of SDDL abbreviations (Windows only; elsewhere it raises)."""
+    from agentic_os._platform import _win32  # noqa: PLC0415
+    return _win32.current_user_sid(), _win32.resolve_sid
+
+
+def _check_windows_acls(path: str, target: str, fd: int) -> None:
+    """Windows: the open file, and every folder above it, must not be changeable by anyone but this process's user, the system, the
+    administrators or TrustedInstaller (``_acl.write_exposure_problem``; for a folder, nobody else may delete, rename or replace what it
+    holds). Fail-closed: a security descriptor that cannot be read or parsed refuses the file."""
+    def problem(what, directory):
+        try:
+            user, resolve = _running_user()
+            return _acl.write_exposure_problem(_read_dacl(what), user, resolve, directory=directory)
+        except Exception as e:  # noqa: BLE001 - anything that stops the check refuses the file
+            return f"could not have its access control list read ({type(e).__name__}: {e})"
+    why = problem(fd, False)
+    if why:
+        raise ValueError(f"{path}: the role registry {why} (resolved to {target})")
+    d = os.path.dirname(target)
+    while True:
+        why = problem(d, True)
+        if why:
+            raise ValueError(f"{path}: the directory {d} above the role registry {why}")
+        parent = os.path.dirname(d)
+        if parent == d:
+            return
+        d = parent
 
 
 def _check_directories(path: str, target: str) -> None:
@@ -131,9 +167,9 @@ def roles_from_file(path: str) -> Optional[RoleRegistry]:
     could replace it); a directory above it that its group or other users may write, unless it is sticky (``/tmp``), where nobody may
     rename over another user's file.
 
-    On Windows the owner and mode checks (of the file and of the directories) are skipped: they do not exist there (see
-    :func:`_posix_permissions`), and access control lists protect the file instead. Everything else holds: opened first, the open
-    descriptor checked and read, a regular file only, a tenant or person named twice refused."""
+    On Windows, which has no POSIX owners or modes (see :func:`_posix_permissions`), the owner and write checks of the file and of every
+    directory above it are made on their access control lists instead (:func:`_check_windows_acls`; the file's is read from the open
+    descriptor). Everything else is the same."""
     if not path:
         return None
     target = os.path.realpath(path)
@@ -151,6 +187,8 @@ def roles_from_file(path: str) -> Optional[RoleRegistry]:
             raise ValueError(f"{path}: a role registry must not be writable by its group or other users (resolved to {target})")
         if posix and not _owned_safely(st):
             raise ValueError(f"{path}: a role registry must be owned by this process's user or root (resolved to {target})")
+        if not posix:
+            _check_windows_acls(path, target, fd)
         f = os.fdopen(fd, encoding="utf-8")
     except BaseException:
         os.close(fd)

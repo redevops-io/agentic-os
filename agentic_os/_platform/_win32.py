@@ -4,7 +4,7 @@ Three small groups, each used by one function of the portability layer:
 
 * byte-range file locks (``LockFileEx``), behind ``locks``;
 * the owner and DACL of a file (``GetNamedSecurityInfoW`` and friends), behind ``files.private_file_problem`` and
-  ``files.make_private``;
+  ``files.make_private``, and the delegation roles file check (``GetSecurityInfo`` for the open file);
 * a process liveness probe that never signals the process, behind ``process.pid_alive``.
 
 Every function raises ``OSError`` (a ``WinError``) when a call fails; the callers treat that as "cannot show it is
@@ -70,6 +70,8 @@ _adv.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, _PPVOID]
 _adv.ConvertStringSidToSidW.restype = wintypes.BOOL
 _adv.GetNamedSecurityInfoW.argtypes = [wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD, _PPVOID, _PPVOID, _PPVOID, _PPVOID, _PPVOID]
 _adv.GetNamedSecurityInfoW.restype = wintypes.DWORD
+_adv.GetSecurityInfo.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.DWORD, _PPVOID, _PPVOID, _PPVOID, _PPVOID, _PPVOID]
+_adv.GetSecurityInfo.restype = wintypes.DWORD
 _adv.SetNamedSecurityInfoW.argtypes = [wintypes.LPWSTR, ctypes.c_int, wintypes.DWORD, _PVOID, _PVOID, _PVOID, _PVOID]
 _adv.SetNamedSecurityInfoW.restype = wintypes.DWORD
 _adv.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [_PVOID, wintypes.DWORD, wintypes.DWORD,
@@ -234,6 +236,21 @@ def owner_and_dacl_sddl(path: str) -> str:
                                     None, None, None, None, ctypes.byref(psd))
     if rc:
         raise ctypes.WinError(rc)
+    return _sddl_and_free(psd)
+
+
+def owner_and_dacl_sddl_of_fd(fd: int) -> str:
+    """The owner and DACL of the file open as descriptor ``fd`` (``GetSecurityInfo`` on its handle), so the file checked is the file
+    read. A read open has ``READ_CONTROL``, which this needs."""
+    psd = _PVOID()
+    rc = _adv.GetSecurityInfo(msvcrt.get_osfhandle(fd), _SE_FILE_OBJECT, _OWNER_SECURITY_INFORMATION | _DACL_SECURITY_INFORMATION,
+                              None, None, None, None, ctypes.byref(psd))
+    if rc:
+        raise ctypes.WinError(rc)
+    return _sddl_and_free(psd)
+
+
+def _sddl_and_free(psd) -> str:
     try:
         out = wintypes.LPWSTR()
         if not _adv.ConvertSecurityDescriptorToStringSecurityDescriptorW(
