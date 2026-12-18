@@ -530,6 +530,7 @@ def test_m11_the_projects_api_verifies_people_from_the_role_registry(tmp_path, m
     for k in _API_ENV:
         monkeypatch.delenv(k, raising=False)
     (tmp_path / "roles.json").write_text(json.dumps({"shop-1": {"person-ops-1": "merchant_admin"}}), encoding="utf-8")
+    (tmp_path / "roles.json").chmod(0o600)
     env = {"AGENT_GATEWAY_TOKEN": "shared-demo-bearer", "AGENTIC_OS_AUTHORITY_DB": str(tmp_path / "authority.db"),
            "AGENT_GATEWAY_DELEGATION_ROLES_FILE": str(tmp_path / "roles.json")}
     if with_delegations:
@@ -562,3 +563,259 @@ def test_ea08_the_open_claim_survives_a_restart(tmp_path):
     assert res.status is GatewayStatus.DENIED and res.decision.reason == f"authority:{DUPLICATE}" and s2.sent == []
     assert _resolve(s2, "denied") == "released"
     assert s2.submit(s2.customer_agent(token), "k-3").ok
+
+
+# ── NEW-1: a dispatched action with no answer yet counts as unknown ─────────────────────────────────────────────
+def _dispatched_lease(s):
+    rows = s.guard.ledger.leases_matching(ledger_key("shop-1"), "dispatched", kind="business")
+    assert len(rows) == 1
+    return rows[0]["lease_id"]
+
+
+def test_new1_resolve_is_refused_while_the_handler_runs_and_the_handler_runs_once():
+    entered, release = threading.Event(), threading.Event()
+    s = Shop()
+
+    def slow(request, envelope):
+        s.sent.append(dict(request.arguments))
+        entered.set()
+        assert release.wait(20)
+        return HandlerResult(True, {"accepted": True})
+    s.handler = slow
+    out = []
+    t = threading.Thread(target=lambda: out.append(s.submit(s.customer_agent(), "k-1")))
+    t.start()
+    try:
+        assert entered.wait(20)
+        lease = _dispatched_lease(s)
+        assert s.open_lease() == ""
+        with pytest.raises(BusinessKeyError, match="outcome_unknown"):
+            _resolve(s, "denied")
+        with pytest.raises(BusinessKeyError, match="outcome_unknown"):
+            _resolve(s, "paid", decided_by="workflow:claims", seal=seal_for(lease, "paid"))
+        assert s.submit(s.retailer_agent(), "r-1").decision.reason == f"authority:{DUPLICATE}"
+    finally:
+        release.set()
+        t.join(20)
+    assert out and out[0].ok and len(s.sent) == 1
+    assert s.open_lease() == lease                                              # answered now: open for a decision
+    assert s.submit(s.retailer_agent(), "r-2").decision.reason == f"authority:{DUPLICATE}"
+    assert len(s.sent) == 1
+
+
+_CRASH_WORKER = '''
+import os, pathlib, sys
+sys.path.insert(0, sys.argv[2])
+from tests.test_gateway_business_key import Shop
+s = Shop(pathlib.Path(sys.argv[1]), durable=True, handler=lambda request, envelope: os._exit(3))
+s.submit(s.customer_agent(), "k-1")
+sys.exit(0)
+'''
+
+
+def test_new1_a_process_that_dies_inside_the_handler_leaves_an_action_only_evidence_releases(tmp_path):
+    import os
+    import pathlib
+    import subprocess
+    import sys
+    root = pathlib.Path(__file__).resolve().parents[1]
+    worker = tmp_path / "crash_worker.py"
+    worker.write_text(_CRASH_WORKER, encoding="utf-8")
+    proc = subprocess.run([sys.executable, str(worker), str(tmp_path), str(root)], cwd=str(root), env=dict(os.environ),
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 3, proc.stderr[-2000:]
+    ext._reset_for_tests()
+    s = Shop(tmp_path, durable=True)                                            # the restart
+    assert s.states() == ["dispatched"] and s.open_lease() == ""
+    lease = _dispatched_lease(s)
+    with pytest.raises(BusinessKeyError, match="outcome_unknown"):
+        _resolve(s, "denied")
+    with pytest.raises(BusinessKeyError, match="outcome_unknown"):
+        _resolve(s, "withdrawn", decided_by="workflow:claims", seal=seal_for(lease, "withdrawn"))
+    assert s.submit(s.retailer_agent(), "r-1").decision.reason == f"authority:{DUPLICATE}" and s.sent == []
+    assert _reconcile(s, "prov-ref-absent") == "released"
+    assert s.submit(s.retailer_agent(), "r-2").ok and len(s.sent) == 1
+
+
+def test_new1_a_crashed_action_shown_applied_is_opened_not_released():
+    s = Shop()
+    lease, _ = s.keys.claim("shop-1", SUBMIT, _digest(), request_id="q-1", subject="agent:retailer-bot")
+    assert s.keys.dispatch(lease)                                               # dispatched, and the process "died" here
+    assert _reconcile(s, "prov-ref-applied") == "open"
+    assert s.open_lease() == lease
+    assert _resolve(s, "denied") == "released"
+
+
+# ── NEW-2: the evidence verdict is written once ─────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("first", ["applied", "not_applied"])
+def test_new2_two_concurrent_reconciliations_one_verdict_wins(first):
+    import time as _time
+    refs = {"applied": "prov-ref-applied", "not_applied": "prov-ref-absent"}
+    second = "not_applied" if first == "applied" else "applied"
+    both = threading.Barrier(2)
+    box = {}
+
+    def verifier(ref, tenant, capability, digest, lease_id):
+        both.wait(10)                                                           # both have selected the same unknown lease
+        verdict = EVIDENCE[ref]
+        if verdict == second:                                                   # the second waits until the first has written
+            deadline = _time.time() + 10
+            while _time.time() < deadline:
+                row = box["s"].guard.lease(lease_id)
+                if "evidence_verdict" in (row.get("meta") or {}) or row["state"] == "released":
+                    break
+                _time.sleep(0.01)
+        return verdict
+
+    def boom(request, envelope):
+        raise ConnectionResetError("reset after send")
+    s = box["s"] = Shop(handler=boom, evidence=verifier)
+    s.submit(s.customer_agent(), "k-1")
+    assert s.states() == ["unknown"]
+    results = {}
+
+    def go(kind):
+        try:
+            results[kind] = _reconcile(s, refs[kind])
+        except BusinessKeyError as e:
+            results[kind] = e.code
+    threads = [threading.Thread(target=go, args=(k,)) for k in (first, second)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert results[second] == "reconcile_conflict"
+    if first == "applied":
+        assert results["applied"] == "open" and s.states() == ["unknown"] and s.open_lease()
+        assert s.submit(s.retailer_agent(), "r-1").decision.reason == f"authority:{DUPLICATE}"
+    else:
+        assert results["not_applied"] == "released" and s.states() == ["released"]
+
+
+def test_new2_applied_is_never_downgraded():
+    s = _failing_shop()
+    s.submit(s.customer_agent(), "k-1")
+    assert _reconcile(s, "prov-ref-applied") == "open"
+    with pytest.raises(BusinessKeyError, match="no_unknown_action"):
+        _reconcile(s, "prov-ref-absent")
+    lease = s.guard.ledger.leases_matching(ledger_key("shop-1"), "unknown", kind="business")[0]["lease_id"]
+    assert not s.guard.annotate_if(lease, ("unknown",), ("evidence_verdict",), evidence_verdict="not_applied")
+    assert s.guard.lease(lease)["meta"]["evidence_verdict"] == "applied" and s.states() == ["unknown"]
+
+
+def test_new2_without_an_atomic_ledger_nothing_is_reconciled_or_resolved(monkeypatch):
+    s = _failing_shop()
+    s.submit(s.customer_agent(), "k-1")
+    monkeypatch.delattr(type(s.guard.ledger), "lease_annotate_if")
+    with pytest.raises(BusinessKeyError, match="reconcile_conflict"):
+        _reconcile(s, "prov-ref-absent")
+    assert s.states() == ["unknown"]
+
+
+# ── NEW-3: an evidence reference names one action ───────────────────────────────────────────────────────────────
+def test_new3_the_same_evidence_cannot_release_the_next_unknown_action():
+    def boom(request, envelope):
+        raise ConnectionResetError("reset after send")
+    s = Shop(handler=boom, evidence=lambda ref, *a: "not_applied")             # a verifier that checks only the reference
+    s.submit(s.customer_agent(), "k-1")
+    assert _reconcile(s, "prov-ref-1") == "released"
+    s.submit(s.customer_agent(), "k-2")                                         # resubmitted, fails again: a new unknown lease
+    assert s.states() == ["released", "unknown"]
+    with pytest.raises(BusinessKeyError, match="evidence_reused"):
+        _reconcile(s, "prov-ref-1")
+    assert s.states() == ["released", "unknown"]
+    assert _reconcile(s, "prov-ref-2") == "released"
+
+
+def test_new3_the_same_evidence_may_be_named_again_for_the_same_action():
+    answers = iter(["maybe", "not_applied"])
+
+    def boom(request, envelope):
+        raise ConnectionResetError("reset after send")
+    s = Shop(handler=boom, evidence=lambda *a: next(answers))
+    s.submit(s.customer_agent(), "k-1")
+    with pytest.raises(BusinessKeyError, match="evidence_inconclusive"):
+        _reconcile(s, "prov-ref-1")
+    assert _reconcile(s, "prov-ref-1") == "released"
+
+
+def test_new3_evidence_is_bound_per_tenant_durably(tmp_path):
+    def boom(request, envelope):
+        raise ConnectionResetError("reset after send")
+    s = Shop(tmp_path, durable=True, handler=boom, evidence=lambda ref, *a: "not_applied")
+    s.submit(s.customer_agent(), "k-1")
+    assert _reconcile(s, "prov-ref-1") == "released"
+    token = s.token
+    del s
+    ext._reset_for_tests()
+    s2 = Shop(tmp_path, durable=True, handler=boom, evidence=lambda ref, *a: "not_applied")
+    s2.submit(s2.customer_agent(token), "k-2")
+    with pytest.raises(BusinessKeyError, match="evidence_reused"):
+        _reconcile(s2, "prov-ref-1")
+
+
+# ── NEW-4: invisible characters are refused, casefold collisions are the safe direction ─────────────────────────
+@pytest.mark.parametrize("value", ["ord-​1001", "ord-‎1001", "ord-⁠1001", "ord-10­01", "﻿ord-1001", "ord-\x071001",
+                                   "ord-1001‍"])
+def test_new4_a_control_or_format_character_is_refused(value):
+    with pytest.raises(BusinessKeyError) as e:
+        business_digest(SUBMIT, {"order_id": value, "claim_type": "c", "line_ids": ["1"]}, KEY)
+    assert e.value.code == "business_key_invisible_character"
+    s = Shop()
+    assert s.submit(s.retailer_agent(), "r-0").ok
+    res = s.submit(s.retailer_agent(), "r-1", order_id=value)
+    assert res.status is GatewayStatus.ERROR and res.error == "invalid_arguments: business_key_invisible_character"
+    assert len(s.sent) == 1
+
+
+def test_new4_casefold_collisions_are_one_action_the_safe_direction():
+    def d(v):
+        return business_digest(SUBMIT, {"order_id": v, "claim_type": "c", "line_ids": ["1"]}, KEY)
+    assert d("straße") == d("STRASSE")
+    assert d("σ") == d("ς")
+
+
+def test_new6_an_integer_too_long_to_write_out_is_refused_typed():
+    with pytest.raises(BusinessKeyError) as e:
+        business_digest(SUBMIT, {"order_id": 10 ** 5000, "claim_type": "c", "line_ids": ["1"]}, KEY)
+    assert e.value.code == "business_key_invalid"
+
+
+def test_new2_a_reconciliation_that_races_the_handlers_answer_is_refused():
+    """The verdict is selected for an unanswered dispatched action; the handler answers before the verdict is written: the answer wins
+    and the action stays open (the verdict would otherwise release an action whose effect exists)."""
+    entered, release = threading.Event(), threading.Event()
+    box = {}
+
+    def slow(request, envelope):
+        box["s"].sent.append(1)
+        entered.set()
+        assert release.wait(20)
+        return HandlerResult(True, {"accepted": True})
+
+    def verifier(ref, tenant, capability, digest, lease_id):
+        release.set()                                                           # the handler answers while the verdict is pending
+        box["t"].join(20)
+        assert (box["s"].guard.lease(lease_id)["meta"] or {}).get("answered") is True
+        return "not_applied"
+    s = box["s"] = Shop(evidence=verifier)
+    s.handler = slow
+    box["t"] = threading.Thread(target=lambda: s.submit(s.customer_agent(), "k-1"))
+    box["t"].start()
+    assert entered.wait(20)
+    with pytest.raises(BusinessKeyError, match="reconcile_conflict"):
+        _reconcile(s, "prov-ref-absent")
+    assert s.states() == ["dispatched"] and s.open_lease()
+    assert s.submit(s.retailer_agent(), "r-1").decision.reason == f"authority:{DUPLICATE}" and len(s.sent) == 1
+
+
+def test_new3_an_operator_sweep_does_not_free_used_evidence():
+    def boom(request, envelope):
+        raise ConnectionResetError("reset after send")
+    s = Shop(handler=boom, evidence=lambda ref, *a: "not_applied")
+    s.submit(s.customer_agent(), "k-1")
+    assert _reconcile(s, "prov-ref-1") == "released"
+    s.guard.sweep_undispatched(0)
+    s.submit(s.customer_agent(), "k-2")
+    with pytest.raises(BusinessKeyError, match="evidence_reused"):
+        _reconcile(s, "prov-ref-1")

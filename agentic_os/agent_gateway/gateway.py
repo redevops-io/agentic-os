@@ -288,15 +288,18 @@ class AgentGateway:
 
     def _settle_business(self, track: dict, *, ok) -> None:
         """The business action's reservation: never sent, or the handler answered that nothing was applied -> returned; answered (ok, or parked
-        for approval) -> it stays open until a person or the workflow's decision seal resolves it; failed or faulted otherwise after it was
-        sent -> UNKNOWN (refused the same way until a person reconciles it with evidence)."""
+        for approval) -> marked answered, open until a person or the workflow's decision seal resolves it; failed or faulted otherwise after
+        it was sent -> UNKNOWN (refused the same way until a person reconciles it with evidence). Until this runs, a dispatched action has
+        no answered mark and counts as unknown: a decision never releases an action whose handler is still running or died inside it."""
         lease = track.get("business")
         if not lease or self.business_keys is None:
             return
         try:
             if not track["sent"] or (ok is GatewayStatus.ERROR and track.get("not_applied") is True):
                 self.business_keys.give_back(lease, track["business_dispatched"])
-            elif ok not in (GatewayStatus.OK, GatewayStatus.PENDING_APPROVAL):
+            elif ok in (GatewayStatus.OK, GatewayStatus.PENDING_APPROVAL):
+                self.business_keys.answered(lease)
+            else:
                 self.business_keys.unknown(lease)
         except Exception as exc:  # noqa: BLE001 - it stays reserved or dispatched: refused as a duplicate, never sent twice
             _log.error("the business reservation %s could not be settled: %s", lease, type(exc).__name__)

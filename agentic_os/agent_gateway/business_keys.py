@@ -12,7 +12,11 @@ so it survives restarts and is shared by every process on the ledger file.
 
 The digest compares VALUES, not spellings: text is NFKC-normalised and case-folded, an integer counts as its decimal text, and every value is
 a set (a scalar is the set of that one value), so ``ORD-1001`` and ``ord-1001``, ``1001`` and ``"1001"``, ``"l1"`` and ``["l1"]`` are one
-action. Text that is not valid Unicode (a lone surrogate) is refused ``business_key_invalid``.
+action. Refused ``business_key_invalid``: text that is not valid Unicode (a lone surrogate), an integer too long to write out. Refused
+``business_key_invisible_character``: a control or format character (Unicode categories Cc and Cf: zero-width spaces and joiners,
+direction marks, the soft hyphen, a byte-order mark), which would make one id look like another while hashing differently. Case folding
+can also make two different ids one action (``straße`` and ``STRASSE``, final and medial sigma): that is the safe direction, a false
+duplicate a person resolves, never a second send.
 
 Lifecycle of a business lease:
 
@@ -20,16 +24,20 @@ Lifecycle of a business lease:
 * nothing sent (refused before dispatch, a seam fault before the handler) -> returned;
 * the handler answered that nothing was applied (``HandlerResult(ok=False, not_applied=True)``, e.g. the claim window is closed) ->
   returned, so the corrected action may be submitted again;
-* the handler ran and answered (ok, or parked for approval) -> it stays DISPATCHED: the business action is open, and an exact replay of
-  it from any caller is refused ``duplicate_action`` (a public code, no details);
-* the handler raised or failed otherwise after it was sent -> UNKNOWN: the effect may exist. Refused the same way. Only
-  :meth:`BusinessKeys.reconcile_unknown` moves it on: a tenant PERSON names evidence (a provider reference, a read-back) and the deployment's
-  evidence verifier says whether the action was applied. Not applied -> returned. Applied -> open, as if the handler had answered;
-* :meth:`BusinessKeys.resolve` ends an OPEN action (dispatched, or unknown and shown applied): a terminal non-paid outcome (``denied``,
+* the handler ran and answered (ok, or parked for approval) -> it stays DISPATCHED and is marked ANSWERED: the business action is open,
+  and an exact replay of it from any caller is refused ``duplicate_action`` (a public code, no details);
+* DISPATCHED without the answered mark (the handler is still running, or its process died inside it) and UNKNOWN (the handler raised or
+  failed otherwise after it was sent): the effect may exist. Refused the same way. Only :meth:`BusinessKeys.reconcile_unknown` moves it
+  on: a tenant PERSON names evidence (a provider reference, a read-back) and the deployment's evidence verifier says whether the action
+  was applied. Not applied -> returned. Applied -> open, as if the handler had answered. The verdict is written once (compare-and-set in
+  one ledger transaction): a concurrent second reconciliation is refused ``reconcile_conflict``, and "applied" is never downgraded. An
+  evidence reference is bound to the one lease it was first named for; naming it for another lease is refused ``evidence_reused``.
+  An evidence verifier must still check the evidence against the ``lease_id`` it is handed;
+* :meth:`BusinessKeys.resolve` ends an OPEN action (answered, or shown applied by evidence): a terminal non-paid outcome (``denied``,
   ``withdrawn``, ``needs_more_evidence``) returns it, so the same business action may be submitted again; ``paid`` settles it for good.
   Only a tenant PERSON's verified decision or the owning workflow's verified decision seal may resolve it; never an agent, never the
   customer's agent. A seal is verified over the lease id too (:meth:`BusinessKeys.open_lease`), so a seal for one submission never ends a
-  later one.
+  later one. An action whose effect may exist is never resolved: ``outcome_unknown``.
 
 Division of duties (retail claims): the kernel refuses an EXACT replay of a business key. Partial overlap between different keys (lines
 {1,2}, then {2,3}) is the workflow's per-line ledger's to catch; the kernel does not know what a line is.
@@ -54,6 +62,8 @@ RELEASING = frozenset({"denied", "withdrawn", "needs_more_evidence"})
 SETTLING = frozenset({"paid"})
 #: what an evidence verifier answers about an UNKNOWN action; anything else is inconclusive and changes nothing
 APPLIED, NOT_APPLIED = "applied", "not_applied"
+#: lease-record fields: the handler's answer arrived; the evidence verdict on an action whose effect may exist (each written once)
+ANSWERED, VERDICT = "answered", "evidence_verdict"
 #: a business lease reserved and never dispatched (its process stopped in between) is reclaimable after this long
 UNSENT_S = 60.0
 
@@ -71,14 +81,24 @@ def _text(value: str) -> str:
         raise BusinessKeyError("business_key_invalid", "text that is not valid Unicode") from None
     if not value or value != value.strip():
         raise BusinessKeyError("business_key_invalid", "an empty or padded value")
-    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", value).casefold())
+    folded = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", value).casefold())
+    if any(unicodedata.category(c) in _INVISIBLE for c in value + folded):
+        raise BusinessKeyError("business_key_invisible_character", "a control or format character")
+    return folded
+
+
+#: Unicode categories refused in a business-key value (refused, never stripped): control (Cc) and format (Cf) characters
+_INVISIBLE = frozenset({"Cc", "Cf"})
 
 
 def _scalar(value: Any) -> str:
     if isinstance(value, bool):
         raise BusinessKeyError("business_key_invalid", "a boolean")
     if isinstance(value, int):
-        return str(value)
+        try:
+            return str(value)
+        except ValueError:
+            raise BusinessKeyError("business_key_invalid", "an integer too long") from None
     if isinstance(value, str):
         return _text(value)
     raise BusinessKeyError("business_key_invalid", f"a value of type {type(value).__name__}")
@@ -196,6 +216,12 @@ class BusinessKeys:
         """Nothing was sent under it, or the handler answered that nothing was applied."""
         self.guard.reconcile(lease_id, executed=False) if dispatched else self.guard.release(lease_id)
 
+    def answered(self, lease_id: str) -> bool:
+        """The handler returned an answer (ok, or parked for approval): mark the dispatched action ANSWERED, so it is open for a decision.
+        Written once, while it is still dispatched and no evidence verdict was recorded; an unmarked dispatched action stays unknown."""
+        from agentic_os.mission.authority import Lease   # noqa: PLC0415
+        return self.guard.annotate_if(lease_id, (Lease.DISPATCHED.value,), (ANSWERED, VERDICT), **{ANSWERED: True, "answered_at": self.clock()})
+
     def unknown(self, lease_id: str) -> None:
         self.guard.unknown(lease_id)
 
@@ -207,12 +233,25 @@ class BusinessKeys:
         return [r for r in self.guard.ledger.leases_matching(key, None, kind="business", capability=capability, business_digest=digest)
                 if r["state"] in states and str(r["lease_id"]).startswith(act)]
 
+    def _unknown_rows(self, tenant: str, capability: str, digest: str) -> list:
+        """Actions whose effect may exist and that no evidence verdict covers yet: UNKNOWN, or DISPATCHED without the answered mark (the
+        handler is still running, or its process died inside it)."""
+        from agentic_os.mission.authority import Lease   # noqa: PLC0415
+        return [r for r in self._rows(tenant, capability, digest, (Lease.DISPATCHED.value, Lease.UNKNOWN.value))
+                if VERDICT not in (r.get("meta") or {})
+                and (r["state"] == Lease.UNKNOWN.value or (r.get("meta") or {}).get(ANSWERED) is not True)]
+
     def open_lease(self, tenant: str, capability: str, digest: str) -> str:
-        """The lease id of the OPEN action under this key (dispatched, or unknown and shown applied by evidence), "" for none: what the
+        """The lease id of the OPEN action under this key (dispatched and answered, or shown applied by evidence), "" for none: what the
         owning workflow's decision seal is made over."""
         from agentic_os.mission.authority import Lease   # noqa: PLC0415
-        rows = [r for r in self._rows(tenant, capability, digest, (Lease.DISPATCHED.value, Lease.UNKNOWN.value))
-                if r["state"] == Lease.DISPATCHED.value or (r.get("meta") or {}).get("evidence_verdict") == APPLIED]
+
+        def is_open(r: dict) -> bool:
+            meta = r.get("meta") or {}
+            if meta.get(VERDICT) == APPLIED:
+                return True
+            return r["state"] == Lease.DISPATCHED.value and meta.get(ANSWERED) is True and VERDICT not in meta
+        rows = [r for r in self._rows(tenant, capability, digest, (Lease.DISPATCHED.value, Lease.UNKNOWN.value)) if is_open(r)]
         return rows[-1]["lease_id"] if rows else ""
 
     def _person(self, decided_by: Any, tenant: str) -> None:
@@ -225,7 +264,8 @@ class BusinessKeys:
         """End an OPEN business action with its terminal outcome. Returns the new lease state. ``decided_by`` is the principal id of the
         person who decided, or the workflow's id when ``seal`` is its verified decision seal (over the open lease's id). Refused
         (``BusinessKeyError``): an agent, an unverified person, a seal that does not verify, an outcome that is not terminal, no open
-        action under this key, and an action whose outcome is UNKNOWN (``outcome_unknown``: :meth:`reconcile_unknown` first)."""
+        action under this key, and an action whose effect may exist (``outcome_unknown``: unknown, or dispatched with no answer yet;
+        :meth:`reconcile_unknown` first)."""
         from agentic_os.mission.authority import Lease   # noqa: PLC0415
         if outcome not in RELEASING | SETTLING:
             raise BusinessKeyError("outcome_not_terminal", outcome)
@@ -235,7 +275,7 @@ class BusinessKeys:
             self._person(decided_by, tenant)
         lease_id = self.open_lease(tenant, capability, digest)
         if not lease_id:
-            if self._rows(tenant, capability, digest, (Lease.UNKNOWN.value,)):
+            if self._unknown_rows(tenant, capability, digest):
                 raise BusinessKeyError("outcome_unknown", "it may have been applied: a person reconciles it with evidence first")
             raise BusinessKeyError("no_open_action")
         if seal and not (self.seal_verifier is not None and _safe(self.seal_verifier, seal, tenant, capability, digest, lease_id, outcome)):
@@ -248,39 +288,57 @@ class BusinessKeys:
         _log.info("business action resolved: tenant=%s capability=%s outcome=%s", tenant, capability, outcome)
         return Lease.SETTLED.value if executed else Lease.RELEASED.value
 
+    def _bind_evidence(self, tenant: str, evidence_ref: str, lease_id: str) -> None:
+        """Bind an evidence reference to the one lease it is first named for, durably and atomically (a reservation in the same ledger,
+        settled at once so nothing sweeps it). Naming it again for that lease is fine; for another lease it is refused."""
+        from agentic_os.mission.authority import action_id   # noqa: PLC0415
+        key = f"business-evidence:{tenant}"
+        ref = "ev-" + hashlib.sha256(evidence_ref.encode("utf-8")).hexdigest()
+        meta = {"kind": "business_evidence", "lease_id": lease_id}
+        _, held_id, held = self.guard.ledger.reserve_attempt(action_id(key, "evidence", ref), key, {}, {}, None, self.clock(), meta)
+        if held is not None:
+            if (held.get("meta") or {}).get("lease_id") != lease_id:
+                raise BusinessKeyError("evidence_reused", "this evidence was already named for another action")
+            return
+        self.guard.dispatch_once(held_id)
+        self.guard.settle(held_id)
+
     def reconcile_unknown(self, *, tenant: str, capability: str, digest: str, evidence_ref: str, decided_by: str) -> str:
-        """Move an action whose outcome is UNKNOWN on, by evidence: a tenant PERSON names it (``evidence_ref``: a provider reference, a
-        read-back) and the deployment's evidence verifier checks it. ``not_applied`` -> the lease is returned (``"released"``);
-        ``applied`` -> the action is open, as if the handler had answered (``"open"``), and :meth:`resolve` ends it later. Refused
-        (``BusinessKeyError``): an agent or an unverified person (a seal does not reconcile), no evidence named (``evidence_required``),
-        no evidence verifier (``evidence_unavailable``), an inconclusive or failing verifier (``evidence_inconclusive``), no unknown
-        action under this key (``no_unknown_action``)."""
+        """Move an action whose effect may exist on, by evidence: a tenant PERSON names it (``evidence_ref``: a provider reference, a
+        read-back) and the deployment's evidence verifier checks it against the lease it is handed. ``not_applied`` -> the lease is returned
+        (``"released"``); ``applied`` -> the action is open, as if the handler had answered (``"open"``), and :meth:`resolve` ends it later.
+        The verdict is written once, compare-and-set in one ledger transaction. Refused (``BusinessKeyError``): an agent or an unverified
+        person (a seal does not reconcile), no evidence named (``evidence_required``), no evidence verifier (``evidence_unavailable``),
+        evidence already named for another action (``evidence_reused``), an inconclusive or failing verifier (``evidence_inconclusive``),
+        no unknown action under this key (``no_unknown_action``), a verdict recorded or an answer arrived meanwhile
+        (``reconcile_conflict``)."""
         from agentic_os.mission.authority import Lease   # noqa: PLC0415
         self._person(decided_by, tenant)
         if not isinstance(evidence_ref, str) or not evidence_ref.strip():
             raise BusinessKeyError("evidence_required")
         if self.evidence_verifier is None:
             raise BusinessKeyError("evidence_unavailable", "no evidence verifier is installed")
-        rows = [r for r in self._rows(tenant, capability, digest, (Lease.UNKNOWN.value,))
-                if (r.get("meta") or {}).get("evidence_verdict") != APPLIED]
+        rows = self._unknown_rows(tenant, capability, digest)
         if not rows:
             raise BusinessKeyError("no_unknown_action")
         lease_id = rows[-1]["lease_id"]
+        self._bind_evidence(tenant, evidence_ref, lease_id)
         try:
             verdict = self.evidence_verifier(evidence_ref, tenant, capability, digest, lease_id)
         except Exception:  # noqa: BLE001 - a verifier that fails shows nothing
             verdict = None
-        verdict = verdict if type(verdict) is str else None
+        verdict = verdict if type(verdict) is str and verdict in (APPLIED, NOT_APPLIED) else None
+        if verdict is None:
+            raise BusinessKeyError("evidence_inconclusive")
+        if not self.guard.annotate_if(lease_id, (Lease.DISPATCHED.value, Lease.UNKNOWN.value), (VERDICT, ANSWERED),
+                                      **{VERDICT: verdict, "evidence_ref": evidence_ref, "reconciled_by": decided_by,
+                                         "reconciled_at": self.clock()}):
+            raise BusinessKeyError("reconcile_conflict", "another verdict or the handler's answer was recorded meanwhile")
+        state = "open"
         if verdict == NOT_APPLIED:
             if not self.guard.reconcile(lease_id, executed=False):
-                raise BusinessKeyError("no_unknown_action", "it changed state meanwhile")
+                raise BusinessKeyError("reconcile_conflict", "it changed state meanwhile")
             state = Lease.RELEASED.value
-        elif verdict == APPLIED:
-            state = "open"
-        else:
-            raise BusinessKeyError("evidence_inconclusive")
-        self.guard.annotate(lease_id, evidence_verdict=verdict, evidence_ref=evidence_ref, reconciled_by=decided_by,
-                            reconciled_at=self.clock())
         _log.info("business action reconciled: tenant=%s capability=%s verdict=%s", tenant, capability, verdict)
         return state
 
