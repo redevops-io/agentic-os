@@ -15,11 +15,13 @@ installed sidecar, which is what the launcher opens.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import importlib.util
 import json
 import os
 import re
+import secrets
 import select
 import shutil
 import socket
@@ -90,6 +92,7 @@ class Installed:
     app_dir: Optional[Path] = None
     store_home: Optional[Path] = None
     facts: Dict[str, Any] = field(default_factory=dict)
+    credentials_key: str = field(default="", repr=False)   # the Store build's scratch store key: memory only, never in evidence
 
     @property
     def sidecar_sha256(self) -> str:
@@ -270,7 +273,7 @@ def start(inst: Installed, home: Path, log: Path, agent_ports: List[int], extra_
     if inst.platform == "macos-store":
         env.update({"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "PROJECTS_PORT": "0", "PROJECTS_BASE_PATH": "", "AGENTIC_OS_HANDOFF": "stdout",
                     "AGENTIC_OS_HANDOFF_LAUNCH_CODE": "1"})
-        p = subprocess.Popen(inst.sidecar_argv + ["serve", "--exit-on-stdin-eof", "--folder-grants-on-stdin"], stdin=subprocess.PIPE,
+        p = subprocess.Popen(inst.sidecar_argv + ["serve", "--exit-on-stdin-eof", "--folder-grants-on-stdin", "--credentials-key-on-stdin"], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=lf, env=env)
         line = b""
         deadline = time.time() + timeout
@@ -285,6 +288,12 @@ def start(inst: Installed, home: Path, log: Path, agent_ports: List[int], extra_
             p.kill()
             raise PlatformError(f"the Store sidecar wrote no hand-off record within {timeout} s (exit {p.poll()}; log {log})")
         rec = json.loads(line.split(b"\n", 1)[0])
+        # As the Store launcher does: first the master key of the app's encrypted credential store, then the folder grants. The launcher
+        # keeps its key in the Keychain; this harness never touches a Keychain, so it holds a random key of its own for the life of
+        # the journey (the same one on restart, as the Keychain would give), in memory only.
+        if not getattr(inst, "credentials_key", None):
+            inst.credentials_key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+        p.stdin.write(json.dumps({"credentials_key": inst.credentials_key}).encode() + b"\n")
         p.stdin.write(b'{"folder_grants": []}\n')     # the Store launcher's start-up record: no folder chosen
         p.stdin.flush()
         origin = f"http://127.0.0.1:{int(rec['port'])}"

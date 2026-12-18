@@ -339,7 +339,7 @@ class Journey:
                 done[p] = "already connected (imported)"
                 continue
             try:
-                r = ui.connect_app(p, names[p], (m.get("apps") or {}).get(p) or {}, cores._secret)
+                r = ui.connect_app(p, str(row.get("display_name") or names[p]), (m.get("apps") or {}).get(p) or {}, cores._secret)
                 done[p] = r
             except Exception as e:  # noqa: BLE001
                 bad.append(f"{p}: {e}")

@@ -192,7 +192,8 @@ class UI:
     def business_apps(self) -> Dict[str, Dict[str, Any]]:
         r = self.api("GET", "/api/apps/connect-info")
         if r["status"] != 200 or not isinstance(r["json"], dict):
-            raise UiError(f"GET /api/apps/connect-info answered {r['status']}")
+            detail = (r["json"] or {}).get("detail") if isinstance(r["json"], dict) else None
+            raise UiError(f"GET /api/apps/connect-info answered {r['status']}" + (f" ({str(detail)[:160]})" if detail else ""))
         return {a["provider"]: a for a in r["json"].get("business_apps") or [] if isinstance(a, dict) and a.get("provider")}
 
     def connect_app(self, provider: str, display: str, cfg: Dict[str, Any], read_secret) -> Dict[str, Any]:
@@ -202,14 +203,19 @@ class UI:
         if self._visible(avail):
             avail.first.click()
             self.page.wait_for_timeout(600)
-        card = self.page.locator(".card, article, li").filter(has_text=re.compile(re.escape(display), re.I))
-        if not self._visible(card, 4000):
+        # The card: the smallest element that holds the app's name (as connect-info gives it) and a button.
+        title = self.page.get_by_text(re.compile(rf"^\s*{re.escape(display)}\s*$", re.I))
+        if not self._visible(title, 4000):
             raise UiError(f"no card for {display} on Connections > Apps")
-        card = card.first
+        card = title.first.locator("xpath=ancestor::*[.//button][1]")
         opener = card.get_by_role("button", name=re.compile(r"^connect$", re.I))
         if self._visible(opener, 1500):
             opener.first.click()
-            self.page.wait_for_timeout(400)
+            self.page.wait_for_timeout(600)
+        if card.locator("input").count() == 0:                 # the fields may open in a dialog rather than on the card
+            dlg = self.page.get_by_role("dialog")
+            if self._visible(dlg, 2000):
+                card = dlg.first
         filled = []
         inputs = card.locator("input")
         for i in range(inputs.count()):
@@ -233,7 +239,22 @@ class UI:
         if not self._visible(submit, 2000):
             raise UiError(f"{display}: no 'Connect & verify' button on its card")
         submit.first.click()
-        said = self.wait_text(r"(Connected to [^\n]{0,80}|could not[^\n]{0,160}|refused[^\n]{0,160}|not (checked|saved)[^\n]{0,160}|failed[^\n]{0,160})", 60)
+        # The outcome: the app's row says it is verified, or the card says why not (only the card: the page header has its own
+        # "Health: not checked"). The app checks the key with the real core, which may be slow to answer its first request.
+        said, rx = None, re.compile(r"[^\n]*(could not|refused|rejected|not (checked|saved)|failed|did not|isn't|is not)[^\n]*", re.I)
+        deadline = time.time() + 150
+        while time.time() < deadline and said is None:
+            row = self.business_apps().get(provider) or {}
+            if row.get("state") == "VERIFIED_READ":
+                said = str(row.get("verified") or "verified")
+                break
+            try:
+                m = rx.search(card.inner_text(timeout=2000))
+                said = m.group(0).strip() if m else None
+            except Exception:  # noqa: BLE001 - the card re-rendered; the row decides
+                pass
+            if said is None:
+                self.page.wait_for_timeout(1500)
         return {"filled": filled, "said": said, "shot": self.shot(f"connect {provider}")}
 
     # ── agent ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
