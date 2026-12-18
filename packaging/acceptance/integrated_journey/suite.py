@@ -45,7 +45,7 @@ def compose_file(repo: Path) -> Path:
     return repo / "deploy" / "apps" / "compose.yml"
 
 
-def bootstrap_command(repo: Path, explicit: str, project: str, state: Path) -> Optional[Tuple[List[str], str]]:
+def bootstrap_command(repo: Path, explicit: str, project: str, state: Path, build: bool = False) -> Optional[Tuple[List[str], str]]:
     """(argv, how it was found) or None."""
     d = repo / "deploy" / "apps"
     args = ["--profile", PROFILE, "--project", project, "--state-dir", str(state)]
@@ -53,7 +53,7 @@ def bootstrap_command(repo: Path, explicit: str, project: str, state: Path) -> O
         return (["/bin/sh", "-c", explicit.format(project=project, state=state, profile=PROFILE)] if os.name != "nt"
                 else ["cmd", "/c", explicit.format(project=project, state=state, profile=PROFILE)]), "given with --suite-cmd"
     if (d / "suite.sh").is_file() and os.name != "nt":            # the public community suite's one command (deploy/apps/README.md)
-        return ["bash", str(d / "suite.sh"), "--project", project, "up", PROFILE], "deploy/apps/suite.sh up"
+        return ["bash", str(d / "suite.sh"), "--project", project, *(["--build"] if build else []), "up", PROFILE], "deploy/apps/suite.sh up"
     if (d / "bootstrap.py").is_file():
         return [shutil.which("python3") or "python3", str(d / "bootstrap.py"), "up", *args], "deploy/apps/bootstrap.py"
     if os.name == "nt" and (d / "bootstrap.ps1").is_file():
@@ -193,13 +193,15 @@ def manifest_problems(m: Dict[str, Any]) -> List[str]:
 
 
 class Suite:
-    def __init__(self, repo: Path, out: Path, project: str, port_base: int, explicit_cmd: str = "", env: Optional[Dict[str, str]] = None):
+    def __init__(self, repo: Path, out: Path, project: str, port_base: int, explicit_cmd: str = "", env: Optional[Dict[str, str]] = None,
+                 build: bool = False):
         if not re.fullmatch(r"isuite-[a-z0-9-]{1,40}", project):
             raise SuiteError("the compose project must be a unique isuite-* name (never another stack's)")
         self.repo, self.out, self.project, self.port_base, self.explicit = repo, out, project, port_base, explicit_cmd
         self.state = out / "suite-state"
         self.env = dict(env or {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "LANG")})
         self.env.update({"COMPOSE_PROJECT_NAME": project, "SUITE_PROFILE": PROFILE, "SUITE_STATE_DIR": str(self.state), "SUITE_PORT_BASE": str(port_base)})
+        self.build = build
         self.manifest_path: Optional[Path] = None
         self.manifest: Dict[str, Any] = {}
         self.how = ""
@@ -207,8 +209,9 @@ class Suite:
 
     def up(self, timeout: int = 3600) -> Dict[str, Any]:
         facts = compose_facts(self.repo, self.env)
-        cmd = bootstrap_command(self.repo, self.explicit, self.project, self.state)
+        cmd = bootstrap_command(self.repo, self.explicit, self.project, self.state, self.build)
         facts["bootstrap"] = cmd[1] if cmd else None
+        facts["images_built_here"] = bool(self.build)
         problems = []
         if not facts.get("exists"):
             problems.append("deploy/apps/compose.yml does not exist")

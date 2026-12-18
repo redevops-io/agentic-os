@@ -226,7 +226,7 @@ class Journey:
         docker = suite_mod.docker_available(env)
         project = f"isuite-f-{int(time.time()) % 100000}"
         base = 41000 + (int(time.time()) % 200) * 50
-        s = suite_mod.Suite(self.repo, self.out, project, base, self.a.suite_cmd, env=env)
+        s = suite_mod.Suite(self.repo, self.out, project, base, self.a.suite_cmd, env=env, build=self.a.suite_build)
         self.ctx["suite"] = s
         try:
             facts = s.up(timeout=self.a.suite_timeout)
@@ -803,6 +803,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--suite-cmd", default="", help="the bootstrap command, if not the one deploy/apps provides ({project}, {state}, {profile} are filled in)")
     ap.add_argument("--suite-manifest", default="", help="use a suite someone else started (its manifest); this run neither starts nor removes it")
     ap.add_argument("--suite-timeout", type=int, default=3600)
+    ap.add_argument("--suite-build", action="store_true", help="build the suite images from this checkout (suite.sh --build) instead of pulling them")
     ap.add_argument("--keep-suite", action="store_true", help="leave this run's suite project running at the end (the cleanup step then fails)")
     ap.add_argument("--browser", default="chromium", choices=("chromium", "webkit", "firefox"))
     ap.add_argument("--headed", action="store_true")
