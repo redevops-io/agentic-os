@@ -82,11 +82,85 @@ def _targets(rec: Dict[str, Any]) -> List[str]:
     return list(dict.fromkeys(out))[-MAX_SUITE_TARGETS:]
 
 
-def _store_build() -> bool:
-    """The Mac App Store build: the process is in the App Sandbox (asked of the kernel), so nothing is written outside its container."""
+def _devs(rec: Dict[str, Any]) -> Dict[str, int]:
+    """The device each recorded copy's folder was on when it was written: tells a removed folder from a volume that is not mounted."""
+    raw = rec.get("devs") if isinstance(rec.get("devs"), dict) else {}
+    return {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)}
+
+
+def _pending(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The copies that wait to be removed (they may still hold a key): never dropped until they are gone (review R6-1)."""
+    out: List[Dict[str, Any]] = []
+    for p in rec.get("pending") if isinstance(rec.get("pending"), list) else []:
+        if isinstance(p, dict) and isinstance(p.get("path"), str) and os.path.isabs(p["path"]) and p["path"] not in [x["path"] for x in out]:
+            row: Dict[str, Any] = {"path": p["path"], "why": str(p.get("why") or "")[:300], "since": p.get("since")}
+            if isinstance(p.get("dev"), int) and not isinstance(p.get("dev"), bool):
+                row["dev"] = p["dev"]
+            if p.get("tried_at") is not None:
+                row["tried_at"] = p.get("tried_at")
+            out.append(row)
+    return out
+
+
+def _pending_words(pending: List[Dict[str, Any]]) -> str:
+    if not pending:
+        return ""
+    return (f"{'A copy' if len(pending) == 1 else str(len(pending)) + ' copies'} of model.env could not be reached to be removed "
+            f"({', '.join(p['path'] for p in pending)[:300]}); the app removes {'it' if len(pending) == 1 else 'them'} as soon as it can, "
+            "on every later change of the models.")
+
+
+#: A temporary file an interrupted write left in a suite folder (``model.env.<hex>.tmp``; ``.model.env.<hex>.tmp`` from earlier versions):
+#: it may hold a key (review R6-4).
+_TEMP_NAME = re.compile(r"^\.?model\.env\.[0-9a-f]{12}\.tmp$")
+#: A temporary file younger than this may belong to a write in progress in another copy of the app; it is left alone.
+_TEMP_GRACE_S = 60.0
+
+
+def _sweep_temps(folder: str, dfd: Optional[int], *, older_than: float) -> int:
+    """Remove the temporary files of interrupted writes from ``folder`` (through ``dfd`` when given): regular files of this user named like
+    ours, older than ``older_than`` seconds. Returns how many were removed; never raises."""
+    removed = 0
     try:
-        from agentic_os.projects.local_settings import _process_sandboxed
-        return bool(_process_sandboxed())
+        names = os.listdir(dfd if dfd is not None else folder)
+    except OSError:
+        return 0
+    now = time.time()
+    for name in names:
+        if not _TEMP_NAME.match(name):
+            continue
+        try:
+            st = os.stat(name, dir_fd=dfd, follow_symlinks=False) if dfd is not None else os.lstat(os.path.join(folder, name))
+            if not stat.S_ISREG(st.st_mode) or (hasattr(os, "getuid") and st.st_uid != os.getuid()) or now - st.st_mtime < older_than:
+                continue
+            if dfd is not None:
+                os.unlink(name, dir_fd=dfd)
+            else:
+                os.unlink(os.path.join(folder, name))
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def _first_line(path: str) -> str:
+    """The first line of the regular file at ``path``, opened without following a link and without waiting (a pipe there never blocks the
+    caller, who holds the suite's locks; review R6-6). OSError when it is not a regular file."""
+    if os.name == "nt":
+        return files.read_regular(path).split(b"\n", 1)[0].decode("utf-8", "replace")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise OSError(0, "not a regular file", path)
+        return fh.read(len(SUITE_ENV_HEADER) + 1).split(b"\n", 1)[0].decode("utf-8", "replace")
+
+
+def _store_build() -> bool:
+    """The Mac App Store build, decided as the pages decide it (``app.store`` of /api/desktop, review R6-7): the Store distribution, or a
+    process in the App Sandbox (asked of the kernel). Either way nothing is written outside the app's own folder."""
+    try:
+        from agentic_os.projects.local_settings import store_build
+        return bool(store_build())
     except Exception:                                                 # noqa: BLE001
         return False
 
@@ -237,8 +311,10 @@ def _env_line(name: str, value: str) -> str:
         raise ContextError("bad_value", f"{name} cannot be written to an environment file (it has a line break).")
     if _SAFE_VALUE.match(value):
         return f"{name}={value}"
-    if "'" in value:
-        raise ContextError("bad_value", f"{name} cannot be written to an environment file (it has a quote).")
+    if "'" in value or "\\" in value or any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in value):
+        # inside single quotes compose reads a backslash before the closing quote as an escape, then refuses the file and prints the value,
+        # key included (review R6-2): such a value is never written, and the copies are removed instead (R5-1)
+        raise ContextError("bad_value", f"{name} cannot be written to an environment file (it has a quote mark, a backslash or a control character).")
     return f"{name}='{value}'"
 
 
@@ -272,7 +348,13 @@ class InstallationConfig:
         for k in ("models_dir", "error", "removed", "failed_at"):
             if k in env:
                 kept[k] = env[k]
-        return {"schema": LINKED_SCHEMA, "services": services[:MAX_LINKED], "suite_env": kept if (kept["targets"] or kept.get("error")) else {}}
+        devs, pending = _devs(env), _pending(env)
+        if devs:
+            kept["devs"] = devs
+        if pending:
+            kept["pending"] = pending
+        return {"schema": LINKED_SCHEMA, "services": services[:MAX_LINKED],
+                "suite_env": kept if (kept["targets"] or kept.get("error") or pending) else {}}
 
     def _write(self, doc: Dict[str, Any]) -> None:
         files.ensure_private_dir(self.state_dir)
@@ -401,9 +483,9 @@ class InstallationConfig:
             raise ContextError("bad_path", "The environment file is a link; remove it first.")
         if os.path.exists(real):
             try:
-                first = files.read_regular(real).split(b"\n", 1)[0].decode("utf-8", "replace")
+                first = _first_line(real)
             except OSError:
-                raise ContextError("bad_path", "There is a file at that path that cannot be read; it is not replaced.") from None
+                raise ContextError("bad_path", "There is a file at that path that cannot be read, or it is not a regular file; it is not replaced.") from None
             if first != SUITE_ENV_HEADER:
                 raise ContextError("bad_path", f"There is a {SUITE_ENV_FILE} at that path that this app did not write; it is not replaced.")
         return real
@@ -428,8 +510,10 @@ class InstallationConfig:
     def write_suite_env(self, path: Any = None) -> Dict[str, Any]:
         """Write the generated environment to ``path`` (a ``model.env`` in a suite state folder, see :meth:`_check_suite_target`) and to every
         copy recorded before, and record ``path``. With no ``path``, rewrite the recorded copies. Every copy gets the same content; a copy that
-        cannot be rewritten is REMOVED (a revoked key never stays in it), and the failure is recorded and audited. ContextError when the
-        requested copy was not written, or when no copy could be (then every copy is removed)."""
+        cannot be rewritten is REMOVED (a revoked key never stays in it), and the failure is recorded and audited. A copy that cannot even be
+        reached to be removed (its folder unreadable, its volume not mounted) stays recorded as PENDING REMOVAL and is tried again on every
+        later write or refresh (review R6-1). ContextError when the requested copy was not written, or when no copy could be (then every
+        copy is removed or pending removal)."""
         if _store_build():
             return self.suite_env_guidance()
         with self._lock, self._suite_lock():
@@ -437,15 +521,25 @@ class InstallationConfig:
 
     def _write_suite_env_locked(self, path: str) -> Dict[str, Any]:
         doc = self._read()
-        known = _targets(doc.get("suite_env") or {})
+        rec0 = doc.get("suite_env") or {}
+        known, devs = _targets(rec0), _devs(rec0)
+        pending = [p for p in _pending(rec0) if p["path"] not in known]
         target = self._check_suite_target(path) if path else ""
-        if not target and not known:
+        if not target and not known and not pending:
             raise ContextError("no_path", f"Say where the suite's environment file goes (an absolute path to a file named {SUITE_ENV_FILE}).")
-        if target and target not in known and len(known) >= MAX_SUITE_TARGETS:
-            # never forget a copy that may still hold a key (review R5-2): the person removes one first
-            raise ContextError("too_many_copies", f"model.env is already kept up to date in {MAX_SUITE_TARGETS} suite folders. Stop writing it "
-                                                  "in one of them first (Settings › Models, or reset that suite).")
+        if target:
+            pending = [p for p in pending if p["path"] != target]       # asked for again: it is written, so it no longer waits for removal
+        if target and target not in known and len(known) + len(pending) >= MAX_SUITE_TARGETS:
+            # never forget a copy that may still hold a key (reviews R5-2, R6-1): the person removes one first
+            raise ContextError("too_many_copies", f"model.env is already kept up to date, or waits to be removed, in {MAX_SUITE_TARGETS} suite "
+                                                  "folders. Stop writing it in one of them first (Settings › Models, or reset that suite).")
         now = round(self._clock(), 3)
+        models_dir = os.path.abspath(str(self.egress.dir))
+        pending = self._retry_pending(pending, devs, now)
+        order = [t for t in known if t != target] + ([target] if target else [])
+        if not order:                                                    # nothing to keep up to date: only copies that wait to be removed
+            self._record(self._env_rec("", [], {}, pending, now, models_dir), doc)
+            return {"path": "", "written_at": None, "model": False, "copies": 0, "pending": pending, "words": _pending_words(pending)}
         try:
             values = self.suite_environment()                            # derived now, under the lock: the last writer writes the latest state
             lines = [SUITE_ENV_HEADER, "# it is rewritten when that choice changes. Restart the suite's services to use a change."]
@@ -453,65 +547,96 @@ class InstallationConfig:
             body = ("\n".join(lines) + "\n").encode("utf-8")
         except Exception as e:                                           # noqa: BLE001 - nothing can be written: no copy may keep an old key (R5-1)
             words = getattr(e, "message", "") or type(e).__name__
-            removed = all([self._remove_generated(t) for t in known]) if known else True
-            left = [t for t in known if os.path.lexists(t)]
-            self._record({"path": left[-1] if left else "", "targets": left, "written_at": None,
-                          "models_dir": os.path.abspath(str(self.egress.dir)), "error": f"not written: {words}"[:300], "removed": removed,
-                          "failed_at": now}, doc)
-            self._audit_failure(removed, len(known))
+            for t in known:
+                gone, why = self._remove_copy(t, devs.get(t))
+                if not gone:
+                    pending.append({"path": t, "why": why, "since": now, **({"dev": devs[t]} if t in devs else {})})
+            rec = self._env_rec("", [], {}, pending, now, models_dir)
+            rec.update({"written_at": None, "error": f"not written: {words}"[:300], "removed": not pending, "failed_at": now})
+            self._record(rec, doc)
+            self._audit_failure(not pending, len(known), len(pending))
             raise ContextError("suite_env_failed", f"The suite's environment file could not be written ({words}); "
-                               + ("every copy was removed." if removed else "a copy could not be removed.")) from None
-        order = [t for t in known if t != target] + ([target] if target else [])
-        kept, failed = [], []
+                               + ("every copy was removed." if not pending else
+                                  "a copy could not be reached; it is removed as soon as it can be.")) from None
+        kept, failed, kept_devs = [], [], {}
         for t in order:
             try:
-                self._write_copy(t, body)
+                kept_devs[t] = self._write_copy(t, body)
                 kept.append(t)
             except Exception as e:                                        # noqa: BLE001 - every failure: remove this copy, record, report
-                removed = self._remove_generated(t)
-                failed.append((t, getattr(e, "message", "") or type(e).__name__, removed))
-                if not removed:
-                    kept.append(t)                                    # still holds a generated file: keep trying it
-        rec: Dict[str, Any] = {"path": target or (kept[-1] if kept else ""), "targets": list(dict.fromkeys(kept)), "written_at": now,
-                               "models_dir": os.path.abspath(str(self.egress.dir))}
+                gone, why = self._remove_copy(t, devs.get(t))
+                failed.append((t, getattr(e, "message", "") or type(e).__name__, gone))
+                if not gone:                                          # may still hold a key: never forgotten (R6-1)
+                    pending.append({"path": t, "why": why, "since": now, **({"dev": devs[t]} if t in devs else {})})
+        rec = self._env_rec(target or (kept[-1] if kept else ""), kept, kept_devs, pending, now, models_dir)
         if failed:
             rec.update({"error": "; ".join(f"{t}: {w}" for t, w, _ in failed)[:300], "removed": all(r for _, _, r in failed), "failed_at": now})
-        self._record(rec if (kept or failed) else {}, doc)
+        self._record(rec if (kept or failed or pending) else {}, doc)
         if failed:
-            self._audit_failure(all(r for _, _, r in failed), len(failed))
+            self._audit_failure(all(r for _, _, r in failed), len(failed), len(pending))
         mine = [f for f in failed if f[0] == target]
         if mine or (failed and not target):
             # the copy asked for was not written, or a rewrite after a change lost a copy: said, so the caller audits it
             raise ContextError("suite_env_failed", mine[-1][1] if mine else ("A copy of the suite's environment file could not be rewritten" + (
-                "; it was removed." if all(r for _, _, r in failed) else ", and it could not be removed.")))
+                "; it was removed." if all(r for _, _, r in failed) else "; it could not be reached, and it is removed as soon as it can be.")))
         configured = bool(values.get(llm_env.BASE_URL))
-        out = {"path": target or (kept[-1] if kept else ""), "written_at": now, "model": configured, "copies": len(kept),
-               "words": ("The suite's services will use the model you allowed for your apps after they restart." if configured else
-                         "No model is allowed for your apps yet, so the suite's services run without one. Allow one in Settings > Models "
-                         "for \"your apps and the suite services\" (tick records and figures from your applications).")}
+        out: Dict[str, Any] = {"path": target or (kept[-1] if kept else ""), "written_at": now, "model": configured, "copies": len(kept),
+                               "words": ("The suite's services will use the model you allowed for your apps after they restart." if configured else
+                                         "No model is allowed for your apps yet, so the suite's services run without one. Allow one in "
+                                         "Settings > Models for \"your apps and the suite services\" (tick records and figures from your applications).")}
         if failed:                                                       # written where asked; an older copy was dropped (review R5-5)
             out["dropped"] = [{"path": t, "words": w, "removed": r} for t, w, r in failed]
+        if pending:
+            out["pending"] = pending
+        return out
+
+    @staticmethod
+    def _env_rec(path: str, kept: List[str], kept_devs: Dict[str, int], pending: List[Dict[str, Any]], now: float, models_dir: str) -> Dict[str, Any]:
+        rec: Dict[str, Any] = {"path": path, "targets": list(dict.fromkeys(kept)), "written_at": now, "models_dir": models_dir,
+                               "devs": {t: d for t, d in kept_devs.items() if t in kept and isinstance(d, int)}}
+        if pending:
+            rec["pending"] = pending
+        return rec
+
+    def _retry_pending(self, pending: List[Dict[str, Any]], devs: Dict[str, int], now: float) -> List[Dict[str, Any]]:
+        """Try again to remove every copy that waits for removal; the ones still out of reach stay, with the latest reason."""
+        out = []
+        for p in pending:
+            gone, why = self._remove_copy(p["path"], p.get("dev") if isinstance(p.get("dev"), int) else devs.get(p["path"]))
+            if not gone:
+                out.append({**p, "why": why, "tried_at": now})
+        if len(out) < len(pending):
+            try:
+                self.egress.audit("suite_env_pending_removed", copies=len(pending) - len(out), pending=len(out))
+            except Exception:                                            # noqa: BLE001
+                pass
         return out
 
     def _record(self, rec: Dict[str, Any], doc: Dict[str, Any]) -> None:
         if not doc.get("unreadable"):
             self._write({"schema": LINKED_SCHEMA, "services": doc["services"], "suite_env": rec})
 
-    def _audit_failure(self, removed: bool, copies: int) -> None:
+    def _audit_failure(self, removed: bool, copies: int, pending: int = 0) -> None:
         try:
-            self.egress.audit("suite_env_failed", removed=removed, error="rewrite", copies=copies)
+            self.egress.audit("suite_env_failed", removed=removed, error="rewrite", copies=copies, pending=pending)
         except Exception:                                                # noqa: BLE001
             pass
 
-    def _write_copy(self, target: str, body: bytes) -> None:
-        """Write ``body`` as ``target`` (a recorded or requested copy), checked again now. Where the platform allows it, the folder is opened once
-        (no link followed) and everything is checked and written RELATIVE to that open folder, so swapping the folder after the check cannot
-        send the key elsewhere (review R5-4)."""
+    def _write_copy(self, target: str, body: bytes) -> Optional[int]:
+        """Write ``body`` as ``target`` (a recorded or requested copy), checked again now; return the device of its folder. Where the platform
+        allows it, the folder is opened once (no link followed) and everything is checked and written RELATIVE to that open folder, so
+        swapping the folder after the check cannot send the key elsewhere (review R5-4). The temporary file is ``model.env.<hex>.tmp``
+        (``./suite.sh reset`` removes ``*.tmp``); one an interrupted write left behind is removed first (review R6-4), and the folder is
+        synced after the rename (R6-5)."""
         real = self._check_suite_target(target)
         folder = os.path.dirname(real)
         if os.name == "nt" or os.open not in os.supports_dir_fd or os.rename not in os.supports_dir_fd:
+            _sweep_temps(folder, None, older_than=_TEMP_GRACE_S)
             files.atomic_write(real, body)
-            return
+            try:
+                return os.stat(folder).st_dev
+            except OSError:
+                return None
         dfd = os.open(folder, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
         try:
             st = os.fstat(dfd)
@@ -530,12 +655,16 @@ class InstallationConfig:
             if cur is not None:
                 if not stat.S_ISREG(cur.st_mode):
                     raise ContextError("bad_path", "The environment file is a link or not a file; it is not replaced.")
-                rfd = os.open(SUITE_ENV_FILE, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), dir_fd=dfd)
+                # O_NONBLOCK: a file swapped for a pipe after the check never holds both locks waiting (review R6-6)
+                rfd = os.open(SUITE_ENV_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0), dir_fd=dfd)
                 with os.fdopen(rfd, "rb") as fh:
+                    if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                        raise ContextError("bad_path", "The environment file is not a regular file; it is not replaced.")
                     first = fh.read(len(SUITE_ENV_HEADER) + 1).split(b"\n", 1)[0].decode("utf-8", "replace")
                 if first != SUITE_ENV_HEADER:
                     raise ContextError("bad_path", f"There is a {SUITE_ENV_FILE} at that path that this app did not write; it is not replaced.")
-            tmp = f".{SUITE_ENV_FILE}.{os.urandom(6).hex()}.tmp"
+            _sweep_temps(folder, dfd, older_than=_TEMP_GRACE_S)
+            tmp = f"{SUITE_ENV_FILE}.{os.urandom(6).hex()}.tmp"
             wfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o600, dir_fd=dfd)
             try:
                 with os.fdopen(wfd, "wb") as fh:
@@ -549,45 +678,93 @@ class InstallationConfig:
                 except OSError:
                     pass
                 raise
+            try:
+                os.fsync(dfd)                                            # the rename survives a power loss (review R6-5)
+            except OSError:
+                pass
+            return st.st_dev
         finally:
             os.close(dfd)
 
     def refresh_suite_env(self, *, models_dir: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        """Rewrite every recorded copy of the environment file (after a change of the models), if any is recorded. Decided under the same locks
-        as a write, so a change made while the first copy is being written still reaches it (review R5-3). A copy that cannot be rewritten is
-        REMOVED, so that a revoked endpoint's key never stays in it, and the failure is recorded and audited. Raises ContextError."""
+        """Rewrite every recorded copy of the environment file (after a change of the models), if any is recorded, and try again to remove
+        the copies that wait for removal. Decided under the same locks as a write, so a change made while the first copy is being written
+        still reaches it (review R5-3). A copy that cannot be rewritten is REMOVED (or, out of reach, kept as pending removal), so that a
+        revoked endpoint's key never stays in it, and the failure is recorded and audited. Raises ContextError."""
         if _store_build():
             return None
         with self._lock, self._suite_lock():
             rec = self._read().get("suite_env") or {}
-            if not _targets(rec) or (models_dir and rec.get("models_dir") and rec["models_dir"] != models_dir):
+            if not (_targets(rec) or _pending(rec)) or (models_dir and rec.get("models_dir") and rec["models_dir"] != models_dir):
                 return None
             return self._write_suite_env_locked("")
 
     @staticmethod
-    def _remove_generated(target: str) -> bool:
-        """Delete ``target`` if it is a regular file this app generated (its header). True when no such file remains."""
+    def _remove_copy(target: str, dev: Optional[int] = None) -> Tuple[bool, str]:
+        """Delete ``target`` if it is a file this app generated (its header), with any temporary file a write left in its folder. Returns
+        ``(gone, why)``. ``gone`` is True only when no copy of ours remains there: deleted now, or absent from a folder that can be read, or
+        the folder itself was removed from a parent on the same volume (``dev``: the folder's device when it was written). A copy whose
+        folder cannot be read, or whose volume seems not to be mounted, is NOT gone: it may still hold a key (review R6-1)."""
+        folder = os.path.dirname(target)
+        unreachable = "its folder cannot be reached now (not readable, or on a volume that is not mounted); it is removed as soon as it can be"
         try:
-            if os.path.islink(target) or not os.path.exists(target):
-                return not os.path.lexists(target)
-            if files.read_regular(target).split(b"\n", 1)[0].decode("utf-8", "replace") != SUITE_ENV_HEADER:
-                return False
-            os.unlink(target)
-            return True
+            st = os.lstat(target)
+        except FileNotFoundError:
+            try:
+                fst = os.lstat(folder)
+            except FileNotFoundError:
+                try:
+                    pst = os.stat(os.path.dirname(folder))
+                except OSError:
+                    return False, unreachable
+                if dev is not None and pst.st_dev != dev:
+                    return False, unreachable                            # the parent is on another volume: the folder's volume is not mounted
+                return True, "its folder was removed"
+            except OSError:
+                return False, unreachable
+            if stat.S_ISDIR(fst.st_mode):
+                _sweep_temps(folder, None, older_than=0)
+            return True, "it is no longer there"
         except OSError:
-            return False
+            return False, unreachable
+        if not stat.S_ISREG(st.st_mode):
+            return True, "something else is there now (left alone)"     # a link or a folder: not a copy of ours, it holds no key of ours
+        try:
+            first = _first_line(target)
+            if first != SUITE_ENV_HEADER:
+                return True, "a file this app did not write is there now (left alone)"
+            os.unlink(target)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            return False, f"it could not be removed ({e.strerror or type(e).__name__}); it is removed as soon as it can be"
+        _sweep_temps(folder, None, older_than=0)
+        return True, "removed"
+
+    def _remove_generated(self, target: str) -> bool:
+        """True when no copy of ours remains at ``target`` (see :meth:`_remove_copy`)."""
+        return self._remove_copy(target)[0]
 
     def forget_suite_env(self, *, delete: bool = True) -> Dict[str, Any]:
-        """Stop rewriting the recorded environment files and (by default) delete every copy this app wrote."""
+        """Stop rewriting the recorded environment files and (by default) delete every copy this app wrote. A copy that cannot be reached
+        now stays recorded as pending removal and is removed as soon as it can be (review R6-1)."""
         with self._lock, self._suite_lock():
             doc = self._read()
-            known = _targets(doc.get("suite_env") or {})
-            removed = all([self._remove_generated(t) for t in known]) if (known and delete) else False
-            if not doc.get("unreadable"):
-                self._write({"schema": LINKED_SCHEMA, "services": doc["services"], "suite_env": {}})
-        return {"forgotten": bool(known), "removed": removed,
-                "words": ("The suite's environment file is no longer written" + (" and was deleted." if removed else ".")) if known else
-                         "No suite environment file was recorded."}
+            rec0 = doc.get("suite_env") or {}
+            known, devs = _targets(rec0), _devs(rec0)
+            now = round(self._clock(), 3)
+            pending = self._retry_pending([p for p in _pending(rec0) if p["path"] not in known], devs, now)
+            if known and delete:
+                for t in known:
+                    gone, why = self._remove_copy(t, devs.get(t))
+                    if not gone:
+                        pending.append({"path": t, "why": why, "since": now, **({"dev": devs[t]} if t in devs else {})})
+            self._record({"targets": [], "path": "", "written_at": None, "pending": pending} if pending else {}, doc)
+        removed = bool(known) and delete and not pending
+        words = ("No suite environment file was recorded." if not known else
+                 "The suite's environment file is no longer written" + (" and was deleted." if removed else
+                                                                        ". " + _pending_words(pending) if pending else "."))
+        return {"forgotten": bool(known), "removed": removed, "pending": pending, "words": words}
 
     # ── the suite's connection manifest (workstream A) ────────────────────────────────────────────────────────────
     def import_manifest(self, path: Any = None, *, text: Any = None, keys_text: Any = None) -> Dict[str, Any]:
