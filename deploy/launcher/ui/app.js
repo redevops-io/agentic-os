@@ -756,10 +756,9 @@
     btn.disabled = true;
     connSetStatus("Importing the suite manifest…");
     try {
-      const res = await connCall("import_manifest", { path: $("conn-manifest").value.trim() });
+      const res = await connCall("import_manifest", {});
       renderConn(res);
       connSetStatus(str(res.words) || "Imported the suite manifest.");
-      $("conn-manifest").value = "";
     } catch (e) { connFail("Not imported: ")(e); }
     finally { btn.disabled = false; }
   };

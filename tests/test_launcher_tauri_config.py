@@ -439,7 +439,9 @@ def test_the_model_view_hands_everything_to_the_sidecar_on_stdin_and_never_shows
     assert "lifecycle::ManagedChild::spawn(&mut cmd)" in run and "child.send_line(input)" in run
     assert set(re.findall(r'sidecar_action\(app, "([a-z]+)"', rs)) == {"model", "config"}
     action = rs.split("async fn sidecar_action")[1].split("\n}\n")[0]
-    assert "credentials_master_key(&app)" in action and "model_config::request_line(req, key.as_ref().ok())" in action
+    assert "credentials_master_key_async(&app).await" in action and "model_config::request_line(req, key.as_ref().ok())" in action
+    # a service that started without the key is restarted before an action saves anything it could not see (review F11)
+    assert action.index("model_config::keyless_refusal(") < action.index("model_config::request_line(")
     cfg = (SRC / "src" / "model_config.rs").read_text(encoding="utf-8").split("#[cfg(test)]")[0]
     assert "crate::linked_apps::parse(url)" in cfg                    # the launcher's address rules (security review of #1146, L-3)
     conf = (SRC / "src" / "config_cmd.rs").read_text(encoding="utf-8").split("#[cfg(test)]")[0]

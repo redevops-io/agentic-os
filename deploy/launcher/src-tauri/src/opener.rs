@@ -523,24 +523,26 @@ mod tests {
         let dir = tmp_dir("ps");
         let p = write_redirect(&dir, URL).unwrap();
         let (_prog, args) = opener_command(&p);
-        // stand-in for `open <path>`: same argv shape, stays alive 600 ms (like the review's stand-in)
+        // stand-in for `open <path>`: same argv shape; it lives until the poller has seen it (at most 30 s), so a loaded
+        // machine where one `ps` takes long cannot make the poller miss it
         let mut live = std::process::Command::new("sh")
             .arg("-c")
-            .arg("sleep 0.6; true")
+            .arg("sleep 30; true")
             .arg("stand-in-opener")
             .args(&args)
             .spawn()
             .unwrap();
         let mut seen = String::new();
-        let end = std::time::Instant::now() + Duration::from_millis(500);
+        let end = std::time::Instant::now() + Duration::from_secs(10);
         while std::time::Instant::now() < end {
             let out = std::process::Command::new("ps").args(["-axww", "-o", "args="]).output().unwrap();
             seen.push_str(&String::from_utf8_lossy(&out.stdout));
             if seen.contains("stand-in-opener") {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(50));
         }
+        let _ = live.kill(); // our own child, by its handle
         let _ = live.wait();
         assert!(seen.contains("stand-in-opener"), "the poller did see the stand-in's argv");
         assert!(seen.contains(p.to_str().unwrap()), "...including the file path");

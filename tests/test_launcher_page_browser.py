@@ -1446,9 +1446,11 @@ def test_the_connections_send_secret_fields_once_as_password_inputs_and_empty_th
     assert page.evaluate("window.__calls") == [{"name": "linked_url_open", "args": {"url": "https://crm.example.invalid"}}]
     page.click("button[aria-label='Remove the link to ledger']")
     _wait(page, "() => document.querySelectorAll('#conn-services .conn-row').length === 3")
-    page.fill("#conn-manifest", "/nowhere/suite.json")
+    page.evaluate("window.__calls.length = 0")
     page.click("#conn-import")
     _wait(page, "() => /not a suite manifest/.test(document.getElementById('conn-error').textContent)")
+    # the page sends no path: the launcher reads only the app's own suite/connection-manifest.json
+    assert [c for c in page.evaluate("window.__calls") if c["name"] == "config_action"] == [{"name": "config_action", "args": {"op": "import_manifest", "args": {}}}]
     assert all(u.startswith(a.base) or u.startswith("data:") for u in requested), "the page contacts no app itself"
     assert other.hits == []
     assert _viol(page) == [] and problems == []

@@ -11,7 +11,8 @@
 //   status                          -> {"ok", "schema", "credentials", "models", "connections", "linked_services", "suite_env"}
 //   link {id, label?, url}          -> status          unlink {id} -> status
 //   connect {provider, fields}      -> {"ok", "outcome": {...}, + status}       disconnect {provider} / check {provider} likewise
-//   import_manifest {path}          -> {"ok", "imported": {...}, + status}
+//   import_manifest                 -> {"ok", "imported": {...}, + status}      (the file is always <app data dir>/suite/
+//                                      connection-manifest.json; a path from the page is never used)
 // Errors: {"ok": false, "error": code, "words": "..."}. An older sidecar without the command answers nothing usable: the page
 // is told `unsupported` and hides the section.
 
@@ -22,7 +23,25 @@ pub const OPS: &[&str] = &["status", "link", "unlink", "connect", "disconnect", 
 pub const MAX_FIELDS: usize = 16;
 pub const MAX_FIELD_VALUE: usize = 4096;
 pub const MAX_LABEL: usize = 120;
-pub const MAX_PATH: usize = 1024;
+/// The one place the launcher reads a suite manifest from: in the app's own data directory, where the suite bootstrap puts it.
+pub const MANIFEST_DIR: &str = "suite";
+pub const MANIFEST_FILE: &str = "connection-manifest.json";
+
+/// The manifest's path for an app data directory.
+pub fn manifest_path(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join(MANIFEST_DIR).join(MANIFEST_FILE)
+}
+
+/// Set the import's path (the launcher's own, see `manifest_path`).
+pub fn with_manifest_path(req: &mut Map<String, Value>, data_dir: &std::path::Path) {
+    req.insert("path".to_string(), Value::String(manifest_path(data_dir).to_string_lossy().into_owned()));
+}
+
+/// A connect field that is an address (its name says url or address) goes through the same rules as a linked address
+/// (linked_apps::parse: no plain http to a public address, no user name, query or fragment).
+fn is_address_field(name: &str) -> bool {
+    name.contains("url") || name.contains("address")
+}
 
 fn word_ok(s: &str, first_digit_ok: bool, extra: &[u8], max: usize) -> bool {
     let b = s.as_bytes();
@@ -79,7 +98,13 @@ fn fields(args: &Value) -> Result<Map<String, Value>, String> {
         if v.len() > MAX_FIELD_VALUE || v.chars().any(char::is_control) {
             return Err("A field has line breaks or control characters, or is too long.".to_string());
         }
-        out.insert(name.clone(), Value::String(v.trim().to_string()));
+        let v = v.trim();
+        if is_address_field(name) && !v.is_empty() {
+            let parsed = crate::linked_apps::parse(v).map_err(|e| format!("{name}: {e}"))?;
+            out.insert(name.clone(), Value::String(parsed.url()));
+        } else {
+            out.insert(name.clone(), Value::String(v.to_string()));
+        }
     }
     Ok(out)
 }
@@ -115,13 +140,7 @@ pub fn request(op: &str, args: &Value) -> Result<Map<String, Value>, String> {
         "disconnect" | "check" => {
             obj.insert("provider".to_string(), Value::String(provider(args)?));
         }
-        "import_manifest" => {
-            let p = str_arg(args, "path").trim();
-            if p.is_empty() || p.len() > MAX_PATH || p.chars().any(char::is_control) || !std::path::Path::new(p).is_absolute() {
-                return Err("Give the full path of the suite's connection manifest.".to_string());
-            }
-            obj.insert("path".to_string(), Value::String(p.to_string()));
-        }
+        "import_manifest" => {} // the path is the launcher's own (with_manifest_path), never the page's
         _ => return Err("Not a configuration action.".to_string()),
     }
     Ok(obj)
@@ -175,10 +194,12 @@ mod tests {
             assert_eq!(Value::Object(request(op, &json!({"provider": "twenty"})).unwrap()), json!({"op": op, "provider": "twenty"}));
             assert!(request(op, &json!({"provider": "Twenty"})).is_err());
         }
-        assert!(request("import_manifest", &json!({"path": "relative/manifest.json"})).is_err());
-        assert!(request("import_manifest", &json!({"path": ""})).is_err());
-        let abs = if cfg!(windows) { "C:\\suite\\connection-manifest.json" } else { "/srv/suite/connection-manifest.json" };
-        assert_eq!(request("import_manifest", &json!({"path": abs})).unwrap()["path"], abs);
+        // a path from the page is never used: only the app's own suite/connection-manifest.json
+        let mut r = request("import_manifest", &json!({"path": "/etc/passwd"})).unwrap();
+        assert_eq!(Value::Object(r.clone()), json!({"op": "import_manifest"}));
+        let data = std::path::Path::new(if cfg!(windows) { "C:\\data\\app" } else { "/data/app" });
+        with_manifest_path(&mut r, data);
+        assert_eq!(r["path"], data.join("suite").join("connection-manifest.json").to_string_lossy().as_ref());
         for bad in ["model", "delete_everything", ""] {
             assert!(request(bad, &json!({})).is_err(), "{bad}");
         }
@@ -186,8 +207,15 @@ mod tests {
 
     #[test]
     fn connect_fields_are_bounded_and_a_bad_value_is_never_echoed() {
-        let r = request("connect", &json!({"provider": "twenty", "fields": {"base_url": "http://127.0.0.1:3000", "api_key": " tk-0001 "}})).unwrap();
+        let r = request("connect", &json!({"provider": "twenty", "fields": {"base_url": "http://127.0.0.1:3000/", "api_key": " tk-0001 "}})).unwrap();
         assert_eq!(r["fields"], json!({"base_url": "http://127.0.0.1:3000", "api_key": "tk-0001"}));
+        // an address field follows the linked-address rules: no plain http to a public address, no user name in it
+        for bad in ["http://198.51.100.7:3000", "https://u:p@crm.example.invalid", "ftp://crm.example.invalid"] {
+            let e = request("connect", &json!({"provider": "twenty", "fields": {"base_url": bad, "api_key": "tk-0001"}})).unwrap_err();
+            assert!(e.starts_with("base_url:") && !e.contains("tk-0001"), "{bad}: {e}");
+        }
+        assert!(request("connect", &json!({"provider": "erpnext", "fields": {"server_address": "http://203.0.113.9"}})).is_err());
+        assert!(request("connect", &json!({"provider": "erpnext", "fields": {"server_address": "https://erp.example.invalid"}})).is_ok());
         for bad in [
             json!({"provider": "twenty"}),
             json!({"provider": "twenty", "fields": {}}),

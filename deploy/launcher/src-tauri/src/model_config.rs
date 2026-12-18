@@ -173,12 +173,41 @@ pub fn with_id(op: &str, id: &str) -> Result<Map<String, Value>, String> {
 pub fn request_line(
     mut req: Map<String, Value>,
     key: Option<&(crate::credentials_key::MasterKey, crate::credentials_key::StoreKind)>,
-) -> String {
+) -> crate::credentials_key::SecretString {
     if let Some((k, kind)) = key {
-        req.insert(crate::credentials_key::RECORD_KEY.to_string(), Value::String(k.encoded()));
+        req.insert(crate::credentials_key::RECORD_KEY.to_string(), Value::String(k.encoded().to_string()));
         req.insert(crate::credentials_key::STORE_KEY.to_string(), Value::String(kind.as_str().to_string()));
     }
-    format!("{}\n", Value::Object(req))
+    let mut obj = Value::Object(req);
+    let line = crate::credentials_key::SecretString::new(format!("{obj}\n"));
+    // the request may also carry a key the person typed: zero every text of the map before it is dropped
+    zero_values(&mut obj);
+    line
+}
+
+fn zero_values(v: &mut Value) {
+    match v {
+        Value::String(s) => crate::credentials_key::zero_string(s),
+        Value::Array(a) => a.iter_mut().for_each(zero_values),
+        Value::Object(o) => o.values_mut().for_each(zero_values),
+        _ => {}
+    }
+}
+
+/// The ops that only look (they change nothing a running service would have to see).
+pub const LOOK_ONLY_OPS: &[&str] = &["status", "detect"];
+
+/// The words that refuse an action when the running service was started WITHOUT the credential store's key and the key can be
+/// read now: what the action saved would be invisible to that service until it is started again. None: go ahead.
+pub fn keyless_refusal(running_started_keyless: bool, key_now: bool, op: &str) -> Option<&'static str> {
+    if running_started_keyless && key_now && !LOOK_ONLY_OPS.contains(&op) {
+        Some(
+            "The app's service started while the computer's keychain could not be read, so it cannot use saved keys. Stop it and \
+             Start it again (or quit and reopen the app), then try once more.",
+        )
+    } else {
+        None
+    }
 }
 
 /// What the page gets: the sidecar's answer (one JSON object), with the key store's problem added when the key could not be read.
@@ -239,6 +268,17 @@ mod tests {
     }
 
     #[test]
+    fn a_service_started_without_the_key_is_restarted_before_anything_is_saved() {
+        assert!(keyless_refusal(true, true, "authorize").unwrap().contains("Stop it and Start it again"));
+        assert!(keyless_refusal(true, true, "connect").is_some());
+        for op in ["status", "detect"] {
+            assert!(keyless_refusal(true, true, op).is_none(), "{op}");
+        }
+        assert!(keyless_refusal(false, true, "authorize").is_none(), "started with the key");
+        assert!(keyless_refusal(true, false, "authorize").is_none(), "no key now either: the sidecar says so itself");
+    }
+
+    #[test]
     fn ids_are_checked_and_the_request_line_carries_the_store_key_only_inside_the_json() {
         assert!(id_ok("me_0123456789") && id_ok("me_abcdefabcd"));
         for bad in ["me_012345678", "me_0123456789a", "xx_0123456789", "me_ABCDEF0123", "me_../../etc", ""] {
@@ -246,7 +286,7 @@ mod tests {
             assert!(with_id("test", bad).is_err());
         }
         let line = request_line(simple("status"), None);
-        assert_eq!(line, "{\"op\":\"status\"}\n");
+        assert_eq!(&*line, "{\"op\":\"status\"}\n");
         let k = crate::credentials_key::obtain(&Fake::default(), &mut |b: &mut [u8]| {
             b.fill(9);
             Ok(())
@@ -256,7 +296,7 @@ mod tests {
         assert!(line.ends_with('\n') && line.matches('\n').count() == 1);
         let v: Value = serde_json::from_str(line.trim_end()).unwrap();
         assert_eq!(v["op"], "test");
-        assert_eq!(v["credentials_key"], k.encoded());
+        assert_eq!(v["credentials_key"], &*k.encoded());
         assert_eq!(v["credentials_store"], "key-file");
     }
 
@@ -299,8 +339,8 @@ mod tests {
     #[derive(Default)]
     struct Fake(std::cell::RefCell<Option<Vec<u8>>>);
     impl crate::credentials_key::KeyItem for Fake {
-        fn read(&self) -> Result<Option<Vec<u8>>, String> {
-            Ok(self.0.borrow().clone())
+        fn read(&self) -> Result<Option<crate::credentials_key::Secret>, String> {
+            Ok(self.0.borrow().clone().map(crate::credentials_key::Secret::new))
         }
         fn create(&self, data: &[u8]) -> Result<bool, String> {
             *self.0.borrow_mut() = Some(data.to_vec());

@@ -18,6 +18,12 @@
 //            plainly that anyone who can read this user's files can read the keys. A key file that exists is always used
 //            first, so the keys it protects stay readable if a Secret Service appears later.
 //
+// Once a key is established, a non-secret note of WHERE (`<app data dir>/credentials-key.where`) makes every later start use
+// that store or stop with words: a keyring that does not answer today (KeePassXC not started yet, a start over SSH without a
+// session bus) never leads to a new key file that would orphan the saved keys. A new key is never made while the sidecar's
+// encrypted credentials exist (they would be unreadable with it). Two starts of the app obtain the key one after the other
+// (a lock file beside the note), and what is stored after a create is read back and used.
+//
 // The key reaches the sidecar only on its stdin, the tether pipe that only the launcher holds: one JSON line,
 // `{"credentials_key": "<base64url>", "credentials_store": "<kind>"}`, sent once right after the start and before the
 // folder-grants record. A `model` or `config` command started by the launcher gets the same two values inside the one JSON
@@ -102,15 +108,88 @@ pub fn service() -> String {
     item_service(cfg!(feature = "mas"), cfg!(debug_assertions), std::env::var(OVERRIDE_ENV).ok().as_deref())
 }
 
+/// Bytes of a key read from a store: zeroed when dropped. (What the OS keeps elsewhere cannot be zeroed from here: CFData's
+/// own buffer on macOS, the D-Bus message buffers on Linux, the kernel's pipe buffers.)
+pub struct Secret(Vec<u8>);
+
+impl Secret {
+    pub fn new(v: Vec<u8>) -> Self {
+        Self(v)
+    }
+}
+
+impl std::ops::Deref for Secret {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        zero_bytes(&mut self.0);
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Secret({} bytes)", self.0.len())
+    }
+}
+
+/// Text that carries the key (its base64 form, a record or request line): zeroed when dropped.
+pub struct SecretString(String);
+
+impl SecretString {
+    pub fn new(s: String) -> Self {
+        Self(s)
+    }
+}
+
+impl std::ops::Deref for SecretString {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for SecretString {
+    fn drop(&mut self) {
+        zero_string(&mut self.0);
+    }
+}
+
+impl std::fmt::Debug for SecretString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretString(..)")
+    }
+}
+
+/// Overwrite `b` with zeros (volatile, so that the compiler keeps the writes).
+pub fn zero_bytes(b: &mut [u8]) {
+    for x in b.iter_mut() {
+        // SAFETY: a plain write to memory the caller owns.
+        unsafe { std::ptr::write_volatile(x, 0) };
+    }
+}
+
+/// Overwrite a String's bytes with zeros (ASCII NULs keep it valid UTF-8) before it is dropped.
+pub fn zero_string(s: &mut String) {
+    // SAFETY: zero bytes are valid UTF-8.
+    zero_bytes(unsafe { s.as_mut_vec() });
+}
+
 /// Where the master key is kept. The real ones are the OS items below; the tests use fakes.
 pub trait KeyItem {
     /// The item's data, or None when there is no item.
-    fn read(&self) -> Result<Option<Vec<u8>>, String>;
-    /// Create the item with `data`. Ok(false): an item already exists (another start created it first).
+    fn read(&self) -> Result<Option<Secret>, String>;
+    /// Create the item with `data`. Ok(false): an item already exists (another start created it first). The caller reads the
+    /// item back either way and uses what is stored.
     fn create(&self, data: &[u8]) -> Result<bool, String>;
 }
 
-/// The master key, held in memory only. Zeroed when dropped; never printed.
+/// The master key, held in memory only. Zeroed when dropped; never printed. Copies of it that travel are zeroed too
+/// (`Secret`, `SecretString`); see `Secret` for what cannot be.
 pub struct MasterKey([u8; KEY_LEN]);
 
 impl MasterKey {
@@ -124,13 +203,26 @@ impl MasterKey {
     }
 
     /// The value as it travels on the pipe: base64url without padding.
-    pub fn encoded(&self) -> String {
-        crate::capability::b64url_encode(&self.0)
+    pub fn encoded(&self) -> SecretString {
+        SecretString::new(crate::capability::b64url_encode(&self.0))
     }
 
     /// The sidecar's record line, newline-terminated: the key and where it is kept.
-    pub fn record_line(&self, kind: StoreKind) -> String {
-        format!("{}\n", serde_json::json!({ RECORD_KEY: self.encoded(), STORE_KEY: kind.as_str() }))
+    pub fn record_line(&self, kind: StoreKind) -> SecretString {
+        let enc = self.encoded();
+        let mut obj = serde_json::Map::new();
+        obj.insert(RECORD_KEY.to_string(), serde_json::Value::String(enc.to_string()));
+        obj.insert(STORE_KEY.to_string(), serde_json::Value::String(kind.as_str().to_string()));
+        let line = SecretString::new(format!("{}\n", serde_json::Value::Object(obj.clone())));
+        take_and_zero(&mut obj, RECORD_KEY);
+        line
+    }
+}
+
+/// Remove `name` from a JSON map and zero its text (the map is about to be dropped; serde_json would not zero it).
+pub fn take_and_zero(map: &mut serde_json::Map<String, serde_json::Value>, name: &str) {
+    if let Some(serde_json::Value::String(mut v)) = map.remove(name) {
+        zero_string(&mut v);
     }
 }
 
@@ -142,10 +234,7 @@ impl Clone for MasterKey {
 
 impl Drop for MasterKey {
     fn drop(&mut self) {
-        for b in self.0.iter_mut() {
-            // SAFETY: a plain write to memory this value owns; volatile so that the compiler keeps it.
-            unsafe { std::ptr::write_volatile(b, 0) };
-        }
+        zero_bytes(&mut self.0);
     }
 }
 
@@ -158,20 +247,31 @@ impl std::fmt::Debug for MasterKey {
 const UNUSABLE: &str = "The app's credential key is not usable, so saved keys cannot be opened. Nothing was changed.";
 
 /// The master key from `item`, created on the first start: read; when there is no item, make 32 random bytes and create
-/// it; when another start created it in the meantime, read that one. An item of the wrong size is never overwritten (that
-/// would make every saved credential unreadable for good): it is an error.
+/// it, then read back what is stored (another start may have created it in the meantime: its key is the one used). An item
+/// of the wrong size is never overwritten (that would make every saved credential unreadable for good): it is an error.
 pub fn obtain(item: &dyn KeyItem, random: &mut dyn FnMut(&mut [u8]) -> Result<(), String>) -> Result<MasterKey, String> {
+    obtain_checked(item, random, &|| Ok(()))
+}
+
+/// `obtain`, where `may_create` is asked before a new key is made: an Err (saved credentials exist that only the missing key
+/// opens) stops the start with those words, and nothing is created.
+pub fn obtain_checked(
+    item: &dyn KeyItem,
+    random: &mut dyn FnMut(&mut [u8]) -> Result<(), String>,
+    may_create: &dyn Fn() -> Result<(), String>,
+) -> Result<MasterKey, String> {
     if let Some(data) = item.read()? {
         return MasterKey::from_slice(&data).ok_or_else(|| UNUSABLE.to_string());
     }
+    may_create()?;
     let mut fresh = MasterKey([0u8; KEY_LEN]);
     random(&mut fresh.0)?;
     if fresh.0.iter().all(|b| *b == 0) {
         return Err("The system gave no random bytes for the credential key.".to_string());
     }
-    if item.create(&fresh.0)? {
-        return Ok(fresh);
-    }
+    item.create(&fresh.0)?;
+    drop(fresh);
+    // what is stored is the key, whoever stored it
     match item.read()? {
         Some(data) => MasterKey::from_slice(&data).ok_or_else(|| UNUSABLE.to_string()),
         None => Err("The credential key could not be created.".to_string()),
@@ -204,36 +304,303 @@ impl Cache {
     pub fn get_or_obtain(&self, item: &dyn KeyItem, kind: StoreKind) -> Result<(MasterKey, StoreKind), String> {
         self.get_or(|| obtain(item, &mut os_random).map(|k| (k, kind)))
     }
+
+    /// Whether a key was obtained in this run.
+    #[allow(dead_code)]
+    pub fn has_key(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
 }
 
-/// The key of this computer's store for this build. `data_dir` is the app's per-user data directory (the key file's place,
-/// used on Linux without a Secret Service only).
+/// What a Start or an action says when the OS store did not answer in time.
+pub const KEY_TIMEOUT: &str = "The computer's keychain did not answer in time (it may be waiting for you to unlock it), so saved keys \
+     cannot be used for now. Answer its prompt, then try again.";
+
+/// The lock file that makes this the one running copy of the app.
+pub const INSTANCE_FILE: &str = "launcher.lock";
+
+/// Whether this process is the one running copy of the app.
+pub enum Instance {
+    /// It is: the lock is held while the file stays open.
+    Only(std::fs::File),
+    /// Another copy runs.
+    Another,
+    /// The folder could not be locked (a file system without locks): not known, the app goes on.
+    Unknown,
+}
+
+/// Take the single-instance lock in the app's data directory.
+pub fn instance_lock(data_dir: &Path) -> Instance {
+    if crate::opener::ensure_private_dir(data_dir).is_err() {
+        return Instance::Unknown;
+    }
+    let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(data_dir.join(INSTANCE_FILE)) else {
+        return Instance::Unknown;
+    };
+    match f.try_lock() {
+        Ok(()) => Instance::Only(f),
+        Err(std::fs::TryLockError::WouldBlock) => Instance::Another,
+        Err(_) => Instance::Unknown,
+    }
+}
+
+// ── Which store holds the key, and the credentials it protects ─────────────────────────────────────────────────
+
+/// The non-secret marker, in the app's data directory, of which store the key was established in.
+pub const MARKER_FILE: &str = "credentials-key.where";
+/// The lock file that makes two starts of the app obtain the key one after the other.
+pub const LOCK_FILE: &str = "credentials-key.lock";
+/// The sidecar's application id (agentic_os/desktop_sources.py APP_ID) and the folder of its encrypted credentials
+/// (agentic_os/desktop_credentials.py SUBDIR).
+pub const SIDECAR_APP_ID: &str = "io.redevops.agentic-apps";
+pub const RECORDS_SUBDIR: &str = "credentials";
+/// The walk that looks for saved credentials is bounded.
+const RECORDS_MAX_DEPTH: usize = 8;
+const RECORDS_MAX_ENTRIES: usize = 20_000;
+
+/// Where the sidecar keeps the encrypted credentials, computed the way the sidecar computes it (`default_root`: the
+/// per-user state directory of the platform, `<app id>/credentials`), from the environment the sidecar is given.
+pub fn records_dir_for(os: &str, get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let home = get("HOME").filter(|h| !h.trim().is_empty());
+    let base = match os {
+        "macos" => PathBuf::from(home?).join("Library").join("Application Support"),
+        "windows" => match get("LOCALAPPDATA").filter(|v| !v.trim().is_empty()) {
+            Some(l) => PathBuf::from(l),
+            None => PathBuf::from(home.or_else(|| get("USERPROFILE"))?).join("AppData").join("Local"),
+        },
+        _ => match get("XDG_STATE_HOME").map(|v| v.trim().to_string()).filter(|v| v.starts_with('/')) {
+            Some(x) => PathBuf::from(x),
+            None => PathBuf::from(home?).join(".local").join("state"),
+        },
+    };
+    Some(base.join(SIDECAR_APP_ID).join(RECORDS_SUBDIR))
+}
+
+/// This process's records folder (see `records_dir_for`).
+pub fn records_dir() -> Option<PathBuf> {
+    records_dir_for(std::env::consts::OS, &|k| std::env::var(k).ok())
+}
+
+/// Whether any saved credential (a regular `*.enc` file) is under `dir`. Symlinks are not followed. A folder that cannot be
+/// read, or a walk past its bounds, counts as "there may be some" (the caller then creates no key).
+pub fn records_exist(dir: &Path) -> bool {
+    fn walk(d: &Path, depth: usize, seen: &mut usize) -> bool {
+        let rd = match std::fs::read_dir(d) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && depth == 0 => return false,
+            Err(_) => return true,
+        };
+        for entry in rd {
+            *seen += 1;
+            if *seen > RECORDS_MAX_ENTRIES {
+                return true;
+            }
+            let Ok(entry) = entry else { return true };
+            let Ok(ft) = entry.file_type() else { return true };
+            if ft.is_symlink() {
+                continue;
+            }
+            let p = entry.path();
+            if ft.is_file() && p.extension().is_some_and(|x| x == "enc") {
+                return true;
+            }
+            if ft.is_dir() {
+                if depth + 1 >= RECORDS_MAX_DEPTH || walk(&p, depth + 1, seen) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    let mut seen = 0usize;
+    walk(dir, 0, &mut seen)
+}
+
+fn records_words(dir: &Path) -> String {
+    format!(
+        "Saved keys exist in {}, but the key that opens them is missing from this computer's keychain, so no new key was made \
+         (it could not open them). Nothing was changed. If you want to start again without those saved keys, move that folder \
+         away and start the app again.",
+        dir.display()
+    )
+}
+
+fn marker_words(marked: &str, now: StoreKind, marker: &Path) -> String {
+    let recovery = format!(
+        "If that store is gone for good, remove {} and start the app again: keys saved before cannot be opened then, and must be \
+         entered again.",
+        marker.display()
+    );
+    match (marked, now) {
+        ("secret-service", StoreKind::KeyFile) => format!(
+            "The key that opens your saved keys is in your desktop keyring (Secret Service), and the keyring did not answer. \
+             Unlock or open your keyring or password manager (for example GNOME Keyring or KeePassXC), then start the app again. \
+             Nothing was changed. {recovery}"
+        ),
+        ("key-file", _) => format!(
+            "The key that opens your saved keys was kept in a key file in the app's folder, and that file is missing. Nothing was \
+             changed. {recovery}"
+        ),
+        (m, _) => format!(
+            "The key that opens your saved keys was kept in another store ({m}) than the one this start found. Nothing was \
+             changed. {recovery}"
+        ),
+    }
+}
+
+/// The app's data directory with the marker and the lock, and the sidecar's records folder.
+pub struct Place {
+    pub marker: PathBuf,
+    pub lock: PathBuf,
+    pub records: Option<PathBuf>,
+}
+
+impl Place {
+    pub fn new(data_dir: &Path, records: Option<PathBuf>) -> Self {
+        Self { marker: data_dir.join(MARKER_FILE), lock: data_dir.join(LOCK_FILE), records }
+    }
+
+    /// Hold the cross-process lock until the returned file is dropped: two starts of the app (a double-click, autostart plus a
+    /// manual start) obtain the key one after the other, so they never make two keys.
+    pub fn lock(&self) -> Result<std::fs::File, String> {
+        if let Some(dir) = self.lock.parent() {
+            crate::opener::ensure_private_dir(dir).map_err(|e| format!("The app's folder could not be made private ({}).", e.kind()))?;
+        }
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&self.lock)
+            .map_err(|e| format!("The credential key could not be locked ({}).", e.kind()))?;
+        f.lock().map_err(|e| format!("The credential key could not be locked ({}).", e.kind()))?;
+        Ok(f)
+    }
+
+    /// The store the key was established in, when one was.
+    pub fn marked(&self) -> Result<Option<String>, String> {
+        match std::fs::read_to_string(&self.marker) {
+            Ok(s) => {
+                let s = s.trim().to_string();
+                if [StoreKind::MacosKeychain, StoreKind::WindowsCredentialManager, StoreKind::SecretService, StoreKind::KeyFile]
+                    .iter()
+                    .any(|k| k.as_str() == s)
+                {
+                    Ok(Some(s))
+                } else {
+                    Err(format!(
+                        "The note of where the app's credential key is kept ({}) is not readable. Nothing was changed.",
+                        self.marker.display()
+                    ))
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("The note of where the app's credential key is kept could not be read ({}).", e.kind())),
+        }
+    }
+
+    fn mark(&self, kind: StoreKind) -> Result<(), String> {
+        if let Some(dir) = self.marker.parent() {
+            crate::opener::ensure_private_dir(dir).map_err(|e| format!("The app's folder could not be made private ({}).", e.kind()))?;
+        }
+        let tmp = self.marker.with_extension("where.tmp");
+        std::fs::write(&tmp, format!("{}\n", kind.as_str()))
+            .and_then(|_| std::fs::rename(&tmp, &self.marker))
+            .map_err(|e| format!("The note of where the app's credential key is kept could not be written ({}).", e.kind()))
+    }
+
+    /// Whether saved credentials exist (the records folder is unknown: assume they may).
+    pub fn has_records(&self) -> bool {
+        self.records.as_deref().map_or(true, records_exist)
+    }
+
+    /// The key from `item` of kind `kind`, under the rules: a marker that names another store stops the start; a new key is
+    /// made only while no saved credentials exist; the marker is written once a key is established.
+    pub fn establish(
+        &self,
+        kind: StoreKind,
+        item: &dyn KeyItem,
+        random: &mut dyn FnMut(&mut [u8]) -> Result<(), String>,
+    ) -> Result<MasterKey, String> {
+        let marked = self.marked()?;
+        if let Some(m) = marked.as_deref() {
+            if m != kind.as_str() {
+                return Err(marker_words(m, kind, &self.marker));
+            }
+        }
+        let records = self.records.clone();
+        let key = obtain_checked(item, random, &|| {
+            if self.has_records() {
+                Err(records_words(records.as_deref().unwrap_or(Path::new("the app's credentials folder"))))
+            } else {
+                Ok(())
+            }
+        })?;
+        if marked.is_none() {
+            self.mark(kind)?;
+        }
+        Ok(key)
+    }
+}
+
+/// The key of this computer's store for this build. `data_dir` is the app's per-user data directory (the marker, the lock,
+/// and on Linux without a Secret Service the key file).
+pub fn obtain_for_platform(data_dir: &Path) -> Result<(MasterKey, StoreKind), String> {
+    obtain_at(data_dir, records_dir())
+}
+
 #[cfg(target_os = "macos")]
-pub fn obtain_for_platform(_data_dir: &Path) -> Result<(MasterKey, StoreKind), String> {
-    obtain(&KeychainItem::new(service()), &mut os_random).map(|k| (k, StoreKind::MacosKeychain))
+fn obtain_at(data_dir: &Path, records: Option<PathBuf>) -> Result<(MasterKey, StoreKind), String> {
+    let place = Place::new(data_dir, records);
+    let _held = place.lock()?;
+    place.establish(StoreKind::MacosKeychain, &KeychainItem::new(service()), &mut os_random).map(|k| (k, StoreKind::MacosKeychain))
 }
 
 #[cfg(windows)]
-pub fn obtain_for_platform(_data_dir: &Path) -> Result<(MasterKey, StoreKind), String> {
-    obtain(&CredentialManagerItem::new(&service()), &mut os_random).map(|k| (k, StoreKind::WindowsCredentialManager))
+fn obtain_at(data_dir: &Path, records: Option<PathBuf>) -> Result<(MasterKey, StoreKind), String> {
+    let place = Place::new(data_dir, records);
+    let _held = place.lock()?;
+    place
+        .establish(StoreKind::WindowsCredentialManager, &CredentialManagerItem::new(&service()), &mut os_random)
+        .map(|k| (k, StoreKind::WindowsCredentialManager))
 }
 
 #[cfg(target_os = "linux")]
-pub fn obtain_for_platform(data_dir: &Path) -> Result<(MasterKey, StoreKind), String> {
+fn obtain_at(data_dir: &Path, records: Option<PathBuf>) -> Result<(MasterKey, StoreKind), String> {
+    let place = Place::new(data_dir, records);
+    let _held = place.lock()?;
     let file = KeyFileItem::new(data_dir.join(KEY_FILE));
+    file.recover_empty(place.has_records())?;
+    linux_choose(&place, &file, || secret_service::SecretServiceItem::connect(&service()), &mut os_random)
+}
+
+/// Linux: the key file once it exists (the keys it protects stay readable), else the Secret Service, else (no service at all)
+/// a new key file; each under the marker and records rules of `Place::establish`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn linux_choose<I: KeyItem>(
+    place: &Place,
+    file: &KeyFileItem,
+    connect: impl FnOnce() -> Result<Option<I>, String>,
+    random: &mut dyn FnMut(&mut [u8]) -> Result<(), String>,
+) -> Result<(MasterKey, StoreKind), String> {
     if file.exists() {
-        // keys saved under the file's key stay readable: the file wins once it exists
-        return obtain(&file, &mut os_random).map(|k| (k, StoreKind::KeyFile));
+        return place.establish(StoreKind::KeyFile, file, random).map(|k| (k, StoreKind::KeyFile));
     }
-    match secret_service::SecretServiceItem::connect(&service())? {
-        Some(item) => obtain(&item, &mut os_random).map(|k| (k, StoreKind::SecretService)),
-        None => obtain(&file, &mut os_random).map(|k| (k, StoreKind::KeyFile)),
+    if place.marked()?.as_deref() == Some(StoreKind::KeyFile.as_str()) {
+        // the file was the store and is gone: never move to another store on our own
+        return Err(marker_words("key-file", StoreKind::SecretService, &place.marker));
+    }
+    match connect()? {
+        Some(item) => place.establish(StoreKind::SecretService, &item, random).map(|k| (k, StoreKind::SecretService)),
+        None => place.establish(StoreKind::KeyFile, file, random).map(|k| (k, StoreKind::KeyFile)),
     }
 }
 
 #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
-pub fn obtain_for_platform(data_dir: &Path) -> Result<(MasterKey, StoreKind), String> {
-    obtain(&KeyFileItem::new(data_dir.join(KEY_FILE)), &mut os_random).map(|k| (k, StoreKind::KeyFile))
+fn obtain_at(data_dir: &Path, records: Option<PathBuf>) -> Result<(MasterKey, StoreKind), String> {
+    let place = Place::new(data_dir, records);
+    let _held = place.lock()?;
+    place.establish(StoreKind::KeyFile, &KeyFileItem::new(data_dir.join(KEY_FILE)), &mut os_random).map(|k| (k, StoreKind::KeyFile))
 }
 
 // ── The key file (Linux without a Secret Service; compiled everywhere for its tests) ────────────────────────────
@@ -255,15 +622,56 @@ impl KeyFileItem {
     pub fn exists(&self) -> bool {
         std::fs::symlink_metadata(&self.path).is_ok()
     }
+
+    /// An EMPTY key file of this user (left by a start that stopped while making it, before the file was made by linking a
+    /// complete one) is removed so that a key can be made, but only when no saved credentials exist; otherwise the start stops.
+    pub fn recover_empty(&self, records_exist: bool) -> Result<(), String> {
+        let Ok(md) = std::fs::symlink_metadata(&self.path) else { return Ok(()) };
+        if !md.is_file() || md.len() != 0 {
+            return Ok(());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if md.uid() != unsafe { libc::geteuid() } {
+                return Ok(()); // a foreign file is refused by `read`, never removed
+            }
+        }
+        if records_exist {
+            return Err(format!(
+                "The credential key file {} is empty, and saved keys exist that only the lost key opened. Nothing was changed. \
+                 To start again without them, move that file and the app's credentials folder away, then start the app again.",
+                self.path.display()
+            ));
+        }
+        std::fs::remove_file(&self.path).map_err(|e| format!("The empty credential key file could not be removed ({}).", e.kind()))
+    }
+
+    fn open_no_follow(&self) -> std::io::Result<std::fs::File> {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        }
+        opts.open(&self.path)
+    }
 }
 
 impl KeyItem for KeyFileItem {
-    fn read(&self) -> Result<Option<Vec<u8>>, String> {
-        let md = match std::fs::symlink_metadata(&self.path) {
-            Ok(md) => md,
+    fn read(&self) -> Result<Option<Secret>, String> {
+        let f = match self.open_no_follow() {
+            Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            #[cfg(unix)]
+            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+                return Err("The credential key file is not a plain file, so it is not used.".to_string())
+            }
             Err(e) => return Err(format!("The credential key file could not be read ({}).", e.kind())),
         };
+        // the checks are made on what was opened, not on the name (which could be swapped in between)
+        let md = f.metadata().map_err(|e| format!("The credential key file could not be read ({}).", e.kind()))?;
         if !md.is_file() {
             return Err("The credential key file is not a plain file, so it is not used.".to_string());
         }
@@ -275,9 +683,9 @@ impl KeyItem for KeyFileItem {
             }
         }
         use std::io::Read;
-        let mut buf = Vec::with_capacity(KEY_LEN);
-        std::fs::File::open(&self.path)
-            .and_then(|f| f.take(KEY_LEN as u64 + 1).read_to_end(&mut buf))
+        let mut buf = Secret::new(Vec::with_capacity(KEY_LEN + 1));
+        f.take(KEY_LEN as u64 + 1)
+            .read_to_end(&mut buf.0)
             .map_err(|e| format!("The credential key file could not be read ({}).", e.kind()))?;
         Ok(Some(buf))
     }
@@ -285,27 +693,53 @@ impl KeyItem for KeyFileItem {
     fn create(&self, data: &[u8]) -> Result<bool, String> {
         let dir = self.path.parent().ok_or_else(|| "The credential key file has no folder.".to_string())?;
         crate::opener::ensure_private_dir(dir).map_err(|e| format!("The credential key's folder could not be made private ({}).", e.kind()))?;
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
+        // a complete file is written under a temporary name and then linked to the key file's name (which fails when that name
+        // exists): a start that stops half way never leaves a short key file, and an existing key file is never replaced
+        let mut rnd = [0u8; 8];
+        getrandom::fill(&mut rnd).map_err(|e| format!("The system gave no random bytes ({e})."))?;
+        let tmp = dir.join(format!("{KEY_FILE}.{}.tmp", rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+        write_new_private(&tmp, data)?;
+        let linked = std::fs::hard_link(&tmp, &self.path);
+        let _ = std::fs::remove_file(&tmp);
+        match linked {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported || e.raw_os_error() == Some(PERM_LINK) => {
+                // a file system without hard links: create the name directly (never replacing one)
+                match write_new_private(&self.path, data) {
+                    Ok(()) => Ok(true),
+                    Err(_) if self.exists() => Ok(false),
+                    Err(e) => Err(e),
+                }
+            }
+            Err(e) => Err(format!("The credential key file could not be created ({}).", e.kind())),
         }
-        let mut f = match opts.open(&self.path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
-            Err(e) => return Err(format!("The credential key file could not be created ({}).", e.kind())),
-        };
-        use std::io::Write;
-        let written = f.write_all(data).and_then(|_| f.sync_all());
-        if let Err(e) = written {
-            drop(f);
-            let _ = std::fs::remove_file(&self.path);
-            return Err(format!("The credential key file could not be written ({}).", e.kind()));
-        }
-        Ok(true)
     }
+}
+
+/// EPERM: what link(2) answers on file systems that do not support hard links (for example FAT).
+#[cfg(unix)]
+const PERM_LINK: i32 = libc::EPERM;
+#[cfg(not(unix))]
+const PERM_LINK: i32 = -1;
+
+/// Create `path` (never replacing anything), mode 0600, with `data`, synced; removed again when the write fails.
+fn write_new_private(path: &Path, data: &[u8]) -> Result<(), String> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let mut f = opts.open(path).map_err(|e| format!("The credential key file could not be created ({}).", e.kind()))?;
+    use std::io::Write;
+    if let Err(e) = f.write_all(data).and_then(|_| f.sync_all()) {
+        drop(f);
+        let _ = std::fs::remove_file(path);
+        return Err(format!("The credential key file could not be written ({}).", e.kind()));
+    }
+    Ok(())
 }
 
 // ── macOS: the Keychain item (both flavours) ─────────────────────────────────────────────────────────────────
@@ -315,7 +749,7 @@ pub use keychain::KeychainItem;
 
 #[cfg(target_os = "macos")]
 mod keychain {
-    use super::{KeyItem, ACCOUNT, LABEL};
+    use super::{KeyItem, Secret, ACCOUNT, LABEL};
     use core_foundation::base::{CFType, CFTypeRef, TCFType};
     use core_foundation::boolean::CFBoolean;
     use core_foundation::data::CFData;
@@ -389,7 +823,7 @@ mod keychain {
         v
     }
 
-    fn copy(service: &str, data_protection: bool) -> Result<Option<Vec<u8>>, i32> {
+    fn copy(service: &str, data_protection: bool) -> Result<Option<Secret>, i32> {
         let mut q = base(service, data_protection);
         q.push((key(unsafe { kSecReturnData }), CFBoolean::true_value().as_CFType()));
         q.push((key(unsafe { kSecMatchLimit }), key(unsafe { kSecMatchLimitOne }).as_CFType()));
@@ -401,7 +835,8 @@ mod keychain {
             ERR_SUCCESS if !out.is_null() => {
                 // SAFETY: kSecReturnData with kSecMatchLimitOne returns one CFData (create rule: we own it).
                 let data = unsafe { CFData::wrap_under_create_rule(out as _) };
-                Ok(Some(data.bytes().to_vec()))
+                // our copy is zeroed when dropped; CFData's own buffer is immutable and released (not zeroed) by CoreFoundation
+                Ok(Some(Secret::new(data.bytes().to_vec())))
             }
             ERR_ITEM_NOT_FOUND => Ok(None),
             s => Err(s),
@@ -426,7 +861,7 @@ mod keychain {
     }
 
     impl KeyItem for KeychainItem {
-        fn read(&self) -> Result<Option<Vec<u8>>, String> {
+        fn read(&self) -> Result<Option<Secret>, String> {
             match copy(&self.service, true) {
                 Ok(v) => Ok(v),
                 Err(ERR_MISSING_ENTITLEMENT) => copy(&self.service, false).map_err(words),
@@ -469,7 +904,7 @@ pub use credman::CredentialManagerItem;
 
 #[cfg(windows)]
 mod credman {
-    use super::{KeyItem, ACCOUNT, LABEL};
+    use super::{KeyItem, Secret, ACCOUNT, LABEL};
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_NOT_FOUND};
     use windows_sys::Win32::Security::Credentials::{
         CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
@@ -492,7 +927,7 @@ mod credman {
     }
 
     impl KeyItem for CredentialManagerItem {
-        fn read(&self) -> Result<Option<Vec<u8>>, String> {
+        fn read(&self) -> Result<Option<Secret>, String> {
             let mut cred: *mut CREDENTIALW = std::ptr::null_mut();
             // SAFETY: a NUL-terminated target and a valid out-pointer; on success the buffer is freed with CredFree below.
             let ok = unsafe { CredReadW(self.target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred) };
@@ -509,9 +944,12 @@ mod credman {
             let data = unsafe {
                 let c = &*cred;
                 let bytes = if c.CredentialBlob.is_null() {
-                    Vec::new()
+                    Secret::new(Vec::new())
                 } else {
-                    std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize).to_vec()
+                    let blob = std::slice::from_raw_parts_mut(c.CredentialBlob, c.CredentialBlobSize as usize);
+                    let copy = Secret::new(blob.to_vec());
+                    super::zero_bytes(blob); // the buffer is ours until CredFree: zero it first
+                    copy
                 };
                 CredFree(cred as *const core::ffi::c_void);
                 bytes
@@ -520,7 +958,8 @@ mod credman {
         }
 
         fn create(&self, data: &[u8]) -> Result<bool, String> {
-            // CredWriteW replaces an existing credential: look first, so that a key another start wrote is never replaced.
+            // CredWriteW replaces an existing credential: look first, so that a key another start wrote is never replaced. Two
+            // starts of the app cannot both get here (the caller holds the cross-process lock), and the caller reads back.
             if self.read()?.is_some() {
                 return Ok(false);
             }
@@ -540,10 +979,7 @@ mod credman {
             };
             // SAFETY: every pointer in `cred` is valid for the duration of the call.
             let ok = unsafe { CredWriteW(&cred, 0) };
-            for b in blob.iter_mut() {
-                // SAFETY: a plain write to memory this function owns.
-                unsafe { std::ptr::write_volatile(b, 0) };
-            }
+            super::zero_bytes(&mut blob);
             if ok == 0 {
                 // SAFETY: reads the calling thread's last error.
                 let err = unsafe { GetLastError() };
@@ -552,6 +988,20 @@ mod credman {
             Ok(true)
         }
     }
+}
+
+/// More than one keyring item with the app's attributes (two first starts, or a copy): which one opens the saved keys cannot be
+/// told, so nothing is chosen.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn one_item_at_most(n: usize) -> Result<(), String> {
+    if n > 1 {
+        return Err(format!(
+            "Your keyring holds {n} items named \"{LABEL}\", so the app cannot tell which one opens your saved keys. Nothing was \
+             changed. Keep the oldest one (your keyring's app, for example Passwords and Keys, shows when each was made), remove \
+             the others, then start the app again."
+        ));
+    }
+    Ok(())
 }
 
 /// The Windows Credential Manager target name of an item: `<service>/<account>`.
@@ -571,7 +1021,7 @@ pub fn secret_service_attributes(service: &str) -> [(&'static str, String); 2] {
 
 #[cfg(target_os = "linux")]
 mod secret_service {
-    use super::{KeyItem, LABEL};
+    use super::{KeyItem, Secret, LABEL};
     use dbus::arg::{RefArg, Variant};
     use dbus::blocking::LocalConnection;
     use dbus::message::MatchRule;
@@ -592,7 +1042,7 @@ mod secret_service {
     /// How long the person has to answer an unlock prompt of their keyring.
     const PROMPT_WAIT: Duration = Duration::from_secs(120);
 
-    type Secret = (DPath<'static>, Vec<u8>, Vec<u8>, String);
+    type SecretTuple = (DPath<'static>, Vec<u8>, Vec<u8>, String);
 
     /// The app's item in the person's default keyring, over a "plain" session (the bytes travel on the local session bus,
     /// which only this user's processes can reach, as libsecret's own plain sessions do).
@@ -696,8 +1146,9 @@ mod secret_service {
     }
 
     impl KeyItem for SecretServiceItem {
-        fn read(&self) -> Result<Option<Vec<u8>>, String> {
+        fn read(&self) -> Result<Option<Secret>, String> {
             let (unlocked, locked) = self.search()?;
+            super::one_item_at_most(unlocked.len() + locked.len())?;
             let item = match (unlocked.into_iter().next(), locked.into_iter().next()) {
                 (Some(i), _) => i,
                 (None, Some(i)) => {
@@ -706,12 +1157,13 @@ mod secret_service {
                 }
                 (None, None) => return Ok(None),
             };
-            let (secret,): (Secret,) = self
+            let (secret,): (SecretTuple,) = self
                 .conn
                 .with_proxy(DEST, item, CALL)
                 .method_call(IFACE_ITEM, "GetSecret", (self.session.clone(),))
                 .map_err(|e| words("read", &e))?;
-            Ok(Some(secret.2))
+            // our copy is zeroed when dropped; the D-Bus message buffers are not ours to zero
+            Ok(Some(Secret::new(secret.2)))
         }
 
         fn create(&self, data: &[u8]) -> Result<bool, String> {
@@ -731,7 +1183,7 @@ mod secret_service {
             let mut props: HashMap<String, Variant<Box<dyn RefArg>>> = HashMap::new();
             props.insert("org.freedesktop.Secret.Item.Label".to_string(), Variant(Box::new(LABEL.to_string())));
             props.insert("org.freedesktop.Secret.Item.Attributes".to_string(), Variant(Box::new(self.attributes.clone())));
-            let secret: Secret = (self.session.clone(), Vec::new(), data.to_vec(), "application/octet-stream".to_string());
+            let secret: SecretTuple = (self.session.clone(), Vec::new(), data.to_vec(), "application/octet-stream".to_string());
             let (item, prompt): (DPath<'static>, DPath<'static>) = self
                 .conn
                 .with_proxy(DEST, collection, CALL)
@@ -740,6 +1192,8 @@ mod secret_service {
             if item == root() {
                 self.prompt(prompt)?;
             }
+            // CreateItem(replace=false) may ADD a second item instead of failing: the caller reads back, and `read` refuses more
+            // than one
             Ok(true)
         }
     }
@@ -761,12 +1215,12 @@ mod tests {
     }
 
     impl KeyItem for Fake {
-        fn read(&self) -> Result<Option<Vec<u8>>, String> {
+        fn read(&self) -> Result<Option<Secret>, String> {
             *self.reads.borrow_mut() += 1;
             if self.fail_read {
                 return Err("The credential key could not be read (the Keychain is locked).".to_string());
             }
-            Ok(self.data.borrow().clone())
+            Ok(self.data.borrow().clone().map(Secret::new))
         }
         fn create(&self, data: &[u8]) -> Result<bool, String> {
             *self.creates.borrow_mut() += 1;
@@ -838,7 +1292,7 @@ mod tests {
     fn the_record_is_one_json_line_with_the_store_kind_and_the_key_is_never_debug_printed() {
         let k = MasterKey([0xfb; KEY_LEN]);
         for kind in [StoreKind::MacosKeychain, StoreKind::WindowsCredentialManager, StoreKind::SecretService, StoreKind::KeyFile] {
-            let line = k.record_line(kind);
+            let line = k.record_line(kind).to_string();
             assert!(line.ends_with('\n') && line.matches('\n').count() == 1);
             let v: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
             let obj = v.as_object().unwrap();
@@ -863,7 +1317,7 @@ mod tests {
         let (b, kb) = cache.get_or_obtain(&item, StoreKind::SecretService).unwrap();
         assert_eq!(a.0, b.0);
         assert_eq!((ka, kb), (StoreKind::KeyFile, StoreKind::KeyFile), "the first answer stays for the run");
-        assert_eq!(*item.reads.borrow(), 1);
+        assert_eq!(*item.reads.borrow(), 2, "one read, one read-back after the create; the second call reads nothing");
     }
 
     #[test]
@@ -889,9 +1343,10 @@ mod tests {
         let dir = tmp_dir("file").join("app");
         let item = KeyFileItem::new(dir.join(KEY_FILE));
         assert!(!item.exists());
-        assert_eq!(item.read().unwrap(), None);
+        assert!(item.read().unwrap().is_none());
         let k1 = obtain(&item, &mut counter()).unwrap();
         assert!(item.exists());
+        assert!(std::fs::read_dir(&dir).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")), "no temp file is left");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -901,7 +1356,7 @@ mod tests {
         let k2 = obtain(&item, &mut |_b: &mut [u8]| panic!("no new key once one exists")).unwrap();
         assert_eq!(k1.0, k2.0);
         assert!(!item.create(&[3u8; KEY_LEN]).unwrap(), "an existing file is never replaced");
-        assert_eq!(item.read().unwrap().unwrap(), k1.0.to_vec());
+        assert_eq!(item.read().unwrap().unwrap().to_vec(), k1.0.to_vec());
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
@@ -926,6 +1381,202 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// An item whose create says "made" but keeps another value (a second start's write landed after ours, as CredWriteW or
+    /// CreateItem(replace=false) allow): the key used is the one stored, read back, never the one we made (F3).
+    struct LyingCreate {
+        stored: RefCell<Option<Vec<u8>>>,
+        other: Vec<u8>,
+    }
+
+    impl KeyItem for LyingCreate {
+        fn read(&self) -> Result<Option<Secret>, String> {
+            Ok(self.stored.borrow().clone().map(Secret::new))
+        }
+        fn create(&self, _data: &[u8]) -> Result<bool, String> {
+            *self.stored.borrow_mut() = Some(self.other.clone());
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn after_a_create_the_stored_key_is_read_back_and_used() {
+        let item = LyingCreate { stored: RefCell::new(None), other: vec![9u8; KEY_LEN] };
+        let k = obtain(&item, &mut counter()).unwrap();
+        assert_eq!(k.0.to_vec(), vec![9u8; KEY_LEN]);
+    }
+
+    #[test]
+    fn more_than_one_keyring_item_is_refused() {
+        assert!(one_item_at_most(0).is_ok() && one_item_at_most(1).is_ok());
+        let e = one_item_at_most(2).unwrap_err();
+        assert!(e.contains("2 items") && e.contains("Nothing was changed"), "{e}");
+    }
+
+    fn place(tag: &str) -> (PathBuf, Place, PathBuf) {
+        let root = tmp_dir(tag);
+        let data = root.join("data");
+        let records = root.join("state").join(SIDECAR_APP_ID).join(RECORDS_SUBDIR);
+        (root.clone(), Place::new(&data, Some(records.clone())), records)
+    }
+
+    fn save_record(records: &Path) {
+        let d = records.join("app").join("model");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("me_0123456789.enc"), b"ciphertext").unwrap();
+    }
+
+    /// An absent Secret Service (connect answers None).
+    struct NoService;
+    impl KeyItem for NoService {
+        fn read(&self) -> Result<Option<Secret>, String> {
+            unreachable!()
+        }
+        fn create(&self, _: &[u8]) -> Result<bool, String> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn a_keyring_that_does_not_answer_after_it_was_used_never_leads_to_a_key_file() {
+        // F1: the keyring held the key (marker), today it is absent (KeePassXC not started, no session bus): fail closed
+        let (root, place, records) = place("ss-absent");
+        let file = KeyFileItem::new(root.join("data").join(KEY_FILE));
+        let keyring = Fake::default();
+        let (k1, kind) = linux_choose(&place, &file, || Ok(Some(keyring)), &mut counter()).unwrap();
+        assert_eq!(kind, StoreKind::SecretService);
+        assert_eq!(place.marked().unwrap().as_deref(), Some("secret-service"));
+        save_record(&records);
+        let e = linux_choose::<NoService>(&place, &file, || Ok(None), &mut counter()).unwrap_err();
+        assert!(e.contains("keyring") && e.contains("KeePassXC") && e.contains("Nothing was changed"), "{e}");
+        assert!(e.contains(&place.marker.display().to_string()), "the words name the note to remove for a fresh start");
+        assert!(!file.exists(), "no key file was made");
+        // the keyring answers again: the same key
+        let again = Fake { data: RefCell::new(Some(k1.0.to_vec())), ..Default::default() };
+        let (k2, _) = linux_choose(&place, &file, || Ok(Some(again)), &mut |_b: &mut [u8]| panic!("no new key")).unwrap();
+        assert_eq!(k1.0, k2.0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn without_a_marker_no_key_is_made_while_saved_credentials_exist() {
+        // F1: the marker is missing (an older launcher, or removed) and the item is missing, but records exist
+        let (root, place, records) = place("records");
+        save_record(&records);
+        let item = Fake::default();
+        let e = place.establish(StoreKind::MacosKeychain, &item, &mut counter()).unwrap_err();
+        assert!(e.contains("Saved keys exist") && e.contains("Nothing was changed"), "{e}");
+        assert_eq!(*item.creates.borrow(), 0);
+        assert!(place.marked().unwrap().is_none(), "nothing is noted for a key that was not established");
+        // a symlinked record does not count; a real one does
+        let _ = std::fs::remove_dir_all(&records);
+        std::fs::create_dir_all(records.join("app")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("elsewhere.enc"), records.join("app").join("x.enc")).unwrap();
+        assert!(!records_exist(&records));
+        let k = place.establish(StoreKind::MacosKeychain, &item, &mut counter()).unwrap();
+        assert_eq!(item.data.borrow().as_deref(), Some(&k.0[..]));
+        assert_eq!(place.marked().unwrap().as_deref(), Some("macos-keychain"));
+        // an unknown records folder counts as "there may be some"
+        let unknown = Place::new(&root.join("data2"), None);
+        assert!(unknown.establish(StoreKind::MacosKeychain, &Fake::default(), &mut counter()).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_marker_of_another_store_stops_the_start_and_a_gone_key_file_is_not_replaced_by_the_keyring() {
+        let (root, place, _records) = place("marker");
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::write(&place.marker, "key-file\n").unwrap();
+        let file = KeyFileItem::new(root.join("data").join(KEY_FILE));
+        let keyring = Fake::default();
+        let e = linux_choose(&place, &file, || Ok(Some(keyring)), &mut counter()).unwrap_err();
+        assert!(e.contains("key file") && e.contains("missing"), "{e}");
+        std::fs::write(&place.marker, "nonsense").unwrap();
+        assert!(place.establish(StoreKind::MacosKeychain, &Fake::default(), &mut counter()).unwrap_err().contains("not readable"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_records_folder_is_found_where_the_sidecar_keeps_it() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
+        assert_eq!(
+            records_dir_for("macos", &env(&[("HOME", "/Users/u")])).unwrap(),
+            PathBuf::from("/Users/u/Library/Application Support/io.redevops.agentic-apps/credentials")
+        );
+        assert_eq!(
+            records_dir_for("linux", &env(&[("HOME", "/home/u"), ("XDG_STATE_HOME", "/home/u/.st")])).unwrap(),
+            PathBuf::from("/home/u/.st/io.redevops.agentic-apps/credentials")
+        );
+        assert_eq!(
+            records_dir_for("linux", &env(&[("HOME", "/home/u"), ("XDG_STATE_HOME", "relative")])).unwrap(),
+            PathBuf::from("/home/u/.local/state/io.redevops.agentic-apps/credentials")
+        );
+        assert_eq!(
+            records_dir_for("windows", &env(&[("LOCALAPPDATA", "C:/Users/u/AppData/Local")])).unwrap(),
+            PathBuf::from("C:/Users/u/AppData/Local").join("io.redevops.agentic-apps").join("credentials")
+        );
+        assert!(records_dir_for("linux", &env(&[])).is_none());
+    }
+
+    #[test]
+    fn two_starts_take_the_key_lock_one_after_the_other() {
+        let (root, place, _records) = place("lock");
+        let held = place.lock().unwrap();
+        let other = std::fs::OpenOptions::new().read(true).write(true).open(&place.lock).unwrap();
+        assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)), "a second start waits");
+        drop(held);
+        assert!(other.try_lock().is_ok());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_empty_key_file_is_made_again_only_while_no_credentials_exist() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp_dir("empty");
+        let path = dir.join(KEY_FILE);
+        std::fs::write(&path, b"").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let item = KeyFileItem::new(path.clone());
+        let e = item.recover_empty(true).unwrap_err();
+        assert!(e.contains("empty") && e.contains("Nothing was changed"), "{e}");
+        assert!(path.exists());
+        item.recover_empty(false).unwrap();
+        assert!(!path.exists());
+        let k = obtain(&item, &mut counter()).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), k.0.to_vec());
+        item.recover_empty(false).unwrap();
+        assert!(path.exists(), "a complete key file is never removed");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn copies_that_carry_the_key_are_zeroed() {
+        let mut v = vec![7u8; 4];
+        zero_bytes(&mut v);
+        assert_eq!(v, vec![0u8; 4]);
+        let mut s = String::from("abc");
+        zero_string(&mut s);
+        assert_eq!(s.as_bytes(), &[0u8; 3]);
+        let mut m = serde_json::Map::new();
+        m.insert(RECORD_KEY.to_string(), serde_json::Value::String("k".repeat(43)));
+        take_and_zero(&mut m, RECORD_KEY);
+        assert!(m.is_empty());
+        assert_eq!(format!("{:?}", Secret::new(vec![1; 32])), "Secret(32 bytes)");
+        assert_eq!(format!("{:?}", MasterKey([1; KEY_LEN]).encoded()), "SecretString(..)");
+    }
+
+    #[test]
+    fn a_second_copy_of_the_app_finds_the_first_one() {
+        let dir = tmp_dir("instance");
+        let first = instance_lock(&dir);
+        assert!(matches!(first, Instance::Only(_)));
+        assert!(matches!(instance_lock(&dir), Instance::Another));
+        drop(first);
+        assert!(matches!(instance_lock(&dir), Instance::Only(_)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The real Keychain, with a SCRATCH item only (never one of the app's): run by hand with
     /// `RDO_CREDENTIALS_ITEM_SERVICE=io.redevops.isuite-b-scratch.<random> cargo test keychain_scratch -- --ignored`.
     #[cfg(target_os = "macos")]
@@ -939,6 +1590,6 @@ mod tests {
         let k2 = obtain(&item, &mut |_b: &mut [u8]| panic!("read back, not created again")).unwrap();
         assert_eq!(k1.0, k2.0);
         assert_eq!(keychain::delete_scratch(&service()), 0);
-        assert_eq!(item.read().unwrap(), None);
+        assert!(item.read().unwrap().is_none());
     }
 }

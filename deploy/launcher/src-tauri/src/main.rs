@@ -102,14 +102,18 @@ fn run_wait(cmd: &mut Command) -> Result<String, String> {
 /// plain URL (no launch code). Nothing is opened here; `open_ui` mints a fresh launch code per open.
 #[tauri::command]
 async fn start_native(app: tauri::AppHandle, server: State<'_, Server>) -> Result<String, String> {
-    let mut guard = server.lock();
-    if let Some(running) = guard.as_mut() {
-        if running.child.is_running() {
-            return Ok(capability::plain_url(running.port, &running.base_path)); // OUR authenticated child
-        }
-        // It exited on its own (crash): drop the dead handle (wipes its secret) and start fresh.
-        *guard = None;
+    if let Some(url) = running_url(&mut server.lock()) {
+        return Ok(url); // OUR authenticated child
     }
+    // The credential store's key is read before the server lock is taken and off the async runtime: a keyring's unlock prompt
+    // may wait for the person, and Stop or quit must not wait for it.
+    let key = credentials_master_key_async(&app).await;
+    let mut guard = server.lock();
+    if let Some(url) = running_url(&mut guard) {
+        return Ok(url); // another Start finished first
+    }
+    // It exited on its own (crash): drop the dead handle (wipes its secret) and start fresh.
+    *guard = None;
 
     // The capability handshake (docs/LOCAL_API_SECURITY.md section 4) replaces the old
     // fixed-port "is something listening" check: the sidecar binds an OS-chosen port, reports it with a one-run secret,
@@ -126,9 +130,11 @@ async fn start_native(app: tauri::AppHandle, server: State<'_, Server>) -> Resul
     cmd.arg("--folder-grants-on-stdin");
     let mut running = launch::start_sidecar(&mut cmd, launch::READY_TIMEOUT).map_err(|e| e.to_string())?;
     // A key store that cannot be read does not stop the start: the sidecar then runs without a credential store and says so
-    // where a credential would be entered.
-    if let Ok((key, kind)) = credentials_master_key(&app) {
-        let _ = running.child.send_line(&key.record_line(kind));
+    // where a credential would be entered. Remembered, so that a key that can be read later is not used by actions whose
+    // effect this running service could not see (model_config::keyless_refusal).
+    app.state::<KeylessStart>().0.store(key.is_err(), std::sync::atomic::Ordering::SeqCst);
+    if let Ok((key, kind)) = &key {
+        let _ = running.child.send_line(&key.record_line(*kind));
     }
     #[cfg(feature = "mas")]
     let _ = running.child.send_line(&app.state::<folder_grants::Grants>().record());
@@ -136,6 +142,23 @@ async fn start_native(app: tauri::AppHandle, server: State<'_, Server>) -> Resul
     *guard = Some(running);
     Ok(url)
 }
+
+/// The address of the control plane this launcher started, when it still runs (a dead handle is dropped by the caller).
+fn running_url(guard: &mut MutexGuard<'_, Option<Running>>) -> Option<String> {
+    let running = guard.as_mut()?;
+    if running.child.is_running() {
+        Some(capability::plain_url(running.port, &running.base_path))
+    } else {
+        None
+    }
+}
+
+/// Held for the life of the process: this is the one running copy of the app (credentials_key::instance_lock).
+struct InstanceLock(#[allow(dead_code)] std::fs::File);
+
+/// Whether the running control plane was started without the credential store's key.
+#[derive(Default)]
+struct KeylessStart(std::sync::atomic::AtomicBool);
 
 /// Stop the native control plane: the whole process tree, gracefully first (also called on quit).
 #[tauri::command]
@@ -792,6 +815,23 @@ fn credentials_master_key(app: &tauri::AppHandle) -> Result<(credentials_key::Ma
     app.state::<credentials_key::Cache>().get_or(|| credentials_key::obtain_for_platform(&dir))
 }
 
+/// How long a Start or an action waits for the OS store: a keyring's unlock prompt waits up to 120 s for the person.
+const KEY_WAIT: std::time::Duration = std::time::Duration::from_secs(150);
+
+/// The master key, read on a thread of its own (never on the async runtime, never under a lock of this app), waited for at
+/// most KEY_WAIT. A store that does not answer in time is reported in words; the read goes on, and a later action uses it.
+async fn credentials_master_key_async(app: &tauri::AppHandle) -> Result<(credentials_key::MasterKey, credentials_key::StoreKind), String> {
+    let handle = app.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(credentials_master_key(&handle));
+    });
+    tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(KEY_WAIT))
+        .await
+        .map_err(|e| format!("The credential key could not be read: {e}"))?
+        .unwrap_or_else(|_| Err(credentials_key::KEY_TIMEOUT.to_string()))
+}
+
 // ── Model, every flavour: the model that answers Sidekick (src/model_config.rs) ─────────────────────────────────────
 // Each action runs the sidecar's `model` command with one JSON request on its stdin (the person's checked input and the
 // credential store's key); its one-line JSON answer goes to the page. No argument carries anything but the word `model`
@@ -835,7 +875,13 @@ async fn sidecar_action(
     word: &'static str,
     req: serde_json::Map<String, serde_json::Value>,
 ) -> Result<(String, Option<String>), String> {
-    let key = credentials_master_key(&app);
+    let key = credentials_master_key_async(&app).await;
+    let op = req.get("op").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+    let started_keyless = app.state::<KeylessStart>().0.load(std::sync::atomic::Ordering::SeqCst);
+    let running = running_url(&mut app.state::<Server>().lock()).is_some();
+    if let Some(words) = model_config::keyless_refusal(started_keyless && running, key.is_ok(), &op) {
+        return Err(words.to_string());
+    }
     let line = model_config::request_line(req, key.as_ref().ok());
     let problem = key.err();
     let out = tauri::async_runtime::spawn_blocking(move || run_sidecar_command(word, &line))
@@ -913,7 +959,12 @@ async fn model_remove(app: tauri::AppHandle, id: String) -> Result<String, Strin
 /// One configuration action (`op` with its arguments, checked in config_cmd::request) through the sidecar's `config` command.
 #[tauri::command]
 async fn config_action(app: tauri::AppHandle, op: String, args: serde_json::Value) -> Result<String, String> {
-    let req = config_cmd::request(&op, &args)?;
+    let mut req = config_cmd::request(&op, &args)?;
+    if op == "import_manifest" {
+        // never a path from the page: the one place the suite bootstrap puts the manifest, in the app's own folder
+        let dir = app.path().app_data_dir().map_err(|e| format!("no per-user data directory: {e}"))?;
+        config_cmd::with_manifest_path(&mut req, &dir);
+    }
     let (out, problem) = sidecar_action(app, "config", req).await?;
     Ok(config_cmd::answer(&out, problem.as_deref()))
 }
@@ -979,7 +1030,10 @@ fn context() -> tauri::Context {
 
 fn main() {
     // The credential store's master key is read from the OS store once per run, when it is first needed (every flavour).
-    let builder = tauri::Builder::default().manage(Server(Mutex::new(None))).manage(credentials_key::Cache::default());
+    let builder = tauri::Builder::default()
+        .manage(Server(Mutex::new(None)))
+        .manage(credentials_key::Cache::default())
+        .manage(KeylessStart::default());
     // Mac App Store flavour: the granted folders are resolved and accessed again before the window can start the sidecar.
     #[cfg(feature = "mas")]
     let builder = builder.manage(folder_grants::Grants::default()).setup(|app| {
@@ -1046,6 +1100,19 @@ fn main() {
         ])
         .build(context())
         .expect("error while building the ReDevOps launcher");
+
+    // One copy of the app per user: a second one (a double-click, autostart plus a manual start) ends here, before it can
+    // start a second control plane over the same data or make a second credential key. A folder that cannot be locked does
+    // not stop the app.
+    if let Ok(dir) = app.path().app_data_dir() {
+        match credentials_key::instance_lock(&dir) {
+            credentials_key::Instance::Only(lock) => {
+                app.manage(InstanceLock(lock));
+            }
+            credentials_key::Instance::Another => std::process::exit(0),
+            credentials_key::Instance::Unknown => {}
+        }
+    }
 
     // SIGTERM / SIGINT / SIGHUP become a graceful `exit(0)` request so the Exit hook below runs (stops the control
     // plane, deletes the redirect pages). A second signal, or an exit that does not happen within 5 s, forces the

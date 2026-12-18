@@ -143,6 +143,9 @@ Checks: `cargo test sidecar_env` (canary variables planted in the parent, and a 
   LaunchServices to open the browser (`docs/release/MAC_APP_STORE.md` section 11). Both flavours have the Model view, the
   connected-client rows and the connections (`config_action`, the sidecar's `config` command), and both hand the sidecar the
   credential store's key on its stdin (`src/credentials_key.rs`: Keychain, Credential Manager or Secret Service; section 14 there).
+  A suite manifest is imported only from the app's own folder, `<app data dir>/suite/connection-manifest.json`, where the suite
+  setup puts it; the page sends no path. A connect field whose name says url or address follows the linked-address rules.
+  One copy of the launcher runs per user (`<app data dir>/launcher.lock`); a second one exits at once.
   `src/guard.rs` is a navigation guard: the webview can only be at the app's own origin
   (`tauri://localhost`, `http(s)://tauri.localhost`, `about:blank`); anything else (including `127.0.0.1`) is cancelled.
 - **Remove container data** (advanced section) needs two clicks: the webview has no native dialogs (confirm/alert/prompt are

@@ -80,9 +80,8 @@
               <button id="conn-link" type="button">Link</button>
             </div>
             <div class="conn-form" role="group" aria-label="Import a suite manifest">
-              <label for="conn-manifest">Suite manifest file</label>
-              <input id="conn-manifest" type="text" maxlength="1024" autocomplete="off" spellcheck="false" placeholder="/full/path/to/suite.json">
-              <button id="conn-import" type="button">Import</button>
+              <p id="conn-manifest-note" class="note">The suite's setup puts its connection manifest in this app's own folder (suite/connection-manifest.json). Import reads it from there.</p>
+              <button id="conn-import" type="button" aria-describedby="conn-manifest-note">Import the suite manifest</button>
             </div>
           </div>
         </section>

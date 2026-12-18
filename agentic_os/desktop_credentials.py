@@ -75,6 +75,12 @@ _B64URL = re.compile(r"^[A-Za-z0-9_-]{43}$")          # 32 bytes, base64url with
 
 UNAVAILABLE = ("This app's credential store is not open, so a key cannot be kept here. Open the app from its launcher window (Start & open); "
                "if this stays, the computer's keychain did not give the app its key.")
+#: The launcher handed over a key, and none of the saved credentials opens with it: they were saved under another key (the keychain item was
+#: replaced or a second key was made). The store is NOT opened, so nothing is saved over them and nothing is shown as empty.
+KEY_MISMATCH = ("The keys saved in this app were locked with a different key than the one your computer's keychain gave the app now, so they "
+                "cannot be opened. Nothing was changed. If the keychain item was replaced or removed, restore it and start the app again.")
+#: How many saved credentials are tried when the store is opened (one that opens is enough).
+_PROBE = 16
 
 
 class CredentialsUnavailable(RuntimeError):
@@ -157,6 +163,7 @@ class DesktopCredentials:
         self._broker = None
         self._refused = 0
         self._kind = ""
+        self._mismatch = False
 
     @property
     def available(self) -> bool:
@@ -186,13 +193,18 @@ class DesktopCredentials:
             except OSError:
                 pass
             opened = EncryptedFileSecretStore(root, key=bytes(key))
+            if _opens_none(opened):
+                # saved credentials exist and this key opens none of them: never start as if the store were empty
+                self._mismatch = True
+                return False
+            self._mismatch = False
             self._store, self._broker, self._kind = opened, ProductionCredentialBroker(opened), store_kind(store)
         return True
 
     def _require(self):
         store = self._store
         if store is None:
-            raise CredentialsUnavailable(UNAVAILABLE)
+            raise CredentialsUnavailable(KEY_MISMATCH if self._mismatch else UNAVAILABLE)
         return store
 
     def _ref(self, name: str):
@@ -261,10 +273,40 @@ class DesktopCredentials:
         """What a screen may say about the store: whether it is open, which secret store of the operating system holds its key, and that in
         words. Never a path, a name or a value."""
         if not self.available:
+            if self._mismatch:
+                return {"available": False, "store": "", "words": KEY_MISMATCH, "problem": "key_mismatch"}
             return {"available": False, "store": "", "words": UNAVAILABLE}
         kind = self._kind
         return {"available": True, "store": kind,
                 "words": STORE_WORDS.get(kind, "Keys you enter are kept encrypted on this computer, with the key that unlocks them outside the app's files.")}
+
+
+def _opens_none(store) -> bool:
+    """True when saved credentials exist under ``store``'s root and not one of the first :data:`_PROBE` of them decrypts with its key. A file
+    that cannot be read at all (not private, a symlink, gone) is not counted either way; nothing is decrypted beyond what is needed."""
+    from runtime_contracts.secrets_local.store import SecretAccessError
+    base = os.path.join(store.root, NAMESPACE)
+    tried = 0
+    for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if not os.path.islink(os.path.join(dirpath, d)))
+        for f in sorted(filenames):
+            if not f.endswith(".enc"):
+                continue
+            full = os.path.join(dirpath, f)
+            try:
+                store._check_safe(full)                               # noqa: SLF001 - the store's own file checks
+                with open(full, "rb") as fh:
+                    blob = fh.read(MAX_VALUE + 4096)
+            except (SecretAccessError, OSError):
+                continue
+            try:
+                store._open(blob)                                     # noqa: SLF001 - decrypt only; the value is dropped at once
+                return False
+            except SecretAccessError:
+                tried += 1
+            if tried >= _PROBE:
+                return True
+    return tried > 0
 
 
 #: The process's one store, opened by the launcher's key record on stdin (``packaging/sidecar_main.py``) or by a ``model`` request.
@@ -289,5 +331,5 @@ def feed(line: bytes, credentials: Optional[DesktopCredentials] = None) -> bool:
     return True
 
 
-__all__ = ["CREDENTIALS", "CredentialsUnavailable", "DesktopCredentials", "RECORD_KEY", "STORE_FIELD", "STORE_KINDS", "STORE_WORDS", "UNAVAILABLE",
+__all__ = ["CREDENTIALS", "CredentialsUnavailable", "DesktopCredentials", "KEY_MISMATCH", "RECORD_KEY", "STORE_FIELD", "STORE_KINDS", "STORE_WORDS", "UNAVAILABLE",
            "decode_key", "default_root", "feed", "is_record", "parse_record", "parse_store", "store_kind", "valid_name"]

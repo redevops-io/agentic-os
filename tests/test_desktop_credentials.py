@@ -96,15 +96,37 @@ def test_files_are_private_ciphertext_in_a_private_directory(store):
     assert b"sk-plaintext-marker" not in raw and b"1234" not in raw and len(raw) > 12 + 16
 
 
-def test_a_different_key_reads_nothing_and_a_new_value_can_be_entered(tmp_path):
+def test_a_different_key_is_detected_and_never_opens_the_store_as_if_it_were_empty(tmp_path):
     a = dc.DesktopCredentials(str(tmp_path / "c"))
     a.open(KEY)
     a.put("model/me_1", "sk-one")
-    b = dc.DesktopCredentials(str(tmp_path / "c"))                 # for example: the Keychain item was lost, a new key was made
-    b.open(OTHER)
-    assert b.has("model/me_1") and b.get("model/me_1") is None
-    b.put("model/me_1", "sk-two")
-    assert b.get("model/me_1") == "sk-two"
+    a.put("apps/twenty", "tk-one")
+    saved = sorted((p, p.read_bytes()) for p in (tmp_path / "c").rglob("*.enc"))
+    b = dc.DesktopCredentials(str(tmp_path / "c"))                 # for example: the Keychain item was replaced, a new key was made
+    assert b.open(OTHER) is False and b.available is False
+    st = b.state()
+    assert st["problem"] == "key_mismatch" and st["words"] == dc.KEY_MISMATCH and "Nothing was changed" in st["words"]
+    with pytest.raises(dc.CredentialsUnavailable) as e:
+        b.put("model/me_1", "sk-two")
+    assert str(e.value) == dc.KEY_MISMATCH
+    assert sorted((p, p.read_bytes()) for p in (tmp_path / "c").rglob("*.enc")) == saved, "nothing was written over them"
+    assert b.open(KEY) is True and b.get("model/me_1") == "sk-one" and "problem" not in b.state()   # the right key still opens them
+
+
+def test_one_saved_credential_that_opens_is_enough_and_an_empty_store_opens_with_any_key(tmp_path):
+    c = dc.DesktopCredentials(str(tmp_path / "c"))
+    assert c.open(OTHER) is True                                    # nothing saved yet: no mismatch to detect
+    c.put("apps/old", "tk-old")
+    d = dc.DesktopCredentials(str(tmp_path / "c"))
+    d.open(KEY)                                                     # refused: the one record does not open with KEY
+    assert d.available is False
+    e = dc.DesktopCredentials(str(tmp_path / "c"))
+    e.open(OTHER)
+    e.put("model/me_1", "sk-one")
+    (tmp_path / "c" / "app" / "apps" / "broken.enc").write_bytes(b"\x00" * 40)
+    (tmp_path / "c" / "app" / "apps" / "broken.enc").chmod(0o600)
+    f = dc.DesktopCredentials(str(tmp_path / "c"))
+    assert f.open(OTHER) is True and f.get("model/me_1") == "sk-one"   # a corrupt file does not hide the ones that open
 
 
 @pytest.mark.parametrize("name", ["", "A", "../x", "a/../b", "/a", "a/", ".a", "-a", "a b", "a\nb", "a/b/c/d/e", "x" * 64, None, 5])
@@ -220,9 +242,14 @@ def test_the_launcher_sends_the_key_first_in_every_flavour():
     assert rs.count('"--credentials-key-on-stdin"') == 1
     assert '\n    cmd.arg("--credentials-key-on-stdin");' in rs and ')]\n    cmd.arg("--credentials-key-on-stdin");' not in rs
     start = rs.split("async fn start_native")[1].split("async fn stop_native")[0]
-    key_at = start.index("key.record_line(kind)")
-    assert "\n    if let Ok((key, kind)) = credentials_master_key(&app) {" in start and ")]\n    if let Ok((key, kind))" not in start
+    key_at = start.index("key.record_line(*kind)")
+    # every flavour: the key is read before the server lock is taken, off the async runtime (a keyring prompt may wait for the person)
+    assert "\n    let key = credentials_master_key_async(&app).await;" in start and ")]\n    let key = credentials_master_key_async" not in start
+    assert start.index("credentials_master_key_async(&app).await") < start.index("let mut guard = server.lock();")
+    assert "\n    if let Ok((key, kind)) = &key {" in start and ")]\n    if let Ok((key, kind))" not in start
     assert key_at < start.index("folder_grants::Grants>().record()")
+    waited = rs.split("async fn credentials_master_key_async")[1].split("\n}\n")[0]
+    assert "std::thread::spawn" in waited and "recv_timeout(KEY_WAIT)" in waited and "spawn_blocking" in waited
     helper = rs.split("fn credentials_master_key")[1].split("\n}\n")[0]
     assert "credentials_key::obtain_for_platform(&dir)" in helper and "Cache" in helper and "app_data_dir()" in helper
     assert "\nmod credentials_key;" in rs and ')]\nmod credentials_key;' not in rs
@@ -239,9 +266,12 @@ def test_the_launcher_sends_the_key_first_in_every_flavour():
     # scratch name; a file only as the Linux key file
     for word in ("Command", "set_var", "println!", "eprintln!", "tauri::command"):
         assert word not in key_rs, word
-    assert key_rs.count("std::env") == 1 and "cfg!(debug_assertions), std::env::var(OVERRIDE_ENV)" in key_rs
+    # the environment is read for the debug-only scratch name and to find the sidecar's credentials folder the way the sidecar does
+    assert key_rs.count("std::env") == 3 and "cfg!(debug_assertions), std::env::var(OVERRIDE_ENV)" in key_rs
+    assert "records_dir_for(std::env::consts::OS, &|k| std::env::var(k).ok())" in key_rs
     fs_users = [part.split("\n")[0] for part in key_rs.split("\nimpl ")[1:] if "std::fs" in part.split("\n}\n")[0]]
-    assert fs_users == ["KeyFileItem {", "KeyItem for KeyFileItem {"], fs_users
+    assert fs_users == ["Place {", "KeyFileItem {", "KeyItem for KeyFileItem {"], fs_users
     # the store kind travels with the key, and the Store build keeps the item it always had
     assert 'pub const MAS_SERVICE: &str = "io.redevops.agentic-apps.credentials";' in key_rs
-    assert "STORE_KEY: kind.as_str()" in key_rs
+    assert "obj.insert(STORE_KEY.to_string(), serde_json::Value::String(kind.as_str().to_string()));" in key_rs
+    assert "take_and_zero(&mut obj, RECORD_KEY);" in key_rs          # the map's copy of the key is zeroed (review F7)

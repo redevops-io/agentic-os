@@ -153,3 +153,4 @@ button.danger.armed[aria-disabled="true"] { cursor: progress; }
 .conn-fields, .conn-form { display: grid; grid-template-columns: max-content 1fr; gap: 8px 10px; align-items: center; flex: 1 1 100%; margin: 8px 0; }
 .conn-fields input, .conn-form input { font: inherit; min-width: 0; padding: 6px 8px; }
 .conn-fields button, .conn-form button { grid-column: 1 / -1; justify-self: start; margin: 0; }
+.conn-form .note { grid-column: 1 / -1; margin: 0; }
