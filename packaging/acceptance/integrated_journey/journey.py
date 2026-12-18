@@ -45,8 +45,6 @@ import shutil
 import sys
 import time
 import traceback
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -82,6 +80,10 @@ def step_table() -> List[Dict[str, Any]]:
     ]
     for t in TEMPLATES:
         tid = t["id"]
+        if t.get("scope") == "team":                      # owner decision 2026-12-18: team deployments only (team_journey.py qualifies it)
+            rows.append({"id": f"{tid}-team-only", "proves": f"{t['title']}: shown as needing a second approver, available on team deployments, "
+                         "and cannot be run here (no Run button; the API refuses a launch)", "workstream": "D", "needs": ["first-start"], "template": tid})
+            continue
         rows += [
             {"id": f"{tid}-launch", "proves": f"{t['title']}: launched from the UI for its seeded record, an approval waits, no effect yet in the real apps", "workstream": "D", "needs": ["apps-connect"], "template": tid},
             {"id": f"{tid}-refuse", "proves": f"{t['title']}: that run, refused in the UI, changes nothing in the real apps", "workstream": "D", "needs": [f"{tid}-launch"], "template": tid},
@@ -258,7 +260,7 @@ class Journey:
             except Exception as e:  # noqa: BLE001
                 bad.append(f"{name}: {e}")
         seeds = m.get("seed") or {}
-        missing = [k for t in TEMPLATES for k in _seed_keys(t) if cores.dig(m, k) is None]
+        missing = [k for t in TEMPLATES if t.get("scope") != "team" for k in _seed_keys(t) if cores.dig(m, k) is None]
         if missing:
             bad.append("the synthetic tenant lacks what the templates act on: " + ", ".join(sorted(set(missing))))
         if bad:
@@ -434,97 +436,9 @@ class Journey:
             out[e["id"]] = sum(vals) if vals else None
         return out
 
-    # ── the second person (a template with separation of duties) ─────────────────────────────────────────────────────────────
-    def _second_approver(self) -> None:
-        """What an operator does so that a month-end correction can run on this installation: turn corrections on, point the app at
-        the bank's statement export, name a second person who approves for the tenant, and restart the app. The launching person
-        then may not decide the run (by design); the second person decides with their own approver credential. The credential is
-        random, held in memory for the journey, and never written to evidence; only the variable NAMES are recorded."""
-        if self.ctx.get("approver_token"):
-            return
-        m = self.ctx.get("manifest") or {}
-        pc = m.get("payment_corrections")
-        bp = m.get("bank_payment") or {}
-        if not isinstance(pc, dict) and bp.get("reference") and bp.get("amount_on_statement"):
-            # the bank's own statement export for the seeded, mis-keyed payment (synthetic, from the suite's tenant file): the books
-            # say one amount, the bank says the invoice's amount. The desktop app is tenant "local".
-            folder = self.out / "statements" / "local"
-            folder.mkdir(parents=True, exist_ok=True)
-            day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 86400 * int(bp.get("days_ago") or 0)))
-            (folder / "statement.csv").write_text("date,amount,reference,description\n"
-                                                  f"{day},{bp['amount_on_statement']},{bp['reference']},incoming transfer\n", encoding="utf-8")
-            pc = {"tenant": "local", "statements_dir": str(self.out / "statements"), "written_by": "the journey, from the suite's tenant file"}
-        if not isinstance(pc, dict) or not pc.get("tenant") or not pc.get("statements_dir"):
-            raise StepFailed("the suite manifest has no payment_corrections {tenant, statements_dir}: a correction needs "
-                             "AGENTIC_OS_PAYMENT_CORRECTIONS=1, the bank's statement export and a second approver for the tenant")
-        tok = secrets.token_urlsafe(32)
-        env = {"AGENTIC_OS_PAYMENT_CORRECTIONS": "1", "AGENTIC_OS_BANK_STATEMENTS_DIR": str(pc["statements_dir"]),
-               "AGENTIC_OS_APPROVER_TOKENS": f"{pc['tenant']}={tok}"}
-        if pc.get("tenant_limits"):
-            env["AGENTIC_OS_TENANT_LIMITS"] = pc["tenant_limits"] if isinstance(pc["tenant_limits"], str) else json.dumps(pc["tenant_limits"])
-        self.doc["operator_config"] = {"variables": sorted(env), "why": "payment corrections and a second approver for the tenant"}
-        self.ctx["operator_env"] = env
-        self.ctx["run"].stop()
-        run = self._start_app("operator")
-        self.ctx["ui"].open(run.launch_url, run.origin)
-        self.ctx["approver_token"], self.ctx["approver_tenant"] = tok, str(pc["tenant"])
-
-    def _as_approver(self, method: str, route: str, body: Any = None) -> Dict[str, Any]:
-        req = urllib.request.Request(self.ctx["run"].origin + route, method=method, data=None if body is None else json.dumps(body).encode(),
-                                     headers={"authorization": "Bearer " + self.ctx["approver_token"], "content-type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=120) as r:
-                return {"status": r.status, "json": json.loads(r.read() or b"null")}
-        except urllib.error.HTTPError as e:
-            try:
-                doc = json.loads(e.read() or b"null")
-            except ValueError:
-                doc = None
-            return {"status": e.code, "json": doc}
-
-    def _writes_ids(self) -> List[str]:
-        r = self._as_approver("GET", "/api/writes?limit=200")
-        if r["status"] != 200:
-            raise StepFailed(f"the second person cannot list the proposed changes (GET /api/writes answered {r['status']}: {r['json']})")
-        return [str(x.get("request_id")) for x in (r["json"] or {}).get("requests") or [] if isinstance(x, dict)]
-
-    def _second_person_decides(self, tpl, known_writes: Optional[List[str]], approve: bool) -> Dict[str, Any]:
-        """The launching person is refused by the UI first (separation of duties), then the second person decides."""
-        ui = self.ctx["ui"]
-        st = self.ctx[f"{tpl['id']}:launch"]
-        self_try: Dict[str, Any]
-        try:
-            self_try = {"launcher_decided": ui.decide(tpl["match"], "approve" if approve else "reject", st["known"])}
-        except Exception as e:  # noqa: BLE001 - expected: the launching person may not decide their own correction
-            self_try = {"launcher_refused": str(e)[:300]}
-        if "launcher_decided" in self_try:
-            raise StepFailed("the person who launched the correction decided it alone: it needs a different person", self_try)
-        if known_writes is None:
-            raise StepFailed("the launching person was refused, as required, but no second person can decide on this installation: "
-                             + (self.ctx.get("second_person_problem") or "the proposed changes are not visible to them"), self_try)
-        fresh = [i for i in self._writes_ids() if i not in known_writes]
-        if not fresh:
-            raise StepFailed("no proposed change of the run is visible to the second person", self_try)
-        shown = self._as_approver("GET", f"/api/writes/{fresh[0]}")
-        digest = (shown["json"] or {}).get("digest") if isinstance(shown["json"], dict) else None
-        if shown["status"] != 200 or not digest:
-            raise StepFailed(f"the second person cannot read the proposed change ({shown['status']})", self_try)
-        dec = self._as_approver("POST", f"/api/writes/{fresh[0]}/decision", {"approved": approve, "digest": digest, "attested": True})
-        if dec["status"] != 200:
-            raise StepFailed(f"the second person's decision was refused ({dec['status']}: {str(dec['json'])[:300]})", self_try)
-        return {**self_try, "request": fresh[0], "decided_by_second_person": True, "state": (dec["json"] or {}).get("state")}
-
     def _launch_and_wait(self, tpl) -> Dict[str, Any]:
         ui = self.ctx["ui"]
-        if tpl.get("approver") == "second-person":
-            self._second_approver()
         known = [str(w.get("id")) for w in ui.waiting_approvals()]
-        known_writes: Optional[List[str]] = []
-        if tpl.get("approver") == "second-person":
-            try:
-                known_writes = self._writes_ids()
-            except StepFailed as e:                                   # recorded; the decision step fails on it with the app's words
-                known_writes, self.ctx["second_person_problem"] = None, str(e)
         subject = cores.resolve(tpl["subject"], self.ctx["manifest"]) if tpl.get("subject") else ""
         r = ui.launch_template(tpl, "" if subject is None else str(subject))
         deadline = time.time() + 180
@@ -534,9 +448,52 @@ class Journey:
             if not fresh:
                 time.sleep(2)
         r["known"] = known
-        r["known_writes"] = known_writes
         r["approval"] = fresh[0].get("id") if fresh else None
         return r
+
+    def s_tpl_team_only(self, tpl):
+        """A desktop is one person: a template that needs a second approver is shown as such and cannot be run (owner decision
+        2026-12-18). The card says so and offers no Run button, and the API refuses a launch for the seeded record."""
+        ui = self.ctx["ui"]
+        kid = tpl.get("kernel_id") or tpl["id"]
+        offered = ui.api("GET", "/api/workflows/templates")
+        if offered["status"] != 200:
+            raise StepFailed(f"this build offers no workflow templates (GET /api/workflows/templates answered {offered['status']})")
+        body = offered["json"]
+        rows = body.get("templates", []) if isinstance(body, dict) else body if isinstance(body, list) else []
+        row = next((t for t in rows if isinstance(t, dict) and t.get("id") == kid), None)
+        ev: Dict[str, Any] = {"listed": row is not None}
+        bad = []
+        ui.go("workflows")
+        card = ui.page.locator(f"[data-template-id='{kid}']")
+        if ui._visible(card, 4000):
+            text = card.first.inner_text()
+            ev["card"] = text[:400]
+            if not re.search(r"second (person|approver)", text, re.I) or not re.search(r"team", text, re.I):
+                bad.append("its card does not say that it needs a second approver and is available on team deployments")
+            runs = card.first.get_by_role("button", name=re.compile(r"^run( with sample data)?$", re.I))
+            enabled = [i for i in range(runs.count()) if runs.nth(i).is_visible() and not runs.nth(i).is_disabled()]
+            if enabled:
+                bad.append("its card offers a Run button")
+        elif row is not None:
+            bad.append("the template is listed by the API but its card is not on the Workflows page")
+        else:
+            ev["card"] = None                                         # not offered at all here is also "cannot be run"; the words are on the card
+            bad.append("the Workflows page has no card for it saying it needs a second approver on team deployments")
+        ev["shot"] = ui.shot(f"team only {tpl['id']}")
+        subject = cores.dig(self.ctx.get("manifest") or {}, tpl["subject"][1:]) if tpl.get("subject") else None
+        pv = ui.api("POST", f"/api/workflows/templates/{kid}/preview", {"subject_id": str(subject or "none")})
+        digest = (pv["json"] or {}).get("digest") if isinstance(pv["json"], dict) else None
+        ln = ui.api("POST", "/api/workflows/runs", {"template_id": kid, "subject_id": str(subject or "none"), "digest": digest or "0" * 64, "sample": False})
+        ev["preview"] = {"status": pv["status"], "can_launch": (pv["json"] or {}).get("can_launch") if isinstance(pv["json"], dict) else None}
+        ev["launch"] = {"status": ln["status"], "said": str((ln["json"] or {}).get("detail") if isinstance(ln["json"], dict) else "")[:300]}
+        if ln["status"] < 400:
+            bad.append(f"the API accepted a launch ({ln['status']})")
+        if ev["preview"]["can_launch"]:
+            bad.append("the preview says it can be launched")
+        if bad:
+            raise StepFailed("; ".join(bad), ev)
+        return f"shown as needing a second approver on team deployments, no Run button, and the API refused a launch ({ln['status']}: {ev['launch']['said'][:120]})", ev
 
     def s_tpl_launch(self, tpl):
         before = self._snap(tpl)
@@ -550,7 +507,7 @@ class Journey:
         mid = self._snap(tpl)
         d = self._deltas(tpl, before, mid)
         changed = {k: v for k, v in d.items() if v}
-        self.ctx[f"{tpl['id']}:launch"] = {"before": before, "known": r["known"], "known_writes": r["known_writes"]}
+        self.ctx[f"{tpl['id']}:launch"] = {"before": before, "known": r["known"]}
         if changed:
             raise StepFailed(f"the real apps changed BEFORE approval: {changed}", {**r, "before": before, "waiting": mid})
         return f"launched from {r['where']} ('{r['button']}'); approval {r['approval']} waits; nothing changed in the real apps", {**r, "before": before}
@@ -562,11 +519,7 @@ class Journey:
         st = {**self._launch_and_wait(tpl), "before": before}
         if not st.get("approval"):
             raise StepFailed("launched again after the refusal, but no approval waited within 180 s", st)
-        if tpl.get("approver") == "second-person":
-            self.ctx[f"{tpl['id']}:launch"] = {**self.ctx[f"{tpl['id']}:launch"], "known": st["known"]}
-            r = self._second_person_decides(tpl, st["known_writes"], approve=True)
-        else:
-            r = ui.decide(tpl["match"], "approve", st["known"])
+        r = ui.decide(tpl["match"], "approve", st["known"])
         want = {e["id"]: e["delta"] for e in tpl["effects"]}
         deadline = time.time() + EFFECT_WAIT_S
         d: Dict[str, Any] = {}
@@ -589,10 +542,7 @@ class Journey:
         """The run launched in the launch step is refused: nothing may change, and the record is free to run again."""
         ui = self.ctx["ui"]
         st = self.ctx[f"{tpl['id']}:launch"]
-        if tpl.get("approver") == "second-person":
-            dec = self._second_person_decides(tpl, st["known_writes"], approve=False)
-        else:
-            dec = ui.decide(tpl["match"], "reject", st["known"])
+        dec = ui.decide(tpl["match"], "reject", st["known"])
         time.sleep(SETTLE_S + 15)
         d = self._deltas(tpl, st["before"], self._snap(tpl))
         changed = {k: v for k, v in d.items() if v}
@@ -608,13 +558,7 @@ class Journey:
             r = self._launch_and_wait(tpl)
         except Exception as e:  # noqa: BLE001 - a launch the UI refuses as already done is a pass, if it changed nothing
             r = {"refused_launch": str(e)[:300], "approval": None}
-        if r.get("approval") and tpl.get("approver") == "second-person":
-            self.ctx[f"{tpl['id']}:launch"] = {**self.ctx[f"{tpl['id']}:launch"], "known": r["known"]}
-            try:
-                r["decision"] = self._second_person_decides(tpl, r["known_writes"], approve=True)
-            except StepFailed as e:                                   # a repeat the app refuses to perform is what is wanted
-                r["decision"] = {"refused": str(e)[:300]}
-        elif r.get("approval"):
+        if r.get("approval"):
             r["decision"] = ui.decide(tpl["match"], "approve", r["known"])
         time.sleep(SETTLE_S + 15)
         d = self._deltas(tpl, before, self._snap(tpl))
@@ -869,6 +813,9 @@ class Journey:
             self.run_step("apps-connect", self.s_apps_connect)
             self.run_step("agent-mcp", self.s_agent_mcp)
             for t in TEMPLATES:
+                if t.get("scope") == "team":
+                    self.run_step(f"{t['id']}-team-only", lambda t=t: self.s_tpl_team_only(t))
+                    continue
                 self.run_step(f"{t['id']}-launch", lambda t=t: self.s_tpl_launch(t))
                 self.run_step(f"{t['id']}-refuse", lambda t=t: self.s_tpl_refuse(t))
                 self.run_step(f"{t['id']}-approve", lambda t=t: self.s_tpl_approve(t))

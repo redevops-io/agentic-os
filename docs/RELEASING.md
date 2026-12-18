@@ -130,8 +130,10 @@ cross-app work:
 - the community suite started by the public bootstrap, with one synthetic tenant;
 - a real model connected in the UI;
 - the five apps and an MCP agent connected;
-- the four workflow templates run, approved and read back from the real applications, with a refused run and a repeated launch that
-  change nothing;
+- the three one-person workflow templates run, approved and read back from the real applications, with a refused run and a repeated
+  launch that change nothing;
+- the fourth template, the month-end payment correction, shown as needing a second approver and available on team deployments, with
+  no way to run it on the desktop (no Run button, and the API refuses a launch);
 - a restart;
 - the removal.
 
@@ -143,8 +145,21 @@ It runs on three platforms:
 | `integrated-journey-macos-store` | macOS, the Store build as assembled for upload | `journey.py --platform macos-store` |
 | `integrated-journey-linux-deb` | Linux, deb | `run_linux_lima.sh` |
 
-`gate_retention.py --scope qualification` (and every later scope) requires each run's `journey.json`, with every step passed, a
-language model, and its `tested.json`. Each run goes in the manual evidence folder named after its gate. The Windows run on the signing
+The month-end payment correction needs a second approver, so it is offered on team deployments only. It has its own required gate,
+run on a team deployment: the public Projects image with the public suite, and two distinct, verified people.
+
+| Gate | Deployment | Command |
+|---|---|---|
+| `integrated-journey-team-template4` | the public suite's Projects service, configured as a team runs it | `team_journey.py --out <new dir>` |
+
+It checks that:
+
+- the person who launched the correction cannot approve it;
+- the second person approves it, and the cancelled original and its amendment are read back from ERPNext;
+- a refused run and a repeated launch change nothing.
+
+`gate_retention.py --scope qualification` (and every later scope) requires each run's `journey.json`, with every step passed, and
+its `tested.json`; the desktop runs also need a language model. Each run goes in the manual evidence folder named after its gate. The Windows run on the signing
 VM follows the runbook in [`packaging/acceptance/integrated_journey/README.md`](../packaging/acceptance/integrated_journey/README.md);
 it does not block a release. The `integrated-journey` workflow runs the Linux journey nightly in CI. That run is a progress signal;
 the hand-run evidence is what qualifies a candidate.

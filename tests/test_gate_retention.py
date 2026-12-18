@@ -47,7 +47,8 @@ FLOOR_MANUAL = {"independent-blackbox", "realmodel-public", "realmodel-pack", "r
                 "native-approval-person", "macos-launcher-window-person", "gate-s-automatic", "gate-s-s6-person", "published-artifacts-acceptance", "privacy-scan",
                 "appimage-window-close-person-amd64", "appimage-window-close-person-arm64",
                 "windows-signed-qualification", "windows-signing-link", "windows-signed-uninstaller", "windows-signed-acceptance", "windows-nsis-script-person",
-                "integrated-journey-macos-dmg", "integrated-journey-macos-store", "integrated-journey-linux-deb"}
+                "integrated-journey-macos-dmg", "integrated-journey-macos-store", "integrated-journey-linux-deb",
+                "integrated-journey-team-template4"}
 
 
 ARTIFACTS = {v: hashlib.sha256(("unsigned " + v).encode()).hexdigest() for v in MANIFEST["variants"]}       # the frozen unsigned candidate's installers

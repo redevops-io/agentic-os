@@ -27,6 +27,7 @@ browser agent, so a step's result does not depend on a model's judgement or a pa
 | Linux, snap | `run_linux_lima.sh --snap <app.snap> --out <new dir>` |
 | Linux, CI | `.github/workflows/integrated-journey.yml` (nightly and by hand; amd64 deb of a native-packaging run) |
 | Windows (signing VM) | `pwsh -File packaging/acceptance/integrated_journey/run_windows.ps1 -Installer <setup.exe or .msi> -Out <new dir> -ModelGguf <file.gguf>` |
+| Team deployment (template 4) | `python3 packaging/acceptance/integrated_journey/team_journey.py --out <new dir> [--suite-build] [--projects-image REF]` |
 
 What the macOS commands need:
 
@@ -103,12 +104,10 @@ Template notes (from the templates' own real-service run):
   therefore counts outgoing messages over every conversation of the contact.
 - The month-end correction cancels the original Payment Entry and submits its amendment. The count of submitted entries does not grow,
   so the probes are the original's cancellation and one submitted amendment (`amended_from`).
-- The correction is decided by a second person. The person who launched it may not approve or refuse it. Before its launch, the
-  journey does what an operator does: it sets `AGENTIC_OS_PAYMENT_CORRECTIONS=1`, `AGENTIC_OS_BANK_STATEMENTS_DIR` and
-  `AGENTIC_OS_APPROVER_TOKENS` (and `AGENTIC_OS_TENANT_LIMITS` when the suite gives it), then restarts the app. The launcher forwards
-  these names to the sidecar. The suite manifest provides them as `payment_corrections: {tenant, statements_dir[, tenant_limits]}`. The
-  approver credential is random and in memory only; the evidence records the variable names only. The journey checks that the UI refuses
-  the launching person, then the second person decides through `/api/writes/{id}/decision` with that credential.
+- The correction needs a second approver, so it is offered on team deployments only (owner decision, 2026-12-18). On the desktop,
+  `month-end-payment-correction-team-only` checks that its card says it needs a second approver and is available on team
+  deployments. The card must have no enabled Run button, the preview must not allow a launch, and `POST /api/workflows/runs` must be
+  refused.
 
 The apps are connected the way the launcher connects them. Every build whose `serve` takes `--credentials-key-on-stdin` receives a
 credential-store key record first on the tether. The launcher takes that key from the OS secret store. The harness never opens one: it
@@ -146,6 +145,34 @@ never on a person's own account, and recorded as JSON:
 | windows | 3.1-3.4, 10.1 |
 
 Without a record, the step fails as "not run here".
+
+### Template 4 on a team deployment
+
+`team_journey.py` is the `integrated-journey-team-template4` gate. It starts the public suite (`suite.sh up workflows`) under a compose
+project of its own. It then restarts the suite's Projects service as a team runs it:
+
+- governed writes are on (`AGENTIC_OS_WRITES_DIR`), and so are payment corrections (`AGENTIC_OS_PAYMENT_CORRECTIONS=1`);
+- the bank's statement export holds the seeded payment at the amount the bank received (`AGENTIC_OS_BANK_STATEMENTS_DIR`);
+- ERPNext is connected by its compose address, with the suite's keys passed by reference;
+- the tenant has an approver credential (`AGENTIC_OS_APPROVER_TOKENS`), with `writes:decide` in its limits.
+
+`--projects-image` runs another public Projects image, one that contains the templates, until the suite pins it.
+
+There are two distinct people:
+
+- the operator signs in with the suite's own HTTP Basic credential (principal `operator`) and launches;
+- the approver uses its bearer (principal `approver:<tenant>`) and decides.
+
+The steps are:
+
+1. The operator launches the correction for the seeded mis-keyed payment. An approval waits, and ERPNext is unchanged.
+2. The operator's own approval is refused (separation of duties).
+3. The approver refuses the run, and nothing changes.
+4. A new run is approved by the approver. The original Payment Entry is cancelled and one amendment is submitted, both read back
+   from ERPNext.
+5. A repeated launch changes nothing.
+
+The approver credential is random. It is written to a 0600 env file of this run, never into the evidence, and cleanup deletes it.
 
 ## The result
 

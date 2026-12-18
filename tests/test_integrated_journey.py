@@ -32,15 +32,20 @@ mcp_stdio = _load("mcp_stdio")
 suite = _load("suite")
 platforms = _load("platforms")
 journey = _load("journey")
+team_journey = _load("team_journey")
 MANIFEST = json.loads((REPO / "packaging" / "acceptance" / "required_gates.json").read_text(encoding="utf-8"))
 GATES = {g["id"]: g for g in MANIFEST["manual_gates"] if g["id"].startswith("integrated-journey-")}
 
 
+DESKTOP = {"integrated-journey-macos-dmg", "integrated-journey-macos-store", "integrated-journey-linux-deb"}
+TEAM = "integrated-journey-team-template4"
+
+
 def test_the_three_required_platforms_are_registered_with_every_step_of_the_harness():
-    assert set(GATES) == {"integrated-journey-macos-dmg", "integrated-journey-macos-store", "integrated-journey-linux-deb"}
+    assert set(GATES) == DESKTOP | {TEAM}
     ids = [r["id"] for r in journey.step_table()]
     assert len(ids) == len(set(ids))
-    for g in GATES.values():
+    for g in (GATES[i] for i in DESKTOP):
         assert g["required"] == ids and g["min_pass"] == len(ids)
         assert g["list"] == "steps" and g["id_key"] == "id" and g["status"] == "status" and g["file"] == "journey.json"
         assert g["require_equals"]["verdict"] == "PASS" and g["require_equals"]["model_server.is_language_model"] is True
@@ -50,12 +55,41 @@ def test_the_three_required_platforms_are_registered_with_every_step_of_the_harn
     assert "binds" not in GATES["integrated-journey-macos-store"]       # the Store build is not one of the desktop installers
 
 
+def test_the_month_end_correction_is_a_team_template_one_desktop_step_and_its_own_required_gate():
+    """Owner decision 2026-12-18: template 4 needs a second approver, so it is offered on team deployments only. On a desktop the gate
+    checks that it is shown that way and cannot be run; it is run, approved by a second person and read back on a team deployment."""
+    tpls = {t["id"]: t for t in json.loads((IJ / "templates.json").read_text(encoding="utf-8"))["templates"]}
+    team = [i for i, t in tpls.items() if t.get("scope") == "team"]
+    assert team == ["month-end-payment-correction"] and tpls[team[0]]["approver"] == "second-person"
+    desktop = {r["id"] for r in journey.step_table()}
+    assert "month-end-payment-correction-team-only" in desktop
+    assert not {f"month-end-payment-correction-{k}" for k in ("launch", "approve", "refuse", "repeat")} & desktop
+    g, ids = GATES[TEAM], [r["id"] for r in team_journey.step_table()]
+    assert len(ids) == len(set(ids)) and g["required"] == ids and g["min_pass"] == len(ids)
+    assert {"team-people", "correction-launcher-refused", "correction-refuse", "correction-approve", "correction-repeat"} <= set(ids)
+    assert g["require_equals"] == {"schema": journey.SCHEMA, "platform": team_journey.PLATFORM, "verdict": "PASS"}
+    assert g["scope"] == "qualification" and g["class"] == "real-service" and g["file"] == "journey.json" and "binds" not in g
+    assert team_journey.TEMPLATE["id"] == "month-end-payment-correction"
+
+
+def test_the_team_gate_records_a_blocked_step_as_a_failure_and_writes_the_same_schema(tmp_path):
+    a = argparse.Namespace(out=tmp_path / "team", repo=REPO, suite_build=False, suite_timeout=10, projects_image="", keep_suite=False, only=[])
+    j = team_journey.TeamJourney(a)
+    j.out.mkdir(parents=True)
+    assert not j.run_step("suite-up", lambda: (_ for _ in ()).throw(journey.StepFailed("no docker")))
+    assert not j.run_step("team-deployment", lambda: None)
+    doc = json.loads((j.out / "journey.json").read_text())
+    assert doc["schema"] == journey.SCHEMA and doc["platform"] == "team-hosted" and doc["verdict"] == "FAIL"
+    assert j.steps["team-deployment"]["blocked_by"] == ["suite-up"]
+
+
 def test_every_template_is_four_steps_and_every_effect_names_a_probe_that_exists():
     tpls = json.loads((IJ / "templates.json").read_text(encoding="utf-8"))["templates"]
     assert [t["id"] for t in tpls] == ["lead-to-followup", "overdue-invoice-recovery", "support-escalation", "month-end-payment-correction"]
     ids = {r["id"] for r in journey.step_table()}
     for t in tpls:
-        assert {f"{t['id']}-{k}" for k in ("launch", "approve", "refuse", "repeat")} <= ids
+        if t.get("scope") != "team":
+            assert {f"{t['id']}-{k}" for k in ("launch", "approve", "refuse", "repeat")} <= ids
         assert t["effects"] and t["approver"] in ("same-person", "second-person")
         for e in t["effects"]:
             assert isinstance(e["delta"], int) and e["delta"] >= 1

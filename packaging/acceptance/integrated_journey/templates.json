@@ -58,6 +58,7 @@
    "subject": "$seed.erpnext.correction_payment_entry",
    "match": ["Month-end payment correction", "Payment correction"],
    "approver": "second-person",
+   "scope": "team",
    "cores": ["erpnext"],
    "effects": [
     {"id": "original-cancelled", "core": "erpnext", "probe": "cancelled", "args": ["Payment Entry", "$seed.erpnext.correction_payment_entry"], "delta": 1},
