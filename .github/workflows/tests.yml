@@ -189,6 +189,10 @@ jobs:
       - name: The Today item detail, on Windows
         timeout-minutes: 10
         run: python -m pytest -v -p no:cacheprovider -rfEs -o faulthandler_timeout=120 tests/test_today_item_detail.py
+      # Windows has no POSIX owners or modes (every directory reads as 0o777): the delegation roles file is judged by real DACLs (set with icacls)
+      - name: The delegation roles file, on Windows
+        timeout-minutes: 5
+        run: python -m pytest -v -p no:cacheprovider -rfEs -o faulthandler_timeout=120 tests/test_roles_file_windows.py
       # the real User environment (HKCU\Environment of this throwaway runner, synthetic values): no managed secret is written
       # there, and the migration removes the ones earlier versions wrote, only when the value matches, and reads them back
       - name: The managed secrets stay out of the User environment, on Windows
