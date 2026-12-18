@@ -62,6 +62,10 @@ def http(url, *, token=None, method="GET", body=None, headers=None):
             return e.code, {"raw": raw[:200].decode(errors="replace")}
 
 
+#: Windows: without SYSTEMROOT a child process cannot load Winsock (WinError 10106), so it cannot open a socket
+_WINDOWS = {k: os.environ[k] for k in ("SYSTEMROOT", "SystemRoot", "WINDIR") if os.name == "nt" and k in os.environ}
+
+
 @contextlib.contextmanager
 def _running_app(home, agent_port, store=True):
     """A sidecar started the way the launcher starts it (Store-flavoured unless ``store`` is False), its agent port list being ``agent_port`` only."""
@@ -69,7 +73,7 @@ def _running_app(home, agent_port, store=True):
     port = _free_port()
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(home), "USERPROFILE": str(home), "XDG_STATE_HOME": str(home / "state"),
            "LOCALAPPDATA": str(home / "state"), "PYTHONPATH": str(REPO), "PROJECTS_PORT": str(port), "PROJECTS_HOST": "127.0.0.1",
-           "AGENTIC_OS_AGENT_PORTS": str(agent_port), **({"AGENTIC_OS_DISTRIBUTION": "mas"} if store else {})}
+           "AGENTIC_OS_AGENT_PORTS": str(agent_port), **({"AGENTIC_OS_DISTRIBUTION": "mas"} if store else {}), **_WINDOWS}
     probe = dict(env, AGENTIC_OS_PACKAGED="1")
     desktop_profile.apply(probe, home=str(home))
     agents_dir = Path(probe["AGENTIC_OS_LOCAL_AGENTS_DIR"])
@@ -300,7 +304,7 @@ class _Squatter:
 
 def _run_helper(helper, env, msgs):
     r = subprocess.run([str(helper)], input="".join(json.dumps(m) + "\n" for m in msgs), capture_output=True, text=True, timeout=120,
-                       env={"PATH": "/usr/bin:/bin", **env})
+                       env={"PATH": "/usr/bin:/bin", **_WINDOWS, **env})
     return [json.loads(line) for line in r.stdout.splitlines() if line.strip()], r.stderr
 
 
