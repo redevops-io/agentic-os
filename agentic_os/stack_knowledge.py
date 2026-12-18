@@ -1020,7 +1020,7 @@ STORE_ANSWERS: Dict[str, KnowledgeEntry] = {e.id: e for e in (
             "sandboxed folder on this Mac. The key that unlocks those files is not kept beside them: it is an item in your Mac's "
             "Keychain that the app created on its first start. A key is never shown back to you, written to a log, or returned to any "
             "page; the screens say only whether one is kept. It is used only for the address you entered it for, at the moment the "
-            "app calls that address."),
+            "app calls that address. Nothing of it goes to ReDevOps."),
         source="Encrypted credential store in the app's container; its master key is a Keychain item of this app"),
     KnowledgeEntry(
         id="secrets-to-model",
@@ -1030,8 +1030,9 @@ STORE_ANSWERS: Dict[str, KnowledgeEntry] = {e.id: e for e in (
         question="Does the AI model ever see my keys?",
         answer=(
             "No. What may reach a model is only what you allowed for its address, by kind: the words you type to Sidekick, entries "
-            "from Your context, passages of documents you registered, and records and figures from your applications. Keys are not "
-            "one of those kinds and are never put into what is sent. A model's own key is used only to call that model's address."),
+            "from Your context, passages of documents you registered, and records and figures from your applications. The keys the "
+            "app keeps are not one of those kinds, and the app never adds them to what it sends. A model's own key is used only to "
+            "call that model's address."),
         source="Where your words may go: an address receives only the kinds of content you allowed for it"),
     KnowledgeEntry(
         id="revoke",
@@ -1049,25 +1050,27 @@ STORE_ANSWERS: Dict[str, KnowledgeEntry] = {e.id: e for e in (
         topic="Data",
         keywords=("local or cloud", "locally or", "in the cloud", "on my machine", "on my computer", "on my mac", "leave my", "leaves my",
                   "where is my data", "where does my data", "data processed", "processed locally", "data stay"),
-        question="Is my data kept on this Mac?",
+        question="Where is my data kept, and what leaves this Mac?",
         answer=(
-            "Yes. What the app keeps (your notes and reminders, Your context, the records of the applications installed here, and "
-            "what it read from folders you allowed) stays in its own sandboxed folder on this Mac. The app contacts no service on its "
-            "own: it sends something only to an address you entered, a model you authorized (and only the kinds of content you "
-            "allowed for it) or an application you connected."),
-        source="The app's sandboxed container · Where your words may go · Apps, Connect & verify"),
+            "What the app keeps (your settings and keys, your notes and reminders, Your context, the records of the applications "
+            "installed here, and what it read from folders you allowed) is stored on this Mac, in the app's own sandboxed folder. "
+            "Nothing goes to ReDevOps. The app contacts a service only when you set it up: when you use a model you authorized or an "
+            "application you connected, what that request needs goes directly from this Mac to that provider (a model receives only "
+            "the kinds of content you allowed for its address), and that provider's own privacy policy applies."),
+        source="The app's sandboxed container · Where your words may go · Apps, Connect & verify · Privacy notice, rAIls Apps"),
     KnowledgeEntry(
         id="third-party-sharing",
         topic="Data",
         keywords=("share my data", "sell my data", "sells my data", "selling my data", "train on my", "trained on my", "train models",
-                  "training data", "third part", "third-part", "who sees my data"),
-        question="Do you share or sell my data?",
+                  "training data", "third part", "third-part", "who sees my data", "does redevops", "redevops see", "redevops receive",
+                  "redevops get", "telemetry"),
+        question="Does ReDevOps receive, share or sell my data?",
         answer=(
-            "No. The app does not send your data anywhere on its own, and nothing is sent to its makers. It sends something only to "
-            "an address you entered: a model you authorized, and only the kinds of content you allowed for it, or an application you "
-            "connected. Whether a model service you use keeps or trains on what it receives is that service's policy; a model running "
-            "on this Mac receives nothing from outside it."),
-        source="No built-in endpoint in the Store build · Where your words may go"),
+            "ReDevOps receives nothing from this app: it has no telemetry, analytics or crash reporting, and what you send to a "
+            "provider does not pass through ReDevOps servers, so ReDevOps has none of your data to share or sell. What you send to a "
+            "model provider or an application you connected goes directly to it, under that provider's own privacy policy, "
+            "including whether it keeps what it receives or trains on it."),
+        source="Privacy notice, rAIls Apps (desktop application) · App Privacy: Data Not Collected · no built-in endpoint in the Store build"),
 )}
 
 

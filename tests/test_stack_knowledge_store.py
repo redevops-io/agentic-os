@@ -76,6 +76,24 @@ def test_the_store_keys_answer_says_how_the_store_app_keeps_them(store):
     assert "its saved key is deleted" in sk.STORE_ANSWERS["revoke"].answer
 
 
+def test_the_store_data_answers_agree_with_the_privacy_notice_and_the_app_privacy_answer(store):
+    """redevops.app/privacy, section 'rAIls Apps (desktop application)': no personal data collected, no telemetry, analytics or crash
+    reporting; external services only when the person configures them, data sent directly to the selected provider under its own
+    policy; settings and credentials stored locally. App Store Connect App Privacy: Data Not Collected."""
+    where = sk.STORE_ANSWERS["data-locality"].answer
+    for words in ("stored on this Mac", "Nothing goes to ReDevOps", "only when you set it up", "goes directly from this Mac to that provider",
+                  "that provider's own privacy policy applies"):
+        assert words in where, words
+    share = sk.STORE_ANSWERS["third-party-sharing"].answer
+    for words in ("ReDevOps receives nothing from this app", "no telemetry, analytics or crash reporting", "does not pass through ReDevOps servers",
+                  "under that provider's own privacy policy"):
+        assert words in share, words
+    for q in ("does redevops see my data?", "do you sell my data", "is there telemetry?"):
+        assert sk.answer_stack_question(q) is sk.STORE_ANSWERS["third-party-sharing"], q
+    for q in ("what leaves my mac?", "where is my data kept?"):
+        assert sk.answer_stack_question(q) is sk.STORE_ANSWERS["data-locality"], q
+
+
 def test_the_model_can_choose_only_a_store_answer_in_the_store_build(store):
     class Model:
         def __init__(self, ids):
