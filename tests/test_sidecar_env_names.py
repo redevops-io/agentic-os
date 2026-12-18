@@ -68,7 +68,7 @@ def test_the_agent_port_setting_reaches_the_sidecar_in_the_store_build_only():
     name = "AGENTIC_OS_AGENT_PORTS"
     assert name not in _names()
     rs = (ROOT / "deploy" / "launcher" / "src-tauri" / "src" / "sidecar_env.rs").read_text(encoding="utf-8")
-    assert f'pub const STORE_ONLY: &[&str] = &["{name}"];' in rs
+    assert f'"{name}"' in _store_only_rs(rs)
     assert '(!cfg!(feature = "mas") && store_only(name))' in rs and 'if cfg!(feature = "mas") { STORE_ONLY }' in rs
     sys.path.insert(0, str(ROOT / "scripts"))
     try:
@@ -76,3 +76,28 @@ def test_the_agent_port_setting_reaches_the_sidecar_in_the_store_build_only():
     finally:
         sys.path.pop(0)
     assert name in gen.STORE_ONLY and name not in gen.generate()
+
+
+def _store_only_rs(rs: str) -> str:
+    """The list of the STORE_ONLY constant in sidecar_env.rs."""
+    start = rs.index("pub const STORE_ONLY: &[&str] = &[")
+    return rs[start:rs.index("];", start)]
+
+
+def test_the_distribution_marker_reaches_the_sidecar_in_the_store_build_only():
+    """AGENTIC_OS_DISTRIBUTION=mas makes the sidecar the Store distribution (no built-in endpoints, the Store's Sidekick answers). The
+    Store sidecar sets it itself (its PyInstaller runtime hook, unconditionally); no other build may receive it from the session, so it
+    is STORE_ONLY in the launcher and the generator, and the generated list leaves it out."""
+    name = "AGENTIC_OS_DISTRIBUTION"
+    assert name not in _names()
+    rs = (ROOT / "deploy" / "launcher" / "src-tauri" / "src" / "sidecar_env.rs").read_text(encoding="utf-8")
+    assert f'"{name}"' in _store_only_rs(rs) and '"AGENTIC_OS_AGENT_PORTS"' in _store_only_rs(rs)
+    assert "fn the_distribution_marker_passes_in_the_store_build_only()" in rs
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        import generate_sidecar_env_names as gen   # noqa: PLC0415
+    finally:
+        sys.path.pop(0)
+    assert name in gen.STORE_ONLY and name not in gen.generate()
+    hook = (ROOT / "packaging" / "pyi_rth_mas_distribution.py").read_text(encoding="utf-8")
+    assert 'os.environ["AGENTIC_OS_DISTRIBUTION"] = "mas"' in hook

@@ -85,8 +85,9 @@ pub const NEVER_FORWARDED: &[&str] = &["AGENTIC_OS_DEV_WILDCARD_GRANTS"];
 
 /// Settings of the Mac App Store build only. The Store launcher (feature `mas`) passes them; every other build never does, whatever
 /// lists them, so a session variable cannot open the stable agent port in the Developer ID, Windows or Linux app (they connect
-/// agents through their token file). The generated list leaves them out (scripts/generate_sidecar_env_names.py STORE_ONLY).
-pub const STORE_ONLY: &[&str] = &["AGENTIC_OS_AGENT_PORTS"];
+/// agents through their token file), nor mark their sidecar as the Store distribution (AGENTIC_OS_DISTRIBUTION: the Store sidecar
+/// sets it itself, in its PyInstaller runtime hook). The generated list leaves them out (scripts/generate_sidecar_env_names.py STORE_ONLY).
+pub const STORE_ONLY: &[&str] = &["AGENTIC_OS_AGENT_PORTS", "AGENTIC_OS_DISTRIBUTION"];
 
 fn store_only(name: &str) -> bool {
     STORE_ONLY.iter().any(|n| n.eq_ignore_ascii_case(name.trim()))
@@ -323,6 +324,18 @@ mod tests {
         let name = "AGENTIC_OS_AGENT_PORTS";
         assert!(!runtime_names().any(|n| n.eq_ignore_ascii_case(name)), "the generated list must not hold {name}");
         for extra in [vec![(name, "50001")], vec![(SETTING, name), (name, "50001")], vec![("AGENTIC_OS_CHILD_ENV_TOOL", name), (name, "50001")]] {
+            let env = as_map(sidecar_environment(parent(&extra)));
+            assert_eq!(env.get(name).is_some(), cfg!(feature = "mas"), "{name} via {extra:?}");
+        }
+    }
+
+    /// The distribution marker reaches the sidecar in the Store build only, by any route that adds names: a session variable cannot
+    /// mark another build's sidecar as the Store distribution.
+    #[test]
+    fn the_distribution_marker_passes_in_the_store_build_only() {
+        let name = "AGENTIC_OS_DISTRIBUTION";
+        assert!(!runtime_names().any(|n| n.eq_ignore_ascii_case(name)), "the generated list must not hold {name}");
+        for extra in [vec![(name, "mas")], vec![(SETTING, name), (name, "mas")], vec![("AGENTIC_OS_CHILD_ENV_TOOL", name), (name, "mas")]] {
             let env = as_map(sidecar_environment(parent(&extra)));
             assert_eq!(env.get(name).is_some(), cfg!(feature = "mas"), "{name} via {extra:?}");
         }
