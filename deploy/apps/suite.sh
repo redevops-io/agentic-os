@@ -17,8 +17,8 @@
 # `reset` deletes only a folder with that mark that holds only the files below):
 #   keys.env          0600: every setting, generated secret and API key of this installation (the compose --env-file)
 #   connection-manifest.json  0600: addresses and key REFERENCES (names in keys.env), never a key value; schema in MANIFEST.md;
-#                     the desktop app imports it (Apps > Import suite connections)
-#   model.env         0600, optional: the model the suites call; the desktop app writes it on manifest import (env_dir)
+#                     the desktop app imports it (Apps > Import suite connections: choose it and keys.env)
+#   model.env         0600, optional: the model the suites call; written by you (the manifest names no place to write)
 # Nothing secret is printed. Running `up` again is safe: existing secrets, keys and seeded records are kept, never replaced.
 # keys.env is the ONLY source of this installation's settings and secrets: every name it holds (and every variable the compose
 # files read) is removed from this script's environment before Docker sees it, so an exported AGENTIC_OS_CONTROL_TOKEN or LAGO_API_KEY
@@ -340,7 +340,7 @@ case "$cmd" in
     check_private_file "$keys"; check_private_file "$state/connection-manifest.json"
     say "done in $(( $(date +%s) - t0 )) s. Keys: $keys (0600)"
     say "Connection manifest: $(cd "$state" && pwd -P)/connection-manifest.json"
-    say "Next: import it in the desktop: Apps › Import suite connections, and choose that file"
+    say "Next: import it in the desktop: Apps › Import suite connections, and choose that file and keys.env next to it"
     [ "$vrc" = 0 ] || die "not every service is ready (see the lines above; Postiz needs its API key by hand, README \"Not included\")"
     ;;
   status)

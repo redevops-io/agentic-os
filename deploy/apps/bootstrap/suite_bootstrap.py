@@ -702,8 +702,9 @@ SUITE_READS = {   # one read-only capability per suite that reads a core, invoke
 }
 
 
-#: core -> (provider of agentic_os/app_connections.py, its setup-card fields). A secret field is {"ref": NAME}: the NAME line of keys.env
-#: (secrets.path), never the value; plain fields are values. Cores with no provider there (metabase, changedetection) have no connection.
+#: core -> (provider of agentic_os/app_connections.py, its setup-card fields). A secret field is {"ref": NAME}: the NAME line of keys.env,
+#: never the value. A non-secret identifier (Chatwoot account_id, Umami website_id, a user name) is a plain field holding its value,
+#: never a ref. Cores with no provider there (metabase, changedetection) have no connection.
 CONNECTIONS = {
     "twenty": ("twenty", {"api_key": {"ref": "TWENTY_API_KEY"}}),
     "erpnext": ("erpnext", {"api_key": {"ref": "ERPNEXT_API_KEY"}, "api_secret": {"ref": "ERPNEXT_API_SECRET"}}),
@@ -815,7 +816,6 @@ def verify() -> int:
     write_private(MANIFEST, {
         "schema": "aos.suite-manifest/v1",
         "suite": "community",
-        "env_dir": host_state,
         "services": services,
         "secrets": {"store": "file", "path": f"{host_state}/keys.env", "format": "dotenv", "mode": "0600"},
         "generated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

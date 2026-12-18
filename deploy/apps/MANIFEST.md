@@ -2,19 +2,39 @@
 
 `./suite.sh up` and `./suite.sh verify` write `connection-manifest.json` after every core is healthy and its key has passed
 an authenticated read. It tells another program where each system of this installation is and how to authenticate to
-it; the desktop app imports it (`config import_manifest`).
+it.
 
 **It never holds a secret value.** A secret field is a reference, `{"ref": "NAME"}`: the `NAME=` line of the keys
-file named in `secrets.path`. Importing the manifest therefore leaves no app key in the manifest file. The keys stay in
-`keys.env` (0600), which the running stack needs as its compose `--env-file`.
+file. The keys stay in `keys.env` (0600), which the running stack needs as its compose `--env-file`.
+
+## Importing it in the desktop app
+
+1. Open **Apps › Import suite connections**.
+2. In the file chooser, pick `connection-manifest.json` and `keys.env`. Both are in the state folder that `up` printed.
+3. The app reads the **contents** of the two files you chose. It never receives or follows a path: not `secrets.path`,
+   not `compose_file`, not any other path in the manifest.
+4. Every reference resolves from the `keys.env` you chose. A reference whose name has no line there, or an empty line,
+   is not imported.
+
+The manifest names no place for a program to write. The importer decides where it stores the connections. The
+manifest has no `env_dir`, and an importer ignores one if an older manifest still carries it.
+
+## Which fields are secrets
+
+Only these fields name a secret, and they hold the name of a `keys.env` line, never its value:
+- `ref`: in `connection.fields`, a secret field is the object `{"ref": "NAME"}`. In `auth`, `ref` holds a bare `NAME`.
+- `key_ref`, `secret_ref` and `user_ref`, in `auth`, each hold a bare `NAME`.
+
+Every other field is a plain value and is not a secret. That includes the non-secret identifiers a connection needs:
+Chatwoot `account_id`, Umami `website_id`, the Listmonk `api_user` and the Umami `username`. These are never written as refs.
 
 **The reference format.**
-- A reference is a JSON object `{"ref": "NAME"}` inside `connection.fields`. Inside `auth`, it is a field whose name ends
-  in `ref` (`ref`, `key_ref`, `secret_ref`, `user_ref`) and whose value is a `NAME`.
-- `NAME` matches `[A-Z][A-Z0-9_]*`. It resolves to the value of the last `NAME=` line of the file in `secrets.path`.
-- `secrets` is `{"store": "file", "format": "dotenv", "mode": "0600", "path": <absolute path>}`. A reader resolves a
-  reference only from such a file: a regular file owned by the user, not a link, mode 0600. It refuses any other
-  `store` or `format`.
+- A reference is a JSON object `{"ref": "NAME"}` inside `connection.fields`. Inside `auth`, it is one of the fields
+  `ref`, `key_ref`, `secret_ref` or `user_ref`, and its value is a `NAME`.
+- `NAME` matches `[A-Z][A-Z0-9_]*`. It resolves to the value of the last `NAME=` line of the keys file the person chose.
+- `secrets` is `{"store": "file", "format": "dotenv", "mode": "0600", "path": <absolute path>}`. It says what kind of
+  file the references resolve from. `path` only tells the person where `up` wrote it. The desktop importer never
+  opens it. A reader refuses any other `store` or `format`.
 - **Every reference the manifest holds resolves to a non-empty value.** If a key line is empty (not created yet, or
   deleted by hand), the service loses its references and its `connection`. `missing_keys` lists the names, `status`
   says `keys missing in keys.env: ...`, and `suite.sh verify` exits non-zero.
@@ -27,8 +47,9 @@ A reference names a line of the keys file and never holds a value:
 
 `NAME` matches `[A-Z][A-Z0-9_]*`. To resolve a reference, a reader does the following:
 1. It accepts only `secrets.store == "file"` and `secrets.format == "dotenv"`.
-2. It opens `secrets.path` only if that path is a regular file, not a symbolic link, owned by the reading user and with
-   mode 0600.
+2. It reads the keys file the person chose, as contents, never from a path the manifest names. A command-line reader
+   that opens a file itself opens it only if it is a regular file, not a symbolic link, owned by the reading user and
+   with mode 0600.
 3. It takes the value of the last `NAME=` line. The value is the rest of the line, with no quoting and no expansion.
 
 Every reference in a manifest that `suite.sh` writes resolves to a non-empty value. When a line is still empty (for
@@ -49,7 +70,7 @@ mode 0700.
 | `connection-manifest.json` | 0600 | suite.sh | the manifest below; `up` prints its absolute path |
 | `keys.env` | 0600 | suite.sh | `NAME=value` lines (dotenv: no quotes, no `export`), every generated secret and API key; the compose `--env-file` |
 | `seed.json` | 0600 | suite.sh | the ids of the seeded records (the same as each core's `tenant` below) |
-| `model.env` | 0600 | the desktop app (or you) | the model the suites call; see "The model" |
+| `model.env` | 0600 | you | the model the suites call; see "The model" |
 
 ## `connection-manifest.json`
 
@@ -57,7 +78,6 @@ mode 0700.
 {
   "schema": "aos.suite-manifest/v1",
   "suite": "community",
-  "env_dir": "/abs/path/deploy/apps/.suite/rails-suite",
   "secrets": {"store": "file", "path": "/abs/path/deploy/apps/.suite/rails-suite/keys.env", "format": "dotenv", "mode": "0600"},
   "services": [
     {"id": "lago", "label": "Lago", "url": "http://127.0.0.1:3020", "kind": "core",
@@ -144,9 +164,8 @@ Notes on the fields:
 Every suite reads the model from two env files, in this order (a later file wins):
 
 1. `deploy/apps/model.defaults.env`: an OpenAI-compatible server on the Docker host, no key.
-2. `<env_dir>/model.env`, if it exists.
+2. `model.env` in the state folder, next to `keys.env`, if it exists.
 
-The desktop app writes `model.env` into `env_dir` when it imports the manifest, and rewrites it on every model change.
-Run `./suite.sh up` (or `docker compose ... up -d`) afterwards, so the suites restart with it. Names:
+You write `model.env` yourself (mode 0600). The manifest names no folder for a program to write into. Run `./suite.sh up` (or `docker compose ... up -d`) afterwards, so the suites restart with it. Names:
 `REDEVOPS_LLM_BASE_URL`, `REDEVOPS_LLM_MODEL`, `REDEVOPS_LLM_API_KEY`, `REDEVOPS_LLM_ALLOW_EXTERNAL` and
 `REDEVOPS_LLM_MAX_CLASSIFICATION`: the canonical names only, no `OPENAI_*` or other alias. No suite sets a model name in `environment:`, which would override the file.

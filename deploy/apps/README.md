@@ -123,8 +123,9 @@ cd agentic-os/deploy/apps
    invented, and every e-mail address is under `.example`.
 6. It runs one authenticated read per system and per suite, and writes the connection manifest. It prints the
    manifest's absolute path and the next step: in the desktop app, open **Apps › Import suite connections** and choose
-   that file. The script writes nothing into the desktop app's own folders. The full desktop app also looks for the manifest
-   in the suite's default state folder (`deploy/apps/.suite/<project>/`).
+   that file and the `keys.env` next to it. The app reads the contents of the two files you chose, never a path, and
+   resolves every key reference from that `keys.env` (see `MANIFEST.md`). The script writes nothing into the desktop
+   app's own folders.
 
 Run `./suite.sh up` again at any time: it keeps the keys and the seeded records and creates nothing twice.
 
@@ -162,7 +163,7 @@ variables, never their values. To change a setting, edit the keys file.
 | `.suite/<project>/keys.env` | 0600 | every setting, generated secret and API key of this installation; it is the `--env-file` of compose |
 | `.suite/<project>/connection-manifest.json` | 0600 | each system's address, how it authenticates and the **name** of its key in `keys.env` (never a value), and the ids of the seeded tenant; the desktop app imports it; schema `aos.suite-manifest/v1` in [MANIFEST.md](MANIFEST.md) |
 | `.suite/<project>/seed.json` | 0600 | the ids of the seeded records |
-| `.suite/<project>/model.env` | 0600 | the model the suites call; written by the desktop app or by you (see "Model endpoint") |
+| `.suite/<project>/model.env` | 0600 | the model the suites call; written by you (see "Model endpoint") |
 | `.suite/<project>/profiles`, `lago_overdue.txt`, `.rails-suite-state` | 0600 | the profiles last started, the seeded overdue invoice's dates, and the mark that lets `reset` delete the folder |
 
 `.suite/` is ignored by git. Keep the keys file private, and back it up together with the volumes. A database keeps
@@ -197,11 +198,9 @@ The suites call an OpenAI-compatible `/v1` endpoint: your own vLLM, Ollama or LM
 read it from `.suite/<project>/model.env`, after the defaults in `model.defaults.env`, which point at a server on the
 Docker host with no key.
 
-- **With the desktop app:** open **Apps › Import suite connections** and choose the file `up` printed,
-  `.suite/<project>/connection-manifest.json`. The app connects the systems and writes
-  `model.env` for the model you choose, and writes it again when you change the model.
-- **Without the desktop app:** write `model.env` yourself (mode 0600) with `REDEVOPS_LLM_BASE_URL`,
-  `REDEVOPS_LLM_MODEL` and, if the provider needs one, `REDEVOPS_LLM_API_KEY`.
+Write `model.env` yourself (mode 0600), next to `keys.env`, with `REDEVOPS_LLM_BASE_URL`, `REDEVOPS_LLM_MODEL` and,
+if the provider needs one, `REDEVOPS_LLM_API_KEY`. The connection manifest names no folder for a program to write into,
+so importing it in the desktop app does not write `model.env`.
 
 Then run `./suite.sh up`, so the suites restart with it. The seeding and the reads above do not need a model.
 

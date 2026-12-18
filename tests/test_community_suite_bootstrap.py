@@ -114,7 +114,8 @@ def test_the_manifest_names_keys_and_never_holds_a_value(boot, capsys, monkeypat
     text = manifest.read_text()
     assert "sekret" not in text and "sekret" not in capsys.readouterr().out
     doc = json.loads(text)
-    assert doc["schema"] == "aos.suite-manifest/v1" and doc["suite"] == "community" and doc["env_dir"] == str(state)
+    assert doc["schema"] == "aos.suite-manifest/v1" and doc["suite"] == "community"
+    assert "env_dir" not in doc                                        # the importer chooses where it writes, never the manifest
     assert doc["secrets"] == {"store": "file", "path": f"{state}/keys.env", "format": "dotenv", "mode": "0600"}
     by_id = {s["id"]: s for s in doc["services"]}
     lago = by_id["lago"]
@@ -151,6 +152,28 @@ def test_a_core_without_its_key_yet_gets_no_connection(boot, monkeypatch):
     mod, _ = boot
     assert mod.connection("twenty", "http://127.0.0.1:3010") is None
     assert mod.connection("lago", "http://127.0.0.1:3020")["fields"]["api_key"] == {"ref": "LAGO_API_KEY"}
+
+
+def test_non_secret_identifiers_are_plain_fields_and_only_the_four_ref_fields_name_secrets(boot, monkeypatch):
+    """Chatwoot account_id and Umami website_id are identifiers, not secrets: plain values, never refs. A secret is named only by
+    `ref` (in connection.fields, as {"ref": NAME}) or by auth's key_ref / secret_ref / user_ref / ref."""
+    mod, _ = boot
+    monkeypatch.setattr(mod, "K", {"CHATWOOT_API_TOKEN": "sekret-cw", "CHATWOOT_ACCOUNT_ID": "1", "UMAMI_ADMIN_USER": "admin",
+                                   "UMAMI_ADMIN_PASS": "sekret-um", "UMAMI_WEBSITE_ID": "0b4f6a52-0000-4000-8000-000000000001"})
+    cw = mod.connection("chatwoot", "http://127.0.0.1:3003")["fields"]
+    um = mod.connection("umami", "http://127.0.0.1:3006")["fields"]
+    assert cw["account_id"] == "1" and cw["api_token"] == {"ref": "CHATWOOT_API_TOKEN"}
+    assert um["website_id"] == "0b4f6a52-0000-4000-8000-000000000001" and um["username"] == "admin"
+    assert um["password"] == {"ref": "UMAMI_ADMIN_PASS"}
+    assert mod.REF_FIELDS == ("ref", "key_ref", "secret_ref", "user_ref")
+    for _provider, spec in mod.CONNECTIONS.values():
+        for field, v in spec.items():
+            assert not isinstance(v, dict) or set(v) == {"ref"}, field
+    for core in mod.CORES:
+        auth = mod.CORES[core][5]
+        assert not [k for k in auth if k.endswith("ref") and k not in mod.REF_FIELDS], core
+    doc = (APPS / "MANIFEST.md").read_text(encoding="utf-8")
+    assert '"env_dir"' not in doc and "Import suite connections" in doc and "keys.env" in doc
 
 
 def test_the_manifest_schema_is_documented():
