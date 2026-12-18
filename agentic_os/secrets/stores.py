@@ -46,6 +46,11 @@ class SecretDeletedError(SecretAccessError):
     Not an absence: the value can be restored (``vault kv undelete``), and a create-only write over it is refused."""
 
 
+class SecretLockUnavailableError(SecretAccessError):
+    """A conditional write (``put_if``) could not take the secret's lock file in time (another writer holds it). Nothing
+    was written; retrying later is safe."""
+
+
 class SecretStoreConfigError(SecretAccessError):
     """The store is not set up the way a conditional write needs: the store root does not exist (an unmounted volume, a
     mistyped path), or the Vault mount is not KV v2."""
@@ -64,7 +69,8 @@ def _absent_or_unsafe(target: str) -> os.stat_result:
 
 def _held_lock(path: str, timeout: float) -> Any:
     """The entered exclusive lock on ``path`` (a lock file, opened without following a symlink), or
-    :class:`SecretAccessError` when it cannot be taken in ``timeout`` seconds. The caller must ``__exit__`` it."""
+    :class:`SecretLockUnavailableError` when it cannot be taken in ``timeout`` seconds. The caller must ``__exit__``
+    it."""
     from .._platform import locks  # noqa: PLC0415
     cm: Any = None
     try:
@@ -73,7 +79,7 @@ def _held_lock(path: str, timeout: float) -> Any:
     except (locks.LockTimeout, locks.LockUnavailable, OSError):
         cm = None
     if cm is None:
-        raise SecretAccessError("the secret's lock file could not be locked")
+        raise SecretLockUnavailableError("the secret's lock file could not be locked")
     return cm
 
 

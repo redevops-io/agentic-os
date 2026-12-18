@@ -1716,8 +1716,9 @@ def test_put_if_waits_for_its_lock_and_refuses_when_it_cannot_take_it(tmp_path):
     store.put_if(namespace="ns", path="p", value=b"1", expected=None)
     _, token = store.read_versioned(ref)
     lock = str(tmp_path / "ns" / "p.enc.lock")
+    from agentic_os.secrets.stores import SecretLockUnavailableError
     with locks.file_lock(lock):
-        with pytest.raises(SecretAccessError) as e:
+        with pytest.raises(SecretLockUnavailableError) as e:
             store.put_if(namespace="ns", path="p", value=b"2", expected=token, timeout=0.2)
         assert not isinstance(e.value, SecretWriteConflictError)
     assert store.read_versioned(ref)[0] == b"1"
@@ -1742,7 +1743,7 @@ def test_the_keyring_passes_its_lock_timeout_to_put_if(tmp_path):
         with pytest.raises(SealingError) as e:
             rotate(kr)
         assert _time.monotonic() - t0 < 5
-    assert e.value.reason == Reason.WRITE_FAILED and kr.status().generation == 1
+    assert e.value.reason == Reason.LOCK_UNAVAILABLE and kr.status().generation == 1
 
 
 # ── round 3: what an error path exposes ──────────────────────────────────────────────────────────────
@@ -1824,3 +1825,73 @@ def test_a_native_write_over_a_newer_generation_is_refused_and_writes_nothing(tm
     with pytest.raises(SealingError) as e:
         kr._save(competing)
     assert e.value.reason == Reason.ROTATION_CONFLICT and target.read_bytes() == before
+
+
+
+_HOLDER = textwrap.dedent(r'''
+    import os, sys, time
+    sys.path.insert(0, os.environ["SEAL_TEST_REPO"])
+    from agentic_os._platform import locks
+    lock, ready = sys.argv[1:3]
+    with locks.file_lock(lock):
+        open(ready, "w").close()
+        time.sleep(60)                                  # killed by the test once it has seen the refusal
+''')
+
+
+def test_contention_on_the_encrypted_store_lock_is_lock_unavailable(tmp_path):
+    """Two holders of the native ``.enc.lock``: another process holds it, so the keyring's write is lock_unavailable
+    (hold and retry), never write_failed, and nothing is written. Once the holder is gone the same rotation succeeds."""
+    import time as _time
+    root = tmp_path / "store"
+    root.mkdir()
+    kr = SealKeyring.from_secret_store(EncryptedFileSecretStore(str(root), key=b"m" * 32), clock=Clock(),
+                                       principal_verifier=ISSUER, lock_timeout=0.3)
+    kr.initialise(create_if_missing=True)
+    kr._clock.t += timedelta(days=1)
+    lock = str(root / sealing.DEFAULT_NAMESPACE / (sealing.DEFAULT_PATH + ".enc.lock"))
+    script, ready = tmp_path / "holder.py", tmp_path / "ready"
+    script.write_text(_HOLDER)
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path), "LANG": "C.UTF-8",
+           "SEAL_TEST_REPO": _REPO}
+    holder = subprocess.Popen([sys.executable, str(script), lock, str(ready)], env=env, cwd=str(tmp_path))
+    try:
+        deadline = _time.time() + 30
+        while not ready.exists() and _time.time() < deadline:
+            _time.sleep(0.01)
+        assert ready.exists()
+        with pytest.raises(SealingError) as e:
+            rotate(kr)
+        assert e.value.reason == Reason.LOCK_UNAVAILABLE and kr.status().generation == 1
+    finally:
+        holder.kill()
+        holder.wait(timeout=30)
+    assert rotate(kr).generation == 2
+
+
+def test_a_rotation_landing_while_sealing_is_not_a_clock_error():
+    """The keyring is read before the clock: a rotation by another writer that lands just before the read makes a key
+    created before the clock reading this seal then takes, so the seal succeeds with the new key."""
+    class Ticking:
+        def __init__(self):
+            self.t = T0
+
+        def __call__(self):
+            self.t += timedelta(seconds=1)
+            return self.t
+
+    clock = Ticking()
+    kr, store, _ = ready(clock=clock)
+    other, _, _ = make(store=FakeStore(store.backing), clock=clock)
+    other._storage.location = "another-process:" + other._storage.location
+    orig = kr._storage.load
+    fired = []
+
+    def load_after_a_rotation():
+        if not fired:
+            fired.append(1)
+            other.rotate(principal=operator(), expected_kid=other.status().current_kid)
+        return orig()
+    kr._storage.load = load_after_a_rotation
+    s = kr.seal(D_RETAIL, PAYLOAD)
+    assert fired and s.kid == kr.status().current_kid and kr.verify(D_RETAIL, PAYLOAD, s, clock()).ok is True

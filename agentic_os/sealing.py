@@ -425,21 +425,26 @@ class SecretStoreKeyringStorage:
         if want < 0:
             raise KeyringConflict("not a keyring record")
         if self.native_conditional_write:
-            from .secrets.stores import SecretWriteConflictError  # noqa: PLC0415
+            from .secrets.stores import SecretLockUnavailableError, SecretWriteConflictError  # noqa: PLC0415
             gen, token = self._read_versioned()
             if gen != want:
                 raise KeyringConflict("the stored keyring is not the one this write replaces")
             conflict = False
+            busy = False
             failure: Optional[Exception] = None
             try:
                 self._store.put_if(namespace=self._namespace, path=self._path, value=blob,
                                    expected=token if want else None, timeout=self._timeout)
             except SecretWriteConflictError:
                 conflict = True
+            except SecretLockUnavailableError:
+                busy = True
             except Exception as e:  # noqa: BLE001 — typed, never echoed; a plain failure becomes write_failed
                 failure = _store_error(e)
             if conflict:
                 raise KeyringConflict("the stored keyring changed during the write")
+            if busy:
+                raise SealingError(Reason.LOCK_UNAVAILABLE, "another writer holds the secret store's lock file")
             if failure is not None:
                 raise failure
             return
@@ -900,8 +905,8 @@ class SealKeyring:
         if body is None:
             raise SealingError(Reason.INVALID_PAYLOAD, "the payload must be bytes or a JSON-stable mapping "
                                                        "(str keys, lists, str/int/finite float/bool/None)")
-        now = self._now()
-        cur = self._load().current
+        cur = self._load().current                 # the keyring first, then the clock: a rotation that lands in
+        now = self._now()                          # between cannot make now earlier than the current key
         if cur.material is None:           # excluded by _parse; checked again so no build flag can drop it
             raise SealingError(Reason.KEYRING_CORRUPT, "the current key holds no material; refusing")
         if now < cur.created_at:
