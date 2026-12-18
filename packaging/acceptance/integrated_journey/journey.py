@@ -240,7 +240,9 @@ class Journey:
             raise StepFailed(str(e), e.facts) from None
         self.ctx["manifest"] = s.manifest
         self.doc["suite"] = {"project": project, "docker": docker, **facts}
-        return f"{facts['bootstrap']} started {len(facts.get('services', []))} services in {facts['bootstrap_seconds']} s", facts
+        what = (f"{len(facts['core_status'])} cores ({', '.join(f'{k} {v}' for k, v in sorted(facts['core_status'].items()))})" if facts.get("core_status")
+                else f"{len(facts.get('services', []))} services")
+        return f"{facts['bootstrap']} started {what} in {facts['bootstrap_seconds']} s", facts
 
     def s_suite_tenant(self):
         m = self.ctx["manifest"]
