@@ -1,0 +1,61 @@
+# The public community suite images: ONE image per domain suite (agentic_os/suites.py), each serving the suite's canonical apps as one surface
+# (apps/_suite-server/serve.py: /m/<app>/{capabilities,invoke}, /suite, /health). Built only from this repository and public dependencies:
+# the kernel is installed from this checkout (not from a git tag), and only the apps of the chosen suite are copied into the image.
+#   docker build -f Dockerfile.suite --build-arg SUITE=revenue -t rails-suite-revenue .
+#   docker run --rm -p 127.0.0.1:8301:8300 -e AGENTIC_OS_PROFILE=development -e AGENTIC_OS_PERMISSIONS=off rails-suite-revenue
+# SUITE is one of: revenue, intelligence, finance, customer-success, content, security-compliance. The published images are
+# ghcr.io/redevops-io/rails-suite-<SUITE> (.github/workflows/oci-suite-release.yml); deploy/apps/compose.yml runs them next to their cores.
+# Base pinned by the index digest (python 3.12.16-slim-trixie, multi-arch: linux/amd64 + linux/arm64), the same pin as Dockerfile and Dockerfile.projects.
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS kernel
+WORKDIR /app
+ARG SOURCE_DATE_EPOCH
+# Only what the wheel build needs (the same set as Dockerfile): a local .env, key or evidence file in the checkout cannot land in a layer.
+COPY pyproject.toml README.md modules.yaml hatch_build.py LICENSE LICENSE-COMMONS-CLAUSE LICENSE.md LICENSING.md ./
+COPY agentic_os ./agentic_os
+COPY deploy/assets ./deploy/assets
+# git only to resolve the public git-pinned dependencies (runtime-contracts, discovery-runtime, knowledge-frontier); purged in the same layer.
+# AGENTIC_OS_SKIP_UI_FETCH=1: the suite serves no Projects UI. The apps' own runtime needs beyond the kernel: fastapi/uvicorn/httpx/pyyaml.
+RUN apt-get update && apt-get install -y --no-install-recommends git \
+ && AGENTIC_OS_SKIP_UI_FETCH=1 PIP_NO_CACHE_DIR=1 pip install --no-cache-dir . "uvicorn[standard]>=0.29" \
+ && apt-get purge -y git && apt-get autoremove -y \
+ && rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache
+
+# Select the suite's apps in a throwaway stage, so the final image never carries another suite's app (or apps/video-ad, which is in no suite).
+FROM kernel AS select
+ARG SUITE=revenue
+COPY apps /src/apps
+RUN python - <<'PY'
+import os, shutil, sys
+from pathlib import Path
+from agentic_os.suites import DOMAIN_SUITES
+suite = os.environ.get("SUITE") or "revenue"
+by_name = {s.name: s for s in DOMAIN_SUITES}
+if suite not in by_name:
+    sys.exit(f"unknown SUITE {suite!r}; one of {sorted(by_name)}")
+src, out = Path("/src/apps"), Path("/out/apps")
+skip = shutil.ignore_patterns("test_*.py", "conftest.py", "__pycache__", "*.pyc", "Dockerfile*", ".env", ".env.*", "UI_AUDIT_*.md",
+                              "seed.py", "seed.rb", "seed_*.py", "results", "evidence")
+for app in ("_suite-server", *by_name[suite].apps):
+    shutil.copytree(src / app, out / app, ignore=skip)
+(out / "SUITE").write_text(suite + "\n")
+print("suite", suite, "apps", sorted(p.name for p in out.iterdir() if p.is_dir()))
+PY
+
+FROM kernel
+ARG SUITE=revenue
+COPY --from=select /out/apps /app/apps
+# Run unprivileged; state lives under /data (a named volume in deploy/apps/compose.yml).
+RUN groupadd --system --gid 10001 app \
+ && useradd --system --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin app \
+ && mkdir -p /data && chown app:app /data
+# A shipped image is a packaged deployment: it refuses to start until AGENTIC_OS_PROFILE is set (agentic_os/mission/profile.py), and the app
+# gates refuse an UNSET AGENTIC_OS_PERMISSIONS (1 = basic permissions after `agentic-os permissions init`, off = deliberately ungated).
+ENV AGENTIC_OS_PACKAGED=1 AGENTIC_OS_REQUIRE_PERMISSIONS_SETTING=1 AGENTIC_OS_CONTAINER=1 \
+    PYTHONPATH=/app/apps PORT=8300 HOST=0.0.0.0 SUITE=${SUITE} HOME=/home/app
+LABEL org.opencontainers.image.title="rails-suite-${SUITE}" \
+      org.opencontainers.image.description="rAIls community suite ${SUITE}: the suite's canonical apps served as one surface"
+USER 10001:10001
+EXPOSE 8300
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD ["python", "-c", "import os,urllib.request as u; u.urlopen('http://127.0.0.1:%s%s/health' % (os.environ.get('PORT','8300'), os.environ.get('SUITE_BASE','').rstrip('/')), timeout=3)"]
+CMD ["python", "/app/apps/_suite-server/serve.py"]
