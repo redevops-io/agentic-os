@@ -92,7 +92,9 @@ def _changes(apps):
 ELSEWHERE = {"economics.request_payment_correction": "tests/test_payment_correction.py",
              "social.request_post": "tests/test_agent_gateway_media.py", "media.request_generate": "tests/test_agent_gateway_media.py",
              "market.request_watch": "tests/test_agent_gateway_market.py", "market.request_change_plan": "tests/test_agent_gateway_market.py",
-             "apps.request_install": "tests/test_app_definitions.py"}
+             "apps.request_install": "tests/test_app_definitions.py",
+             "support.request_outreach": "tests/test_workflow_templates.py", "crm.request_note": "tests/test_workflow_templates.py",
+             "crm.request_task": "tests/test_workflow_templates.py", "workflows.request_steps": "tests/test_workflow_templates.py"}
 
 
 def test_every_action_is_held_to_the_approval_guarantees_somewhere():

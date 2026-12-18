@@ -30,7 +30,7 @@ WRITES = "writes"
 #: what a tenant credential needs among its tenant's policy_refs: the same permissions the decision routes require
 WRITE_PERMISSION, PRODUCT_PERMISSION = "writes:decide", "projects:write"
 _APPS = {"erpnext": "ERPNext", "chatwoot": "Support (Chatwoot)", "twenty": "CRM (Twenty)", "postiz": "Social (Postiz)",
-         "vibexgen": "VibeXGen", "market-radar": "Market Radar", "apps": "Applications"}
+         "vibexgen": "VibeXGen", "market-radar": "Market Radar", "apps": "Applications", "workflows": "Workflows"}
 _PUBLIC_URL = {"erpnext": "ERPNEXT_PUBLIC_URL", "chatwoot": "CHATWOOT_PUBLIC_URL", "twenty": "TWENTY_PUBLIC_URL"}
 
 
@@ -235,7 +235,7 @@ class ApprovalCenter:
         else:
             explained = bool((v.get("evidence") or {}).get("show"))
             for key, value in inputs.items():
-                if action == "apps.request_install" and key == "definition" and explained:
+                if (action, key) in (("apps.request_install", "definition"), ("workflows.request_steps", "steps")) and explained:
                     # the explanation below is the card; the definition itself, exactly as it will be installed, folds under it
                     card.technical = json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False)
                 elif key == "items" and isinstance(value, list):

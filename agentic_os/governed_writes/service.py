@@ -104,7 +104,9 @@ class GovernedWrites:
         self.mentions: Optional[Callable[[str, str], List[str]]] = None   # set by whoever can read the tenant's messages
         root = Path(state_dir)
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.writers, self.ttl_s, self.clock = dict(writers), float(ttl_s), clock
+        # a live mapping (``apps.ConnectedWriters``: the apps a person connects while the app runs) is kept, anything else copied
+        self.writers = writers if getattr(writers, "live", False) else dict(writers)
+        self.ttl_s, self.clock = float(ttl_s), clock
         self._single_owner = single_owner                        # a declared single owner can also approve
         self.retention_s = max(0.0, float(retention_s))
         self._lock = threading.RLock()
@@ -123,7 +125,8 @@ class GovernedWrites:
             record TEXT, read_back TEXT, note TEXT, executed INTEGER, verified INTEGER, finished REAL,
             UNIQUE(tenant, requester, idem))""")
         columns = {r["name"] for r in self._db.execute("PRAGMA table_info(requests)").fetchall()}
-        for column, kind in (("evidence", "TEXT"), ("attested", "TEXT"), ("heartbeat", "REAL")):   # added after the first release
+        for column, kind in (("evidence", "TEXT"), ("attested", "TEXT"), ("heartbeat", "REAL"),   # added after the first release
+                             ("proposer", "TEXT")):
             if column not in columns:
                 self._db.execute(f"ALTER TABLE requests ADD COLUMN {column} {kind}")
         self._db.execute("""CREATE TABLE IF NOT EXISTS refusals(
@@ -316,7 +319,10 @@ class GovernedWrites:
         return run
 
     # ── proposing ────────────────────────────────────────────────────────────────
-    def request(self, *, tenant: str, requester: str, action: str, inputs: Mapping[str, Any], idempotency_key: str) -> Dict[str, Any]:
+    def request(self, *, tenant: str, requester: str, action: str, inputs: Mapping[str, Any], idempotency_key: str,
+                on_behalf_of: str = "") -> Dict[str, Any]:
+        """``on_behalf_of``: the PERSON who proposed this through an agent acting for them (a workflow run they launched). Named, it is
+        part of what is approved, and that person cannot decide the request either (separation of duties), whoever else may."""
         spec = ACTIONS.get(action)
         if spec is None:
             raise WriteError("not_found", "unknown action")
@@ -335,7 +341,8 @@ class GovernedWrites:
         allowed = self.authorization(action, requester=requester, tenant=tenant, inputs=args)
         if allowed.denied:                                       # nothing is created for something that cannot be done
             raise WriteError("denied", allowed.error)
-        intent = hashlib.sha256(canonical({"action": action, "inputs": args})).hexdigest()
+        proposer = str(on_behalf_of or "").strip()[:200]
+        intent = hashlib.sha256(canonical({"action": action, "inputs": args, **({"proposer": proposer} if proposer else {})})).hexdigest()
         with self._lock:
             old = self._db.execute("SELECT * FROM requests WHERE tenant=? AND requester=? AND idem=?",
                                    (tenant, requester, idempotency_key)).fetchone()
@@ -369,20 +376,22 @@ class GovernedWrites:
             if not parked or mission.id in self._ran:
                 raise WriteError("unavailable", "the approval gate did not open, so nothing was requested")
             digest = hashlib.sha256(canonical({"request_id": mission.id, "tenant": tenant, "requester": requester,
-                                               "action": action, "inputs": args,
+                                               "action": action, "inputs": args, **({"proposer": proposer} if proposer else {}),
                                                **({"evidence_sha256": hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()}
                                                   if evidence is not None else {})})).hexdigest()
             now = self.clock()
             self._db.execute(
-                "INSERT INTO requests(id,tenant,requester,action,app,idem,digest,intent,inputs,preview,created,expires,state,evidence)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO requests(id,tenant,requester,action,app,idem,digest,intent,inputs,preview,created,expires,state,evidence,proposer)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (mission.id, tenant, requester, action, spec.app, idempotency_key, digest, intent, json.dumps(args),
                  ((evidence or {}).get("summary") or spec.preview(args))[:300], now, now + self.ttl_s, PENDING,
-                 None if evidence is None else json.dumps(evidence)))
+                 None if evidence is None else json.dumps(evidence), proposer or None))
             self._record_listed(mission.id, parked["node_id"])
-        # outside the lock: a covered long action starts a job, and its worker needs the lock to finish
-        self._try_preauthorized(mission.id, tenant=tenant, requester=requester, action=action, args=args, evidence=evidence,
-                                digest=digest)
+        # outside the lock: a covered long action starts a job, and its worker needs the lock to finish. A request a person proposed
+        # (``on_behalf_of``) is decided by another person, never by a standing preauthorization
+        if not proposer:
+            self._try_preauthorized(mission.id, tenant=tenant, requester=requester, action=action, args=args, evidence=evidence,
+                                    digest=digest)
         with self._lock:
             return {**self._view(self._row(mission.id)), "replayed": False}
 
@@ -494,7 +503,7 @@ class GovernedWrites:
     def _view(self, row: sqlite3.Row, *, for_approver: bool = False) -> Dict[str, Any]:
         out = {"request_id": row["id"], "action": row["action"], "app": row["app"], "state": row["state"], "summary": row["preview"],
                "tenant": row["tenant"], "requested_by": row["requester"], "created_at": row["created"], "expires_at": row["expires"],
-               "decided_by": row["approver"] or "",
+               "decided_by": row["approver"] or "", "proposed_by": row["proposer"] or "",
                "executed": None if row["executed"] is None else bool(row["executed"]),
                "verified": bool(row["verified"]), "record": row["record"] or "", "read_back": row["read_back"] or "", "note": row["note"] or ""}
         if row["state"] == PENDING:
@@ -563,6 +572,8 @@ class GovernedWrites:
             row = self._row(request_id)
             from agentic_os.agent_gateway.principals import approval_refusal   # noqa: PLC0415
             refusal = approval_refusal(row["requester"], approver)
+            if not refusal and row["proposer"] and approval_refusal(row["proposer"], approver):
+                refusal = "the person who proposed this cannot decide it: another person must (separation of duties)"
             if refusal:
                 raise WriteError("refused", refusal)
             if current["state"] != PENDING:

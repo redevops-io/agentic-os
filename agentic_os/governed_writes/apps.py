@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import html
 import json
+from collections import abc as _abc
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 from urllib.parse import quote
 
 
@@ -186,6 +187,10 @@ class ChatwootWriter(_Http):
     def _acct(self) -> str:
         return f"/api/v1/accounts/{quote(str(self.account_id), safe='')}"
 
+    def inboxes(self) -> List[dict]:
+        out = self._call("GET", f"{self._acct()}/inboxes")
+        return list((out.get("payload") if isinstance(out, dict) else None) or [])
+
     def list_conversations(self, *, status: str = "open", page: int = 1) -> List[dict]:
         out = self._call("GET", f"{self._acct()}/conversations", params={"status": status, "page": page})
         return list((out.get("data") or {}).get("payload") or [])
@@ -196,6 +201,51 @@ class ChatwootWriter(_Http):
     def messages(self, conversation_id: int) -> List[dict]:
         out = self._call("GET", f"{self._acct()}/conversations/{int(conversation_id)}/messages")
         return list((out.get("payload") if isinstance(out, dict) else out) or [])
+
+    # ── used by the workflow templates (agentic_os/workflows): a contact, its conversations, and one outgoing message ──
+    def find_contacts(self, email: str) -> List[dict]:
+        out = self._call("GET", f"{self._acct()}/contacts/search", params={"q": email})
+        rows = list((out.get("payload") if isinstance(out, dict) else None) or [])
+        return [c for c in rows if str(c.get("email") or "").lower() == email.lower()]
+
+    def contact_conversations(self, contact_id: int) -> List[dict]:
+        out = self._call("GET", f"{self._acct()}/contacts/{int(contact_id)}/conversations")
+        return list((out.get("payload") if isinstance(out, dict) else None) or [])
+
+    def create_contact(self, *, name: str, email: str, inbox_id: int) -> "tuple[int, str]":
+        """A contact in this inbox: (contact id, the source id a conversation in the inbox is opened with)."""
+        out = self._call("POST", f"{self._acct()}/contacts", body={"name": name, "email": email, "inbox_id": int(inbox_id)})
+        payload = (out.get("payload") or {}) if isinstance(out, dict) else {}
+        contact = payload.get("contact") or {}
+        source = str((payload.get("contact_inbox") or {}).get("source_id") or "")
+        if not isinstance(contact.get("id"), int):
+            raise OutcomeUnknown("the application did not say what it created")
+        if not source:
+            source = next((str(ci.get("source_id")) for ci in contact.get("contact_inboxes") or []
+                           if int((ci.get("inbox") or {}).get("id") or 0) == int(inbox_id) and ci.get("source_id")), "")
+        return contact["id"], source
+
+    def contact_inbox_source(self, contact_id: int, inbox_id: int) -> str:
+        out = self._call("POST", f"{self._acct()}/contacts/{int(contact_id)}/contact_inboxes", body={"inbox_id": int(inbox_id)})
+        source = str((out or {}).get("source_id") or "") if isinstance(out, dict) else ""
+        if not source:
+            raise OutcomeUnknown("the application did not say which inbox address it made")
+        return source
+
+    def create_conversation(self, *, inbox_id: int, contact_id: int, source_id: str) -> int:
+        out = self._call("POST", f"{self._acct()}/conversations",
+                         body={"source_id": source_id, "inbox_id": int(inbox_id), "contact_id": int(contact_id), "status": "open"})
+        if not isinstance(out, dict) or not isinstance(out.get("id"), int):
+            raise OutcomeUnknown("the application did not say what it created")
+        return out["id"]
+
+    def send_message(self, conversation_id: int, content: str) -> int:
+        """An OUTGOING message the customer receives. Only the workflow templates call this, after a person approved exactly this text."""
+        out = self._call("POST", f"{self._acct()}/conversations/{int(conversation_id)}/messages",
+                         body={"content": content, "message_type": "outgoing", "private": False})
+        if not isinstance(out, dict) or not isinstance(out.get("id"), int):
+            raise OutcomeUnknown("the application did not say what it created")
+        return out["id"]
 
     def add_private_note(self, conversation_id: int, content: str) -> int:
         """Internal only: ``private`` is always true here, so the customer never sees it. There is no public reply."""
@@ -259,6 +309,36 @@ class TwentyWriter(_Http):
     def create_company(self, name: str, host: str) -> str:
         return self._create("companies", "createCompany", {"name": name, "domainName": {"primaryLinkUrl": host}})
 
+    # ── used by the workflow templates: a note or a task on a person (or a company), and what is already on it ──
+    def notes_of(self, target: str, target_id: str) -> List[dict]:
+        return self._linked_depth("noteTargets", target, target_id, "note")
+
+    def tasks_of(self, target: str, target_id: str) -> List[dict]:
+        return self._linked_depth("taskTargets", target, target_id, "task")
+
+    def _linked_depth(self, kind: str, target: str, target_id: str, inner: str) -> List[dict]:
+        """The notes or tasks linked to one person or company, each with its body (``depth=1``)."""
+        field = {"person": "targetPersonId", "company": "targetCompanyId"}[target]
+        params = {"limit": "60", "depth": "1", "filter": f"{field}[eq]:{self._term(target_id)}"}
+        rows = list((self._call("GET", f"/rest/{kind}", params=params).get("data") or {}).get(kind) or [])
+        return [r.get(inner) or {} for r in rows if isinstance(r.get(inner), dict)]
+
+    def create_note(self, title: str, markdown: str) -> str:
+        return self._create("notes", "createNote", {"title": title, "bodyV2": {"markdown": markdown}})
+
+    def create_task(self, title: str, markdown: str, due_at: str = "") -> str:
+        body: Dict[str, Any] = {"title": title, "bodyV2": {"markdown": markdown}, "status": "TODO"}
+        if due_at:
+            body["dueAt"] = due_at
+        return self._create("tasks", "createTask", body)
+
+    def link(self, kind: str, record_id: str, target: str, target_id: str) -> str:
+        """Link a note or task to a person or company (Twenty's ``noteTargets`` / ``taskTargets``)."""
+        own = {"noteTargets": "noteId", "taskTargets": "taskId"}[kind]
+        field = {"person": "targetPersonId", "company": "targetCompanyId"}[target]
+        result = {"noteTargets": "createNoteTarget", "taskTargets": "createTaskTarget"}[kind]
+        return self._create(kind, result, {own: record_id, field: target_id})
+
     def create_person(self, first: str, last: str, email: str, company_id: str = "") -> str:
         body: Dict[str, Any] = {"name": {"firstName": first, "lastName": last}, "emails": {"primaryEmail": email}}
         if company_id:
@@ -285,5 +365,93 @@ def writers_from_env() -> Dict[str, Any]:
     return out
 
 
+#: the apps a person connects (agentic_os/app_connections.py) that the governed writes can write to
+CONNECTED_APPS = ("erpnext", "chatwoot", "twenty")
+
+
+def writer_from_fields(app: str, fields: Mapping[str, str]) -> Any:
+    """A writer from the fields of an app connection the person made and the app accepted (``AppConnections.fields``), or None.
+    The address rule of the connection applies here too: HTTPS, or plain HTTP to this computer only."""
+    from agentic_os.app_connections import address_problem  # noqa: PLC0415
+    base = str(fields.get("base_url") or "").strip().rstrip("/")
+    if not base or address_problem(base):
+        return None
+    if app == "erpnext" and fields.get("api_key") and fields.get("api_secret"):
+        return ErpnextWriter(base, str(fields["api_key"]), str(fields["api_secret"]))
+    if app == "chatwoot" and fields.get("api_token"):
+        account = str(fields.get("account_id") or "1").strip() or "1"
+        return ChatwootWriter(base, str(fields["api_token"]), account if account.isdigit() else "1")
+    if app == "twenty" and fields.get("api_key"):
+        # a person connected this app and approves every write: it writes, unless the deployment asks for previews explicitly
+        import os  # noqa: PLC0415
+        shadow = os.environ.get("TWENTY_WRITE_SHADOW_MODE", "").strip().lower() in ("1", "true", "yes")
+        return TwentyWriter(base, str(fields["api_key"]), shadow=shadow)
+    return None
+
+
+class ConnectedWriters(_abc.Mapping):
+    """The writers of the governed writes service: what the deployment configured (``static``, from its environment) and, over it, the
+    apps the person connected in the app (``connections()``: an ``AppConnections``, read at the moment of use, never copied).
+
+    ``live`` tells ``GovernedWrites`` to keep this mapping rather than a copy: an app connected, checked again or disconnected while
+    the service runs is what the next proposal, decision and write see. A connection whose stored credential cannot be read counts as
+    not connected (it fails closed: nothing is written through it). Built per use and kept for ``ttl_s`` at most; a change of a
+    connection clears what was kept at once."""
+
+    live = True
+
+    def __init__(self, static: Mapping[str, Any], connections: Callable[[], Any], *, ttl_s: float = 5.0,
+                 clock: Optional[Callable[[], float]] = None) -> None:
+        import threading  # noqa: PLC0415
+        import time  # noqa: PLC0415
+        self._static, self._connections, self._ttl = dict(static), connections, float(ttl_s)
+        self._clock = clock or time.monotonic
+        self._lock, self._kept, self._at, self._listening = threading.Lock(), None, 0.0, None
+
+    def _current(self) -> Dict[str, Any]:
+        with self._lock:
+            if self._kept is not None and self._clock() - self._at < self._ttl:
+                return self._kept
+            out = dict(self._static)
+            conns = None
+            try:
+                conns = self._connections()
+            except Exception:  # noqa: BLE001 - no connections service: what the deployment configured
+                conns = None
+            if conns is not None:
+                if self._listening is not conns and hasattr(conns, "add_listener"):
+                    conns.add_listener(self.forget)
+                    self._listening = conns
+                for app in CONNECTED_APPS:
+                    try:
+                        fields = conns.fields(app) if conns.has(app) else None
+                    except Exception:  # noqa: BLE001 - unreadable is not connected
+                        fields = None
+                    made = writer_from_fields(app, fields) if fields else None
+                    if made is not None:
+                        out[app] = made
+            if any(app in out for app in CONNECTED_APPS):
+                from agentic_os.governed_writes.workflow_actions import AppSet  # noqa: PLC0415 - the grouped request reads this same map
+                out["workflows"] = AppSet(out)
+            self._kept, self._at = out, self._clock()
+            return out
+
+    def forget(self, *_: Any) -> None:
+        with self._lock:
+            self._kept = None
+
+    def __getitem__(self, app: str) -> Any:
+        return self._current()[app]
+
+    def __iter__(self):
+        return iter(self._current())
+
+    def __len__(self) -> int:
+        return len(self._current())
+
+    def __contains__(self, app: object) -> bool:
+        return app in self._current()
+
+
 __all__ = ["NotApplied", "OutcomeUnknown", "NotFound", "ErpnextWriter", "ChatwootWriter", "TwentyWriter", "ERP_DOCTYPES",
-           "writers_from_env"]
+           "writers_from_env", "writer_from_fields", "ConnectedWriters", "CONNECTED_APPS"]
