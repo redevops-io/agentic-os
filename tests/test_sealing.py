@@ -1448,7 +1448,7 @@ def test_a_verify_only_process_builds_with_a_read_only_home_and_writes_fail_type
         clock.step(days=1)
         with pytest.raises(SealingError) as e:
             rotate(kr)
-        assert e.value.reason == Reason.LOCK_UNAVAILABLE
+        assert e.value.reason == Reason.CONFIG_INVALID            # persistent: retrying would never succeed
     finally:
         os.chmod(ro, 0o700)
 
@@ -1495,8 +1495,9 @@ def test_vault_put_if_needs_an_int_version_in_the_write_response():
         with pytest.raises(SecretStoreConfigError):
             store.put_if(namespace="n", path="p", value=b"x", expected=None)
     store, t = _vault()
+    from agentic_os.secrets.stores import SecretUsageError
     for bad in ("０", "３", "01", "-1", "0", " 1", "1 ", 1, "1" * 19):   # only an ASCII positive int
-        with pytest.raises(SecretWriteConflictError):
+        with pytest.raises(SecretUsageError):
             store.put_if(namespace="n", path="p", value=b"x", expected=bad)
     assert t.posts == []
 
@@ -1725,7 +1726,8 @@ def test_put_if_waits_for_its_lock_and_refuses_when_it_cannot_take_it(tmp_path):
     os.unlink(lock)
     (tmp_path / "ns" / "victim").write_text("x")
     os.symlink(tmp_path / "ns" / "victim", lock)                  # a planted symlink is never followed
-    with pytest.raises(SecretAccessError):
+    from agentic_os.secrets.stores import SecretStoreConfigError
+    with pytest.raises(SecretStoreConfigError):
         store.put_if(namespace="ns", path="p", value=b"2", expected=token, timeout=0.2)
     assert (tmp_path / "ns" / "victim").read_text() == "x" and store.read_versioned(ref)[0] == b"1"
 
@@ -1895,3 +1897,302 @@ def test_a_rotation_landing_while_sealing_is_not_a_clock_error():
     kr._storage.load = load_after_a_rotation
     s = kr.seal(D_RETAIL, PAYLOAD)
     assert fired and s.kid == kr.status().current_kid and kr.verify(D_RETAIL, PAYLOAD, s, clock()).ok is True
+
+
+
+# ── follow-ups: a lock that can never be taken is a configuration problem, not contention ─────────────
+
+def _enc_keyring(root, **kw):
+    kr = SealKeyring.from_secret_store(EncryptedFileSecretStore(str(root), key=b"m" * 32), clock=Clock(),
+                                       principal_verifier=ISSUER, lock_timeout=0.3, **kw)
+    kr.initialise(create_if_missing=True)
+    kr._clock.t += timedelta(days=1)
+    return kr
+
+
+def _native_lock(root):
+    return root / sealing.DEFAULT_NAMESPACE / (sealing.DEFAULT_PATH + ".enc.lock")
+
+
+def _no_root():
+    if os.geteuid() == 0:
+        pytest.skip("root ignores modes")
+
+
+def test_a_symlinked_native_lock_is_config_invalid_not_retry(tmp_path):
+    kr = _enc_keyring(tmp_path)
+    lock = _native_lock(tmp_path)
+    if lock.exists():
+        lock.unlink()
+    victim = tmp_path / "victim"
+    victim.write_text("x")
+    os.symlink(victim, lock)
+    with pytest.raises(SealingError) as e:
+        rotate(kr)
+    assert e.value.reason == Reason.CONFIG_INVALID and "lock" in str(e.value)
+    assert victim.read_text() == "x" and kr.status().generation == 1
+
+
+def test_a_read_only_namespace_directory_is_config_invalid_not_retry(tmp_path):
+    _no_root()
+    kr = _enc_keyring(tmp_path)
+    lock = _native_lock(tmp_path)
+    if lock.exists():
+        lock.unlink()
+    ns = tmp_path / sealing.DEFAULT_NAMESPACE
+    os.chmod(ns, 0o500)
+    try:
+        with pytest.raises(SealingError) as e:
+            rotate(kr)
+        assert e.value.reason == Reason.CONFIG_INVALID
+    finally:
+        os.chmod(ns, 0o700)
+    assert kr.status().generation == 1
+
+
+def test_an_unopenable_native_lock_file_is_config_invalid_not_retry(tmp_path):
+    _no_root()
+    kr = _enc_keyring(tmp_path)
+    lock = _native_lock(tmp_path)
+    lock.touch()
+    os.chmod(lock, 0)                                            # EACCES on open
+    try:
+        with pytest.raises(SealingError) as e:
+            rotate(kr)
+        assert e.value.reason == Reason.CONFIG_INVALID
+    finally:
+        os.chmod(lock, 0o600)
+    assert rotate(kr).generation == 2
+
+
+def test_put_if_lock_errors_are_typed_by_cause(tmp_path):
+    from agentic_os._platform import locks
+    from agentic_os.secrets.stores import SecretLockUnavailableError, SecretStoreConfigError
+    store = EncryptedFileSecretStore(str(tmp_path), key=b"m" * 32)
+    store.put_if(namespace="ns", path="p", value=b"1", expected=None)
+    _, token = store.read_versioned(SecretRef(provider="encrypted-file", namespace="ns", path="p"))
+    lock = tmp_path / "ns" / "p.enc.lock"
+    with locks.file_lock(str(lock)):                             # contention: retry later is safe
+        with pytest.raises(SecretLockUnavailableError):
+            store.put_if(namespace="ns", path="p", value=b"2", expected=token, timeout=0.2)
+    lock.unlink()
+    os.symlink(tmp_path / "elsewhere", lock)                     # persistent: never "retry later"
+    with pytest.raises(SecretStoreConfigError) as e:
+        store.put_if(namespace="ns", path="p", value=b"2", expected=token, timeout=0.2)
+    assert not isinstance(e.value, SecretLockUnavailableError)
+    assert store.read_versioned(SecretRef(provider="encrypted-file", namespace="ns", path="p"))[0] == b"1"
+
+
+@pytest.mark.parametrize("raised,typed,reason", [
+    ("unavailable", "SecretStoreConfigError", Reason.CONFIG_INVALID),       # no file lock on this platform: persistent
+    ("eio", "SecretAccessError", Reason.WRITE_FAILED),                      # any other OSError: a failure, not "busy"
+])
+def test_other_lock_failures_are_typed_by_cause(tmp_path, monkeypatch, raised, typed, reason):
+    import errno as _errno
+    from agentic_os._platform import locks
+    from agentic_os.secrets import stores
+    exc = locks.LockUnavailable("no lock") if raised == "unavailable" else OSError(_errno.EIO, "I/O error")
+    store = EncryptedFileSecretStore(str(tmp_path / "enc"), key=b"m" * 32)
+    (tmp_path / "enc").mkdir()
+    kr = SealKeyring.from_secret_store(store, clock=Clock(), lock_timeout=0.2)
+    kr2, fake, _ = make(single_process=False, write_lock_path=str(tmp_path / "w.lock"), lock_timeout=0.2)
+
+    def broken(*a, **kw):
+        raise exc
+    monkeypatch.setattr(locks, "file_lock", broken)
+    with pytest.raises(SecretAccessError) as e:
+        store.put_if(namespace="ns", path="p", value=b"1", expected=None, timeout=0.2)
+    assert type(e.value).__name__ == typed and not isinstance(e.value, stores.SecretLockUnavailableError)
+    for k in (kr, kr2):
+        with pytest.raises(SealingError) as e:
+            k.initialise(create_if_missing=True)
+        assert e.value.reason == reason
+    assert fake.backing == {} and not (tmp_path / "enc" / sealing.DEFAULT_NAMESPACE /
+                                       (sealing.DEFAULT_PATH + ".enc")).exists()
+
+
+def test_a_namespace_directory_that_cannot_be_created_is_a_config_error(tmp_path):
+    _no_root()
+    from agentic_os.secrets.stores import SecretStoreConfigError
+    store = EncryptedFileSecretStore(str(tmp_path), key=b"m" * 32)
+    os.chmod(tmp_path, 0o500)
+    try:
+        with pytest.raises(SecretStoreConfigError):
+            store.put_if(namespace="ns", path="p", value=b"1", expected=None, timeout=0.2)
+    finally:
+        os.chmod(tmp_path, 0o700)
+    assert not (tmp_path / "ns").exists()
+
+
+def test_an_emulated_lock_that_cannot_be_used_is_config_invalid(tmp_path):
+    _no_root()
+    victim = tmp_path / "victim"
+    victim.write_text("x")
+    link = tmp_path / "w.lock"
+    os.symlink(victim, link)
+    kr, _, clock = make(single_process=False, write_lock_path=str(link), lock_timeout=0.2)
+    with pytest.raises(SealingError) as e:
+        kr.initialise(create_if_missing=True)
+    assert e.value.reason == Reason.CONFIG_INVALID and victim.read_text() == "x"
+    ro = tmp_path / "ro"
+    ro.mkdir()
+    os.chmod(ro, 0o500)
+    try:
+        kr2, store2, _ = make(single_process=False, write_lock_path=str(ro / "sub" / "w.lock"), lock_timeout=0.2)
+        with pytest.raises(SealingError) as e:
+            kr2.initialise(create_if_missing=True)
+        assert e.value.reason == Reason.CONFIG_INVALID and store2.backing == {}
+        kr3, store3, _ = make(single_process=False, write_lock_path=str(ro / "w.lock"), lock_timeout=0.2)
+        with pytest.raises(SealingError) as e:
+            kr3.initialise(create_if_missing=True)
+        assert e.value.reason == Reason.CONFIG_INVALID and store3.backing == {}
+    finally:
+        os.chmod(ro, 0o700)
+
+
+def test_initialise_waits_for_another_process_holding_the_native_lock(tmp_path):
+    """A second process holds the native ``.enc.lock`` while the keyring is first created: initialise is
+    lock_unavailable (hold and retry), nothing is created, and the same call succeeds once the holder is gone."""
+    import time as _time
+    root = tmp_path / "store"
+    (root / sealing.DEFAULT_NAMESPACE).mkdir(parents=True)
+    kr = SealKeyring.from_secret_store(EncryptedFileSecretStore(str(root), key=b"m" * 32), clock=Clock(),
+                                       lock_timeout=0.3)
+    script, ready_file = tmp_path / "holder.py", tmp_path / "ready"
+    script.write_text(_HOLDER)
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path), "LANG": "C.UTF-8",
+           "SEAL_TEST_REPO": _REPO}
+    holder = subprocess.Popen([sys.executable, str(script), str(_native_lock(root)), str(ready_file)], env=env,
+                              cwd=str(tmp_path))
+    try:
+        deadline = _time.time() + 30
+        while not ready_file.exists() and _time.time() < deadline:
+            _time.sleep(0.01)
+        assert ready_file.exists()
+        with pytest.raises(SealingError) as e:
+            kr.initialise(create_if_missing=True)
+        assert e.value.reason == Reason.LOCK_UNAVAILABLE
+        assert not (root / sealing.DEFAULT_NAMESPACE / (sealing.DEFAULT_PATH + ".enc")).exists()
+    finally:
+        holder.kill()
+        holder.wait(timeout=30)
+    assert kr.initialise(create_if_missing=True).generation == 1
+
+
+def test_lock_unavailable_is_never_absence_or_conflict():
+    from agentic_os.secrets.stores import (SecretDeletedError, SecretLockUnavailableError, SecretStoreConfigError,
+                                           SecretUsageError)
+    e = SecretLockUnavailableError("busy")
+    assert isinstance(e, SecretAccessError)
+    for other in (SecretNotFoundError, SecretWriteConflictError, SecretDeletedError, SecretStoreConfigError,
+                  SecretUsageError):
+        assert not isinstance(e, other) and not issubclass(other, SecretLockUnavailableError)
+    assert SecretLockUnavailableError.__mro__[1] is SecretAccessError
+    assert sealing._is_absent(e) is False
+
+
+# ── follow-ups: crash leftovers, misuse, non-atomic dev stores ────────────────────────────────────────
+
+def test_a_stale_temp_file_from_a_crash_is_removed_only_when_it_is_old_and_ours(tmp_path):
+    import time as _time
+    kr = _enc_keyring(tmp_path)
+    ns = tmp_path / sealing.DEFAULT_NAMESPACE
+    base = sealing.DEFAULT_PATH + ".enc"
+    old = _time.time() - 3600
+    stale = ns / (base + ".a1b2c3d4.tmp")                       # what a SIGKILL during atomic_write leaves
+    fresh = ns / (base + ".e5f6g7h8.tmp")                       # a writer may be using it right now
+    recent = ns / (base + ".i9j0k1l2.tmp")                      # older than the lock timeout, younger than the floor
+    others = [ns / (base + ".tmp"), ns / ("other.enc.a1b2c3d4.tmp"), ns / (base + ".a1b2c3d4.tmp.keep"),
+              ns / (base + ".a1-b2.tmp"), ns / (base + ".a1-b2c3d.tmp"), ns / (base + ".abc.tmp"),
+              ns / (base + ".Q1W2E3R4.tmp")]
+    for p in [stale, fresh, recent] + others:
+        p.write_bytes(b"partial")
+        os.chmod(p, 0o600)
+    for p in [stale] + others:
+        os.utime(p, (old, old))
+    os.utime(recent, (_time.time() - 30, _time.time() - 30))
+    link = ns / (base + ".deadbeef.tmp")                         # a symlink with the pattern is never followed or removed
+    os.symlink(tmp_path / "keepme", link)
+    (tmp_path / "keepme").write_text("x")
+    os.utime(tmp_path / "keepme", (old, old))
+    os.utime(link, (old, old), follow_symlinks=False)
+    rotate(kr)
+    assert not stale.exists()
+    assert fresh.exists() and recent.exists() and all(p.exists() for p in others) and os.path.islink(link)
+    assert (tmp_path / "keepme").read_text() == "x"
+
+
+def test_a_malformed_vault_expected_token_is_misuse_not_a_conflict():
+    from agentic_os.secrets.stores import SecretUsageError
+    store, t = _vault()
+    for bad in ("０", "01", "-1", "0", " 1", "1" * 19, 1, b"1"):
+        with pytest.raises(SecretUsageError) as e:
+            store.put_if(namespace="n", path="p", value=b"x", expected=bad)
+        assert not isinstance(e.value, SecretWriteConflictError) and isinstance(e.value, ValueError)
+    for bad in (0, -1, "30", float("nan"), float("inf")):
+        with pytest.raises(SecretUsageError):
+            store.put_if(namespace="n", path="p", value=b"x", expected=None, timeout=bad)
+    assert t.posts == []
+
+
+def test_a_non_atomic_dev_store_is_refused_for_sealing(tmp_path):
+    from runtime_contracts.secrets_local.store import FileSecretStore
+    for build in (lambda: SealKeyring.from_secret_store(FileSecretStore(str(tmp_path)), clock=Clock(),
+                                                        allow_development_store=True, single_process=True),
+                  lambda: SecretStoreKeyringStorage(FileSecretStore(str(tmp_path)), allow_development_store=True,
+                                                    single_process=True)):
+        with pytest.raises(SealingConfigError) as e:
+            build()
+        assert e.value.reason == Reason.CONFIG_INVALID and "atomic" in str(e.value)
+    SealKeyring.from_secret_store(WindowsSafeFileSecretStore(str(tmp_path)), clock=Clock(),
+                                  allow_development_store=True, single_process=True)
+
+
+# ── follow-ups: the low mutant gaps from the retail review ────────────────────────────────────────────
+
+@pytest.mark.parametrize("raised,reason", [(sealing.KeyringDeleted("x"), Reason.KEYRING_MISSING),
+                                           (sealing.KeyringMisconfigured("x"), Reason.CONFIG_INVALID)])
+def test_a_store_problem_found_at_write_time_keeps_its_reason(raised, reason):
+    kr, store, clock = ready()
+    clock.step(days=1)
+
+    def save(blob):
+        raise raised
+    kr._storage.save = save
+    with pytest.raises(SealingError) as e:
+        rotate(kr)
+    assert e.value.reason == reason and kr.status().generation == 1
+
+
+def test_save_refuses_a_blob_that_is_not_a_keyring_record():
+    kr, store, _ = ready()
+    before = dict(store.backing)
+    for blob in (b"not json", b"{}", json.dumps({"generation": 0}).encode(), json.dumps({"generation": True}).encode(),
+                 json.dumps({"generation": -3}).encode()):
+        with pytest.raises(sealing.KeyringConflict):
+            kr._storage.save(blob)
+    assert store.backing == before
+    assert sealing._generation_of(json.dumps({"generation": 0}).encode()) == -1
+
+
+def test_a_vault_keyring_removed_between_read_and_write_is_a_conflict():
+    store, t = _vault()
+    kr = SealKeyring.from_secret_store(store, clock=Clock(), principal_verifier=ISSUER)
+    kr.initialise(create_if_missing=True)
+    kr._clock.t += timedelta(days=1)
+
+    def remove(url):
+        t.data.pop(url)                                          # `vault kv metadata delete` between read and write
+    t.before_post = remove
+    with pytest.raises(SealingError) as e:
+        rotate(kr)
+    assert e.value.reason == Reason.ROTATION_CONFLICT
+
+
+def test_an_unexplained_vault_400_on_create_is_write_failed():
+    store, t = _vault()
+    kr = SealKeyring.from_secret_store(store, clock=Clock())
+    t.fail_post = urllib.error.HTTPError("u", 400, "check-and-set parameter did not match", {}, None)
+    with pytest.raises(SealingError) as e:
+        kr.initialise(create_if_missing=True)
+    assert e.value.reason == Reason.WRITE_FAILED and t.data == {}
