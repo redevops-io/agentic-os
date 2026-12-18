@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (c) 2025-2026 RedevOps.
+# Copyright (c) 2025-2026 ReDevOps.io.
 # Licensed under the GNU Affero General Public License v3.0 or later, as modified by the Commons Clause License (see LICENSE.md).
 """Generate docs/TOOL_CLASSIFICATION_INVENTORY.md: one row per classified tool (the inventory behind agentic_os/tool_actions.py).
 

@@ -33,7 +33,7 @@ is the owner's own call or the owner's own paperwork.
 - [ ] **D-MS-1 — Account type and publisher.** Individual or Company account in Partner Center. A company account needs a
       D-U-N-S number or equivalent business documents plus a work email on the company's own domain (not a free email
       provider); an individual account needs government ID verification. Decide which legal person/entity publishes
-      ("RedevOps" is used as the working name elsewhere in these documents — confirm this is the actual registered name to
+      (the licence texts name the holder "ReDevOps.io"; the signing identities name "ReDevOps.io LLC" — confirm the registered name to
       submit, or decide an individual account instead).
 - [ ] **Publisher display name.** This is what users see in the Store; it does not have to match the legal entity name, but
       must be decided before the listing is drafted (it appears in `Identity/@Publisher`, which must match the signing

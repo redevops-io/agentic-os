@@ -70,7 +70,7 @@ FLAGS = [
     ("F1", "Authorship by an AI agent",
      "Four commits of 2026-11-04 (the local-capability gate for the loopback API and `docs/LOCAL_API_SECURITY.md`) have the author "
      "`Claude (security agent) <noreply@anthropic.com>`. `LICENSE.md` (\"Contribution history\") states that all authoring commits are "
-     "by RedevOps. Whether code produced with an AI agent under the owner's direction is covered by the owner's copyright, and whether "
+     "by ReDevOps.io. Whether code produced with an AI agent under the owner's direction is covered by the owner's copyright, and whether "
      "that sentence stays accurate as written, is for counsel (N4). Not decided here."),
     ("F2", "Identity mapping of authors",
      "Commits carry three author identities of the owner (two Alex Mats addresses and the `arybach` GitHub account, mostly through the merge "

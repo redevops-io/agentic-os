@@ -48,7 +48,7 @@ ALLOWANCES (all narrow, all here; evidence gets only the first three)
     separated, whole addresses only). Without it they are reported like any other address.
   * host.docker.internal, gateway.docker.internal and metadata.google.internal, which name no particular machine.
   * LICENSE PASSAGE, installers and licence/notices files only, identity rules only: LICENSE.md deliberately names its author. The allowance is
-    the exact paragraph of LICENSE.md whose sha256 is in LICENSE_PASSAGE_SHA256 (the two wordings the two lines carry, whichever line the
+    the exact paragraph of LICENSE.md whose sha256 is in LICENSE_PASSAGE_SHA256 (the wordings the release lines carry, whichever line the
     scanner is checked out from; none at all if its own LICENSE.md carries neither): those bytes, and nothing else, are ignored. The same name
     anywhere else is still a finding. If the paragraph changes, the allowance stops applying until the pin is reviewed. Evidence gets none.
 
@@ -206,9 +206,10 @@ INSTALLER_SUFFIXES = (".dmg", ".msi", ".exe", ".deb", ".appimage", ".rpm", ".sna
 _SHOWN_EXTENSIONS = {"txt", "md", "json", "log", "yaml", "yml", "toml", "sig", "pub", "sh", "py", "js", "so", "dll", "exe", "gz", "zip", "tar", "xz", "zst", "html", "xml", "plist", "pem", "key"}
 _ANNOTATIONS = re.compile(r"^(.*?)((?: \[(?:raw|member name|link target|tar header|zip comment|utf-16le strings|utf-16le|bootloader|file name|refused link)\])*)$", re.S)
 NOTICE_NAMES = ("license", "license.md", "license.txt", "third_party_notices.txt", "third_party_notices.md")
-LICENSE_PASSAGE_SHA256 = (   # the one authorship paragraph, in the two wordings the two lines carry
-    "fc70f4a8cf2b91af7369853113d0f4e90ee8f2552c8e9b6e5d6eb248f7a5fdce",   # release/0.6.0
-    "2779871e98be824aa27223fc1b12640560a2f4ed3a086de7ea14d503a5f4a350",   # main
+LICENSE_PASSAGE_SHA256 = (   # the one authorship paragraph, in the wordings the release lines carry
+    "fc70f4a8cf2b91af7369853113d0f4e90ee8f2552c8e9b6e5d6eb248f7a5fdce",   # release/0.6.0, and main up to 2026-12-18
+    "2779871e98be824aa27223fc1b12640560a2f4ed3a086de7ea14d503a5f4a350",   # main (earlier wording)
+    "7942afaa4259eac32b89b948a7c7c4ace9a9090db00a8deff20abdac7fb32371",   # main from 2026-12-18: the holder is named "ReDevOps.io" (owner decision)
 )
 
 #: EXACT PINS (see "EXACT PINS" in the module text for the reason, scope and review of each). From this day no pin applies at all.

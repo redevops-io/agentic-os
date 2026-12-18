@@ -21,7 +21,7 @@ is a licence condition, not an SPDX exception, so a `LicenseRef-` name is used
 (see [LICENSE.md](LICENSE.md)). Tooling that expects a registered identifier
 reports the project as unrecognised.
 
-Copyright line, as written in [LICENSE.md](LICENSE.md): "Copyright (c) 2025-2026 RedevOps."
+Copyright line, as written in [LICENSE.md](LICENSE.md): "Copyright (c) 2025-2026 ReDevOps.io."
 
 ### The three licence categories
 
@@ -81,7 +81,7 @@ They are for the owner and counsel (D-LIC-2, D-LIC-8, D-LIC-11, N4); a statement
 | File | What it is |
 |---|---|
 | [LICENSE](LICENSE) | the GNU Affero General Public License, version 3, 19 November 2007 (verbatim text) |
-| [LICENSE-COMMONS-CLAUSE](LICENSE-COMMONS-CLAUSE) | the "Commons Clause" License Condition v1.0, naming `agentic-os` as the Software and RedevOps as the Licensor |
+| [LICENSE-COMMONS-CLAUSE](LICENSE-COMMONS-CLAUSE) | the "Commons Clause" License Condition v1.0, naming `agentic-os` as the Software and ReDevOps.io as the Licensor |
 | [LICENSE.md](LICENSE.md) | the owner's statement of the combination, the effective date (2026-08-08) and the reasoning |
 | this file | which artifact carries which statement (section 3) and the open points (section 5) |
 | [docs/legal/COMPONENT_LICENCE_INVENTORY.md](docs/legal/COMPONENT_LICENCE_INVENTORY.md) | the path-by-path inventory behind the schedule above, with the flags |
