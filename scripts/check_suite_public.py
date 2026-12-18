@@ -150,15 +150,26 @@ def check_suite(name: str, suite) -> list[str]:
     return errors
 
 
+def _fetch_source(token: str) -> str | None:
+    """The public repository a requirement's URL names, or None when it is anything else (another repository, git://, hg+, svn+,
+    http, file, ssh). Only `git+https://<public repo>.git[@ref]` is accepted."""
+    m = re.fullmatch(r"git\+(https://github\.com/redevops-io/[A-Za-z0-9_.-]+?\.git)(?:@[\w.+-]+)?", token)
+    return m.group(1) if m and m.group(1) in PUBLIC_GIT_REPOS else None
+
+
 def check_kernel_dependencies() -> list[str]:
+    """What `pip install .` fetches: the project's dependencies AND the build requirements of [build-system] (pip installs those
+    first, in an isolated environment). Any URL in them must be a public repository of PUBLIC_GIT_REPOS."""
     import tomllib  # noqa: PLC0415
-    deps = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
+    doc = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    groups = {"dependency": doc.get("project", {}).get("dependencies", []),
+              "build requirement": doc.get("build-system", {}).get("requires", [])}
     errors = []
-    for d in deps:
-        for url in re.findall(r"(?:git\+)?(https?://\S+?|ssh://\S+?|git@\S+?)(?:@v?[\w.]+)?(?:\s|;|$)", d):
-            base = url.split("@")[0] if url.startswith("https://") and url.count("@") else url
-            if base not in PUBLIC_GIT_REPOS:
-                errors.append(f"pyproject.toml: dependency {d!r} fetches from {base}, which is not on the public repository allowlist")
+    for kind, reqs in groups.items():
+        for d in reqs:
+            for token in re.findall(r"[^\s;]*://[^\s;]*|git@[^\s;]+", d):
+                if _fetch_source(token) is None:
+                    errors.append(f"pyproject.toml: {kind} {d!r} fetches from {token}, which is not on the public repository allowlist")
     return errors
 
 
@@ -174,8 +185,8 @@ def _instructions(text: str) -> list[tuple[str, str]]:
         while buf.rstrip().endswith("\\") and i < len(lines):
             nxt = lines[i]
             i += 1
-            if nxt.lstrip().startswith("#"):
-                continue
+            if not nxt.strip() or nxt.lstrip().startswith("#"):
+                continue        # Docker skips blank and comment lines inside a continuation and keeps joining
             buf = buf.rstrip()[:-1] + " " + nxt.strip()
         for tag in re.findall(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?", buf):
             body = []
@@ -213,6 +224,10 @@ def check_dockerfile() -> list[str]:
     text = (ROOT / "Dockerfile.suite").read_text(encoding="utf-8")
     pinned = re.search(r"^FROM\s+(python:\S+@sha256:[0-9a-f]{64})", (ROOT / "Dockerfile").read_text(encoding="utf-8"), re.M)
     errors, stages = [], set()
+    # A parser directive (# syntax=<image>) makes BuildKit pull and run that image as the build frontend, before any check here
+    # applies: refused, whatever its image (the default frontend of the builder is used).
+    for m in re.finditer(r"(?im)^[ \t]*#[ \t]*(syntax|escape|check)[ \t]*=.*$", text):
+        errors.append(f"Dockerfile.suite: parser directive {m.group(0).strip()!r} is not allowed (it chooses the build frontend or parser)")
     if "docker login" in text.lower():
         errors.append("Dockerfile.suite: contains 'docker login'")
     for kw, rest in _instructions(text):
@@ -264,14 +279,8 @@ def compose_images(path: Path) -> list[str]:
 
 
 def _compose_services(path: Path) -> list[dict]:
-    import yaml  # noqa: PLC0415
-
-    class _Loader(yaml.SafeLoader):     # Compose's own tags (!reset, !override) only change merging; read them as plain values
-        pass
-    _Loader.add_multi_constructor("!", lambda loader, suffix, node: loader.construct_sequence(node) if isinstance(node, yaml.SequenceNode)
-                                  else loader.construct_mapping(node) if isinstance(node, yaml.MappingNode) else loader.construct_scalar(node))
-    doc = yaml.load(path.read_text(encoding="utf-8"), Loader=_Loader) or {}  # noqa: S506 - a SafeLoader subclass
-    return [s for s in (doc.get("services") or {}).values() if isinstance(s, dict)]
+    """Compose's own tags (!reset, !override) only change merging; they are read as plain values."""
+    return [s for s in (_compose_doc(path).get("services") or {}).values() if isinstance(s, dict)]
 
 
 _LOGIN = re.compile(r"(?i)\b(docker|podman|nerdctl|oras|helm\s+registry)\s+login\b")
@@ -279,11 +288,50 @@ _FIRST_PARTY_REF = re.compile(r"(?i)ghcr\.io/redevops-io\}?/([^\s\"'`),;\]}|]*)"
 _REPO_REF = re.compile(r"(?i)(?:github\.com|githubusercontent\.com)[:/]redevops-io/([A-Za-z0-9_.-]+)")
 
 
+def _compose_doc(path: Path) -> dict:
+    import yaml  # noqa: PLC0415
+
+    class _Loader(yaml.SafeLoader):
+        pass
+    _Loader.add_multi_constructor("!", lambda loader, suffix, node: loader.construct_sequence(node) if isinstance(node, yaml.SequenceNode)
+                                  else loader.construct_mapping(node) if isinstance(node, yaml.MappingNode) else loader.construct_scalar(node))
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=_Loader) or {}  # noqa: S506 - a SafeLoader subclass
+
+
+def _compose_structure(f: Path, deploy: Path) -> list[str]:
+    """Compose features that bring in other files, images or build inputs than the ones checked here: refused."""
+    rel, doc, errors = f.relative_to(ROOT), _compose_doc(f), []
+    if "include" in doc:
+        errors.append(f"{rel}: top-level include: brings in compose files this check does not read")
+    for name, svc in (doc.get("services") or {}).items():
+        if not isinstance(svc, dict):
+            continue
+        ext = svc.get("extends")
+        if isinstance(ext, dict) and ext.get("file"):
+            target = (f.parent / str(ext["file"])).resolve()
+            if target.parent != deploy.resolve() or target.suffix not in (".yml", ".yaml"):
+                errors.append(f"{rel}: service {name} extends {ext['file']}, which is not a compose file of deploy/apps")
+        build = svc.get("build")
+        if isinstance(build, dict):
+            for key in ("additional_contexts", "dockerfile_inline", "ssh", "secrets"):
+                if key in build:
+                    errors.append(f"{rel}: service {name} build.{key} is not allowed")
+            if build.get("dockerfile") not in (None, "Dockerfile.suite"):
+                errors.append(f"{rel}: service {name} builds {build['dockerfile']}; the suite images are built from Dockerfile.suite only")
+        context = str((build.get("context") if isinstance(build, dict) else build) or "") if build else ""
+        if context and not _URL.search(context) and not context.startswith("/"):
+            target = (f.parent / context).resolve()
+            if target != ROOT.resolve() and ROOT.resolve() not in target.parents:
+                errors.append(f"{rel}: service {name} builds from {context}, outside this repository")
+    return errors
+
+
 def check_deploy() -> list[str]:
     errors = []
     deploy = ROOT / "deploy" / "apps"
     allowed = first_party_image_names() | IMAGE_NAME_PLACEHOLDERS
     for f in sorted([*deploy.glob("*.yml"), *deploy.glob("*.yaml")]):
+        errors += _compose_structure(f, deploy)
         for svc in _compose_services(f):
             image = str(svc.get("image") or "")
             if image and not _first_party_image(image) and not (image.startswith(PUBLIC_IMAGE_PREFIXES) and re.search(r"@sha256:[0-9a-f]{64}$", image)):
@@ -292,7 +340,10 @@ def check_deploy() -> list[str]:
             context = str((build.get("context") if isinstance(build, dict) else build) or "") if build else ""
             if build and (not context or _URL.search(context) or context.startswith("/")):
                 errors.append(f"{f.relative_to(ROOT)}: builds from {context!r}; a build context is a relative path in this repository")
-    for f in sorted(p for p in deploy.rglob("*") if p.is_file()):
+    for p in sorted(deploy.rglob("*")):
+        if p.is_symlink():
+            errors.append(f"{p.relative_to(ROOT)}: a symbolic link under deploy/apps (its target is not checked)")
+    for f in sorted(p for p in deploy.rglob("*") if p.is_file() and not p.is_symlink()):
         if ".suite" in f.parts or "__pycache__" in f.parts:
             continue
         raw = f.read_bytes()

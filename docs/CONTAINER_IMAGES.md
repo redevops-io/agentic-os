@@ -194,11 +194,21 @@ docker run --rm -p 127.0.0.1:8303:8300 -e AGENTIC_OS_PROFILE=development -e AGEN
 checks statically that each suite composes only public code. It reads `Dockerfile.suite` instruction by instruction:
 - the base is the pinned base of `Dockerfile`
 - `COPY --from` names only the file's own stages, and `RUN` mounts only caches
-- nothing downloads (no `ADD`, URL, `curl` or `wget`)
-- pip installs only the checkout, without extras, plus `uvicorn`
+- no parser directive (`# syntax=`, `# escape=`, `# check=`), so the builder's own frontend is used
+- nothing downloads (no `ADD`, URL, `curl` or `wget`); continuation lines are joined as Docker joins them, across blank lines
+- pip installs only the checkout, without extras, plus `uvicorn`; the project's dependencies and its `[build-system]`
+  requirements fetch only from the listed public repositories (`git+https` only)
 - apps import only the standard library and listed public modules, including through literal `importlib.import_module`/`__import__`
 
 With `--deploy` it also checks every file under `deploy/apps`, for images, build contexts, registry logins and repository names.
+It refuses compose features that bring in other inputs: a top-level `include`, `extends` from a file outside `deploy/apps`,
+`build.additional_contexts`, `build.dockerfile_inline`, a Dockerfile other than `Dockerfile.suite`, a build context outside
+the repository, and symbolic links.
 It is a lint of the files as written, not a substitute for review. The release workflow also scans the built layers. After
 publishing, the workflow fails unless an anonymous client can pull the pushed digest. It never changes a package's visibility: a new
 package that GitHub created private must be made public by the owner before its digest is pinned in `deploy/apps`.
+
+Both publish workflows (`oci-release.yml` and `oci-suite-release.yml`) refuse to move a tag. Before building, they ask the
+registry for the manifest of each tag the run will push (`X.Y.Z` and `X.Y.Z-<commit12>`). Only a 404 counts as absent. Any
+other answer stops the run before anything is pushed: an existing tag, a server error, a rate limit, a token or network
+failure. To publish again after making a package public, use a new version.

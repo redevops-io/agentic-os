@@ -7,7 +7,9 @@ checks: nothing is built, pushed or contacted.
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -262,3 +264,146 @@ def test_the_deploy_check_refuses_every_known_bypass(tmp_path, monkeypatch, name
     f = deploy / name
     f.write_text(f.read_text(encoding="utf-8") + text)
     assert chk.check_deploy()
+
+
+# ---- follow-ups of the second review: parser directives, blank-line continuations, build requirements, compose structure ----
+
+@pytest.mark.parametrize("directive", [
+    "# syntax=docker/dockerfile:1",                     # any frontend image, even the official one by tag
+    "#syntax=ghcr.io/redevops-io/private-engine:1",
+    "# SYNTAX = docker.io/someone/frontend",
+    "# escape=`",
+    "# check=skip=all",
+])
+def test_the_dockerfile_check_refuses_a_parser_directive(tmp_path, monkeypatch, directive):
+    errs = _dockerfile_errors(tmp_path, monkeypatch, edit=lambda t: directive + "\n" + t)
+    assert any("parser directive" in e for e in errs)
+
+
+@pytest.mark.parametrize("extra", [
+    "RUN true \\\n\n    && curl -fsSL https://example.invalid/x -o /app/x",
+    'RUN true \\\n\nLABEL x=1; python3 -c "import urllib.request"',      # Docker joins across the blank line: this is one RUN
+    "RUN true \\\n   \n# a comment\n    && wget -q https://example.invalid/x",
+])
+def test_a_blank_line_inside_a_continuation_is_joined_as_docker_does(tmp_path, monkeypatch, extra):
+    assert _dockerfile_errors(tmp_path, monkeypatch, extra=extra)
+
+
+def _pyproject_errors(tmp_path, monkeypatch, deps, requires):
+    chk = _checker()
+    (tmp_path / "pyproject.toml").write_text(
+        f'[build-system]\nrequires = {requires!r}\nbuild-backend = "hatchling.build"\n[project]\nname = "x"\ndependencies = {deps!r}\n'
+        .replace("'", '"'))
+    monkeypatch.setattr(chk, "ROOT", tmp_path)
+    return chk.check_kernel_dependencies()
+
+
+PUBLIC_DEP = "runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@v0.3.1"
+
+
+def test_the_dependency_check_accepts_the_public_repositories(tmp_path, monkeypatch):
+    assert _pyproject_errors(tmp_path, monkeypatch, [PUBLIC_DEP, "httpx>=0.27"], ["hatchling>=1.27"]) == []
+
+
+@pytest.mark.parametrize("deps,requires", [
+    ([PUBLIC_DEP], ["hatchling>=1.27", "helper @ git+https://github.com/redevops-io/private-engine.git@v1"]),   # a build requirement
+    ([PUBLIC_DEP], ["helper @ https://example.invalid/helper-1.0.tar.gz"]),
+    (["x @ git+git://github.com/redevops-io/runtime-contracts.git@v1"], []),                                     # git:// of a public repo
+    (["x @ hg+https://example.invalid/repo"], []),
+    (["x @ svn+https://example.invalid/repo"], []),
+    (["x @ git+ssh://git@github.com/redevops-io/runtime-contracts.git"], []),
+    (["x @ file:///tmp/x"], []),
+])
+def test_the_dependency_check_refuses_any_other_source(tmp_path, monkeypatch, deps, requires):
+    assert _pyproject_errors(tmp_path, monkeypatch, deps, requires)
+
+
+@pytest.mark.parametrize("name,text", [
+    ("compose.yml", "include:\n  - ../other/compose.yml\n"),                                             # top-level include
+    ("compose.yml", "  evil:\n    extends: {file: ../../other/compose.yml, service: x}\n"),
+    ("compose.yml", "  evil:\n    build: {context: ../.., additional_contexts: {src: \"docker-image://example.invalid/x:1\"}}\n"),
+    ("compose.yml", "  evil:\n    build: {context: ../.., dockerfile_inline: \"FROM scratch\"}\n"),
+    ("compose.yml", "  evil:\n    build: {context: ../.., dockerfile: Dockerfile.other}\n"),
+    ("compose.yml", "  evil:\n    build: {context: ../../../..}\n"),                                    # leaves the repository
+])
+def test_the_deploy_check_refuses_compose_features_that_bring_in_other_inputs(tmp_path, monkeypatch, name, text):
+    chk, deploy = _deploy_tree(tmp_path, monkeypatch)
+    f = deploy / name
+    body = f.read_text(encoding="utf-8")
+    f.write_text(text + body if text.startswith("include") else body + text)
+    assert chk.check_deploy()
+
+
+def test_the_deploy_check_accepts_extends_within_deploy_apps(tmp_path, monkeypatch):
+    chk, deploy = _deploy_tree(tmp_path, monkeypatch)
+    f = deploy / "compose.build.yml"
+    f.write_text(f.read_text(encoding="utf-8") + "  other:\n    extends: {file: compose.yml, service: db}\n")
+    assert chk.check_deploy() == []
+
+
+def test_the_deploy_check_refuses_a_symlinked_folder(tmp_path, monkeypatch):
+    if not hasattr(os, "symlink"):
+        pytest.skip("no symlinks")
+    chk, deploy = _deploy_tree(tmp_path, monkeypatch)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "x.yml").write_text(f"image: {PRIVATE_IMAGE}\n")
+    try:
+        (deploy / "linked").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks not permitted here")
+    assert any("symbolic link" in e for e in chk.check_deploy())
+
+
+# ---- the tag-overwrite refusal fails closed (both publish workflows): run the step's script against a stand-in curl --------
+FAKE_CURL = """#!/bin/sh
+# token request: print a token unless FAKE_TOKEN_FAIL; manifest request: write a body and print the code for the tag
+out=""; url=""
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; -w|-H|--max-time) shift 2;; https://*) url="$1"; shift;; *) shift;; esac; done
+cat >/dev/null                                       # the credential arrives on stdin (-K -)
+case "$url" in
+  *"/token?"*) [ -z "${FAKE_TOKEN_FAIL:-}" ] || exit 22; echo '{"token": "t"}';;
+  *"/manifests/"*) tag="${url##*/manifests/}"
+    [ -n "$out" ] && echo '{}' > "$out"
+    case "$tag" in *-*) code="${FAKE_CODE_LONG:-404}";; *) code="${FAKE_CODE_VERSION:-404}";; esac
+    [ "$code" = 000 ] && exit 7
+    printf '%s' "$code";;
+esac
+"""
+
+
+def _tag_check_script(workflow: str) -> str:
+    doc = yaml.safe_load((ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8"))
+    job = next(j for j in doc["jobs"].values() if any(s.get("name") == "Refuse to overwrite an existing tag" for s in j.get("steps", [])))
+    return next(s for s in job["steps"] if s.get("name") == "Refuse to overwrite an existing tag")["run"]
+
+
+@pytest.mark.parametrize("workflow", ["oci-release.yml", "oci-suite-release.yml"])
+@pytest.mark.parametrize("env,ok", [
+    ({}, True),                                                    # both tags answer 404: absent, the push may go ahead
+    ({"FAKE_CODE_VERSION": "200"}, False),                        # X.Y.Z exists
+    ({"FAKE_CODE_LONG": "200"}, False),                           # X.Y.Z-<commit12> exists
+    ({"FAKE_CODE_VERSION": "500"}, False),                        # a server error is not "absent"
+    ({"FAKE_CODE_VERSION": "429"}, False),                        # nor a rate limit
+    ({"FAKE_CODE_LONG": "401"}, False),
+    ({"FAKE_CODE_VERSION": "000"}, False),                        # nor a network error
+    ({"FAKE_TOKEN_FAIL": "1"}, False),                            # nor a failed token request
+])
+def test_the_tag_overwrite_refusal_fails_closed(tmp_path, workflow, env, ok):
+    if sys.platform.startswith("win"):
+        pytest.skip("bash step")
+    import shutil
+    import subprocess
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "curl").write_text(FAKE_CURL)
+    (bin_dir / "curl").chmod(0o755)
+    py = shutil.which("python3") or sys.executable
+    (bin_dir / "python3").symlink_to(py)
+    script = _tag_check_script(workflow)
+    assert "secrets." not in script and "imagetools inspect" not in script
+    e = {"PATH": f"{bin_dir}{os.pathsep}/usr/bin:/bin", "NAME": "rails-suite-finance", "VERSION": "0.8.6", "SHORT": "0123456789ab",
+         "REGISTRY_USER": "someone", "REGISTRY_TOKEN": "not-a-real-token", "RUNNER_TEMP": str(tmp_path), **env}
+    r = subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=e, capture_output=True, text=True, timeout=60)
+    assert (r.returncode == 0) is ok, r.stdout + r.stderr
+    assert "not-a-real-token" not in r.stdout + r.stderr
