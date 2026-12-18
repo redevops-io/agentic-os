@@ -78,9 +78,20 @@ repositories and follow their own procedure; they are out of scope here.
 * GHCR offers no tag-immutability switch (verify at the time). The workflow therefore refuses to push
   over an existing tag: `docker buildx imagetools inspect <ref>` must fail before the push.
 
-## 4. Build (GitHub-hosted runner, on a tag push or manual dispatch from the protected branch)
+## 4. Build (GitHub-hosted runner, manual dispatch on the release tag)
 
-Sketch of `.github/workflows/oci-release.yml` (to be reviewed; actions pinned by commit SHA, not tag):
+`.github/workflows/oci-release.yml` runs only on a manual dispatch made ON the release tag, never on a tag push and never from a
+branch (`scripts/cut_release.py publish` and `images` dispatch it this way):
+
+```bash
+gh workflow run oci-release.yml --ref vX.Y.Z -f ref=vX.Y.Z -f "confirm=PUBLISH vX.Y.Z"
+```
+
+The `qualify` job refuses a run whose ref is not `refs/tags/vX.Y.Z`, whose commit is not the one the tag names, or whose commit is not
+contained in main (item 7 of section 2). Because the run is on the tag, the keyless signing identity is
+`.github/workflows/oci-release.yml@refs/tags/vX.Y.Z` (section 5); releases before 0.4.28 were signed `@refs/heads/main`.
+
+Sketch of the build job (the original design; the workflow file is the reference, actions pinned by commit SHA, not tag):
 
 ```yaml
 permissions: {contents: read}
