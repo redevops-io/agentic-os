@@ -31,6 +31,7 @@ PUBLIC_ERROR_CODES = frozenset({
     "idempotency_conflict",             # an idempotency key was reused for a different request (arguments, caller scope or capability)
     "idempotency_in_progress",          # the first call under this idempotency key has not finished
     "mission_grants_not_configured",    # the deployment has not set the grants of delegated missions (AGENTIC_OS_MISSION_GRANTS_GATEWAY)
+    "duplicate_action",                 # the same business action (its declared business key) is already open, unresolved or done
 })
 _CONTAINED_FAILURE = re.compile(r"contained_failure\(rc=-?\d{1,4}\)")          # the sandbox's exit-status code; its stderr is never part of it
 _LOG_TEXT_MAX = 4000
@@ -93,6 +94,9 @@ class HandlerResult:
     evidence_refs: Tuple[str, ...] = ()
     error: str = ""
     note: str = ""                      # a short, non-secret sentence for the caller (why a result is empty), never data
+    #: with ok=False only: the handler refused before anything was applied (a closed window, its own validation). A business action's
+    #: reservation is then returned instead of being kept UNKNOWN, so the corrected action may be submitted again (business_keys.py).
+    not_applied: bool = False
 
 
 class CapabilityHandler(Protocol):

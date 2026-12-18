@@ -191,6 +191,8 @@ class AgentGateway:
     probe_refs: object = None
     #: a `DelegationService` (delegation.py). A customer's agent is refused unless it is set; it re-reads the live grant for every call.
     delegations: object = None
+    #: a `BusinessKeys` (business_keys.py). A capability that declares a business key is refused unless it is set.
+    business_keys: object = None
     #: reservations of calls that were never sent and could not be given back (a full disk): (lease id, dispatched), tried again before each call
     unsent: list = field(default_factory=list, repr=False)
 
@@ -209,7 +211,8 @@ class AgentGateway:
         """Run one request, then settle the authority reservation it made: a call that never dispatched returns it; one
         that did is settled when it succeeded and kept UNKNOWN (counted) when a side-effecting call errored, because it
         may have executed. Time never releases a dispatched reservation."""
-        track = {"lease": "", "dispatched": False, "sent": False, "side_effecting": False, "claim": None}
+        track = {"lease": "", "dispatched": False, "sent": False, "side_effecting": False, "claim": None, "business": "",
+                 "business_dispatched": False, "not_applied": False}
         try:
             getattr(self.audit, "ready", lambda: None)()
         except Exception as exc:                  # nothing was looked up, reserved or run: the same key can be used again
@@ -233,13 +236,16 @@ class AgentGateway:
             result = self._invoke(request, track)
         except Exception as exc:                  # a gateway seam (authorizer, authority, budget, approvals, egress, audit, idempotency store) itself raised
             self._settle_lease(track, ok=None)
+            self._settle_business(track, ok=None)
             self._abandon_claim(request, track)
             return self._seam_fault(request, exc)
         except BaseException:
             self._settle_lease(track, ok=None)
+            self._settle_business(track, ok=None)
             self._abandon_claim(request, track)
             raise
         self._settle_lease(track, ok=result.status)
+        self._settle_business(track, ok=result.status)
         self._abandon_claim(request, track)       # a claim that was not completed (denied, pending, errored) is released so a retry may run
         return result
 
@@ -279,6 +285,24 @@ class AgentGateway:
                 g.reconcile(lease, executed=False)       # a read that errored changed nothing
         except Exception as exc:  # noqa: BLE001 - the caller is told what happened; the reservation stays dispatched, so it is not sent again
             _log.error("the reservation %s could not be settled: %s", lease, type(exc).__name__)
+
+    def _settle_business(self, track: dict, *, ok) -> None:
+        """The business action's reservation: never sent, or the handler answered that nothing was applied -> returned; answered (ok, or parked
+        for approval) -> marked answered, open until a person or the workflow's decision seal resolves it; failed or faulted otherwise after
+        it was sent -> UNKNOWN (refused the same way until a person reconciles it with evidence). Until this runs, a dispatched action has
+        no answered mark and counts as unknown: a decision never releases an action whose handler is still running or died inside it."""
+        lease = track.get("business")
+        if not lease or self.business_keys is None:
+            return
+        try:
+            if not track["sent"] or (ok is GatewayStatus.ERROR and track.get("not_applied") is True):
+                self.business_keys.give_back(lease, track["business_dispatched"])
+            elif ok in (GatewayStatus.OK, GatewayStatus.PENDING_APPROVAL):
+                self.business_keys.answered(lease)
+            else:
+                self.business_keys.unknown(lease)
+        except Exception as exc:  # noqa: BLE001 - it stays reserved or dispatched: refused as a duplicate, never sent twice
+            _log.error("the business reservation %s could not be settled: %s", lease, type(exc).__name__)
 
     def _give_back(self, lease: str, dispatched: bool) -> None:
         """Nothing was sent under this reservation: return it, now or before a later call."""
@@ -440,6 +464,23 @@ class AgentGateway:
                                   GatewayResult(request.request_id, GatewayStatus.PENDING_APPROVAL,
                                                 decision), exposed_reason="permitted")
 
+        # 4b. the business action: the same declared business key from any caller, channel or mission is one action, sent once
+        # (business_keys.py). An exact replay is refused `duplicate_action`; nothing about the earlier one is said.
+        if manifest.business_key and manifest.side_effecting and manifest.kind is CapabilityKind.DIRECT:
+            if self.business_keys is None:
+                return self._finalize(request, start, self._deny("authority:business_key_unavailable", tier), exposed_reason="permitted")
+            from .business_keys import DUPLICATE, BusinessKeyError, business_digest   # noqa: PLC0415
+            try:
+                digest = business_digest(request.capability, dict(request.arguments), tuple(manifest.business_key))
+            except BusinessKeyError as exc:
+                bad = GatewayDecision(allowed=False, reason="invalid_arguments", risk_tier=tier)
+                return self._finalize(request, start, GatewayResult(request.request_id, GatewayStatus.ERROR, bad,
+                                                                   error=f"invalid_arguments: {exc.code}"), exposed_reason="permitted")
+            blease, _held = self.business_keys.claim(gp.tenant, request.capability, digest, request_id=request.request_id, subject=gp.subject)
+            if not blease:
+                return self._finalize(request, start, self._deny(f"authority:{DUPLICATE}", tier), exposed_reason="permitted")
+            track["business"] = blease
+
         # 5. invoke — one of the two governed paths. From here a call that can change something reports what happened, whatever the audit
         # log does: told that it failed, the caller would do it again.
         acted = bool(manifest.side_effecting) or manifest.kind is CapabilityKind.MISSION
@@ -453,6 +494,11 @@ class AgentGateway:
                 return self._finalize(request, start, self._refused(rule, tier), exposed_reason="permitted")
             track["dispatched"] = True
             self.authority.annotate(track["lease"], dispatched_at=time.time(), execution_id=request.request_id)
+        if track["business"]:
+            if not self.business_keys.dispatch(track["business"]):      # another call took it between claim and here
+                from .business_keys import DUPLICATE   # noqa: PLC0415
+                return self._finalize(request, start, self._deny(f"authority:{DUPLICATE}", tier), exposed_reason="permitted")
+            track["business_dispatched"] = True
         track["sent"] = True
         try:
             if manifest.kind is CapabilityKind.MISSION:
@@ -498,6 +544,7 @@ class AgentGateway:
             except Exception as exc:  # noqa: BLE001 - it ran: a reference that cannot be noted does not make it a failure
                 _log.error("%s: the provider's reference could not be noted: %s", request.request_id, type(exc).__name__)
         if not hres.ok:
+            track["not_applied"] = getattr(hres, "not_applied", False) is True      # nothing applied: a business key is returned
             return self._finalize(request, start, self._error(decision, hres.error or "capability failed"),
                                   exposed_reason="permitted", acted=acted)
 

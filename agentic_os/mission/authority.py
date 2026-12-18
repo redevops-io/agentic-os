@@ -387,6 +387,8 @@ class UsageLedger(Protocol):
     def identity(self) -> str: ...                 # made with the ledger and kept in it: another ledger, or a re-created one, has another
     def leases_matching(self, key: "str | None" = None, state: "str | None" = None, **meta: str) -> list: ...   # full records, by recorded fields
     def lease_annotate(self, lease_id: str, **fields: Any) -> bool: ...        # merge identity/evidence fields into the record
+    def lease_annotate_if(self, lease_id: str, states: "tuple[str, ...]", absent: "tuple[str, ...]", **fields: Any) -> bool: ...
+    # compare-and-set, atomically: merge ``fields`` only while the lease is in one of ``states`` and its record holds none of ``absent``
     def lease_get(self, lease_id: str) -> dict | None: ...                    # the full durable record
     def lease_state(self, lease_id: str) -> str | None: ...
     def lease_dispatched(self, lease_id: str) -> bool: ...
@@ -495,6 +497,14 @@ class MemoryLedger:
         with self._lock:
             row = self._leases().get(lease_id)
             if row is None:
+                return False
+            row["meta"].update({k: v for k, v in fields.items() if v is not None})
+            return True
+
+    def lease_annotate_if(self, lease_id, states, absent, **fields):
+        with self._lock:
+            row = self._leases().get(lease_id)
+            if row is None or row["state"] not in states or any(k in row["meta"] for k in absent):
                 return False
             row["meta"].update({k: v for k, v in fields.items() if v is not None})
             return True
@@ -742,6 +752,19 @@ class SqliteLedger:
             if row is None:
                 return False
             meta = json.loads(row[0] or "{}")
+            meta.update({k: v for k, v in fields.items() if v is not None})
+            c.execute("UPDATE leases SET meta=? WHERE lease_id=?", (json.dumps(meta, sort_keys=True, default=str), lease_id))
+            return True
+        return self._tx(go)
+
+    def lease_annotate_if(self, lease_id, states, absent, **fields):
+        def go(c):
+            row = c.execute("SELECT state, meta FROM leases WHERE lease_id=?", (lease_id,)).fetchone()
+            if row is None or row[0] not in states:
+                return False
+            meta = json.loads(row[1] or "{}")
+            if any(k in meta for k in absent):
+                return False
             meta.update({k: v for k, v in fields.items() if v is not None})
             c.execute("UPDATE leases SET meta=? WHERE lease_id=?", (json.dumps(meta, sort_keys=True, default=str), lease_id))
             return True
@@ -1680,6 +1703,12 @@ class AuthorityGuard:
     def annotate(self, lease_id: str, **fields: Any) -> bool:
         """Add evidence to a reservation's durable record (execution id, provider reference, reconciliation status)."""
         return bool(lease_id) and self.ledger.lease_annotate(lease_id, **fields)
+
+    def annotate_if(self, lease_id: str, states: "tuple[str, ...]", absent: "tuple[str, ...]", **fields: Any) -> bool:
+        """Compare-and-set evidence, in one ledger transaction: added only while the reservation is in one of ``states`` and its record
+        holds none of the fields in ``absent``. False when the ledger cannot do it atomically (nothing is written)."""
+        fn = getattr(self.ledger, "lease_annotate_if", None)
+        return bool(lease_id) and callable(fn) and bool(fn(lease_id, tuple(states), tuple(absent), **fields))
 
     def lease(self, lease_id: str) -> "dict | None":
         return self.ledger.lease_get(lease_id)
