@@ -136,6 +136,11 @@ def _fake_root(tmp: Path) -> tuple[Path, dict]:
     rustc = bindir / "rustc"
     rustc.write_text("#!/bin/sh\necho 'host: aarch64-apple-darwin'\n")
     rustc.chmod(0o755)
+    # the onefile path also stages the MCP helper (deploy/mcp-helper): a fake cargo that "builds" it into CARGO_TARGET_DIR
+    (root / "deploy" / "mcp-helper").mkdir(parents=True)
+    cargo = bindir / "cargo"
+    cargo.write_text('#!/bin/sh\nmkdir -p "$CARGO_TARGET_DIR/release" && printf helper > "$CARGO_TARGET_DIR/release/rails-mcp"\n')
+    cargo.chmod(0o755)
     one = root / "packaging" / "dist" / "onedir"
     exe = one / "redevops-sidecar" / "redevops-sidecar"
     exe.parent.mkdir(parents=True)
@@ -170,6 +175,8 @@ def test_stage_onefile_is_unchanged(tmp_path):
     staged = root / "deploy" / "launcher" / "src-tauri" / "binaries" / "redevops-sidecar-aarch64-apple-darwin"
     assert staged.read_bytes() == b"onefile executable"
     assert not (root / "deploy" / "launcher" / "src-tauri" / "sidecar-onedir").exists()
+    helper = root / "deploy" / "launcher" / "src-tauri" / "binaries" / "rails-mcp-aarch64-apple-darwin"
+    assert helper.read_bytes() == b"helper"                                                         # the helper is staged beside it
 
 
 @DARWIN_ONLY
