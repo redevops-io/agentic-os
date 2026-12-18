@@ -1,4 +1,4 @@
-# This bundle's own passwords: Postiz's signing key and the Twenty, Metabase and Postiz database passwords.
+# This bundle's own passwords and signing keys: every secret compose.yml refuses to start without (see bundle-passwords.sh).
 # compose.yml has no default for any of them, so every installation gets its own. Run by .\bootstrap-secrets.ps1.
 #
 # They are written into this directory's .env (what `docker compose` reads), and ONLY where there is none yet:
@@ -54,7 +54,7 @@ if (Get-Command docker -ErrorAction SilentlyContinue) {
 }
 
 $script:refused = $false
-function Set-Password([string]$name, [string]$volume) {
+function Set-Password([string]$name, [string]$volume, [string]$format) {
   if (Get-Current $name) { Write-Host "  ${name}: already-set"; return }
   if ($volume) {
     if (-not $dockerOk) {
@@ -67,7 +67,7 @@ function Set-Password([string]$name, [string]$volume) {
       $script:refused = $true; return
     }
   }
-  Set-InBundle $name (New-Hex32)
+  if ($format -eq 'login') { Set-InBundle $name ("operator:" + (New-Hex32)) } else { Set-InBundle $name (New-Hex32) }
   Write-Host "  ${name}: generated"
 }
 
@@ -75,6 +75,26 @@ Set-Password 'POSTIZ_JWT_SECRET' $null
 Set-Password 'TWENTY_DB_PASSWORD' 'twenty_db'
 Set-Password 'METABASE_DB_PASSWORD' 'metabase_db'
 Set-Password 'POSTIZ_DB_PASSWORD' 'postiz_db'
+# the suites and the console
+Set-Password 'AGENTIC_OS_APPROVAL_SECRET' $null
+Set-Password 'AGENTIC_OS_CONTROL_TOKEN' $null
+Set-Password 'OUTREACH_BASIC_AUTH' $null 'login'
+# the cores (a key that encrypts data at rest is tied to its database volume like a password)
+Set-Password 'TWENTY_APP_SECRET' $null
+Set-Password 'ERPNEXT_DB_ROOT_PASSWORD' 'erpnext_db'
+Set-Password 'ERPNEXT_ADMIN_PASSWORD' 'erpnext_db'
+Set-Password 'CHATWOOT_DB_PASSWORD' 'chatwoot_db'
+Set-Password 'CHATWOOT_SECRET_KEY_BASE' 'chatwoot_db'
+Set-Password 'LAGO_DB_PASSWORD' 'lago_db'
+Set-Password 'LAGO_SECRET_KEY_BASE' 'lago_db'
+Set-Password 'LAGO_ENCRYPTION_PRIMARY_KEY' 'lago_db'
+Set-Password 'LAGO_ENCRYPTION_DETERMINISTIC_KEY' 'lago_db'
+Set-Password 'LAGO_ENCRYPTION_KEY_DERIVATION_SALT' 'lago_db'
+Set-Password 'LISTMONK_DB_PASSWORD' 'listmonk_db'
+Set-Password 'LISTMONK_ADMIN_PASSWORD' 'listmonk_db'
+Set-Password 'UMAMI_DB_PASSWORD' 'umami_db'
+Set-Password 'UMAMI_APP_SECRET' $null
+Set-Password 'METABASE_ADMIN_PASSWORD' $null
 
 Write-Host "  bundle settings: $bundle"
 if ($script:refused) {

@@ -259,11 +259,15 @@ def _published_services():
         for name, svc in (doc.get("services") or {}).items():
             if not (svc.get("ports") or []):
                 continue
-            env = " ".join(str(e) for e in (svc.get("environment") or []))
+            raw = svc.get("environment") or []
+            # the mapping form (`KEY: value`) is read the same as the list form (`KEY=value`)
+            env = " ".join(f"{k}={v}" for k, v in raw.items()) if isinstance(raw, dict) else " ".join(str(e) for e in raw)
             # Only services running Agentic OS code can read our variables; a digest-pinned third-party image
             # (Caddy, Twenty, Metabase, Postiz) is part of the topology but not a service this check can make
-            # declare anything. Including them would bury the services that can act.
-            ours = bool(svc.get("build")) or "agentic" in str(svc.get("image", "")).lower()
+            # declare anything. Including them would bury the services that can act. The community suite images
+            # (rails-suite-<suite>) and Projects (redevops-projects) run Agentic OS code.
+            image = str(svc.get("image", "")).lower()
+            ours = bool(svc.get("build")) or any(n in image for n in ("agentic", "rails-suite-", "redevops-projects"))
             if ours:
                 out.append((str(f.relative_to(root)), name, env))
     return out

@@ -266,6 +266,29 @@ def test_the_deploy_check_refuses_every_known_bypass(tmp_path, monkeypatch, name
     assert chk.check_deploy()
 
 
+@pytest.mark.parametrize("bad", [
+    "  x:\n    image: ghcr.io/redevops-io/some-other-image:1.0\n",          # a first-party image that is not a public suite image
+    "  x:\n    image: example/unpinned:latest\n",                           # a third-party image without a digest
+    "  x:\n    image: example/not-listed@sha256:" + "0" * 64 + "\n",        # pinned, but not on the public list
+])
+def test_the_deploy_check_refuses_an_unlisted_or_unpinned_image(tmp_path, monkeypatch, bad):
+    chk, deploy = _deploy_tree(tmp_path, monkeypatch)
+    (deploy / "compose.yml").write_text((deploy / "compose.yml").read_text(encoding="utf-8") + bad)
+    errs = chk.check_deploy()
+    assert errs and all("image" in e for e in errs)
+
+
+@pytest.mark.parametrize("text", ["run `docker login ghcr.io` first", "see https://github.com/redevops-io/not-a-public-repo"])
+def test_the_deploy_check_refuses_a_login_or_an_unlisted_repository(tmp_path, monkeypatch, text):
+    chk, deploy = _deploy_tree(tmp_path, monkeypatch)
+    (deploy / "README.md").write_text("ok: https://github.com/redevops-io/agentic-os.git\n" + text + "\n")
+    assert len(chk.check_deploy()) == 1
+
+
+def test_the_deploy_check_passes_on_this_tree():
+    assert _checker().check_deploy() == []
+
+
 # ---- follow-ups of the second review: parser directives, blank-line continuations, build requirements, compose structure ----
 
 @pytest.mark.parametrize("directive", [

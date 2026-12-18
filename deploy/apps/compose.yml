@@ -1,346 +1,826 @@
-# ReDevOps Business Apps — portable enterprise deployment
-# ---------------------------------------------------------------------------
-# The four-business-systems agentic suite: 6 governed domain agents + the
-# operating console, over real OSS cores (Twenty · Metabase · Postiz).
+# rAIls community application suite: the six domain suites over their real open-source cores, on one Docker host.
+# ---------------------------------------------------------------------------------------------------------------
+# Everything here is PUBLIC: the suite images (ghcr.io/redevops-io/rails-suite-<suite>, built by Dockerfile.suite from this repository
+# and published by .github/workflows/oci-suite-release.yml), the Projects console (ghcr.io/redevops-io/redevops-projects) and the
+# third-party cores (Docker Hub / GHCR images of their own projects). No registry login is needed. scripts/check_suite_public.py --deploy
+# checks that in CI.
 #
-#   Revenue   → Twenty CRM          Intelligence → Metabase (BI)
-#   Finance   → books/billing ops   Customer Success → support/guide/lifecycle
-#   Content   → Postiz              Security & Compliance → KYC / controls
+# START (one command; generates the secrets, starts the profile, waits until healthy, creates the API keys, seeds one synthetic tenant
+# and writes the connection manifest):
+#     ./suite.sh up                      # the `workflows` profile (default)
+#     ./suite.sh up revenue finance      # any set of profiles
+#     ./suite.sh status | verify | down | reset
+# See README.md. `docker compose --env-file <keys.env> --profile <p> up -d` works too, but creates no key and seeds nothing.
 #
-# This is the SAME stack that runs at demo.redevops.io/demo, packaged to run on
-# any single Docker host (self-host or a cloud VM) — no cloudflared, no host
-# networking, no local registry. Everything is pulled from GHCR and Docker Hub.
+# PROFILES. `projects` (the console) has no profile and always starts. Every other service carries the profiles that need it:
+#   revenue              suite-revenue              + ERPNext, Twenty, changedetection, Listmonk, Postiz
+#   intelligence         suite-intelligence         + Metabase, Umami, changedetection
+#   finance              suite-finance              + Lago, ERPNext
+#   customer-success     suite-customer-success     + Chatwoot, Listmonk
+#   content              suite-content              + Postiz, ERPNext, Listmonk
+#   security-compliance  suite-security-compliance  (no core required; CrowdSec/OpenSCAP are optional and not run here)
+#   workflows            the four cross-app workflow templates: suite-revenue, suite-finance, suite-customer-success
+#                        + Twenty, ERPNext, Chatwoot, Lago, Listmonk
+#                        (lead to follow-up: Twenty + Listmonk/Chatwoot; overdue invoice: Lago/ERPNext + Twenty + Chatwoot;
+#                         support escalation: Chatwoot + Twenty + ERPNext; month-end payment correction: ERPNext)
+# `x-suites` below is the same table in machine form; tests/test_apps_compose_profiles.py checks the profiles against it.
 #
-# REGISTRY ACCESS: the 6 domain agents + the console (the app layer, with the learning + discovery engine) are
-# PRIVATE images on GHCR: pulling them needs `docker login ghcr.io` with an account that has been granted read
-# access. The Projects image is public and signed. The OSS cores are public Docker Hub images.
+# PORTS are published on ${AOS_BIND_ADDR:-127.0.0.1} only (loopback). Widening it is an explicit opt-in: put TLS and your own
+# authentication in front first.
 #
-# PROFILE: AGENTIC_OS_PROFILE (production | development | test) must be set in .env. The agent and console images
-# refuse to start without it (exit 64, since 2026-12-03: a profile is never assumed), so Compose refuses to render
-# this file without it too, the same way it does for the generated secrets. `development` is for a local trial with
-# SHADOW_MODE=true; `production` also enforces approvals and needs durable stores (the revenue agent keeps its
-# replay store on its state volume).
+# RESOURCES (RAM the containers use once idle, measured on arm64; the README has the table): workflows ~6 GB, all profiles ~10 GB.
+# Every image below runs on linux/amd64 and linux/arm64.
 #
-#   1. cp .env.example .env   &&   edit .env   (AGENTIC_OS_PROFILE, LLM endpoint, tenant; see README.md for secrets)
-#   2. docker login ghcr.io   &&   docker compose --profile <agent> up -d
-#   3. open  http://localhost:8080   (the operating console)
+# IMAGE PINNING: every third-party image is pinned by its multi-arch index digest (the "# <tag>" comment names it). To update one:
+# pull the new tag, run ./suite.sh up + verify, then replace the digest here.
 #
-# Requires a host with >= 32 GB RAM (Twenty + Metabase + Postiz + Postgres are heavy).
-# ---------------------------------------------------------------------------
-# EGRESS: to put this stack on an internal network behind an allowlist proxy (no direct outbound access for the agents or the cores),
-# add the overlay:  docker compose -f compose.yml -f compose.egress.yml up -d   (see ../egress/README.md).
-#
-# IMAGE PINNING: every third-party image below is pinned by immutable digest (the "# was <tag>" comment names the
-# tag it replaced). They were the tags current on 2026-10-23 and are the exact images the six-agent install was
-# tested with. To update one: pull the new tag, run the install/journey tests, then replace the digest here.
-#
-# PROFILES (2026-11-20): `caddy` and `projects-console` carry no `profiles:` key, so they always start (the console
-# "degrades one tile per down agent" by design, confirmed tolerant of a dependency whose profile isn't active).
-# Every domain agent carries exactly one profile, named after itself (revenue, intelligence, content, finance,
-# customer-success, security-compliance); every OSS core carries the profile(s) of every agent that `depends_on` it,
-# so `docker compose --profile <agent> up -d` always pulls in everything that one agent needs and nothing else.
-# `tests/test_apps_compose_profiles.py` checks this invariant holds. This is the first use of Compose profiles in
-# this repo — see that test file for the exact rule, before adding a seventh agent or a new OSS core.
+# EGRESS: compose.egress.yml puts the stack on an internal network behind an allowlist proxy (see ../egress/README.md).
 
-x-agent: &agent
+x-suites:      # suite -> the cores its apps act through (agentic_os/suites.py + each app's manifest); `workflows` -> the template set
+  revenue: [erpnext, twenty, changedetection, listmonk, postiz]
+  intelligence: [metabase, umami, changedetection]
+  finance: [lago, erpnext]
+  customer-success: [chatwoot, listmonk]
+  content: [postiz, erpnext, listmonk]
+  security-compliance: []
+  workflows: [twenty, erpnext, chatwoot, lago, listmonk]
+
+x-svc: &svc
   restart: unless-stopped
   networks: [apps]
 
-services:
-  # =========================================================================
-  # Front door — one URL for the whole suite
-  # =========================================================================
-  caddy:
-    image: caddy@sha256:eb4d35b7452d1ab6171fbdbe8d9275b2301dad6dad92115d91e19fb9b24d510f   # was caddy:2-alpine
-    restart: unless-stopped
-    depends_on: [projects-console]
-    networks: [apps]
-    ports:
-      - "${HTTP_PORT:-8080}:80"      # http://<host>:8080  → operating console
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
+# what every suite container needs: the profile, the permissions decision, the control token for /invoke, the approval secret, the tenant
+x-suite-env: &suite_env
+  AGENTIC_OS_PROFILE: ${AGENTIC_OS_PROFILE:?set AGENTIC_OS_PROFILE in .env to production, development or test}
+  AGENTIC_OS_PERMISSIONS: ${SUITE_PERMISSIONS:-off}
+  AGENTIC_OS_CONTROL_TOKEN: ${AGENTIC_OS_CONTROL_TOKEN:?run ./suite.sh up (it generates the control token)}
+  AGENTIC_OS_APPROVAL_SECRET: ${AGENTIC_OS_APPROVAL_SECRET:?run ./suite.sh up (it generates the approval secret)}
+  AGENTIC_OS_REPLAY_DB: /data/approval-replay.db
+  AGENTIC_OS_AUTHORITY_DB: /data/authority.db
+  # stated front and bind (docs/SECURITY_MODEL.md): a suite listens on all addresses of its container, its port is published
+  # on loopback only, and nothing forwards to it
+  AGENTIC_OS_BIND_HOST: 0.0.0.0
+  AGENTIC_OS_BEHIND_PROXY: "0"
+  OPERATOR_BASIC_AUTH: ${OUTREACH_BASIC_AUTH:?run ./suite.sh up (it generates the operator sign-in)}
+  REDEVOPS_PRIVACY_MODE: ${REDEVOPS_PRIVACY_MODE:-private_with_engineering_assist}
+  CRM_TENANT: ${TENANT:-Summit Roofing Co.}
+  OUTREACH_TENANT: ${TENANT:-Summit Roofing Co.}
+  GROWTH_TENANT: ${TENANT:-Summit Roofing Co.}
+  BILLING_TENANT: ${TENANT:-Summit Roofing Co.}
+  SUPPORT_TENANT: ${TENANT:-Summit Roofing Co.}
+  LIFECYCLE_TENANT: ${TENANT:-Summit Roofing Co.}
+  PRIVACY_TENANT: ${TENANT:-Summit Roofing Co.}
+  SENTINEL_TENANT: ${TENANT:-Summit Roofing Co.}
+  COMPANY: ${TENANT:-Summit Roofing Co.}
+  BOOKS_CURRENCY: ${SUITE_CURRENCY:-USD}
 
-  # =========================================================================
-  # Projects — the work surface with the dashboards (PUBLIC signed image, pinned by digest: redevops-projects 0.4.17)
-  # http://<host>:8090 behind the operator sign-in generated by bootstrap-secrets (OUTREACH_BASIC_AUTH). It has its own port
-  # because the image's bundled UI is built for the site root.
-  # It reads the applications of THIS stack through their APIs (dashboards.yaml); a source without a credential is shown as
-  # "not connected", never as zero. Verify: cosign verify <image> --certificate-oidc-issuer https://token.actions.githubusercontent.com
+# each core as the apps address it (internal URL, browser URL, the key the bootstrap created; an empty key = "not connected")
+x-env-erpnext: &env_erpnext
+  ERPNEXT_URL: http://erpnext-frontend:8080
+  ERPNEXT_BASE_URL: http://erpnext-frontend:8080
+  ERPNEXT_FRONT_URL: http://localhost:${ERPNEXT_PORT:-8092}
+  ERPNEXT_API_KEY: ${ERPNEXT_API_KEY:-}
+  ERPNEXT_API_SECRET: ${ERPNEXT_API_SECRET:-}
+x-env-twenty: &env_twenty
+  TWENTY_URL: http://twenty:3000
+  TWENTY_BASE_URL: http://twenty:3000
+  TWENTY_PUBLIC_URL: http://localhost:${TWENTY_PORT:-3010}
+  TWENTY_API_KEY: ${TWENTY_API_KEY:-}
+x-env-chatwoot: &env_chatwoot
+  CHATWOOT_API_URL: http://chatwoot:3000
+  CHATWOOT_BASE_URL: http://chatwoot:3000
+  CHATWOOT_FRONT_URL: http://localhost:${CHATWOOT_PORT:-3003}
+  CHATWOOT_API_TOKEN: ${CHATWOOT_API_TOKEN:-}
+  CHATWOOT_ACCOUNT_ID: ${CHATWOOT_ACCOUNT_ID:-1}
+  CHATWOOT_INBOX_ID: ${CHATWOOT_INBOX_ID:-}
+x-env-lago: &env_lago
+  LAGO_API_URL: http://lago-api:3000
+  LAGO_FRONT_URL: http://localhost:${LAGO_FRONT_PORT:-8095}
+  LAGO_API_KEY: ${LAGO_API_KEY:-}
+x-env-listmonk: &env_listmonk
+  LISTMONK_API_URL: http://listmonk:9000
+  LISTMONK_FRONT_URL: http://localhost:${LISTMONK_PORT:-9000}
+  LISTMONK_API_USER: ${LISTMONK_API_USER:-}
+  LISTMONK_API_TOKEN: ${LISTMONK_API_TOKEN:-}
+x-env-changedetection: &env_changedetection
+  CD_API_URL: http://changedetection:5000
+  CD_FRONT_URL: http://localhost:${CHANGEDETECTION_PORT:-5001}
+  CD_API_KEY: ${CD_API_KEY:-}
+x-env-metabase: &env_metabase
+  METABASE_API_URL: http://metabase:3000
+  METABASE_FRONT_URL: http://localhost:${METABASE_PORT:-3001}
+  METABASE_ADMIN_EMAIL: ${METABASE_ADMIN_EMAIL:-}
+  METABASE_ADMIN_PASSWORD: ${METABASE_ADMIN_PASSWORD:-}
+x-env-umami: &env_umami
+  UMAMI_URL: http://umami:3000
+  UMAMI_FRONT_URL: http://localhost:${UMAMI_PORT:-3002}
+  UMAMI_ADMIN_USER: ${UMAMI_ADMIN_USER:-admin}
+  UMAMI_ADMIN_PASS: ${UMAMI_ADMIN_PASS:-}
+  WEBSITE_ID: ${UMAMI_WEBSITE_ID:-}
+x-env-postiz: &env_postiz
+  POSTIZ_API_URL: http://postiz:5000
+  POSTIZ_FRONT_URL: http://localhost:${POSTIZ_PORT:-4200}
+  POSTIZ_API_KEY: ${POSTIZ_API_KEY:-}
+  POSTIZ_PG_HOST: postiz-db
+  POSTIZ_PG_USER: postiz
+  POSTIZ_PG_DB: postiz
+  POSTIZ_PG_PASSWORD: ${POSTIZ_DB_PASSWORD:?run ./suite.sh up (it generates the database passwords)}
+
+x-suite: &suite
+  <<: *svc
+  volumes: []
+  # The model (REDEVOPS_LLM_BASE_URL / _MODEL / _API_KEY / _ALLOW_EXTERNAL / _MAX_CLASSIFICATION; canonical names only) comes from these files, never from
+  # `environment:` (which would override them): the defaults, then the person's choice in the installation's model.env (written by
+  # the full desktop app into the manifest's env_dir after its checks, or by hand). suite.sh sets SUITE_ENV_DIR to the installation's folder.
+  env_file:
+    - path: ./model.defaults.env
+    - path: ${SUITE_ENV_DIR:-./.suite/rails-suite}/model.env
+      required: false
+  # host.docker.internal is the Docker host on Docker Desktop; on Docker Engine for Linux this line makes the name resolve too (the
+  # host's bridge address). A model server on the host must listen on an address the containers reach (README, "Model endpoint").
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8300/health', timeout=4).status == 200 else 1)"]
+    interval: 15s
+    timeout: 6s
+    retries: 5
+    start_period: 20s
+  mem_limit: 512m
+
+services:
+  # =====================================================================================================================
+  # Projects: the console and dashboards (public signed image, redevops-projects 0.8.5, pinned by digest). Always on.
+  # http://127.0.0.1:${PROJECTS_HTTP_PORT:-8090}, behind the operator sign-in (OUTREACH_BASIC_AUTH, in the keys file).
+  # Verify: cosign verify <image> --certificate-oidc-issuer https://token.actions.githubusercontent.com
   #   --certificate-identity-regexp '^https://github.com/redevops-io/agentic-os/\.github/workflows/oci-release\.yml@'
-  # =========================================================================
+  # =====================================================================================================================
   projects:
-    <<: *agent
-    image: ghcr.io/redevops-io/redevops-projects@sha256:3f97c886790ac4d0886eefb59145127059d2d98bc1e41195023f4cd57acb33cf
+    <<: *svc
+    image: ghcr.io/redevops-io/redevops-projects@sha256:dfaf2ccf720901e340b432eacf88275dbd7d1ce5d57ce62f82f41d68aa19615b   # 0.8.5
     ports:
-      - "${PROJECTS_HTTP_PORT:-8090}:8787"      # http://<host>:8090  → Projects and dashboards (sign-in required)
+      - "${AOS_BIND_ADDR:-127.0.0.1}:${PROJECTS_HTTP_PORT:-8090}:8787"
     environment:
-      - PROJECTS_HOST=0.0.0.0
-      - PROJECTS_PORT=8787
+      PROJECTS_HOST: 0.0.0.0
+      PROJECTS_PORT: "8787"
       # sign-in in front of everything (UI, API, static files); compose refuses to start without the generated credential
-      - PROJECTS_OPERATOR_GATE=1
-      - OPERATOR_BASIC_AUTH=${OUTREACH_BASIC_AUTH:?run ./bootstrap-secrets.sh first (it generates the operator sign-in)}
+      PROJECTS_OPERATOR_GATE: "1"
+      OPERATOR_BASIC_AUTH: ${OUTREACH_BASIC_AUTH:?run ./suite.sh up (it generates the operator sign-in)}
       # the production profile serves no sample data: what you see is read from your applications
-      - AGENTIC_OS_PROFILE=production
-      - AGENTIC_OS_APPROVAL_SECRET=${AGENTIC_OS_APPROVAL_SECRET:?run ./bootstrap-secrets.sh first}
-      - PROJECTS_PROJECT_ID=main
-      - PROJECTS_PROJECT_NAME=${TENANT:-Summit Roofing Co.}
-      - AGENTIC_OS_CAPTURE_DB=/state/capture.sqlite
-      - AGENTIC_OS_AUTHORITY_DB=/state/authority.db
-      - AGENTIC_OS_REPLAY_DB=/state/replay.db
-      - AGENTIC_OS_DASHBOARDS=/config/dashboards.yaml
-      # optional: let the portable dashboards page (another origin) read this deployment with a bearer. Both come from .env:
-      # the page's origin, and read-only viewer tokens ("name=token[,name=token]") with what each may see.
-      - PROJECTS_CORS_ORIGINS=${PROJECTS_CORS_ORIGINS:-}
-      - AGENTIC_OS_TENANT_TOKENS=${PROJECTS_VIEWER_TOKENS:-}
-      - AGENTIC_OS_TENANT_LIMITS=${PROJECTS_VIEWER_LIMITS:-}
-      - AGENTIC_OS_DASHBOARDS_DIR=/state/dashboards
-      # the applications of this stack, by service name; each key is optional and comes from .env
-      - TWENTY_BASE_URL=http://twenty:3000
-      - TWENTY_API_KEY=${TWENTY_API_KEY:-}
-      - METABASE_API_URL=http://metabase:3000
-      - METABASE_ADMIN_EMAIL=${METABASE_ADMIN_EMAIL:-}
-      - METABASE_ADMIN_PASSWORD=${METABASE_ADMIN_PASSWORD:-}
-      - POSTIZ_API_URL=http://postiz:5000
-      - POSTIZ_API_KEY=${POSTIZ_API_KEY:-}
+      AGENTIC_OS_PROFILE: production
+      AGENTIC_OS_APPROVAL_SECRET: ${AGENTIC_OS_APPROVAL_SECRET:?run ./suite.sh up (it generates the approval secret)}
+      AGENTIC_OS_BIND_HOST: 0.0.0.0
+      AGENTIC_OS_BEHIND_PROXY: "0"
+      PROJECTS_PROJECT_ID: main
+      PROJECTS_PROJECT_NAME: ${TENANT:-Summit Roofing Co.}
+      AGENTIC_OS_CAPTURE_DB: /state/capture.sqlite
+      AGENTIC_OS_AUTHORITY_DB: /state/authority.db
+      AGENTIC_OS_REPLAY_DB: /state/replay.db
+      AGENTIC_OS_DASHBOARDS: /config/dashboards.yaml
+      AGENTIC_OS_DASHBOARDS_DIR: /state/dashboards
+      # optional: let the portable dashboards page (another origin) read this deployment with a bearer
+      PROJECTS_CORS_ORIGINS: ${PROJECTS_CORS_ORIGINS:-}
+      AGENTIC_OS_TENANT_TOKENS: ${PROJECTS_VIEWER_TOKENS:-}
+      AGENTIC_OS_TENANT_LIMITS: ${PROJECTS_VIEWER_LIMITS:-}
+      # the applications of this stack, by service name; each key is optional (a source without one shows "not connected")
+      TWENTY_BASE_URL: http://twenty:3000
+      TWENTY_API_KEY: ${TWENTY_API_KEY:-}
+      METABASE_API_URL: http://metabase:3000
+      METABASE_ADMIN_EMAIL: ${METABASE_ADMIN_EMAIL:-}
+      METABASE_ADMIN_PASSWORD: ${METABASE_ADMIN_PASSWORD:-}
+      POSTIZ_API_URL: http://postiz:5000
+      POSTIZ_API_KEY: ${POSTIZ_API_KEY:-}
     volumes:
       - ./dashboards.yaml:/config/dashboards.yaml:ro
       - projects_state:/state
     command: ["uvicorn", "agentic_os.projects_api:app", "--host", "0.0.0.0", "--port", "8787"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8787/healthz', timeout=4).status == 200 else 1)"]
-      interval: 30s
+      interval: 15s
       timeout: 6s
-      retries: 3
+      retries: 5
       start_period: 20s
+    mem_limit: 768m
 
-  # =========================================================================
-  # Operating console — the demo.redevops.io/demo surface (ENTERPRISE, private)
-  # Fans out to the 6 domain agents by service name; degrades one tile per down agent.
-  # =========================================================================
-  projects-console:
-    <<: *agent
-    image: ${REGISTRY:-ghcr.io/redevops-io}/agentic-projects-console:${APPS_TAG:-stable}
+  # =====================================================================================================================
+  # The six domain suites (public images, Dockerfile.suite). Each serves its apps on :8300 (/health, /suite, /m/<app>/invoke).
+  # /invoke needs `Authorization: Bearer <AGENTIC_OS_CONTROL_TOKEN>`; side-effecting capabilities still need an approval.
+  # =====================================================================================================================
+  suite-revenue:
+    <<: *suite
+    profiles: [revenue, workflows]
+    image: ${SUITE_REGISTRY:-ghcr.io/redevops-io}/rails-suite-revenue:${SUITE_VERSION:-0.8.6}
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${SUITE_REVENUE_PORT:-8301}:8300"]
     environment:
-      - PORT=8240
-      - AGENTIC_OS_APPROVAL_SECRET=${AGENTIC_OS_APPROVAL_SECRET:-}
-      - AGENTIC_OS_PROFILE=${AGENTIC_OS_PROFILE:?set AGENTIC_OS_PROFILE in .env to production, development or test}
-      - OUTREACH_BASIC_AUTH=${OUTREACH_BASIC_AUTH:-}
-      - CONSOLE_TENANT=${TENANT:-Summit Roofing Co.}
-      - REVENUE_URL=http://revenue-agent:8220
-      - INTEL_URL=http://intelligence-agent:8221
-      - CONTENT_URL=http://content-agent:8222
-      - SEC_URL=http://security-compliance:8230
-      - FINANCE_URL=http://finance-agent:8231
-      - CS_URL=http://customer-success:8232
-      - REDEVOPS_LLM_BASE_URL=${REDEVOPS_LLM_BASE_URL:-http://host.docker.internal:8000/v1}
-      - REDEVOPS_LLM_MODEL=${REDEVOPS_LLM_MODEL:-qwen3.8-27b}
-      - OPENAI_API_KEY=${OPENAI_API_KEY:-EMPTY}
-    # long-form + required: false: each agent is profile-gated, and the console must still start (and run, degraded)
-    # when a given agent's profile isn't active — the short list form here would make Compose refuse the whole
-    # project unless every agent's profile were active (see tests/test_apps_compose_profiles.py).
-    depends_on:
-      revenue-agent: {condition: service_started, required: false}
-      intelligence-agent: {condition: service_started, required: false}
-      content-agent: {condition: service_started, required: false}
-      security-compliance: {condition: service_started, required: false}
-      finance-agent: {condition: service_started, required: false}
-      customer-success: {condition: service_started, required: false}
-
-  # =========================================================================
-  # The 6 governed domain agents (ENTERPRISE, private) — learning + discovery
-  # =========================================================================
-  revenue-agent:            # prospecting + next-best-action over Twenty CRM
-    <<: *agent
-    profiles: [revenue]
-    image: ${REGISTRY:-ghcr.io/redevops-io}/agentic-revenue-agent:${APPS_TAG:-stable}
-    environment:
-      - PORT=8220
-      - AGENTIC_OS_APPROVAL_SECRET=${AGENTIC_OS_APPROVAL_SECRET:-}
-      - AGENTIC_OS_PROFILE=${AGENTIC_OS_PROFILE:?set AGENTIC_OS_PROFILE in .env to production, development or test}
-      - OUTREACH_BASIC_AUTH=${OUTREACH_BASIC_AUTH:-}
-      - TWENTY_URL=http://twenty:3000
-      - TWENTY_API_KEY=${TWENTY_API_KEY:-}
-      - REVENUE_TENANT=${TENANT:-Summit Roofing Co.}
-      - REVENUE_SHADOW=${SHADOW_MODE:-true}
-      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
-      # cold outreach via Apollo (enroll → warmed sequence; activation stays a human click in the Apollo UI)
-      - APOLLO_API_KEY=${APOLLO_API_KEY:-}
-      - APOLLO_SEQUENCE_ID=${APOLLO_SEQUENCE_ID:-}
-      - APOLLO_SENDER_ACCOUNT_ID=${APOLLO_SENDER_ACCOUNT_ID:-}
-      # governed Gmail send (SA impersonation of OUTREACH_FROM_EMAIL; shadow unless OUTREACH_SEND_ENABLED=true)
-      - GMAIL_SA_JSON_B64=${GMAIL_SA_JSON_B64:-}
-      - OUTREACH_FROM_EMAIL=${OUTREACH_FROM_EMAIL:-}
-      - OUTREACH_SEND_ENABLED=${OUTREACH_SEND_ENABLED:-false}
-      - OUTREACH_DAILY_CAP=${OUTREACH_DAILY_CAP:-20}
-      - OUTREACH_SEND_WINDOW=${OUTREACH_SEND_WINDOW:-0-23}
-      # approval replay protection on the state volume: required by the production profile, harmless in development
-      - AGENTIC_OS_REPLAY_DB=/data/outreach-state/approval-replay.db
-    volumes:
-      # suppression list, send ledger and approvals: kept across image updates (a container replacement)
-      - revenue_state:/data/outreach-state
-    depends_on: [twenty]
-
-  intelligence-agent:       # growth + BI + market-radar over Metabase
-    <<: *agent
+      <<: [*suite_env, *env_erpnext, *env_twenty, *env_changedetection, *env_listmonk, *env_postiz]
+      SUITE: revenue
+    volumes: [suite_revenue:/data]
+  suite-intelligence:
+    <<: *suite
     profiles: [intelligence]
-    image: ${REGISTRY:-ghcr.io/redevops-io}/agentic-intelligence-agent:${APPS_TAG:-stable}
+    image: ${SUITE_REGISTRY:-ghcr.io/redevops-io}/rails-suite-intelligence:${SUITE_VERSION:-0.8.6}
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${SUITE_INTELLIGENCE_PORT:-8302}:8300"]
     environment:
-      - PORT=8221
-      - AGENTIC_OS_PROFILE=${AGENTIC_OS_PROFILE:?set AGENTIC_OS_PROFILE in .env to production, development or test}
-      - METABASE_API_URL=http://metabase:3000
-      - INTEL_TENANT=${TENANT:-Summit Roofing Co.}
-      - DEMO_SAFE_SEND=${SHADOW_MODE:-true}
-    depends_on: [metabase]
-
-  content-agent:            # content engine over Postiz
-    <<: *agent
+      <<: [*suite_env, *env_metabase, *env_umami, *env_changedetection]
+      SUITE: intelligence
+    volumes: [suite_intelligence:/data]
+  suite-finance:
+    <<: *suite
+    profiles: [finance, workflows]
+    image: ${SUITE_REGISTRY:-ghcr.io/redevops-io}/rails-suite-finance:${SUITE_VERSION:-0.8.6}
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${SUITE_FINANCE_PORT:-8303}:8300"]
+    environment:
+      <<: [*suite_env, *env_lago, *env_erpnext]
+      SUITE: finance
+      BILLING_STATE_DIR: /data/billing
+    volumes: [suite_finance:/data]
+  suite-customer-success:
+    <<: *suite
+    profiles: [customer-success, workflows]
+    image: ${SUITE_REGISTRY:-ghcr.io/redevops-io}/rails-suite-customer-success:${SUITE_VERSION:-0.8.6}
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${SUITE_CUSTOMER_SUCCESS_PORT:-8304}:8300"]
+    environment:
+      <<: [*suite_env, *env_chatwoot, *env_listmonk]
+      SUITE: customer-success
+    volumes: [suite_customer_success:/data]
+  suite-content:
+    <<: *suite
     profiles: [content]
-    image: ${REGISTRY:-ghcr.io/redevops-io}/agentic-content-agent:${APPS_TAG:-stable}
+    image: ${SUITE_REGISTRY:-ghcr.io/redevops-io}/rails-suite-content:${SUITE_VERSION:-0.8.6}
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${SUITE_CONTENT_PORT:-8305}:8300"]
     environment:
-      - PORT=8222
-      - AGENTIC_OS_PROFILE=${AGENTIC_OS_PROFILE:?set AGENTIC_OS_PROFILE in .env to production, development or test}
-      - POSTIZ_URL=http://postiz:5000
-      - CONTENT_TENANT=${TENANT:-Summit Roofing Co.}
-      - CONTENT_SHADOW=${SHADOW_MODE:-true}
-    depends_on: [postiz]
-
-  finance-agent:            # billing + books financial-ops loop
-    <<: *agent
-    profiles: [finance]
-    image: ${REGISTRY:-ghcr.io/redevops-io}/agentic-finance-agent:${APPS_TAG:-stable}
-    environment:
-      - PORT=8231
-      - AGENTIC_OS_PROFILE=${AGENTIC_OS_PROFILE:?set AGENTIC_OS_PROFILE in .env to production, development or test}
-      - METABASE_API_URL=http://metabase:3000
-      - FIN_TENANT=${TENANT:-Summit Roofing Co.}
-      - FIN_SHADOW=${SHADOW_MODE:-true}
-    depends_on: [metabase]   # uses METABASE_API_URL; added with the `finance` profile so `--profile finance` also starts it
-
-  customer-success:         # support + guide + lifecycle missions
-    <<: *agent
-    profiles: [customer-success]
-    image: ${REGISTRY:-ghcr.io/redevops-io}/agentic-customer-success:${APPS_TAG:-stable}
-    environment:
-      - PORT=8232
-      - AGENTIC_OS_PROFILE=${AGENTIC_OS_PROFILE:?set AGENTIC_OS_PROFILE in .env to production, development or test}
-      - CS_TENANT=${TENANT:-Summit Roofing Co.}
-      - CS_SHADOW=${SHADOW_MODE:-true}
-
-  security-compliance:      # multi-representation KYC + controls
-    <<: *agent
+      <<: [*suite_env, *env_postiz, *env_erpnext, *env_listmonk]
+      SUITE: content
+      GROWTH_DATA_DIR: /data/growth
+    volumes: [suite_content:/data]
+  suite-security-compliance:
+    <<: *suite
     profiles: [security-compliance]
-    image: ${REGISTRY:-ghcr.io/redevops-io}/agentic-security-compliance:${APPS_TAG:-stable}
+    image: ${SUITE_REGISTRY:-ghcr.io/redevops-io}/rails-suite-security-compliance:${SUITE_VERSION:-0.8.6}
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${SUITE_SECURITY_COMPLIANCE_PORT:-8306}:8300"]
     environment:
-      - PORT=8230
-      - AGENTIC_OS_PROFILE=${AGENTIC_OS_PROFILE:?set AGENTIC_OS_PROFILE in .env to production, development or test}
-      - SEC_TENANT=${TENANT:-Summit Roofing Co.}
-      - SEC_SHADOW=${SHADOW_MODE:-true}
+      <<: [*suite_env]
+      SUITE: security-compliance
+      PRIVACY_DATA_DIR: /data/privacy
+      SENTINEL_STATE_DIR: /data/sentinel
+    volumes: [suite_security_compliance:/data]
 
-  # =========================================================================
-  # OSS cores (public Docker Hub images) — the systems the agents act through
-  # =========================================================================
-  # --- Twenty CRM ---------------------------------------------------------
+  # =====================================================================================================================
+  # ERPNext (Frappe) v16.53.0: books, CRM leads, sales orders, payments. Site `frontend`. ~1.3 GB.
+  # One-shot jobs: erpnext-configurator writes the common site config, erpnext-create-site creates the site once and fixes its
+  # encryption key before any other process starts (Frappe otherwise generates it lazily, and two processes can race and keep different keys,
+  # after which stored API secrets cannot be decrypted).
+  # =====================================================================================================================
+  erpnext-db:
+    <<: *svc
+    profiles: &erp_profiles [revenue, finance, content, workflows]
+    image: mariadb@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8   # mariadb:11.8
+    command: [--character-set-server=utf8mb4, --collation-server=utf8mb4_unicode_ci, --skip-character-set-client-handshake, --innodb-buffer-pool-size=128M]
+    environment:
+      MARIADB_ROOT_PASSWORD: ${ERPNEXT_DB_ROOT_PASSWORD:?run ./suite.sh up (it generates the database passwords)}
+    volumes: [erpnext_db:/var/lib/mysql]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    mem_limit: 512m
+  erpnext-redis-cache:
+    <<: *svc
+    profiles: *erp_profiles
+    image: redis@sha256:57e4255cc971b1c8d6f8a6ca283ac01bc3ecdd914273ef6bfaede87aaecd6541   # redis:7-alpine
+    mem_limit: 128m
+  erpnext-redis-queue:
+    <<: *svc
+    profiles: *erp_profiles
+    image: redis@sha256:57e4255cc971b1c8d6f8a6ca283ac01bc3ecdd914273ef6bfaede87aaecd6541   # redis:7-alpine
+    volumes: [erpnext_redis_queue:/data]
+    mem_limit: 128m
+  erpnext-configurator:
+    profiles: *erp_profiles
+    networks: [apps]
+    image: &erp_image frappe/erpnext@sha256:b961d69ed3265f44f712f40be58a3e6a22c8662f61a7e1a8097765534e3e9be2   # frappe/erpnext:v16.53.0
+    restart: "no"
+    entrypoint: [bash, -c]
+    command:
+      - >
+        ls -1 apps > sites/apps.txt;
+        bench set-config -g db_host erpnext-db;
+        bench set-config -gp db_port 3306;
+        bench set-config -g redis_cache redis://erpnext-redis-cache:6379;
+        bench set-config -g redis_queue redis://erpnext-redis-queue:6379;
+        bench set-config -g redis_socketio redis://erpnext-redis-queue:6379;
+        bench set-config -gp socketio_port 9000
+    volumes: &erp_volumes [erpnext_sites:/home/frappe/frappe-bench/sites, erpnext_logs:/home/frappe/frappe-bench/logs]
+  erpnext-create-site:
+    profiles: *erp_profiles
+    networks: [apps]
+    image: *erp_image
+    restart: "no"
+    depends_on:
+      erpnext-db: {condition: service_healthy}
+      erpnext-redis-cache: {condition: service_started}
+      erpnext-redis-queue: {condition: service_started}
+      erpnext-configurator: {condition: service_completed_successfully}
+    environment:
+      ADMIN_PWD: ${ERPNEXT_ADMIN_PASSWORD:?run ./suite.sh up (it generates the ERPNext administrator password)}
+      DB_ROOT_PWD: ${ERPNEXT_DB_ROOT_PASSWORD:?run ./suite.sh up (it generates the database passwords)}
+    entrypoint: [bash, -c]
+    command:
+      - >
+        wait-for-it -t 120 erpnext-db:3306 && wait-for-it -t 120 erpnext-redis-cache:6379 && wait-for-it -t 120 erpnext-redis-queue:6379 &&
+        if [ -f sites/frontend/site_config.json ]; then echo "site frontend exists"; else
+        bench new-site --mariadb-user-host-login-scope='%' --admin-password="$$ADMIN_PWD" --db-root-username=root
+        --db-root-password="$$DB_ROOT_PWD" --install-app erpnext --set-default frontend; fi &&
+        if python3 -c 'import json,sys; sys.exit(0 if json.load(open("sites/frontend/site_config.json")).get("encryption_key") else 1)'; then true; else
+        bench --site frontend set-config encryption_key "$$(python3 -c 'import base64,os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())')"; fi
+    volumes: *erp_volumes
+  erpnext-backend:
+    <<: *svc
+    profiles: *erp_profiles
+    image: *erp_image
+    depends_on:
+      erpnext-create-site: {condition: service_completed_successfully}
+    volumes: *erp_volumes
+    mem_limit: 768m
+  erpnext-websocket:
+    <<: *svc
+    profiles: *erp_profiles
+    image: *erp_image
+    depends_on:
+      erpnext-create-site: {condition: service_completed_successfully}
+    command: [node, /home/frappe/frappe-bench/apps/frappe/socketio.js]
+    volumes: *erp_volumes
+    mem_limit: 256m
+  erpnext-worker:
+    <<: *svc
+    profiles: *erp_profiles
+    image: *erp_image
+    depends_on:
+      erpnext-create-site: {condition: service_completed_successfully}
+    command: [bench, worker, --queue, "long,default,short"]
+    volumes: *erp_volumes
+    mem_limit: 512m
+  erpnext-scheduler:
+    <<: *svc
+    profiles: *erp_profiles
+    image: *erp_image
+    depends_on:
+      erpnext-create-site: {condition: service_completed_successfully}
+    command: [bench, schedule]
+    volumes: *erp_volumes
+    mem_limit: 256m
+  erpnext-frontend:
+    <<: *svc
+    profiles: *erp_profiles
+    image: *erp_image
+    depends_on: [erpnext-backend, erpnext-websocket]
+    command: [nginx-entrypoint.sh]
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${ERPNEXT_PORT:-8092}:8080"]
+    environment:
+      BACKEND: erpnext-backend:8000
+      SOCKETIO: erpnext-websocket:9000
+      FRAPPE_SITE_NAME_HEADER: frontend
+      UPSTREAM_REAL_IP_ADDRESS: 127.0.0.1
+      UPSTREAM_REAL_IP_HEADER: X-Forwarded-For
+      UPSTREAM_REAL_IP_RECURSIVE: "off"
+      PROXY_READ_TIMEOUT: "120"
+      CLIENT_MAX_BODY_SIZE: 50m
+    volumes: *erp_volumes
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/api/method/ping', timeout=5).status == 200 else 1)"]
+      interval: 10s
+      timeout: 8s
+      retries: 30
+      start_period: 30s
+    mem_limit: 128m
+
+  # =====================================================================================================================
+  # Twenty CRM v2.54.0 (server + worker). ~0.9 GB.
+  # =====================================================================================================================
   twenty:
-    image: twentycrm/twenty@sha256:6398458f42b760312aa59c4ade78cbaaa62063a0817e42cb21c66628fc310b3f   # was twentycrm/twenty:latest
-    restart: unless-stopped
-    profiles: [revenue]
-    networks: [apps]
-    depends_on: [twenty-db, twenty-redis]
-    ports: ["${TWENTY_PORT:-3010}:3000"]
-    environment:
+    <<: *svc
+    profiles: &twenty_profiles [revenue, workflows]
+    image: &twenty_image twentycrm/twenty@sha256:e64479a4daa9211864eb45ffdf15ce7a44a3664850dab06213105027538fce1e   # twentycrm/twenty:v2.54.0
+    depends_on:
+      twenty-db: {condition: service_healthy}
+      twenty-redis: {condition: service_started}
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${TWENTY_PORT:-3010}:3000"]
+    environment: &twenty_env
       # Twenty redirects the browser to this origin and bakes it into the page: it must be the address you OPEN it at.
-      # localhost only works when the browser is on this machine; from another machine set TWENTY_SERVER_URL=http://<host>:<port>.
-      - SERVER_URL=${TWENTY_SERVER_URL:-http://localhost:${TWENTY_PORT:-3010}}
-      - PG_DATABASE_URL=postgres://postgres:${TWENTY_DB_PASSWORD:?run ./bootstrap-secrets.sh (README.md, existing installs)}@twenty-db:5432/default
-      - REDIS_URL=redis://twenty-redis:6379
-      - APP_SECRET=${TWENTY_APP_SECRET:?set TWENTY_APP_SECRET in .env (>=32 bytes)}
-      - STORAGE_TYPE=local
-      - DISABLE_DB_MIGRATIONS=false
-    volumes:
-      - twenty_data:/app/packages/twenty-server/.local-storage
+      SERVER_URL: ${TWENTY_SERVER_URL:-http://localhost:3010}
+      PG_DATABASE_URL: postgres://postgres:${TWENTY_DB_PASSWORD:?run ./suite.sh up (it generates the database passwords)}@twenty-db:5432/default
+      REDIS_URL: redis://twenty-redis:6379
+      APP_SECRET: ${TWENTY_APP_SECRET:?run ./suite.sh up (it generates the Twenty app secret)}
+      STORAGE_TYPE: local
+      DISABLE_DB_MIGRATIONS: "false"
+      DISABLE_CRON_JOBS_REGISTRATION: "false"
+      IS_MULTIWORKSPACE_ENABLED: "false"
+    volumes: [twenty_data:/app/packages/twenty-server/.local-storage]
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "-s", "-o", "/dev/null", "http://127.0.0.1:3000/healthz"]
+      interval: 10s
+      timeout: 6s
+      retries: 30
+      start_period: 60s
+    mem_limit: 1g
+  twenty-worker:
+    <<: *svc
+    profiles: *twenty_profiles
+    image: *twenty_image
+    depends_on:
+      twenty: {condition: service_healthy}
+    command: [yarn, worker:prod]
+    environment:
+      <<: *twenty_env
+      DISABLE_DB_MIGRATIONS: "true"
+      DISABLE_CRON_JOBS_REGISTRATION: "true"
+    volumes: [twenty_data:/app/packages/twenty-server/.local-storage]
+    mem_limit: 768m
   twenty-db:
-    image: pgvector/pgvector@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a   # was pgvector/pgvector:pg16
-    restart: unless-stopped
-    profiles: [revenue]
-    networks: [apps]
+    <<: *svc
+    profiles: *twenty_profiles
+    image: pgvector/pgvector@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a   # pgvector/pgvector:pg16
     environment:
-      - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=${TWENTY_DB_PASSWORD:?run ./bootstrap-secrets.sh (README.md, existing installs)}
-      - POSTGRES_DB=default
-    volumes:
-      - twenty_db:/var/lib/postgresql/data
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${TWENTY_DB_PASSWORD:?run ./suite.sh up (it generates the database passwords)}
+      POSTGRES_DB: default
+    volumes: [twenty_db:/var/lib/postgresql/data]
+    healthcheck: &pg_health
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    mem_limit: 512m
   twenty-redis:
-    image: redis@sha256:57e4255cc971b1c8d6f8a6ca283ac01bc3ecdd914273ef6bfaede87aaecd6541   # was redis:7-alpine
-    restart: unless-stopped
-    profiles: [revenue]
-    networks: [apps]
+    <<: *svc
+    profiles: *twenty_profiles
+    image: redis@sha256:57e4255cc971b1c8d6f8a6ca283ac01bc3ecdd914273ef6bfaede87aaecd6541   # redis:7-alpine
+    mem_limit: 128m
 
-  # --- Metabase (BI) ------------------------------------------------------
+  # =====================================================================================================================
+  # Chatwoot v4.19.1 (rails + sidekiq). ~1.1 GB. chatwoot-prepare creates/migrates the database once per start.
+  # =====================================================================================================================
+  chatwoot-prepare:
+    profiles: &cw_profiles [customer-success, workflows]
+    networks: [apps]
+    image: &cw_image chatwoot/chatwoot@sha256:a0d571a3a2f78f4fa4b1d7c21a53309c0184068d6021b3664ab37788faef04c1   # chatwoot/chatwoot:v4.19.1
+    restart: "no"
+    depends_on:
+      chatwoot-db: {condition: service_healthy}
+      chatwoot-redis: {condition: service_started}
+    environment: &cw_env
+      SECRET_KEY_BASE: ${CHATWOOT_SECRET_KEY_BASE:?run ./suite.sh up (it generates the Chatwoot secret)}
+      FRONTEND_URL: http://localhost:${CHATWOOT_PORT:-3003}
+      RAILS_ENV: production
+      NODE_ENV: production
+      INSTALLATION_ENV: docker
+      POSTGRES_HOST: chatwoot-db
+      POSTGRES_USERNAME: postgres
+      POSTGRES_PASSWORD: ${CHATWOOT_DB_PASSWORD:?run ./suite.sh up (it generates the database passwords)}
+      POSTGRES_DATABASE: chatwoot
+      REDIS_URL: redis://chatwoot-redis:6379
+      ENABLE_ACCOUNT_SIGNUP: "false"
+      FORCE_SSL: "false"
+      RAILS_LOG_TO_STDOUT: "true"
+      RAILS_MAX_THREADS: "5"
+      SIDEKIQ_CONCURRENCY: "5"
+    command: [bundle, exec, rails, db:chatwoot_prepare]
+  chatwoot:
+    <<: *svc
+    profiles: *cw_profiles
+    image: *cw_image
+    depends_on:
+      chatwoot-prepare: {condition: service_completed_successfully}
+    environment: *cw_env
+    command: [bundle, exec, rails, s, -p, "3000", -b, 0.0.0.0]
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${CHATWOOT_PORT:-3003}:3000"]
+    volumes: [chatwoot_storage:/app/storage]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api || exit 1"]
+      interval: 10s
+      timeout: 6s
+      retries: 30
+      start_period: 60s
+    mem_limit: 1g
+  chatwoot-sidekiq:
+    <<: *svc
+    profiles: *cw_profiles
+    image: *cw_image
+    depends_on:
+      chatwoot-prepare: {condition: service_completed_successfully}
+    environment: *cw_env
+    command: [bundle, exec, sidekiq, -C, config/sidekiq.yml]
+    volumes: [chatwoot_storage:/app/storage]
+    mem_limit: 768m
+  chatwoot-db:
+    <<: *svc
+    profiles: *cw_profiles
+    image: pgvector/pgvector@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a   # pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${CHATWOOT_DB_PASSWORD:?run ./suite.sh up (it generates the database passwords)}
+      POSTGRES_DB: chatwoot
+    volumes: [chatwoot_db:/var/lib/postgresql/data]
+    healthcheck: *pg_health
+    mem_limit: 512m
+  chatwoot-redis:
+    <<: *svc
+    profiles: *cw_profiles
+    image: redis@sha256:57e4255cc971b1c8d6f8a6ca283ac01bc3ecdd914273ef6bfaede87aaecd6541   # redis:7-alpine
+    volumes: [chatwoot_redis:/data]
+    mem_limit: 128m
+
+  # =====================================================================================================================
+  # Lago v1.53.0 (api + worker + front). ~1.1 GB. lago-keys makes the RSA signing key once (kept in a volume, never in .env);
+  # lago-migrate migrates the database on every start.
+  # =====================================================================================================================
+  lago-keys:
+    profiles: &lago_profiles [finance, workflows]
+    networks: [apps]
+    image: &lago_api_image getlago/api@sha256:4d1001772009beea6348b95b24938c3c289574516a312b1c191e83adbb546c8b   # getlago/api:v1.53.0
+    restart: "no"
+    user: "0:0"
+    entrypoint: [sh, -c]
+    command:
+      - >
+        umask 077; if [ -s /keys/rsa.b64 ]; then echo "RSA key exists"; else
+        ruby -ropenssl -rbase64 -e 'print Base64.strict_encode64(OpenSSL::PKey::RSA.new(2048).to_pem)' > /keys/rsa.b64.tmp && mv /keys/rsa.b64.tmp /keys/rsa.b64; fi;
+        chmod 0444 /keys/rsa.b64
+    volumes: [lago_keys:/keys]
+  lago-migrate:
+    profiles: *lago_profiles
+    networks: [apps]
+    image: *lago_api_image
+    restart: "no"
+    depends_on:
+      lago-db: {condition: service_healthy}
+      lago-keys: {condition: service_completed_successfully}
+    environment: &lago_env
+      DATABASE_URL: postgresql://lago:${LAGO_DB_PASSWORD:?run ./suite.sh up (it generates the database passwords)}@lago-db:5432/lago?search_path=public
+      REDIS_URL: redis://lago-redis:6379
+      RAILS_ENV: production
+      RAILS_LOG_TO_STDOUT: "true"
+      SECRET_KEY_BASE: ${LAGO_SECRET_KEY_BASE:?run ./suite.sh up (it generates the Lago secrets)}
+      LAGO_ENCRYPTION_PRIMARY_KEY: ${LAGO_ENCRYPTION_PRIMARY_KEY:?run ./suite.sh up (it generates the Lago secrets)}
+      LAGO_ENCRYPTION_DETERMINISTIC_KEY: ${LAGO_ENCRYPTION_DETERMINISTIC_KEY:?run ./suite.sh up (it generates the Lago secrets)}
+      LAGO_ENCRYPTION_KEY_DERIVATION_SALT: ${LAGO_ENCRYPTION_KEY_DERIVATION_SALT:?run ./suite.sh up (it generates the Lago secrets)}
+      LAGO_API_URL: http://localhost:${LAGO_API_PORT:-3020}
+      LAGO_FRONT_URL: http://localhost:${LAGO_FRONT_PORT:-8095}
+      LAGO_DISABLE_SIGNUP: "true"
+      LAGO_DISABLE_SEGMENT: "true"
+      LAGO_DISABLE_PDF_GENERATION: "true"
+      LAGO_USE_AWS_S3: "false"
+      LAGO_USE_GCS: "false"
+      RAILS_MAX_THREADS: "5"
+      SIDEKIQ_CONCURRENCY: "5"
+    entrypoint: [sh, -c]
+    command: ['LAGO_RSA_PRIVATE_KEY="$$(cat /keys/rsa.b64)" exec ./scripts/migrate.sh']
+    volumes: [lago_keys:/keys:ro]
+  lago-api:
+    <<: *svc
+    profiles: *lago_profiles
+    image: *lago_api_image
+    depends_on:
+      lago-migrate: {condition: service_completed_successfully}
+      lago-redis: {condition: service_started}
+    environment: *lago_env
+    entrypoint: [sh, -c]
+    command: ['export LAGO_RSA_PRIVATE_KEY="$$(cat /keys/rsa.b64)"; exec ./scripts/start.api.sh']
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${LAGO_API_PORT:-3020}:3000"]
+    volumes: [lago_keys:/keys:ro, lago_storage:/app/storage]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/health || curl -fs -o /dev/null http://127.0.0.1:3000/health"]
+      interval: 10s
+      timeout: 6s
+      retries: 30
+      start_period: 30s
+    mem_limit: 1g
+  lago-worker:
+    <<: *svc
+    profiles: *lago_profiles
+    image: *lago_api_image
+    depends_on:
+      lago-migrate: {condition: service_completed_successfully}
+      lago-redis: {condition: service_started}
+    environment: *lago_env
+    entrypoint: [sh, -c]
+    command: ['export LAGO_RSA_PRIVATE_KEY="$$(cat /keys/rsa.b64)"; exec ./scripts/start.worker.sh']
+    volumes: [lago_keys:/keys:ro, lago_storage:/app/storage]
+    mem_limit: 768m
+  lago-front:
+    <<: *svc
+    profiles: *lago_profiles
+    image: getlago/front@sha256:16646b2b1c834f110e57e3460d09cf24c7a487ced721f50f5886d65d4d6228af   # getlago/front:v1.53.0
+    depends_on: [lago-api]
+    environment:
+      API_URL: http://localhost:${LAGO_API_PORT:-3020}
+      APP_ENV: production
+      LAGO_DISABLE_SIGNUP: "true"
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${LAGO_FRONT_PORT:-8095}:80"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    mem_limit: 128m
+  lago-db:
+    <<: *svc
+    profiles: *lago_profiles
+    image: getlago/postgres-partman@sha256:27a1e3a1138a69b5a0911ce125dfa613b9ced07604a2d781b9d31141f7f96036   # getlago/postgres-partman:15.0-alpine
+    environment:
+      POSTGRES_USER: lago
+      POSTGRES_PASSWORD: ${LAGO_DB_PASSWORD:?run ./suite.sh up (it generates the database passwords)}
+      POSTGRES_DB: lago
+    volumes: [lago_db:/var/lib/postgresql/data]
+    healthcheck: *pg_health
+    mem_limit: 512m
+  lago-redis:
+    <<: *svc
+    profiles: *lago_profiles
+    image: redis@sha256:57e4255cc971b1c8d6f8a6ca283ac01bc3ecdd914273ef6bfaede87aaecd6541   # redis:7-alpine
+    volumes: [lago_redis:/data]
+    mem_limit: 128m
+
+  # =====================================================================================================================
+  # Listmonk v6.2.0 (newsletters / lifecycle mail). ~60 MB. Installs its schema idempotently on every start.
+  # =====================================================================================================================
+  listmonk:
+    <<: *svc
+    profiles: &lm_profiles [revenue, customer-success, content, workflows]
+    image: listmonk/listmonk@sha256:f535d59e14991337a9f2d570273685378ae86b0d7698c3e00da444e3bc205286   # listmonk/listmonk:v6.2.0
+    depends_on:
+      listmonk-db: {condition: service_healthy}
+    command: [sh, -c, "./listmonk --install --idempotent --yes --config '' && ./listmonk --upgrade --yes --config '' && exec ./listmonk --config ''"]
+    environment:
+      LISTMONK_app__address: 0.0.0.0:9000
+      LISTMONK_db__host: listmonk-db
+      LISTMONK_db__port: "5432"
+      LISTMONK_db__user: listmonk
+      LISTMONK_db__password: ${LISTMONK_DB_PASSWORD:?run ./suite.sh up (it generates the database passwords)}
+      LISTMONK_db__database: listmonk
+      LISTMONK_db__ssl_mode: disable
+      LISTMONK_ADMIN_USER: admin
+      LISTMONK_ADMIN_PASSWORD: ${LISTMONK_ADMIN_PASSWORD:?run ./suite.sh up (it generates the Listmonk administrator password)}
+      TZ: Etc/UTC
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${LISTMONK_PORT:-9000}:9000"]
+    volumes: [listmonk_uploads:/listmonk/uploads]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9000/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 15s
+    mem_limit: 256m
+  listmonk-db:
+    <<: *svc
+    profiles: *lm_profiles
+    image: postgres@sha256:f4610795587492cd4fb887c2dc3de301b813278bb6f616992061141b5f15ac36   # postgres:16-alpine
+    environment:
+      POSTGRES_USER: listmonk
+      POSTGRES_PASSWORD: ${LISTMONK_DB_PASSWORD:?run ./suite.sh up (it generates the database passwords)}
+      POSTGRES_DB: listmonk
+    volumes: [listmonk_db:/var/lib/postgresql/data]
+    healthcheck: *pg_health
+    mem_limit: 256m
+
+  # =====================================================================================================================
+  # changedetection.io 0.60.8 (market watches). ~150 MB. Its API key is generated by the product and read by the bootstrap.
+  # =====================================================================================================================
+  changedetection:
+    <<: *svc
+    profiles: [revenue, intelligence]
+    image: ghcr.io/dgtlmoon/changedetection.io@sha256:34df3680db1cbffc45ac1e9c1514bc0507dd0c5b5fde47d1992fe6f14a7b40e4   # 0.60.8
+    environment:
+      BASE_URL: http://localhost:${CHANGEDETECTION_PORT:-5001}
+      HIDE_REFERER: "true"
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${CHANGEDETECTION_PORT:-5001}:5000"]
+    volumes: [changedetection_data:/datastore]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/', timeout=5).status == 200 else 1)"]
+      interval: 10s
+      timeout: 6s
+      retries: 20
+      start_period: 20s
+    mem_limit: 512m
+
+  # =====================================================================================================================
+  # Metabase (BI). ~1 GB (JVM).
+  # =====================================================================================================================
   metabase:
-    image: metabase/metabase@sha256:e436bb73322cfc79000462bfb769430a6aa1c87b435c36e04b9a6b6e6df32bd4   # was metabase/metabase:latest
-    restart: unless-stopped
-    profiles: [intelligence, finance]   # both intelligence-agent and finance-agent depend on it
-    networks: [apps]
-    depends_on: [metabase-db]
-    ports: ["${METABASE_PORT:-3001}:3000"]
+    <<: *svc
+    profiles: &mb_profiles [intelligence]
+    image: metabase/metabase@sha256:e436bb73322cfc79000462bfb769430a6aa1c87b435c36e04b9a6b6e6df32bd4   # metabase/metabase (2026-10-23)
+    depends_on:
+      metabase-db: {condition: service_healthy}
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${METABASE_PORT:-3001}:3000"]
     environment:
-      - MB_DB_TYPE=postgres
-      - MB_DB_DBNAME=metabase
-      - MB_DB_PORT=5432
-      - MB_DB_USER=metabase
-      - MB_DB_PASS=${METABASE_DB_PASSWORD:?run ./bootstrap-secrets.sh (README.md, existing installs)}
-      - MB_DB_HOST=metabase-db
+      MB_DB_TYPE: postgres
+      MB_DB_DBNAME: metabase
+      MB_DB_PORT: "5432"
+      MB_DB_USER: metabase
+      MB_DB_PASS: ${METABASE_DB_PASSWORD:?run ./suite.sh up (it generates the database passwords)}
+      MB_DB_HOST: metabase-db
+      JAVA_OPTS: -Xmx768m
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs -o /dev/null http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 15s
+      timeout: 6s
+      retries: 30
+      start_period: 90s
+    mem_limit: 1536m   # -Xmx768m heap plus the JVM's own memory: 1280m was reached on arm64 after setup
   metabase-db:
-    image: postgres@sha256:f4610795587492cd4fb887c2dc3de301b813278bb6f616992061141b5f15ac36   # was postgres:16-alpine
-    restart: unless-stopped
-    profiles: [intelligence, finance]
-    networks: [apps]
+    <<: *svc
+    profiles: *mb_profiles
+    image: postgres@sha256:f4610795587492cd4fb887c2dc3de301b813278bb6f616992061141b5f15ac36   # postgres:16-alpine
     environment:
-      - POSTGRES_USER=metabase
-      - POSTGRES_PASSWORD=${METABASE_DB_PASSWORD:?run ./bootstrap-secrets.sh (README.md, existing installs)}
-      - POSTGRES_DB=metabase
-    volumes:
-      - metabase_db:/var/lib/postgresql/data
+      POSTGRES_USER: metabase
+      POSTGRES_PASSWORD: ${METABASE_DB_PASSWORD:?run ./suite.sh up (it generates the database passwords)}
+      POSTGRES_DB: metabase
+    volumes: [metabase_db:/var/lib/postgresql/data]
+    healthcheck: *pg_health
+    mem_limit: 256m
 
-  # --- Postiz (social) ----------------------------------------------------
+  # =====================================================================================================================
+  # Umami 3.4.1 (web analytics). ~300 MB.
+  # =====================================================================================================================
+  umami:
+    <<: *svc
+    profiles: &um_profiles [intelligence]
+    image: ghcr.io/umami-software/umami@sha256:e69d1a7932e9dab0fc523edc7be1f3a53f3c261f57856fc2167ae74a8fc022e8   # 3.4.1
+    depends_on:
+      umami-db: {condition: service_healthy}
+    environment:
+      DATABASE_URL: postgresql://umami:${UMAMI_DB_PASSWORD:?run ./suite.sh up (it generates the database passwords)}@umami-db:5432/umami
+      APP_SECRET: ${UMAMI_APP_SECRET:?run ./suite.sh up (it generates the Umami secret)}
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${UMAMI_PORT:-3002}:3000"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/heartbeat || curl -fs -o /dev/null http://127.0.0.1:3000/api/heartbeat"]
+      interval: 10s
+      timeout: 6s
+      retries: 30
+      start_period: 30s
+    mem_limit: 512m
+  umami-db:
+    <<: *svc
+    profiles: *um_profiles
+    image: postgres@sha256:f4610795587492cd4fb887c2dc3de301b813278bb6f616992061141b5f15ac36   # postgres:16-alpine
+    environment:
+      POSTGRES_USER: umami
+      POSTGRES_PASSWORD: ${UMAMI_DB_PASSWORD:?run ./suite.sh up (it generates the database passwords)}
+      POSTGRES_DB: umami
+    volumes: [umami_db:/var/lib/postgresql/data]
+    healthcheck: *pg_health
+    mem_limit: 256m
+
+  # =====================================================================================================================
+  # Postiz (social publishing). ~1.5 GB; the image is large (~7.5 GB on disk).
+  # =====================================================================================================================
   postiz:
-    image: ghcr.io/gitroomhq/postiz-app@sha256:d2b37802e96757729fdea2d3d71287f841c2b619faa1cb4c21dac07df657fde1   # was ghcr.io/gitroomhq/postiz-app:latest
-    restart: unless-stopped
-    profiles: [content]
-    networks: [apps]
-    depends_on: [postiz-db, postiz-redis]
-    ports: ["${POSTIZ_PORT:-4200}:5000"]
+    <<: *svc
+    profiles: &pz_profiles [revenue, content]
+    image: ghcr.io/gitroomhq/postiz-app@sha256:d2b37802e96757729fdea2d3d71287f841c2b619faa1cb4c21dac07df657fde1   # postiz-app (2026-10-23)
+    depends_on:
+      postiz-db: {condition: service_healthy}
+      postiz-redis: {condition: service_started}
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${POSTIZ_PORT:-4200}:5000"]
     environment:
-      - MAIN_URL=${POSTIZ_MAIN_URL:-http://localhost:4200}
-      - FRONTEND_URL=${POSTIZ_MAIN_URL:-http://localhost:4200}
-      - NEXT_PUBLIC_BACKEND_URL=${POSTIZ_MAIN_URL:-http://localhost:4200}/api
-      - JWT_SECRET=${POSTIZ_JWT_SECRET:?set POSTIZ_JWT_SECRET in .env}
-      - DATABASE_URL=postgresql://postiz:${POSTIZ_DB_PASSWORD:?run ./bootstrap-secrets.sh (README.md, existing installs)}@postiz-db:5432/postiz
-      - REDIS_URL=redis://postiz-redis:6379
-      - BACKEND_INTERNAL_URL=http://localhost:3000
-      - IS_GENERAL=true
-      - STORAGE_PROVIDER=local
-    volumes:
-      - postiz_config:/config
-      - postiz_uploads:/uploads
+      MAIN_URL: http://localhost:${POSTIZ_PORT:-4200}
+      FRONTEND_URL: http://localhost:${POSTIZ_PORT:-4200}
+      NEXT_PUBLIC_BACKEND_URL: http://localhost:${POSTIZ_PORT:-4200}/api
+      JWT_SECRET: ${POSTIZ_JWT_SECRET:?run ./suite.sh up (it generates the Postiz signing key)}
+      DATABASE_URL: postgresql://postiz:${POSTIZ_DB_PASSWORD:?run ./suite.sh up (it generates the database passwords)}@postiz-db:5432/postiz
+      REDIS_URL: redis://postiz-redis:6379
+      BACKEND_INTERNAL_URL: http://localhost:3000
+      IS_GENERAL: "true"
+      STORAGE_PROVIDER: local
+      UPLOAD_DIRECTORY: /uploads
+      NEXT_PUBLIC_UPLOAD_DIRECTORY: /uploads
+    volumes: [postiz_config:/config, postiz_uploads:/uploads]
+    healthcheck:   # node is in the image; any answer below 500 from its front door means it serves
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:5000/', r => process.exit(r.statusCode < 500 ? 0 : 1)).on('error', () => process.exit(1))"]
+      interval: 15s
+      timeout: 6s
+      retries: 40
+      start_period: 120s
+    mem_limit: 2g
   postiz-db:
-    image: postgres@sha256:f4610795587492cd4fb887c2dc3de301b813278bb6f616992061141b5f15ac36   # was postgres:16-alpine
-    restart: unless-stopped
-    profiles: [content]
-    networks: [apps]
+    <<: *svc
+    profiles: *pz_profiles
+    image: postgres@sha256:f4610795587492cd4fb887c2dc3de301b813278bb6f616992061141b5f15ac36   # postgres:16-alpine
     environment:
-      - POSTGRES_USER=postiz
-      - POSTGRES_PASSWORD=${POSTIZ_DB_PASSWORD:?run ./bootstrap-secrets.sh (README.md, existing installs)}
-      - POSTGRES_DB=postiz
-    volumes:
-      - postiz_db:/var/lib/postgresql/data
+      POSTGRES_USER: postiz
+      POSTGRES_PASSWORD: ${POSTIZ_DB_PASSWORD:?run ./suite.sh up (it generates the database passwords)}
+      POSTGRES_DB: postiz
+    volumes: [postiz_db:/var/lib/postgresql/data]
+    healthcheck: *pg_health
+    mem_limit: 256m
   postiz-redis:
-    image: redis@sha256:57e4255cc971b1c8d6f8a6ca283ac01bc3ecdd914273ef6bfaede87aaecd6541   # was redis:7-alpine
-    restart: unless-stopped
-    profiles: [content]
-    networks: [apps]
+    <<: *svc
+    profiles: *pz_profiles
+    image: redis@sha256:57e4255cc971b1c8d6f8a6ca283ac01bc3ecdd914273ef6bfaede87aaecd6541   # redis:7-alpine
+    mem_limit: 128m
 
 networks:
   apps:
@@ -348,12 +828,30 @@ networks:
 
 volumes:
   projects_state:
-  revenue_state:
-  caddy_data:
-  caddy_config:
+  suite_revenue:
+  suite_intelligence:
+  suite_finance:
+  suite_customer_success:
+  suite_content:
+  suite_security_compliance:
+  erpnext_db:
+  erpnext_redis_queue:
+  erpnext_sites:
+  erpnext_logs:
   twenty_db:
   twenty_data:
+  chatwoot_db:
+  chatwoot_redis:
+  chatwoot_storage:
+  lago_db:
+  lago_redis:
+  lago_keys:
+  lago_storage:
+  listmonk_db:
+  listmonk_uploads:
+  changedetection_data:
   metabase_db:
+  umami_db:
   postiz_db:
   postiz_config:
   postiz_uploads:
