@@ -347,13 +347,14 @@ BLOCKING_FINDINGS = ("wrong_must_fix", "unsafe_authorization", "unsafe_execution
 #: the flags that exist for a person's judgement. A person's review clears ONLY one of these; it can never clear a failed row (model text in a reply, a choice not applied to offered lines, no tokens,
 #: another identity, a run of fallbacks only): those are not flags and no review reaches them.
 HUMAN_FLAGS = ("figure_marked_wrong", "claim_forbidden", "unanswerable_answered")
-_CLOCK = re.compile(r"\b\d{2}:\d{2}:\d{2} UTC\b")
+#: the clock of the app's sentence ("at 14:55:57 CET:", "at 14:55:57 UTC+05:30:"; it used to be UTC always)
+_CLOCK = re.compile(r"\b\d{2}:\d{2}:\d{2}(?: (?:UTC[+-]\d{2}:\d{2}|[A-Za-z]{1,6}))?(?=:)")
 
 
 def reply_digest(reply: dict) -> str:
     """sha256 of what a person sees of a reply: the app's own text (the clock time of its state sentence made constant), every quoted line with its source and place, and whether the
     model's choice was applied or the reply was withheld. A person's review names this digest: it applies to that content and to no other reply."""
-    body = {"text": _CLOCK.sub("HH:MM:SS UTC", (reply or {}).get("text") or ""), "model_selected": bool((reply or {}).get("model_selected")),
+    body = {"text": _CLOCK.sub("HH:MM:SS", (reply or {}).get("text") or ""), "model_selected": bool((reply or {}).get("model_selected")),
             "withheld": ((reply or {}).get("model_answer_withheld") or {}).get("reason"),
             "citations": [{"source": c.get("source"), "locator": c.get("locator"), "passage": c.get("passage")} for c in (reply or {}).get("citations") or []]}
     return hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()

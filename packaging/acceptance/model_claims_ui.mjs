@@ -122,7 +122,7 @@ try {
       const reply = await replyFor(q);
       seen.push({ q, bubble, reply_text: reply.text });
       // everything outside the provenance box and the quotation block is exactly the app's own reply text
-      const T = /\d\d:\d\d:\d\d UTC/g;
+      const T = /\d\d:\d\d:\d\d(?: (?:UTC[+-]\d\d:\d\d|[A-Za-z]{1,6}))?(?=:)/g;   // the person's own clock (it used to be UTC)
       assert(norm(bubble.own).length > 0, 'empty answer');
       assert(norm(bubble.own).replace(T, 'T') === norm(reply.text).replace(T, 'T'), 'the answer\'s own text is not the app\'s reply text:\n' + norm(bubble.own).slice(0, 200) + '\n' + norm(reply.text).slice(0, 200));
       const textSame = norm(bubble.own).slice(0, 400);
@@ -151,7 +151,7 @@ try {
     assert(/Quoted from your documents/.test(bubble.citeLabel + ' ' + bubble.prov), 'no "Quoted from your documents" label: ' + bubble.citeLabel + ' | ' + bubble.prov.slice(0, 160));
     assert(/not verified/i.test(bubble.prov) && /model/i.test(bubble.prov), 'the label does not say a model picked the lines and that this is not verified: ' + bubble.prov);
     assert(!/Worded by the model/.test(bubble.citeLabel), 'the screen says the model worded it');
-    assert(/^From this app, at \d\d:\d\d:\d\d UTC: 1 approval is waiting for you\./.test(norm(bubble.own)), 'the app\'s sentence is not first: ' + bubble.own.slice(0, 160));
+    assert(/^From this app, at \d\d:\d\d:\d\d[^:]*: 1 approval is waiting for you\./.test(norm(bubble.own)), 'the app\'s sentence is not first: ' + bubble.own.slice(0, 160));
     await shot('document claim quoted');
     return `quotes=${after.quotes.length}; click needed: details=${bubble.detailsCount}`;
   });
@@ -177,10 +177,10 @@ try {
     for (const c of waitingNow) await api('POST', `/api/approvals/${c.source}/${c.id}/decision`, { decision: 'reject', digest: c.digest });
     mode = 'pick';
     const later = await askUi('was the Field survey application approved?');
-    assert(/^From this app, at \d\d:\d\d:\d\d UTC: nothing is waiting for you in Approvals\./.test(norm(later.own)), 'later answer: ' + later.own.slice(0, 160));
+    assert(/^From this app, at \d\d:\d\d:\d\d[^:]*: nothing is waiting for you in Approvals\./.test(norm(later.own)), 'later answer: ' + later.own.slice(0, 160));
     const all = await p.locator('.msg.sk').allInnerTexts();
     const earlier = all.filter((t) => /1 approval is waiting for you/.test(t));
-    assert(earlier.length >= 1 && earlier.every((t) => /From this app, at \d\d:\d\d:\d\d UTC/.test(t) || /1 approval is waiting/.test(t)), 'the earlier answers lost their words');
+    assert(earlier.length >= 1 && earlier.every((t) => /From this app, at \d\d:\d\d:\d\d/.test(t) || /1 approval is waiting/.test(t)), 'the earlier answers lost their words');
     await shot('earlier answers after the decision');
     return `earlier answers still on screen: ${earlier.length}; they are not updated by the UI (see specification U2)`;
   });
