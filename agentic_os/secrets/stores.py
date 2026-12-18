@@ -66,9 +66,19 @@ class SecretUsageError(SecretAccessError, ValueError):
 
 
 #: errors opening or creating a lock file that no amount of waiting fixes: a symlink in its place (``ELOOP``; ``EMLINK``
-#: on the BSDs), no permission, a read-only filesystem, a path component that is not a directory, a name too long
+#: on the BSDs), no permission, a read-only filesystem, a path component that is not a directory, a name too long, a
+#: missing directory (``ENOENT`` from an ``O_CREAT`` open: nothing creates a ``lock_path``'s directory). A Windows
+#: sharing or lock violation (a ``PermissionError`` with errno ``EACCES``) is checked first and is contention instead.
 _LOCK_CONFIG_ERRNOS = frozenset({errno.ELOOP, errno.EMLINK, errno.EACCES, errno.EPERM, errno.EROFS, errno.ENOTDIR,
-                                 errno.EISDIR, errno.ENAMETOOLONG})
+                                 errno.EISDIR, errno.ENAMETOOLONG, errno.ENOENT})
+_LOCK_CONFIG_WHY = {errno.ELOOP: "a symlink in its place", errno.EMLINK: "a symlink in its place",
+                    errno.EACCES: "no permission", errno.EPERM: "no permission", errno.EROFS: "a read-only filesystem",
+                    errno.ENOTDIR: "a path component is not a directory", errno.EISDIR: "the path is a directory",
+                    errno.ENAMETOOLONG: "the name is too long", errno.ENOENT: "its directory does not exist"}
+
+#: errors writing the secret's temp file or replacing the secret that no amount of waiting fixes: no permission (a
+#: read-only directory) or a read-only filesystem. A Windows sharing violation is not one of them.
+_WRITE_CONFIG_ERRNOS = frozenset({errno.EACCES, errno.EPERM, errno.EROFS})
 
 
 def lock_failure(e: BaseException, what: str = "the secret's lock file") -> SecretAccessError:
@@ -79,14 +89,17 @@ def lock_failure(e: BaseException, what: str = "the secret's lock file") -> Secr
     from .._platform import locks  # noqa: PLC0415
     if isinstance(e, locks.LockTimeout):
         return SecretLockUnavailableError(f"{what} is held by another writer")
+    if _files.is_sharing_violation(e):          # Windows: another process holds the file open; passes once it lets go
+        return SecretLockUnavailableError(f"{what} is held open by another process")
     if isinstance(e, locks.LockUnavailable):
         return SecretStoreConfigError("this platform has no inter-process file lock, so a conditional write cannot be "
                                       "made")
     code = getattr(e, "errno", None)
     name = errno.errorcode.get(code, "unknown") if isinstance(code, int) else type(e).__name__
     if code in _LOCK_CONFIG_ERRNOS:
-        return SecretStoreConfigError(f"{what} can never be taken ({name}: a symlink in its place, no permission, or a "
-                                      "read-only directory); fix the store directory")
+        why = _LOCK_CONFIG_WHY.get(code, "")
+        return SecretStoreConfigError(f"{what} can never be taken ({name}: {why}); fix the store directory or the "
+                                      "configured path")
     return SecretAccessError(f"{what} could not be opened ({name})")
 
 
@@ -292,7 +305,8 @@ class EncryptedFileSecretStore:
 
         Taking the lock: only another holder keeping it for ``timeout`` seconds is :class:`SecretLockUnavailableError`
         (retry later); a lock file that can never be taken (a symlink, no permission, a read-only directory) is
-        :class:`SecretStoreConfigError`. Under the lock, temp files that a crash during an earlier write left beside the
+        :class:`SecretStoreConfigError`, and so is a secret directory the write cannot create a file in (no permission,
+        a read-only filesystem). Under the lock, temp files that a crash during an earlier write left beside the
         secret are removed when they are older than the timeout (and at least ``STALE_TEMP_MIN_AGE`` seconds)."""
         wait = _put_timeout(timeout)
         target = self._resolve(namespace, path)
@@ -317,7 +331,16 @@ class EncryptedFileSecretStore:
                 current = None
             if current != expected:
                 raise SecretWriteConflictError("the stored secret changed since it was read")
-            _files.atomic_write(target, self._seal(value))
+            failure = None
+            try:
+                _files.atomic_write(target, self._seal(value))
+            except OSError as e:
+                if getattr(e, "errno", None) not in _WRITE_CONFIG_ERRNOS or _files.is_sharing_violation(e):
+                    raise
+                failure = SecretStoreConfigError("the secret's directory is not writable (no permission, or a read-only "
+                                                 "filesystem); fix the store directory")
+            if failure is not None:
+                raise failure
         finally:
             lock_cm.__exit__(None, None, None)
         return SecretRef(provider=self.provider, namespace=namespace, path=path, version="1")

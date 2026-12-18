@@ -2196,3 +2196,171 @@ def test_an_unexplained_vault_400_on_create_is_write_failed():
     with pytest.raises(SealingError) as e:
         kr.initialise(create_if_missing=True)
     assert e.value.reason == Reason.WRITE_FAILED and t.data == {}
+
+
+# ── review of the follow-ups: each cause pinned on its own ───────────────────────────────────────────
+
+_CONFIG_ERRNOS = ["ELOOP", "EMLINK", "EACCES", "EPERM", "EROFS", "ENOTDIR", "EISDIR", "ENAMETOOLONG", "ENOENT"]
+_TRANSIENT_ERRNOS = [n for n in ("EIO", "ENOSPC", "EMFILE", "ENFILE", "ENOLCK", "ESTALE", "ETIMEDOUT", "EBUSY", "EAGAIN",
+                                 "EINTR") if hasattr(__import__("errno"), n)]
+
+
+@pytest.mark.parametrize("name", _CONFIG_ERRNOS)
+def test_each_lock_error_that_never_passes_is_a_config_error(name):
+    import errno as _errno
+    from agentic_os.secrets import stores
+    e = stores.lock_failure(OSError(getattr(_errno, name), "x"))
+    assert type(e) is stores.SecretStoreConfigError and name in str(e)
+    assert sealing._lock_error(OSError(getattr(_errno, name), "x"), "the keyring lock file").reason == \
+        Reason.CONFIG_INVALID
+
+
+@pytest.mark.parametrize("name", _TRANSIENT_ERRNOS)
+def test_any_other_lock_open_error_is_a_plain_failure_not_busy_and_not_config(name):
+    import errno as _errno
+    from agentic_os.secrets import stores
+    e = stores.lock_failure(OSError(getattr(_errno, name), "x"))
+    assert type(e) is SecretAccessError
+    assert sealing._lock_error(OSError(getattr(_errno, name), "x"), "the keyring lock file").reason == \
+        Reason.WRITE_FAILED
+
+
+@pytest.mark.parametrize("winerror,busy", [(5, True), (32, True), (33, True), (2, False), (None, False)])
+def test_a_windows_sharing_or_lock_violation_is_contention_not_config(monkeypatch, winerror, busy):
+    import errno as _errno
+    from agentic_os._platform import files
+    from agentic_os.secrets import stores
+    monkeypatch.setattr(files, "_WINDOWS", True)
+    e = PermissionError(_errno.EACCES, "x")
+    if winerror is not None:
+        e.winerror = winerror
+    typed = stores.lock_failure(e)
+    assert type(typed) is (stores.SecretLockUnavailableError if busy else stores.SecretStoreConfigError)
+    assert sealing._lock_error(e, "the keyring lock file").reason == \
+        (Reason.LOCK_UNAVAILABLE if busy else Reason.CONFIG_INVALID)
+
+
+def test_a_lock_path_whose_directory_is_missing_is_config_invalid(tmp_path):
+    kr, store, _ = make(lock_path=str(tmp_path / "missing" / "keyring.lock"), lock_timeout=0.2)
+    with pytest.raises(SealingError) as e:
+        kr.initialise(create_if_missing=True)
+    assert e.value.reason == Reason.CONFIG_INVALID and store.backing == {}
+    assert not (tmp_path / "missing").exists()                  # lock_path's directory is never created
+
+
+def test_a_read_only_namespace_directory_is_config_invalid_with_the_lock_file_present(tmp_path):
+    """The usual production case: the lock file exists after the first write, so taking the lock works and the write
+    itself cannot create its temp file. Still config_invalid, and nothing is written."""
+    _no_root()
+    kr = _enc_keyring(tmp_path)
+    lock = _native_lock(tmp_path)
+    assert lock.exists()
+    ns = tmp_path / sealing.DEFAULT_NAMESPACE
+    target = ns / (sealing.DEFAULT_PATH + ".enc")
+    before = target.read_bytes()
+    os.chmod(ns, 0o500)
+    try:
+        with pytest.raises(SealingError) as e:
+            rotate(kr)
+        assert e.value.reason == Reason.CONFIG_INVALID
+        from agentic_os.secrets.stores import SecretStoreConfigError
+        store = EncryptedFileSecretStore(str(tmp_path), key=b"m" * 32)
+        _, token = store.read_versioned(SecretRef(provider="encrypted-file", namespace=sealing.DEFAULT_NAMESPACE,
+                                                  path=sealing.DEFAULT_PATH))
+        with pytest.raises(SecretStoreConfigError):
+            store.put_if(namespace=sealing.DEFAULT_NAMESPACE, path=sealing.DEFAULT_PATH, value=b"x", expected=token,
+                         timeout=0.2)
+    finally:
+        os.chmod(ns, 0o700)
+    assert target.read_bytes() == before and kr.status().generation == 1
+    assert rotate(kr).generation == 2
+
+
+def test_any_other_error_writing_the_secret_stays_a_plain_failure(tmp_path, monkeypatch):
+    import errno as _errno
+    from agentic_os._platform import files
+    store = EncryptedFileSecretStore(str(tmp_path), key=b"m" * 32)
+
+    def full(path, data):
+        raise OSError(_errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(files, "atomic_write", full)
+    with pytest.raises(OSError) as e:
+        store.put_if(namespace="ns", path="p", value=b"1", expected=None, timeout=0.2)
+    assert not isinstance(e.value, SecretAccessError)
+    monkeypatch.setattr(files, "_WINDOWS", True)
+
+    def shared(path, data):
+        err = PermissionError(_errno.EACCES, "x")
+        err.winerror = 32
+        raise err
+    monkeypatch.setattr(files, "atomic_write", shared)
+    with pytest.raises(PermissionError):
+        store.put_if(namespace="ns", path="p", value=b"1", expected=None, timeout=0.2)
+
+
+def _old_temp(ns, name, age):
+    import time as _time
+    p = ns / name
+    p.write_bytes(b"partial")
+    os.chmod(p, 0o600)
+    os.utime(p, (_time.time() - age, _time.time() - age))
+    return p
+
+
+def test_a_failure_cleaning_up_temps_never_fails_the_write(tmp_path, monkeypatch):
+    from agentic_os.secrets import stores
+    store = EncryptedFileSecretStore(str(tmp_path), key=b"m" * 32)
+    ref = SecretRef(provider="encrypted-file", namespace="ns", path="p")
+    store.put_if(namespace="ns", path="p", value=b"1", expected=None)
+    stale = _old_temp(tmp_path / "ns", "p.enc.a1b2c3d4.tmp", 3600)
+    real_scandir, real_unlink = os.scandir, os.unlink
+
+    def no_scandir(path):
+        raise PermissionError(13, "denied")
+    monkeypatch.setattr(stores.os, "scandir", no_scandir)
+    store.put_if(namespace="ns", path="p", value=b"2", expected=store.read_versioned(ref)[1])
+    assert store.read_versioned(ref)[0] == b"2" and stale.exists()
+    monkeypatch.setattr(stores.os, "scandir", real_scandir)
+
+    def no_unlink(path, *a, **kw):
+        if str(path).endswith(".tmp"):
+            raise PermissionError(13, "denied")
+        return real_unlink(path, *a, **kw)
+    monkeypatch.setattr(stores.os, "unlink", no_unlink)
+    store.put_if(namespace="ns", path="p", value=b"3", expected=store.read_versioned(ref)[1])
+    assert store.read_versioned(ref)[0] == b"3" and stale.exists()
+
+
+def test_temp_cleanup_runs_while_the_lock_is_held(tmp_path, monkeypatch):
+    from agentic_os._platform import locks
+    from agentic_os.secrets import stores
+    store = EncryptedFileSecretStore(str(tmp_path), key=b"m" * 32)
+    store.put_if(namespace="ns", path="p", value=b"1", expected=None)
+    lock = str(tmp_path / "ns" / "p.enc.lock")
+    seen = []
+    real = stores._remove_stale_temps
+
+    def probe(target, older_than):
+        try:
+            with locks.file_lock(lock, timeout=0):           # a second open file description: held means it conflicts
+                seen.append("free")
+        except locks.LockTimeout:
+            seen.append("held")
+        real(target, older_than)
+    monkeypatch.setattr(stores, "_remove_stale_temps", probe)
+    store.put_if(namespace="ns", path="p", value=b"2",
+                 expected=store.read_versioned(SecretRef(provider="encrypted-file", namespace="ns", path="p"))[1])
+    assert seen == ["held"]
+
+
+def test_temp_cleanup_waits_longer_than_a_long_lock_timeout(tmp_path):
+    store = EncryptedFileSecretStore(str(tmp_path), key=b"m" * 32)
+    store.put_if(namespace="ns", path="p", value=b"1", expected=None)
+    ns = tmp_path / "ns"
+    younger = _old_temp(ns, "p.enc.k1m2n3p4.tmp", 90)            # past the 60 s floor, within a 120 s lock timeout
+    older = _old_temp(ns, "p.enc.q5r6s7t8.tmp", 150)
+    underscore = _old_temp(ns, "p.enc.a1_b2c3d.tmp", 3600)       # mkstemp's alphabet includes "_"
+    ref = SecretRef(provider="encrypted-file", namespace="ns", path="p")
+    store.put_if(namespace="ns", path="p", value=b"2", expected=store.read_versioned(ref)[1], timeout=120)
+    assert younger.exists() and not older.exists() and not underscore.exists()
+

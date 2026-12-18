@@ -1014,8 +1014,10 @@ class SealKeyring:
         """Validate, conditionally write, re-read. Returns the ring as stored (read back).
 
         Raises ``rotation_conflict`` when another writer got there first (nothing was written), ``lock_unavailable`` when
-        the write lock could not be taken, ``keyring_missing`` when the store holds a deleted keyring, ``config_invalid``
-        when the store is not set up for it, and ``write_failed`` when the record would not read back or the store failed.
+        another holder kept the write lock for the whole timeout (contention only), ``keyring_missing`` when the store
+        holds a deleted keyring, ``config_invalid`` when the store is not set up for it (including a lock file that can
+        never be taken, or a directory the write cannot create a file in), and ``write_failed`` when the record would not
+        read back or the store failed (including any other error opening the lock file).
 
         After a successful write the record is read back and the outcome is decided by what it holds: if the new key is
         in it (current, or already retired by a rotation that followed), the write happened and the stored status is
