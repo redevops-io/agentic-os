@@ -19,7 +19,7 @@
 #   connection-manifest.json  0600: addresses and key REFERENCES (names in keys.env), never a key value; schema in MANIFEST.md;
 #                     the desktop app imports it (Apps > Import suite connections: choose it and keys.env)
 #   model.env         0600, optional: the model the suites call; the full desktop app writes it into the manifest's env_dir
-#                     (this folder, only while it passes the marker/reset checks), or you write it
+#                     (this folder, only while it passes the checks in MANIFEST.md), or you write it
 # Nothing secret is printed. Running `up` again is safe: existing secrets, keys and seeded records are kept, never replaced.
 # keys.env is the ONLY source of this installation's settings and secrets: every name it holds (and every variable the compose
 # files read) is removed from this script's environment before Docker sees it, so an exported AGENTIC_OS_CONTROL_TOKEN or LAGO_API_KEY

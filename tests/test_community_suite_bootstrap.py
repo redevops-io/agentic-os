@@ -174,7 +174,8 @@ def test_non_secret_identifiers_are_plain_fields_and_only_the_four_ref_fields_na
         assert not [k for k in auth if k.endswith("ref") and k not in mod.REF_FIELDS], core
     doc = (APPS / "MANIFEST.md").read_text(encoding="utf-8")
     assert "Import suite connections" in doc and "keys.env" in doc and "ignored" not in doc
-    for check in ("`.rails-suite-state`", "symbolic link", "group or others", "HOME", "Store build"):
+    for check in ("`.rails-suite-state`", "symbolic link", "group or others", "home folder", "Store build", "O_NOFOLLOW",
+                  "**Chooser import**", "**Path import**", "`secrets.path`", "A parent folder may be one"):
         assert check in doc, check
 
 
