@@ -10,6 +10,10 @@ Everything here is public. The suite images are built from this repository (`Doc
 the upstream project's own, pinned by digest. No registry account or login is needed. CI checks that
 (`scripts/check_suite_public.py --deploy`).
 
+If a suite image cannot be pulled, `./suite.sh up` builds the suite images from this checkout instead. This happens
+before a version is published, or while its package is not yet public. The build uses `Dockerfile.suite` and public
+sources only, takes a few minutes once, and the script says when it does this.
+
 ## What runs
 
 | profile | suite image | apps | systems it starts |
@@ -37,8 +41,8 @@ Projects (`projects`) has no profile and always starts.
 
 - **Docker.** On a Mac: Docker Desktop (Apple silicon or Intel). On Linux: Docker Engine with the Compose plugin.
   Compose v2.24 or later.
-- **bash, awk and openssl** on the host. They are present on macOS and on common Linux distributions. Python is not
-  needed on the host: the bootstrap runs inside the Projects container.
+- **bash and awk** on the host, and **openssl** or `/dev/urandom` for the random values. They are present on macOS and
+  on common Linux distributions. Python is not needed on the host: the bootstrap runs inside the Projects container.
 - **Memory available to Docker.** On a Mac this is the Docker Desktop setting (Settings, Resources, Memory), not the
   Mac's RAM. The table gives the sum of the containers' memory limits, which is the most the profile can use. Idle use is
   lower. On Apple silicon, the 27 containers of `workflows` used 3.0 GB once seeded:
@@ -131,13 +135,22 @@ password is in the keys file as well.
 | `./suite.sh status` | the services and their health |
 | `./suite.sh verify` | the authenticated read per system again, and the manifest written again |
 | `./suite.sh down` | stop and remove the containers; the data and the keys are kept |
-| `./suite.sh reset --yes` | remove the containers, **all data volumes** of this installation and the keys file |
+| `./suite.sh reset --yes` | remove the containers, **all data volumes** and networks of this installation, and its state folder (`make reset CONFIRM=yes` does the same) |
+
+`reset` deletes a state folder only if `suite.sh` made it, that is, if it holds the `.rails-suite-state` mark and only
+the files listed below. It refuses `/`, your home folder and this directory. In any other case it removes nothing and
+says why. `SUITE_STATE_DIR` must name an empty or new folder.
 
 Options:
 - `--project NAME` runs a second, separate installation (compose project, volumes, keys file).
-- `--build` builds the suite images from this checkout (`Dockerfile.suite`) instead of pulling them.
-- A setting that names a line of `.env.example` and is set in the environment on the first `up` is written to the keys
-  file. For example, `TWENTY_PORT=3110 ./suite.sh up`.
+- `--build` builds the suite images from this checkout (`Dockerfile.suite`) instead of pulling them. Local builds are
+  named `local/<project>/rails-suite-<suite>:dev`.
+
+The keys file is the only source of the installation's settings and secrets. A setting that names a line of
+`.env.example` and is set in your shell is copied into the keys file on the first `up` only, for example
+`TWENTY_PORT=3110 ./suite.sh up`. Secrets are never taken from the shell. After the first `up`, the script ignores a
+value exported in your shell, for example an `AGENTIC_OS_CONTROL_TOKEN` you use for agentic-os. It names the ignored
+variables, never their values. To change a setting, edit the keys file.
 
 ## The files it writes
 
@@ -147,6 +160,7 @@ Options:
 | `.suite/<project>/connections.json` | 0600 | each system's address, how it authenticates and the **name** of its key in `keys.env` (never a value), and the ids of the seeded tenant; the desktop app imports it; schema `aos.suite-manifest/v1` in [MANIFEST.md](MANIFEST.md) |
 | `.suite/<project>/seed.json` | 0600 | the ids of the seeded records |
 | `.suite/<project>/model.env` | 0600 | the model the suites call; written by the desktop app or by you (see "Model endpoint") |
+| `.suite/<project>/profiles`, `lago_overdue.txt`, `.rails-suite-state` | 0600 | the profiles last started, the seeded overdue invoice's dates, and the mark that lets `reset` delete the folder |
 
 `.suite/` is ignored by git. Keep the keys file private, and back it up together with the volumes. A database keeps
 the password it was created with.
@@ -185,8 +199,19 @@ Docker host with no key.
 - **Without the desktop app:** write `model.env` yourself (mode 0600) with `REDEVOPS_LLM_BASE_URL`,
   `REDEVOPS_LLM_MODEL` and, if the provider needs one, `REDEVOPS_LLM_API_KEY`.
 
-Then run `./suite.sh up`, so the suites restart with it. `host.docker.internal` reaches a server on the Docker host.
-The seeding and the reads above do not need a model.
+Then run `./suite.sh up`, so the suites restart with it. The seeding and the reads above do not need a model.
+
+**A model server on this computer.** Inside a container, `127.0.0.1` and `localhost` are the container itself.
+Write the address as `http://host.docker.internal:<port>/v1`. `suite.sh up` warns when `model.env` names a loopback
+address.
+- **Mac (Docker Desktop):** `host.docker.internal` reaches a server that listens on `127.0.0.1`. Nothing else is
+  needed.
+- **Linux (Docker Engine):** compose maps `host.docker.internal` to the host's Docker bridge address (`host-gateway`,
+  usually `172.17.0.1`). A server that listens only on `127.0.0.1` is not reachable there. Start it on the bridge
+  address, or on `0.0.0.0` with a firewall that keeps the port off other networks. Examples:
+  - Ollama: `OLLAMA_HOST=172.17.0.1:11434`
+  - vLLM: `--host 172.17.0.1`
+  - LM Studio: serve on the local network
 
 ## Profile and safety
 

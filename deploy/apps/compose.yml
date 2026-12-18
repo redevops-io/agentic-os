@@ -136,6 +136,10 @@ x-suite: &suite
     - path: ./model.defaults.env
     - path: ${SUITE_ENV_DIR:-./.suite/rails-suite}/model.env
       required: false
+  # host.docker.internal is the Docker host on Docker Desktop; on Docker Engine for Linux this line makes the name resolve too (the
+  # host's bridge address). A model server on the host must listen on an address the containers reach (README, "Model endpoint").
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
   healthcheck:
     test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8300/health', timeout=4).status == 200 else 1)"]
     interval: 15s

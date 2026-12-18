@@ -730,6 +730,34 @@ def connection(core: str, base_url: str) -> dict | None:
     return {"provider": provider, "fields": fields}
 
 
+#: the fields of `auth` and `connection.fields` that name a keys.env line instead of holding a value
+REF_FIELDS = ("ref", "key_ref", "secret_ref", "user_ref")
+
+
+def refs_of(obj) -> list[str]:
+    """Every keys.env name an auth block or a connection refers to."""
+    if isinstance(obj, dict):
+        return [n for k, v in obj.items() for n in ([v] if k in REF_FIELDS and isinstance(v, str) else refs_of(v))]
+    if isinstance(obj, list):
+        return [n for v in obj for n in refs_of(v)]
+    return []
+
+
+def drop_unresolved(svc: dict) -> bool:
+    """The manifest never points at an empty key: a service whose auth or connection names a keys.env line that is empty loses
+    those references (and its connection), and its status says which names are missing. True when something was missing."""
+    missing = sorted({n for n in refs_of([svc.get("auth"), svc.get("connection")]) if not key(n)})
+    if not missing:
+        return False
+    svc.pop("connection", None)
+    if isinstance(svc.get("auth"), dict):
+        svc["auth"] = {k: v for k, v in svc["auth"].items() if k not in REF_FIELDS}
+    svc["missing_keys"] = missing
+    note = "keys missing in keys.env: " + ", ".join(missing)
+    svc["status"] = note if svc.get("status") in (None, "ready") else f"{svc['status']}; {note}"
+    return True
+
+
 def host_url(setting: str, default: int) -> str:
     bind = key("AOS_BIND_ADDR") or "127.0.0.1"
     return f"http://{'127.0.0.1' if bind in ('0.0.0.0', '') else bind}:{key(setting) or default}"
@@ -775,7 +803,14 @@ def verify() -> int:
                          "auth": {"kind": "bearer", "key_ref": "AGENTIC_OS_CONTROL_TOKEN"}, "status": status})
         say(f"suite-{s}: {status}")
     services.append({"id": "projects", "label": "Projects", "url": host_url("PROJECTS_HTTP_PORT", 8090), "kind": "console",
-                     "internal_url": "http://projects:8787", "health": "/healthz", "auth": {"kind": "basic", "ref": "OUTREACH_BASIC_AUTH"}})
+                     "internal_url": "http://projects:8787", "health": "/healthz", "auth": {"kind": "basic", "ref": "OUTREACH_BASIC_AUTH"},
+                     "status": "ready"})
+    for svc in services:
+        was_ready = svc.get("status") == "ready"
+        if drop_unresolved(svc):
+            bad += was_ready             # a service that was already not ready is counted once
+            say(f"{svc['id']}: {svc['status']}")
+    assert all(key(n) for svc in services for n in refs_of([svc.get("auth"), svc.get("connection")])), "an unresolved key reference"
     host_state = os.environ.get("SUITE_STATE_HOST", str(STATE))
     write_private(MANIFEST, {
         "schema": "aos.suite-manifest/v1",

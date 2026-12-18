@@ -29,9 +29,12 @@ current() { # $1=name ; the value compose would use, from the environment, .env 
   [ -n "$cur" ] || cur=$(in_file "$SECRETS" "$1")
   printf '%s' "$cur"
 }
-hex32() {
-  if command -v openssl >/dev/null 2>&1; then openssl rand -hex 32
-  else head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'; fi
+hex32() { # 64 hex characters from openssl or /dev/urandom; anything shorter stops the script (never a short or fixed value)
+  v=""
+  if command -v openssl >/dev/null 2>&1; then v=$(openssl rand -hex 32 2>/dev/null || true); fi
+  [ "${#v}" -eq 64 ] || v=$(head -c 32 /dev/urandom 2>/dev/null | od -An -tx1 | tr -d ' \n' || true)
+  [ "${#v}" -eq 64 ] || { echo "  could not generate a random value (neither openssl nor /dev/urandom worked)" >&2; exit 1; }
+  printf '%s' "$v"
 }
 store() { # $1=name $2=value ; fills the blank line for the name, or appends. The value goes through the environment, not argv.
   tmp="$F.tmp.$$"
@@ -73,7 +76,8 @@ password() { # $1=name $2=volume that fixes the password once it exists, or "-";
       refused=1; return 0
     fi
   fi
-  if [ "${3:-}" = login ]; then store "$1" "operator:$(hex32)"; else store "$1" "$(hex32)"; fi
+  val=$(hex32) || exit 1
+  if [ "${3:-}" = login ]; then store "$1" "operator:$val"; else store "$1" "$val"; fi
   echo "  $1: generated"
 }
 

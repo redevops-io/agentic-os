@@ -8,6 +8,34 @@ it; the desktop app imports it (`config import_manifest`).
 file named in `secrets.path`. Importing the manifest therefore leaves no app key in the manifest file. The keys stay in
 `keys.env` (0600), which the running stack needs as its compose `--env-file`.
 
+**The reference format.**
+- A reference is a JSON object `{"ref": "NAME"}` inside `connection.fields`. Inside `auth`, it is a field whose name ends
+  in `ref` (`ref`, `key_ref`, `secret_ref`, `user_ref`) and whose value is a `NAME`.
+- `NAME` matches `[A-Z][A-Z0-9_]*`. It resolves to the value of the last `NAME=` line of the file in `secrets.path`.
+- `secrets` is `{"store": "file", "format": "dotenv", "mode": "0600", "path": <absolute path>}`. A reader resolves a
+  reference only from such a file: a regular file owned by the user, not a link, mode 0600. It refuses any other
+  `store` or `format`.
+- **Every reference the manifest holds resolves to a non-empty value.** If a key line is empty (not created yet, or
+  deleted by hand), the service loses its references and its `connection`. `missing_keys` lists the names, `status`
+  says `keys missing in keys.env: ...`, and `suite.sh verify` exits non-zero.
+
+### References
+
+A reference names a line of the keys file and never holds a value:
+- in `connection.fields`, a secret field is the object `{"ref": "NAME"}`
+- in `auth`, the fields `key_ref`, `secret_ref`, `user_ref` and `ref` hold the bare `NAME`
+
+`NAME` matches `[A-Z][A-Z0-9_]*`. To resolve a reference, a reader does the following:
+1. It accepts only `secrets.store == "file"` and `secrets.format == "dotenv"`.
+2. It opens `secrets.path` only if that path is a regular file, not a symbolic link, owned by the reading user and with
+   mode 0600.
+3. It takes the value of the last `NAME=` line. The value is the rest of the line, with no quoting and no expansion.
+
+Every reference in a manifest that `suite.sh` writes resolves to a non-empty value. When a line is still empty (for
+example `POSTIZ_API_KEY` before you create it), that service has no `connection` and its `auth` keeps only `kind` and
+the non-secret fields. `missing_keys` lists the empty names, its `status` says `keys missing in keys.env: ...`, and
+`verify` exits 1. A reader therefore never meets a reference that resolves to nothing.
+
 Within v1, fields are only ever added. A reader ignores a field it does not know, and refuses a `secrets.store` kind it
 does not know instead of guessing.
 
@@ -70,7 +98,9 @@ Notes on the fields:
   - `ready`: the key passed an authenticated read, and the seeded tenant was read back.
   - `seed_missing`: the read worked, but the tenant was not found.
   - `no_key`: the core offers no programmatic key (Postiz).
+  - `keys missing in keys.env: ...`: a key it refers to is empty (see "The reference format"); `missing_keys` lists them.
   - `unhealthy (...)`: anything else.
+  - Any status can be followed by `keys missing in keys.env: NAME, ...`. See "References".
 - A suite's `status` is `ready` when its manifest answers. Where the suite has a read-only capability over a core, that
   capability must also answer with the core connected: `billing.summary` for finance, `outreach.refresh` for revenue.
 

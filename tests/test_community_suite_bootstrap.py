@@ -80,7 +80,8 @@ def test_the_overdue_and_payment_correction_cases_are_seeded():
 def boot(tmp_path, monkeypatch):
     keys = tmp_path / "keys.env"
     keys.write_text("TENANT=Summit Roofing Co.\nLAGO_API_KEY=sekret-lago-value\nAGENTIC_OS_CONTROL_TOKEN=sekret-control\n"
-                    "LISTMONK_API_USER=rails-suite\nLISTMONK_API_TOKEN=sekret-listmonk\n")
+                    "LISTMONK_API_USER=rails-suite\nLISTMONK_API_TOKEN=sekret-listmonk\nMETABASE_ADMIN_EMAIL=admin@example.com\n"
+                    "METABASE_ADMIN_PASSWORD=sekret-metabase\nOUTREACH_BASIC_AUTH=operator:sekret-basic\nTWENTY_API_KEY=\n")
     keys.chmod(0o600)
     monkeypatch.setenv("SUITE_STATE", str(tmp_path))
     spec = importlib.util.spec_from_file_location("suite_bootstrap_under_test", BOOT)
@@ -127,6 +128,25 @@ def test_the_manifest_names_keys_and_never_holds_a_value(boot, capsys, monkeypat
         assert re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,62}", svc["id"])
 
 
+def test_every_reference_in_the_manifest_resolves_to_a_non_empty_key(boot, capsys, monkeypatch):
+    """A service whose key line is empty loses its references and is reported, so the manifest never points at an empty key."""
+    mod, state = boot
+    monkeypatch.setattr(mod, "active_cores", lambda: ["lago", "twenty"])
+    monkeypatch.setattr(mod, "active_suites", lambda: [])
+    for core in ("lago", "twenty"):
+        monkeypatch.setitem(mod.CHECKS, core, lambda: "ready")
+    assert mod.verify() == 1                                            # twenty's key is empty: not every service is ready
+    doc = json.loads((state / "connections.json").read_text())
+    keys = dict(line.split("=", 1) for line in (state / "keys.env").read_text().splitlines() if "=" in line)
+    for svc in doc["services"]:
+        for name in mod.refs_of([svc.get("auth"), svc.get("connection")]):
+            assert keys.get(name), f"{svc['id']} refers to {name}, which is empty in keys.env"
+    twenty = {s["id"]: s for s in doc["services"]}["twenty"]
+    assert "connection" not in twenty and "key_ref" not in twenty["auth"] and twenty["missing_keys"] == ["TWENTY_API_KEY"]
+    assert twenty["status"].startswith("keys missing in keys.env: TWENTY_API_KEY")
+    assert "sekret" not in capsys.readouterr().out
+
+
 def test_a_core_without_its_key_yet_gets_no_connection(boot, monkeypatch):
     mod, _ = boot
     assert mod.connection("twenty", "http://127.0.0.1:3010") is None
@@ -138,3 +158,132 @@ def test_the_manifest_schema_is_documented():
     assert "aos.suite-manifest/v1" in doc and '{"ref":' in doc
     for kind in ("bearer", "frappe_token", "header", "token_pair", "password_login", "basic"):
         assert f"`{kind}`" in doc
+
+
+
+# ---- suite.sh itself, against a stand-in for docker (nothing is started; the stand-in records the calls) -------------------
+FAKE_DOCKER = """#!/bin/sh
+log="$FAKE_DOCKER_LOG"
+for n in AGENTIC_OS_CONTROL_TOKEN LAGO_API_KEY TWENTY_PORT; do
+  eval "v=\\${$n+set}"; [ -z "$v" ] || echo "ENV-LEAK $n" >> "$log"
+done
+echo "docker $*" >> "$log"
+case "$*" in
+  *"config --images"*) [ -z "${FAKE_IMAGES:-}" ] || printf '%s\\n' $FAKE_IMAGES; exit 0;;
+  "image inspect"*) exit 1;;
+  pull*) if [ -n "${FAKE_PULL_FAIL:-}" ]; then echo "Error response from daemon: denied" >&2; exit 1; fi; exit 0;;
+esac
+exit 0
+"""
+
+
+@pytest.fixture
+def suite_run(tmp_path):
+    if sys.platform.startswith("win"):
+        pytest.skip("bash script")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "docker").write_text(FAKE_DOCKER)
+    (bin_dir / "docker").chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+    log = tmp_path / "docker.log"
+
+    def run(*args, state=None, **env):
+        e = {"PATH": f"{bin_dir}{os.pathsep}/usr/bin:/bin", "HOME": str(home), "FAKE_DOCKER_LOG": str(log),
+             "SUITE_STATE_DIR": str(state or tmp_path / "state"), **env}
+        return subprocess.run(["bash", str(SUITE_SH), "--project", "t1", *args], env=e, capture_output=True, text=True, timeout=120)
+
+    def keys(state=None):
+        f = Path(state or tmp_path / "state") / "keys.env"
+        return dict(line.split("=", 1) for line in f.read_text().splitlines() if "=" in line and not line.startswith("#"))
+
+    run.keys, run.log, run.home, run.tmp = keys, log, home, tmp_path
+    return run
+
+
+def test_a_value_exported_in_the_shell_never_replaces_the_keys_file(suite_run):
+    shell_token = "shell-token-" + "ab" * 16
+    r = suite_run("up", "security-compliance", AGENTIC_OS_CONTROL_TOKEN=shell_token, LAGO_API_KEY="shell-lago", TWENTY_PORT="3110")
+    assert r.returncode == 0, r.stderr
+    k = suite_run.keys()
+    assert re.fullmatch(r"[0-9a-f]{64}", k["AGENTIC_OS_CONTROL_TOKEN"]) and k["LAGO_API_KEY"] == ""      # generated, not taken
+    assert k["TWENTY_PORT"] == "3110" and k["TWENTY_SERVER_URL"] == "http://localhost:3110"           # a first-run setting is taken
+    assert "ENV-LEAK" not in suite_run.log.read_text()                                                 # docker never saw them
+    assert "ignored from your shell: AGENTIC_OS_CONTROL_TOKEN LAGO_API_KEY" in r.stdout
+    assert shell_token not in r.stdout + r.stderr and "shell-lago" not in r.stdout + r.stderr
+    r2 = suite_run("up", AGENTIC_OS_CONTROL_TOKEN="another-" + shell_token, TWENTY_PORT="3999")
+    assert r2.returncode == 0, r2.stderr
+    k2 = suite_run.keys()
+    assert k2["AGENTIC_OS_CONTROL_TOKEN"] == k["AGENTIC_OS_CONTROL_TOKEN"] and k2["TWENTY_PORT"] == "3110"   # kept; later shell values ignored
+    assert "TWENTY_PORT" in r2.stdout.split("ignored from your shell:", 1)[1].splitlines()[0]
+
+
+def test_an_image_that_cannot_be_pulled_is_built_from_the_checkout(suite_run):
+    r = suite_run("up", "finance", FAKE_IMAGES="ghcr.io/redevops-io/rails-suite-finance:0.8.6", FAKE_PULL_FAIL="1")
+    assert r.returncode == 0, r.stderr
+    assert "could not be pulled" in r.stdout and "Building the suite images from this checkout" in r.stdout
+    k = suite_run.keys()
+    assert k["SUITE_REGISTRY"] == "local/t1" and k["SUITE_VERSION"] == "dev"
+    assert any("compose.build.yml" in line and line.rstrip().endswith(" build") for line in suite_run.log.read_text().splitlines())
+
+
+def test_a_pullable_image_is_not_built(suite_run):
+    r = suite_run("up", "finance", FAKE_IMAGES="ghcr.io/redevops-io/rails-suite-finance:0.8.6")
+    assert r.returncode == 0, r.stderr
+    assert suite_run.keys()["SUITE_REGISTRY"] == "ghcr.io/redevops-io" and "compose.build.yml" not in suite_run.log.read_text()
+
+
+def test_reset_deletes_only_a_folder_suite_sh_made(suite_run):
+    assert suite_run("up", "security-compliance").returncode == 0
+    state = suite_run.tmp / "state"
+    assert (state / ".rails-suite-state").is_file() and stat.S_IMODE(state.stat().st_mode) == 0o700
+    assert suite_run("reset").returncode != 0 and state.is_dir()                # --yes is required
+    r = suite_run("reset", "--yes")
+    assert r.returncode == 0, r.stderr
+    assert not state.exists()
+
+
+@pytest.mark.parametrize("case", ["unmarked", "extra-file", "home", "symlink"])
+def test_reset_refuses_any_other_folder_and_removes_nothing(suite_run, case):
+    target = suite_run.tmp / "someone-elses"
+    target.mkdir()
+    (target / "photos.txt").write_text("keep me")
+    if case == "extra-file":
+        (target / ".rails-suite-state").write_text("x")
+        (target / "keys.env").write_text("TENANT=x\n")
+    elif case == "home":
+        target = suite_run.home
+        (target / ".rails-suite-state").write_text("x")
+        (target / "keys.env").write_text("TENANT=x\n")
+    elif case == "symlink":
+        (suite_run.tmp / "link").symlink_to(target)
+        target = suite_run.tmp / "link"
+    before = sorted(p.name for p in Path(target).iterdir())
+    r = suite_run("reset", "--yes", state=target)
+    assert r.returncode != 0 and "nothing removed" in r.stderr
+    assert sorted(p.name for p in Path(target).iterdir()) == before
+    assert " rm " not in suite_run.log.read_text() if suite_run.log.exists() else True   # not even a container was removed
+
+
+def test_up_refuses_a_state_folder_with_foreign_files(suite_run):
+    target = suite_run.tmp / "docs"
+    target.mkdir()
+    (target / "notes.txt").write_text("keep me")
+    r = suite_run("up", "security-compliance", state=target)
+    assert r.returncode != 0 and "did not write" in r.stderr and sorted(p.name for p in target.iterdir()) == ["notes.txt"]
+
+
+def test_make_reset_needs_an_explicit_confirmation():
+    make = (APPS / "Makefile").read_text(encoding="utf-8")
+    assert '[ "$(CONFIRM)" = yes ]' in make and make.index("CONFIRM") < make.index("./suite.sh reset --yes")
+
+
+def test_no_password_is_made_from_a_command_that_may_fail_silently():
+    """`store X "Aa1!$(openssl ...)"` stores `Aa1!` when openssl is missing; values come from rand_hex/hex32, which check the length."""
+    text = SUITE_SH.read_text(encoding="utf-8")
+    assert not re.search(r'store \w+ "[^"]*\$\(openssl', text)
+    assert "rand_hex()" in text and '[ "${#v}" -eq $(( $1 * 2 )) ] || die' in text
+    assert "rm -rf" not in text
+    bundle = (APPS / "bundle-passwords.sh").read_text(encoding="utf-8")
+    assert '[ "${#v}" -eq 64 ] ||' in bundle and "val=$(hex32) || exit 1" in bundle
