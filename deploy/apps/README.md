@@ -123,8 +123,8 @@ cd agentic-os/deploy/apps
    invented, and every e-mail address is under `.example`.
 6. It runs one authenticated read per system and per suite, and writes the connection manifest. It prints the
    manifest's absolute path and the next step: in the desktop app, open **Apps › Import suite connections** and choose
-   that file and the `keys.env` next to it. The app reads the contents of the two files you chose, never a path, and
-   resolves every key reference from that `keys.env` (see `MANIFEST.md`). The script writes nothing into the desktop
+   that file and the `keys.env` next to it. This chooser import sends the contents of the two files you chose, never a
+   path, and resolves every key reference from that `keys.env`. `MANIFEST.md` also describes the full app's path import. The script writes nothing into the desktop
    app's own folders.
 
 Run `./suite.sh up` again at any time: it keeps the keys and the seeded records and creates nothing twice.
@@ -200,7 +200,8 @@ Docker host with no key.
 
 - **With the full desktop app:** after the import (above), the app writes `model.env` for the model you choose into
   the manifest's `env_dir`, this state folder, and writes it again when you change the model. It writes there only if
-  the folder carries `suite.sh`'s `.rails-suite-state` marker and passes the same checks as `reset` (see `MANIFEST.md`).
+  the folder carries `suite.sh`'s `.rails-suite-state` marker and passes the checks listed in `MANIFEST.md`
+  ("`env_dir` and `model.env`").
 - **With the Store build, or without the desktop app:** write `model.env` yourself (mode 0600), next to `keys.env`, with
   `REDEVOPS_LLM_BASE_URL`, `REDEVOPS_LLM_MODEL` and, if the provider needs one, `REDEVOPS_LLM_API_KEY`. The Store build
   shows you these lines.

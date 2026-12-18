@@ -9,25 +9,46 @@ file. The keys stay in `keys.env` (0600), which the running stack needs as its c
 
 ## Importing it in the desktop app
 
-1. Open **Apps › Import suite connections**.
-2. In the file chooser, pick `connection-manifest.json` and `keys.env`. Both are in the state folder that `up` printed.
-3. The app reads the **contents** of the two files you chose. It never reads from a path the manifest names: not
-   `secrets.path`, not `compose_file`. The only path it uses is `env_dir`, and only as the place to write `model.env`,
-   under the checks below.
-4. Every reference resolves from the `keys.env` you chose. A reference whose name has no line there, or an empty line,
-   is not imported.
+The desktop app has two ways to import the manifest. They differ in what the app may open.
 
-`env_dir` is the absolute path of the suite's own state folder, the folder `suite.sh` created and marked with the
-file `.rails-suite-state`. The full desktop app writes `model.env` into `env_dir` only when that folder passes the same
-checks `suite.sh reset` applies before it deletes anything:
-- it carries the `.rails-suite-state` marker
-- its path is the real path: `env_dir` is not a symbolic link, and neither is any part of the path
-- it is owned by the user running the app
-- it is not writable by group or others
-- it is not the user's HOME and not `/`
+**Chooser import** (**Apps › Import suite connections**). This is the way to use.
+1. In the file chooser, pick `connection-manifest.json` and `keys.env`. Both are in the state folder that `up` printed.
+2. The app sends the **contents** of the two files you chose, never a path. It opens no path the manifest names
+   for reading: not `secrets.path`, not `compose_file`.
+3. Every reference resolves from the `keys.env` you chose. If a manifest uses references and no keys file was chosen,
+   nothing is connected. A reference whose name has no line in that file, or an empty line, leaves that service
+   unconnected, and the import names the reason.
 
-If any check fails, the app writes nothing there. The Store build never writes into `env_dir`. It shows the person the
-lines to put in `model.env` instead.
+**Path import** (the full desktop app's Projects API, `POST /api/installation-config/import` with `{path}`, and the
+desktop config command's `import_manifest {path}`). These take the manifest's absolute path.
+- The app opens the manifest only if it is a regular file, owned by you, and not writable by group or others.
+- If the manifest uses references, the app opens the keys file that `secrets.path` names. It reads it only if
+  `secrets.path` is absolute and the file is a regular file (not a symbolic link), owned by you, with no group or
+  other permission bits (0600), and not too large.
+- It opens no other path the manifest names.
+
+Neither import deletes or changes the manifest or the keys file.
+
+### `env_dir` and `model.env`
+
+`env_dir` is the absolute path of the suite's own state folder, the folder `suite.sh` created and marked with the file
+`.rails-suite-state`. Both import modes of the full desktop app write `model.env` into `env_dir`, and only when all of
+these checks pass:
+- `env_dir` itself is not a symbolic link. A parent folder may be one (on macOS, `/tmp` and `/var` are), so the app
+  resolves the real path and checks and writes there.
+- It is a folder, not the root of a file system and not your home folder.
+- It is owned by you and not writable by group or others.
+- It holds the `.rails-suite-state` marker, a regular file (not a link) owned by you.
+- An existing `model.env` there is a regular file (not a link) that the app wrote itself; its first line is the
+  app's header. Any other file of that name is never replaced.
+
+Where the platform allows it, the app then opens the final folder without following a link (`O_NOFOLLOW`). On that
+open folder it checks again that it is a folder you own, not writable by group or others, and that it still holds the
+marker. It writes `model.env` relative to that open folder, so swapping the folder after the check cannot redirect
+the write.
+
+If any check fails, the app writes nothing there and the import says why. The Store build never writes into
+`env_dir`. Instead it shows you the lines to put in `model.env`.
 
 ## Which fields are secrets
 
@@ -36,15 +57,17 @@ Only these fields name a secret, and they hold the name of a `keys.env` line, ne
 - `key_ref`, `secret_ref` and `user_ref`, in `auth`, each hold a bare `NAME`.
 
 Every other field is a plain value and is not a secret. That includes the non-secret identifiers a connection needs:
-Chatwoot `account_id`, Umami `website_id`, the Listmonk `api_user` and the Umami `username`. These are never written as refs.
+Chatwoot `account_id`, Umami `website_id`, the Listmonk `api_user` and the Umami `username`. In `connection.fields`
+these are never written as refs. `auth` does name the same login identities by `user_ref` (`LISTMONK_API_USER`,
+`UMAMI_ADMIN_USER`, `METABASE_ADMIN_EMAIL`), because a program using `auth` reads them from `keys.env`.
 
 **The reference format.**
 - A reference is a JSON object `{"ref": "NAME"}` inside `connection.fields`. Inside `auth`, it is one of the fields
   `ref`, `key_ref`, `secret_ref` or `user_ref`, and its value is a `NAME`.
 - `NAME` matches `[A-Z][A-Z0-9_]*`. It resolves to the value of the last `NAME=` line of the keys file the person chose.
 - `secrets` is `{"store": "file", "format": "dotenv", "mode": "0600", "path": <absolute path>}`. It says what kind of
-  file the references resolve from. `path` only tells the person where `up` wrote it. The desktop importer never
-  opens it. A reader refuses any other `store` or `format`.
+  file the references resolve from and where `up` wrote it. The chooser import never opens `path`. The path import
+  opens it only under the checks above. A reader refuses any other `store` or `format`.
 - **Every reference the manifest holds resolves to a non-empty value.** If a key line is empty (not created yet, or
   deleted by hand), the service loses its references and its `connection`. `missing_keys` lists the names, `status`
   says `keys missing in keys.env: ...`, and `suite.sh verify` exits non-zero.
@@ -57,9 +80,9 @@ A reference names a line of the keys file and never holds a value:
 
 `NAME` matches `[A-Z][A-Z0-9_]*`. To resolve a reference, a reader does the following:
 1. It accepts only `secrets.store == "file"` and `secrets.format == "dotenv"`.
-2. It reads the keys file the person chose, as contents, never from a path the manifest names. A command-line reader
-   that opens a file itself opens it only if it is a regular file, not a symbolic link, owned by the reading user and
-   with mode 0600.
+2. In the chooser import, it reads the keys file the person chose, as contents. In the path import, it opens
+   `secrets.path` only if that path is absolute and names a regular file, not a symbolic link, owned by the reading
+   user and with mode 0600.
 3. It takes the value of the last `NAME=` line. The value is the rest of the line, with no quoting and no expansion.
 
 Every reference in a manifest that `suite.sh` writes resolves to a non-empty value. When a line is still empty (for
