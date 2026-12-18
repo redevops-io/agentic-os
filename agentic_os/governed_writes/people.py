@@ -48,9 +48,14 @@ def declared(environ: Optional[Mapping[str, str]] = None) -> Optional[Dict[str, 
     if not isinstance(doc, dict) or not doc:
         raise PeopleError(f"{ENV} must be an object: person -> list of credentials")
     out: Dict[str, str] = {}
-    for person, creds in doc.items():
-        if not isinstance(person, str) or not _PERSON.match(person) or not isinstance(creds, list) or not creds:
+    seen: Dict[str, str] = {}
+    for named, creds in doc.items():
+        if not isinstance(named, str) or not _PERSON.match(named.strip()) or not isinstance(creds, list) or not creds:
             raise PeopleError(f"{ENV}: each person is a name with a non-empty list of credentials")
+        person = " ".join(named.split()).casefold()           # "Robin", "robin " and "ROBIN" are one person
+        if person in seen:
+            raise PeopleError(f"{ENV}: two entries name the same person")
+        seen[person] = named
         for c in creds:
             if not isinstance(c, str) or not _CREDENTIAL.match(c.strip()):
                 raise PeopleError(f"{ENV}: {person!r} lists something that is not a credential")
@@ -105,13 +110,13 @@ def deciders(tenant: str) -> List[str]:
     return out
 
 
-def another_decider(person: str, tenant: str, *, also: tuple = ()) -> str:
-    """"" when a person other than ``person`` holds a credential that can decide this tenant's changes; otherwise why not. ``also``: more
-    credentials that decide here (the desktop session on the installed app)."""
+def another_decider(person: str, tenant: str, *, only: Optional[tuple] = None) -> str:
+    """"" when a person other than ``person`` holds a credential that can decide this tenant's changes; otherwise why not. ``only``: the
+    credentials that decide here when that is fixed (the installed app: its session, ``local-owner``, and nothing else)."""
     me = person_of(person)
     if not me:
         return f"this needs a second person to approve it, and it is not known which person holds your credential: {HOW}"
-    others = sorted({p for p in (person_of(c) for c in (*deciders(tenant), *also)) if p and p != me})
+    others = sorted({p for p in (person_of(c) for c in (deciders(tenant) if only is None else only)) if p and p != me})
     if not others:
         return f"this needs a second person to approve it, and nobody but you can approve changes here: {HOW}"
     return ""

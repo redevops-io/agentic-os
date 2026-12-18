@@ -48,13 +48,16 @@ follow-up was sent**, and a conversation is escalated only once. This is deliber
 Every keyed write carries its business key (`[wf-…]`) into the application. The key is a MAC over the template, the stage and the record.
 It is keyed with a secret derived from the installation's approval secret (`AGENTIC_OS_APPROVAL_SECRET`), so nobody without that secret can
 write a note that passes for it. A grouped request carries the stage and record its keys were made for, and each key is checked against
-them before anything is written. Without the approval secret no workflow is planned.
+them before anything is written. Without the approval secret no workflow is planned. Rotating the approval secret starts a new set of keys:
+keys written before the rotation are no longer recognised, so a run whose local records were lost after a rotation could send again.
 
 A message to a customer is sent only after a reservation note with its key is in the conversation. Before sending, every message of every
 conversation of the contact is read, page by page:
 
-- a reservation followed by an outgoing message: already sent, nothing is sent again;
-- a reservation with no message after it: an earlier attempt did not finish. Nothing is sent; the outcome is unknown and held for a person.
+- a reservation followed by the reserved message: already sent, nothing is sent again. The reservation records a MAC of the approved
+  text, and only an outgoing message with exactly that text counts; another reply after it, by a person or an automation, does not;
+- a reservation without the reserved message after it: an earlier attempt did not finish. Nothing is sent; the outcome is unknown and
+  held for a person.
 
 Notes and tasks in Twenty are read to the last page before one is written. With every local record lost (runs, ledger), a second run finds
 the keys in the applications and changes nothing.
@@ -71,7 +74,8 @@ people who can use its runs are:
 - the tenant's approver.
 
 A requester credential never launches, sees or stops a run, and another tenant's approver gets "not found". Financial workflows (overdue
-invoices, payment corrections) need the tenant's financial-data grant (`egress:financial`), as the gateway's readers do. E-mail addresses
+invoices, payment corrections, and support escalations, which read sales orders) need the tenant's financial-data grant
+(`egress:financial`), as the gateway's readers do. E-mail addresses
 in the list of records one can run on are masked.
 
 ## Connections and the installation setting
@@ -106,7 +110,9 @@ A credential is a way to sign in, and one person can hold several. `AGENTIC_OS_P
 - Credentials are `local-owner`, `operator`, `admin`, `approver:<tenant>`, `requester:<tenant>` or a declared single owner's name.
 - Without the setting, the deployment's own credentials (`local-owner`, `operator`, `admin`) are one person, and every other credential
   belongs to nobody known.
-- A credential listed for two people makes the whole setting unusable: it then names nobody.
+- Person names are compared without case or surrounding spaces. A credential listed for two people, or two entries for one person, makes
+  the whole setting unusable: it then names nobody.
+- On the installed app only its own session (`local-owner`) decides, so a correction is never offered there.
 
 ## Month-end payment correction: invariants
 

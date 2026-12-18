@@ -187,6 +187,14 @@ def stage_key(template_id: str, stage: str, key_values: Any) -> str:
     return "wf-" + hmac.new(_key_secret(), _key_message(template_id, stage, key_values), hashlib.sha256).hexdigest()[:16]
 
 
+def text_mark(text: str) -> str:
+    """A MAC of an approved message's exact text (``t-`` and 16 hex), written into its reservation note: a later outgoing message counts as
+    that message only if its text has this mark, so an unrelated reply is never taken for it."""
+    import hashlib  # noqa: PLC0415
+    import hmac  # noqa: PLC0415
+    return "t-" + hmac.new(_key_secret(), b"message-text\n" + str(text).encode(), hashlib.sha256).hexdigest()[:16]
+
+
 def key_verifies(key: str, template_id: str, stage: str, key_values: Any) -> bool:
     """Whether ``key`` is this installation's business key of that stage and subject."""
     import hmac  # noqa: PLC0415
@@ -196,4 +204,4 @@ def key_verifies(key: str, template_id: str, stage: str, key_values: Any) -> boo
         return False
 
 
-__all__ = ["KINDS", "MODEL_NEEDS", "Need", "StepSpec", "TemplateSpec", "Stage", "Plan", "stage_key", "key_verifies", "KeyUnavailable"]
+__all__ = ["KINDS", "MODEL_NEEDS", "Need", "StepSpec", "TemplateSpec", "Stage", "Plan", "stage_key", "key_verifies", "text_mark", "KeyUnavailable"]

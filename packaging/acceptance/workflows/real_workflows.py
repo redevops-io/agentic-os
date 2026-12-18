@@ -182,12 +182,12 @@ class Http:
 
 def desktop_app() -> Http:
     """The installed app: its gate, a session from a launch code, and the five apps connected through its own route."""
+    for k in HOSTED_ENV:                                     # first: importing projects_api builds its module-level app from the environment
+        os.environ.pop(k, None)
+    os.environ.update({**COMMON, **DESKTOP_ENV})
     from agentic_os import app_connections as ac
     from agentic_os.local_capability import LocalCapability
     from agentic_os.projects_api import LiveProjectionProvider, create_app
-    for k in HOSTED_ENV:
-        os.environ.pop(k, None)
-    os.environ.update({**COMMON, **DESKTOP_ENV})
     (WORK / "desktop").mkdir(parents=True, exist_ok=True)
     vault = MemoryVault()
     real = ac.build_desktop_connections
@@ -205,10 +205,10 @@ def desktop_app() -> Http:
 
 
 def hosted_app() -> TestClient:
-    from agentic_os.projects_api import SampleProjectionProvider, create_app
     for k in DESKTOP_ENV:
         os.environ.pop(k, None)
     os.environ.update({**COMMON, **HOSTED_ENV})
+    from agentic_os.projects_api import SampleProjectionProvider, create_app
     (WORK / "hosted" / "ui").mkdir(parents=True, exist_ok=True)
     (WORK / "hosted" / "ui" / "index.html").write_text("<html></html>")
     return TestClient(create_app(SampleProjectionProvider()), base_url="http://127.0.0.1:8788", raise_server_exceptions=False)

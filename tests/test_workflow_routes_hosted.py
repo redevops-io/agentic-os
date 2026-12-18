@@ -143,7 +143,8 @@ def test_B1_financial_workflows_need_the_financial_data_grant(hosted):
     h = hosted(tenant="nomoney")
     for method, path, body in (("get", f"/api/workflows/templates/{T}/candidates", None),
                                ("post", f"/api/workflows/templates/{T}/preview", {"subject_id": PE}),
-                               ("get", "/api/workflows/templates/invoice_recovery/candidates", None)):
+                               ("get", "/api/workflows/templates/invoice_recovery/candidates", None),
+                               ("get", "/api/workflows/templates/support_escalation/candidates", None)):
         r = getattr(h.client, method)(path, headers=OPERATOR, **({"json": body} if body is not None else {}))
         assert r.status_code == 403 and "financial" in r.text, (path, r.status_code, r.text[:200])
 

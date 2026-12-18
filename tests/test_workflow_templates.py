@@ -596,3 +596,35 @@ def test_the_list_of_records_masks_addresses_and_an_execution_authorization_is_n
     assert rows and "@" not in json.dumps(rows)
     assert c.get("/api/workflows/templates", headers={**basic, "X-Execution-Authorization": "x"}).status_code == 403
     assert c.get("/api/workflows/templates").status_code == 401
+    two = c.get("/api/workflows/templates", headers=[("Authorization", basic["Authorization"]), ("Authorization", "Bearer junk")])
+    assert two.status_code == 400
+
+
+def test_an_unrelated_reply_after_a_reservation_is_not_taken_for_the_message(tmp_path, monkeypatch):
+    """The send failed after its reservation; then someone replied to the customer about something else; then the local records were lost.
+    The reply does not carry the approved text's mark, so the run does not report "already sent": it stops for a check, and sends nothing."""
+    from agentic_os.governed_writes.apps import NotApplied
+    w = World()
+    first = Setup(tmp_path, w, sub="first")
+    w.cw.fail["send_message"] = NotApplied("422 from the application")
+    first.decide(first.launch("lead_followup", w.dana))
+    w.cw.fail.clear()
+    conv = next(c["id"] for c in w.cw.convs.values() if w.cw.contacts[c["contact_id"]]["email"] == "dana.lead@example.invalid")
+    w.cw.send_message(conv, "About your other question: yes, Tuesday works.")
+    monkeypatch.setenv("AGENTIC_OS_AUTHORITY_DB", str(tmp_path / "authority-new.db"))
+    again = Setup(tmp_path, w, sub="second")
+    r = again.decide(again.launch("lead_followup", w.dana))
+    assert r["state"] == "needs_attention" and r["stages"][0]["result"]["state"] == "outcome_unknown"
+    assert [m["content"] for m in w.cw.outgoing_to("dana.lead@example.invalid")] == ["About your other question: yes, Tuesday works."]
+    assert w.tw.notes_of("person", w.dana) == []                                    # no "Follow-up sent" for what was not sent
+
+
+def test_people_are_one_person_whatever_the_spelling_of_their_name(monkeypatch):
+    from agentic_os.governed_writes import people
+    monkeypatch.setenv(people.ENV, json.dumps({"Robin": ["operator"], "robin ": ["admin"]}))
+    assert people.person_of("operator") == "" and "not known" in people.separation_refusal("operator", "admin")
+    monkeypatch.setenv(people.ENV, json.dumps({"Robin": ["operator", "ADMIN"], "sam": ["approver:acme"]}))
+    assert people.person_of("admin") == people.person_of("operator") == "robin"
+    assert "cannot decide" in people.separation_refusal("operator", "Admin")
+    assert people.separation_refusal("operator", "approver:acme") == ""
+    assert "second person" in people.another_decider("sam", "acme", only=("approver:acme",))      # only sam decides here

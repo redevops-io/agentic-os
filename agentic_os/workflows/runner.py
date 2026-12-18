@@ -71,8 +71,10 @@ def key_tag(digest: str) -> str:
 class WorkflowRunner:
     def __init__(self, writes: Any, connections: Connections, state_dir: "str | Path", *, tenant: str,
                  context_store: Any = None, clock: Callable[[], float] = time.time, today: Optional[Callable[[], _dt.date]] = None,
-                 approvals_path: Callable[[str], str] = lambda rid: f"/approvals?request={rid}") -> None:
+                 approvals_path: Callable[[str], str] = lambda rid: f"/approvals?request={rid}",
+                 deciders: Optional[tuple] = None) -> None:
         self.writes, self.connections, self.tenant = writes, connections, tenant
+        self.deciders = deciders                       # the credentials that decide here, where that is fixed (the installed app)
         self.context_store, self.clock = context_store, clock
         self.today = today or (lambda: _dt.datetime.fromtimestamp(self.clock()).date())
         self.approvals_path = approvals_path
@@ -236,7 +238,7 @@ class WorkflowRunner:
         """"" when a PERSON other than ``person`` can decide this tenant's changes (``governed_writes.people``: credentials are mapped to
         people, one person's several credentials are one person, and a credential nobody named is nobody); otherwise why not."""
         from agentic_os.governed_writes.people import another_decider  # noqa: PLC0415
-        return another_decider(person, self.tenant)
+        return another_decider(person, self.tenant, only=self.deciders)
 
     def preview(self, template_id: str, subject_id: str, *, person: str) -> Dict[str, Any]:
         refused = self.launcher_refusal(person)
@@ -408,10 +410,9 @@ class WorkflowRunner:
         if refused:
             raise WorkflowError("refused", refused)
         with self._lock:
-            self._own(run_id)
-            view = self._advance(run_id)
-            if view["state"] not in (WAITING, "running"):
-                return view
+            run = self._own(run_id)
+            if run["state"] not in (WAITING, "running"):       # nothing is proposed while it is being stopped: revoke first
+                return self._advance(run_id)
             if not self._revoke(run_id):
                 raise WorkflowError("unavailable", "the run's authority could not be revoked, so it was not cancelled and nothing changed: try "
                                                    "again, or refuse its waiting request on the Approvals screen")

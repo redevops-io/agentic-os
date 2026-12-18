@@ -86,8 +86,10 @@ def _outgoing(m: Mapping[str, Any]) -> bool:
 
 
 def _reservation(w: Any, contact_id: int, key: str) -> "tuple[int, int, int] | None":
-    """(conversation, reservation note id, the first outgoing message after it or 0) of an earlier send under this business key, in any of
-    the contact's conversations."""
+    """(conversation, reservation note id, the outgoing message after it that IS the reserved one, or 0) of an earlier send under this
+    business key, in any of the contact's conversations. The reserved message is the one whose text carries the mark the reservation
+    recorded (``spec.text_mark``): another reply after it, by a person or an automation, is not it."""
+    from agentic_os.workflows.spec import text_mark  # noqa: PLC0415
     for conv in w.contact_conversations(contact_id):
         cid = conv.get("id")
         if not isinstance(cid, int):
@@ -95,8 +97,10 @@ def _reservation(w: Any, contact_id: int, key: str) -> "tuple[int, int, int] | N
         msgs = every_message(w, cid)
         note = next((m for m in msgs if m.get("private") is True and tag(key) in str(m.get("content") or "")), None)
         if note is not None:
-            after = next((m for m in msgs if _outgoing(m) and int(m["id"]) > int(note["id"])), None)
-            return cid, int(note["id"]), int(after["id"]) if after else 0
+            said = str(note.get("content") or "")
+            sent = next((m for m in msgs if _outgoing(m) and int(m["id"]) > int(note["id"])
+                         and f"[{text_mark(str(m.get('content') or ''))}]" in said), None)
+            return cid, int(note["id"]), int(sent["id"]) if sent else 0
     return None
 
 
@@ -114,8 +118,8 @@ def _outreach(w: Any, i: Mapping[str, Any], footer: str, rid: str) -> Any:
                            "the message reserved under this business key is in the conversation", "already sent under this business key; nothing was sent again")
         if earlier is not None:
             from agentic_os.governed_writes.apps import OutcomeUnknown as _Unknown  # noqa: PLC0415
-            raise _Unknown(f"conversation {earlier[0]} holds this business key's reservation but no message after it: an earlier attempt did not "
-                           "finish, and whether the customer got anything cannot be told. Nothing was sent now; check the conversation")
+            raise _Unknown(f"conversation {earlier[0]} holds this business key's reservation but not the reserved message after it: an earlier "
+                           "attempt did not finish, and whether the customer got it cannot be told. Nothing was sent now; check the conversation")
     changed: List[str] = []
 
     def partial(step: str, e: Exception, sent: str = "nothing was sent to the customer") -> Any:
@@ -140,8 +144,9 @@ def _outreach(w: Any, i: Mapping[str, Any], footer: str, rid: str) -> Any:
         raise
     # the reservation, BEFORE the message: whatever happens next, the conversation already says this key was being sent
     try:
-        note = w.add_private_note(conv, f"Sending through a governed workflow {tag(key)}: the next message to the customer is the one approved "
-                                        f"in request {rid}\n\n— {footer}")
+        from agentic_os.workflows.spec import text_mark  # noqa: PLC0415
+        note = w.add_private_note(conv, f"Sending through a governed workflow {tag(key)}: the message approved in request {rid} "
+                                        f"[{text_mark(i['text'])}]\n\n— {footer}")
     except Exception as e:  # noqa: BLE001
         if changed and isinstance(e, NotApplied):
             return partial("recording the business key", e)

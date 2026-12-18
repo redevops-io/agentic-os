@@ -43,7 +43,8 @@ ROUTES: Dict[str, str] = {
     "POST /api/workflows/runs/{run_id}/cancel": "workflows.cancel",
 }
 #: the templates that show financial data, and the applications whose financial data they read
-FINANCIAL: Dict[str, tuple] = {"invoice_recovery": ("erpnext", "lago"), "payment_correction": ("erpnext",)}
+FINANCIAL: Dict[str, tuple] = {"invoice_recovery": ("erpnext", "lago"), "payment_correction": ("erpnext",),
+                                "support_escalation": ("erpnext",)}            # its sales orders, and a draft purchase order
 
 
 def policies() -> Dict[str, RoutePolicy]:
@@ -61,6 +62,8 @@ def route_refusal(request: Request, route: str) -> Optional[HTTPException]:
     from agentic_os.app_kit import route_authz as ra  # noqa: PLC0415
     policy = policies()[route]
     headers = {k.lower(): v for k, v in request.headers.items()}
+    if len(request.headers.getlist("authorization")) > 1:   # one credential per request: a repeated one is a smuggling signal
+        return HTTPException(400, {"error": "invalid", "detail": "one Authorization header per request"})
     if ra.HEADER_EXEC in headers:                       # an execution authorization is an agent's: never a person here
         return HTTPException(403, {"error": "refused", "detail": "this is a human decision and needs a person holding the permission"})
     try:
@@ -193,7 +196,8 @@ def install(app: Any, writes: Any, *, desktop: bool, person: Callable[[Request],
         pass
     connections = Connections.from_app_connections(writes.writers, lambda: getattr(app.state, "app_connections", None))
     runner = WorkflowRunner(writes, connections, Path(os.environ.get("AGENTIC_OS_WRITES_DIR", "").strip() or ".") / "workflows",
-                            tenant=tenant, context_store=context_store, approvals_path=approvals_link)
+                            tenant=tenant, context_store=context_store, approvals_path=approvals_link,
+                            deciders=("local-owner",) if desktop else None)     # on the installed app only its session decides
     return mount(app, runner, person)
 
 
