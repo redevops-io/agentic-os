@@ -30,7 +30,7 @@ WRITES = "writes"
 #: what a tenant credential needs among its tenant's policy_refs: the same permissions the decision routes require
 WRITE_PERMISSION, PRODUCT_PERMISSION = "writes:decide", "projects:write"
 _APPS = {"erpnext": "ERPNext", "chatwoot": "Support (Chatwoot)", "twenty": "CRM (Twenty)", "postiz": "Social (Postiz)",
-         "vibexgen": "VibeXGen", "market-radar": "Market Radar", "apps": "Applications"}
+         "vibexgen": "VibeXGen", "market-radar": "Market Radar", "apps": "Applications", "workflows": "Workflows"}
 _PUBLIC_URL = {"erpnext": "ERPNEXT_PUBLIC_URL", "chatwoot": "CHATWOOT_PUBLIC_URL", "twenty": "TWENTY_PUBLIC_URL"}
 
 
@@ -192,6 +192,7 @@ _STATE_WORDS = {"pending": "Waiting for a decision", "deciding": "Being performe
                 "executed_unverified": "Written, but NOT verified: check the application", "no_change": "Nothing to change: it already held",
                 "previewed": "Preview only: nothing was written", "failed": "Not performed", "rejected": "Rejected",
                 "outcome_unknown": "OUTCOME UNKNOWN: check the application before asking again", "expired": "Expired without a decision",
+                "withdrawn": "Withdrawn when its workflow was cancelled: nothing was changed",
                 "AWAITING_APPROVAL": "Waiting for a decision", "APPROVED": "Approved, waiting to be executed", "EXECUTED": "Executed",
                 "REJECTED": "Rejected", "FAILED": "Execution failed", "awaiting_approval": "Waiting for a decision"}
 
@@ -235,7 +236,7 @@ class ApprovalCenter:
         else:
             explained = bool((v.get("evidence") or {}).get("show"))
             for key, value in inputs.items():
-                if action == "apps.request_install" and key == "definition" and explained:
+                if (action, key) in (("apps.request_install", "definition"), ("workflows.request_steps", "steps")) and explained:
                     # the explanation below is the card; the definition itself, exactly as it will be installed, folds under it
                     card.technical = json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False)
                 elif key == "items" and isinstance(value, list):

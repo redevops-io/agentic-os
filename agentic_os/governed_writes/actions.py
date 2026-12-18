@@ -303,4 +303,9 @@ ACTIONS: Dict[str, WriteAction] = {a.name: a for a in (
                 prepare=_prepare_media("prepare_generate")),
 )}
 
+# the workflow templates' writes (agentic_os/workflows): served to no external agent, proposed only by a run a person launched
+from agentic_os.governed_writes import workflow_actions as _workflow_actions  # noqa: E402 (it builds on the names above)
+
+ACTIONS.update({a.name: a for a in _workflow_actions.actions()})
+
 __all__ = ["APP_GRANTS", "Outcome", "WriteAction", "ACTIONS", "RESERVED_MARKERS", "reserved_marker"]

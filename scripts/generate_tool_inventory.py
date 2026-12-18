@@ -27,7 +27,8 @@ PUBLIC_INTAKE_TOOLS = {(app, tool) for app, routes in PUBLIC_INTAKE_ROUTES.items
 CLASSIFICATION_BASIS = "classified by reading the code (AI-assisted review, 2026-10; not an external audit)"
 #: planes of the kernel itself that are classified here although no app directory registers them: where their tools are
 #: declared, and when they were classified
-KERNEL_PLANES = {"governed-writes": (("agentic_os/agent_gateway/app_record_capabilities.py", "agentic_os/governed_writes/actions.py"),
+KERNEL_PLANES = {"governed-writes": (("agentic_os/agent_gateway/app_record_capabilities.py", "agentic_os/governed_writes/actions.py",
+                                      "agentic_os/governed_writes/workflow_actions.py"),
                                      "classified by reading the code (AI-assisted review, 2026-11; not an external audit)")}
 CATEGORIES = ("read-only-state", "writes-local-or-persistent-artifacts", "launches external process or network", "dynamically selected behaviour", "public intake: unauthenticated by design")
 
@@ -44,6 +45,9 @@ EXTERNAL = {
     # governed writes: once a person approves, each changes ERPNext, the support desk or the CRM over the network. Its lookups
     # only query those platform services (read)
     "erp.request_comment", "erp.request_draft_purchase_order", "support.request_private_note", "crm.request_company", "crm.request_person",
+    # the workflow templates' writes (served only to workflow runs): after approval each sends a Chatwoot message, writes a Twenty note or
+    # task, or performs up to four of these steps
+    "support.request_outreach", "crm.request_note", "crm.request_task", "workflows.request_steps",
 }
 # the behaviour is chosen by the caller's input (a mode flag, a playbook/target/vars argument, a free-form query): classified at the strictest action it can perform
 DYNAMIC = {"infra.plan", "infra.drift", "infra.configure", "infra.rollback_release", "infra.provision", "infra.destroy_delta", "compliance.scan", "scan_app", "scan_apps",
@@ -67,7 +71,12 @@ def category(tool: str, action: str, app: str = "") -> str:
 def evidence(app: str, tool: str) -> str:
     if app in KERNEL_PLANES:
         # status tools are named from their application's prefix at registration; their classification table row is the evidence
-        for rel in (*KERNEL_PLANES[app][0], "agentic_os/tool_actions.py"):
+        rels = (*KERNEL_PLANES[app][0], "agentic_os/tool_actions.py")
+        for rel in rels:                                   # the declaration first (a module may name a tool before declaring it)
+            for i, line in enumerate((ROOT / rel).read_text(encoding="utf-8").splitlines(), 1):
+                if re.search(rf"""WriteAction\(\s*["']{re.escape(tool)}["']""", line):
+                    return f"{rel}:{i}"
+        for rel in rels:
             for i, line in enumerate((ROOT / rel).read_text(encoding="utf-8").splitlines(), 1):
                 if re.search(rf"""["']{re.escape(tool)}["']""", line):
                     return f"{rel}:{i}"

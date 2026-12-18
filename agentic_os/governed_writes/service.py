@@ -49,7 +49,8 @@ from agentic_os.schema_check import SchemaError, validate
 OPERATOR = authorization.APP
 PENDING, DECIDING = "pending", "deciding"
 #: where a request ends. ``no_change``: what was asked for already holds. ``previewed``: shadow mode wrote nothing.
-FINAL = ("executed_verified", "executed_unverified", "no_change", "previewed", "failed", "outcome_unknown", "rejected", "expired")
+FINAL = ("executed_verified", "executed_unverified", "no_change", "previewed", "failed", "outcome_unknown", "rejected", "expired",
+         "withdrawn")
 MAX_PENDING_PER_REQUESTER = 50
 _STALE_DECIDING_S = 600.0
 _BEAT_S = 15.0
@@ -102,9 +103,15 @@ class GovernedWrites:
         self.inline_wait_s = max(0.0, float(inline_wait_s))
         self._jobs: Dict[str, threading.Thread] = {}
         self.mentions: Optional[Callable[[str, str], List[str]]] = None   # set by whoever can read the tenant's messages
+        #: the person who launched the run an agent requester belongs to (a workflow run), for the line written into the application
+        self.launched_by: Optional[Callable[[str], str]] = None
+        #: called with the request id after a decision was recorded (outside the lock); what one raises is logged and ignored
+        self.listeners: List[Callable[[str], None]] = []
         root = Path(state_dir)
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.writers, self.ttl_s, self.clock = dict(writers), float(ttl_s), clock
+        # a live mapping (``apps.ConnectedWriters``: the apps a person connects while the app runs) is kept, anything else copied
+        self.writers = writers if getattr(writers, "live", False) else dict(writers)
+        self.ttl_s, self.clock = float(ttl_s), clock
         self._single_owner = single_owner                        # a declared single owner can also approve
         self.retention_s = max(0.0, float(retention_s))
         self._lock = threading.RLock()
@@ -123,7 +130,8 @@ class GovernedWrites:
             record TEXT, read_back TEXT, note TEXT, executed INTEGER, verified INTEGER, finished REAL,
             UNIQUE(tenant, requester, idem))""")
         columns = {r["name"] for r in self._db.execute("PRAGMA table_info(requests)").fetchall()}
-        for column, kind in (("evidence", "TEXT"), ("attested", "TEXT"), ("heartbeat", "REAL")):   # added after the first release
+        for column, kind in (("evidence", "TEXT"), ("attested", "TEXT"), ("heartbeat", "REAL"),   # added after the first release
+                             ("proposer", "TEXT"), ("proposer_people", "TEXT")):
             if column not in columns:
                 self._db.execute(f"ALTER TABLE requests ADD COLUMN {column} {kind}")
         self._db.execute("""CREATE TABLE IF NOT EXISTS refusals(
@@ -269,6 +277,19 @@ class GovernedWrites:
         return payment_correction.Context(tenant=tenant, journal=self._journal, approver=approver, evidence=evidence, mentions=self.mentions,
                                           requester=requester, state_dir=self._journal_dir, operators=self.writers)
 
+    def footer(self, row: Any, approved_by: str, mid: str) -> str:
+        """The line every write leaves in the application: who proposed it and who approved it. A write a person launched through a workflow says
+        so; it is not attributed to an external agent."""
+        person = str(row["proposer"] or "")
+        if not person and self.launched_by is not None:
+            try:
+                person = str(self.launched_by(row["requester"]) or "")
+            except Exception:  # noqa: BLE001 - unknown: say only what is known
+                person = ""
+        if person:
+            return f"Launched by {person} through a workflow and approved by {approved_by} (request {mid})"
+        return f"Proposed by an external agent and approved by {approved_by} (request {mid})"
+
     # ── the operator: runs only with the runtime's approval marker ───────────────
     def _handler(self, name: str) -> Callable[[dict], dict]:
         action = ACTIONS[name]
@@ -285,6 +306,7 @@ class GovernedWrites:
                 row = self._row(mid)
                 if row is None:
                     raise NotApplied("this execution belongs to no request")
+                footer = self.footer(row, str(marker["by"]), mid)
                 allowed = self.authorization(name, requester=row["requester"], tenant=row["tenant"], inputs=args)
                 if allowed.denied:                               # checked again at the last moment, after the approval
                     raise NotApplied(allowed.error)
@@ -316,7 +338,10 @@ class GovernedWrites:
         return run
 
     # ── proposing ────────────────────────────────────────────────────────────────
-    def request(self, *, tenant: str, requester: str, action: str, inputs: Mapping[str, Any], idempotency_key: str) -> Dict[str, Any]:
+    def request(self, *, tenant: str, requester: str, action: str, inputs: Mapping[str, Any], idempotency_key: str,
+                on_behalf_of: str = "") -> Dict[str, Any]:
+        """``on_behalf_of``: the PERSON who proposed this through an agent acting for them (a workflow run they launched). Named, it is
+        part of what is approved, and that person cannot decide the request either (separation of duties), whoever else may."""
         spec = ACTIONS.get(action)
         if spec is None:
             raise WriteError("not_found", "unknown action")
@@ -335,7 +360,12 @@ class GovernedWrites:
         allowed = self.authorization(action, requester=requester, tenant=tenant, inputs=args)
         if allowed.denied:                                       # nothing is created for something that cannot be done
             raise WriteError("denied", allowed.error)
-        intent = hashlib.sha256(canonical({"action": action, "inputs": args})).hexdigest()
+        proposer = str(on_behalf_of or "").strip()[:200]
+        recorded_people = None
+        if proposer:                                      # who proposed it, as the people mapping in force now names them (people.snapshot)
+            from agentic_os.governed_writes.people import snapshot  # noqa: PLC0415
+            recorded_people = json.dumps(snapshot(proposer), sort_keys=True)
+        intent = hashlib.sha256(canonical({"action": action, "inputs": args, **({"proposer": proposer} if proposer else {})})).hexdigest()
         with self._lock:
             old = self._db.execute("SELECT * FROM requests WHERE tenant=? AND requester=? AND idem=?",
                                    (tenant, requester, idempotency_key)).fetchone()
@@ -369,20 +399,22 @@ class GovernedWrites:
             if not parked or mission.id in self._ran:
                 raise WriteError("unavailable", "the approval gate did not open, so nothing was requested")
             digest = hashlib.sha256(canonical({"request_id": mission.id, "tenant": tenant, "requester": requester,
-                                               "action": action, "inputs": args,
+                                               "action": action, "inputs": args, **({"proposer": proposer} if proposer else {}),
                                                **({"evidence_sha256": hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()}
                                                   if evidence is not None else {})})).hexdigest()
             now = self.clock()
             self._db.execute(
-                "INSERT INTO requests(id,tenant,requester,action,app,idem,digest,intent,inputs,preview,created,expires,state,evidence)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO requests(id,tenant,requester,action,app,idem,digest,intent,inputs,preview,created,expires,state,evidence,proposer,"
+                "proposer_people) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (mission.id, tenant, requester, action, spec.app, idempotency_key, digest, intent, json.dumps(args),
                  ((evidence or {}).get("summary") or spec.preview(args))[:300], now, now + self.ttl_s, PENDING,
-                 None if evidence is None else json.dumps(evidence)))
+                 None if evidence is None else json.dumps(evidence), proposer or None, recorded_people))
             self._record_listed(mission.id, parked["node_id"])
-        # outside the lock: a covered long action starts a job, and its worker needs the lock to finish
-        self._try_preauthorized(mission.id, tenant=tenant, requester=requester, action=action, args=args, evidence=evidence,
-                                digest=digest)
+        # outside the lock: a covered long action starts a job, and its worker needs the lock to finish. A request a person proposed
+        # (``on_behalf_of``) is decided by another person, never by a standing preauthorization
+        if not proposer:
+            self._try_preauthorized(mission.id, tenant=tenant, requester=requester, action=action, args=args, evidence=evidence,
+                                    digest=digest)
         with self._lock:
             return {**self._view(self._row(mission.id)), "replayed": False}
 
@@ -494,7 +526,7 @@ class GovernedWrites:
     def _view(self, row: sqlite3.Row, *, for_approver: bool = False) -> Dict[str, Any]:
         out = {"request_id": row["id"], "action": row["action"], "app": row["app"], "state": row["state"], "summary": row["preview"],
                "tenant": row["tenant"], "requested_by": row["requester"], "created_at": row["created"], "expires_at": row["expires"],
-               "decided_by": row["approver"] or "",
+               "decided_by": row["approver"] or "", "proposed_by": row["proposer"] or "",
                "executed": None if row["executed"] is None else bool(row["executed"]),
                "verified": bool(row["verified"]), "record": row["record"] or "", "read_back": row["read_back"] or "", "note": row["note"] or ""}
         if row["state"] == PENDING:
@@ -554,6 +586,30 @@ class GovernedWrites:
     # ── deciding: a person, never the requester ──────────────────────────────────
     def decide(self, request_id: str, *, approve: bool, digest: str, approver: str, tenant: Reach = None,
                attested: bool = False, principal: Any = None) -> Dict[str, Any]:
+        view = self._decide(request_id, approve=approve, digest=digest, approver=approver, tenant=tenant, attested=attested, principal=principal)
+        for listener in list(self.listeners):
+            try:
+                listener(request_id)
+            except Exception:  # noqa: BLE001 - what follows a decision never undoes or hides it
+                __import__("logging").getLogger(__name__).warning("a listener of decisions failed", exc_info=True)
+        return view
+
+    def withdraw(self, request_id: str, *, tenant: str, requester: str, by: str) -> bool:
+        """End a request that is still waiting, for the requester that made it (a workflow run that was cancelled): it can no longer be
+        approved, and nothing was changed. False when it is no longer waiting (being decided, or decided)."""
+        with self._lock:
+            row = self._row(request_id)
+            if row is None or row["tenant"] != tenant or row["requester"] != requester:
+                raise WriteError("not_found", "no such request")
+            row = self._fresh(row)
+            if row["state"] != PENDING:
+                return False
+            # like an expiry, not a decision: nobody approved or rejected it (the ledger records decisions only)
+            self._finish(request_id, "withdrawn", from_state=PENDING, note=f"{by[:120]} cancelled the workflow run; nothing was changed")
+            return self._row(request_id)["state"] == "withdrawn"
+
+    def _decide(self, request_id: str, *, approve: bool, digest: str, approver: str, tenant: Reach = None,
+                attested: bool = False, principal: Any = None) -> Dict[str, Any]:
         """``principal`` is the verified identity the entry point authenticated (``mission.principal``); ``approver`` is its
         name. A name alone decides nothing: without a verified principal of that name the request is left waiting."""
         if not approver:
@@ -563,6 +619,20 @@ class GovernedWrites:
             row = self._row(request_id)
             from agentic_os.agent_gateway.principals import approval_refusal   # noqa: PLC0415
             refusal = approval_refusal(row["requester"], approver)
+            if not refusal and row["proposer"]:
+                # separation of duties compares PEOPLE (governed_writes/people.py), never credential names: one person holding the operator
+                # sign-in and the admin token is still the person who proposed it; a credential nobody named is not "someone else"
+                # and judges it against the people named when it was proposed as well as now: a mapping changed after the proposal
+                # never turns the proposer's other credential into "someone else" (people.recorded_separation_refusal)
+                from agentic_os.governed_writes.people import recorded_separation_refusal  # noqa: PLC0415
+                if approval_refusal(row["proposer"], approver):
+                    refusal = "the person who proposed this cannot decide it: another person must (separation of duties)"
+                else:
+                    try:
+                        recorded = json.loads(row["proposer_people"]) if row["proposer_people"] else None
+                    except ValueError:
+                        recorded = None
+                    refusal = recorded_separation_refusal(recorded, row["proposer"], approver)
             if refusal:
                 raise WriteError("refused", refusal)
             if current["state"] != PENDING:

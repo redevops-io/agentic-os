@@ -101,8 +101,11 @@ class Context:
         c = self.app_connections
         if c is None:
             return None
+        from agentic_os.app_connections import ConnectionProblem  # noqa: PLC0415
         try:
             return c.dashboard_client(sid)
+        except ConnectionProblem:
+            raise                                    # a connection that cannot be used as stored: said to the person (``_client``)
         except Exception:  # noqa: BLE001 - an unreadable connection reads as not connected; the Apps screen says why
             return None
 
@@ -595,7 +598,11 @@ def sentinel(ctx: Context) -> SourceResult:
 def _client(ctx: Context, sid: str, factory: Callable[[], Any], env_hint: str) -> Tuple[Any, Optional[SourceStatus]]:
     c = ctx.clients.get(sid)
     if c is None:
-        c = ctx.connected_client(sid)
+        from agentic_os.app_connections import ConnectionProblem  # noqa: PLC0415
+        try:
+            c = ctx.connected_client(sid)
+        except ConnectionProblem as e:
+            return None, _status(sid, UNAVAILABLE, detail=str(e), remedy="connect it again on the Apps screen")
     if c is None:
         try:
             c = factory()

@@ -2290,7 +2290,8 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
             _app_gate.install_gate(_WRITES_APP)
             app.add_middleware(_app_gate.RequestContext)
         writes_dir = os.environ.get("AGENTIC_OS_WRITES_DIR", "").strip()
-        if writes_dir and app_writers:
+        if writes_dir and (app_writers or desktop_ui):        # the installed app: also the apps the person connects there
+            from agentic_os.governed_writes.apps import ConnectedWriters
             from agentic_os.governed_writes.routes import WRITE_ROUTE_POLICIES, make_router
             from agentic_os.governed_writes.service import GovernedWrites
             from agentic_os.products.principal import current_identification, current_principal
@@ -2299,7 +2300,8 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
                     return True                                  # the person at the installed app decides its changes
                 hub_ = getattr(prov, "products_hub", None)
                 return bool(hub_ is not None and hub_.registry.single_owner)
-            app_writes = GovernedWrites(writes_dir, app_writers, single_owner=_single_owner, authority_key_of=_writer_authority_key,
+            app_writes = GovernedWrites(writes_dir, ConnectedWriters(app_writers, lambda: getattr(app.state, "app_connections", None)),
+                                        single_owner=_single_owner, authority_key_of=_writer_authority_key,
                                         retention_s=float(os.environ.get("AGENTIC_OS_WRITES_RETENTION_S", "") or 7 * 86400),
                                         ttl_s=max(60.0, float(os.environ.get("AGENTIC_OS_WRITES_TTL_S", "") or 86400)))
 
@@ -2315,6 +2317,17 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
                 return current_identification(hub_.registry.single_owner if hub_ is not None else "")
             app.include_router(make_router(app_writes, _person, _identified_by))
             app.state.governed_writes = app_writes
+            # Workflows (agentic_os/workflows): cross-application templates whose every change is one of these governed writes
+            from agentic_os.workflows import routes as _workflow_routes
+            if desktop_ui:
+                from agentic_os.projects.desktop_api import require_local_person
+                from agentic_os.projects.owner_apps import OWNER as _OWNER
+                _wf_person, _wf_tenant = (lambda request: require_local_person(request).principal), _OWNER
+            else:
+                from agentic_os.projects.owner_apps import deployment_tenant as _deployment_tenant
+                _wf_person, _wf_tenant = (lambda request: _person()), _deployment_tenant()
+            app.state.workflow_policies = _workflow_routes.install(app, app_writes, desktop=desktop_ui, person=_wf_person, tenant=_wf_tenant,
+                                                                   approvals_link=writes_link)
         app_record_capabilities.register(registry, app_writers, app_writes,
                                          approval_url=writes_link if app_writes is not None else None)
         if "vibexgen" in app_writers or "postiz" in app_writers:
@@ -2529,6 +2542,7 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
                 "POST /api/agent-gateway/mcp-http": query, "DELETE /api/agent-gateway/mcp-http": query}
     if app_writes is not None:
         policies.update(WRITE_ROUTE_POLICIES)
+        policies.update(getattr(app.state, "workflow_policies", None) or {})
     if getattr(app.state, "agent_gateway_mcp_server", False):
         for method in ("POST", "DELETE"):                  # DELETE ends the client's own MCP session
             policies[f"{method} /api/agent-gateway/mcp-server/{{rest:path}}"] = query
