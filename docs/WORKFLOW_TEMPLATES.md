@@ -10,7 +10,8 @@ Four ready-to-run workflows that read and write across Twenty, Chatwoot, ERPNext
 | Month-end payment correction | ERPNext (a payment the bank's own statement contradicts) | the payment entry cancelled and amended to the bank's amount, read back with the invoice's outstanding amount | **another person** (separation of duties) |
 
 Code: `agentic_os/workflows/` (`spec.py` the definition format, `templates.py` the four templates, `runner.py` a run, `routes.py` the
-Projects API). The writes they add to the governed writes are in `agentic_os/governed_writes/workflow_actions.py`.
+Projects API). The writes they add to the governed writes are in `agentic_os/governed_writes/workflow_actions.py`; who holds which credential
+is in `agentic_os/governed_writes/people.py`.
 
 ## Definition format
 
@@ -23,41 +24,113 @@ written from the person's context and what was read), and its steps. Each `StepS
 
 `candidates(env, sample)` lists the records a run can start on; `plan(env, subject_id)` reads, drafts and returns the stages to approve.
 Writes of one stage are approved together as one governed-write request (`workflows.request_steps`), each step validated and read back on its own.
+The approval card lists every change: the recipient's name and address for a message, the exact text, and every line of a draft order.
 
 ## A run
 
 1. **Preview**: the plan is computed from the connected apps and the person's context; its digest is shown with it.
-2. **Launch** (a person only; `human_only` routes): the plan is computed again and must have the same digest. A blocked plan, a duplicate
+2. **Launch** (a person only): the plan is computed again and must have the same digest. A blocked plan, a duplicate
    business key, or a "Run with sample data" on a record that is not sample data (an address outside the reserved example domains) is refused.
    The run gets its own authority envelope (only its template's write actions, tier 1, at most 20 actions, expiring with the request).
 3. **Each stage**: the business key is claimed in the authority ledger, then one governed-write request is proposed. It waits in Approvals.
 4. **Decision**: approved, it is performed once and read back; refused or expired, nothing was written and the business key is free again.
    An outcome that is not known holds the key: the run needs attention and nothing is repeated automatically.
-5. **Cancel** revokes the run's authority at once, so its waiting request cannot be performed.
+5. **Following** happens right after each decision and when the person refreshes the run (`POST /api/workflows/runs/{id}/refresh`).
+   Reading a run (`GET`) changes nothing.
+6. **Cancel** first revokes the run's authority. If that cannot be recorded, the run is not cancelled and the person is told. Then it
+   withdraws the run's waiting request: the request leaves Approvals as `withdrawn`, nothing is written, and its business key is free again.
 
-Every write carries its business key (`[wf-…]`) into the application. With every local record lost, a second run finds it there and
-changes nothing (the support escalation's plan refuses a conversation whose private note already carries it).
+Once a stage is done, its business key stays taken. **A lead or an invoice is never followed up a second time by these templates once its
+follow-up was sent**, and a conversation is escalated only once. This is deliberate for this release.
 
-## Connections
+## Business keys in the applications
 
-Reads and writes use the apps the person connected (`agentic_os/app_connections.py`), read at the moment of use; the deployment's
-environment writers still apply where set. A Twenty connected this way writes for real unless `TWENTY_WRITE_SHADOW_MODE` is set to 1;
-the environment-configured Twenty keeps its shadow default.
+Every keyed write carries its business key (`[wf-…]`) into the application. The key is a MAC over the template, the stage and the record.
+It is keyed with a secret derived from the installation's approval secret (`AGENTIC_OS_APPROVAL_SECRET`), so nobody without that secret can
+write a note that passes for it. A grouped request carries the stage and record its keys were made for, and each key is checked against
+them before anything is written. Without the approval secret no workflow is planned.
+
+A message to a customer is sent only after a reservation note with its key is in the conversation. Before sending, every message of every
+conversation of the contact is read, page by page:
+
+- a reservation followed by an outgoing message: already sent, nothing is sent again;
+- a reservation with no message after it: an earlier attempt did not finish. Nothing is sent; the outcome is unknown and held for a person.
+
+Notes and tasks in Twenty are read to the last page before one is written. With every local record lost (runs, ledger), a second run finds
+the keys in the applications and changes nothing.
+
+## Who may use workflows
+
+Every workflow route, reads included, has a `human_only` policy with `writes:decide`, judged with the same route-authorization code as
+the rest of Projects.
+
+A run belongs to one tenant: the installed app's person, or on a hosted deployment the deployment's own tenant (`PROJECTS_TENANT`). The
+people who can use its runs are:
+
+- the deployment's own credentials (the operator sign-in, the admin token, a declared single owner);
+- the tenant's approver.
+
+A requester credential never launches, sees or stops a run, and another tenant's approver gets "not found". Financial workflows (overdue
+invoices, payment corrections) need the tenant's financial-data grant (`egress:financial`), as the gateway's readers do. E-mail addresses
+in the list of records one can run on are masked.
+
+## Connections and the installation setting
+
+Reads and writes use the apps the person connected (`agentic_os/app_connections.py`), read at the moment of use. The deployment's
+environment writers still apply where set.
+
+- A Twenty connected this way writes for real unless `TWENTY_WRITE_SHADOW_MODE` is set to 1. The environment-configured Twenty keeps its
+  shadow default.
+- A Chatwoot connection needs its account id (a number). There is no default account.
+
+A template is ready only once the apps it needs are connected. Messages go out only through the person's own connected Chatwoot inbox, and
+only after a person approved the exact text and recipient.
+
+`AGENTIC_OS_WORKFLOWS` turns this off per installation:
+
+- `on` (default): as above;
+- `no-messages`: no message to a customer is proposed or sent. Lead to follow-up and Overdue invoice recovery are not ready, and a message
+  approved earlier is not sent;
+- `off`: the workflow routes are not mounted.
+
+Any other value counts as `off`.
+
+## Separation of duties: people, not credentials
+
+A credential is a way to sign in, and one person can hold several. `AGENTIC_OS_PEOPLE` names who holds which:
+
+```json
+{"robin": ["operator", "admin"], "sam": ["approver:acme"]}
+```
+
+- Credentials are `local-owner`, `operator`, `admin`, `approver:<tenant>`, `requester:<tenant>` or a declared single owner's name.
+- Without the setting, the deployment's own credentials (`local-owner`, `operator`, `admin`) are one person, and every other credential
+  belongs to nobody known.
+- A credential listed for two people makes the whole setting unusable: it then names nobody.
 
 ## Month-end payment correction: invariants
 
 - It is proposed only where `AGENTIC_OS_PAYMENT_CORRECTIONS=1` and the bank's own statement export is configured
-  (`agentic_os/governed_writes/payment_correction.py`); otherwise the template is listed as not ready.
-- The person who launched the run is recorded as its proposer (`on_behalf_of`). That person can neither approve nor refuse the request;
-  the proposer is part of the approved digest. A request with a proposer is never decided by a standing preauthorization.
-- Where nobody else can approve for the tenant (one person on an installed app), the plan is blocked and nothing is proposed.
+  (`agentic_os/governed_writes/payment_correction.py`). Otherwise the template is listed as not ready.
+- The person who launched the run is recorded as its proposer (`on_behalf_of`). The proposer is part of the approved digest.
+- It is decided only by a credential that `AGENTIC_OS_PEOPLE` maps to ANOTHER person than the one holding the launching credential. The
+  launcher's other credentials are refused too. A credential nobody named is never "someone else".
+- Where no other known person holds a credential that can decide for the tenant, the plan is blocked and nothing is proposed. This is the
+  case for one person on an installed app, and wherever `AGENTIC_OS_PEOPLE` is not set.
+- A request with a proposer is never decided by a standing preauthorization.
 - The approver must attest to the evidence. The correction is never retried automatically after an unknown outcome.
 - `reconcile_unknown` is not used.
 
 ## Tests
 
 - Unit tests with in-memory apps: `tests/test_workflow_templates.py`.
-- Real services: `packaging/acceptance/workflows/run.sh <state dir>` starts throwaway Twenty, Chatwoot, ERPNext, Lago and Listmonk on
-  loopback ports under a compose project of its own, seeds one synthetic business, runs all four templates (no change before approval, a
-  refusal changes nothing, approval is read back from the apps, a second launch sends nothing), runs them again with every local record
-  deleted, and removes its project.
+- The hosted routes, tenants and separation of duties: `tests/test_workflow_routes_hosted.py`. It runs the real correction against an
+  ERPNext fake that speaks ERPNext's HTTP API.
+- Real services: `packaging/acceptance/workflows/run.sh <state dir>`.
+  1. It starts throwaway Twenty, Chatwoot, ERPNext, Lago and Listmonk on loopback ports, under a compose project of its own, and seeds one
+     synthetic business.
+  2. It drives the templates through the Projects HTTP routes:
+     - templates 1 to 3 on the installed app's routes (its local gate and session, with the apps connected through its connection routes);
+     - template 4 on a hosted app: the operator launches, the same person's admin token is refused, and the tenant's approver (named as
+       another person) approves.
+  3. It runs them again with every local record deleted, and removes its project.

@@ -7,7 +7,9 @@
 # 2. starts the cores of compose.yml under a compose project of its own (WF_PROJECT, default wf-templates-<pid>);
 # 3. sets each one up through its own API or console (a workspace and API key, an account and inbox, the ERPNext wizard and a key pair,
 #    an organization and API key, an API user) and seeds one synthetic business (seed.py);
-# 4. runs real_workflows.py: all four templates, then again with every local record deleted (the business keys in the apps still hold);
+# 4. runs real_workflows.py through the Projects HTTP routes (the installed app's gate and session for templates 1-3, a hosted app with
+#    the operator, admin and tenant approver credentials and AGENTIC_OS_PEOPLE for template 4), then again with every local record
+#    deleted (the business keys in the apps still hold; the installation's approval secret is kept in <state dir>);
 # 5. removes exactly its own project (`docker compose -p <it> down -v`) unless --keep.
 #
 # Evidence: <state dir>/evidence.json and <state dir>/evidence-lost.json. Synthetic data only; nothing leaves 127.0.0.1.
