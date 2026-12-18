@@ -435,7 +435,8 @@ def escalation_plan(env: Env, subject_id: str) -> Plan:
     if conv.get("status") != "open":
         plan.blocked.append(f"conversation {subject_id} is not open")
         return plan
-    msgs = cw.messages(int(subject_id))
+    from agentic_os.governed_writes.workflow_actions import every_message  # noqa: PLC0415
+    msgs = every_message(cw, int(subject_id))                     # every page: an old note with the key is still found
     key = stage_key(ESCALATION.id, "escalate", ["support_escalation", subject_id])
     if any(m.get("private") is True and f"[{key}]" in str(m.get("content") or "") for m in msgs):
         plan.blocked.append(f"this conversation was already escalated by this workflow (its private note carries [{key}])")

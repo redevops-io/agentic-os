@@ -298,8 +298,8 @@ def _check_erpnext(f: Dict[str, str], http: Any = None) -> Verified:
 
 
 def _check_chatwoot(f: Dict[str, str], http: Any = None) -> Verified:
-    acct = str(f.get("account_id") or "1").strip()
-    if not acct.isdigit():
+    acct = str(f.get("account_id") or "").strip()
+    if not (acct.isascii() and acct.isdigit()):
         return Verified(False, reason="invalid", detail="the account id is a number")
     st, _d, why = _http_check(f"{_base(f)}/api/v1/accounts/{acct}/conversations", headers={"api_access_token": f.get("api_token", "")},
                               params={"status": "open"}, http=http)
@@ -350,7 +350,7 @@ def business_specs(http: Any = None) -> List[AppSpec]:
                               "Copy the API key and the API secret (the secret is shown once)."), kind="business"),
         AppSpec("chatwoot", "Chatwoot", "Conversations for the Customer support dashboard.",
                 (FieldSpec("base_url", _ADDR, secret=False, example="https://support.example.com"), FieldSpec("api_token", "Access token"),
-                 FieldSpec("account_id", "Account id (a number, usually 1)", secret=False, required=False, example="1")),
+                 FieldSpec("account_id", "Account id (the number in Chatwoot's address after /accounts/)", secret=False, example="1")),
                 lambda f: _check_chatwoot(f, http), reads("Chatwoot", "Customer support dashboard"),
                 manual_steps=("In Chatwoot: Profile settings → Access token → copy it.", "The account id is the number in the address after /accounts/."),
                 kind="business"),

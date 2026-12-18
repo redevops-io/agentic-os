@@ -152,11 +152,48 @@ class Plan:
                 "stages": [s.public() for s in self.stages], "blocked": self.blocked, "notes": self.notes}
 
 
+#: what the business-key MAC is made with, derived from the installation's approval secret (``AGENTIC_OS_APPROVAL_SECRET``): kept by the
+#: installation, not by the run records, so the key a stage wrote into an application is still recognised when every local record is lost
+_KEY_LABEL = b"agentic-os/workflow-business-key/v1"
+
+
+class KeyUnavailable(Exception):
+    """No installation secret to make or check a business key with: nothing is proposed or written (fail closed)."""
+
+
+def _key_secret() -> bytes:
+    import hashlib  # noqa: PLC0415
+    import hmac  # noqa: PLC0415
+    from agentic_os.mission.approval import _managed  # noqa: PLC0415
+    secret = _managed() or ""
+    if len(secret) < 32:
+        raise KeyUnavailable("this installation has no approval secret (AGENTIC_OS_APPROVAL_SECRET, at least 32 characters), so a workflow "
+                             "cannot mark what it did in the applications: nothing was proposed")
+    return hmac.new(secret.encode(), _KEY_LABEL, hashlib.sha256).digest()
+
+
+def _key_message(template_id: str, stage: str, key_values: Any) -> bytes:
+    import json  # noqa: PLC0415
+    subject = [str(v) for v in key_values] if isinstance(key_values, (list, tuple)) else [str(key_values)]
+    return json.dumps({"template": str(template_id), "stage": str(stage), "subject": subject}, sort_keys=True, separators=(",", ":")).encode()
+
+
 def stage_key(template_id: str, stage: str, key_values: Any) -> str:
-    """The business key of one stage (``wf-`` and 16 hex of its business digest): what the stage writes into the applications, so that even with
-    every local record lost a second run finds it and changes nothing."""
-    from agentic_os.agent_gateway.business_keys import business_digest  # noqa: PLC0415
-    return "wf-" + business_digest(f"workflow:{template_id}.{stage}", {"subject": key_values}, ("subject",))[3:19]
+    """The business key of one stage (``wf-`` and 16 hex of a MAC over the template, the stage and its subject, keyed with the installation's
+    secret): what the stage writes into the applications, so that even with every local record lost a second run finds it and changes
+    nothing. Nobody without the secret can make one, so a note someone else writes cannot pass for a stage that was carried out."""
+    import hashlib  # noqa: PLC0415
+    import hmac  # noqa: PLC0415
+    return "wf-" + hmac.new(_key_secret(), _key_message(template_id, stage, key_values), hashlib.sha256).hexdigest()[:16]
 
 
-__all__ = ["KINDS", "MODEL_NEEDS", "Need", "StepSpec", "TemplateSpec", "Stage", "Plan", "stage_key"]
+def key_verifies(key: str, template_id: str, stage: str, key_values: Any) -> bool:
+    """Whether ``key`` is this installation's business key of that stage and subject."""
+    import hmac  # noqa: PLC0415
+    try:
+        return isinstance(key, str) and hmac.compare_digest(key, stage_key(template_id, stage, key_values))
+    except KeyUnavailable:
+        return False
+
+
+__all__ = ["KINDS", "MODEL_NEEDS", "Need", "StepSpec", "TemplateSpec", "Stage", "Plan", "stage_key", "key_verifies", "KeyUnavailable"]

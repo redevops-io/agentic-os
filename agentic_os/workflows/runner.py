@@ -17,9 +17,12 @@ What each piece is, and whose it is:
   (the lead, the invoice, the conversation, the payment) before it is proposed. A second run about the same subject is refused before
   anything is proposed, whoever launches it; a stage that was refused, expired or failed with nothing written returns its key; a write whose
   outcome is unknown keeps it held and is NEVER repeated by itself (``reconcile_unknown`` is not offered here).
-* **Separation of duties.** A stage marked so is proposed on behalf of the person who launched the run (``on_behalf_of``): that person cannot
-  approve it, and a launch where nobody else could is refused.
-* **Revalidation.** Every read of a run asks the governed writes what became of its requests before anything else happens.
+* **Separation of duties.** A stage marked so is proposed on behalf of the person who launched the run (``on_behalf_of``): that PERSON cannot
+  approve it with any of their credentials (``governed_writes.people``), and a launch where no other known person could is refused.
+* **Who launches.** A person of this run's tenant who may decide its changes: never a requester credential, an agent, or another tenant's
+  approver (the routes check the same before anything is read).
+* **Revalidation.** Following a run (``refresh``, and after each decision on one of its requests) asks the governed writes what became of its
+  requests before anything else happens. Reading a run (``run``, ``runs``) changes nothing.
 """
 from __future__ import annotations
 
@@ -37,13 +40,13 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 from agentic_os.governed_writes.apps import NotApplied, OutcomeUnknown
 
 from .connections import Connections, link
-from .spec import Plan
+from .spec import KeyUnavailable, Plan
 from .templates import TEMPLATES, Env, Template, is_sample
 
 #: governed-write states -> what they mean for the stage of a run
 _FINAL = {"executed_verified": "done", "no_change": "done", "executed_unverified": "done_unverified", "previewed": "previewed",
-          "rejected": "refused", "expired": "expired", "failed": "failed", "outcome_unknown": "outcome_unknown"}
-_RETURNS_KEY = ("previewed", "refused", "expired", "failed")       # nothing was written: the business key is free again
+          "rejected": "refused", "expired": "expired", "failed": "failed", "outcome_unknown": "outcome_unknown", "withdrawn": "cancelled"}
+_RETURNS_KEY = ("previewed", "refused", "expired", "failed", "cancelled")   # nothing was written: the business key is free again
 RUN_TTL_S = 24 * 3600.0
 WAITING = "waiting_approval"
 
@@ -68,13 +71,11 @@ def key_tag(digest: str) -> str:
 class WorkflowRunner:
     def __init__(self, writes: Any, connections: Connections, state_dir: "str | Path", *, tenant: str,
                  context_store: Any = None, clock: Callable[[], float] = time.time, today: Optional[Callable[[], _dt.date]] = None,
-                 approvals_path: Callable[[str], str] = lambda rid: f"/approvals?request={rid}",
-                 another_approver: Optional[Callable[[str], bool]] = None) -> None:
+                 approvals_path: Callable[[str], str] = lambda rid: f"/approvals?request={rid}") -> None:
         self.writes, self.connections, self.tenant = writes, connections, tenant
         self.context_store, self.clock = context_store, clock
         self.today = today or (lambda: _dt.datetime.fromtimestamp(self.clock()).date())
         self.approvals_path = approvals_path
-        self._another_approver = another_approver
         self._lock = threading.RLock()
         root = Path(state_dir)
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -90,6 +91,11 @@ class WorkflowRunner:
             CREATE TABLE IF NOT EXISTS stages(run_id TEXT NOT NULL, stage TEXT NOT NULL, idx INTEGER NOT NULL, key_digest TEXT NOT NULL,
               lease_id TEXT NOT NULL DEFAULT '', request_id TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, result TEXT NOT NULL DEFAULT '{}',
               PRIMARY KEY(run_id, stage));""")
+        # the governed writes name the person behind a run's writes, and tell the run when one of its requests was decided
+        if hasattr(writes, "launched_by"):
+            writes.launched_by = self.launcher_of
+        if isinstance(getattr(writes, "listeners", None), list):
+            writes.listeners.append(self.on_decided)
 
     # ── the machinery underneath ─────────────────────────────────────────────────
     @property
@@ -123,12 +129,34 @@ class WorkflowRunner:
         except Exception as e:  # noqa: BLE001 - authority that cannot be recorded is no authority: refuse
             raise WorkflowError("unavailable", f"the run's authority could not be recorded ({type(e).__name__}); nothing was proposed") from None
 
-    def _revoke(self, run_id: str) -> None:
+    def _revoke(self, run_id: str) -> bool:
+        """Revoke the run's authority. False when that could not be recorded (it still expires by itself, within a day)."""
         from agentic_os.agent_gateway.agent_tokens import envelope_key  # noqa: PLC0415
         try:
             self.guard.envelopes.revoke(envelope_key(f"workflow-{run_id}"))
-        except Exception:  # noqa: BLE001 - it also expires by itself
-            pass
+            return True
+        except Exception:  # noqa: BLE001 - said to the person (cancel refuses; a finished run notes it)
+            return False
+
+    def launcher_of(self, requester: str) -> str:
+        """The person who launched the run this requester (``agent:workflow-<run>``) is, or ""."""
+        prefix = "agent:workflow-"
+        if not str(requester or "").startswith(prefix):
+            return ""
+        row = self._db.execute("SELECT launched_by FROM runs WHERE id=?", (requester[len(prefix):],)).fetchone()
+        return str(row["launched_by"]) if row else ""
+
+    def launcher_refusal(self, person: str) -> str:
+        """Why this person may not launch, see or stop runs of this tenant, or ""."""
+        from agentic_os.agent_gateway.principals import is_agent_principal  # noqa: PLC0415
+        role, _, tenant = str(person or "").partition(":")
+        if not person or is_agent_principal(person):
+            return "a workflow is launched by an identified person"
+        if role == "requester" and tenant:
+            return "a requester credential does not launch, see or stop workflows: they give the authority to propose changes (sign in as an approver)"
+        if role == "approver" and tenant and tenant != self.tenant:
+            return "workflows on this deployment belong to another tenant"
+        return ""
 
     # ── templates and plans ──────────────────────────────────────────────────────
     def template(self, template_id: str) -> Template:
@@ -138,11 +166,14 @@ class WorkflowRunner:
         return t
 
     def templates(self) -> List[Dict[str, Any]]:
+        from agentic_os.governed_writes.workflow_actions import messages_allowed  # noqa: PLC0415
         connected = self.connections.connected()
         out = []
         for t in TEMPLATES.values():
             row = t.spec.public(connected)
             row["context_keys"] = [k.public() for k in t.context.keys]
+            if _sends_messages(t) and not messages_allowed():
+                row["ready"], row["missing"] = False, row["missing"] + ["messages to customers (turned off on this installation)"]
             if t.spec.id == "payment_correction":
                 from agentic_os.governed_writes import payment_correction  # noqa: PLC0415
                 if not payment_correction.enabled():
@@ -174,32 +205,43 @@ class WorkflowRunner:
             raise WorkflowError("unavailable", str(e)) from None
 
     def _plan(self, t: Template, subject_id: str, person: str) -> Plan:
+        from agentic_os.governed_writes.workflow_actions import messages_allowed  # noqa: PLC0415
+        from .spec import stage_key  # noqa: PLC0415
         env = self._env(t)
         try:
             plan = t.plan(env, str(subject_id))
+            if _sends_messages(t) and not messages_allowed():
+                plan.blocked.append("messages to customers are turned off on this installation (AGENTIC_OS_WORKFLOWS)")
+            plan.context = list(env.used)
+            if any(s.separation_of_duties for s in plan.stages):
+                why = self.another_approver(person)
+                if why:
+                    plan.blocked.append(why)
+            for st in plan.stages:                                # the business key goes into every write that carries one
+                st.inputs = json.loads(json.dumps(st.inputs))
+                keyed = [step for step in st.inputs.get("steps", []) if "key" in step.get("inputs", {})]
+                for step in keyed:
+                    step["inputs"]["key"] = stage_key(t.spec.id, st.stage, st.key_values)
+                if keyed:                                         # what the key is checked against when it is written
+                    st.inputs["stage"], st.inputs["subject"] = st.stage, [str(v) for v in st.key_values]
+        except KeyUnavailable as e:
+            raise WorkflowError("unavailable", str(e)) from None
         except (NotApplied, OutcomeUnknown) as e:
             raise WorkflowError("unavailable", f"{e}") from None
         except (KeyError, ValueError, TypeError) as e:
             raise WorkflowError("invalid", f"that record cannot be used for this workflow ({type(e).__name__})") from None
-        plan.context = list(env.used)
-        if any(s.separation_of_duties for s in plan.stages) and not self.another_approver(person):
-            plan.blocked.append("this needs a second person to approve it, and nobody but you can approve on this installation")
-        from .spec import stage_key  # noqa: PLC0415
-        for st in plan.stages:                                    # the business key goes into every write that carries one
-            st.inputs = json.loads(json.dumps(st.inputs))
-            for step in st.inputs.get("steps", []):
-                if "key" in step.get("inputs", {}):
-                    step["inputs"]["key"] = stage_key(t.spec.id, st.stage, st.key_values)
         return plan
 
-    def another_approver(self, person: str) -> bool:
-        """Whether someone other than ``person`` can decide this tenant's changes."""
-        if self._another_approver is not None:
-            return bool(self._another_approver(person))
-        from agentic_os.governed_writes.authorization import approver_exists  # noqa: PLC0415
-        return approver_exists(self.tenant)
+    def another_approver(self, person: str) -> str:
+        """"" when a PERSON other than ``person`` can decide this tenant's changes (``governed_writes.people``: credentials are mapped to
+        people, one person's several credentials are one person, and a credential nobody named is nobody); otherwise why not."""
+        from agentic_os.governed_writes.people import another_decider  # noqa: PLC0415
+        return another_decider(person, self.tenant)
 
     def preview(self, template_id: str, subject_id: str, *, person: str) -> Dict[str, Any]:
+        refused = self.launcher_refusal(person)
+        if refused:
+            raise WorkflowError("refused", refused)
         t = self.template(template_id)
         plan = self._plan(t, subject_id, person)
         body = plan.public()
@@ -209,8 +251,9 @@ class WorkflowRunner:
 
     # ── launching ────────────────────────────────────────────────────────────────
     def launch(self, template_id: str, subject_id: str, *, person: str, digest: str, sample: bool = False) -> Dict[str, Any]:
-        if not person:
-            raise WorkflowError("refused", "a workflow is launched by an identified person")
+        refused = self.launcher_refusal(person)
+        if refused:
+            raise WorkflowError("refused", refused)
         t = self.template(template_id)
         keys = self._keys()
         with self._lock:
@@ -347,30 +390,69 @@ class WorkflowRunner:
 
     def _finish(self, run_id: str, state: str, note: str = "") -> None:
         self._set_run(run_id, state, note)
-        self._revoke(run_id)
+        if not self._revoke(run_id):
+            self._set_run(run_id, state, (note + "; " if note else "") + "its authority could not be revoked now: it ends by itself within a day")
+
+    def _own(self, run_id: str) -> sqlite3.Row:
+        run = self._db.execute("SELECT * FROM runs WHERE id=? AND tenant=?", (run_id, self.tenant)).fetchone()
+        if run is None:
+            raise WorkflowError("not_found", "no such run")
+        return run
 
     def cancel(self, run_id: str, *, person: str) -> Dict[str, Any]:
-        """Stop a run: its authority is revoked at once, so a request of it still waiting can no longer be approved (it is refused when
-        someone tries, and expires). What was already written stays written."""
+        """Stop a run. First its authority is revoked, so nothing it proposed can be approved any more; if that cannot be recorded the run is
+        NOT cancelled and the person is told (nothing was changed). Then every request of it still waiting is withdrawn: it leaves the
+        Approvals list as refused, nothing written. A request someone is deciding at that moment is followed to its end. What was already
+        written stays written."""
+        refused = self.launcher_refusal(person)
+        if refused:
+            raise WorkflowError("refused", refused)
         with self._lock:
-            run = self._db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
-            if run is None:
-                raise WorkflowError("not_found", "no such run")
+            self._own(run_id)
             view = self._advance(run_id)
             if view["state"] not in (WAITING, "running"):
                 return view
-            self._finish(run_id, "cancelled", note=f"cancelled by {person}")
-            return self._view(run_id)
+            if not self._revoke(run_id):
+                raise WorkflowError("unavailable", "the run's authority could not be revoked, so it was not cancelled and nothing changed: try "
+                                                   "again, or refuse its waiting request on the Approvals screen")
+            self._set_run(run_id, "cancelled", note=f"cancelled by {person}")
+            keys = self._keys()
+            from agentic_os.governed_writes.service import WriteError  # noqa: PLC0415
+            for row in self._db.execute("SELECT * FROM stages WHERE run_id=? AND state=?", (run_id, WAITING)).fetchall():
+                try:
+                    withdrawn = self.writes.withdraw(row["request_id"], tenant=self.tenant, requester=self.requester(run_id), by=person)
+                except WriteError:
+                    withdrawn = False
+                if withdrawn:
+                    keys.give_back(row["lease_id"], True)        # nothing was written under it
+                    self._stage(run_id, row["stage"], state="cancelled", result={**json.loads(row["result"] or "{}"), "state": "withdrawn",
+                                                                               "note": "withdrawn when the run was cancelled; nothing was changed"})
+            return self._advance(run_id)
+
+    def refresh(self, run_id: str) -> Dict[str, Any]:
+        """Follow a run: what became of its requests, and the next stage proposed when one is done. Only on a person's POST, never on a read."""
+        with self._lock:
+            self._own(run_id)
+            return self._advance(run_id)
+
+    def on_decided(self, request_id: str) -> None:
+        """A decision was recorded on a governed-write request: if it is one of this tenant's runs', follow that run."""
+        row = self._db.execute("SELECT s.run_id FROM stages s JOIN runs r ON r.id=s.run_id WHERE s.request_id=? AND r.tenant=?",
+                               (str(request_id), self.tenant)).fetchone()
+        if row is not None:
+            self.refresh(row["run_id"])
 
     def run(self, run_id: str) -> Dict[str, Any]:
+        """A run as it is recorded. Reading changes nothing (``refresh`` follows it)."""
         with self._lock:
-            return self._advance(run_id)
+            self._own(run_id)
+            return self._view(run_id)
 
     def runs(self, *, limit: int = 30) -> List[Dict[str, Any]]:
         with self._lock:
             ids = [r["id"] for r in self._db.execute("SELECT id FROM runs WHERE tenant=? ORDER BY created DESC LIMIT ?",
                                                       (self.tenant, max(1, min(int(limit), 100)))).fetchall()]
-            return [self._advance(i) for i in ids]
+            return [self._view(i) for i in ids]
 
     def _view(self, run_id: str) -> Dict[str, Any]:
         run = self._db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
@@ -414,6 +496,10 @@ class WorkflowRunner:
                 out.append({"app": "erpnext", "label": f"Payment Entry {i['payment_entry']}",
                             "url": link(self.connections.web("erpnext"), "erpnext", "Payment Entry", i["payment_entry"])})
         return [l for l in out if l["url"]]
+
+
+def _sends_messages(t: Template) -> bool:
+    return any(s.action == "support.request_outreach" for s in t.spec.steps)
 
 
 __all__ = ["WorkflowRunner", "WorkflowError", "key_tag", "is_sample"]

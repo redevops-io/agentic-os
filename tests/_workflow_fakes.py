@@ -146,9 +146,12 @@ class FakeChatwoot(_Base):
             raise NotFound(f"no conversation {cid}")
         return self.convs[cid]
 
-    def messages(self, cid: int) -> List[dict]:
+    PAGE = 20                                         # as Chatwoot: the latest 20, and the 20 before a message id with ``before``
+
+    def messages(self, cid: int, before: Optional[int] = None) -> List[dict]:
         self._hit("messages")
-        return list(self.msgs.get(cid, []))
+        rows = [m for m in self.msgs.get(cid, []) if before is None or m["id"] < before]
+        return list(rows[-self.PAGE:])
 
     def create_contact(self, *, name: str, email: str, inbox_id: int) -> tuple:
         self._hit("create_contact")

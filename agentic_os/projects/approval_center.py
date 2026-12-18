@@ -192,6 +192,7 @@ _STATE_WORDS = {"pending": "Waiting for a decision", "deciding": "Being performe
                 "executed_unverified": "Written, but NOT verified: check the application", "no_change": "Nothing to change: it already held",
                 "previewed": "Preview only: nothing was written", "failed": "Not performed", "rejected": "Rejected",
                 "outcome_unknown": "OUTCOME UNKNOWN: check the application before asking again", "expired": "Expired without a decision",
+                "withdrawn": "Withdrawn when its workflow was cancelled: nothing was changed",
                 "AWAITING_APPROVAL": "Waiting for a decision", "APPROVED": "Approved, waiting to be executed", "EXECUTED": "Executed",
                 "REJECTED": "Rejected", "FAILED": "Execution failed", "awaiting_approval": "Waiting for a decision"}
 

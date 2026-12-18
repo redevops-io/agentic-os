@@ -5,8 +5,11 @@ through the Mission Runtime's gate and read back in the application. They are se
 only a workflow run a person launched proposes them.
 
 * ``support.request_outreach``: ONE outgoing message to a customer in a Chatwoot inbox (the contact and the conversation are found, or made
-  if there are none), followed by an internal note in the same conversation that names the request and the workflow's business key. Before
-  anything is written, a note with that business key anywhere in the contact's conversations means it was already sent: nothing is sent again.
+  if there are none). Before the message is sent, an internal note in the same conversation records the workflow's business key (a keyed MAC
+  only this installation can make, ``workflows.spec.stage_key``): that note is the reservation. Before anything is written, every message of
+  every conversation of the contact is read (page by page): a reservation followed by an outgoing message means it was already sent, and
+  nothing is sent again; a reservation with no message after it means an earlier attempt did not finish, and nothing is sent until a person
+  has looked (the outcome is unknown, so it is never repeated by itself).
 * ``crm.request_note`` / ``crm.request_task``: a note or a task on a Twenty person, with the business key in its text; one with the same key
   already on the person is not written again.
 * ``workflows.request_steps``: up to four of the writes above and of the existing internal ones (a private support note, an ERPNext
@@ -22,8 +25,13 @@ from typing import Any, Dict, List, Mapping
 
 from agentic_os.governed_writes.apps import NotApplied, OutcomeUnknown
 
-#: the business key a workflow step writes into the application, so that a lost local record still cannot send twice
+#: the business key a workflow step writes into the application (``workflows.spec.stage_key``), so that a lost local record still cannot send
+#: twice; the grouped request carries the stage and subject it was made for, and it is verified against them before anything is written
 KEY = {"type": "string", "pattern": r"^wf-[0-9a-f]{16}$"}
+#: what one conversation is read to, at most, when looking for a business key (Chatwoot returns 20 messages a page)
+MAX_PAGES = 100
+#: the installation setting (docs/WORKFLOW_TEMPLATES.md): ``on`` (the default), ``no-messages`` (nothing is sent to a customer) or ``off``
+ENV_SETTING = "AGENTIC_OS_WORKFLOWS"
 _UUID = r"^[0-9a-fA-F-]{8,64}$"
 _DATE = r"^\d{4}-\d{2}-\d{2}$"
 _TEMPLATE = r"^[a-z][a-z0-9_]{1,40}$"
@@ -45,34 +53,74 @@ def tag(key: str) -> str:
     return f"[{key}]"
 
 
+def setting() -> str:
+    """``on`` | ``no-messages`` | ``off``. Anything else is ``off``: a setting that cannot be read turns workflows off, never on."""
+    import os  # noqa: PLC0415
+    value = os.environ.get(ENV_SETTING, "").strip().lower() or "on"
+    return value if value in ("on", "no-messages", "off") else "off"
+
+
+def messages_allowed() -> bool:
+    return setting() == "on"
+
+
 # ── Chatwoot: one outgoing message ───────────────────────────────────────────────
-def _already_sent(w: Any, contact_id: int, key: str) -> "tuple[int, int] | None":
-    """(conversation, note id) of an earlier send under this business key, in any of the contact's conversations."""
+def every_message(w: Any, conversation_id: int) -> List[dict]:
+    """Every message of a conversation, oldest first. Chatwoot answers with the latest page and, given ``before``, the page before it; this
+    reads back to the first message. More than ``MAX_PAGES`` pages is refused rather than half-read (``NotApplied``: nothing is written)."""
+    out: Dict[int, dict] = {}
+    before = None
+    for _ in range(MAX_PAGES):
+        page = w.messages(conversation_id) if before is None else w.messages(conversation_id, before=before)
+        new = [m for m in page or [] if isinstance(m.get("id"), int) and m["id"] not in out]
+        if not new:
+            return [out[k] for k in sorted(out)]
+        for m in new:
+            out[m["id"]] = m
+        before = min(m["id"] for m in new)
+    raise NotApplied(f"conversation {conversation_id} has more messages than can be checked for the business key; nothing was written")
+
+
+def _outgoing(m: Mapping[str, Any]) -> bool:
+    return m.get("private") is False and m.get("message_type") in (1, "outgoing")
+
+
+def _reservation(w: Any, contact_id: int, key: str) -> "tuple[int, int, int] | None":
+    """(conversation, reservation note id, the first outgoing message after it or 0) of an earlier send under this business key, in any of
+    the contact's conversations."""
     for conv in w.contact_conversations(contact_id):
         cid = conv.get("id")
         if not isinstance(cid, int):
             continue
-        for m in w.messages(cid):
-            if m.get("private") is True and tag(key) in str(m.get("content") or ""):
-                return cid, int(m.get("id") or 0)
+        msgs = every_message(w, cid)
+        note = next((m for m in msgs if m.get("private") is True and tag(key) in str(m.get("content") or "")), None)
+        if note is not None:
+            after = next((m for m in msgs if _outgoing(m) and int(m["id"]) > int(note["id"])), None)
+            return cid, int(note["id"]), int(after["id"]) if after else 0
     return None
 
 
 def _outreach(w: Any, i: Mapping[str, Any], footer: str, rid: str) -> Any:
     from agentic_os.governed_writes.actions import Outcome, _read_back  # noqa: PLC0415
+    if not messages_allowed():
+        raise NotApplied(f"messages to customers are turned off on this installation ({ENV_SETTING}); nothing was sent")
     email, inbox, key = i["email"].strip(), int(i["inbox_id"]), i["key"]
     contacts = w.find_contacts(email)
     contact = contacts[0] if contacts else None
     if contact is not None:
-        earlier = _already_sent(w, int(contact["id"]), key)
+        earlier = _reservation(w, int(contact["id"]), key)
+        if earlier is not None and earlier[2]:
+            return Outcome(False, True, f"conversation/{earlier[0]}/message/{earlier[2]}",
+                           "the message reserved under this business key is in the conversation", "already sent under this business key; nothing was sent again")
         if earlier is not None:
-            return Outcome(False, True, f"conversation/{earlier[0]}", "a message under this business key is already in the conversation",
-                           "already sent under this business key; nothing was sent again")
+            from agentic_os.governed_writes.apps import OutcomeUnknown as _Unknown  # noqa: PLC0415
+            raise _Unknown(f"conversation {earlier[0]} holds this business key's reservation but no message after it: an earlier attempt did not "
+                           "finish, and whether the customer got anything cannot be told. Nothing was sent now; check the conversation")
     changed: List[str] = []
 
-    def partial(step: str, e: Exception) -> Any:
+    def partial(step: str, e: Exception, sent: str = "nothing was sent to the customer") -> Any:
         why = str(e) if isinstance(e, (NotApplied, OutcomeUnknown)) else type(e).__name__
-        return Outcome(True, False, "; ".join(changed), "", f"{step} failed ({why}) after {', '.join(changed)}; nothing was sent to the customer")
+        return Outcome(True, False, "; ".join(changed), "", f"{step} failed ({why}) after {', '.join(changed)}; {sent}")
 
     if contact is None:
         contact_id, source = w.create_contact(name=i["name"], email=email, inbox_id=inbox)
@@ -90,28 +138,31 @@ def _outreach(w: Any, i: Mapping[str, Any], footer: str, rid: str) -> Any:
         if changed:
             return partial("opening the conversation", e)
         raise
+    # the reservation, BEFORE the message: whatever happens next, the conversation already says this key was being sent
+    try:
+        note = w.add_private_note(conv, f"Sending through a governed workflow {tag(key)}: the next message to the customer is the one approved "
+                                        f"in request {rid}\n\n— {footer}")
+    except Exception as e:  # noqa: BLE001
+        if changed and isinstance(e, NotApplied):
+            return partial("recording the business key", e)
+        raise
+    changed.append(f"conversation/{conv}/note/{note}")
     try:
         msg = w.send_message(conv, i["text"])
-    except Exception as e:  # noqa: BLE001
-        if changed and not isinstance(e, OutcomeUnknown):
-            return partial("sending the message", e)
-        raise
+    except NotApplied as e:
+        return partial("sending the message", e, "nothing was sent to the customer; the reservation stays, so a new run for this record stops "
+                                                  "and asks for a check before anything is sent")
     record = f"conversation/{conv}/message/{msg}"
-    try:
-        w.add_private_note(conv, f"Sent through a governed workflow {tag(key)}\n\n— {footer}")
-    except Exception:  # noqa: BLE001 - the message is out; without the note, a lost local record could not tell
-        return Outcome(True, False, record, "", "the message was sent, but its note (the business key) could not be written: "
-                                               "check the conversation before sending anything like it again")
 
     def check():
-        found = next((m for m in w.messages(conv) if m.get("id") == msg), None)
+        found = next((m for m in every_message(w, conv) if m.get("id") == msg), None)
         if found is None:
             return False, "the message was not found in the conversation"
-        if found.get("private") is not False or found.get("message_type") not in (1, "outgoing"):
+        if not _outgoing(found):
             return False, "the message is there but is not an outgoing message to the customer"
         if str(found.get("content") or "") != i["text"]:
             return False, "the message in the conversation differs from what was approved"
-        return True, "the approved message is in the conversation as an outgoing message"
+        return True, "the approved message is in the conversation as an outgoing message, after its business key"
     return _read_back(check, record)
 
 
@@ -177,6 +228,13 @@ def check_steps(i: Mapping[str, Any], *, tenant: str, writers: Any) -> List[Dict
             raise NotApplied(f"step {n} ({s['action']}): {e}") from None
         if reserved_marker(s["inputs"]):
             raise NotApplied(f"step {n}: its text holds a marker reserved for approval records")
+        if s["action"] == "support.request_outreach" and not messages_allowed():
+            raise NotApplied(f"step {n}: messages to customers are turned off on this installation ({ENV_SETTING})")
+        if "key" in s["inputs"]:
+            from agentic_os.workflows.spec import key_verifies  # noqa: PLC0415
+            if not (isinstance(i.get("stage"), str) and isinstance(i.get("subject"), list)
+                    and key_verifies(s["inputs"]["key"], i["template"], i["stage"], i["subject"])):
+                raise NotApplied(f"step {n}: its business key is not this installation's key for this stage and record")
         if not tenant_may_use_app(tenant, spec.app):
             raise NotApplied(f"step {n}: this tenant is not granted {spec.app}")
         if writers is None or writers.get(spec.app) is None:
@@ -191,7 +249,10 @@ def prepare_steps(context: Any, writers: Any, i: Mapping[str, Any]) -> Dict[str,
     show = []
     for n, (c, s) in enumerate(zip(changes, i["steps"]), 1):
         text = s["inputs"].get("text")
-        show.append([f"Change {n} of {len(changes)} ({c['app']})", c["says"] + (f": “{text}”" if isinstance(text, str) and text else "")])
+        says = c["says"]
+        if s["action"] == "erp.request_draft_purchase_order":         # every line of the order, not only how many
+            says += ": " + "; ".join(f"{l['item_code']} × {l['qty']:g}" for l in s["inputs"]["items"])
+        show.append([f"Change {n} of {len(changes)} ({c['app']})", says + (f": “{text}”" if isinstance(text, str) and text else "")])
     return {"summary": f"{i['title']}: {len(changes)} change(s) in {', '.join(apps)}"[:300], "workflow": i["template"], "changes": changes,
             "show": show}
 
@@ -254,7 +315,7 @@ def actions() -> List[Any]:
                     "the workflow's business key in an internal note beside it",
                     _schema(["inbox_id", "email", "name", "text", "key"], inbox_id={"type": "integer", "minimum": 1, "maximum": 2_000_000_000},
                             email=_text(254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$"), name=_text(120), text=_text(4000), key=KEY),
-                    lambda i: f"Send a message to {i['name']} through support inbox {i['inbox_id']} (the customer receives it)",
+                    lambda i: f"Send a message to {i['name']} <{i['email']}> through support inbox {i['inbox_id']} (the customer receives it)",
                     _outreach, served_by="workflows"),
         WriteAction("crm.request_note", "twenty", "Add a note to a person in the CRM",
                     _schema(["person_id", "title", "text", "key"], person_id=person, title=_text(200), text=_text(4000), key=KEY),
@@ -268,6 +329,8 @@ def actions() -> List[Any]:
         WriteAction("workflows.request_steps", "workflows",
                     "Approve the changes of one stage of a workflow together: each one is listed, checked and read back on its own",
                     _schema(["template", "title", "steps"], template=_text(41, pattern=_TEMPLATE), title=_text(120),
+                            stage=_text(41, pattern=_TEMPLATE),
+                            subject={"type": "array", "minItems": 1, "maxItems": 6, "items": _text(200)},
                             steps={"type": "array", "minItems": 1, "maxItems": MAX_STEPS, "items": _schema(
                                 ["action", "inputs"], action={"type": "string", "enum": list(BUNDLEABLE)}, inputs={"type": "object"})}),
                     lambda i: f"{i['title']}: {len(i['steps'])} change(s)",
@@ -275,4 +338,5 @@ def actions() -> List[Any]:
     ]
 
 
-__all__ = ["BUNDLEABLE", "AppSet", "actions", "check_steps", "tag", "KEY", "MAX_STEPS"]
+__all__ = ["BUNDLEABLE", "AppSet", "actions", "check_steps", "tag", "KEY", "MAX_STEPS", "every_message", "setting", "messages_allowed",
+           "ENV_SETTING"]

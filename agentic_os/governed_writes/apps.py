@@ -198,8 +198,10 @@ class ChatwootWriter(_Http):
     def conversation(self, conversation_id: int) -> dict:
         return self._call("GET", f"{self._acct()}/conversations/{int(conversation_id)}")
 
-    def messages(self, conversation_id: int) -> List[dict]:
-        out = self._call("GET", f"{self._acct()}/conversations/{int(conversation_id)}/messages")
+    def messages(self, conversation_id: int, *, before: Optional[int] = None) -> List[dict]:
+        """One page: the latest messages, or (``before``) the ones before that message id. ``workflow_actions.every_message`` reads them all."""
+        params = {"before": str(int(before))} if before is not None else None
+        out = self._call("GET", f"{self._acct()}/conversations/{int(conversation_id)}/messages", params=params)
         return list((out.get("payload") if isinstance(out, dict) else out) or [])
 
     # ── used by the workflow templates (agentic_os/workflows): a contact, its conversations, and one outgoing message ──
@@ -316,12 +318,29 @@ class TwentyWriter(_Http):
     def tasks_of(self, target: str, target_id: str) -> List[dict]:
         return self._linked_depth("taskTargets", target, target_id, "task")
 
+    #: pages of 60 read, at most, for the notes or tasks of one record; more is refused rather than half-read
+    MAX_PAGES = 50
+
     def _linked_depth(self, kind: str, target: str, target_id: str, inner: str) -> List[dict]:
-        """The notes or tasks linked to one person or company, each with its body (``depth=1``)."""
+        """EVERY note or task linked to one person or company, each with its body (``depth=1``), page by page (Twenty's cursor). A business
+        key is looked for in all of them, so one beyond the first page is still found."""
         field = {"person": "targetPersonId", "company": "targetCompanyId"}[target]
-        params = {"limit": "60", "depth": "1", "filter": f"{field}[eq]:{self._term(target_id)}"}
-        rows = list((self._call("GET", f"/rest/{kind}", params=params).get("data") or {}).get(kind) or [])
-        return [r.get(inner) or {} for r in rows if isinstance(r.get(inner), dict)]
+        rows: List[dict] = []
+        cursor = ""
+        for _ in range(self.MAX_PAGES):
+            params = {"limit": "60", "depth": "1", "filter": f"{field}[eq]:{self._term(target_id)}"}
+            if cursor:
+                params["starting_after"] = cursor
+            out = self._call("GET", f"/rest/{kind}", params=params) or {}
+            rows += list((out.get("data") or {}).get(kind) or [])
+            info = out.get("pageInfo") or (out.get("data") or {}).get("pageInfo") or {}
+            if not info.get("hasNextPage"):
+                return [r.get(inner) or {} for r in rows if isinstance(r.get(inner), dict)]
+            nxt = str(info.get("endCursor") or "")
+            if not nxt or nxt == cursor:
+                raise NotApplied(f"Twenty said there are more {kind} but not where they continue; nothing was written")
+            cursor = nxt
+        raise NotApplied(f"more {kind} on this record than can be checked for the business key; nothing was written")
 
     def create_note(self, title: str, markdown: str) -> str:
         return self._create("notes", "createNote", {"title": title, "bodyV2": {"markdown": markdown}})
@@ -379,8 +398,11 @@ def writer_from_fields(app: str, fields: Mapping[str, str]) -> Any:
     if app == "erpnext" and fields.get("api_key") and fields.get("api_secret"):
         return ErpnextWriter(base, str(fields["api_key"]), str(fields["api_secret"]))
     if app == "chatwoot" and fields.get("api_token"):
-        account = str(fields.get("account_id") or "1").strip() or "1"
-        return ChatwootWriter(base, str(fields["api_token"]), account if account.isdigit() else "1")
+        # the account the person connected, and no other: an account id that is missing or not a number is not a connection (never account 1)
+        account = str(fields.get("account_id") or "").strip()
+        if not (account.isascii() and account.isdigit() and int(account) > 0):
+            return None
+        return ChatwootWriter(base, str(fields["api_token"]), account)
     if app == "twenty" and fields.get("api_key"):
         # a person connected this app and approves every write: it writes, unless the deployment asks for previews explicitly
         import os  # noqa: PLC0415

@@ -17,9 +17,11 @@ from agentic_os.workflows.connections import Connections
 from agentic_os.workflows.spec import stage_key
 from tests._workflow_fakes import World
 
-LAUNCHER, APPROVER, TENANT = "requester:acme", "approver:acme", "acme"
+#: the deployment's operator launches (a requester credential never does: tests/test_workflow_routes_hosted.py); the tenant's approver decides
+LAUNCHER, APPROVER, TENANT = "operator", "approver:acme", "acme"
 AMBIENT = ("OPERATOR_BASIC_AUTH", "OUTREACH_BASIC_AUTH", "OPERATOR_BASIC_AUTH_USER", "OPERATOR_BASIC_AUTH_PASS", "AGENTIC_OS_CONTROL_TOKEN",
-           "AGENTIC_OS_APPROVER_TOKENS", "AGENTIC_OS_TENANT_LIMITS", "AGENTIC_OS_PERMISSIONS", "CR_PERMISSIONS", "PERMISSIONS_KEY", "PERMISSIONS_DIR")
+           "AGENTIC_OS_APPROVER_TOKENS", "AGENTIC_OS_TENANT_LIMITS", "AGENTIC_OS_PERMISSIONS", "CR_PERMISSIONS", "PERMISSIONS_KEY", "PERMISSIONS_DIR",
+           "AGENTIC_OS_PEOPLE", "AGENTIC_OS_WORKFLOWS", "AGENTIC_OS_DEVELOPER_MODE")
 
 
 @pytest.fixture(autouse=True)
@@ -44,13 +46,13 @@ class FakeConnections(Connections):
 
 
 class Setup:
-    def __init__(self, tmp_path, world=None, *, another=None, sub="a"):
+    def __init__(self, tmp_path, world=None, *, sub="a"):
         self.world = world or World()
         self.writes = GovernedWrites(tmp_path / sub / "writes", self.world.writers(), ttl_s=3600)
         self.context = UserContextStore(tmp_path / sub / "context")
         self.conns = FakeConnections(self.world)
         self.runner = WorkflowRunner(self.writes, self.conns, tmp_path / sub / "writes", tenant=TENANT, context_store=self.context,
-                                     today=lambda: dt.date(2026, 12, 18), another_approver=another)
+                                     today=lambda: dt.date(2026, 12, 18))
 
     def launch(self, tid, subject, *, who=LAUNCHER, sample=False):
         p = self.runner.preview(tid, subject, person=who)
@@ -210,18 +212,21 @@ def test_cancelling_revokes_the_runs_authority_so_its_request_cannot_run(tmp_pat
     s = Setup(tmp_path)
     w = s.world
     r = s.launch("lead_followup", w.dana)
-    assert s.runner.cancel(r["run_id"], person=LAUNCHER)["state"] == "cancelled"
     stage = r["stages"][0]
     shown = s.writes.get(stage["request_id"], tenant=TENANT, for_approver=True)
-    try:
+    cancelled = s.runner.cancel(r["run_id"], person=LAUNCHER)
+    assert cancelled["state"] == "cancelled" and cancelled["stages"][0]["state"] == "cancelled"
+    # the waiting request is withdrawn, not left for someone to approve: it is gone from what waits, and deciding it is refused
+    gone = s.writes.get(stage["request_id"], tenant=TENANT)
+    assert gone["state"] == "withdrawn" and "cancelled the workflow run" in gone["note"]
+    assert s.writes.list(tenant=TENANT, state="pending") == []
+    with pytest.raises(WriteError) as e:
         s.writes.decide(stage["request_id"], approve=True, digest=shown["digest"], approver=APPROVER, tenant=TENANT,
                         principal=principal_of_signed_in(APPROVER, TENANT, method="projects-sign-in"))
-    except WriteError:
-        pass
+    assert e.value.code == "conflict"
     assert w.cw.outgoing_to("dana.lead@example.invalid") == [] and w.tw.notes_of("person", w.dana) == []
-    assert s.writes.get(stage["request_id"], tenant=TENANT)["state"] in ("failed", "rejected", "pending", "expired")
-    after = s.runner.run(r["run_id"])
-    assert after["state"] == "cancelled"
+    assert s.runner.run(r["run_id"])["state"] == "cancelled"
+    assert s.decide(s.launch("lead_followup", w.dana))["state"] == "completed"      # nothing was written: the business key is free again
 
 
 # ── 2. overdue invoice recovery ──────────────────────────────────────────────────
@@ -279,90 +284,243 @@ def test_escalation_without_a_supplier_proposes_no_order(tmp_path):
     assert any("escalation.supplier" in n for n in p["notes"])
 
 
-# ── separation of duties (template 4 and any stage that declares it) ─────────────
-@pytest.fixture
-def sod_template(monkeypatch):
-    """A stage that declares separation of duties, on an ordinary action (the payment correction's own fakes live in
-    tests/test_payment_correction.py; its real-services run is packaging/acceptance/workflows)."""
-    from agentic_os.workflows import templates as T
-    from agentic_os.workflows.spec import Plan, Stage
-    base = T.TEMPLATES["payment_correction"]
-
-    def plan(env, subject_id):
-        p = Plan("payment_correction", {"id": subject_id, "label": subject_id, "sample": True})
-        p.stages.append(Stage("correction", "Correct it", "erp.request_comment",
-                              {"doctype": "Sales Invoice", "name": subject_id, "text": "Corrected."}, ["payment_correction", subject_id],
-                              ["correct"], separation_of_duties=True))
-        return p
-    import dataclasses
-    steps = tuple(dataclasses.replace(st, action="erp.request_comment") if st.kind == "write" else st for st in base.spec.steps)
-    spec = dataclasses.replace(base.spec, steps=steps)
-    monkeypatch.setitem(T.TEMPLATES, "payment_correction", T.Template(spec, base.context, lambda env, sample: [], plan))
-    monkeypatch.setattr("agentic_os.workflows.runner.TEMPLATES", T.TEMPLATES)
-
-
-def test_a_separation_of_duties_stage_is_blocked_where_nobody_else_can_approve(tmp_path, sod_template):
-    s = Setup(tmp_path, another=lambda person: False)
-    p = s.runner.preview("payment_correction", s.world.invoice, person=LAUNCHER)
-    assert not p["can_launch"] and "second person" in p["blocked"][0]
-
-
-def test_the_person_who_launched_a_correction_cannot_approve_or_refuse_it(tmp_path, sod_template):
-    s = Setup(tmp_path, another=lambda person: True)
-    w = s.world
-    r = s.launch("payment_correction", w.invoice)
-    rid = r["stages"][0]["request_id"]
-    assert s.writes.get(rid, tenant=TENANT, for_approver=True)["proposed_by"] == LAUNCHER
-    for approve in (True, False):
-        with pytest.raises(WriteError) as e:
-            s.decide(r, approve=approve, who=LAUNCHER)
-        assert e.value.code == "refused" and "separation of duties" in e.value.detail
-    assert w.erp.comments("Sales Invoice", w.invoice) == []
-    r = s.decide(r, who=APPROVER)
-    assert r["state"] == "completed" and r["stages"][0]["result"]["decided_by"] == APPROVER
-    assert len(w.erp.comments("Sales Invoice", w.invoice)) == 1
-
-
-def test_a_named_proposer_is_part_of_what_is_approved_and_skips_standing_preauthorization(tmp_path):
+# ── separation of duties: the real correction, through the hosted app, is in tests/test_workflow_routes_hosted.py ──
+def test_a_named_proposer_is_part_of_what_is_approved_and_is_never_covered_by_a_preauthorization(tmp_path, monkeypatch):
+    """A preauthorization that DOES cover the agent and the action: the plain request runs under it at once; the same change proposed on behalf
+    of a person waits for another person."""
     from agentic_os.agent_gateway.agent_tokens import record_authority
+    from agentic_os.governed_writes import preauthorization as P
     import os
     import time
+    monkeypatch.setenv(P.ENV_ENABLED, "1")
+    monkeypatch.setenv("AGENTIC_OS_TENANT_LIMITS", json.dumps({"acme": {"policy_refs": ["app:*", "writes:decide", "writes:preauthorize"]}}))
     w = World()
     writes = GovernedWrites(tmp_path / "w", w.writers(), ttl_s=3600)
     now = time.time()
     record_authority(os.environ["AGENTIC_OS_AUTHORITY_DB"], "a1", ["erp.propose"], tenant=TENANT, issued_at=now, expires_at=now + 3600)
+    grant = writes.preauthorize(tenant=TENANT, requester="agent:a1", actions=["erp.request_comment"], max_uses=5, minutes=60,
+                                created_by=APPROVER, reason="the follow-up flow")
+    assert grant["state"] == "active"
     args = {"doctype": "Sales Invoice", "name": w.invoice, "text": "x"}
     plain = writes.request(tenant=TENANT, requester="agent:a1", action="erp.request_comment", inputs=args, idempotency_key="k-1")
     named = writes.request(tenant=TENANT, requester="agent:a1", action="erp.request_comment", inputs=args, idempotency_key="k-2",
                            on_behalf_of=LAUNCHER)
     a = writes.get(plain["request_id"], tenant=TENANT, for_approver=True)
     b = writes.get(named["request_id"], tenant=TENANT, for_approver=True)
-    assert a["proposed_by"] == "" and b["proposed_by"] == LAUNCHER and a["digest"] != b["digest"]
+    assert a["state"] == "executed_verified" and grant["id"] in a["decided_by"]          # the preauthorization applies to the plain one
+    assert b["state"] == "pending" and b["decided_by"] == ""                              # and never to one a person proposed
+    other = writes.request(tenant=TENANT, requester="agent:a1", action="erp.request_comment", inputs=args, idempotency_key="k-3",
+                           on_behalf_of="someone else")
+    assert a["proposed_by"] == "" and b["proposed_by"] == LAUNCHER
+    assert writes.get(other["request_id"], tenant=TENANT, for_approver=True)["digest"] != b["digest"]   # who proposed it is approved too
+    assert writes.preauthorizations.get(grant["id"])["uses"] == 1
+    assert len(w.erp.comments("Sales Invoice", w.invoice)) == 1
 
 
-# ── the routes ───────────────────────────────────────────────────────────────────
-def test_routes_list_preview_launch_follow_and_only_people_launch(tmp_path):
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-    from agentic_os.workflows import routes
+# ── review of 1932d0cd: regressions (each failed on that commit) ─────────────────
+def test_R4_a_lost_note_and_lost_records_never_send_the_message_twice(tmp_path, monkeypatch):
+    """The business key is recorded in the conversation BEFORE the message: a note that cannot be written stops the send, so with every local
+    record lost a second run sends exactly once."""
+    w = World()
+    first = Setup(tmp_path, w, sub="first")
+    w.cw.fail["add_private_note"] = RuntimeError("boom")
+    r = first.decide(first.launch("lead_followup", w.dana))
+    assert r["stages"][0]["result"]["state"] in ("executed_unverified", "outcome_unknown")
+    assert w.cw.outgoing_to("dana.lead@example.invalid") == []                       # nothing went out without its key
+    w.cw.fail.clear()
+    monkeypatch.setenv("AGENTIC_OS_AUTHORITY_DB", str(tmp_path / "authority-new.db"))
+    again = Setup(tmp_path, w, sub="second")
+    again.decide(again.launch("lead_followup", w.dana))
+    assert len(w.cw.outgoing_to("dana.lead@example.invalid")) == 1
+    monkeypatch.setenv("AGENTIC_OS_AUTHORITY_DB", str(tmp_path / "authority-third.db"))
+    third = Setup(tmp_path, w, sub="third")
+    r = third.decide(third.launch("lead_followup", w.dana))
+    assert r["stages"][0]["result"]["state"] == "no_change" and len(w.cw.outgoing_to("dana.lead@example.invalid")) == 1
+
+
+def test_a_reservation_with_no_message_after_it_is_never_sent_by_itself(tmp_path, monkeypatch):
+    """The process stops between the key and the message (here: the send's answer is lost and the message did not arrive), and the local
+    records are lost: the next run does not send, it asks for a check (outcome unknown, held)."""
+    w = World()
+    first = Setup(tmp_path, w, sub="first")
+    w.cw.fail["send_message"] = OutcomeUnknown("no answer")
+    assert first.decide(first.launch("lead_followup", w.dana))["state"] == "needs_attention"
+    w.cw.fail.clear()
+    monkeypatch.setenv("AGENTIC_OS_AUTHORITY_DB", str(tmp_path / "authority-new.db"))
+    again = Setup(tmp_path, w, sub="second")
+    r = again.decide(again.launch("lead_followup", w.dana))
+    assert r["state"] == "needs_attention" and r["stages"][0]["result"]["state"] == "outcome_unknown"
+    assert "earlier attempt did not finish" in r["stages"][0]["result"]["note"]
+    assert w.cw.outgoing_to("dana.lead@example.invalid") == [] and w.tw.notes_of("person", w.dana) == []
+
+
+def test_the_key_is_found_beyond_the_first_page_of_messages(tmp_path, monkeypatch):
+    w = World()
+    first = Setup(tmp_path, w, sub="first")
+    first.decide(first.launch("lead_followup", w.dana))
+    conv = next(c["id"] for c in w.cw.convs.values() if w.cw.contacts[c["contact_id"]]["email"] == "dana.lead@example.invalid")
+    for n in range(3 * w.cw.PAGE):                                                    # the customer and the team keep writing
+        w.cw.msgs[conv].append({"id": w.cw._next(), "content": f"later {n}", "private": n % 2 == 0, "message_type": n % 2})
+    monkeypatch.setenv("AGENTIC_OS_AUTHORITY_DB", str(tmp_path / "authority-new.db"))
+    again = Setup(tmp_path, w, sub="second")
+    r = again.decide(again.launch("lead_followup", w.dana))
+    assert r["stages"][0]["result"]["state"] == "no_change" and len(w.cw.outgoing_to("dana.lead@example.invalid")) == 1 + 3 * w.cw.PAGE // 2
+
+
+def test_R5_a_note_someone_else_wrote_cannot_pass_for_the_business_key(tmp_path):
+    """The key is a MAC only this installation can make: the unkeyed digest of 1932d0cd, placed in the conversation beforehand, stops nothing,
+    the message is sent and read back, and the CRM note says what really happened."""
+    from agentic_os.agent_gateway.business_keys import business_digest
     s = Setup(tmp_path)
-    app = FastAPI()
-    policies = routes.mount(app, s.runner, lambda request: request.headers.get("x-person", ""))
-    assert {p.access for p in policies.values()} == {"human_only"} and len(policies) == 3
-    c = TestClient(app)
-    assert c.get("/api/workflows/templates").status_code == 401
-    h = {"x-person": LAUNCHER}
-    assert {t["id"] for t in c.get("/api/workflows/templates", headers=h).json()["templates"]} == set(TEMPLATES)
-    p = c.post("/api/workflows/templates/lead_followup/preview", json={"subject_id": s.world.dana}, headers=h).json()
-    bad = c.post("/api/workflows/runs", json={"template_id": "lead_followup", "subject_id": s.world.dana, "digest": "0" * 64}, headers=h)
-    assert bad.status_code == 409
-    r = c.post("/api/workflows/runs", json={"template_id": "lead_followup", "subject_id": s.world.dana, "digest": p["digest"],
-                                            "sample": True}, headers=h).json()
-    assert r["state"] == "waiting_approval"
-    assert c.get(f"/api/workflows/runs/{r['run_id']}", headers=h).json()["run_id"] == r["run_id"]
-    assert [x["run_id"] for x in c.get("/api/workflows/runs", headers=h).json()["runs"]] == [r["run_id"]]
-    again = c.post("/api/workflows/runs", json={"template_id": "lead_followup", "subject_id": s.world.dana, "digest": p["digest"]}, headers=h)
-    assert again.status_code == 409 and again.json()["detail"]["error"] == "duplicate"
+    w = s.world
+    forged = "wf-" + business_digest("workflow:lead_followup.follow_up", {"subject": ["lead_followup", w.dana]}, ("subject",))[3:19]
+    assert forged != stage_key("lead_followup", "follow_up", ["lead_followup", w.dana])
+    conv = w.cw.add_conversation(w.cw.add_contact("Dana", "dana.lead@example.invalid"))
+    w.cw.add_private_note(conv, f"internal [{forged}]")
+    r = s.decide(s.launch("lead_followup", w.dana))
+    res = r["stages"][0]["result"]
+    assert r["state"] == "completed" and res["state"] == "executed_verified" and "nothing was sent again" not in (res["note"] or "")
+    assert len(w.cw.outgoing_to("dana.lead@example.invalid")) == 1
+    assert [n["title"] for n in w.tw.notes_of("person", w.dana)] == ["Follow-up sent"]
+
+
+def test_a_key_that_does_not_verify_is_not_written(tmp_path):
+    """A request whose key was not made for its stage and record (changed in the stored plan, or by hand) writes nothing."""
+    s = Setup(tmp_path)
+    w = s.world
+    p = s.runner.preview("lead_followup", w.dana, person=LAUNCHER)
+    inputs = json.loads(json.dumps(p["stages"][0]["inputs"]))
+    assert inputs["stage"] == "follow_up" and inputs["subject"] == ["lead_followup", w.dana]
+    other = stage_key("lead_followup", "follow_up", ["lead_followup", w.blocked])         # a real key, of another record
+    for step in inputs["steps"]:
+        step["inputs"]["key"] = other
+    from agentic_os.governed_writes.apps import NotApplied
+    from agentic_os.governed_writes.workflow_actions import check_steps
+    with pytest.raises(NotApplied) as e:
+        check_steps(inputs, tenant=TENANT, writers=w.writers())
+    assert "business key" in str(e.value)
+    with pytest.raises(WriteError):
+        s.writes.request(tenant=TENANT, requester="agent:workflow-forged", action="workflows.request_steps", inputs=inputs, idempotency_key="f-1")
+    assert w.cw.outgoing_to("dana.lead@example.invalid") == []
+
+
+def test_without_an_installation_secret_nothing_is_planned(tmp_path, monkeypatch):
+    monkeypatch.delenv("AGENTIC_OS_APPROVAL_SECRET", raising=False)
+    s = Setup(tmp_path)
+    with pytest.raises(WorkflowError) as e:
+        s.runner.preview("lead_followup", s.world.dana, person=LAUNCHER)
+    assert e.value.code == "unavailable" and "approval secret" in e.value.detail
+
+
+def test_m2_a_revocation_that_fails_does_not_cancel_and_says_so(tmp_path, monkeypatch):
+    s = Setup(tmp_path)
+    r = s.launch("lead_followup", s.world.dana)
+
+    def broken(*a, **k):
+        raise OSError("read-only")
+    monkeypatch.setattr(s.runner.guard.envelopes, "revoke", broken)
+    with pytest.raises(WorkflowError) as e:
+        s.runner.cancel(r["run_id"], person=LAUNCHER)
+    assert e.value.code == "unavailable" and "not cancelled" in e.value.detail
+    assert s.runner.run(r["run_id"])["state"] == "waiting_approval"
+    assert s.writes.get(r["stages"][0]["request_id"], tenant=TENANT)["state"] == "pending"     # still there to refuse by hand
+
+
+def test_m4_reading_a_run_changes_nothing(tmp_path):
+    """GET /runs and /runs/{id} only read. Following (proposing the next stage, settling business keys) happens on a person's POST (refresh,
+    launch, cancel) or right after a decision."""
+    s = Setup(tmp_path)
+    r = s.launch("lead_followup", s.world.dana)
+    rid = r["stages"][0]["request_id"]
+    s.writes.listeners.clear()                                                        # no follow-up after the decision, for this test
+    shown = s.writes.get(rid, tenant=TENANT, for_approver=True)
+    s.writes.decide(rid, approve=False, digest=shown["digest"], approver=APPROVER, tenant=TENANT,
+                    principal=principal_of_signed_in(APPROVER, TENANT, method="projects-sign-in"))
+    assert s.runner.run(r["run_id"])["state"] == "waiting_approval"                 # read: as recorded
+    assert [x["state"] for x in s.runner.runs()] == ["waiting_approval"]
+    assert s.runner.refresh(r["run_id"])["state"] == "stopped"                       # followed: what the decision did
+
+
+def test_m3_the_approval_card_shows_the_address_and_every_order_line(tmp_path):
+    from agentic_os.projects.approval_center import ApprovalCenter, Person
+    s = Setup(tmp_path)
+    w = s.world
+    s.context.add({"kind": "preference", "level": "workflow", "ref": "operations.support_escalation", "key": "escalation.supplier",
+                   "value": "Quartz Tooling"}, actor="user")
+    lead = s.launch("lead_followup", w.dana)
+    esc = s.launch("support_escalation", str(w.urgent))
+    center = ApprovalCenter(writes=s.writes)
+    card = dict(center.card(Person(APPROVER), "writes", lead["stages"][0]["request_id"]).changes)
+    assert "<dana.lead@example.invalid>" in card["Change 1 of 2 (chatwoot)"]
+    card = dict(center.card(Person(APPROVER), "writes", esc["stages"][0]["request_id"]).changes)
+    assert card["Change 3 of 3 (erpnext)"].endswith("GASKET × 40")
+
+
+def test_m5_a_chatwoot_account_that_is_not_a_number_is_not_a_connection():
+    from agentic_os.governed_writes.apps import writer_from_fields
+    base = {"base_url": "https://support.example.invalid", "api_token": "t" * 20}
+    assert writer_from_fields("chatwoot", {**base, "account_id": "7"}).account_id == "7"
+    for bad in ("", "abc", "7a", "-1", "0", "٣"):
+        assert writer_from_fields("chatwoot", {**base, "account_id": bad}) is None, bad
+    assert writer_from_fields("chatwoot", base) is None                               # never account 1 by default
+
+
+def test_m6_no_agent_is_issued_or_given_authority_as_a_workflow_run(tmp_path):
+    from agentic_os.agent_gateway import agent_tokens as AT
+    with pytest.raises(ValueError):
+        AT.issue(str(tmp_path / "agents.json"), "workflow-wr_0123456789abcdef", ["crm.records.read"], minutes=5)
+    with pytest.raises(ValueError):
+        AT.record_authority(str(tmp_path / "a.db"), "workflow-wr_1", ["crm.records.read"], tenant=TENANT, issued_at=0, expires_at=60)
+    assert AT.issue(str(tmp_path / "agents.json"), "flow-helper", ["crm.records.read"], minutes=5)
+
+
+def test_m7_what_a_person_launched_says_so_in_the_application(tmp_path):
+    s = Setup(tmp_path)
+    w = s.world
+    s.decide(s.launch("invoice_recovery", f"erpnext:{w.invoice}"))
+    comment = w.erp.comments("Sales Invoice", w.invoice)[0]["content"]
+    assert f"Launched by {LAUNCHER} through a workflow and approved by {APPROVER}" in comment
+    assert "external agent" not in comment
+
+
+def test_messages_to_customers_can_be_turned_off(tmp_path, monkeypatch):
+    s = Setup(tmp_path)
+    r = s.launch("lead_followup", s.world.dana)                                       # proposed while sending was on
+    monkeypatch.setenv("AGENTIC_OS_WORKFLOWS", "no-messages")
+    rows = {t["id"]: t for t in s.runner.templates()}
+    assert not rows["lead_followup"]["ready"] and not rows["invoice_recovery"]["ready"] and rows["support_escalation"]["ready"]
+    p = s.runner.preview("invoice_recovery", f"erpnext:{s.world.invoice}", person=LAUNCHER)
+    assert not p["can_launch"] and any("turned off" in b for b in p["blocked"])
+    r = s.decide(r)                                                                   # approved after it was turned off: nothing is sent
+    assert r["stages"][0]["result"]["state"] == "failed" and s.world.cw.outgoing_to("dana.lead@example.invalid") == []
+    monkeypatch.setenv("AGENTIC_OS_WORKFLOWS", "sometimes")                            # not a setting: off
+    from agentic_os.governed_writes.workflow_actions import setting
+    assert setting() == "off"
+
+
+def test_twenty_and_chatwoot_are_read_to_the_last_page():
+    import httpx
+    from agentic_os.governed_writes.apps import ChatwootWriter, TwentyWriter
+    from agentic_os.governed_writes.workflow_actions import every_message
+    calls = []
+
+    def twenty(request):
+        calls.append(dict(request.url.params))
+        after = request.url.params.get("starting_after")
+        page = {None: (["n1", "n2"], True, "c1"), "c1": (["n3"], True, "c2"), "c2": (["n4"], False, "c3")}[after]
+        return httpx.Response(200, json={"data": {"noteTargets": [{"note": {"id": i}} for i in page[0]]},
+                                         "pageInfo": {"hasNextPage": page[1], "endCursor": page[2]}})
+    tw = TwentyWriter("https://crm.example.invalid", "k" * 20, shadow=False, transport=httpx.MockTransport(twenty))
+    assert [n["id"] for n in tw.notes_of("person", "d0000000-0000-0000-0000-000000000001")] == ["n1", "n2", "n3", "n4"]
+    assert [c.get("starting_after") for c in calls] == [None, "c1", "c2"]
+    msgs = [{"id": i, "content": f"m{i}", "private": False, "message_type": 0} for i in range(1, 46)]
+
+    def chatwoot(request):
+        before = request.url.params.get("before")
+        rows = [m for m in msgs if before is None or m["id"] < int(before)][-20:]
+        return httpx.Response(200, json={"meta": {}, "payload": rows})
+    cw = ChatwootWriter("https://support.example.invalid", "t" * 20, "3", transport=httpx.MockTransport(chatwoot))
+    assert [m["id"] for m in every_message(cw, 9)] == list(range(1, 46))
 
 
 # ── the apps a person connects ───────────────────────────────────────────────────
@@ -421,3 +579,20 @@ def test_the_approval_card_lists_each_change_and_the_exact_message(tmp_path):
     shown = dict(card.changes)
     assert shown["Change 1 of 2 (chatwoot)"].endswith(f"“{p['draft']['text']}”") and "Change 2 of 2 (twenty)" in shown
     assert "steps" not in shown and '"support.request_outreach"' in card.technical
+
+
+def test_the_list_of_records_masks_addresses_and_an_execution_authorization_is_never_a_person(tmp_path, monkeypatch):
+    import base64
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from agentic_os.workflows import routes
+    monkeypatch.setenv("OPERATOR_BASIC_AUTH", "operator:" + "p" * 32)
+    s = Setup(tmp_path)
+    app = FastAPI()
+    routes.mount(app, s.runner, lambda request: "operator" if request.headers.get("authorization", "").startswith("Basic ") else "")
+    c = TestClient(app)
+    basic = {"Authorization": "Basic " + base64.b64encode(("operator:" + "p" * 32).encode()).decode()}
+    rows = c.get("/api/workflows/templates/lead_followup/candidates?sample=true", headers=basic).json()["candidates"]
+    assert rows and "@" not in json.dumps(rows)
+    assert c.get("/api/workflows/templates", headers={**basic, "X-Execution-Authorization": "x"}).status_code == 403
+    assert c.get("/api/workflows/templates").status_code == 401
