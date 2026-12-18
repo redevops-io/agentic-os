@@ -30,8 +30,9 @@ jobs:
     runs-on: ubuntu-latest
     # the desktop line's full suite takes 16-22 minutes on a shared runner and the app suites follow it: 25 minutes cancelled a passing run. With the
     # approval-store, capture, model-claims and gate tests it takes about 37 minutes (agentic-os #995: the full kernel suite passed in 37 min and the
-    # app-level suite step was cancelled by the 40 minute job limit), so the limit is 75: a timeout here must mean a hung test, not a long suite
-    timeout-minutes: 75
+    # app-level suite step was cancelled by the 40 minute job limit), so the limit was 75. By 2026-12 the kernel suite alone took 52-65 minutes and three
+    # passing runs were cancelled in the per-app suites at 75 (#1167, #1169, #1175), so the limit is 105: a timeout here must mean a hung test, not a long suite
+    timeout-minutes: 105
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       # the dashboard behaviour tests run the page scripts with node (preinstalled on ubuntu-latest): a missing node must FAIL here, not skip
