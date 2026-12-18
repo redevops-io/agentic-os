@@ -63,6 +63,11 @@ def _canonical(v: Any) -> bytes:
     return json.dumps(v, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str).encode()
 
 
+TEAM_ONLY_TITLE = "Needs a second approver — available on team deployments"
+TEAM_ONLY_WHY = ("Another person must approve this change, and on this app you are the only person, so it runs on a team deployment "
+                 "where a second, verified person approves it.")
+
+
 def key_tag(digest: str) -> str:
     """What a stage writes into the application to mark its business key (``wf-`` and 16 hex of the business digest)."""
     return "wf-" + digest[3:19]
@@ -72,9 +77,10 @@ class WorkflowRunner:
     def __init__(self, writes: Any, connections: Connections, state_dir: "str | Path", *, tenant: str,
                  context_store: Any = None, clock: Callable[[], float] = time.time, today: Optional[Callable[[], _dt.date]] = None,
                  approvals_path: Callable[[str], str] = lambda rid: f"/approvals?request={rid}",
-                 deciders: Optional[tuple] = None) -> None:
+                 deciders: Optional[tuple] = None, single_person: bool = False) -> None:
         self.writes, self.connections, self.tenant = writes, connections, tenant
         self.deciders = deciders                       # the credentials that decide here, where that is fixed (the installed app)
+        self.single_person = single_person             # the installed app: one person, so a second approver can never exist
         self.context_store, self.clock = context_store, clock
         self.today = today or (lambda: _dt.datetime.fromtimestamp(self.clock()).date())
         self.approvals_path = approvals_path
@@ -167,6 +173,16 @@ class WorkflowRunner:
             raise WorkflowError("not_found", "no such workflow template")
         return t
 
+    def team_only(self, t: Template) -> bool:
+        """A template that needs a second approver cannot run where there is one person (the installed app): it is not offered there."""
+        return self.single_person and t.spec.second_approver
+
+    def _runnable(self, template_id: str) -> Template:
+        t = self.template(template_id)
+        if self.team_only(t):
+            raise WorkflowError("refused", f"{TEAM_ONLY_TITLE}. {TEAM_ONLY_WHY}")
+        return t
+
     def templates(self) -> List[Dict[str, Any]]:
         from agentic_os.governed_writes.workflow_actions import messages_allowed  # noqa: PLC0415
         connected = self.connections.connected()
@@ -180,6 +196,8 @@ class WorkflowRunner:
                 from agentic_os.governed_writes import payment_correction  # noqa: PLC0415
                 if not payment_correction.enabled():
                     row["ready"], row["missing"] = False, row["missing"] + ["bank statements"]
+            if self.team_only(t):
+                row.update(ready=False, availability="team_only", unavailable_title=TEAM_ONLY_TITLE, unavailable_why=TEAM_ONLY_WHY)
             out.append(row)
         return out
 
@@ -199,7 +217,7 @@ class WorkflowRunner:
         return Env(clients=clients, context=res, today=self.today(), web=self.connections.web, tenant=self.tenant)
 
     def candidates(self, template_id: str, *, sample: bool = False) -> List[Dict[str, Any]]:
-        t = self.template(template_id)
+        t = self._runnable(template_id)
         env = self._env(t)
         try:
             return t.candidates(env, sample)[:50]
@@ -244,7 +262,7 @@ class WorkflowRunner:
         refused = self.launcher_refusal(person)
         if refused:
             raise WorkflowError("refused", refused)
-        t = self.template(template_id)
+        t = self._runnable(template_id)
         plan = self._plan(t, subject_id, person)
         body = plan.public()
         return {**body, "digest": hashlib.sha256(_canonical(body)).hexdigest(), "template_title": t.spec.title,
@@ -256,7 +274,7 @@ class WorkflowRunner:
         refused = self.launcher_refusal(person)
         if refused:
             raise WorkflowError("refused", refused)
-        t = self.template(template_id)
+        t = self._runnable(template_id)
         keys = self._keys()
         with self._lock:
             shown = self.preview(template_id, subject_id, person=person)

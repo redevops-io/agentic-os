@@ -569,6 +569,41 @@ def test_the_desktop_app_serves_workflows_to_its_person_only_and_lists_their_con
     assert {t.spec.capability_id for t in TEMPLATES.values()} <= declared
 
 
+def test_the_desktop_offers_the_payment_correction_only_as_a_team_deployment_workflow(tmp_path, monkeypatch):
+    """Owner decision 2026-12-18: on the installed app one person can never be a second approver, so template 4 is listed as needing one,
+    with no Run and no Run with sample data. Its records, preview and launch are refused there; the other three stay available."""
+    from tests._desktop_world import DesktopWorld
+    monkeypatch.delenv("AGENTIC_OS_TENANT_LIMITS", raising=False)                  # the installed app has no tenants
+    w = DesktopWorld(tmp_path, monkeypatch, apps=True)
+    rows = {r["id"]: r for r in w.get("/api/workflows/templates").json()["templates"]}
+    pc = rows["payment_correction"]
+    assert pc["availability"] == "team_only" and pc["ready"] is False and pc["second_approver"] is True
+    assert pc["unavailable_title"] == "Needs a second approver \u2014 available on team deployments" and pc["unavailable_why"]
+    assert {i: r["availability"] for i, r in rows.items() if i != "payment_correction"} == dict.fromkeys(
+        ("lead_followup", "invoice_recovery", "support_escalation"), "available")
+    for method, path, body in (("get", "/api/workflows/templates/payment_correction/candidates", None),
+                               ("get", "/api/workflows/templates/payment_correction/candidates?sample=1", None),
+                               ("post", "/api/workflows/templates/payment_correction/preview", {"subject_id": "PAY-1"}),
+                               ("post", "/api/workflows/runs", {"template_id": "payment_correction", "subject_id": "PAY-1", "digest": "x" * 64,
+                                                                "sample": True})):
+        r = w.get(path) if method == "get" else w.post(path, body)
+        assert r.status_code == 403 and r.json()["detail"]["error"] == "refused", (path, r.status_code, r.text[:200])
+        assert "team deployments" in r.json()["detail"]["detail"]
+
+
+def test_a_runner_for_one_person_refuses_a_template_that_needs_a_second_approver(tmp_path):
+    s = Setup(tmp_path)
+    s.runner.single_person = True
+    for call in (lambda: s.runner.candidates("payment_correction", sample=True),
+                 lambda: s.runner.preview("payment_correction", "PAY-1", person=LAUNCHER),
+                 lambda: s.runner.launch("payment_correction", "PAY-1", person=LAUNCHER, digest="x", sample=True)):
+        with pytest.raises(WorkflowError) as e:
+            call()
+        assert e.value.code == "refused"
+    assert TEMPLATES["payment_correction"].spec.second_approver
+    assert not any(TEMPLATES[t].spec.second_approver for t in ("lead_followup", "invoice_recovery", "support_escalation"))
+
+
 def test_the_approval_card_lists_each_change_and_the_exact_message(tmp_path):
     from agentic_os.projects.approval_center import ApprovalCenter, Person
     s = Setup(tmp_path)

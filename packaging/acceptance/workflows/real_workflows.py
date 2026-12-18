@@ -398,8 +398,25 @@ def t4() -> None:
     """HOSTED: robin (operator sign-in and admin token) launches; robin's admin token is refused; sam (the tenant's approver) approves."""
     T = "payment_correction"
     pe = seeded["payment_entry"]
+    # the installed app: one person, so the correction is offered for team deployments only (owner decision 2026-12-18)
+    row = next(t for t in me().get("/api/workflows/templates")["templates"] if t["id"] == T)
+    check(T, "installed app: listed as 'Needs a second approver - available on team deployments', not ready",
+          row.get("availability") == "team_only" and not row["ready"] and "team deployments" in row.get("unavailable_title", ""), row.get("availability"))
+    refused = []
+    for label, call in (("records (sample data)", lambda: candidates(T, sample=True)), ("records", lambda: candidates(T)),
+                        ("preview", lambda: preview(T, pe)),
+                        ("launch with sample data", lambda: me().post("/api/workflows/runs", {"template_id": T, "subject_id": pe,
+                                                                                               "digest": "0" * 64, "sample": True}))):
+        try:
+            call()
+            refused.append((label, "allowed"))
+        except Refused as e:
+            refused.append((label, e.status if e.code == "refused" and "team deployments" in e.detail else f"{e.status} {e.code}"))
+    check(T, "installed app: its records, preview and launch are refused (403, team deployments)", all(x == 403 for _, x in refused), refused)
     client = hosted_app()
     robin, robin_admin, sam = Http(client, OPERATOR), Http(client, ADMIN), Http(client, SAM)
+    row = next(t for t in robin.get("/api/workflows/templates")["templates"] if t["id"] == T)
+    check(T, "hosted (team deployment): listed as available", row.get("availability") == "available" and row["ready"], row.get("missing"))
     cands = candidates(T, who=robin)
     check(T, "hosted: the payment the bank statement contradicts is offered", pe in {c["id"] for c in cands}, cands)
     os.environ["AGENTIC_OS_PEOPLE"] = json.dumps({"robin": ["operator", "admin"]})        # the approver named by nobody

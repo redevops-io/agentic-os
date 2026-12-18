@@ -7,7 +7,7 @@ Four ready-to-run workflows that read and write across Twenty, Chatwoot, ERPNext
 | Lead to follow-up | Twenty (the lead), Listmonk (blocklist or unsubscribed), Chatwoot (earlier conversations) | one outgoing message in Chatwoot; a note on the lead in Twenty | the person who launched it, or another approver |
 | Overdue invoice recovery | ERPNext or Lago (the overdue invoice), Twenty, Chatwoot | one reminder in Chatwoot; a comment on the Sales Invoice (or, for a Lago invoice, on the ERPNext Customer) | the person who launched it, or another approver |
 | Support escalation | Chatwoot (the urgent conversation), Twenty (the account), ERPNext (open sales orders) | a private note in the conversation; a task on the person and their company in Twenty; a DRAFT purchase order in ERPNext when a supplier is set in Your context | the person who launched it, or another approver |
-| Month-end payment correction | ERPNext (a payment the bank's own statement contradicts) | the payment entry cancelled and amended to the bank's amount, read back with the invoice's outstanding amount | **another person** (separation of duties) |
+| Month-end payment correction | ERPNext (a payment the bank's own statement contradicts) | the payment entry cancelled and amended to the bank's amount, read back with the invoice's outstanding amount | **another person** (separation of duties); team deployments only |
 
 Code: `agentic_os/workflows/` (`spec.py` the definition format, `templates.py` the four templates, `runner.py` a run, `routes.py` the
 Projects API). The writes they add to the governed writes are in `agentic_os/governed_writes/workflow_actions.py`; who holds which credential
@@ -112,7 +112,19 @@ A credential is a way to sign in, and one person can hold several. `AGENTIC_OS_P
   belongs to nobody known.
 - Person names are compared without case or surrounding spaces. A credential listed for two people, or two entries for one person, makes
   the whole setting unusable: it then names nobody.
-- On the installed app only its own session (`local-owner`) decides, so a correction is never offered there.
+- On the installed app only its own session (`local-owner`) decides, so a correction is never offered there (see below).
+
+## Month-end payment correction: team deployments only
+
+The month-end payment correction is for team deployments: a hosted Projects where at least two verified people use the same tenant.
+On the installed desktop app (and its Store build) there is one person, who can never be their own second approver. There the template is
+listed as **Needs a second approver — available on team deployments**, with a one-line explanation, and offers no Run and no Run with
+sample data. Its records, preview and launch are refused there (`refused`, 403). The other three templates stay fully available on the
+installed app.
+
+The rule itself is the same everywhere: nobody approves a correction they launched. It is qualified on a hosted deployment with two
+distinct people (`AGENTIC_OS_PEOPLE`): the launcher's operator sign-in and admin token are both refused, and the tenant's approver,
+named as another person, approves (`tests/test_workflow_routes_hosted.py` and the real-services run).
 
 ## Month-end payment correction: invariants
 
@@ -137,6 +149,7 @@ A credential is a way to sign in, and one person can hold several. `AGENTIC_OS_P
      synthetic business.
   2. It drives the templates through the Projects HTTP routes:
      - templates 1 to 3 on the installed app's routes (its local gate and session, with the apps connected through its connection routes);
+     - template 4 on the installed app: listed for team deployments only, its records, preview and launch refused;
      - template 4 on a hosted app: the operator launches, the same person's admin token is refused, and the tenant's approver (named as
        another person) approves.
   3. It runs them again with every local record deleted, and removes its project.

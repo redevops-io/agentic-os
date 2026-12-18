@@ -108,6 +108,11 @@ class TemplateSpec:
                 out.append(s.stage)
         return out
 
+    @property
+    def second_approver(self) -> bool:
+        """True when a write of this template must be approved by another person than the one who launched it."""
+        return any(s.separation_of_duties for s in self.steps)
+
     def step(self, step_id: str) -> Optional[StepSpec]:
         return next((s for s in self.steps if s.id == step_id), None)
 
@@ -117,7 +122,8 @@ class TemplateSpec:
         missing = [n["app"] for n in needs if n["required"] and not n["connected"]]
         return {"id": self.id, "title": self.title, "summary": self.summary, "subject": self.subject, "needs": needs,
                 "model": {"need": self.model, "why": self.model_why}, "steps": [s.public() for s in self.steps], "stages": self.stages(),
-                "capability_id": self.capability_id, "ready": not missing, "missing": missing, "sample_hint": self.sample_hint}
+                "capability_id": self.capability_id, "ready": not missing, "missing": missing, "sample_hint": self.sample_hint,
+                "second_approver": self.second_approver, "availability": "available"}
 
 
 @dataclass

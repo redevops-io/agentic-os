@@ -175,7 +175,10 @@ def test_B2_R2_no_known_second_person_means_the_correction_cannot_be_launched(ho
         assert not p["can_launch"] and "second person" in p["blocked"][0], (people, p["blocked"])
         r = h.client.post("/api/workflows/runs", json={"template_id": T, "subject_id": PE, "digest": p["digest"]}, headers=OPERATOR)
         assert r.status_code == 409 and r.json()["detail"]["error"] == "blocked"
-    assert preview(hosted(), OPERATOR).json()["can_launch"]                         # sam named: it can
+    h = hosted()
+    row = next(r for r in h.client.get("/api/workflows/templates", headers=OPERATOR).json()["templates"] if r["id"] == T)
+    assert row["availability"] == "available" and row["second_approver"]          # a team deployment offers it
+    assert preview(h, OPERATOR).json()["can_launch"]                                # sam named: it can
 
 
 def test_B2_a_person_mapping_that_cannot_be_used_names_nobody(hosted):

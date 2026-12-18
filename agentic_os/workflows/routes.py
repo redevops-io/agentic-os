@@ -197,7 +197,8 @@ def install(app: Any, writes: Any, *, desktop: bool, person: Callable[[Request],
     connections = Connections.from_app_connections(writes.writers, lambda: getattr(app.state, "app_connections", None))
     runner = WorkflowRunner(writes, connections, Path(os.environ.get("AGENTIC_OS_WRITES_DIR", "").strip() or ".") / "workflows",
                             tenant=tenant, context_store=context_store, approvals_path=approvals_link,
-                            deciders=("local-owner",) if desktop else None)     # on the installed app only its session decides
+                            deciders=("local-owner",) if desktop else None,     # on the installed app only its session decides
+                            single_person=desktop)                               # and a second approver never exists there
     return mount(app, runner, person)
 
 
