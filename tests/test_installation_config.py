@@ -936,7 +936,7 @@ def _keys_env(path: Path, text: str, mode: int = 0o600) -> Path:
 
 
 def _ref_manifest(suite: Path, keys: Path, api_key_field, store: str = "file") -> Path:
-    return write_manifest(suite / "connections.json", {"schema": ic.MANIFEST_SCHEMA, "suite": "community",
+    return write_manifest(suite / "connection-manifest.json", {"schema": ic.MANIFEST_SCHEMA, "suite": "community",
                           "secrets": {"store": store, "path": str(keys), "format": "dotenv", "mode": "0600"}, "services": [
         {"id": "twenty", "label": "Twenty CRM", "url": "http://127.0.0.1:3000", "kind": "core",
          "connection": {"provider": "twenty", "fields": {"base_url": "http://127.0.0.1:3000", "api_key": api_key_field}}},
@@ -1005,3 +1005,52 @@ def test_a_hand_written_manifest_may_still_hold_a_key_as_text(desk, tmp_path):
         {"id": "twenty", "url": "http://127.0.0.1:3000", "connection": {"provider": "twenty", "fields": {"api_key": APP_KEY}}}]})
     out = cfg.import_manifest(str(m))
     assert out["connections"][0]["connected"] is True and out["manifest_deleted"] is True
+
+
+def test_a_chosen_manifest_and_keys_file_are_imported_from_their_contents_and_no_path_in_them_is_opened(desk, tmp_path, caplog):
+    """Integrator decision on #1187 (review N-1 of #1191): the launcher's Apps view imports the files the person chooses (the only way in
+    the Store build's sandbox). The sidecar gets their contents; the manifest's secrets.path is not opened (it came from the page), so a
+    keys file there with another value, even one others can read, plays no part; nothing is deleted; no value is shown or logged."""
+    import logging
+    caplog.set_level(logging.DEBUG)
+    eg, _ = desk
+    conns = StubConnections()
+    cfg = ic.for_desktop(egress=eg, connections=conns)
+    suite = private_dir(tmp_path / "suite")
+    decoy = _keys_env(suite / "keys.env", "TWENTY_API_KEY=decoy-not-this-one\n", 0o644)
+    m = _ref_manifest(suite, decoy, {"ref": "TWENTY_API_KEY"})
+    out = ccli.handle({"op": "import_manifest", "manifest": m.read_text(), "keys": f"# chosen\nTWENTY_API_KEY={APP_KEY}\n"}, config=cfg)
+    assert out["ok"] is True
+    imported = out["imported"]
+    assert conns.calls == [("twenty", {"base_url": "http://127.0.0.1:3000", "api_key": APP_KEY})]
+    assert imported["linked"] == ["twenty", "metabase"] and imported["refused"] == [] and imported["manifest_deleted"] is False
+    assert m.exists() and decoy.exists()
+    for said in (json.dumps(out), caplog.text):
+        assert APP_KEY not in said and "decoy-not-this-one" not in said
+
+
+def test_a_chosen_manifest_with_references_needs_its_keys_file_chosen_too(desk, tmp_path):
+    eg, _ = desk
+    conns = StubConnections()
+    cfg = ic.for_desktop(egress=eg, connections=conns)
+    suite = private_dir(tmp_path / "suite")
+    m = _ref_manifest(suite, _keys_env(suite / "keys.env", f"TWENTY_API_KEY={APP_KEY}\n"), {"ref": "TWENTY_API_KEY"})
+    for keys in (None, ""):
+        out = ccli.handle({"op": "import_manifest", "manifest": m.read_text(), **({} if keys is None else {"keys": keys})}, config=cfg)
+        assert out["ok"] is False and out["error"] == "secrets_not_chosen" and "keys.env" in out["words"], out
+    assert conns.calls == [] and cfg.linked_services() == [], "nothing is linked or sent before the keys are there"
+    out = ccli.handle({"op": "import_manifest", "manifest": m.read_text(), "keys": "OTHER=1\n"}, config=cfg)
+    assert out["imported"]["refused"][0]["error"] == "secret_ref_missing" and conns.calls == []
+    big = ccli.handle({"op": "import_manifest", "manifest": "x" * (ic.MAX_MANIFEST + 1)}, config=cfg)
+    assert big["ok"] is False and big["error"] == "bad_manifest"
+
+
+def test_a_chosen_manifest_that_holds_a_key_as_text_is_left_alone_and_the_words_say_to_delete_it(desk, tmp_path):
+    eg, _ = desk
+    conns = StubConnections()
+    cfg = ic.for_desktop(egress=eg, connections=conns)
+    doc = {"schema": ic.MANIFEST_SCHEMA, "services": [
+        {"id": "twenty", "url": "http://127.0.0.1:3000", "connection": {"provider": "twenty", "fields": {"api_key": APP_KEY}}}]}
+    out = cfg.import_manifest(text=json.dumps(doc))
+    assert out["connections"][0]["connected"] is True and out["manifest_deleted"] is False
+    assert "delete it" in out["words"] and APP_KEY not in json.dumps(out)

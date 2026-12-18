@@ -125,8 +125,12 @@ services:
 A service picks up a change when it restarts. There is no runtime-configuration HTTP endpoint: each suite service would need its own credential
 for it, and a model choice changes rarely.
 
-**The suite's connection manifest.** The suite bootstrap writes a manifest, `aos.suite-manifest/v1` (provisional; the bootstrap defines the final
-schema). `POST /api/installation-config/import {"path": ...}`, or the `config` command's `import_manifest` op, imports it. Every service becomes a
+**The suite's connection manifest.** `./suite.sh up` writes `connection-manifest.json`, `aos.suite-manifest/v1` (deploy/apps/MANIFEST.md),
+next to its `keys.env` in the suite's state folder, and prints that folder. `POST /api/installation-config/import {"path": ...}`, or the `config`
+command's `import_manifest` op, imports it. In the desktop app, Apps › "Import suite connections" opens the system's file chooser: choose
+`connection-manifest.json` and `keys.env` together. The launcher sends their contents (`import_manifest {manifest, keys}`), so this works in the
+Mac App Store build's sandbox too; a path written in that manifest is then never opened for keys, and nothing is deleted
+(`secrets_not_chosen` when the manifest names keys and no keys file was chosen). Every service becomes a
 linked service. A service that carries credentials is connected through "Connect & verify": checked with the app, kept only if it accepted them.
 A secret field is normally a reference, `{"ref": "NAME"}`: the `NAME=value` line of the keys file the manifest names in
 `secrets` (`{"store": "file", "path": "/abs/keys.env", "format": "dotenv"}`). That file must be a regular file of your user that nobody else can

@@ -96,6 +96,27 @@ def _keys_file(doc: Dict[str, Any]) -> Dict[str, str]:
         text = files.read_regular(path).decode("utf-8")
     except (OSError, UnicodeDecodeError):
         raise ContextError("secrets_unsafe", "The keys file cannot be read as text.") from None
+    return _dotenv(text)
+
+
+def _chosen_keys(doc: Dict[str, Any], text: Any) -> Dict[str, str]:
+    """The keys of a keys file the person chose in the app's file chooser (its text came with the request). The manifest must still say its
+    keys are in a dotenv file; its ``secrets.path`` is never opened (the manifest came from the page, so a path in it is not trusted)."""
+    sec = doc.get("secrets")
+    if not isinstance(sec, dict):
+        raise ContextError("secrets_missing", "The manifest names keys by reference but does not say where they are (its secrets field).")
+    if sec.get("store") != "file" or sec.get("format", "dotenv") != "dotenv":
+        raise ContextError("secrets_store_unknown", "The manifest keeps its keys in a kind of store this app does not know, so nothing was read.")
+    if not isinstance(text, str) or not text:
+        raise ContextError("secrets_not_chosen", "The manifest names keys in its keys file (keys.env). Choose that file together with the "
+                                                 "manifest, from the same folder.")
+    if len(text.encode("utf-8")) > MAX_KEYS_FILE:
+        raise ContextError("secrets_unsafe", "The keys file is too large.")
+    return _dotenv(text)
+
+
+def _dotenv(text: str) -> Dict[str, str]:
+    """``NAME=value`` lines: the last line of a name wins, the value is the rest of the line (no quoting, no expansion)."""
     out: Dict[str, str] = {}
     for line in text.splitlines():
         line = line.rstrip("\r")
@@ -407,23 +428,38 @@ class InstallationConfig:
                          "No suite environment file was recorded."}
 
     # ── the suite's connection manifest (workstream A) ────────────────────────────────────────────────────────────
-    def import_manifest(self, path: Any) -> Dict[str, Any]:
-        """Link every service of the manifest at ``path`` and connect the ones that carry credentials (checked with the app; kept only if it
-        accepted them). The manifest must be a regular file of this user that nobody else can write."""
-        p = str(path or "")
-        if not os.path.isabs(p):
-            raise ContextError("bad_path", "Give the absolute path of the suite's connection manifest.")
+    def import_manifest(self, path: Any = None, *, text: Any = None, keys_text: Any = None) -> Dict[str, Any]:
+        """Link every service of a suite connection manifest and connect the ones that carry credentials (checked with the app; kept only if
+        it accepted them).
+
+        Either ``path``: a regular file of this user that nobody else can write; its key references are read from the keys file its
+        ``secrets.path`` names (a private file of this user). Or ``text`` (and ``keys_text``): the manifest and keys files the person chose in
+        the launcher's file chooser, sent as their contents; no path in that manifest is opened for keys, and nothing is deleted."""
+        chosen = text is not None
+        p = ""
+        if chosen:
+            if not isinstance(text, str) or len(text.encode("utf-8")) > MAX_MANIFEST:
+                raise ContextError("bad_manifest", "That is not a connection manifest (not text, or too large).")
+            raw = text
+        else:
+            p = str(path or "")
+            if not os.path.isabs(p):
+                raise ContextError("bad_path", "Give the absolute path of the suite's connection manifest.")
+            try:
+                st = os.lstat(p)
+            except OSError:
+                raise ContextError("not_found", "There is no file at that path.") from None
+            if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_MANIFEST:
+                raise ContextError("bad_manifest", "That is not a connection manifest (not a regular file, or too large).")
+            if files.HAS_POSIX_MODES and (st.st_mode & (stat.S_IWGRP | stat.S_IWOTH) or st.st_uid != os.getuid()):
+                raise ContextError("bad_manifest", "The manifest can be changed by someone else, so it is not used. Make it private to your user (chmod 600).")
+            try:
+                raw = files.read_regular(p).decode("utf-8")
+            except (OSError, UnicodeDecodeError):
+                raise ContextError("bad_manifest", "The manifest is not readable JSON.") from None
         try:
-            st = os.lstat(p)
-        except OSError:
-            raise ContextError("not_found", "There is no file at that path.") from None
-        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_MANIFEST:
-            raise ContextError("bad_manifest", "That is not a connection manifest (not a regular file, or too large).")
-        if files.HAS_POSIX_MODES and (st.st_mode & (stat.S_IWGRP | stat.S_IWOTH) or st.st_uid != os.getuid()):
-            raise ContextError("bad_manifest", "The manifest can be changed by someone else, so it is not used. Make it private to your user (chmod 600).")
-        try:
-            doc = json.loads(files.read_regular(p).decode("utf-8"))
-        except (OSError, ValueError, UnicodeDecodeError):
+            doc = json.loads(raw)
+        except ValueError:
             raise ContextError("bad_manifest", "The manifest is not readable JSON.") from None
         if not isinstance(doc, dict) or doc.get("schema") != MANIFEST_SCHEMA or not isinstance(doc.get("services"), list):
             raise ContextError("bad_manifest", f"That is not a suite connection manifest ({MANIFEST_SCHEMA}).")
@@ -433,7 +469,7 @@ class InstallationConfig:
         # connection check; nothing read there is logged, echoed or written anywhere else
         uses_refs = any(isinstance(s, dict) and isinstance(s.get("connection"), dict) and isinstance(s["connection"].get("fields"), dict)
                         and any(_is_ref(v) for v in s["connection"]["fields"].values()) for s in doc["services"][:MAX_LINKED])
-        keys = _keys_file(doc) if uses_refs else None
+        keys = (_chosen_keys(doc, keys_text) if chosen else _keys_file(doc)) if uses_refs else None
         for s in doc["services"][:MAX_LINKED]:
             if not isinstance(s, dict):
                 continue
@@ -469,7 +505,9 @@ class InstallationConfig:
             except ContextError as e:
                 refused.append({"id": "env_dir", "words": e.message})
         out = {"linked": linked, "connections": connected, "refused": refused, "suite_env": env, "manifest_deleted": False}
-        if carried_keys:
+        if carried_keys and chosen:
+            out["words"] = "Imported. The manifest you chose holds keys written in it: delete it once you are done (the app keeps them only in its credential store)."
+        elif carried_keys:
             # the keys now live in the credential store only: the manifest that carried them is deleted once every connection was accepted;
             # otherwise it is kept for another try, and the answer says it still holds keys
             if connected and all(c["connected"] for c in connected) and not any(r["id"] != "env_dir" for r in refused):
