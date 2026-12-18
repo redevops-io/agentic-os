@@ -1658,11 +1658,14 @@ mod tests {
         drop(held);
         // another test's child process can hold a copy of the descriptor for the moment between its fork and exec (the lock
         // belongs to the open file, not the process), so the lock is free again within a short while, not at once
+        // (taken once: on Windows a second lock through the same handle is refused even when this handle holds it)
         let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while other.try_lock().is_err() && std::time::Instant::now() < end {
+        let mut taken = other.try_lock().is_ok();
+        while !taken && std::time::Instant::now() < end {
             std::thread::sleep(std::time::Duration::from_millis(20));
+            taken = other.try_lock().is_ok();
         }
-        assert!(other.try_lock().is_ok());
+        assert!(taken);
         let _ = std::fs::remove_dir_all(root);
     }
 
