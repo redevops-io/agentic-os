@@ -255,23 +255,23 @@ def test_a_stripe_400_is_reported_with_its_details_and_no_key(tmp_path, capsys):
 
     def failing(s):
         s.state.forced["POST /v1/payment_intents"] = (
-            400, {"error": {"type": "invalid_request_error", "code": "parameter_unknown", "param": "payment_method_types",
-                            "doc_url": "https://stripe.com/docs/error-codes/parameter-unknown",
+            400, {"error": {"type": "invalid_request_error", "code": "payment_method_types_no_longer_supported", "param": "payment_method_types",
+                            "doc_url": "https://stripe.com/docs/error-codes/payment-method-types-no-longer-supported",
                             "message": f"Invalid request with key {masked}; the key sent was {key}"}},
             {"Request-Id": "req_GATE0001", "Stripe-Version": "2025-03-31.basil"})
     code, st, files, console = _run(tmp_path, capsys, key, failing)
     assert code == 1 and len(st.requests) == 1                             # nothing was created
     report = json.loads(next(v for p, v in files.items() if p.endswith("report.json")))
-    assert report["result"] == "error" and "parameter_unknown" in report["error"] and "payment_method_types" in report["error"]
+    assert report["result"] == "error" and "payment_method_types_no_longer_supported" in report["error"] and "payment_method_types" in report["error"]
     (err,) = report["stripe_errors"]
     d = err["error_details"]
     assert err["path"] == "/v1/payment_intents" and err["status"] == 400
-    assert (d["type"], d["code"], d["param"]) == ("invalid_request_error", "parameter_unknown", "payment_method_types")
-    assert d["doc_url"].endswith("parameter-unknown") and d["message"].count(G.REDACTED) == 2
+    assert (d["type"], d["code"], d["param"]) == ("invalid_request_error", "payment_method_types_no_longer_supported", "payment_method_types")
+    assert d["doc_url"].endswith("payment-method-types-no-longer-supported") and d["message"].count(G.REDACTED) == 2
     assert err["response_request_id"] == "req_GATE0001" and err["response_stripe_version"] == "2025-03-31.basil"
     from redevops_connectors.providers.stripe import _version_header
     assert err["stripe_version_sent"] == _version_header().get("Stripe-Version", "(none: account default)")
-    assert "type invalid_request_error, code parameter_unknown, param payment_method_types" in console and "req_GATE0001" in console
+    assert "type invalid_request_error, code payment_method_types_no_longer_supported, param payment_method_types" in console and "req_GATE0001" in console
     # the masked form is redacted too: the key-pattern scan flags any sk_test_ / rk_test_ text, so none may remain
     for text in [console, *files.values()]:
         assert "****" + key[-4:] not in text
@@ -308,3 +308,39 @@ def test_a_malformed_stripe_version_is_refused(bad, tmp_path, capsys):
     with pytest.raises(SystemExit) as e:
         G.main(["--loopback", "--stripe-version", bad, "--out", str(tmp_path)])
     assert e.value.code == 2 and os.listdir(tmp_path) == []
+
+
+# ── the PaymentIntent create follows the current API (no payment_method_types) ──────────────────────────────────────────────────────
+def test_the_gates_payment_request_never_names_payment_method_types(tmp_path, capsys):
+    code, st, files, console = _run(tmp_path, capsys, _key())
+    (pi,) = [r for r in st.requests if (r["method"], r["path"]) == ("POST", "/v1/payment_intents")]          # created exactly once
+    assert code == 0 and not [k for k in pi["form"] if k.startswith("payment_method_types")]
+    assert pi["form"]["automatic_payment_methods[enabled]"] == "true" and pi["form"]["automatic_payment_methods[allow_redirects]"] == "never"
+    assert (pi["form"]["payment_method"], pi["form"]["confirm"], pi["form"]["amount"], pi["form"]["currency"]) == ("pm_card_visa", "true", "2000", "usd")
+    assert "return_url" not in pi["form"]
+
+
+def _pi_create(form):
+    from tests._loopback_stripe import FakeStripeState
+    st = FakeStripeState()
+    base = {"amount": "2000", "currency": "usd", "payment_method": "pm_card_visa", "confirm": "true"}
+    return st.handle("POST", "/v1/payment_intents", {}, {"Authorization": "Bearer " + _BASE}, dict(base, **form)), st
+
+
+@pytest.mark.parametrize("old", [{"payment_method_types[]": "card"}, {"payment_method_types[0]": "card"}, {"payment_method_types": "card"},
+                                 {"payment_method_types[]": "card", "automatic_payment_methods[allow_redirects]": "never"}])
+def test_the_fake_refuses_a_payment_create_naming_payment_method_types(old):
+    from tests._loopback_stripe import PAYMENT_METHOD_TYPES_REMOVED
+    (status, body, *_), st = _pi_create(old)
+    assert status == 400 and st.charges.keys() == {"ch_TEST123", "ch_OTHER456"}
+    assert body["error"] == {"type": "invalid_request_error", "code": "payment_method_types_no_longer_supported",
+                             "param": "payment_method_types", "message": PAYMENT_METHOD_TYPES_REMOVED}
+
+
+def test_the_fake_needs_no_redirects_or_a_return_url_for_a_confirmed_payment():
+    (status, body, *_), _ = _pi_create({})
+    assert status == 400 and body["error"]["param"] == "return_url"
+    (status, body, *_), _ = _pi_create({"automatic_payment_methods[enabled]": "true", "automatic_payment_methods[allow_redirects]": "always"})
+    assert status == 400 and body["error"]["param"] == "return_url"
+    assert _pi_create({"automatic_payment_methods[enabled]": "true", "automatic_payment_methods[allow_redirects]": "never"})[0][0] == 200
+    assert _pi_create({"return_url": "https://example.invalid/done"})[0][0] == 200

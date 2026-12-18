@@ -329,7 +329,10 @@ class _Gate:
 
         self.say("creating one test-mode PaymentIntent confirmed with pm_card_visa")
         pi = self.post("payment_intents", {"amount": PAYMENT_AMOUNT, "currency": "usd", "payment_method": "pm_card_visa", "confirm": "true",
-                                           "payment_method_types[]": "card", "description": f"agentic-os gate {GATE}",
+                                           # payment methods come from the account's settings (payment_method_types is no longer
+                                           # accepted since 2026-09-30); no redirect-based method, so no return_url is needed
+                                           "automatic_payment_methods[enabled]": "true", "automatic_payment_methods[allow_redirects]": "never",
+                                           "description": f"agentic-os gate {GATE}",
                                            "metadata[agentic_gate]": GATE, "metadata[agentic_gate_run]": run_id},
                        idem=f"gate-pi-{run_id}")
         body = pi.json if isinstance(pi.json, dict) else {}

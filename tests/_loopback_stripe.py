@@ -9,7 +9,9 @@ Idempotency-Key replays the stored answer for the same body and answers 400 ``id
 is enforced; refunds are listable per charge with ``has_more``; scripted faults: the connection dropped BEFORE the refund is applied, or
 AFTER it was applied (the answer is lost), a refund list that lags (``hidden``), refunds created ``pending`` and settled later. A replayed
 answer carries ``Idempotent-Replayed: true``. ``POST /v1/payment_intents`` with ``confirm=true`` and the test card ``pm_card_visa``
-creates a succeeded payment intent and its charge. ``leak_auth_in_errors`` makes every error message repeat the request's Authorization
+creates a succeeded payment intent and its charge; like Stripe since 2026-09-30, a create naming ``payment_method_types`` in any form
+is refused (``payment_method_types_no_longer_supported``), and a confirmed create needs
+``automatic_payment_methods[allow_redirects]=never`` or a ``return_url``. ``leak_auth_in_errors`` makes every error message repeat the request's Authorization
 header, the worst case a redaction check has to catch.
 """
 from __future__ import annotations
@@ -22,6 +24,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional
 
 STRIPE_PREFIX = "https://api.stripe.com/"
+#: Stripe's answer to a PaymentIntent create that names payment_method_types (API 2026-09-30 onwards)
+PAYMENT_METHOD_TYPES_REMOVED = ("The `payment_method_types` parameter is no longer supported. Payment methods are now managed from your "
+                                "Dashboard settings.")
 
 
 def charge(cid: str = "ch_TEST123", **over: Any) -> Dict[str, Any]:
@@ -76,10 +81,19 @@ class FakeStripeState:
         return r
 
     @staticmethod
-    def _err(status: int, etype: str, msg: str) -> tuple:
-        return status, {"error": {"type": etype, "message": msg}}
+    def _err(status: int, etype: str, msg: str, *, code: str = "", param: str = "") -> tuple:
+        err = {"type": etype, "message": msg}
+        err.update({k: v for k, v in (("code", code), ("param", param)) if v})
+        return status, {"error": err}
 
     def _payment_intent(self, form: Dict[str, str]) -> tuple:
+        if any(k == "payment_method_types" or k.startswith("payment_method_types[") for k in form):
+            return self._err(400, "invalid_request_error", PAYMENT_METHOD_TYPES_REMOVED,
+                             code="payment_method_types_no_longer_supported", param="payment_method_types")
+        if form.get("confirm") == "true" and form.get("automatic_payment_methods[allow_redirects]") != "never" and not form.get("return_url"):
+            return self._err(400, "invalid_request_error", "A return_url must be specified because this Payment Intent is configured to "
+                             "automatically accept the payment methods enabled in the Dashboard, some of which may require a full page "
+                             "redirect to succeed.", param="return_url")
         if form.get("payment_method") != "pm_card_visa" or form.get("confirm") != "true":
             return self._err(400, "invalid_request_error", "only a confirmed pm_card_visa payment is modelled")
         amount, currency = int(form.get("amount", "0")), form.get("currency", "")
