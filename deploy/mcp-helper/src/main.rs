@@ -1,11 +1,13 @@
-//! rails-mcp: the rAIls Apps MCP helper. A standard MCP server on stdio (newline-delimited JSON-RPC 2.0) that forwards every message
+//! rails-mcp: the desktop app's MCP helper (rAIls Apps, Agentic Apps). A standard MCP server on stdio (newline-delimited JSON-RPC 2.0) that forwards every message
 //! to the app's MCP Streamable-HTTP endpoint on loopback. It is what Claude Desktop, and any client that starts local MCP servers,
-//! runs to reach the Mac App Store app: it ships inside the app (Contents/MacOS/rails-mcp), runs in its OWN App Sandbox (network
-//! client only: it reads no file, and it does not rely on a sandboxed parent), and needs no Node.js or other runtime.
+//! runs to reach the app. It ships in every desktop build beside the app's server (macOS Contents/MacOS/rails-mcp, Linux
+//! /usr/bin/rails-mcp, Windows rails-mcp.exe in the install folder) and needs no Node.js or other runtime. In the Mac App Store build it
+//! runs in its OWN App Sandbox (network client only: it reads no file, and it does not rely on a sandboxed parent).
 //!
 //! It adds no authority and keeps no state:
 //!   * the token comes from the environment (RAILS_TOKEN, put in the client's settings when the person connected the agent in the
-//!     app); it is never printed or logged;
+//!     app), or, where the app keeps it in a private file (every build but the Mac App Store one), from that file (RAILS_TOKEN_FILE,
+//!     read once at start); it is never printed or logged;
 //!   * the app listens for agents on a stable loopback port (the first free of 47615, 47616, 47617: agentic_os/local_agents.py
 //!     AGENT_PORTS). Before the token is sent anywhere, the port must prove it is the app that issued it:
 //!     GET /api/agent-gateway/hello?kid=<first 16 hex of sha256(token)>&nonce=<random> is answered with
@@ -121,8 +123,27 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 
 fn nonce() -> Option<String> {
     let mut buf = [0u8; 24];
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)).ok()?;
+    os_random(&mut buf)?;
     Some(hex(&buf))
+}
+
+/// The operating system's random numbers: /dev/urandom on macOS and Linux.
+#[cfg(not(windows))]
+fn os_random(buf: &mut [u8]) -> Option<()> {
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(buf)).ok()
+}
+
+/// The operating system's random numbers on Windows: RtlGenRandom (advapi32 SystemFunction036), which needs no crate.
+#[cfg(windows)]
+fn os_random(buf: &mut [u8]) -> Option<()> {
+    #[link(name = "advapi32")]
+    extern "system" {
+        #[link_name = "SystemFunction036"]
+        fn rtl_gen_random(buffer: *mut u8, length: u32) -> u8;
+    }
+    let len = u32::try_from(buf.len()).ok()?;
+    // SAFETY: the buffer is valid for `len` bytes and RtlGenRandom writes at most that many.
+    (unsafe { rtl_gen_random(buf.as_mut_ptr(), len) } != 0).then_some(())
 }
 
 // ── a minimal reader of the top level of one JSON object (the id, the method, a string field) ─────────────────────────
@@ -462,7 +483,7 @@ impl Helper {
         let kid = &hex(&key)[..16];
         let mut answered = false;
         for &port in &self.ports {
-            let Some(n) = nonce() else { return Err("no random numbers are available on this Mac".into()) };
+            let Some(n) = nonce() else { return Err("no random numbers are available on this computer".into()) };
             let path = format!("{HELLO_PATH}?kid={kid}&nonce={n}");
             let mut conn = match Conn::open(port) {
                 Ok(c) => c,
@@ -490,11 +511,11 @@ impl Helper {
             }
         }
         Err(if answered {
-            "the rAIls Apps app on this Mac does not know this agent: it was disconnected, or its permissions ended. Connect it again in \
+            "the app on this computer does not know this agent: it was disconnected, or its permissions ended. Connect it again in \
              the app (Agents, Connect) and put the new settings in this client"
                 .into()
         } else {
-            "the rAIls Apps app is not running on this Mac: open it, then try again".into()
+            "the app is not running on this computer: open it, then try again".into()
         })
     }
 
@@ -508,12 +529,12 @@ impl Helper {
                 let text = String::from_utf8_lossy(&r.body).replace(['\r', '\n'], "");
                 Ok(Some(text))
             }
-            Ok(r) if r.status == 401 || r.status == 403 => Err("the rAIls Apps app refused this agent: it was disconnected, or its \
+            Ok(r) if r.status == 401 || r.status == 403 => Err("the app refused this agent: it was disconnected, or its \
                 permissions ended. Connect it again in the app (Agents, Connect)"
                 .into()),
-            Ok(r) => Err(format!("the rAIls Apps app answered HTTP {}", r.status)),
-            Err(HttpError::Unreachable) => Err("the rAIls Apps app stopped: open it, then try again".into()),
-            Err(HttpError::Broken(why)) => Err(format!("the connection to the rAIls Apps app failed ({why})")),
+            Ok(r) => Err(format!("the app answered HTTP {}", r.status)),
+            Err(HttpError::Unreachable) => Err("the app stopped: open it, then try again".into()),
+            Err(HttpError::Broken(why)) => Err(format!("the connection to the app failed ({why})")),
         }
     }
 }
@@ -524,7 +545,7 @@ fn local_initialize(id: &str, line: &str) -> String {
     format!(
         "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"protocolVersion\":\"{version}\",\"capabilities\":{{\"tools\":{{\"listChanged\":false}}}},\
          \"serverInfo\":{{\"name\":\"rails-mcp\",\"version\":\"{VERSION}\"}},\"instructions\":{}}}}}",
-        json_string("The rAIls Apps app is not reachable right now. Open it on this Mac; its tools then appear here.")
+        json_string("The app is not reachable right now. Open it on this computer; its tools then appear here.")
     )
 }
 
@@ -542,14 +563,30 @@ fn ports_from_env() -> Vec<u16> {
     }
 }
 
+/// The token: RAILS_TOKEN when it is set, else the first line of the file RAILS_TOKEN_FILE names (at most 4 KiB read). Empty when neither
+/// gives one; the caller then says so.
+fn token_from_env(token: Option<String>, file: Option<std::ffi::OsString>) -> String {
+    let t = token.unwrap_or_default().trim().to_string();
+    if !t.is_empty() {
+        return t;
+    }
+    let Some(path) = file.filter(|p| !p.is_empty()) else { return String::new() };
+    let Ok(f) = std::fs::File::open(path) else { return String::new() };
+    let mut buf = String::new();
+    if f.take(4096).read_to_string(&mut buf).is_err() {
+        return String::new();
+    }
+    buf.lines().next().unwrap_or("").trim().to_string()
+}
+
 fn main() {
-    let token = std::env::var("RAILS_TOKEN").unwrap_or_default().trim().to_string();
+    let token = token_from_env(std::env::var("RAILS_TOKEN").ok(), std::env::var_os("RAILS_TOKEN_FILE"));
     let timeout_ms = std::env::var("RAILS_TIMEOUT_MS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(120_000).clamp(1_000, 600_000);
     let helper = Helper { token, ports: ports_from_env(), timeout: Duration::from_millis(timeout_ms) };
     let token_problem = if helper.token.is_empty() {
-        Some("RAILS_TOKEN is not set: connect this agent in the rAIls Apps app (Agents, Connect) and paste the settings it shows")
+        Some("RAILS_TOKEN is not set (nor a readable RAILS_TOKEN_FILE): connect this agent in the app (Agents, Connect) and paste the settings it shows")
     } else if !helper.token.starts_with(TOKEN_PREFIX) || helper.token.len() > 200 || helper.token.chars().any(|c| !c.is_ascii_graphic()) {
-        Some("RAILS_TOKEN is not a token the rAIls Apps app issued: connect this agent again in the app and paste the settings it shows")
+        Some("RAILS_TOKEN is not a token the app issued: connect this agent again in the app and paste the settings it shows")
     } else {
         None
     };
@@ -596,6 +633,20 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_token_comes_from_the_environment_or_from_the_file_it_names() {
+        let dir = std::env::temp_dir().join(format!("rails-mcp-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("agent.token");
+        std::fs::write(&f, "rla_fromfile\n").unwrap();
+        assert_eq!(token_from_env(Some(" rla_env ".into()), Some(f.clone().into_os_string())), "rla_env");
+        assert_eq!(token_from_env(None, Some(f.clone().into_os_string())), "rla_fromfile");
+        assert_eq!(token_from_env(Some("".into()), Some(f.clone().into_os_string())), "rla_fromfile");
+        assert_eq!(token_from_env(None, Some(dir.join("missing").into_os_string())), "");
+        assert_eq!(token_from_env(None, None), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn sha256_and_hmac_match_the_published_vectors() {
