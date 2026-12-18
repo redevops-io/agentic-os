@@ -78,8 +78,9 @@ class Shop:
             self.envelopes, ledger, path = MemoryEnvelopeStore(), MemoryLedger(), ":memory:"
         self.guard = AuthorityGuard(self.envelopes, ledger, clock=lambda: NOW)
         self.service = DelegationService(path, self.envelopes, clock=lambda: NOW, ledger=ledger, roles=roles).install()
+        self.t = NOW                                                            # the business keys' clock; a test moves it on
         self.keys = BusinessKeys(self.guard, seal_verifier=seal, person_verifier=person_verifier_from_roles(PersonRolePort(roles)),
-                                 evidence_verifier=evidence, clock=lambda: NOW)
+                                 evidence_verifier=evidence, clock=lambda: self.t)
         self.sent = []
         self.handler = handler or self._submit
         reg = CapabilityRegistry()
@@ -633,6 +634,9 @@ def test_new1_a_process_that_dies_inside_the_handler_leaves_an_action_only_evide
     with pytest.raises(BusinessKeyError, match="outcome_unknown"):
         _resolve(s, "withdrawn", decided_by="workflow:claims", seal=seal_for(lease, "withdrawn"))
     assert s.submit(s.retailer_agent(), "r-1").decision.reason == f"authority:{DUPLICATE}" and s.sent == []
+    with pytest.raises(BusinessKeyError, match="handler_may_be_running"):     # R-1: not before the handler deadline
+        _reconcile(s, "prov-ref-absent")
+    s.t = NOW + s.keys.handler_deadline_s
     assert _reconcile(s, "prov-ref-absent") == "released"
     assert s.submit(s.retailer_agent(), "r-2").ok and len(s.sent) == 1
 
@@ -641,6 +645,7 @@ def test_new1_a_crashed_action_shown_applied_is_opened_not_released():
     s = Shop()
     lease, _ = s.keys.claim("shop-1", SUBMIT, _digest(), request_id="q-1", subject="agent:retailer-bot")
     assert s.keys.dispatch(lease)                                               # dispatched, and the process "died" here
+    s.t = NOW + s.keys.handler_deadline_s                                       # R-1: past the handler deadline
     assert _reconcile(s, "prov-ref-applied") == "open"
     assert s.open_lease() == lease
     assert _resolve(s, "denied") == "released"
@@ -707,8 +712,11 @@ def test_new2_without_an_atomic_ledger_nothing_is_reconciled_or_resolved(monkeyp
     s = _failing_shop()
     s.submit(s.customer_agent(), "k-1")
     monkeypatch.delattr(type(s.guard.ledger), "lease_annotate_if")
+    monkeypatch.delattr(type(s.guard.ledger), "lease_transition_if")
     with pytest.raises(BusinessKeyError, match="reconcile_conflict"):
         _reconcile(s, "prov-ref-absent")
+    with pytest.raises(BusinessKeyError, match="reconcile_conflict"):
+        _reconcile(s, "prov-ref-applied")
     assert s.states() == ["unknown"]
 
 
@@ -803,6 +811,7 @@ def test_new2_a_reconciliation_that_races_the_handlers_answer_is_refused():
     box["t"] = threading.Thread(target=lambda: s.submit(s.customer_agent(), "k-1"))
     box["t"].start()
     assert entered.wait(20)
+    s.t = NOW + s.keys.handler_deadline_s                                       # a handler past its deadline (R-1), still answering
     with pytest.raises(BusinessKeyError, match="reconcile_conflict"):
         _reconcile(s, "prov-ref-absent")
     assert s.states() == ["dispatched"] and s.open_lease()

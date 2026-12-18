@@ -164,6 +164,12 @@ def _over(after_settled: bool) -> "tuple[str, ...]":
 _INDEXED = ("idempotency_key", "request_id")
 
 
+def _transition_target(to: str) -> None:
+    """A compare-and-set transition goes to dispatched, unknown or released; settling (with actual amounts) has its own door."""
+    if to not in (Lease.DISPATCHED.value, Lease.UNKNOWN.value, Lease.RELEASED.value):
+        raise ValueError(f"a conditional transition cannot go to {to!r}")
+
+
 def _meta_field(name: str) -> str:
     return f"CASE WHEN json_valid(meta) THEN json_extract(meta, '$.{name}') END"
 
@@ -389,6 +395,9 @@ class UsageLedger(Protocol):
     def lease_annotate(self, lease_id: str, **fields: Any) -> bool: ...        # merge identity/evidence fields into the record
     def lease_annotate_if(self, lease_id: str, states: "tuple[str, ...]", absent: "tuple[str, ...]", **fields: Any) -> bool: ...
     # compare-and-set, atomically: merge ``fields`` only while the lease is in one of ``states`` and its record holds none of ``absent``
+    def lease_transition_if(self, lease_id: str, states: "tuple[str, ...]", absent: "tuple[str, ...]", to: str, **fields: Any) -> bool: ...
+    # the same compare-and-set, and in the SAME transaction the lease moves to ``to`` (dispatched, unknown or released; released returns
+    # its counters). False, nothing written, when the state or a field does not match
     def lease_get(self, lease_id: str) -> dict | None: ...                    # the full durable record
     def lease_state(self, lease_id: str) -> str | None: ...
     def lease_dispatched(self, lease_id: str) -> bool: ...
@@ -507,6 +516,18 @@ class MemoryLedger:
             if row is None or row["state"] not in states or any(k in row["meta"] for k in absent):
                 return False
             row["meta"].update({k: v for k, v in fields.items() if v is not None})
+            return True
+
+    def lease_transition_if(self, lease_id, states, absent, to, **fields):
+        _transition_target(to)
+        with self._lock:
+            row = self._leases().get(lease_id)
+            if row is None or row["state"] not in states or any(k in row["meta"] for k in absent):
+                return False
+            if to == Lease.RELEASED.value:
+                self._give_back(row)
+            row["meta"].update({k: v for k, v in fields.items() if v is not None})
+            row["state"], row["updated"] = to, time.time()
             return True
 
     def lease_get(self, lease_id):
@@ -767,6 +788,29 @@ class SqliteLedger:
                 return False
             meta.update({k: v for k, v in fields.items() if v is not None})
             c.execute("UPDATE leases SET meta=? WHERE lease_id=?", (json.dumps(meta, sort_keys=True, default=str), lease_id))
+            return True
+        return self._tx(go)
+
+    def lease_transition_if(self, lease_id, states, absent, to, **fields):
+        _transition_target(to)
+
+        def go(c):
+            row = c.execute("SELECT k, deltas, state, rate_name, rate_ts, meta FROM leases WHERE lease_id=?", (lease_id,)).fetchone()
+            if row is None or row[2] not in states:
+                return False
+            k, deltas, _, rname, rts, raw = row
+            meta = json.loads(raw or "{}")
+            if any(f in meta for f in absent):
+                return False
+            if to == Lease.RELEASED.value:
+                for n, v in json.loads(deltas).items():
+                    c.execute("UPDATE usage SET v=MAX(0, v-?) WHERE k=? AND name=?", (v, k, n))
+                if rname:
+                    c.execute("DELETE FROM hits WHERE rowid IN (SELECT rowid FROM hits WHERE k=? AND name=? AND ts=? LIMIT 1)",
+                              (k, rname, rts))
+            meta.update({f: v for f, v in fields.items() if v is not None})
+            c.execute("UPDATE leases SET state=?, updated=?, meta=? WHERE lease_id=?",
+                      (to, time.time(), json.dumps(meta, sort_keys=True, default=str), lease_id))
             return True
         return self._tx(go)
 
@@ -1709,6 +1753,13 @@ class AuthorityGuard:
         holds none of the fields in ``absent``. False when the ledger cannot do it atomically (nothing is written)."""
         fn = getattr(self.ledger, "lease_annotate_if", None)
         return bool(lease_id) and callable(fn) and bool(fn(lease_id, tuple(states), tuple(absent), **fields))
+
+    def transition_if(self, lease_id: str, states: "tuple[str, ...]", absent: "tuple[str, ...]", to: str, **fields: Any) -> bool:
+        """Compare-and-set evidence AND a state change in one ledger transaction: while the reservation is in one of ``states`` and its
+        record holds none of ``absent``, add ``fields`` and move it to ``to`` (dispatched, unknown, or released with its counters
+        returned). False when it does not match, or when the ledger cannot do it atomically (nothing is written)."""
+        fn = getattr(self.ledger, "lease_transition_if", None)
+        return bool(lease_id) and callable(fn) and bool(fn(lease_id, tuple(states), tuple(absent), to, **fields))
 
     def lease(self, lease_id: str) -> "dict | None":
         return self.ledger.lease_get(lease_id)
