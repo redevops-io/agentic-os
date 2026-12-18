@@ -772,16 +772,37 @@ class Journey:
     def s_credentials_no_key(self):
         return self._fail_closed_then_recover("none", "none", "no store key")
 
+    #: B's REAL_STORE_CHECKS.md, by number, that each platform's gate needs (the KDE and KeePassXC checks 5 and 6 are recommended on Linux)
+    OS_STORE_CHECKS = {"macos-dmg": ["1.1", "1.2", "1.3", "1.4", "10.1"], "macos-store": ["2.1", "10.1"],
+                       "linux-deb": ["4.1", "4.2", "4.3", "4.4", "7.1", "7.2", "9.1", "9.2", "10.1"],
+                       "linux-snap": ["8.1", "8.2", "8.3", "9.1", "9.2", "10.1"],
+                       "windows-msi": ["3.1", "3.2", "3.3", "3.4", "10.1"], "windows-nsis": ["3.1", "3.2", "3.3", "3.4", "10.1"]}
+
     def s_os_store(self):
-        """The launcher's own half: the key in the OS store. It runs the real launcher, so it needs a system whose store may be
-        touched: a scratch macOS user or VM (never the owner's login keychain), a GNOME desktop with Secret Service, the strict snap
-        (key-file), the Windows signing VM. This harness does not open an OS store; the steps are B's REAL_STORE_CHECKS.md."""
-        allowed = os.environ.get("JOURNEY_OS_STORE_SCRATCH", "")
-        if allowed != "1":
-            raise StepFailed("not run here: the OS credential store may only be exercised on a scratch user or VM "
-                             "(set JOURNEY_OS_STORE_SCRATCH=1 there); steps: integrated-suite B/REAL_STORE_CHECKS.md")
-        raise StepFailed("the launcher-driven OS store checks are not automated yet: run REAL_STORE_CHECKS.md by hand on this scratch "
-                         "system and record the result")
+        """The launcher's own half: the key in the OS store, B's REAL_STORE_CHECKS.md. It drives the real launcher window and the OS
+        store (Keychain Access, Seahorse, Credential Manager), so it is done on a scratch user or VM and recorded there; this step
+        judges that record: ``--os-store-record FILE`` = {"system": ..., "build": ..., "checks": {"1.1": {"pass": true,
+        "evidence": [paths]}, ...}}. It never opens an OS store itself, and never on a person's own account."""
+        need = self.OS_STORE_CHECKS.get(self.a.platform, ["10.1"])
+        if not self.a.os_store_record:
+            where = ("this is marked a scratch system (JOURNEY_OS_STORE_SCRATCH=1): do REAL_STORE_CHECKS.md here and pass the record "
+                     "with --os-store-record" if os.environ.get("JOURNEY_OS_STORE_SCRATCH") == "1"
+                     else "not run here: the OS credential store is checked only on a scratch user or VM, never a person's own account")
+            raise StepFailed(f"{where}; needed for {self.a.platform}: checks {', '.join(need)} of integrated-suite B/REAL_STORE_CHECKS.md")
+        rec = json.loads(Path(self.a.os_store_record).read_text(encoding="utf-8"))
+        checks = rec.get("checks") or {}
+        missing = [c for c in need if c not in checks]
+        failed = [c for c in need if c in checks and checks[c].get("pass") is not True]
+        no_ev = [c for c in need if c in checks and checks[c].get("pass") is True and not checks[c].get("evidence")]
+        ev = {"record": str(self.a.os_store_record), "system": rec.get("system"), "build": rec.get("build"), "needed": need,
+              "checks": {c: checks.get(c) for c in need}}
+        if not str(rec.get("system") or "").strip() or "scratch" not in str(rec.get("system")).lower() and "vm" not in str(rec.get("system")).lower():
+            raise StepFailed("the record does not say it was made on a scratch user or VM", ev)
+        bad = ([f"not recorded: {', '.join(missing)}"] if missing else []) + ([f"failed: {', '.join(failed)}"] if failed else []) + \
+              ([f"passed without evidence: {', '.join(no_ev)}"] if no_ev else [])
+        if bad:
+            raise StepFailed("REAL_STORE_CHECKS.md " + "; ".join(bad), ev)
+        return f"REAL_STORE_CHECKS.md {', '.join(need)} passed on {rec.get('system')} ({rec.get('build')})", ev
 
     def s_uninstall(self):
         run = self.ctx.get("run")
@@ -935,6 +956,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--suite-cmd", default="", help="the bootstrap command, if not the one deploy/apps provides ({project}, {state}, {profile} are filled in)")
     ap.add_argument("--suite-manifest", default="", help="use a suite someone else started (its manifest); this run neither starts nor removes it")
     ap.add_argument("--suite-timeout", type=int, default=3600)
+    ap.add_argument("--os-store-record", default="", help="the record of B's REAL_STORE_CHECKS.md made on a scratch user or VM (JSON), judged by os-store")
     ap.add_argument("--suite-build", action="store_true", help="build the suite images from this checkout (suite.sh --build) instead of pulling them")
     ap.add_argument("--keep-suite", action="store_true", help="leave this run's suite project running at the end (the cleanup step then fails)")
     ap.add_argument("--browser", default="chromium", choices=("chromium", "webkit", "firefox"))

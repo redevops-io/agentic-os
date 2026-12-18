@@ -126,16 +126,26 @@ tether. The journey checks the sidecar's half on every platform:
   is orphaned.
 - `credentials-no-key`: the same, with no store key at all (the OS store is locked or refused).
 
-`os-store` is the launcher's half: the real launcher with the OS store (Keychain on the notarized DMG and the Store build, Secret
-Service on GNOME, the key file in the strict snap, Credential Manager on Windows). That step drives an OS store, so it runs only where
-`JOURNEY_OS_STORE_SCRATCH=1` says the system is a scratch user or VM. Elsewhere it fails as "not run here". It must never run in a
-person's own login keychain. The steps are in workstream B's `REAL_STORE_CHECKS.md`:
+`os-store` is the launcher's half: the real launcher with the OS store. That is the Keychain on the notarized DMG and the Store build,
+Secret Service on GNOME, the key file in the strict snap, and Credential Manager on Windows. The checks are workstream B's
+`REAL_STORE_CHECKS.md`. They drive the launcher window and the OS store's own tools, so they are done by hand on a scratch user or VM,
+never on a person's own account, and recorded as JSON:
 
-1. start;
-2. save a model key and an app key;
-3. quit and restart;
-4. read both back;
-5. repeat with the store locked or denied. The app must fail closed with a clear message, create no new key, and orphan nothing.
+```json
+{"system": "scratch macOS user on ...", "build": "...", "checks": {"1.1": {"pass": true, "evidence": ["shot.png", "ls.txt"]}}}
+```
+
+`--os-store-record FILE` passes the record to the journey, and the step checks that every check the platform needs passed with evidence:
+
+| platform | checks |
+|---|---|
+| macos-dmg | 1.1-1.4, 10.1 |
+| macos-store | 2.1, 10.1 |
+| linux-deb | 4.1-4.4, 7.1, 7.2, 9.1, 9.2, 10.1 (5 and 6, KDE and KeePassXC, are recommended) |
+| linux-snap | 8.1-8.3, 9.1, 9.2, 10.1 |
+| windows | 3.1-3.4, 10.1 |
+
+Without a record, the step fails as "not run here".
 
 ## The result
 
