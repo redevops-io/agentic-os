@@ -37,7 +37,7 @@ and the name `AGENTIC_OS_DISTRIBUTION` (the definitions in `agentic_os/distribut
 | `agentic_os/content/clients.py` | 2 | privacy | The VibeXGen client has no built-in base address in the Store build; the person names `VIBEXGEN_BASE_URL` | Data Not Collected; the client is the same once named |
 | `agentic_os/dashboards/sources.py` | 1 | mechanics | The local-files remedy adds "First allow the folder in the app's own window, under Folders" | The sandbox: a Store app reads only folders the person granted in a system panel |
 | `agentic_os/desktop_sources.py` | 3 | mechanics / naming | The "not allowed to read this folder" reply names the Store window and its Folders view | The sandbox's folder grants; the Store name |
-| `agentic_os/local_agents.py` | 2 | mechanics | The Store build listens for agents on fixed ports, writes no token file and shows the client settings once (with the token) | The sandbox: no other app may read the Store app's container, so a token file path is useless to a client; the default build keeps its token file and discovery file. Connecting, the grants and what an agent can do are the same |
+| `agentic_os/local_agents.py` | 1 | mechanics | Where an agent's token is kept. The Store build writes no token file and shows the client settings once, with the token in them. Every other build writes the token to a private file that the helper reads (`RAILS_TOKEN_FILE`), so no secret is printed, and offers the Node.js bridge as a last alternative. Every build listens on the same stable agent ports and hands out the bundled helper `rails-mcp` | The sandbox: no other app may read the Store app's container, so a token file would be useless to a client there. Connecting, the helper, the grants and what an agent can do are the same |
 | `agentic_os/local_capability.py` | 1 | naming | The local service names the Store app | Guideline 2.3.8 |
 | `agentic_os/local_capability_ui.py` | 1 | naming / mechanics | The sign-in panel names the Store window, and does not offer "Running the server yourself?" (`STORE_BUILD`) | The Store app's server is started only by its own window (the sandboxed sidecar has no command line of its own); audit TF-10 |
 | `agentic_os/local_capability_shim.js` | 2 | mechanics | `STORE_BUILD` (set by `local_capability_ui.shim_source`) hides the developer path on the sign-in panel | The Store app's server is started only by its own window; audit TF-10 |
@@ -62,12 +62,14 @@ and the name `AGENTIC_OS_DISTRIBUTION` (the definitions in `agentic_os/distribut
 |---|---|---|
 | `deploy/launcher/src-tauri/tauri.mas.conf.json`, `capabilities-mas/`, `packaging/stores/macos-mas/` | The Store bundle identifier, product name, entitlements, sandbox capability, Info.plist additions | mechanics / naming |
 | `packaging/redevops-sidecar.spec` (`SIDECAR_FLAVOUR=mas`) | The Store sidecar is a onedir bundle with the runtime hook above | mechanics |
+| `deploy/launcher/src-tauri/tauri.mas.conf.json` (`externalBin`), `packaging/macos/build-mas.sh` | Every desktop build ships the MCP helper `rails-mcp` beside the sidecar (`tauri.conf.json` `externalBin`, staged by `packaging/stage-sidecar.sh`). The Store build installs its own copy with its own App Sandbox and Info.plist instead of the bundler's | mechanics |
 | redevops-projects `src/data/appIdentity.ts`, `src/views/Sources.tsx`, `src/views/ContextPlaces.tsx` (`appIdentity.store`, `folders.store`) | The Folders wording: "reads only folders you allowed in the rAIls Apps window, under Folders" against "You confirm each time you start the app" | mechanics |
 
 ### Removed by this change
 
 | Was | Now |
 |---|---|
+| `agentic_os/local_agents.py`: only the Store build listened on the stable agent ports and shipped the helper; the DMG, deb and Windows builds told a client to start `node`, which a fresh computer does not have | Every desktop build ships `rails-mcp`, listens on the agent ports and hands out the helper (`tests/test_agent_helper_every_build.py`) |
 | `agentic_os/stack_knowledge.py`: the Store build served 5 `STORE_ANSWERS`, the desktop download 51 entries | One set of entries in both editions (`knowledge()` has no branch). Each entry has a part about this app, true in both editions and free of server words, and, where it applies, a part about a server installation or the stack as a whole, after a lead that says so. Entries about installing and running say how each edition does it (`install-editions`) |
 
 ## Connectors: the same list in both editions
@@ -85,7 +87,7 @@ The Sidekick setup answers are written against the screens of this version. Read
 | `credentials` | B: a credential store in every desktop build | The answer says every edition keeps keys encrypted with the master key in the system key store (Keychain, Credential Manager, Secret Service): true only once B lands |
 | `set-up-model` | B: one model setting, the Model view in both builds, TF-7/TF-8 | The window's Model view in both editions; what "Use this model" does (TF-8); which local servers are looked for |
 | `connect-app` | A: the community suite; this repo: the Connect only heading | The Available tab's headings; the list of applications that feed a dashboard |
-| `connect-agent` | B | The client settings in each edition |
+| `connect-agent` | The helper in every build (this change) and B | The client settings in each edition: the Store build shows the token once; the others name the token file |
 | `install-editions` | A: the community suite's start command, and the Apps view of the window | "the app's own window can start the suite" (desktop download) and "its one command in Terminal, which the app's own window shows" (Store) |
 | `run-template` (in `PENDING`, not served) | D: workflow templates launchable from the app | Move it into `STACK_KNOWLEDGE` with D's change and check its words against D's screen |
 | `sidekick-help` | redevops-projects: the setup card on Today and Summary | The card's name and where it is |
