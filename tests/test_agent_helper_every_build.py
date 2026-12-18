@@ -187,10 +187,34 @@ def test_review_f5_the_claude_code_command_is_quoted_for_the_system_it_runs_on(t
     _bundled(tmp_path, monkeypatch)
     monkeypatch.setattr(L.os, "name", "nt")
     assert L._shell_word(r"C:\Program Files\rAIls Apps\rails-mcp.exe") == r'"C:\Program Files\rAIls Apps\rails-mcp.exe"'
-    assert L._shell_word(r"C:\Users\u\AppData\a.token") == r"C:\Users\u\AppData\a.token"
+    assert L._shell_word(r"C:\Users\u\AppData\a.token") == r'"C:\Users\u\AppData\a.token"'      # always quoted: & ( ) ^ stay literal
+    assert L._shell_word(r"C:\R&D\rails-mcp.exe") == r'"C:\R&D\rails-mcp.exe"'
+    assert L._shell_word("C:\\dir\\") == '"C:\\dir\\\\"'                     # a trailing backslash does not escape the closing quote
     monkeypatch.setattr(L.os, "name", "posix")
     assert L._shell_word("/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp") == "'/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp'"
     monkeypatch.undo()
+
+
+@pytest.mark.parametrize("folder", ["Users\\a$b", "Users\\%USERNAME%", "Users\\a`b", "Users\\a!b"])
+def test_review_r_f5_a_windows_path_a_terminal_would_expand_gets_no_command(tmp_path, monkeypatch, default_env, folder):
+    # cmd.exe expands %VAR% and PowerShell $var inside double quotes: no quoting keeps them literal, so no command is offered for such
+    # a path, only the JSON settings (which no shell reads), and a note says why
+    h = _bundled(tmp_path, monkeypatch)
+    monkeypatch.setattr(L, "_windows_terminal", lambda: True)                       # not os.name: pathlib reads it too
+    for word in (f"C:\\{folder}\\rails-mcp.exe", f"C:\\{folder}\\a.token"):
+        with pytest.raises(L.NotShellSafe):
+            L._shell_word(word)
+    token_file = f"C:\\{folder}\\agents\\tokens\\a.token"
+    monkeypatch.setattr(L, "stable_helper", lambda found, agents, env=None: found)
+    out = L.file_client_setup(token_file, {}, {"command": "node", "args": [], "env": {}}, client="claude-code", env=default_env)
+    assert "claude-code" not in [s["client"] for s in out["setup"]] and out["setup"][0]["client"] == "claude-desktop"
+    assert len(out["notes"]) == 1 and "No Claude Code command is offered" in out["notes"][0] and ".mcp.json" in out["notes"][0]
+    assert json.loads(out["setup"][0]["text"])["mcpServers"]["rails"]["env"]["RAILS_TOKEN_FILE"] == token_file   # the JSON entry stays
+    # the helper path itself with a $ in it: the same
+    monkeypatch.setattr(L, "helper_path", lambda env=None: Path(f"C:\\{folder}\\rails-mcp.exe"))
+    out = L.store_client_setup("rla_" + "t" * 43, {"running": False}, env=default_env)
+    assert "claude-code" not in [s["client"] for s in out["setup"]] and any("No Claude Code command" in n for n in out["notes"])
+    assert "claude-desktop" in [s["client"] for s in out["setup"]] and h.exists()
 
 
 def test_every_desktop_build_bundles_the_helper():

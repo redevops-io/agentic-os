@@ -125,7 +125,7 @@ def test_connecting_in_the_store_build_shows_the_token_once_with_settings_per_cl
     assert token.startswith("rla_") and out["token_shown_once"] is True and out["token_file"] == ""
     assert not (store_app["dir"] / "tokens" / f"{out['agent']['id']}.token").exists()                # nothing another app would have to read
     assert token not in (store_app["dir"] / "agents.json").read_text()                              # only its hash is kept
-    assert out["mcp_server"] == {"command": str(Path("/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp")), "args": [], "env": {"RAILS_TOKEN": token}}
+    assert out["mcp_server"] == {"command": str(Path("/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp")), "args": [], "env": {"RAILS_TOKEN": token, "RAILS_TOKEN_FILE": ""}}
     assert out["mcp_http"] == {"url": store_app["mcp"], "headers": {"Authorization": f"Bearer {token}"}}
     clients = [s["client"] for s in out["setup"]]
     assert clients == ["claude-desktop", "claude-code", "cursor", "gemini-cli", "generic", "http"]       # the web address last
@@ -134,10 +134,11 @@ def test_connecting_in_the_store_build_shows_the_token_once_with_settings_per_cl
     helper = str(Path("/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp"))
     code = next(s for s in out["setup"] if s["client"] == "claude-code")
     quoted = f'"{helper}"' if os.name == "nt" else f"'{helper}'"                                   # quoted for the shell of the system it runs on
-    assert code["text"] == f"claude mcp add --transport stdio --env RAILS_TOKEN={token} rails -- {quoted}"
+    tok = f'"{token}"' if os.name == "nt" else token                                              # shlex leaves a token unquoted
+    assert code["text"] == f"claude mcp add --transport stdio --env RAILS_TOKEN={tok} --env RAILS_TOKEN_FILE= rails -- {quoted}"
     for c in ("claude-desktop", "cursor", "gemini-cli", "generic"):
         entry = json.loads(next(s for s in out["setup"] if s["client"] == c)["text"])
-        assert entry == {"mcpServers": {"rails": {"command": helper, "args": [], "env": {"RAILS_TOKEN": token}}}}, c
+        assert entry == {"mcpServers": {"rails": {"command": helper, "args": [], "env": {"RAILS_TOKEN": token, "RAILS_TOKEN_FILE": ""}}}}, c
     web = out["setup"][-1]
     assert web["title"].startswith("Advanced") and "any program on this Mac that takes the port first receives the token" in web["where"]
     assert json.loads(web["text"]) == {"mcpServers": {"rails": out["mcp_http"]}} and out["setup_notes"] == []
@@ -479,6 +480,25 @@ def test_review_f9_a_line_that_is_not_utf8_gets_a_parse_error_and_the_session_go
     replies = [json.loads(line) for line in r.stdout.decode().splitlines() if line.strip()]
     assert replies[0] == {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error: the request is not UTF-8 text"}}
     assert replies[1]["id"] == 1 and "result" in replies[1], replies
+
+
+def test_review_r_f4_the_store_settings_empty_an_inherited_token_file(helper, tmp_path, monkeypatch):
+    # the Store settings carry RAILS_TOKEN and RAILS_TOKEN_FILE="" (store_client_setup); a client lays them over its own environment,
+    # so a RAILS_TOKEN_FILE the client inherited is emptied, and the token the Store settings carry is the one the helper uses
+    monkeypatch.setattr(L, "helper_path", lambda: Path(helper))
+    inherited = tmp_path / "inherited.token"
+    inherited.write_text("not-an-app-token\n")
+    token = "rla_" + "s" * 43
+    settings = L.store_client_setup(token, {"running": False}, env={})
+    assert settings["mcp_server"]["env"] == {"RAILS_TOKEN": token, "RAILS_TOKEN_FILE": ""}
+    free = _free_port()
+    msgs = [INIT, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}]
+    client_env = {"RAILS_TOKEN_FILE": str(inherited), "RAILS_AGENT_PORTS": str(free)}
+    replies, err = _run_helper(helper, {**client_env, **settings["mcp_server"]["env"]}, msgs)
+    assert replies[1]["error"]["code"] == -32002 and "not running" in replies[1]["error"]["message"], (replies, err)   # the settings' token
+    # without the empty RAILS_TOKEN_FILE in the settings, the inherited file would have won over the Store's token
+    replies, err = _run_helper(helper, {**client_env, "RAILS_TOKEN": token}, msgs)
+    assert "not a token the app issued" in err and replies[1]["error"]["code"] == -32002
 
 
 def test_review_f4_the_token_file_wins_over_an_inherited_rails_token(helper, tmp_path):

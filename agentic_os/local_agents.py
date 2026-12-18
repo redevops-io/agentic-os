@@ -726,13 +726,46 @@ def _copy_helper(helper: Path, agents_dir: "str | Path") -> Path:
     return dest
 
 
+#: what a Windows terminal expands inside double quotes: %VAR% (cmd.exe), $var and `x (PowerShell), !VAR! (cmd.exe with delayed
+#: expansion); and the quote itself. No quoting keeps all of them literal in both shells, so a word holding one is refused (review R-F5).
+WINDOWS_EXPANDS = frozenset('%$`!"')
+
+
+class NotShellSafe(ValueError):
+    """A word that no quoting keeps literal in the terminal it would be pasted into (a Windows path with % or $ in it)."""
+
+
+def _windows_terminal() -> bool:
+    """Whether the command is pasted into a Windows terminal (cmd.exe or PowerShell): the system the app runs on."""
+    return os.name == "nt"
+
+
 def _shell_word(s: str) -> str:
-    """One argument of a command line the person pastes into a terminal: POSIX quoting, or cmd.exe/PowerShell double quotes on Windows
-    (cmd.exe keeps single quotes as part of the argument; review F5)."""
-    if os.name == "nt":
-        import subprocess  # noqa: PLC0415
-        return subprocess.list2cmdline([s])
+    """One argument of a command line the person pastes into a terminal: POSIX single quotes, or on Windows double quotes, which
+    cmd.exe and PowerShell both keep spaces, &, |, <, >, ^, ( and ) literal in (cmd.exe keeps single quotes as part of the argument;
+    review F5). On Windows a word with a character either shell still expands inside double quotes (``WINDOWS_EXPANDS``) raises
+    ``NotShellSafe``: the caller then offers no command, only the JSON settings, which no shell reads."""
+    if _windows_terminal():
+        bad = sorted(set(s) & WINDOWS_EXPANDS)
+        if bad:
+            raise NotShellSafe(" ".join(bad))
+        # a backslash run before the closing quote is doubled, or the command-line parser reads the last one as escaping the quote
+        tail = len(s) - len(s.rstrip("\\"))
+        return '"' + s + "\\" * tail + '"'
     return shlex.quote(s)
+
+
+def _claude_code_entry(env_words: List[Tuple[str, str]], helper: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """The Claude Code command (``claude mcp add``), or, when a word of it cannot be quoted for this system's terminal, no command and
+    the note that says why and what to use instead."""
+    try:
+        envs = " ".join(f"--env {k}={_shell_word(v) if v else ''}" for k, v in env_words)
+        text = f"claude mcp add --transport stdio {envs} rails -- {_shell_word(helper)}"
+    except NotShellSafe as e:
+        return None, (f"No Claude Code command is offered: a path in it holds a character a Windows terminal expands even inside "
+                      f"quotes ({e}). Use the JSON settings instead: Claude Code reads the same mcpServers entry from a .mcp.json "
+                      "file in the project folder.")
+    return {"title": "Claude Code", "kind": "command", "where": "Run this once in a terminal.", "text": text}, None
 
 
 #: the clients the setup is written for, in the order they are offered; the one the person picked comes first
@@ -757,18 +790,22 @@ def store_client_setup(token: str, gateway: Dict[str, Any], *, client: str = "",
     """
     helper = helper_path()
     url = str(gateway.get("mcp_url") or "")                  # the running app's own published address, never a guessed port
-    stdio = {"command": str(helper), "args": [], "env": {"RAILS_TOKEN": token}} if helper is not None else None
+    # RAILS_TOKEN_FILE is set, and empty, on purpose: a client passes its own environment to the servers it starts, and a file the
+    # helper would prefer to the token (main.rs token_from_env) must not come from there in the Store build; "" counts as unset (R-F4)
+    stdio = ({"command": str(helper), "args": [], "env": {"RAILS_TOKEN": token, "RAILS_TOKEN_FILE": ""}}
+             if helper is not None else None)
     http = {"url": url, "headers": {"Authorization": f"Bearer {token}"}} if url else None
     entries: Dict[str, Dict[str, Any]] = {}
+    code_note: Optional[str] = None
     if stdio is not None:
         servers = json.dumps({"mcpServers": {"rails": stdio}}, indent=2)
         entries["claude-desktop"] = {"title": "Claude Desktop", "kind": "json",
                                      "where": "Claude Desktop: Settings, Developer, Edit Config (claude_desktop_config.json). "
                                               "Quit and reopen Claude Desktop after saving.",
                                      "text": servers}
-        entries["claude-code"] = {"title": "Claude Code", "kind": "command", "where": "Run this once in a terminal.",
-                                  "text": f"claude mcp add --transport stdio --env RAILS_TOKEN={_shell_word(token)} rails -- "
-                                          f"{_shell_word(str(helper))}"}
+        code, code_note = _claude_code_entry([("RAILS_TOKEN", token), ("RAILS_TOKEN_FILE", "")], str(helper))
+        if code is not None:
+            entries["claude-code"] = code
         entries["cursor"] = {"title": "Cursor", "kind": "json", "where": "Cursor: ~/.cursor/mcp.json (or the project's .cursor/mcp.json).",
                              "text": servers}
         entries["gemini-cli"] = {"title": "Gemini CLI", "kind": "json", "where": "Gemini CLI: ~/.gemini/settings.json.", "text": servers}
@@ -776,7 +813,7 @@ def store_client_setup(token: str, gateway: Dict[str, Any], *, client: str = "",
                               "where": "Any client that starts local MCP servers.", "text": servers}
     order = sorted(entries, key=lambda k: (k != client, SETUP_CLIENTS.index(k)))
     setup = [{"client": k, **entries[k], "advanced": False} for k in order]
-    notes: List[str] = []
+    notes: List[str] = [code_note] if code_note else []
     if http is not None:
         setup.append({"client": "http", "title": "Advanced: web address (only for a client that cannot start a local command)",
                       "kind": "json", "advanced": True, "where": HTTP_RISK, "text": json.dumps({"mcpServers": {"rails": http}}, indent=2)})
@@ -813,20 +850,20 @@ def file_client_setup(token_file: str, gateway: Dict[str, Any], node: Dict[str, 
         "claude-desktop": {"title": "Claude Desktop", "kind": "json",
                            "where": "Claude Desktop: Settings, Developer, Edit Config (claude_desktop_config.json). Quit and reopen Claude "
                                     "Desktop after saving.", "text": servers},
-        "claude-code": {"title": "Claude Code", "kind": "command", "where": "Run this once in a terminal.",
-                        "text": f"claude mcp add --transport stdio --env RAILS_TOKEN_FILE={_shell_word(token_file)} rails -- "
-                                f"{_shell_word(str(helper))}"},
         "cursor": {"title": "Cursor", "kind": "json", "where": "Cursor: ~/.cursor/mcp.json (or the project's .cursor/mcp.json).", "text": servers},
         "gemini-cli": {"title": "Gemini CLI", "kind": "json", "where": "Gemini CLI: ~/.gemini/settings.json.", "text": servers},
         "generic": {"title": "Another MCP client (local command)", "kind": "json", "where": "Any client that starts local MCP servers.",
                     "text": servers},
     }
+    code, code_note = _claude_code_entry([("RAILS_TOKEN_FILE", token_file)], str(helper))
+    if code is not None:
+        entries["claude-code"] = code
     order = sorted(entries, key=lambda k: (k != client, SETUP_CLIENTS.index(k)))
     setup = [{"client": k, **entries[k], "advanced": False} for k in order]
     # last, and not "advanced": the pages fold advanced entries under a heading about the web address, which this is not
     setup.append({"client": "node", "title": "Alternative: the Node.js bridge (needs Node.js)", "kind": "json", "advanced": False,
                   "where": NODE_ALTERNATIVE, "text": json.dumps({"mcpServers": {"rails": node}}, indent=2)})
-    return {"mcp_server": stdio, "setup": setup, "notes": []}
+    return {"mcp_server": stdio, "setup": setup, "notes": [code_note] if code_note else []}
 
 
 def _may_be_connected(name: str, agent_id: str, why: str) -> str:
