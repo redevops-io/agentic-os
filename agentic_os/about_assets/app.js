@@ -159,8 +159,16 @@
   // One block per slot. The text of the record is the FINAL display text (the build tool puts the label of an unverified draft inside
   // it), shown verbatim as text; the visible state tag comes from the record too. Only the state approved-verified gets the "approved"
   // look: anything else (pending, unverified draft, an unknown state) keeps the dashed border and its tag.
+  // The Mac App Store build shows an approved text as plain legal text under a plain heading: the state tag and the slot id are
+  // release-checking aids of the default build, not words for a person reading the Store app's About page. A text that is NOT
+  // approved keeps its tag there too, so a missing approval stays visible (and fails the Store build's checks).
   function slotBlock(id, slot) {
     var approved = slot.state === "approved-verified";
+    if (STORE && approved) {
+      var p = el("div", { "class": "legal-text", "data-slot": id, "data-state": "approved-verified", lang: "en" });
+      p.appendChild(el("span", { "class": "slot-text", text: slot.text }));
+      return p;
+    }
     var draft = slot.state === "unverified-draft";
     var box = el("div", { "class": "slot" + (approved ? " filled" : "") + (draft ? " draft" : ""), "data-slot": id, "data-state": String(slot.state).slice(0, 24) });
     var tag = typeof slot.tag === "string" && slot.tag ? slot.tag : (approved ? "Approved text, signature verified" : "Pending a decision");
@@ -168,8 +176,13 @@
     var t = el("span", { "class": "slot-text", text: slot.text });
     if (approved) { t.setAttribute("lang", "en"); }
     box.appendChild(t);
-    box.appendChild(el("small", { text: "Slot " + id + "." }));
+    if (!STORE) { box.appendChild(el("small", { text: "Slot " + id + "." })); }
     return box;
+  }
+
+  // The heading above a slot: a plain h3 in the Store build, the default build's label otherwise.
+  function slotLabel(id) {
+    return STORE ? el("h3", { "class": "legal-head", text: SLOT_LABELS[id] }) : el("span", { "class": "slot-label", text: SLOT_LABELS[id] });
   }
 
   function renderLegal() {
@@ -179,7 +192,7 @@
     LEGAL_ORDER.forEach(function (id) {
       var s = slots[id];
       if (!s || s.state === "not-applicable") { return; }
-      root.appendChild(el("span", { "class": "slot-label", text: SLOT_LABELS[id] }));
+      root.appendChild(slotLabel(id));
       root.appendChild(slotBlock(id, s));
     });
   }
@@ -192,7 +205,7 @@
     }
     var s = doc.legal.slots["LEGAL.SOURCE_OFFER"];
     if (s && s.state !== "not-applicable") {
-      root.appendChild(el("span", { "class": "slot-label", text: SLOT_LABELS["LEGAL.SOURCE_OFFER"] }));
+      root.appendChild(slotLabel("LEGAL.SOURCE_OFFER"));
       root.appendChild(slotBlock("LEGAL.SOURCE_OFFER", s));
     }
   }

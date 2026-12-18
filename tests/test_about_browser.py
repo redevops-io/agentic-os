@@ -360,6 +360,65 @@ def test_the_store_build_shows_its_own_identity_and_no_release_line_or_candidate
         for word in ("candidate", "r0-prime", "r0prime", "release line", "agentic apps", "preview", "beta", "test build"):
             assert word not in low, (word, shown)
         assert page.inner_text("#source p") == "Source access for this build is not published yet."
+        # no internal slot id anywhere on the Store page (approved texts: see test_the_store_build_shows_approved_legal_text_plainly)
+        assert "Slot LEGAL." not in page.inner_text("body")
+        assert page.locator("#legal small, #source small").count() == 0
+        assert errors == [], errors
+        ctx.close()
+    finally:
+        s.stop()
+
+
+def _store_server(lic):
+    """A server whose page script is the Mac App Store build's (about_ui.store_script with the Store identity)."""
+    from agentic_os import distribution
+    orig_env, orig_ident = os.environ.get(distribution.DISTRIBUTION_ENV), distribution.store_identity
+    os.environ[distribution.DISTRIBUTION_ENV] = "mas"
+    distribution.store_identity = lambda executable=None: dict(STORE_IDENTITY)
+    try:
+        return Server(lic, None)
+    finally:
+        distribution.store_identity = orig_ident
+        if orig_env is None:
+            os.environ.pop(distribution.DISTRIBUTION_ENV, None)
+        else:
+            os.environ[distribution.DISTRIBUTION_ENV] = orig_env
+
+
+@pytest.mark.parametrize("signed", [True, False])
+def test_the_store_build_shows_approved_legal_text_plainly(browser, tmp_path_factory, signed):
+    """UIA-01 (build 3): in the Store build an approved legal text is plain text under a plain h3 heading, with no state tag
+    ("Approved text, signature verified") and no slot id ("Slot LEGAL.NO_WARRANTY."); the text itself is the record's, verbatim.
+    A text that is NOT approved keeps its tag (a missing approval stays visible), still without the slot id."""
+    tmp = tmp_path_factory.mktemp("store-signed" if signed else "store-draft")
+    os.environ.pop("REDEVOPS_DISTRIBUTION_BUILD", None)
+    root, notices = make_root(tmp), make_notices(tmp)
+    decide(root, ["D-LIC-10"])
+    signer = None
+    if signed:
+        signer = Signer(tmp)
+        trust(root, signer)
+    assert run_generate(root, notices) == 0
+    lic = stage_folder(root, notices, tmp / "Licenses")
+    if signer:
+        signer.cleanup()
+    s = _store_server(lic)
+    try:
+        ctx, page, errors, _ = open_page(browser, s.base, bypass_csp=True)
+        ready(page)
+        body = page.inner_text("body")
+        assert "Slot LEGAL." not in body
+        block = page.locator('[data-slot="LEGAL.NO_WARRANTY"]')
+        if signed:
+            assert block.get_attribute("data-state") == "approved-verified"
+            assert block.locator(".slot-tag").count() == 0 and "signature verified" not in body
+            assert block.locator(".slot-text").inner_text().startswith("SYNTHETIC TEST TEXT")
+            assert "Warranty" in page.locator("#legal h3.legal-head").all_inner_texts()
+        else:
+            assert block.get_attribute("data-state") == "unverified-draft"
+            assert "Unverified draft, not an approved text" in block.locator(".slot-tag").inner_text()
+        assert page.locator("#legal small").count() == 0
+        assert axe(page) == []
         assert errors == [], errors
         ctx.close()
     finally:
