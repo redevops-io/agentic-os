@@ -28,7 +28,7 @@ from agentic_os.sealing import (
     SealKeyring, SecretStoreKeyringStorage, Verdict,
 )
 from agentic_os.secrets.stores import (
-    EncryptedFileSecretStore, SecretNotFound, SecretWriteConflict, VaultSecretStore, WindowsSafeFileSecretStore,
+    EncryptedFileSecretStore, SecretNotFoundError, SecretWriteConflictError, VaultSecretStore, WindowsSafeFileSecretStore,
 )
 
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -52,7 +52,7 @@ class Clock:
 
 class FakeStore:
     """An in-memory SecretStore; ``backing`` is shared between instances to model one store across restarts. It reports
-    absence with the typed ``SecretNotFound``."""
+    absence with the typed ``SecretNotFoundError``."""
 
     provider = "fake"
     is_production_grade = True
@@ -68,7 +68,7 @@ class FakeStore:
         try:
             return self.backing[(ref.namespace, ref.path)]
         except KeyError:
-            raise SecretNotFound("secret not found") from None
+            raise SecretNotFoundError("secret not found") from None
 
     def put(self, *, namespace, path, value, classifications=(), metadata=None):
         if self.fail_write is not None:
@@ -78,32 +78,61 @@ class FakeStore:
 
 
 class FakeVault:
-    """A KV v2 transport: 404 for an absent path, versions, ``options.cas`` (400 on a mismatch), like Vault/OpenBao."""
+    """A Vault/OpenBao transport. KV v2 (default): 404 for an absent path, versions, ``options.cas`` (400 on a mismatch;
+    ``cas=0`` refused once any version exists, even a deleted one), soft delete (data 404, metadata kept), and the mount
+    preflight ``sys/internal/ui/mounts``. ``kv=1`` models a KV v1 mount: no versions, ``options`` ignored, an empty write
+    response. ``preflight=False`` models a server or policy that does not answer the preflight."""
 
-    def __init__(self) -> None:
-        self.data: dict = {}
+    def __init__(self, kv: int = 2, preflight: bool = True) -> None:
+        self.kv, self.preflight = kv, preflight
+        self.data: dict = {}             # data url -> (version, value)
+        self.deleted: set = set()        # data urls whose current version is soft-deleted
         self.posts: list = []
+        self.gets: list = []
         self.fail_get: Exception | None = None
+        self.fail_post: Exception | None = None
         self.before_post = None
 
     def __call__(self, method, url, headers, body):
         if method == "GET":
+            self.gets.append(url)
             if self.fail_get is not None:
                 raise self.fail_get
-            if url not in self.data:
+            if "/v1/sys/internal/ui/mounts/" in url:
+                if not self.preflight:
+                    raise urllib.error.HTTPError(url, 403, "permission denied", {}, None)
+                return {"data": {"type": "kv", "path": "secret/",
+                                 "options": {"version": "2"} if self.kv == 2 else None}}
+            if self.kv == 2 and "/metadata/" in url:
+                durl = url.replace("/metadata/", "/data/", 1)
+                if durl not in self.data:
+                    raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+                v = self.data[durl][0]
+                gone = "2026-01-01T00:00:00Z" if durl in self.deleted else ""
+                return {"data": {"current_version": v, "versions": {str(v): {"deletion_time": gone,
+                                                                              "destroyed": False}}}}
+            if url not in self.data or url in self.deleted:
                 raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
             version, value = self.data[url]
+            if self.kv == 1:
+                return {"data": {"data": {"value": value}}}
             return {"data": {"data": {"value": value}, "metadata": {"version": version}}}
         doc = json.loads(body)
         self.posts.append(doc)
         if self.before_post is not None:
             hook, self.before_post = self.before_post, None
             hook(url)
+        if self.fail_post is not None:
+            raise self.fail_post
         current = self.data.get(url, (0, None))[0]
+        if self.kv == 1:
+            self.data[url] = (1, doc["data"]["value"])
+            return {}
         cas = (doc.get("options") or {}).get("cas")
         if cas is not None and cas != current:
             raise urllib.error.HTTPError(url, 400, "check-and-set parameter did not match the current version", {}, None)
         self.data[url] = (current + 1, doc["data"]["value"])
+        self.deleted.discard(url)
         return {"data": {"version": current + 1}}
 
 
@@ -118,13 +147,14 @@ def make(store=None, clock=None, **kw):
     store = store if store is not None else FakeStore()
     clock = clock or Clock()
     kw.setdefault("single_process", True)
-    kr = SealKeyring.from_secret_store(store, clock=clock, principal_verifier=ISSUER, **kw)
+    kw.setdefault("principal_verifier", ISSUER)
+    kr = SealKeyring.from_secret_store(store, clock=clock, **kw)
     return kr, store, clock
 
 
 def ready(**kw):
     kr, store, clock = make(**kw)
-    kr.initialise()
+    kr.initialise(create_if_missing=True)
     return kr, store, clock
 
 
@@ -147,7 +177,7 @@ def test_seal_verifies_after_restart_on_the_encrypted_file_store(tmp_path):
     clock = Clock()
     kr1 = SealKeyring.from_secret_store(EncryptedFileSecretStore(str(tmp_path), key=master), clock=clock)
     assert kr1._storage.native_conditional_write is True
-    kr1.initialise()
+    kr1.initialise(create_if_missing=True)
     s = kr1.seal(D_RETAIL, PAYLOAD)
     del kr1
     kr2 = SealKeyring.from_secret_store(EncryptedFileSecretStore(str(tmp_path), key=master), clock=clock)
@@ -410,7 +440,7 @@ def test_a_record_that_would_not_read_back_is_never_written():
 
 def test_default_verifier_is_the_process_issuer():
     kr = SealKeyring.from_secret_store(FakeStore(), clock=Clock(), single_process=True)
-    kr.initialise()
+    kr.initialise(create_if_missing=True)
     with pytest.raises(SealingError) as e:
         kr.rotate(principal=operator(), expected_kid=kr.status().current_kid)
     assert e.value.reason == Reason.NOT_AUTHORISED
@@ -500,8 +530,13 @@ def test_write_failure_is_refused_without_echo():
 
 # ── two real processes racing (no lock_path: the conditional write alone decides) ─────────────────────
 
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 _CHILD = textwrap.dedent(r'''
     import json, os, sys, time
+    sys.path.insert(0, os.environ["SEAL_TEST_REPO"])          # this checkout, never an installed or other copy
+    import agentic_os
+    assert os.path.dirname(os.path.dirname(os.path.abspath(agentic_os.__file__))) == os.environ["SEAL_TEST_REPO"]
     from datetime import datetime, timezone
     from agentic_os.mission.principal import PrincipalIssuer
     from agentic_os.overlays import Principal
@@ -511,27 +546,45 @@ _CHILD = textwrap.dedent(r'''
     role, root, mode, expected, gate, backend, wlock = sys.argv[1:8]
     if backend == "encrypted":
         store, extra = EncryptedFileSecretStore(root, key=b"m" * 32), {}
-    else:
+    elif backend == "dev-file-host-lock":
         store, extra = WindowsSafeFileSecretStore(root), {"allow_development_store": True, "write_lock_path": wlock}
+    else:                                           # no lock path given: the lock is derived from the store
+        store, extra = WindowsSafeFileSecretStore(root), {"allow_development_store": True}
+
+    def wait_for_both(seconds):
+        open(os.path.join(gate, role), "w").close()
+        deadline = time.time() + seconds
+        while len(os.listdir(gate)) < 2 and time.time() < deadline:
+            time.sleep(0.005)
 
     class Gate(SecretStoreKeyringStorage):
-        def save(self, blob):                       # both writers have read the same record before either writes
-            open(os.path.join(gate, role), "w").close()
-            deadline = time.time() + 30
-            while len(os.listdir(gate)) < 2 and time.time() < deadline:
-                time.sleep(0.005)
-            super().save(blob)
+        armed = False
+
+        def save(self, blob):
+            if backend == "dev-file-derived-lock":  # pause INSIDE the locked load-compare-put: a shared lock keeps
+                self.armed = True                   # the other writer out, so it never reaches the gate
+                return super().save(blob)
+            wait_for_both(30)                       # both writers have read the same record before either writes
+            return super().save(blob)
+
+        def load(self):
+            blob = super().load()
+            if self.armed:
+                self.armed = False
+                wait_for_both(3)
+            return blob
 
     clock = lambda: datetime(2026, 1, 2, tzinfo=timezone.utc)
     iss = PrincipalIssuer("t", key=b"k" * 32)
-    kr = SealKeyring(Gate(store, **extra), clock=clock, principal_verifier=iss)
-    out = {}
+    storage = Gate(store, **extra)
+    kr = SealKeyring(storage, clock=clock, principal_verifier=iss)
+    out = {"lock": storage._write_lock_path}
     try:
         if mode == "rotate":
             p = iss.issue(Principal(id="op-" + role, kind="user", roles=("admin",), tenant="*"), method="control-token")
             out["kid"] = kr.rotate(principal=p, expected_kid=expected).current_kid
         else:
-            out["kid"] = kr.initialise().current_kid
+            out["kid"] = kr.initialise(create_if_missing=True).current_kid
     except SealingError as e:
         out["error"] = e.reason
     out["seal"] = kr.seal("retail.decision-record", {"refund": role}).as_dict()
@@ -550,14 +603,19 @@ def _race(tmp_path, mode, backend):
     def keyring(store_root):
         if backend == "encrypted":
             return SealKeyring.from_secret_store(EncryptedFileSecretStore(store_root, key=b"m" * 32), clock=Clock(T0))
-        return SealKeyring.from_secret_store(WindowsSafeFileSecretStore(store_root), clock=Clock(T0),
-                                             allow_development_store=True, write_lock_path=wlock)
+        if backend == "dev-file-host-lock":
+            return SealKeyring.from_secret_store(WindowsSafeFileSecretStore(store_root), clock=Clock(T0),
+                                                 allow_development_store=True, write_lock_path=wlock)
+        return SealKeyring(SecretStoreKeyringStorage(WindowsSafeFileSecretStore(store_root),
+                                                     allow_development_store=True), clock=Clock(T0))
 
-    expected = keyring(str(root)).initialise().current_kid if mode == "rotate" else "-"
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path), "LANG": "C.UTF-8",
-           "AGENTIC_OS_STATE_DIR": str(tmp_path / "state")}
+    expected = keyring(str(root)).initialise(create_if_missing=True).current_kid if mode == "rotate" else "-"
+
+    def env(r):                                   # each process its own HOME and state dir: the lock must not care
+        return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path / ("home-" + r)),
+                "LANG": "C.UTF-8", "AGENTIC_OS_STATE_DIR": str(tmp_path / ("state-" + r)), "SEAL_TEST_REPO": _REPO}
     procs = {r: subprocess.Popen([sys.executable, str(script), r, str(root), mode, expected, str(gate), backend, wlock],
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=str(tmp_path))
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env(r), cwd=str(tmp_path))
              for r in ("A", "B")}
     res = {}
     for r, p in procs.items():
@@ -567,9 +625,11 @@ def _race(tmp_path, mode, backend):
     return res, keyring(str(root))
 
 
-@pytest.mark.parametrize("backend", ["encrypted", "dev-file-host-lock"])
+@pytest.mark.parametrize("backend", ["encrypted", "dev-file-host-lock", "dev-file-derived-lock"])
 def test_two_processes_rotating_at_once_have_exactly_one_winner(tmp_path, backend):
     res, final = _race(tmp_path, "rotate", backend)
+    if backend == "dev-file-derived-lock":        # different HOME and state dirs, one lock file inside the store
+        assert res["A"]["lock"] == res["B"]["lock"] and res["A"]["lock"].startswith(str(tmp_path / "store")), res
     st = final.status()
     winners = [r for r in res.values() if "kid" in r]
     losers = [r for r in res.values() if "error" in r]
@@ -581,7 +641,7 @@ def test_two_processes_rotating_at_once_have_exactly_one_winner(tmp_path, backen
         assert final.verify(D_RETAIL, {"refund": role}, r["seal"], at).ok is True, res
 
 
-@pytest.mark.parametrize("backend", ["encrypted", "dev-file-host-lock"])
+@pytest.mark.parametrize("backend", ["encrypted", "dev-file-host-lock", "dev-file-derived-lock"])
 def test_two_processes_bootstrapping_at_once_share_one_keyring(tmp_path, backend):
     res, final = _race(tmp_path, "initialise", backend)
     st = final.status()
@@ -603,7 +663,7 @@ def test_an_error_mentioning_not_found_is_unreadable_and_never_overwrites():
         store.fail_read = SecretAccessError(text)
         assert kr.verify(D_RETAIL, PAYLOAD, s, clock.t).reason == Reason.KEYRING_UNREADABLE
         with pytest.raises(SealingError) as e:
-            kr.initialise()
+            kr.initialise(create_if_missing=True)
         assert e.value.reason == Reason.KEYRING_UNREADABLE and store.backing == before
     store.fail_read = None
     assert kr.verify(D_RETAIL, PAYLOAD, s, clock.t).ok is True
@@ -620,11 +680,11 @@ def test_a_transient_absence_before_bootstrap_adopts_the_existing_keyring():
         def _read(self, ref):
             if self.blinks:
                 self.blinks -= 1
-                raise SecretNotFound("secret not found")
+                raise SecretNotFoundError("secret not found")
             return super()._read(ref)
 
     kr2, _, _ = make(store=Blink(store.backing), clock=clock)
-    st = kr2.initialise()                                     # read said "absent"; the create-only write found a record
+    st = kr2.initialise(create_if_missing=True)                                     # read said "absent"; the create-only write found a record
     assert st.current_kid == s.kid and store.backing == before
     assert kr2.verify(D_RETAIL, PAYLOAD, s, clock.t).ok is True
 
@@ -632,21 +692,21 @@ def test_a_transient_absence_before_bootstrap_adopts_the_existing_keyring():
 def test_a_transient_absence_on_the_encrypted_store_never_overwrites(tmp_path):
     store = EncryptedFileSecretStore(str(tmp_path), key=b"m" * 32)
     kr = SealKeyring.from_secret_store(store, clock=Clock())
-    s = kr.initialise() and kr.seal(D_RETAIL, PAYLOAD)
+    s = kr.initialise(create_if_missing=True) and kr.seal(D_RETAIL, PAYLOAD)
     target = tmp_path / sealing.DEFAULT_NAMESPACE / (sealing.DEFAULT_PATH + ".enc")
     before = target.read_bytes()
 
     class Blink(EncryptedFileSecretStore):
         blinks = 1
 
-        def _read(self, ref):
+        def read_versioned(self, ref):
             if self.blinks:
                 self.blinks -= 1
-                raise SecretNotFound("secret not found")
-            return super()._read(ref)
+                raise SecretNotFoundError("secret not found")
+            return super().read_versioned(ref)
 
     kr2 = SealKeyring.from_secret_store(Blink(str(tmp_path), key=b"m" * 32), clock=Clock())
-    assert kr2.initialise().current_kid == s.kid and target.read_bytes() == before
+    assert kr2.initialise(create_if_missing=True).current_kid == s.kid and target.read_bytes() == before
 
 
 def test_the_upstream_dev_store_absence_error_is_recognised_only_exactly():
@@ -657,38 +717,38 @@ def test_the_upstream_dev_store_absence_error_is_recognised_only_exactly():
             return super()._read(ref)
 
     kr, store, _ = make(store=Legacy())
-    assert kr.initialise().generation == 1
+    assert kr.initialise(create_if_missing=True).generation == 1
 
     class Near(FakeStore):
         def _read(self, ref):
             raise SecretAccessError("secret not found ")
 
     with pytest.raises(SealingError) as e:
-        make(store=Near())[0].initialise()
+        make(store=Near())[0].initialise(create_if_missing=True)
     assert e.value.reason == Reason.KEYRING_UNREADABLE
 
 
 def test_encrypted_store_reports_absence_by_type(tmp_path):
     store = EncryptedFileSecretStore(str(tmp_path), key=b"m" * 32)
     ref = SecretRef(provider="encrypted-file", namespace="ns", path="p")
-    with pytest.raises(SecretNotFound):
+    with pytest.raises(SecretNotFoundError):
         store._read(ref)
     store.put(namespace="ns", path="p", value=b"v")
     os.chmod(tmp_path / "ns", 0)
     try:
         with pytest.raises(SecretAccessError) as e:
             store._read(ref)
-        assert not isinstance(e.value, SecretNotFound)
+        assert not isinstance(e.value, SecretNotFoundError)
     finally:
         os.chmod(tmp_path / "ns", 0o700)
     value, token = store.read_versioned(ref)
     assert value == b"v"
-    with pytest.raises(SecretWriteConflict):
+    with pytest.raises(SecretWriteConflictError):
         store.put_if(namespace="ns", path="p", value=b"w", expected=None)          # create-only over an existing one
-    with pytest.raises(SecretWriteConflict):
+    with pytest.raises(SecretWriteConflictError):
         store.put_if(namespace="ns", path="p", value=b"w", expected="0" * 64)
     store.put_if(namespace="ns", path="p", value=b"w", expected=token)
-    with pytest.raises(SecretWriteConflict):
+    with pytest.raises(SecretWriteConflictError):
         store.put_if(namespace="ns", path="p", value=b"x", expected=token)        # the token moved on
     store.put_if(namespace="ns", path="q", value=b"new", expected=None)
     assert store._read(SecretRef(provider="encrypted-file", namespace="ns", path="q")) == b"new"
@@ -703,22 +763,22 @@ def _vault():
 
 def test_vault_404_is_absent_and_the_keyring_bootstraps_with_cas_zero():
     store, t = _vault()
-    with pytest.raises(SecretNotFound):
+    with pytest.raises(SecretNotFoundError):
         store._read(SecretRef(provider="vault", namespace=sealing.DEFAULT_NAMESPACE, path=sealing.DEFAULT_PATH))
     kr = SealKeyring.from_secret_store(store, clock=Clock())
     assert kr._storage.native_conditional_write is True
-    st = kr.initialise()
+    st = kr.initialise(create_if_missing=True)
     assert st.generation == 1 and [p["options"]["cas"] for p in t.posts] == [0]
     s = kr.seal(D_RETAIL, PAYLOAD)
     assert kr.verify(D_RETAIL, PAYLOAD, s, T0).ok is True
-    kr.initialise()
+    kr.initialise(create_if_missing=True)
     assert len(t.posts) == 1                                  # idempotent: no second write
 
 
 def test_vault_rotation_is_check_and_set_on_the_version_read():
     store, t = _vault()
     kr = SealKeyring.from_secret_store(store, clock=Clock(), principal_verifier=ISSUER)
-    kr.initialise()
+    kr.initialise(create_if_missing=True)
     rotate(kr)
     assert [p["options"]["cas"] for p in t.posts] == [0, 1]
 
@@ -737,7 +797,7 @@ def test_vault_write_is_anchored_to_the_version_that_was_checked():
     fresh one, or that writer's record would be overwritten."""
     store, t = _vault()
     kr = SealKeyring.from_secret_store(store, clock=Clock(), principal_verifier=ISSUER)
-    kr.initialise()
+    kr.initialise(create_if_missing=True)
     cur = kr.status().current_kid
     writes = len(t.posts)
 
@@ -746,11 +806,14 @@ def test_vault_write_is_anchored_to_the_version_that_was_checked():
         t.data[url] = (version + 1, value)
 
     original = store.read_versioned
+    calls = []
 
-    def read_then_race(ref):
+    def read_then_race(ref):                       # the 1st read loads the keyring, the 2nd is the write's check
         got = original(ref)
-        other_writer(store._data_url(ref.namespace, ref.path))
-        store.read_versioned = original
+        calls.append(1)
+        if len(calls) == 2:
+            other_writer(store._data_url(ref.namespace, ref.path))
+            store.read_versioned = original
         return got
 
     store.read_versioned = read_then_race
@@ -768,11 +831,11 @@ def test_vault_errors_other_than_404_are_unreadable_and_never_bootstrap(err):
     t.fail_get = err
     kr = SealKeyring.from_secret_store(store, clock=Clock())
     with pytest.raises(SealingError) as e:
-        kr.initialise()
+        kr.initialise(create_if_missing=True)
     assert e.value.reason == Reason.KEYRING_UNREADABLE and t.posts == []
     with pytest.raises(SecretAccessError) as e2:
         store._read(SecretRef(provider="vault", namespace="n", path="p"))
-    assert not isinstance(e2.value, SecretNotFound)
+    assert not isinstance(e2.value, SecretNotFoundError)
     seal = {"kid": "0" * 16, "mac": "0" * 64}
     assert kr.verify(D_RETAIL, PAYLOAD, seal, T0).reason == Reason.KEYRING_UNREADABLE
 
@@ -917,7 +980,7 @@ def test_a_datetime_subclass_is_refused_as_verification_time():
 def test_naive_or_failing_platform_clock_is_a_typed_refusal():
     kr, _, _ = make(clock=lambda: datetime(2026, 1, 1))
     with pytest.raises(SealingError) as e:
-        kr.initialise()
+        kr.initialise(create_if_missing=True)
     assert e.value.reason == Reason.INVALID_TIME
     kr, store, clock = ready()
     s = kr.seal(D_RETAIL, PAYLOAD)
@@ -932,7 +995,7 @@ def test_naive_or_failing_platform_clock_is_a_typed_refusal():
         assert e.value.reason == Reason.CLOCK_UNAVAILABLE
     store.backing.clear()
     with pytest.raises(SealingError) as e:
-        kr.initialise()
+        kr.initialise(create_if_missing=True)
     assert e.value.reason == Reason.CLOCK_UNAVAILABLE and store.backing == {}
     assert kr.verify(D_RETAIL, PAYLOAD, s, T0).reason == Reason.CLOCK_UNAVAILABLE
 
@@ -972,7 +1035,7 @@ def test_unreadable_keyring_refuses_every_verify_and_is_never_replaced():
     for d, p, s in sealed:
         assert kr.verify(d, p, s, clock.t).reason == Reason.KEYRING_UNREADABLE
     with pytest.raises(SealingError) as e:
-        kr.initialise()
+        kr.initialise(create_if_missing=True)
     assert e.value.reason == Reason.KEYRING_UNREADABLE and store.backing == before
     store.fail_read = RuntimeError("anything else")
     assert kr.verify(*sealed[0][:3], clock.t).reason == Reason.KEYRING_UNREADABLE
@@ -1027,7 +1090,7 @@ def test_corrupt_keyring_refuses_every_verify_and_is_never_replaced():
             kr.seal(D_RETAIL, PAYLOAD)
         assert e.value.reason == Reason.KEYRING_CORRUPT and e.value.__context__ is None
         with pytest.raises(SealingError):
-            kr.initialise()
+            kr.initialise(create_if_missing=True)
         assert store.backing[KEY] == (bad if isinstance(bad, bytes) else json.dumps(bad).encode())
 
 
@@ -1050,9 +1113,9 @@ def test_verify_never_raises():
 
 def test_initialise_is_idempotent():
     kr, store, _ = make()
-    st = kr.initialise()
+    st = kr.initialise(create_if_missing=True)
     raw = dict(store.backing)
-    assert kr.initialise() == st and store.backing == raw
+    assert kr.initialise(create_if_missing=True) == st and store.backing == raw
     assert st.generation == 1 and st.keys[0].rotated_by == "kernel-bootstrap"
 
 
@@ -1107,7 +1170,7 @@ def test_development_store_is_refused_unless_allowed():
         is_production_grade = False
 
     with pytest.raises(SealingConfigError):
-        SealKeyring.from_secret_store(Dev(), clock=Clock())
+        SealKeyring.from_secret_store(Dev(), clock=Clock(), single_process=True)
     SealKeyring.from_secret_store(Dev(), clock=Clock(), allow_development_store=True, single_process=True)
     with pytest.raises(SealingConfigError):
         SecretStoreKeyringStorage(FakeStore(), namespace="", single_process=True)
@@ -1123,9 +1186,9 @@ def test_a_store_without_conditional_write_gets_a_host_lock_unless_single_proces
     kr = SealKeyring(storage, clock=Clock(), lock_timeout=0.2)
     with locks.file_lock(str(tmp_path / "w.lock")):
         with pytest.raises(SealingError) as e:
-            kr.initialise()
+            kr.initialise(create_if_missing=True)
     assert e.value.reason == Reason.LOCK_UNAVAILABLE
-    assert kr.initialise().generation == 1
+    assert kr.initialise(create_if_missing=True).generation == 1
 
 
 # ── the construction, pinned ──────────────────────────────────────────────────────────────────────────
@@ -1241,3 +1304,523 @@ def test_a_sealing_key_cannot_be_pickled():
     kr, _, _ = ready()
     with pytest.raises(TypeError):
         pickle.dumps(kr._load().current)
+
+
+# ── round 3: creation is explicit, the store root is never created, absence is typed ──────────────────
+
+def test_a_normal_boot_never_creates_a_keyring():
+    kr, store, _ = make()
+    for call in (kr.initialise, lambda: kr.initialise(create_if_missing=False)):
+        with pytest.raises(SealingError) as e:
+            call()
+        assert e.value.reason == Reason.KEYRING_MISSING and "create_if_missing" in str(e.value)
+    assert store.backing == {}
+    for bad in (1, "yes", None):
+        with pytest.raises(SealingError) as e:
+            kr.initialise(create_if_missing=bad)
+        assert e.value.reason == Reason.CONFIG_INVALID and store.backing == {}
+    st = kr.initialise(create_if_missing=True)
+    assert st.generation == 1 and kr.initialise() == st           # an existing keyring needs no flag
+
+
+def test_a_missing_or_mistyped_root_never_gets_a_keyring(tmp_path):
+    real = tmp_path / "secrets"
+    real.mkdir()
+    a = SealKeyring.from_secret_store(EncryptedFileSecretStore(str(real), key=b"m" * 32), clock=Clock())
+    s = a.initialise(create_if_missing=True) and a.seal(D_RETAIL, PAYLOAD)
+    for wrong in (tmp_path / "not-mounted" / "secrets", tmp_path / "secrtes"):   # an unmounted volume, a typo
+        b = SealKeyring.from_secret_store(EncryptedFileSecretStore(str(wrong), key=b"m" * 32), clock=Clock())
+        with pytest.raises(SealingError) as e:
+            b.initialise()                                        # a normal boot: missing, nothing created
+        assert e.value.reason == Reason.KEYRING_MISSING
+        with pytest.raises(SealingError) as e:
+            b.initialise(create_if_missing=True)                  # even when asked to create: the root must exist
+        assert e.value.reason == Reason.CONFIG_INVALID and not wrong.exists()
+        assert b.verify(D_RETAIL, PAYLOAD, s, T0).reason == Reason.KEYRING_MISSING
+    assert a.verify(D_RETAIL, PAYLOAD, s, T0).ok is True
+
+
+def test_put_if_refuses_a_missing_root_and_makes_the_namespace_private(tmp_path):
+    from agentic_os.secrets.stores import SecretStoreConfigError
+    gone = tmp_path / "gone"
+    store = EncryptedFileSecretStore(str(gone), key=b"m" * 32)
+    with pytest.raises(SecretStoreConfigError):
+        store.put_if(namespace="ns", path="p", value=b"v", expected=None)
+    assert not gone.exists()
+    store = EncryptedFileSecretStore(str(tmp_path), key=b"m" * 32)
+    store.put_if(namespace="ns", path="p", value=b"v", expected=None)
+    assert (tmp_path / "ns").stat().st_mode & 0o077 == 0
+    for bad in (0, -1, "30", float("nan")):
+        with pytest.raises(SecretAccessError):
+            store.put_if(namespace="ns", path="q", value=b"v", expected=None, timeout=bad)
+
+
+def test_a_dev_file_store_with_a_missing_root_is_refused_before_any_write(tmp_path):
+    gone = tmp_path / "gone"
+    kr = SealKeyring(SecretStoreKeyringStorage(WindowsSafeFileSecretStore(str(gone)), allow_development_store=True),
+                     clock=Clock())
+    with pytest.raises(SealingError) as e:
+        kr.initialise(create_if_missing=True)
+    assert e.value.reason == Reason.CONFIG_INVALID and not gone.exists()
+
+
+def test_vault_absent_on_a_fresh_path_is_missing_without_the_flag():
+    store, t = _vault()
+    kr = SealKeyring.from_secret_store(store, clock=Clock())
+    with pytest.raises(SealingError) as e:
+        kr.initialise()
+    assert e.value.reason == Reason.KEYRING_MISSING and t.posts == []
+    assert kr.verify(D_RETAIL, PAYLOAD, {"kid": "0" * 16, "mac": "0" * 64}, T0).reason == Reason.KEYRING_MISSING
+
+
+def test_a_store_without_a_reliable_absence_signal_never_creates_a_keyring():
+    class NoSignal(FakeStore):
+        reliable_absence = False
+
+    kr, store, _ = make(store=NoSignal())
+    with pytest.raises(SealingError) as e:
+        kr.initialise(create_if_missing=True)
+    assert e.value.reason == Reason.CONFIG_INVALID and store.backing == {}
+
+
+def test_keepassxc_absence_is_never_decided_by_error_text(tmp_path):
+    from agentic_os.secrets.keepassxc import KeePassXCSecretStore
+    for err in ("Error while reading the database: key file /keys/k.keyx not found",
+                "Error: Could not find entry with path agentic-os-sealing/keyring", "Error: not found"):
+        store = KeePassXCSecretStore("/db/v.kdbx", key_file="/keys/k.keyx", runner=lambda a, s, err=err: (1, "", err))
+        with pytest.raises(SecretAccessError) as e:
+            store._read(SecretRef(provider="keepassxc", namespace=sealing.DEFAULT_NAMESPACE, path=sealing.DEFAULT_PATH))
+        assert not isinstance(e.value, SecretNotFoundError)
+        assert store.reliable_absence is False
+        kr = SealKeyring.from_secret_store(store, clock=Clock(), write_lock_path=str(tmp_path / "kp.lock"))
+        with pytest.raises(SealingError) as e2:
+            kr.initialise(create_if_missing=True)
+        assert e2.value.reason == Reason.KEYRING_UNREADABLE
+    assert not (tmp_path / "kp.lock").exists()                    # nothing was written, so no lock was taken
+
+
+# ── round 3: the host lock never depends on the caller's environment ──────────────────────────────────
+
+def test_a_store_without_conditional_write_needs_an_explicit_shared_lock(tmp_path, monkeypatch):
+    with pytest.raises(SealingConfigError):
+        SealKeyring.from_secret_store(FakeStore(), clock=Clock())
+    with pytest.raises(SealingConfigError):
+        SealKeyring.from_secret_store(WindowsSafeFileSecretStore(str(tmp_path)), clock=Clock(),
+                                      allow_development_store=True)
+    for bad in ("relative.lock", "", 5, b"/abs.lock"):
+        with pytest.raises(SealingConfigError):
+            SealKeyring.from_secret_store(FakeStore(), clock=Clock(), write_lock_path=bad)
+        with pytest.raises(SealingConfigError):
+            make(lock_path=bad)
+    with pytest.raises(SealingConfigError):
+        SecretStoreKeyringStorage(FakeStore())                    # no directory of its own, no lock path
+    locks = set()
+    for home in ("a", "b"):                                       # the derived lock ignores HOME and the state dir
+        monkeypatch.setenv("HOME", str(tmp_path / ("home-" + home)))
+        monkeypatch.setenv("AGENTIC_OS_STATE_DIR", str(tmp_path / ("state-" + home)))
+        st = SecretStoreKeyringStorage(WindowsSafeFileSecretStore(str(tmp_path / "store")), allow_development_store=True)
+        locks.add(st._write_lock_path)
+    (lock,) = locks
+    assert lock.startswith(str(tmp_path / "store") + os.sep) and not os.path.exists(lock)
+
+
+@pytest.mark.parametrize("bad", [5, "", "a\x00b", "x" * 257, None])
+def test_an_invalid_namespace_or_path_is_config_invalid(bad):
+    for kw in ({"namespace": bad}, {"path": bad}):
+        with pytest.raises(SealingConfigError) as e:
+            SecretStoreKeyringStorage(FakeStore(), single_process=True, **kw)
+        assert e.value.reason == Reason.CONFIG_INVALID
+
+
+def test_a_verify_only_process_builds_with_a_read_only_home_and_writes_fail_typed(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root ignores modes")
+    ro = tmp_path / "ro"
+    ro.mkdir()
+    kr0, store, clock = ready()
+    s = kr0.seal(D_RETAIL, PAYLOAD)
+    os.chmod(ro, 0o500)
+    try:
+        kr = SealKeyring.from_secret_store(FakeStore(store.backing), clock=clock, principal_verifier=ISSUER,
+                                           write_lock_path=str(ro / "sealing" / "keyring.lock"))
+        assert not (ro / "sealing").exists()                       # construction creates nothing
+        assert kr.verify(D_RETAIL, PAYLOAD, s, clock.t).ok is True
+        clock.step(days=1)
+        with pytest.raises(SealingError) as e:
+            rotate(kr)
+        assert e.value.reason == Reason.LOCK_UNAVAILABLE
+    finally:
+        os.chmod(ro, 0o700)
+
+
+def test_contention_on_the_emulated_write_lock_is_lock_unavailable(tmp_path):
+    kr, _, clock = make(single_process=False, write_lock_path=str(tmp_path / "w.lock"), lock_timeout=0.2)
+    kr.initialise(create_if_missing=True)
+    clock.step(days=1)
+    held = sealing._process_lock("write:" + kr._storage.location)
+    held.acquire()
+    try:
+        with pytest.raises(SealingError) as e:
+            rotate(kr)
+    finally:
+        held.release()
+    assert e.value.reason == Reason.LOCK_UNAVAILABLE
+    from agentic_os._platform import locks
+    with locks.file_lock(str(tmp_path / "w.lock")):
+        with pytest.raises(SealingError) as e:
+            rotate(kr)
+    assert e.value.reason == Reason.LOCK_UNAVAILABLE
+    assert rotate(kr).generation == 2
+
+
+def test_the_dev_file_store_replaces_atomically(tmp_path):
+    store = WindowsSafeFileSecretStore(str(tmp_path))
+    store.put(namespace="ns", path="p", value=b"one")
+    target = tmp_path / "ns" / "p"
+    before = os.stat(target).st_ino
+    store.put(namespace="ns", path="p", value=b"two")
+    assert os.stat(target).st_ino != before                      # a new file replaced it; nothing was truncated
+    assert store._read(SecretRef(provider="file", namespace="ns", path="p")) == b"two"
+    assert target.stat().st_mode & 0o077 == 0 and (tmp_path / "ns").stat().st_mode & 0o077 == 0
+    assert [p.name for p in (tmp_path / "ns").iterdir()] == ["p"]  # no temp file left behind
+
+
+# ── round 3: Vault ────────────────────────────────────────────────────────────────────────────────────
+
+def test_vault_put_if_needs_an_int_version_in_the_write_response():
+    from agentic_os.secrets.stores import SecretStoreConfigError
+    for resp in ({}, {"data": {}}, {"data": {"version": "1"}}, {"data": {"version": True}}, {"data": {"version": 0}},
+                 None, []):
+        store = VaultSecretStore(addr="http://v.example.invalid", token="t", transport=lambda *a, r=resp: r)
+        with pytest.raises(SecretStoreConfigError):
+            store.put_if(namespace="n", path="p", value=b"x", expected=None)
+    store, t = _vault()
+    for bad in ("０", "３", "01", "-1", "0", " 1", "1 ", 1, "1" * 19):   # only an ASCII positive int
+        with pytest.raises(SecretWriteConflictError):
+            store.put_if(namespace="n", path="p", value=b"x", expected=bad)
+    assert t.posts == []
+
+
+@pytest.mark.parametrize("preflight", [True, False])
+def test_a_vault_kv1_mount_is_refused_and_no_seal_is_ever_made(preflight):
+    t = FakeVault(kv=1, preflight=preflight)
+    store = VaultSecretStore(addr="http://vault.example.invalid:8200", token="t", transport=t)
+    kr = SealKeyring.from_secret_store(store, clock=Clock())
+    with pytest.raises(SealingError) as e:
+        kr.initialise(create_if_missing=True)
+    assert e.value.reason == Reason.CONFIG_INVALID
+    assert len(t.posts) == (0 if preflight else 1)               # without the preflight the write response decides
+    for call in (kr.initialise, lambda: kr.initialise(create_if_missing=True), lambda: kr.seal(D_RETAIL, PAYLOAD)):
+        with pytest.raises(SealingError) as e:
+            call()
+        assert e.value.reason == Reason.CONFIG_INVALID
+    assert kr.verify(D_RETAIL, PAYLOAD, {"kid": "0" * 16, "mac": "0" * 64}, T0).reason == Reason.CONFIG_INVALID
+    assert len(t.posts) == (0 if preflight else 1)
+
+
+@pytest.mark.parametrize("err", [urllib.error.HTTPError("u", 403, "denied", {}, None),
+                                 urllib.error.HTTPError("u", 500, "boom", {}, None), urllib.error.URLError("down")])
+def test_a_vault_write_error_is_write_failed_never_a_conflict(err):
+    store, t = _vault()
+    kr = SealKeyring.from_secret_store(store, clock=Clock(), principal_verifier=ISSUER)
+    kr.initialise(create_if_missing=True)
+    kr._clock.t += timedelta(days=1)
+    t.fail_post = err
+    with pytest.raises(SealingError) as e:
+        rotate(kr)
+    assert e.value.reason == Reason.WRITE_FAILED and kr.status().generation == 1
+
+    def other_writer(url):                                        # even when the version also moved meanwhile
+        version, value = t.data[url]
+        t.data[url] = (version + 1, value)
+    t.before_post = other_writer
+    with pytest.raises(SealingError) as e:
+        rotate(kr)
+    assert e.value.reason == Reason.WRITE_FAILED
+
+
+def test_a_vault_400_that_is_not_a_version_mismatch_is_write_failed():
+    store, t = _vault()
+    kr = SealKeyring.from_secret_store(store, clock=Clock(), principal_verifier=ISSUER)
+    kr.initialise(create_if_missing=True)
+    kr._clock.t += timedelta(days=1)
+    t.fail_post = urllib.error.HTTPError("u", 400, "check-and-set parameter did not match", {}, None)   # text lies
+    with pytest.raises(SealingError) as e:
+        rotate(kr)
+    assert e.value.reason == Reason.WRITE_FAILED                   # the re-read shows the version still matches
+    t.fail_post = None
+
+    def other_writer(url):
+        version, value = t.data[url]
+        t.data[url] = (version + 1, value)
+    t.before_post = other_writer
+    with pytest.raises(SealingError) as e:
+        rotate(kr)
+    assert e.value.reason == Reason.ROTATION_CONFLICT
+
+
+def test_a_deleted_vault_keyring_is_reported_and_never_recreated():
+    store, t = _vault()
+    kr = SealKeyring.from_secret_store(store, clock=Clock())
+    kr.initialise(create_if_missing=True)
+    s = kr.seal(D_RETAIL, PAYLOAD)
+    url = next(iter(t.data))
+    t.deleted.add(url)                                             # `vault kv delete`: data 404, metadata kept
+    writes = len(t.posts)
+    for call in (kr.initialise, lambda: kr.initialise(create_if_missing=True), kr.status):
+        with pytest.raises(SealingError) as e:
+            call()
+        assert e.value.reason == Reason.KEYRING_MISSING and "DELETED" in str(e.value) and "undelete" in str(e.value)
+    assert len(t.posts) == writes and kr.verify(D_RETAIL, PAYLOAD, s, T0).reason == Reason.KEYRING_MISSING
+    t.deleted.discard(url)                                         # `vault kv undelete`
+    assert kr.verify(D_RETAIL, PAYLOAD, s, T0).ok is True
+
+
+def test_a_vault_create_over_a_deleted_version_is_typed_deleted():
+    from agentic_os.secrets.stores import SecretDeletedError
+    store, t = _vault()
+    store.put_if(namespace="n", path="p", value=b"v", expected=None)
+    t.deleted.add(store._url("data", "n", "p"))
+    with pytest.raises(SecretDeletedError):
+        store.put_if(namespace="n", path="p", value=b"w", expected=None)
+    with pytest.raises(SecretDeletedError):
+        store.read_versioned(SecretRef(provider="vault", namespace="n", path="p"))
+
+
+# ── round 3: what a write that landed reports ─────────────────────────────────────────────────────────
+
+def test_a_rotation_that_landed_and_was_then_superseded_reports_success():
+    kr, store, clock = ready()
+    first = kr.status().current_kid
+    clock.step(days=1)
+    other, _, _ = make(store=FakeStore(store.backing), clock=clock)
+    other._storage.location = "another-process:" + other._storage.location
+    orig = kr._storage.save
+
+    def save_then_superseded(blob):
+        orig(blob)
+        rotate(other)
+    kr._storage.save = save_then_superseded
+    st = kr.rotate(principal=operator(), expected_kid=first)      # it was written: not a conflict
+    assert st.generation == 3 and len(st.keys) == 3
+    ours = [k for k in st.keys if k.kid not in (first, st.current_kid)]
+    assert len(ours) == 1 and ours[0].retired_at is not None and ours[0].rotated_by == "op-1"
+
+
+def test_a_write_that_did_not_land_is_a_conflict():
+    kr, store, _ = ready()
+    stale = dict(store.backing)
+
+    class Lost(FakeStore):
+        def put(self, **kw):
+            super().put(**kw)
+            self.backing.update(stale)                            # someone restored the old record
+
+    kr2, _, _ = make(store=Lost(store.backing), clock=kr._clock)
+    with pytest.raises(SealingError) as e:
+        rotate(kr2)
+    assert e.value.reason == Reason.ROTATION_CONFLICT
+
+
+# ── round 3: fail closed on internal errors, pinned limits ───────────────────────────────────────────
+
+def test_an_internal_error_in_verify_is_refused(monkeypatch):
+    kr, _, clock = ready()
+    s = kr.seal(D_RETAIL, PAYLOAD)
+
+    def boom(*a, **k):
+        raise RuntimeError("unexpected")
+    monkeypatch.setattr(sealing, "_mac", boom)
+    v = kr.verify(D_RETAIL, PAYLOAD, s, clock.t)
+    assert v.ok is False and v.reason == Reason.INTERNAL_ERROR and bool(v) is False
+    with pytest.raises(SealingError) as e:
+        kr.seal(D_RETAIL, PAYLOAD)
+    assert e.value.reason == Reason.INTERNAL_ERROR
+    assert e.value.__cause__ is None and e.value.__context__ is None
+
+
+def _nested(n, kind):
+    v: object = 1
+    for _ in range(n):
+        v = {"a": v} if kind == "map" else [v]
+    return v if kind == "map" else {"a": v}
+
+
+@pytest.mark.parametrize("kind", ["map", "list"])
+def test_nesting_is_accepted_to_exactly_64_levels(kind):
+    kr, _, clock = ready()
+    ok = _nested(sealing._MAX_DEPTH if kind == "map" else sealing._MAX_DEPTH - 1, kind)
+    assert kr.verify(D_RETAIL, ok, kr.seal(D_RETAIL, ok), clock.t).ok is True
+    too_deep = _nested(sealing._MAX_DEPTH + 1 if kind == "map" else sealing._MAX_DEPTH, kind)
+    with pytest.raises(SealingError) as e:
+        kr.seal(D_RETAIL, too_deep)
+    assert e.value.reason == Reason.INVALID_PAYLOAD
+    assert sealing._MAX_DEPTH == 64
+
+
+@pytest.mark.parametrize("answer", [1, "yes", [True], object(), None, False])
+def test_a_verifier_answer_that_is_not_exactly_true_refuses(answer):
+    class Verifier:
+        def verify(self, p):
+            return answer
+
+    kr, _, clock = ready(principal_verifier=Verifier())
+    clock.step(days=1)
+    with pytest.raises(SealingError) as e:
+        rotate(kr)
+    assert e.value.reason == Reason.NOT_AUTHORISED
+
+
+def test_the_legacy_absence_match_is_exact():
+    class Sub(SecretAccessError):
+        pass
+    assert sealing._is_absent(SecretAccessError("secret not found"))
+    assert sealing._is_absent(SecretNotFoundError("anything"))
+    for e in (Sub("secret not found"), SecretAccessError("secret not found: x"), SecretAccessError("KMS key not found"),
+              KeyError("secret not found"), FileNotFoundError()):
+        assert not sealing._is_absent(e), e
+
+
+@pytest.mark.parametrize("field,value", [("rotated_by", 5), ("rotated_by", ""), ("rotated_by", "x" * 257),
+                                         ("rotated_by", ["op"]), ("key", "padding-missing"), ("key", "newline"),
+                                         ("key", "leading-space")])
+def test_record_fields_are_parsed_strictly(field, value):
+    kr, store, clock = ready()
+    s = kr.seal(D_RETAIL, PAYLOAD)
+    doc = blob(store)
+    if field == "key":
+        good = doc["keys"][0]["key"]
+        value = {"padding-missing": good.rstrip("="), "newline": good[:8] + "\n" + good[8:],
+                 "leading-space": " " + good}[value]
+    doc["keys"][0][field] = value
+    put_blob(store, doc)
+    assert kr.verify(D_RETAIL, PAYLOAD, s, clock.t).reason == Reason.KEYRING_CORRUPT
+
+
+def test_the_public_seal_path_matches_the_known_answer_vector():
+    material = bytes(range(32))
+    ring = sealing._Ring(1, (sealing._Key(KAT_KID, T0, None, material, "kernel-bootstrap"),))
+    kr, store, clock = make()
+    put_blob(store, sealing._dump(ring))
+    assert kr.seal(D_RETAIL, {"a": 1}) == Seal(KAT_KID, KAT_MAC_JSON)
+    assert kr.seal(D_RETAIL, b"payload") == Seal(KAT_KID, KAT_MAC_BYTES)
+    assert kr.verify(D_RETAIL, {"a": 1}, {"kid": KAT_KID, "mac": KAT_MAC_JSON}, clock.t).ok is True
+
+
+# ── round 3: put_if's lock ────────────────────────────────────────────────────────────────────────────
+
+def test_put_if_waits_for_its_lock_and_refuses_when_it_cannot_take_it(tmp_path):
+    from agentic_os._platform import locks
+    store = EncryptedFileSecretStore(str(tmp_path), key=b"m" * 32)
+    ref = SecretRef(provider="encrypted-file", namespace="ns", path="p")
+    store.put_if(namespace="ns", path="p", value=b"1", expected=None)
+    _, token = store.read_versioned(ref)
+    lock = str(tmp_path / "ns" / "p.enc.lock")
+    with locks.file_lock(lock):
+        with pytest.raises(SecretAccessError) as e:
+            store.put_if(namespace="ns", path="p", value=b"2", expected=token, timeout=0.2)
+        assert not isinstance(e.value, SecretWriteConflictError)
+    assert store.read_versioned(ref)[0] == b"1"
+    os.unlink(lock)
+    (tmp_path / "ns" / "victim").write_text("x")
+    os.symlink(tmp_path / "ns" / "victim", lock)                  # a planted symlink is never followed
+    with pytest.raises(SecretAccessError):
+        store.put_if(namespace="ns", path="p", value=b"2", expected=token, timeout=0.2)
+    assert (tmp_path / "ns" / "victim").read_text() == "x" and store.read_versioned(ref)[0] == b"1"
+
+
+def test_the_keyring_passes_its_lock_timeout_to_put_if(tmp_path):
+    import time as _time
+    from agentic_os._platform import locks
+    kr = SealKeyring.from_secret_store(EncryptedFileSecretStore(str(tmp_path), key=b"m" * 32), clock=Clock(),
+                                       principal_verifier=ISSUER, lock_timeout=0.2)
+    kr.initialise(create_if_missing=True)
+    kr._clock.t += timedelta(days=1)
+    lock = str(tmp_path / sealing.DEFAULT_NAMESPACE / (sealing.DEFAULT_PATH + ".enc.lock"))
+    with locks.file_lock(lock):
+        t0 = _time.monotonic()
+        with pytest.raises(SealingError) as e:
+            rotate(kr)
+        assert _time.monotonic() - t0 < 5
+    assert e.value.reason == Reason.WRITE_FAILED and kr.status().generation == 1
+
+
+# ── round 3: what an error path exposes ──────────────────────────────────────────────────────────────
+
+def _material_in_frames(exc, materials):
+    """Kernel frames reachable from ``exc``'s traceback and its cause/context chain, walked through tuples, lists and
+    dataclass fields (what an attribute-walking reporter would record)."""
+    hits = []
+
+    def walk(v, depth, where):
+        if depth > 4:
+            return
+        if isinstance(v, (bytes, bytearray)) and any(m in bytes(v) for m in materials):
+            hits.append(where)
+        elif isinstance(v, str) and any(m.hex() in v or base64.b64encode(m).decode() in v for m in materials):
+            hits.append(where)
+        elif isinstance(v, (tuple, list)):
+            for i, x in enumerate(v):
+                walk(x, depth + 1, f"{where}[{i}]")
+        elif hasattr(v, "__dataclass_fields__"):
+            for f in v.__dataclass_fields__:
+                walk(getattr(v, f, None), depth + 1, f"{where}.{f}")
+    seen, todo = set(), [exc]
+    while todo:
+        e = todo.pop()
+        if e is None or id(e) in seen:
+            continue
+        seen.add(id(e))
+        todo += [e.__cause__, e.__context__]
+        for frame, _ in traceback.walk_tb(e.__traceback__):
+            if "agentic_os" in frame.f_code.co_filename:
+                for k, v in frame.f_locals.items():
+                    walk(v, 0, f"{frame.f_code.co_name}:{k}")
+    return hits
+
+
+def _raised(fn):
+    try:
+        fn()
+    except SealingError as e:
+        return e
+    raise AssertionError("did not raise")
+
+
+def test_error_paths_reach_no_key_material_through_frames_or_chains():
+    kr, store, clock = ready()
+    materials = [k.material for k in kr._load().keys]
+    clock.step(days=1)
+    errors = []
+    store.fail_write = OSError("disk full")
+    errors.append(_raised(lambda: rotate(kr)))                                    # write_failed
+    store.fail_write = None
+    errors.append(_raised(lambda: kr.rotate(principal=operator(), expected_kid="0" * 16)))    # rotation_conflict
+    clock.t = T0 - timedelta(days=1)
+    errors.append(_raised(lambda: kr.seal(D_RETAIL, PAYLOAD)))                    # invalid_time in seal
+    errors.append(_raised(lambda: rotate(kr)))                                    # invalid_time in rotate
+    assert [e.reason for e in errors] == [Reason.WRITE_FAILED, Reason.ROTATION_CONFLICT, Reason.INVALID_TIME,
+                                          Reason.INVALID_TIME]
+    for e in errors:
+        assert e.__cause__ is None and e.__context__ is None
+        names = [f.f_code.co_name for f, _ in traceback.walk_tb(e.__traceback__)]
+        assert names[-1] == "_guard" and not {"_rotate", "_seal", "_save", "_load"} & set(names), names
+        assert not _material_in_frames(e, materials)
+
+
+def test_a_native_write_over_a_newer_generation_is_refused_and_writes_nothing(tmp_path):
+    store = EncryptedFileSecretStore(str(tmp_path), key=b"m" * 32)
+    kr = SealKeyring.from_secret_store(store, clock=Clock(), principal_verifier=ISSUER)
+    kr.initialise(create_if_missing=True)
+    stale_view = kr._load()                                   # this writer read generation 1 ...
+    kr._clock.t += timedelta(days=1)
+    rotate(kr)
+    rotate(kr)                                                # ... the record is now generation 3
+    target = tmp_path / sealing.DEFAULT_NAMESPACE / (sealing.DEFAULT_PATH + ".enc")
+    before = target.read_bytes()
+    k = stale_view.current
+    competing = sealing._Ring(2, (sealing._Key(k.kid, k.created_at, kr._clock.t, k.material),
+                                  kr._new_key(kr._clock.t, {k.kid}, "op-1")))
+    with pytest.raises(SealingError) as e:
+        kr._save(competing)
+    assert e.value.reason == Reason.ROTATION_CONFLICT and target.read_bytes() == before
