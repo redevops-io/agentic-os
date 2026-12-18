@@ -508,19 +508,31 @@ against the same golden vectors.
     root to Authenticated Users, and on `C:\ProgramData` to Users, by default;
   - a descriptor cannot be read or parsed, or has no DACL, an empty DACL or a NULL one. The check fails closed.
 
-  Read access for others is not counted, as on POSIX (a `0644` roles file is accepted). Protect the folder that holds the
-  roles file, and check the folders above it. For example, for a folder only administrators may change and the service
-  account may read:
+  Read access for others is not counted, as on POSIX (a `0644` roles file is accepted). Deny entries are ignored, and a
+  group is not expanded into its members. Both can only make a refusal more likely, never an acceptance: an allow entry
+  that a deny entry cancels is still refused, and so is an allow entry for any group other than those named above, even
+  if every member is trusted.
+
+  Protect the folder that holds the roles file, and check the folders above it. For example, for a folder only
+  administrators may change and the service account may read (from an elevated prompt):
 
   ```
   icacls C:\ProgramData\RolesConfig /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F "<service account>:(OI)(CI)RX"
+  icacls C:\ProgramData\RolesConfig /setowner *S-1-5-32-544 /T
   ```
+
+  The second line matters: a folder or file created by an operator who is not elevated is owned by that operator's own
+  account, which is not trusted, so the gateway refuses it until the owner is the Administrators group (`/T` sets it on
+  the roles file inside too).
 
   Windows has no `O_NOFOLLOW`. Directory junctions (`mklink /J`) need no privilege, and symbolic links need none when
   Developer Mode is on. So a link or junction placed in a folder above the roles file between the resolve and the open
-  is stopped only by that folder's ACL, which the check above verifies. Windows also refuses to rename over the file
-  while it is open. Use an absolute path. A path on a share (`\\server\share\...`) is judged by the descriptors the share
-  reports.
+  is stopped only by that folder's ACL, which the check above verifies. The folders checked are those of the resolved
+  path, so a link does not hide the real ones. Windows refuses to rename over the file only while it is open (during
+  the read at start-up); at rest the DACL check is what protects it. Use an absolute path.
+
+  A path on a share (`\\server\share\...`) is judged only up to the share root: the share's own permissions and the
+  folders above the share on the server are not seen. A share root whose descriptor cannot be read refuses the file.
 
   Under WSL the gateway is a Linux program. A roles file on a Windows drive (`/mnt/c/...`) reports mode `0777` there and
   is refused. Keep it on the Linux file system.
