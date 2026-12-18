@@ -41,11 +41,10 @@ ACTOR = "person (launcher)"
 
 
 def _egress() -> ModelEgress:
-    from agentic_os import installation_config
     from agentic_os.user_context import store as _ucs
-    eg = ModelEgress(_ucs.from_env().dir)
-    installation_config.watch(installation_config.for_desktop(egress=eg))     # a change here rewrites the suite's generated environment
-    return eg
+    # a change made here still rewrites the suite's generated environment: installation_config.on_models_changed finds the recorded copies
+    # through the installation's default state directory (no watched config is needed in this short-lived process; review R3-6)
+    return ModelEgress(_ucs.from_env().dir)
 
 
 def _status(egress: ModelEgress) -> Dict[str, Any]:
@@ -110,7 +109,7 @@ def parse_request(raw: bytes) -> Optional[Dict[str, Any]]:
         return None
     try:
         obj = json.loads(bytes(raw).decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(obj, dict) or obj.get("op") not in OPS:
         return None

@@ -103,12 +103,13 @@ The launcher passes the canonical address, model and key to the services it star
 `CHAT_LLM_*` from the shell it was started from: consent to an outside endpoint is given in Settings › Models only.
 
 **The generated environment.** `POST /api/installation-config/suite-env {"path": "/abs/suite/model.env"}`, or the `config` command's `suite_env`
-op, writes the file. The file must be named `model.env`, in a folder only you can write (on Windows, a folder whose ACL gives no one else access),
-and not a link. A `model.env` this app did not write (it starts with a generated header) is never replaced. The file is written all-or-nothing,
+op, writes the file. The file must be named `model.env`, in a suite's state folder: the folder `./suite.sh up` made and marked with
+`.rails-suite-state`, at its real path (the folder itself not a link), never your home folder or the root, and only you can write it (on Windows,
+a folder whose ACL gives no one else access). Neither a manifest nor a request can choose any other place (`not_suite_state`). A `model.env` this app did not write (it starts with a generated header) is never replaced. The file is written all-or-nothing,
 mode 0600. It holds the canonical names that have a value, from the endpoint that names the `apps` role: no older alias and no empty value, so it
 never blanks a key another `env_file` provides. A service that reads an older name maps it in its own compose file.
 
-Once a path is recorded, every authorization or revocation rewrites the file, also when the change is made by another process of the app (the
+Every path ever written is recorded (up to 16), and every authorization or revocation rewrites every recorded copy, also when the change is made by another process of the app (the
 `model` command, the browser UI). When the rewrite fails (for example after a revocation), the file is removed rather than left with the revoked
 endpoint, and the failure is recorded (`suite_env.error`) and audited. When no endpoint names the `apps` role, the file holds only its header and the
 services run without a model. `DELETE /api/installation-config/suite-env`, or the `config` command's `suite_env_forget` op, stops the rewrites and
@@ -138,9 +139,13 @@ read or write (0600). A reference is resolved at import, and its value goes only
 reference that is not in the file (`secret_ref_missing`) or is empty there (`secret_ref_empty`) connects nothing for that app, and the answer
 names the reference. A keys file of an unknown kind of store is refused (`secrets_store_unknown`). A hand-written manifest may also hold a key as
 plain text.
-When the manifest names `env_dir`, the generated environment is written there. The manifest must be a regular file of your user that nobody else
-can write. A manifest that carried keys as plain text is deleted once every app accepted them (`manifest_deleted` in the answer); when one did not, it is kept and
-the answer says so, so the person can fix it and import again.
+When the manifest names `env_dir`, the generated environment is written there, under the rules above; when it cannot be, the answer's
+`refused` names `env_dir` and says why. The Mac App Store build writes nothing outside its container: its answer (`suite_env.store_build`)
+lists the lines to put in the suite's `model.env`, with the key's place named, never the key. A manifest given by path must be a regular file of
+your user that nobody else can write. The app never deletes or changes a manifest, by either way of importing (`manifest_deleted` is always
+false). A field counts as a key only when the app's setup card for that provider declares it secret (Chatwoot's `account_id`, Umami's
+`website_id` and user name, Listmonk's API user are not); a manifest with a key written as text gets advice in `words` to delete it or to use a
+reference instead.
 
 ## Governed apps, Sidekick and the mission planner
 

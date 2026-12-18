@@ -98,6 +98,8 @@ def handle(req: Dict[str, Any], *, config: Any = None, credentials: Optional[des
         return {"ok": False, "error": e.code, "words": e.message}
     except desktop_credentials.CredentialsUnavailable as e:
         return {"ok": False, "error": "credentials_unavailable", "words": str(e)}
+    except Exception as e:                                           # noqa: BLE001 - always one answer, never a traceback (review R3-3)
+        return {"ok": False, "error": "failed", "words": f"The action could not be completed ({type(e).__name__}). Nothing was shown or sent."}
     return {"ok": False, "error": "bad_request", "words": "Not a configuration request."}
 
 
@@ -106,7 +108,7 @@ def parse_request(raw: bytes) -> Optional[Dict[str, Any]]:
         return None
     try:
         obj = json.loads(bytes(raw).decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(obj, dict) or obj.get("op") not in OPS:
         return None

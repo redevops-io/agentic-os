@@ -130,9 +130,12 @@ def desk(tmp_path, clean_env, creds):
     return eg, cfg
 
 
-def private_dir(p: Path) -> Path:
+def private_dir(p: Path, *, marked: bool = True) -> Path:
+    """A private folder; ``marked``: a suite state folder, as ./suite.sh makes it (its .rails-suite-state mark), where model.env may go."""
     p.mkdir(parents=True, exist_ok=True)
     os.chmod(p, 0o700)
+    if marked:
+        (p / ic.SUITE_STATE_MARKER).write_text("state folder of the rails community suite, compose project test\n")
     return p
 
 
@@ -420,25 +423,28 @@ def test_a_manifest_links_its_services_connects_the_ones_with_keys_and_writes_th
     out = cfg.import_manifest(str(m))
     assert out["linked"] == ["twenty", "suite-revenue", "lago"] and [r["id"] for r in out["refused"]] == ["far"]
     assert [(c["provider"], c["connected"]) for c in out["connections"]] == [("twenty", True), ("lago", False)]
-    assert out["suite_env"]["path"] == str(suite / "model.env") and (suite / "model.env").exists()
+    assert out["suite_env"]["path"] == os.path.realpath(suite / "model.env") and (suite / "model.env").exists()
     assert APP_KEY not in json.dumps(out) and APP_KEY not in json.dumps(cfg.status())
     assert {s["source"] for s in cfg.linked_services()} == {"manifest"}
-    # review L-3: lago refused its key, so the manifest, which holds keys, is kept and the answer says so
-    assert out["manifest_deleted"] is False and m.exists() and "still holds keys" in out["words"]
+    # the manifest holds a key as text: it is kept (never deleted), and the answer advises deleting it (review R3-2)
+    assert out["manifest_deleted"] is False and m.exists() and "delete the manifest" in out["words"]
 
 
-def test_a_manifest_that_carried_keys_is_deleted_once_every_app_accepted_them(desk, tmp_path):
-    """Review L-3: after a fully successful import the keys live only in the credential store."""
+def test_a_manifest_that_carried_keys_is_never_deleted_only_advised(desk, tmp_path):
+    """Review R3-2 (integrator decision): a file the person chose is never deleted, by any import path; a key written as text earns advice."""
     eg, _ = desk
     cfg = ic.for_desktop(egress=eg, connections=StubConnections())
     suite = private_dir(tmp_path / "suite")
     m = write_manifest(suite / "connection-manifest.json", {"schema": ic.MANIFEST_SCHEMA, "services": [
         {"id": "twenty", "url": "http://127.0.0.1:3000",
          "connection": {"provider": "twenty", "fields": {"base_url": "http://127.0.0.1:3000", "api_key": APP_KEY}}}]})
+    before = m.read_bytes()
     out = cfg.import_manifest(str(m))
-    assert out["manifest_deleted"] is True and not m.exists() and APP_KEY not in json.dumps(out)
+    assert out["connections"][0]["connected"] is True
+    assert out["manifest_deleted"] is False and m.read_bytes() == before and "delete the manifest" in out["words"] and APP_KEY not in json.dumps(out)
     keyless = write_manifest(suite / "keyless.json", {"schema": ic.MANIFEST_SCHEMA, "services": [{"id": "console", "url": "http://127.0.0.1:8080"}]})
-    assert cfg.import_manifest(str(keyless))["manifest_deleted"] is False and keyless.exists()                   # nothing secret in it: kept
+    out = cfg.import_manifest(str(keyless))
+    assert out["manifest_deleted"] is False and keyless.exists() and "words" not in out
 
 
 @pytest.mark.parametrize("doc,mode,code", [
@@ -1005,7 +1011,7 @@ def test_a_hand_written_manifest_may_still_hold_a_key_as_text(desk, tmp_path):
     m = write_manifest(suite / "connections.json", {"schema": ic.MANIFEST_SCHEMA, "services": [
         {"id": "twenty", "url": "http://127.0.0.1:3000", "connection": {"provider": "twenty", "fields": {"api_key": APP_KEY}}}]})
     out = cfg.import_manifest(str(m))
-    assert out["connections"][0]["connected"] is True and out["manifest_deleted"] is True
+    assert out["connections"][0]["connected"] is True and out["manifest_deleted"] is False and m.exists()
 
 
 def test_a_chosen_manifest_and_keys_file_are_imported_from_their_contents_and_no_path_in_them_is_opened(desk, tmp_path, caplog):
@@ -1054,7 +1060,7 @@ def test_a_chosen_manifest_that_holds_a_key_as_text_is_left_alone_and_the_words_
         {"id": "twenty", "url": "http://127.0.0.1:3000", "connection": {"provider": "twenty", "fields": {"api_key": APP_KEY}}}]}
     out = cfg.import_manifest(text=json.dumps(doc))
     assert out["connections"][0]["connected"] is True and out["manifest_deleted"] is False
-    assert "delete it" in out["words"] and APP_KEY not in json.dumps(out)
+    assert "delete the manifest" in out["words"] and APP_KEY not in json.dumps(out)
 
 
 _WATCHED_KIND = type(ic._WATCHED)                                   # the module's own registry, before any fixture replaces it
@@ -1074,3 +1080,177 @@ def test_a_watched_config_does_not_keep_its_server_alive(desk, tmp_path, monkeyp
     del cfg
     gc.collect()
     assert held() is None and list(ic._WATCHED.values()) == []
+
+
+# ── delta review 2 of #1190 (R3-1 .. R3-5) ────────────────────────────────────────────────────────────────────────────
+
+FIXTURE_1191 = Path(__file__).parent / "fixtures" / "suite_manifest_1191_7e86bf2b.json"
+KEYS_1191 = ("TWENTY_API_KEY=twenty-DO-NOT-STORE\nERPNEXT_API_KEY=erp-key-DO-NOT-STORE\nERPNEXT_API_SECRET=erp-secret-DO-NOT-STORE\n"
+             "CHATWOOT_API_TOKEN=chatwoot-DO-NOT-STORE\nCHATWOOT_ACCOUNT_ID=1\nLAGO_API_KEY=lago-DO-NOT-STORE\nLISTMONK_API_USER=suite-api\n"
+             "LISTMONK_API_TOKEN=listmonk-DO-NOT-STORE\nUMAMI_ADMIN_USER=admin\nUMAMI_ADMIN_PASS=umami-DO-NOT-STORE\nPOSTIZ_API_KEY=\n")
+
+
+def _manifest_1191(suite: Path) -> dict:
+    """The manifest #1191's own bootstrap code writes (suite_bootstrap.connection over its CONNECTIONS, head 7e86bf2b), pointed at ``suite``."""
+    doc = json.loads(FIXTURE_1191.read_text())
+    doc["env_dir"] = str(suite)
+    doc["secrets"]["path"] = str(suite / "keys.env")
+    return doc
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_review_r3_1_every_model_env_copy_is_rewritten_on_a_revoke(desk, fake, tmp_path):
+    """The reviewer's repro: model.env written in suite A, then a manifest names suite B; a revoke used to leave the key in A's copy. Every copy
+    ever written is recorded, and a revoke rewrites ALL of them."""
+    eg, cfg = desk
+    c = eg.authorize(fake.url, categories=["question", "app_state"], model="m", key="SK-TWO-COPIES", roles=["apps"])
+    a, b = private_dir(tmp_path / "suite-a"), private_dir(tmp_path / "suite-b")
+    cfg.write_suite_env(str(a / "model.env"))
+    conns = StubConnections()
+    cfg2 = ic.for_desktop(egress=eg, connections=conns)
+    doc = {"schema": ic.MANIFEST_SCHEMA, "env_dir": str(b), "services": [{"id": "console", "url": "http://127.0.0.1:8080"}]}
+    out = cfg2.import_manifest(text=json.dumps(doc))
+    assert out["suite_env"]["path"] == os.path.realpath(b / "model.env") and out["refused"] == []
+    for d in (a, b):
+        assert "SK-TWO-COPIES" in (d / "model.env").read_text()
+    assert sorted(cfg.status()["suite_env"]["targets"]) == sorted([os.path.realpath(a / "model.env"), os.path.realpath(b / "model.env")])
+    assert eg.revoke(c.id) is True
+    for d in (a, b):
+        assert "SK-TWO-COPIES" not in (d / "model.env").read_text(), d
+    # forgetting deletes every copy
+    cfg.forget_suite_env()
+    assert not (a / "model.env").exists() and not (b / "model.env").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_review_r3_1_a_manifest_never_chooses_where_the_key_is_written(desk, fake, tmp_path):
+    """A chosen manifest naming a private folder of this user that ./suite.sh did not make (no .rails-suite-state), the home folder, or a
+    link to a suite folder: nothing is written there, and the answer names env_dir."""
+    eg, cfg = desk
+    eg.authorize(fake.url, categories=["question", "app_state"], model="m", key="SK-NOWHERE", roles=["apps"])
+    unmarked = private_dir(tmp_path / "synced-notes", marked=False)
+    marked = private_dir(tmp_path / "suite")
+    (tmp_path / "link-to-suite").symlink_to(marked)
+    for env_dir in (str(unmarked), os.path.expanduser("~"), str(tmp_path / "link-to-suite"), "relative/dir"):
+        out = cfg.import_manifest(text=json.dumps({"schema": ic.MANIFEST_SCHEMA, "env_dir": env_dir, "services": []}))
+        assert out["suite_env"] is None and out["refused"][0]["id"] == "env_dir" and env_dir in out["refused"][0]["words"], env_dir
+    assert not (unmarked / "model.env").exists() and not (marked / "model.env").exists()
+    assert not os.path.exists(os.path.join(os.path.expanduser("~"), "model.env"))
+    with pytest.raises(ContextError) as e:
+        cfg.write_suite_env(str(unmarked / "model.env"))                           # the HTTP route and the CLI follow the same rule
+    assert e.value.code == "not_suite_state"
+    (unmarked / ic.SUITE_STATE_MARKER).symlink_to(marked / ic.SUITE_STATE_MARKER)  # a link is not the mark
+    with pytest.raises(ContextError):
+        cfg.write_suite_env(str(unmarked / "model.env"))
+    assert cfg.status()["suite_env"] == {}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_review_r3_1_a_copy_whose_suite_was_reset_is_dropped_and_the_others_rewritten(desk, fake, tmp_path):
+    eg, cfg = desk
+    c = eg.authorize(fake.url, categories=["question", "app_state"], model="m", key="SK-RESET", roles=["apps"])
+    a, b = private_dir(tmp_path / "suite-a"), private_dir(tmp_path / "suite-b")
+    cfg.write_suite_env(str(a / "model.env"))
+    cfg.write_suite_env(str(b / "model.env"))
+    for f in a.iterdir():                                                          # ./suite.sh reset: files by name, then the folder
+        f.unlink()
+    a.rmdir()
+    with pytest.raises(ContextError):
+        cfg.refresh_suite_env()                                                     # said and audited
+    assert "SK-RESET" in (b / "model.env").read_text()
+    assert cfg.status()["suite_env"]["targets"] == [os.path.realpath(b / "model.env")]
+    eg.revoke(c.id)
+    assert "SK-RESET" not in (b / "model.env").read_text()
+
+
+def test_review_r3_1_the_store_build_writes_nothing_and_says_what_to_put_in_model_env(desk, fake, tmp_path, monkeypatch):
+    eg, cfg = desk
+    eg.authorize(fake.url, categories=["question", "app_state"], model="m", key="SK-STORE", roles=["apps"])
+    monkeypatch.setattr(ic, "_store_build", lambda: True)
+    suite = private_dir(tmp_path / "suite")
+    out = cfg.import_manifest(text=json.dumps({"schema": ic.MANIFEST_SCHEMA, "env_dir": str(suite), "services": []}))
+    env = out["suite_env"]
+    assert env["store_build"] is True and env["written"] is False and not (suite / "model.env").exists()
+    assert f"{llm_env.BASE_URL}={fake.url}/v1" in env["lines"] and any(l.startswith(llm_env.API_KEY + "=<") for l in env["lines"])
+    assert "SK-STORE" not in json.dumps(out) and "Mac App Store" in env["words"]
+    assert cfg.write_suite_env(str(suite / "model.env"))["store_build"] is True and not (suite / "model.env").exists()
+    assert cfg.status()["suite_env"] == {}
+
+
+@pytest.mark.parametrize("chosen", [True, False])
+def test_review_r3_2_a_real_1191_manifest_holds_no_key_and_is_never_deleted(desk, tmp_path, chosen):
+    """#1191's manifest (its own bootstrap code, head 7e86bf2b): Chatwoot's account_id, Umami's website_id and user name, and Listmonk's API
+    user are identifiers, not keys, so no "holds keys" advice; and neither import path deletes or changes the person's file."""
+    eg, _ = desk
+    conns = StubConnections()
+    cfg = ic.for_desktop(egress=eg, connections=conns)
+    suite = private_dir(tmp_path / "suite")
+    keys = _keys_env(suite / "keys.env", KEYS_1191)
+    m = write_manifest(suite / "connection-manifest.json", _manifest_1191(suite))
+    before = m.read_bytes()
+    out = cfg.import_manifest(text=m.read_text(), keys_text=keys.read_text()) if chosen else cfg.import_manifest(str(m))
+    assert out["manifest_deleted"] is False and m.read_bytes() == before and "words" not in out, out.get("words")
+    assert [p for p, _ in conns.calls] == ["twenty", "erpnext", "chatwoot", "lago", "listmonk", "umami"]
+    sent = dict(conns.calls)
+    assert sent["chatwoot"]["account_id"] == "1" and sent["chatwoot"]["api_token"] == "chatwoot-DO-NOT-STORE"
+    assert sent["umami"]["password"] == "umami-DO-NOT-STORE" and "website_id" in sent["umami"]
+    assert "postiz" in out["linked"] and "DO-NOT-STORE" not in json.dumps(out)
+
+
+def test_review_r3_2_secret_fields_come_from_the_apps_setup_cards(desk):
+    _, cfg = desk
+    assert cfg._declared_secret("chatwoot", "api_token") and not cfg._declared_secret("chatwoot", "account_id")
+    assert cfg._declared_secret("umami", "password") and not cfg._declared_secret("umami", "website_id")
+    assert not cfg._declared_secret("umami", "username") and not cfg._declared_secret("listmonk", "api_user")
+    assert cfg._declared_secret("erpnext", "api_secret")
+    assert cfg._declared_secret("unknown-app", "token") and not cfg._declared_secret("unknown-app", "inbox_id")
+
+
+def test_review_r3_3_a_deeply_nested_manifest_is_a_clean_refusal(desk):
+    _, cfg = desk
+    deep_text = "[" * 100000 + "]" * 100000
+    out = ccli.handle({"op": "import_manifest", "manifest": deep_text}, config=cfg)
+    assert out["ok"] is False and out["error"] == "bad_manifest"
+    real_loads = ic.json.loads
+    def deep(raw, *a, **kw):                                   # where the parser itself recurses too deep (the reviewer's Python): the same answer
+        if raw.startswith("[[["):
+            raise RecursionError("maximum recursion depth exceeded")
+        return real_loads(raw, *a, **kw)
+    import unittest.mock
+    with unittest.mock.patch.object(ic.json, "loads", deep):
+        out = ccli.handle({"op": "import_manifest", "manifest": deep_text}, config=cfg)
+    assert out["ok"] is False and out["error"] == "bad_manifest" and "not readable JSON" in out["words"]
+    assert ccli.parse_request(json.dumps({"op": "status", "x": None}).replace("null", "[" * 100000 + "]" * 100000).encode()[:200000]) is None
+
+
+def test_review_r3_3_any_failure_is_one_answer_not_a_traceback(desk, monkeypatch):
+    _, cfg = desk
+    monkeypatch.setattr(cfg, "linked_services", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    monkeypatch.setattr(cfg, "status", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    out = ccli.handle({"op": "status"}, config=cfg)
+    assert out["ok"] is False and out["error"] == "failed" and "boom" not in out["words"]
+
+
+def test_review_r3_4_keys_lines_end_only_at_line_feeds(desk, tmp_path):
+    eg, _ = desk
+    conns = StubConnections()
+    cfg = ic.for_desktop(egress=eg, connections=conns)
+    suite = private_dir(tmp_path / "suite")
+    m = _ref_manifest(suite, _keys_env(suite / "keys.env", "x"), {"ref": "TWENTY_API_KEY"})
+    out = cfg.import_manifest(text=m.read_text(), keys_text="OTHER=x\u2028TWENTY_API_KEY=smuggled\r\n")
+    assert conns.calls == [] and out["refused"][0]["error"] == "secret_ref_missing"
+    out = cfg.import_manifest(text=m.read_text(), keys_text=f"OTHER=x\u2028y\r\nTWENTY_API_KEY={APP_KEY}\r\n")
+    assert conns.calls == [("twenty", {"base_url": "http://127.0.0.1:3000", "api_key": APP_KEY})]
+
+
+def test_review_r3_5_a_named_settings_file_is_read_even_when_the_person_chose_a_model(desk, fake, tmp_path):
+    """llm_admin edits the settings file it names: reading it must give that file, not the person's choice, or its rollback would delete it."""
+    from agentic_os.app import llm_settings
+    eg, _ = desk
+    eg.authorize(fake.url, categories=["question", "app_state"], model="m", key="SK-CHOICE", roles=["apps"])
+    assert llm_settings.load_llm_settings().source == "installation"
+    f = tmp_path / "llm.json"
+    f.write_text(json.dumps({"base_url": "http://127.0.0.1:9/v1", "model": "from-file"}))
+    os.chmod(f, 0o600)
+    st = llm_settings.load_llm_settings(str(f))
+    assert st.source != "installation" and st.model == "from-file"

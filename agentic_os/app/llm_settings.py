@@ -133,10 +133,12 @@ def settings_file_problem(path: str) -> "str | None":
 
 
 def load_llm_settings(path: "str | None" = None) -> LLMSettings:
-    # in the installed desktop app the person's choice in Settings › Models wins over a settings file named by the shell (review N-4)
-    inst = _installation_settings()
-    if inst is not None:
-        return inst
+    # in the installed desktop app the person's choice in Settings › Models wins over a settings file named by the shell (review N-4); a
+    # caller that names a file itself (llm_admin, which edits that file) reads that file, so it never mistakes the choice for it (review R3-5)
+    if path is None:
+        inst = _installation_settings()
+        if inst is not None:
+            return inst
     path = (path if path is not None else os.environ.get(SETTINGS_FILE_ENV, "")).strip()
     if not path or not os.path.exists(path):
         return _env_settings()
