@@ -2,6 +2,9 @@
 """Render, verify and apply the OWNER DECISION WITHOUT COUNSEL for the counsel-named decisions of release 0.6.0.
 
   waiver_approval.py render --commit F2 --out FILE      render OWNER_DECISION_WITHOUT_COUNSEL_0.6.0.md for commit F2 (DRAFT, nothing signed)
+  waiver_approval.py render --reissue --commit F2 --out FILE
+                                                        re-issue the SAME decisions and options over changed texts (for example a corrected
+                                                        copyright line): every decision must already be DECIDED by this document at F2
   waiver_approval.py verify --doc FILE [--commit F2]    check a rendered document against commit F2 (header, manifest hash, options, slot texts)
   waiver_approval.py apply  --doc FILE --pubkey FILE --decided-by TEXT --date YYYY-MM-DD   (used by authorize_release.sh --waiver)
   waiver_approval.py check                              verify, with the gate's own functions, the committed document and the gate entries
@@ -59,8 +62,12 @@ def waiver_section(man: dict) -> dict:
     return w
 
 
-def plan(commit: str, root: Path = ROOT, include: set | None = None):
-    """(commit, tree, manifest sha, manifest, gate, wanted decisions {id: option}, slots {slot: (file, sha256)}). Refuses anything inconsistent."""
+def plan(commit: str, root: Path = ROOT, include: set | None = None, reissue: bool = False):
+    """(commit, tree, manifest sha, manifest, gate, wanted decisions {id: option}, slots {slot: (file, sha256)}). Refuses anything inconsistent.
+
+    A decision is recorded once: without `reissue` every decision must be OPEN at the commit. With `reissue` every decision must instead be
+    DECIDED at the commit BY THIS DOCUMENT (decision_reference) with the option the manifest names, so a re-issue can only restate the same
+    decisions and options over texts that changed since (it cannot record a different option or take over another record's decision)."""
     commit = ap.git("rev-parse", commit + "^{commit}", root=root)
     tree = ap.git("rev-parse", commit + "^{tree}", root=root)
     man_raw, man, gate = ap.load(commit, root)
@@ -79,8 +86,11 @@ def plan(commit: str, root: Path = ROOT, include: set | None = None):
         plain(m["owner_statement"], f"the owner statement of {i}")
         for o in d["options"]:
             plain(o["text"], f"an option text of {i}")
-        if d["status"] != "OPEN":
-            raise SystemExit(f"{i} is not OPEN at {commit[:12]}: a decision is recorded once")
+        if reissue:
+            if d["status"] != "DECIDED" or d.get("decision_reference") != DOC_REL or d.get("chosen_option") != m.get("option"):
+                raise SystemExit(f"{i} is not DECIDED by {DOC_REL} with option {m.get('option')} at {commit[:12]}: nothing to re-issue")
+        elif d["status"] != "OPEN":
+            raise SystemExit(f"{i} is not OPEN at {commit[:12]}: a decision is recorded once (re-issuing the same decisions over changed texts: --reissue)")
     include = set(w["decisions"]) if include is None else include
     if not include or not include <= frozen:
         raise SystemExit("include must be a non-empty subset of the counsel-named decisions")
@@ -114,9 +124,18 @@ def header_lines(commit, tree, man_sha, wanted, slots) -> list[str]:
     return out
 
 
-def render(commit: str, root: Path = ROOT, include: set | None = None) -> str:
-    commit, tree, man_sha, man, gate, wanted, slots = plan(commit, root, include)
+def superseded(gate: dict, wanted) -> str:
+    """The sha256 of the signed version a re-issue replaces: the one decision_sha256 every re-issued decision carries at the base commit."""
+    shas = {d.get("decision_sha256") for d in gate["decisions"] if d["id"] in wanted}
+    if len(shas) != 1 or not re.fullmatch(r"[0-9a-f]{64}", str(next(iter(shas)))):
+        raise SystemExit("the re-issued decisions do not share one recorded document hash")
+    return next(iter(shas))
+
+
+def render(commit: str, root: Path = ROOT, include: set | None = None, reissue: bool = False) -> str:
+    commit, tree, man_sha, man, gate, wanted, slots = plan(commit, root, include, reissue)
     by_id = {d["id"]: d for d in gate["decisions"]}
+    old = superseded(gate, wanted) if reissue else None
     w = waiver_section(man)
     o = man["owner"]
     plain(w["why"], "counsel_waiver.why")
@@ -141,6 +160,9 @@ def render(commit: str, root: Path = ROOT, include: set | None = None) -> str:
     a(f"2. **Approve {len(slots)} About-slot texts** (section 3): {', '.join(sorted(slots))}. Each is authorized by its sha256 line in the signed header; no separate signature is needed.")
     a("3. **State the owner statements of section 2 as your own decisions and accept the risks of section 4.**")
     a("")
+    if old:
+        a(f"**Re-issue.** These decisions and options are already recorded by the earlier signed version of this document (sha256 `{old}`). This version restates the same decisions and options over the texts as they are at the base commit above and replaces that version; the gate entries then name this version's sha256.")
+        a("")
     a("**What this changes in the gate:** each listed entry becomes DECIDED with the `counsel_reference` `owner-waiver:<sha256 of this signed document>`, so that anyone reading the gate file sees that the decision was made by the owner without counsel and which document records it. The gate still checks your signature over these exact bytes.")
     a("")
     a("**What this does not change:** the legal questions behind these decisions (section 4) remain unanswered by any lawyer. Nothing here says that the Commons Clause and the AGPL are compatible, that any notice set is sufficient, or that any distribution is permitted. The tag `v0.6.0` and the first approval (`RELEASE_OWNER_APPROVAL_0.6.0.md`) are not changed.")
@@ -232,7 +254,8 @@ def parse_header(text: str, root: Path = ROOT) -> dict:
 
 
 def verify(doc: Path, commit: str | None = None, root: Path = ROOT) -> list[str]:
-    """The document must be byte-identical to what `render` produces for its commit and its decision set."""
+    """The document must be byte-identical to what `render` produces for its commit and its decision set (a re-issue when the document
+    says so; `render --reissue` itself refuses unless every decision is DECIDED by this document at the commit)."""
     text = doc.read_bytes().decode("utf-8")
     try:
         h = parse_header(text, root)
@@ -249,7 +272,7 @@ def verify(doc: Path, commit: str | None = None, root: Path = ROOT) -> list[str]
     if h.get("base-tree") != ap.git("rev-parse", full + "^{tree}", root=root):
         errs.append("header base-tree does not match the tree of the commit")
     try:
-        want = render(full, root, include=set(h["decisions"]))
+        want = render(full, root, include=set(h["decisions"]), reissue="\n**Re-issue.** " in text)
     except SystemExit as e:
         return errs + [str(e)]
     if text != want:
@@ -371,6 +394,7 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("render"); r.add_argument("--commit", default="HEAD"); r.add_argument("--out", type=Path, required=True)
+    r.add_argument("--reissue", action="store_true", help="restate decisions already DECIDED by this document over changed texts")
     v = sub.add_parser("verify"); v.add_argument("--doc", type=Path, required=True); v.add_argument("--commit")
     a = sub.add_parser("apply"); a.add_argument("--doc", type=Path, required=True); a.add_argument("--pubkey", type=Path, required=True)
     a.add_argument("--decided-by", required=True); a.add_argument("--date", required=True)
@@ -378,7 +402,7 @@ def main(argv=None) -> int:
     sub.add_parser("check")
     x = p.parse_args(argv)
     if x.cmd == "render":
-        x.out.write_text(render(x.commit), encoding="utf-8")
+        x.out.write_text(render(x.commit, reissue=x.reissue), encoding="utf-8")
         print(ap.sha(x.out.read_bytes()), x.out)
         return 0
     if x.cmd == "verify":

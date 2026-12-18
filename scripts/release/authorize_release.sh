@@ -148,7 +148,8 @@ DATE="$(date -u +%F)"
 cp "$DOC.sig" "$ROOT/$DOCREL.sig"
 if ! "${PY[@]}" check; then
   git checkout -- packaging/distribution-gate.json packaging/legal-allowed-signers 2>/dev/null || true
-  rm -f "$DOCREL" "$DOCREL.sig"
+  # a re-issue replaces a committed document and signature: restore those; a first record had none, so remove the new files
+  if git cat-file -e "HEAD:$DOCREL" 2>/dev/null; then git checkout -- "$DOCREL" "$DOCREL.sig" 2>/dev/null || true; else rm -f "$DOCREL" "$DOCREL.sig"; fi
   fail "the gate does not accept the signature; everything was rolled back"
 fi
 git add "${ADD[@]}"

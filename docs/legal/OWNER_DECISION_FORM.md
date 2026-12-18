@@ -29,8 +29,8 @@ Header (to be completed by the owner)
 
 ### D-LIC-1: Product licence wording, copyright line, installer acceptance
 
-* Decides: **owner+counsel**. Applies to: all. Blocks distribution: yes. Status in the gate file when this form was generated: DECIDED.
-* Question: Is 'source-available (family licence: AGPL-3.0-or-later with the Commons Clause)', SPDX LicenseRef-AGPL-3.0-or-later-with-Commons-Clause and the copyright line 'Copyright (c) 2025-2026 ReDevOps.io.' the statement the distributed packages carry, and is ReDevOps.io (the named copyright holder and Licensor) the right legal person?
+* Decides: **owner+counsel**. Applies to: all. Blocks distribution: yes. Status in the gate file when this form was generated: OPEN.
+* Question: Is 'source-available (family licence: AGPL-3.0-or-later with the Commons Clause)', SPDX LicenseRef-AGPL-3.0-or-later-with-Commons-Clause and the copyright line 'Copyright (c) 2025-2026 RedevOps.' the statement the distributed packages carry, and is RedevOps (the named copyright holder and Licensor) the right legal person?
 * Ships meanwhile (private candidate): the statement as in LICENSING.md; texts in Licenses/
 * Counsel questions in `docs/legal/COUNSEL_BRIEF.md`: Q1, Q2, Q3
 * Evidence and consequences: [D-LIC-1](DECISION_PACKAGES.md#d-lic-1) in the decision packages
@@ -43,7 +43,7 @@ Options (tick one):
 - [ ] (o) Owner decision without counsel: keep the short licence statement and the copyright line as written (LICENSING.md section 1, LICENSE.md); no counsel wording.
 - [ ] other (write it below)
 
-Recommended default: **(a)**. For the private candidate. Counsel confirms (a) or drafts (b) before any distribution; the owner stated on 2026-12-18 that the holder and Licensor are named 'ReDevOps.io'.
+Recommended default: **(a)**. For the private candidate. Counsel confirms (a) or drafts (b) before any distribution; the legal person behind 'RedevOps' is a fact only the owner can state.
 
 Owner's written decision (free text, reasons, conditions):
 
@@ -83,7 +83,7 @@ Date: ______________   Signature: ______________________________
 
 ### D-LIC-3: Commons Clause term in one distribution together with plain-AGPL, permissive and other-licence code
 
-* Decides: **counsel**. Applies to: all. Blocks distribution: yes. Status in the gate file when this form was generated: DECIDED.
+* Decides: **counsel**. Applies to: all. Blocks distribution: yes. Status in the gate file when this form was generated: OPEN.
 * Question: May the Commons Clause condition stay in the family code of a binary that also contains code under plain AGPL-3.0 (if any sibling is), permissive licences, MPL-2.0 file-level copyleft and GPL-2.0-or-later with the Bootloader Exception, in light of AGPL sections 7 and 10?
 * Ships meanwhile (private candidate): all family-licence code plus the third-party texts, with the family statement; private candidate only
 * Counsel questions in `docs/legal/COUNSEL_BRIEF.md`: Q4, Q5, Q6
@@ -112,7 +112,7 @@ Date: ______________   Signature: ______________________________
 
 ### D-LIC-4: MPL-2.0 components: certifi cacert.pem and five statically linked crates
 
-* Decides: **counsel**. Applies to: all. Blocks distribution: yes. Status in the gate file when this form was generated: DECIDED.
+* Decides: **counsel**. Applies to: all. Blocks distribution: yes. Status in the gate file when this form was generated: OPEN.
 * Question: What must accompany distribution of certifi's cacert.pem (inside both executables) and of the MPL-2.0 crates statically linked into the launcher (cssparser, cssparser-macros, dtoa-short, option-ext, selectors) to meet MPL-2.0 section 3.2, and is a source-location statement in the Licenses folder sufficient?
 * Ships meanwhile (private candidate): MPL-2.0 text and each component's own file in THIRD_PARTY_NOTICES.txt; no source-form statement
 * Counsel questions in `docs/legal/COUNSEL_BRIEF.md`: Q9, Q10
@@ -140,7 +140,7 @@ Date: ______________   Signature: ______________________________
 
 ### D-LIC-5: AGPL section 13 for a loopback-served UI
 
-* Decides: **counsel**. Applies to: all. Blocks distribution: yes. Status in the gate file when this form was generated: DECIDED.
+* Decides: **counsel**. Applies to: all. Blocks distribution: yes. Status in the gate file when this form was generated: OPEN.
 * Question: Does AGPL section 13 ('users interacting with it remotely through a computer network') apply to the Projects UI that the sidecar serves on 127.0.0.1 of the same machine, to a mounted/tunnelled deployment of the same sidecar, or not at all to unmodified builds?
 * Ships meanwhile (private candidate): no UI statement
 * Counsel questions in `docs/legal/COUNSEL_BRIEF.md`: Q11, Q12
@@ -168,7 +168,7 @@ Date: ______________   Signature: ______________________________
 
 ### D-LIC-6: CPython, OpenSSL, PyInstaller and statically linked libraries: notice texts and what is linked
 
-* Decides: **owner+counsel**. Applies to: all. Blocks distribution: yes. Status in the gate file when this form was generated: DECIDED.
+* Decides: **owner+counsel**. Applies to: all. Blocks distribution: yes. Status in the gate file when this form was generated: OPEN.
 * Question: Are the texts now in THIRD_PARTY_NOTICES.txt (PSF-2.0 with the bundled-software acknowledgements, Apache-2.0 for OpenSSL 3.0.16 and 4.0.2, GPL-2.0-or-later with the Bootloader Exception for PyInstaller, libyaml/libffi/DuckDB reference notices) sufficient, given that which libraries are linked is not readable from the binaries?
 * Ships meanwhile (private candidate): THIRD_PARTY_NOTICES.txt including the REFERENCE NOTICES section
 * Counsel questions in `docs/legal/COUNSEL_BRIEF.md`: Q19, Q20, Q21, Q22, Q24
@@ -221,7 +221,7 @@ Date: ______________   Signature: ______________________________
 
 ### D-LIC-9: NSIS, WiX and WebView2 notices (Windows installers)
 
-* Decides: **owner+counsel**. Applies to: windows. Blocks distribution: yes. Status in the gate file when this form was generated: DECIDED.
+* Decides: **owner+counsel**. Applies to: windows. Blocks distribution: yes. Status in the gate file when this form was generated: OPEN.
 * Question: What notices must the Windows installers (NSIS .exe with LZMA compression by default, WiX MSI) carry for the installer-tool code that ends up inside them, and is the Microsoft Edge WebView2 bootstrapper (downloaded at install time) outside the redistribution?
 * Ships meanwhile (private candidate): crate texts; NSIS/WiX texts now in the Windows notices; no Windows build exists yet
 * Counsel questions in `docs/legal/COUNSEL_BRIEF.md`: Q27
@@ -249,7 +249,7 @@ Date: ______________   Signature: ______________________________
 
 ### D-LIC-10: Licence acceptance pages and Appropriate Legal Notices in the interactive UI
 
-* Decides: **owner+counsel**. Applies to: all. Blocks distribution: yes. Status in the gate file when this form was generated: DECIDED.
+* Decides: **owner+counsel**. Applies to: all. Blocks distribution: yes. Status in the gate file when this form was generated: OPEN.
 * Question: Does AGPL section 5(d) require the launcher and the Projects UI to display Appropriate Legal Notices, and is an installer acceptance page wanted (section 9: acceptance is not required to receive or run a copy)?
 * Ships meanwhile (private candidate): Licenses/ folder only
 * Counsel questions in `docs/legal/COUNSEL_BRIEF.md`: Q17, Q18
@@ -279,7 +279,7 @@ Date: ______________   Signature: ______________________________
 
 * Decides: **owner**. Applies to: all. Blocks distribution: yes. Status in the gate file when this form was generated: DECIDED.
 * Question: Does the owner confirm that icons/* are first-party artwork under the family licence (matrix NAT-AS-icons: authorship/rights not recorded)?
-* Ships meanwhile (private candidate): the rAIls prime-spiral mark generated from code (brand/rails_mark.py), provenance and hashes in docs/legal/ARTWORK_PROVENANCE.md; LICENSING.md section 4 does not list the icons as covered
+* Ships meanwhile (private candidate): temporary neutral artwork generated from code (scripts/make_neutral_icons.py), not the previous mark; LICENSING.md section 4 does not list the icons as covered
 * Counsel questions in `docs/legal/COUNSEL_BRIEF.md`: Q29
 * Evidence and consequences: [D-LIC-11](DECISION_PACKAGES.md#d-lic-11) in the decision packages
 
@@ -301,7 +301,7 @@ Date: ______________   Signature: ______________________________
 
 ### D-LIC-12: Source availability for the object code (AGPL section 6)
 
-* Decides: **owner+counsel**. Applies to: all. Blocks distribution: yes. Status in the gate file when this form was generated: DECIDED.
+* Decides: **owner+counsel**. Applies to: all. Blocks distribution: yes. Status in the gate file when this form was generated: OPEN.
 * Question: Which of AGPL section 6(a)-(e) does the owner choose for the dmg/MSI/NSIS downloads, and what does the artifact carry (an accompanying source archive, a written offer, or network access naming repository, commit and tags)?
 * Ships meanwhile (private candidate): repository pointer in LICENSING.md only; SOURCE-OFFER.md is NOT inside the .app or dmg (OBSERVED: 0 listings)
 * Counsel questions in `docs/legal/COUNSEL_BRIEF.md`: Q13, Q14, Q16
@@ -379,7 +379,7 @@ Date: ______________   Signature: ______________________________
 
 ### D-LIC-16: QA bundle (redevops-qa): hand-off
 
-* Decides: **owner+counsel**. Applies to: qa. Blocks distribution: yes. Status in the gate file when this form was generated: DECIDED.
+* Decides: **owner+counsel**. Applies to: qa. Blocks distribution: yes. Status in the gate file when this form was generated: OPEN.
 * Question: Which of the QA bundle's open items does the owner decide before any distribution of that bundle (report.css HTML Dog tab styles, tablesorter election, declared-only items, plain-AGPL agent-harness)?
 * Ships meanwhile (private candidate): QA bundle untouched
 * Counsel questions in `docs/legal/COUNSEL_BRIEF.md`: Q32
@@ -406,7 +406,7 @@ Date: ______________   Signature: ______________________________
 
 ### D-LIC-18: objc2 crate family: derived from Apple SDKs
 
-* Decides: **owner+counsel**. Applies to: macos. Blocks distribution: yes. Status in the gate file when this form was generated: DECIDED.
+* Decides: **owner+counsel**. Applies to: macos. Blocks distribution: yes. Status in the gate file when this form was generated: OPEN.
 * Question: Does distributing a macOS launcher that links crates which their repository says are 'derived from Apple SDKs shipped with Xcode' (and about which it says 'it is unclear whether distributing derived works such as these crates are allowed') raise obligations under the Xcode and Apple SDKs Agreement?
 * Ships meanwhile (private candidate): LICENSE.md of upstream shown with the standard texts; the Apple SDK question is open
 * Counsel questions in `docs/legal/COUNSEL_BRIEF.md`: Q25
@@ -434,7 +434,7 @@ Date: ______________   Signature: ______________________________
 
 ### pins-03: Commons Clause and the content of a source offer
 
-* Decides: **counsel**. Applies to: all. Blocks distribution: yes. Status in the gate file when this form was generated: DECIDED.
+* Decides: **counsel**. Applies to: all. Blocks distribution: yes. Status in the gate file when this form was generated: OPEN.
 * Question: What must a source offer contain and how long must it last; does the Commons Clause restrict what a recipient may do with offered source and must the offer say so; how does the offer treat third-party copyleft components in the same product?
 * Ships meanwhile (private candidate): SOURCE-OFFER.md template only, not inside the artifacts
 * Counsel questions in `docs/legal/COUNSEL_BRIEF.md`: Q15, Q16
@@ -485,7 +485,7 @@ Date: ______________   Signature: ______________________________
 
 ### pins-08: Microsoft redistributable DLLs in the Windows sidecar (VCRUNTIME140*, ucrtbase, api-ms-win-*)
 
-* Decides: **counsel**. Applies to: windows. Blocks distribution: yes. Status in the gate file when this form was generated: DECIDED.
+* Decides: **counsel**. Applies to: windows. Blocks distribution: yes. Status in the gate file when this form was generated: OPEN.
 * Question: Which Microsoft terms govern the copies of VCRUNTIME140.dll, VCRUNTIME140_1.dll, ucrtbase.dll and the 50 api-ms-win-* DLLs inside the Windows sidecar, and what notice or change does counsel require?
 * Ships meanwhile (private candidate): Windows build does not exist yet; no text shipped for these files
 * Counsel questions in `docs/legal/COUNSEL_BRIEF.md`: Q26
