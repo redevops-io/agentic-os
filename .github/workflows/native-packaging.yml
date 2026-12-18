@@ -142,7 +142,16 @@ jobs:
         working-directory: deploy/launcher/src-tauri
         env:
           RDO_SIDECAR: ${{ github.workspace }}/packaging/dist/redevops-sidecar${{ runner.os == 'Windows' && '.exe' || '' }}
-        run: cargo test --locked agents_commands -- --ignored --test-threads=1 --nocapture
+        # the installed layout: the staged rails-mcp beside the frozen sidecar, as every desktop build ships it, so the connect hands out
+        # the helper with the token file (RDO_EXPECT_HELPER=1 makes that required); the copy is removed again, so nothing later picks it up
+        run: |
+          ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
+          staged=(binaries/rails-mcp-*"$ext")
+          [ "${#staged[@]}" -eq 1 ] && [ -f "${staged[0]}" ] || { echo "::error::expected one staged rails-mcp in src-tauri/binaries"; exit 1; }
+          beside="$GITHUB_WORKSPACE/packaging/dist/rails-mcp$ext"
+          cp "${staged[0]}" "$beside"
+          trap 'rm -f "$beside"' EXIT
+          RDO_EXPECT_HELPER=1 cargo test --locked agents_commands -- --ignored --test-threads=1 --nocapture
 
       # --- Signing / notarization: staged (decision 4). Enabled per-OS in P2 when secrets exist. ---
       # - name: Sign & notarize (macOS)   if: runner.os == 'macOS' && secrets.APPLE_ID ...

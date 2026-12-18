@@ -469,3 +469,21 @@ def test_review_f5_a_deep_body_of_another_type_is_refused_before_the_parser(stor
             return object()
     status, answer = StreamableMcp(None, _Verifier()).handle("rla_x", deep)
     assert status == 400 and answer["error"]["code"] == -32700
+
+
+def test_review_f9_a_line_that_is_not_utf8_gets_a_parse_error_and_the_session_goes_on(helper, tmp_path):
+    # no token: the helper answers initialize itself, so this needs no running app
+    data = b"\xff\xfe not text\n" + (json.dumps(INIT) + "\n").encode()
+    r = subprocess.run([str(helper)], input=data, capture_output=True, timeout=60, env={"PATH": "/usr/bin:/bin", **_WINDOWS, "HOME": str(tmp_path)})
+    replies = [json.loads(line) for line in r.stdout.decode().splitlines() if line.strip()]
+    assert replies[0] == {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error: the request is not UTF-8 text"}}
+    assert replies[1]["id"] == 1 and "result" in replies[1], replies
+
+
+def test_review_f4_the_token_file_wins_over_an_inherited_rails_token(helper, tmp_path):
+    # a RAILS_TOKEN from the client's own environment must not replace the agent the app configured through RAILS_TOKEN_FILE
+    tok = tmp_path / "agent.token"
+    tok.write_text("not-an-app-token\n")
+    msgs = [INIT, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}]
+    replies, err = _run_helper(helper, {"RAILS_TOKEN": "rla_" + "x" * 40, "RAILS_TOKEN_FILE": str(tok), "RAILS_AGENT_PORTS": "1"}, msgs)
+    assert "not a token the app issued" in err and replies[1]["error"]["code"] == -32002          # the file's value was used, not the env's

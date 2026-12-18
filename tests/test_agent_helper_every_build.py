@@ -81,6 +81,112 @@ def test_the_helper_path_survives_a_snap_update_and_an_appimage_restart(tmp_path
     assert L.stable_helper(helper_bin, agents, {}) == helper_bin                                   # everywhere else: where it is installed
 
 
+# ── the follow-ups of the security review of #1192 (F1, F2, F3, F5) ───────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("where", ["/Volumes/rAIls Apps/rAIls Apps.app/Contents/MacOS/rails-mcp",
+                                   "/private/var/folders/x/T/AppTranslocation/0A1B/d/rAIls Apps.app/Contents/MacOS/rails-mcp"])
+def test_review_f1_a_helper_on_a_disk_image_or_translocated_is_never_handed_out(tmp_path, where):
+    # a path under /Volumes can later lead to another user's program (an image mounted under the same name); a translocated path dies at a
+    # restart: both are copied to the private agents directory, and the copy is what a client is given
+    assert L._transient_helper(Path(where), {}) is True
+    real = tmp_path / "app" / "rails-mcp"
+    real.parent.mkdir(parents=True)
+    real.write_bytes(b"\xcf\xfa\xed\xfe helper")
+    agents = tmp_path / "agents"
+    assert L._transient_helper(real, {}) is False and L.stable_helper(real, agents, {}) == real     # an installed app's own path is kept
+    copied = L._copy_helper(real, agents)
+    assert copied == agents / "bin" / "rails-mcp" and copied.read_bytes() == real.read_bytes()
+    assert os.name == "nt" or oct(os.stat(agents / "bin").st_mode & 0o777) == "0o700"
+
+
+def test_review_f1_connect_from_a_disk_image_hands_out_the_private_copy(tmp_path, monkeypatch, default_env):
+    real = tmp_path / "app" / "rails-mcp"
+    real.parent.mkdir(parents=True)
+    real.write_bytes(b"helper on the image")
+    on_image = Path("/Volumes/rAIls Apps/rAIls Apps.app/Contents/MacOS/rails-mcp")
+    monkeypatch.setattr(L, "helper_path", lambda env=None: on_image)
+    monkeypatch.setattr(L, "_copy_helper", lambda h, d, _orig=L._copy_helper: _orig(real, d))     # read the bytes from the stand-in file
+    out = L.connect_agent("from the image", grants=["projects.read"], client="claude-desktop", env=default_env)
+    cmd = out["mcp_server"]["command"]
+    assert cmd == str(Path(default_env["AGENTIC_OS_LOCAL_AGENTS_DIR"]) / "bin" / "rails-mcp") and Path(cmd).read_bytes() == b"helper on the image"
+    assert "/Volumes/" not in json.dumps(out["setup"])
+
+
+def test_review_f2_snap_paths_go_through_current_and_the_instance_name(tmp_path, monkeypatch):
+    home = tmp_path / "home" / "u" / "snap" / "railsapps_x"
+    rev = home / "42"
+    (rev / ".local" / "state").mkdir(parents=True)
+    os.symlink("42", home / "current")
+    env = {"SNAP": "/snap/railsapps_x/42", "SNAP_USER_DATA": str(rev), "SNAP_INSTANCE_NAME": "railsapps_x", "SNAP_NAME": "railsapps"}
+    tok = str(rev / ".local" / "state" / "agents" / "tokens" / "a.token")
+    assert L.stable_user_path(tok, env) == str(home / "current" / ".local" / "state" / "agents" / "tokens" / "a.token")
+    assert L.stable_user_path("/elsewhere/a.token", env) == "/elsewhere/a.token"
+    assert L.stable_user_path(tok, {}) == tok                                                     # not a snap: unchanged
+    os.remove(home / "current")
+    os.symlink("41", home / "current")
+    assert L.stable_user_path(tok, env) == tok                                                    # `current` is another revision: unchanged
+    # the helper of a parallel instance is its own /snap/<instance>/current
+    snap = tmp_path / "snap" / "railsapps_x" / "42"
+    (snap / "usr" / "bin").mkdir(parents=True)
+    side, helper_bin = snap / "usr" / "bin" / "redevops-sidecar", snap / "usr" / "bin" / ("rails-mcp" + (".exe" if os.name == "nt" else ""))
+    side.write_bytes(b"s"); helper_bin.write_bytes(b"h")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(side))
+    seen = []
+    monkeypatch.setattr(Path, "is_file", lambda self: seen.append(str(self)) or os.path.isfile(self) or str(self).startswith("/snap/"))
+    got = L.helper_path({"SNAP": str(snap), "SNAP_INSTANCE_NAME": "railsapps_x", "SNAP_NAME": "railsapps"})
+    if os.name != "nt":
+        assert str(got).startswith("/snap/railsapps_x/current/") and "/snap/railsapps/current" not in " ".join(seen)
+
+
+def test_review_f2_connect_in_a_snap_hands_out_the_token_through_current(tmp_path, monkeypatch):
+    if os.name == "nt":
+        pytest.skip("snap is a Linux package")
+    monkeypatch.delenv("AGENTIC_OS_DISTRIBUTION", raising=False)
+    home = tmp_path / "snap" / "railsapps"
+    rev = home / "7"
+    rev.mkdir(parents=True)
+    os.symlink("7", home / "current")
+    env = {"AGENTIC_OS_LOCAL_AGENTS_DIR": str(rev / "agents"), "AGENTIC_OS_AUTHORITY_DB": str(rev / "authority.sqlite"),
+           "SNAP": "/snap/railsapps/7", "SNAP_USER_DATA": str(rev), "SNAP_INSTANCE_NAME": "railsapps"}
+    _bundled(tmp_path, monkeypatch)
+    out = L.connect_agent("snap agent", grants=["projects.read"], client="generic", env=env)
+    assert out["token_file"].startswith(str(home / "current") + "/") and "/7/" not in out["token_file"]
+    assert out["mcp_server"]["env"]["RAILS_TOKEN_FILE"] == out["token_file"] and Path(out["token_file"]).read_text().startswith("rla_")
+    assert out["mcp_server_node"]["env"]["RAILS_AGENTS_DIR"] == str(home / "current" / "agents")
+
+
+def test_review_f3_the_helper_copy_is_refreshed_at_every_start(tmp_path, monkeypatch):
+    real = tmp_path / "mnt" / "usr" / "bin" / "rails-mcp"
+    real.parent.mkdir(parents=True)
+    real.write_bytes(b"v1")
+    monkeypatch.setattr(L, "helper_path", lambda env=None: real)
+    agents = tmp_path / "agents"
+    appimage = {"APPIMAGE": "/home/u/rAIls.AppImage", "APPDIR": str(tmp_path / "mnt")}
+    assert L.refresh_helper_copy(agents, appimage) == agents / "bin" / "rails-mcp"
+    real.write_bytes(b"v2")                                                                      # an update of the AppImage
+    L.refresh_helper_copy(agents, appimage)
+    assert (agents / "bin" / "rails-mcp").read_bytes() == b"v2"
+    # an APPIMAGE leaked into another build's environment: the helper is not inside APPDIR, so it is not copied
+    other = tmp_path / "other"
+    assert L.refresh_helper_copy(other, {"APPIMAGE": "x", "APPDIR": "/tmp/.mount_elsewhere"}) is None and not (other / "bin").exists()
+    # an app moved to Applications later keeps the copy its earlier agents point at current
+    real.write_bytes(b"v3")
+    L.refresh_helper_copy(agents, {})
+    assert (agents / "bin" / "rails-mcp").read_bytes() == b"v3"
+    serve = (REPO / "agentic_os" / "local_serve.py").read_text()
+    assert "refresh_helper_copy(agents_dir, env)" in serve
+
+
+def test_review_f5_the_claude_code_command_is_quoted_for_the_system_it_runs_on(tmp_path, monkeypatch, default_env):
+    _bundled(tmp_path, monkeypatch)
+    monkeypatch.setattr(L.os, "name", "nt")
+    assert L._shell_word(r"C:\Program Files\rAIls Apps\rails-mcp.exe") == r'"C:\Program Files\rAIls Apps\rails-mcp.exe"'
+    assert L._shell_word(r"C:\Users\u\AppData\a.token") == r"C:\Users\u\AppData\a.token"
+    monkeypatch.undo()
+    assert L._shell_word("/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp") == "'/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp'"
+
+
 def test_every_desktop_build_bundles_the_helper():
     conf = json.loads((REPO / "deploy" / "launcher" / "src-tauri" / "tauri.conf.json").read_text())
     assert "binaries/rails-mcp" in conf["bundle"]["externalBin"] and "binaries/redevops-sidecar" in conf["bundle"]["externalBin"]

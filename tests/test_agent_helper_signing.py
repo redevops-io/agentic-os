@@ -96,3 +96,17 @@ def test_acceptance_checks_expect_the_helper():
     assert "@($script:LauncherExe, 'redevops-sidecar.exe', 'rails-mcp.exe', 'uninstall.exe')" in ps
     listing = (ROOT / "tests" / "fixtures" / "licences" / "r0prime-macos-app.listing").read_text(encoding="utf-8").splitlines()
     assert "Contents/MacOS/rails-mcp" in listing
+
+
+def test_review_f8_the_staged_helper_is_the_built_one_and_its_hash_is_in_the_build_manifest():
+    text = (ROOT / "packaging" / "build-launcher.sh").read_text(encoding="utf-8")
+    assert 'cmp -s "$HELPER_BUILT" "$HELPER_STAGED"' in text and "is missing or is not the one deploy/mcp-helper built" in text
+    assert '${HELPER_STAGED:+--artifact "rails_mcp=$HELPER_STAGED"}' in text
+    assert 'if [ "${SIDECAR_LAYOUT:-onefile}" != onedir ]; then' in text          # the Store flavour installs its own sandboxed copy
+
+
+def test_review_f7_ci_runs_the_installed_layout_with_the_helper_beside_the_frozen_sidecar():
+    wf = (WORKFLOWS / "native-packaging.yml").read_text(encoding="utf-8")
+    assert 'cp "${staged[0]}" "$beside"' in wf and "RDO_EXPECT_HELPER=1 cargo test --locked agents_commands -- --ignored" in wf
+    rs = (ROOT / "deploy" / "launcher" / "src-tauri" / "src" / "main.rs").read_text(encoding="utf-8")
+    assert 'std::env::var("RDO_EXPECT_HELPER").as_deref() != Ok("1")' in rs and '"RAILS_TOKEN_FILE": v["token_file"]' in rs

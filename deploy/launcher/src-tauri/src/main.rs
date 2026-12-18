@@ -1185,7 +1185,23 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&token_file).unwrap().permissions().mode() & 0o777, 0o600);
         }
-        let bridge = std::path::PathBuf::from(v["mcp_server"]["args"][0].as_str().unwrap());
+        // An installed build (a frozen sidecar with rails-mcp beside it, as every desktop build ships it) hands out the helper with the
+        // token file, and the Node.js bridge only as the alternative; a source sidecar has no helper and hands out the bridge.
+        // RDO_EXPECT_HELPER=1 (CI's installed-layout step) makes the helper hand-out required.
+        let helper_name = if cfg!(windows) { "rails-mcp.exe" } else { "rails-mcp" };
+        let bridge_entry = if v["mcp_server"]["command"].as_str().unwrap_or("") == "node" {
+            assert!(std::env::var("RDO_EXPECT_HELPER").as_deref() != Ok("1"), "an installed layout must hand out the helper, not node: {out}");
+            &v["mcp_server"]
+        } else {
+            let helper = std::path::PathBuf::from(v["mcp_server"]["command"].as_str().unwrap());
+            assert_eq!(helper.file_name().and_then(|n| n.to_str()), Some(helper_name), "the helper is handed out: {out}");
+            assert!(helper.is_file(), "the helper path handed to a client exists: {helper:?}");
+            assert_eq!(v["mcp_server"]["args"], serde_json::json!([]));
+            assert_eq!(v["mcp_server"]["env"], serde_json::json!({"RAILS_TOKEN_FILE": v["token_file"]}), "the helper reads the token file, never the token");
+            assert_eq!(v["setup"].as_array().and_then(|a| a.last()).map(|e| e["client"].clone()), Some(serde_json::json!("node")), "Node.js only as the last alternative");
+            &v["mcp_server_node"]
+        };
+        let bridge = std::path::PathBuf::from(bridge_entry["args"][0].as_str().unwrap());
         assert!(bridge.is_file(), "the bridge path handed to an MCP client must still exist after the sidecar that printed it has exited: {bridge:?}");
         assert!(!bridge.to_string_lossy().contains("_MEI"), "it must not point into the sidecar's temporary extraction directory");
         let agents = listed(&agents_list().unwrap());

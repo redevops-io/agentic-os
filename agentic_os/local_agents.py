@@ -608,8 +608,10 @@ def connect_agent(name: str, *, grants: Iterable[str] = DEFAULT_GRANTS, client: 
             # every other build: the same bundled helper, reading the token from the private file (no secret is printed); the Node.js
             # bridge stays an optional alternative for a client that prefers it, and the only one where no helper is bundled (a source
             # checkout)
-            node = mcp_server_config(str(token_file), str(store.dir))
-            setup = file_client_setup(str(token_file), gateway, node, client=client, env=env)
+            # handed out through paths that outlive an update (a snap refresh changes the revision directory of $HOME: review F2)
+            token_file = stable_user_path(str(token_file), env)
+            node = mcp_server_config(token_file, stable_user_path(str(store.dir), env))
+            setup = file_client_setup(token_file, gateway, node, client=client, env=env)
             server = setup["mcp_server"] or node
     except Exception as exc:
         # no credential without the authority that bounds it, and no agent the person is told did not connect
@@ -640,7 +642,8 @@ def helper_path(env: Optional[Dict[str, str]] = None) -> Optional[Path]:
     if not p.is_file():
         return None
     e = os.environ if env is None else env
-    snap, name = (e.get("SNAP") or "").rstrip("/"), (e.get("SNAP_NAME") or "").strip()
+    # the instance name, not the snap name: a parallel install `name_x` must be handed its own /snap/name_x/current, never name's
+    snap, name = (e.get("SNAP") or "").rstrip("/"), (e.get("SNAP_INSTANCE_NAME") or e.get("SNAP_NAME") or "").strip()
     if snap and name and str(p).startswith(snap + "/"):
         current = Path("/snap") / name / "current" / str(p)[len(snap) + 1:]
         if current.is_file():
@@ -648,12 +651,62 @@ def helper_path(env: Optional[Dict[str, str]] = None) -> Optional[Path]:
     return p
 
 
-def stable_helper(helper: Path, agents_dir: "str | Path", env: Optional[Dict[str, str]] = None) -> Path:
-    """The helper at a path that outlives this run. Only an AppImage needs it (``APPIMAGE`` is set by its runtime): the helper is copied to
-    ``<agents dir>/bin/`` and refreshed when the app's copy differs, as the Node.js bridge is (``installed_bridge``)."""
+def _transient_helper(helper: Path, env: Optional[Dict[str, str]] = None) -> bool:
+    """True when the helper's path does not outlive this run, or may later lead to another program:
+    - an AppImage (``APPIMAGE`` set by its runtime) is mounted at a new temporary place at every start (only a helper inside that mount,
+      ``APPDIR``, is such a path: an ``APPIMAGE`` leaked into another build's environment changes nothing);
+    - a macOS app run straight from a mounted disk image (``/Volumes/...``): after the image is ejected, another user can mount their own
+      image under the same volume name and put their own ``rails-mcp`` at that path, which the client would then start with this user's
+      token file (review F1);
+    - a translocated macOS app (``.../AppTranslocation/<uuid>/...``), a path that is gone after a restart."""
     e = os.environ if env is None else env
-    if not (e.get("APPIMAGE") or "").strip():
+    s = str(helper)
+    if (e.get("APPIMAGE") or "").strip():
+        appdir = (e.get("APPDIR") or "").rstrip("/")
+        if not appdir or s.startswith(appdir + "/"):
+            return True
+    return s.startswith("/Volumes/") or "/AppTranslocation/" in s
+
+
+def stable_helper(helper: Path, agents_dir: "str | Path", env: Optional[Dict[str, str]] = None) -> Path:
+    """The helper at a path that outlives this run and leads only to this app's helper. A helper at a transient path (``_transient_helper``:
+    an AppImage, a mounted disk image, a translocated app) is copied to ``<agents dir>/bin/`` (private to the user; on macOS the copy keeps
+    its embedded signature) and refreshed when the app's copy differs, as the Node.js bridge is (``installed_bridge``)."""
+    if not _transient_helper(helper, env):
         return helper
+    return _copy_helper(helper, agents_dir)
+
+
+def refresh_helper_copy(agents_dir: "str | Path", env: Optional[Dict[str, str]] = None) -> Optional[Path]:
+    """At every start (``local_serve.serve``): bring the private copy of the helper up to date, so agents connected before an update run the
+    new helper without being connected again (review F3). Copies when this run's helper is at a transient path, and refreshes a copy made
+    by an earlier run (an app later moved to Applications keeps the copy its earlier agents point at current)."""
+    found = helper_path(env)
+    if found is None:
+        return None
+    if _transient_helper(found, env) or (Path(agents_dir) / "bin" / found.name).is_file():
+        return _copy_helper(found, agents_dir)
+    return None
+
+
+def stable_user_path(path: str, env: Optional[Dict[str, str]] = None) -> str:
+    """A path in the person's data handed to a client, made to outlive an update. In a strict snap ``$HOME`` is ``$SNAP_USER_DATA``
+    (``~/snap/<instance>/<revision>``), which a refresh copies to the next revision; the link ``~/snap/<instance>/current`` always names
+    the revision that runs, so the token file and the agents directory are handed out through it (review F2). Anything else is unchanged."""
+    e = os.environ if env is None else env
+    data = (e.get("SNAP_USER_DATA") or "").rstrip("/")
+    if not data or not (e.get("SNAP") or "").strip() or not (path == data or path.startswith(data + "/")):
+        return path
+    current = os.path.join(os.path.dirname(data), "current")
+    try:
+        if os.path.realpath(current) != os.path.realpath(data):
+            return path
+    except OSError:
+        return path
+    return current + path[len(data):]
+
+
+def _copy_helper(helper: Path, agents_dir: "str | Path") -> Path:
     dest = Path(agents_dir) / "bin" / helper.name
     data = helper.read_bytes()
     try:
@@ -671,6 +724,15 @@ def stable_helper(helper: Path, agents_dir: "str | Path", env: Optional[Dict[str
         _remove(tmp)
         raise
     return dest
+
+
+def _shell_word(s: str) -> str:
+    """One argument of a command line the person pastes into a terminal: POSIX quoting, or cmd.exe/PowerShell double quotes on Windows
+    (cmd.exe keeps single quotes as part of the argument; review F5)."""
+    if os.name == "nt":
+        import subprocess  # noqa: PLC0415
+        return subprocess.list2cmdline([s])
+    return shlex.quote(s)
 
 
 #: the clients the setup is written for, in the order they are offered; the one the person picked comes first
@@ -705,8 +767,8 @@ def store_client_setup(token: str, gateway: Dict[str, Any], *, client: str = "",
                                               "Quit and reopen Claude Desktop after saving.",
                                      "text": servers}
         entries["claude-code"] = {"title": "Claude Code", "kind": "command", "where": "Run this once in a terminal.",
-                                  "text": f"claude mcp add --transport stdio --env RAILS_TOKEN={shlex.quote(token)} rails -- "
-                                          f"{shlex.quote(str(helper))}"}
+                                  "text": f"claude mcp add --transport stdio --env RAILS_TOKEN={_shell_word(token)} rails -- "
+                                          f"{_shell_word(str(helper))}"}
         entries["cursor"] = {"title": "Cursor", "kind": "json", "where": "Cursor: ~/.cursor/mcp.json (or the project's .cursor/mcp.json).",
                              "text": servers}
         entries["gemini-cli"] = {"title": "Gemini CLI", "kind": "json", "where": "Gemini CLI: ~/.gemini/settings.json.", "text": servers}
@@ -752,8 +814,8 @@ def file_client_setup(token_file: str, gateway: Dict[str, Any], node: Dict[str, 
                            "where": "Claude Desktop: Settings, Developer, Edit Config (claude_desktop_config.json). Quit and reopen Claude "
                                     "Desktop after saving.", "text": servers},
         "claude-code": {"title": "Claude Code", "kind": "command", "where": "Run this once in a terminal.",
-                        "text": f"claude mcp add --transport stdio --env RAILS_TOKEN_FILE={shlex.quote(token_file)} rails -- "
-                                f"{shlex.quote(str(helper))}"},
+                        "text": f"claude mcp add --transport stdio --env RAILS_TOKEN_FILE={_shell_word(token_file)} rails -- "
+                                f"{_shell_word(str(helper))}"},
         "cursor": {"title": "Cursor", "kind": "json", "where": "Cursor: ~/.cursor/mcp.json (or the project's .cursor/mcp.json).", "text": servers},
         "gemini-cli": {"title": "Gemini CLI", "kind": "json", "where": "Gemini CLI: ~/.gemini/settings.json.", "text": servers},
         "generic": {"title": "Another MCP client (local command)", "kind": "json", "where": "Any client that starts local MCP servers.",

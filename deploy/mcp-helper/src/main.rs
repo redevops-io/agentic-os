@@ -565,12 +565,12 @@ fn ports_from_env() -> Vec<u16> {
 
 /// The token: RAILS_TOKEN when it is set, else the first line of the file RAILS_TOKEN_FILE names (at most 4 KiB read). Empty when neither
 /// gives one; the caller then says so.
+/// The token: from the file the app configured (`RAILS_TOKEN_FILE`) when one is named, else from `RAILS_TOKEN` (the Store build, which
+/// writes no file). A file that is named wins even when `RAILS_TOKEN` is set too: a client passes its own inherited environment to the
+/// servers it starts, and a `RAILS_TOKEN` exported for something else (another agent, another tool) must not replace the agent the app
+/// connected. A named file that cannot be read gives no token, never the environment's.
 fn token_from_env(token: Option<String>, file: Option<std::ffi::OsString>) -> String {
-    let t = token.unwrap_or_default().trim().to_string();
-    if !t.is_empty() {
-        return t;
-    }
-    let Some(path) = file.filter(|p| !p.is_empty()) else { return String::new() };
+    let Some(path) = file.filter(|p| !p.is_empty()) else { return token.unwrap_or_default().trim().to_string() };
     let Ok(f) = std::fs::File::open(path) else { return String::new() };
     let mut buf = String::new();
     if f.take(4096).read_to_string(&mut buf).is_err() {
@@ -595,9 +595,23 @@ fn main() {
     }
     let stdin = io::stdin();
     let mut stdout = io::stdout();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
-        let line = line.trim();
+    let mut input = stdin.lock();
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        match input.read_until(b'\n', &mut raw) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        // a line that is not UTF-8 is answered with a JSON-RPC parse error and the session goes on (it used to end silently)
+        let Ok(text) = std::str::from_utf8(&raw) else {
+            let e = error_reply("null", -32700, "parse error: the request is not UTF-8 text");
+            if stdout.write_all(e.as_bytes()).and_then(|_| stdout.write_all(b"\n")).and_then(|_| stdout.flush()).is_err() {
+                break;
+            }
+            continue;
+        };
+        let line = text.trim();
         if line.is_empty() {
             continue;
         }
@@ -640,7 +654,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("agent.token");
         std::fs::write(&f, "rla_fromfile\n").unwrap();
-        assert_eq!(token_from_env(Some(" rla_env ".into()), Some(f.clone().into_os_string())), "rla_env");
+        // the file the app configured wins over a RAILS_TOKEN inherited from the client's environment (review F4)
+        assert_eq!(token_from_env(Some(" rla_env ".into()), Some(f.clone().into_os_string())), "rla_fromfile");
+        assert_eq!(token_from_env(Some("rla_env".into()), Some(dir.join("missing").into_os_string())), "");
+        assert_eq!(token_from_env(Some(" rla_env ".into()), None), "rla_env");
+        assert_eq!(token_from_env(Some("rla_env".into()), Some("".into())), "rla_env");
         assert_eq!(token_from_env(None, Some(f.clone().into_os_string())), "rla_fromfile");
         assert_eq!(token_from_env(Some("".into()), Some(f.clone().into_os_string())), "rla_fromfile");
         assert_eq!(token_from_env(None, Some(dir.join("missing").into_os_string())), "");
