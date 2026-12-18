@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -357,6 +358,16 @@ def test_a_connected_business_app_feeds_its_dashboard_and_disconnecting_removes_
     assert revenue_hidden() is not None
 
 
+def test_a_bare_status_code_is_said_in_words(env, fake):
+    """Build-3 audit: a refused key whose app said only its status code read "(it said: http 401)"."""
+    out = env.service().connect("twenty", {"base_url": fake.base, "api_key": "wrong"})
+    assert out["connected"] is False and "http 401" not in out["detail"], out["detail"]
+    assert "(it said: the key was not accepted, error 401)" in out["detail"], out["detail"]
+    assert ac._status_words("http 503") == "the app is not available for now, error 503"
+    assert ac._status_words("http 418") == "error 418"
+    assert ac._status_words("invalid_auth") == "invalid_auth"
+
+
 def test_business_checks_use_the_apps_own_authenticated_calls(env, fake):
     svc = env.service()
     assert svc.connect("twenty", {"base_url": fake.base, "api_key": "wrong"})["connected"] is False
@@ -388,15 +399,27 @@ def test_the_desktop_dashboards_explainer_has_no_operator_instructions(env, tmp_
     dash = DashboardService(LiveProjectionProvider())
     dash.attach_connections(env.service())
     hidden = dash.catalog(dash.access("local-owner"))["not_connected"]
-    assert len(hidden) >= 10
+    assert len(hidden) >= 5
     text = json.dumps(hidden)
     for word in ("AGENTIC_OS_PRODUCTS", "POST /api", "dashboards.yaml", "dashboards file", "MISSION_PLANE", "environment", "restart",
-                 "PROJECTS_INSPECTION_TARGET", "SIM_RUNS_DIR", "registry", "_API_KEY"):
+                 "PROJECTS_INSPECTION_TARGET", "SIM_RUNS_DIR", "registry", "_API_KEY",
+                 # build-3 audit: a dashboard only a separate server product can feed is not listed in the desktop app at all
+                 "server product", "ReDevOps", "deployment"):
         assert word not in text, word
     for e in hidden:
         assert e.get("why") and e.get("needs")
+        assert any(n.get("can_enable") for n in e["needs"]), e["id"]      # every entry listed can be enabled here
         for n in e["needs"]:
             assert n["remedy"], n
+    from agentic_os.dashboards.service import DEFINITIONS, NotFound, parse_filters
+    cat = dash.catalog(dash.access("local-owner"))
+    listed = {e["id"] for e in hidden} | {d["id"] for d in cat["dashboards"]} | {d["id"] for d in cat["needs_financial_grant"]}
+    only_server = {df.id for df in DEFINITIONS if set(df.needs_any) <= {"qa", "qa_ingest", "sentinel", "ai_usage", "sim_runs"}}
+    assert only_server == {"qa", "security", "ai_costs", "self_improvement"}, only_server
+    assert not listed & only_server, listed & only_server
+    for did in only_server:                                   # not served either: asked for directly, it is not a dashboard of this app
+        with pytest.raises(NotFound):
+            dash.build(did, parse_filters({}, now=time.time()), dash.access("local-owner"))
 
 
 def test_the_hosted_dashboards_keep_the_operator_remedies(tmp_path, monkeypatch):

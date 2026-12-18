@@ -50,6 +50,7 @@ AMBIGUITY_MARGIN = 0.1
 _DAY = 86400.0
 
 _WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_WEEKDAY_ALT = "|".join(_WEEKDAYS)
 _STOP = {"the", "a", "an", "and", "or", "to", "of", "for", "on", "in", "at", "is", "it", "my", "me", "i", "we",
          "they", "he", "she", "this", "that", "has", "have", "had", "not", "yet", "still", "send", "remind"}
 
@@ -150,6 +151,13 @@ def classify(text: str, *, now: float, known_entities: Sequence[str] = (), zone:
     m = re.match(r"^\s*(please\s+)?remind me\s+(?:(?:to|about|that)\b\s*)?(.+)$", low)
     if m:
         body = re.sub(r"^\s*(please\s+)?remind me\s+(?:(?:to|about|that)\b\s*)?", "", t, flags=re.I).strip()
+        # the time a reminder is for is not part of its title: "remind me tomorrow to call the bank" is "call the bank", due tomorrow
+        # (build-3 audit: the title read "tomorrow to call the bank"). Only a LEADING time phrase followed by to/about/that is taken out,
+        # so a title that is nothing but a time, or one where the time is part of the words, stays as typed.
+        lead = re.match(rf"^(?:on\s+)?(?:tomorrow|today|tonight|next week|in\s+\d{{1,3}}\s*(?:minute|min|hour|hr|day|week)s?|{_WEEKDAY_ALT})"
+                        r"\s*,?\s+(?:to|about|that)\b\s*(.+)$", body, flags=re.I)
+        if lead:
+            body = lead.group(1).strip()
         zone = zone or local_time.resolve()
         due = parse_due(low, now, zone)
         out.update(intent="reminder", confidence=0.9 if due else 0.55, due=due, reminder_text=body, tz=zone.label)
