@@ -271,7 +271,8 @@ def test_a_model_server_on_this_computer_is_found_and_its_models_listed(srv):
             silent = f"http://127.0.0.1:{so.getsockname()[1]}"
         res = me.detect_local([("Ollama", srv.url), ("LM Studio", garbage.url), ("Nothing", silent), ("Remote", "http://192.0.2.10:11434"),
                                ("Named", "http://localhost:1")], timeout=1.0)
-        assert res["found"] == [{"server": "Ollama", "url": srv.url, "models": ["fake-model-a", "fake-model-b"]}]
+        assert [{k: v for k, v in f.items() if k != "words"} for f in res["found"]] == [{"server": "Ollama", "url": srv.url, "models": ["fake-model-a", "fake-model-b"]}]
+        assert srv.url in res["found"][0]["words"]                     # the address is shown for the person to confirm
         assert [c["server"] for c in res["checked"]] == ["Ollama", "LM Studio", "Nothing"]          # loopback IP addresses only
         assert [c["answered"] for c in res["checked"]] == [True, True, False]
         assert srv.requests[0][1] == "/v1/models" and "Authorization" not in srv.requests[0][3]

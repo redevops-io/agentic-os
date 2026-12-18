@@ -55,7 +55,7 @@ class ContextService:
         for cats, use in (({"question", "knowledge", "context"}, lines), ({"question", "knowledge"}, [])):
             if cats == {"question", "knowledge", "context"} and not lines:
                 continue
-            d = self.egress.decide(cats)
+            d = self.egress.decide(cats, role="sidekick")              # Sidekick: never an endpoint the person gave other roles only
             if d.permitted:
                 return self.egress.chat_model(d, parts={"questions": 1, "context_lines": len(use)}), use
         return None, []
@@ -64,7 +64,7 @@ class ContextService:
         """Sidekick's model fallback for content of these ``categories``: only through an endpoint the person authorized for ALL of them (never from an
         environment variable), one attempt, audited. None: nothing may be sent, so nothing is."""
         from agentic_os.sidekick_assistant import GroundedSidekick
-        d = self.egress.decide(categories)
+        d = self.egress.decide(categories, role="sidekick")
         if not d.permitted:
             if self.egress.environment():
                 self.egress.audit("refused", categories=",".join(sorted(categories)), why="a configured endpoint is not authorized")
@@ -311,14 +311,14 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
     changing("POST /api/workflows/followup/apply", "workflows.followup_apply")
     # ── model endpoints: who may receive what you wrote ───────────────────────────────────────────────────
     def _egress_view() -> Dict[str, Any]:
-        d = egress.decide({"question"})
+        d = egress.decide({"question"}, role="sidekick")
         serving = d.authorization.id if d.permitted and d.authorization else None
         eps = [{**a.public(), "serves_questions": a.id == serving, "in_use": (a.id == serving) if serving else False} for a in egress.list()]
         return {"state": egress.state(), "endpoints": eps, "serving": serving, "environment": egress.environment(),
                 "categories": {c: CATEGORY_WORDS[c] for c in CATEGORIES},
                 "note": "Nothing is sent to any model unless you authorize that endpoint here for the kind of content named. A configured address alone sends nothing.",
                 "local_only": not egress.list(),
-                # whether a key can be entered here and kept in the app's encrypted credential store (every desktop build once its launcher has handed
+                # whether a key can be entered here and kept in the app's encrypted credential store (a desktop build once its launcher has handed
                 # over the store's key), which secret store holds that key, in words; never a key or a name
                 "credentials": egress.credentials_state(), "roles": dict(ROLE_WORDS)}
 
@@ -354,10 +354,12 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
     @app.post("/api/model-egress/models")
     def _egress_models(request: Request, body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         """The models an address serves (``GET /v1/models``), to pick one: ``{url, key?}`` (the key is used for this one request and not kept) or
-        ``{id}`` (an authorized endpoint and its kept key). Nothing is authorized or kept."""
+        ``{id}`` (an authorized endpoint and its kept key). Nothing is authorized or kept. An address outside the trust boundary is asked only with
+        ``allow_external: true``, the person's confirmation for that address (422 ``external_not_allowed`` otherwise)."""
         require_local_person(request)
         try:
-            return egress.list_models(url=body.get("url"), key=body.get("key"), auth_id=str(body.get("id") or "") if isinstance(body.get("id"), str) else "")
+            return egress.list_models(url=body.get("url"), key=body.get("key"), auth_id=str(body.get("id") or "") if isinstance(body.get("id"), str) else "",
+                                      allow_external=body.get("allow_external") is True)
         except ContextError as e:
             raise _err(e) from None
     changing("POST /api/model-egress/models", "model_egress.list_models")

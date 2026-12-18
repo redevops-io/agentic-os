@@ -1,6 +1,6 @@
 """The credentials a person enters in the desktop app (a model's API key, an app's token), kept encrypted on this computer.
 
-Every desktop build has this store (macOS Developer ID and Mac App Store, Windows, Linux deb and snap). Why the key arrives from the
+A desktop build has this store when its launcher keeps the key and hands it over (the launcher of each build: macOS Developer ID and Mac App Store, Windows, Linux deb and snap). Why the key arrives from the
 launcher: the sidecar is started from an allowlisted environment (the sandboxed Store app by LaunchServices, with no user shell at all), so a
 key named by an environment variable often cannot reach it. Each credential is an AES-GCM encrypted file instead
 (:class:`agentic_os.secrets.stores.EncryptedFileSecretStore`) under the app's per-user state directory, behind a
@@ -15,7 +15,7 @@ keeps it in the operating system's secret store and reads it at start (``deploy/
 How the key arrives: the launcher writes one JSON line on the sidecar's stdin, the tether pipe that only it holds, before the
 folder-grants record: ``{"credentials_key": "<base64url of 32 bytes>", "credentials_store": "<one of the four above>"}``
 (``credentials_store`` may be absent: a launcher that does not say). The sidecar reads it only when started with
-``serve --exit-on-stdin-eof --credentials-key-on-stdin``, which every desktop launcher passes. A ``model`` or ``config`` command that
+``serve --exit-on-stdin-eof --credentials-key-on-stdin``, which a desktop launcher that keeps the key passes. A ``model`` or ``config`` command that
 the launcher starts receives the same values inside the one JSON request it reads on stdin. The key is never on a command line, in
 the environment, in a file the sidecar writes or in a log. The first key received is kept for the life of the process: a later,
 different one is refused.

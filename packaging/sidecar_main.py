@@ -8,7 +8,7 @@ Commands (fail closed: anything else prints the usage on stderr and exits 2 WITH
                keeps the write end of that pipe open for as long as it lives)
                `--folder-grants-on-stdin` (Mac App Store launcher only): the lines on that pipe report the folders the user
                granted in the launcher (agentic_os/desktop_folder_grants.py)
-               `--credentials-key-on-stdin` (every desktop launcher): one line on that pipe carries the master key of the app's
+               `--credentials-key-on-stdin` (a desktop launcher that keeps the key): one line on that pipe carries the master key of the app's
                encrypted credential store, from the operating system's secret store (agentic_os/desktop_credentials.py)
     bootstrap  device-readiness / one-click install brain (posture + LLM + install)
     records adopt-checkpoint [--confirm SHA256 --by NAME]
