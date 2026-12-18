@@ -32,7 +32,8 @@ ROOT = Path(__file__).resolve().parent.parent
 #: sidecar_env.rs; the runtime also refuses to start with them in a packaged build or the production profile)
 NEVER_FORWARDED = frozenset({"AGENTIC_OS_DEV_WILDCARD_GRANTS"})
 #: Mac App Store settings: the Store launcher adds them itself (STORE_ONLY in sidecar_env.rs) and every other build refuses them
-STORE_ONLY = frozenset({"AGENTIC_OS_AGENT_PORTS"})
+#: (the stable agent ports; the distribution marker, which the Store sidecar's runtime hook sets itself)
+STORE_ONLY = frozenset({"AGENTIC_OS_AGENT_PORTS", "AGENTIC_OS_DISTRIBUTION"})
 OUT = ROOT / "deploy" / "launcher" / "src-tauri" / "src" / "runtime_env_names.txt"
 SOURCES = [ROOT / "agentic_os", ROOT / "packaging" / "sidecar_main.py"]
 NAME = re.compile(r"^[A-Z][A-Z0-9_]*[A-Z0-9]$")

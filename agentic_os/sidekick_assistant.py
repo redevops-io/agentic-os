@@ -22,7 +22,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, Protocol, Tuple
 
-from agentic_os.stack_knowledge import STACK_KNOWLEDGE, KnowledgeEntry
+from agentic_os.stack_knowledge import KnowledgeEntry, knowledge
 
 
 class ChatModel(Protocol):
@@ -59,8 +59,9 @@ def _facts_block(entries: Tuple[KnowledgeEntry, ...]) -> str:
 
 
 def build_user_prompt(question: str, ctx: Optional[Dict[str, Any]] = None,
-                      entries: Tuple[KnowledgeEntry, ...] = STACK_KNOWLEDGE) -> str:
+                      entries: Optional[Tuple[KnowledgeEntry, ...]] = None) -> str:
     """The message: every help entry (the corpus is small, so there is no retrieval step to miss the relevant one), where the person is looking, and the question."""
+    entries = knowledge() if entries is None else entries
     ctx = ctx or {}
     where = ctx.get("section") or ctx.get("objectRef") or ""
     ctx_line = f"\nThe user is currently looking at: {where}.\n" if where else "\n"
@@ -90,7 +91,7 @@ class GroundedSidekick:
             raw = ""      # a well-behaved ChatModel shouldn't raise, but never let it break the reply
         if not raw:
             return None
-        by_id = {e.id: e for e in STACK_KNOWLEDGE}
+        by_id = {e.id: e for e in knowledge()}         # this build's entries: the model chooses among what this build may say
         ids, _why = read_identifiers(raw, by_id, MAX_ENTRIES, key="topics")
         if not ids:
             return None

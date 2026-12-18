@@ -992,9 +992,107 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
 )
 
 
+# ── the Mac App Store build ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+#: Words of the server product: its deployment and operator, its secrets backend (Vault, the CredentialBroker), the hosted sign-in
+#: (the connect layer, a provider's consent screen, OAuth apps) and self-hosting. None of them is true of the Mac App Store app: it is one
+#: app on one Mac, the person pastes each key into it, and it keeps the keys itself. No answer the Store build offers or gives uses any of
+#: them, in its question, answer, deeper tier or "where this is enforced" note (tests/test_stack_knowledge_store.py).
+SERVER_ONLY_TERMS = re.compile(
+    r"deploy(?:ment|ments|ed|ing)?\b|credential ?broker|connect layer|consent (?:screen|flow)|\boperators?\b|\bvault\b|kubernetes|"
+    r"kubectl|\bhelm\b|\bclusters?\b|self-?host|\btenants?\b|your infrastructure|oauth app|hosted_oauth",
+    re.IGNORECASE)
+
+#: The answers of the Mac App Store build, and its only ones: the questions a person who installed the Store app asks about their keys
+#: and data, written from the Store build's code: agentic_os/desktop_credentials.py (the encrypted store and its Keychain master key), agentic_os/model_egress.py (what may
+#: reach a model, revoking an address), agentic_os/app_connections.py (Connect & verify, Disconnect) and agentic_os/distribution.py (no
+#: built-in endpoint). Same ids as the entries they stand for. The other entries describe the server product, the wider stack, or
+#: capabilities of other applications (some planned, not shipped); a person who installed one app from the Store is not offered them.
+STORE_ANSWERS: Dict[str, KnowledgeEntry] = {e.id: e for e in (
+    KnowledgeEntry(
+        id="credentials",
+        topic="Credentials",
+        keywords=("credential", "credentials", "how are my creds", "my creds", "password", "secret", "secrets", "token", "tokens",
+                  "api key", "api keys", "my key", "my keys", "keys kept", "key kept", "where do my", "stored", "store my"),
+        question="How are my keys kept?",
+        answer=(
+            "You paste each key into the app yourself: a model's API key under Your context, Where your words may go, and an "
+            "application's key under Apps, Connect & verify. The app keeps each one as an encrypted file (AES-256-GCM) in its own "
+            "sandboxed folder on this Mac. The key that unlocks those files is not kept beside them: it is an item in your Mac's "
+            "Keychain that the app created on its first start. A key is never shown back to you, written to a log, or returned to any "
+            "page; the screens say only whether one is kept. It is used only for the address you entered it for, at the moment the "
+            "app calls that address. Nothing of it goes to ReDevOps."),
+        source="Encrypted credential store in the app's container; its master key is a Keychain item of this app"),
+    KnowledgeEntry(
+        id="secrets-to-model",
+        topic="Credentials",
+        keywords=("model see", "llm see", "ai see", "does the model", "does the ai", "does the llm", "sent to the model", "sent to the ai",
+                  "in the prompt", "leak", "exposed to the", "see my token", "see my secret", "see my key", "see my keys"),
+        question="Does the AI model ever see my keys?",
+        answer=(
+            "No. What may reach a model is only what you allowed for its address, by kind: the words you type to Sidekick, entries "
+            "from Your context, passages of documents you registered, and records and figures from your applications. The keys the "
+            "app keeps are not one of those kinds, and the app never adds them to what it sends. A model's own key is used only to "
+            "call that model's address."),
+        source="Where your words may go: an address receives only the kinds of content you allowed for it"),
+    KnowledgeEntry(
+        id="revoke",
+        topic="Credentials",
+        keywords=("revoke", "revoking", "disconnect", "remove access", "cut off", "take back access", "delete my key", "remove my key",
+                  "forget my key"),
+        question="How do I remove a key or disconnect an app?",
+        answer=(
+            "Apps: press Disconnect on the application; it is disconnected and its saved key is deleted. A model's address: under "
+            "Your context, Where your words may go, press Revoke; nothing more is sent there and its saved key is deleted. A "
+            "connected agent: under Agents, press Revoke. You can also withdraw the key at the service that issued it."),
+        source="Apps, Disconnect · Where your words may go, Revoke · Agents, Revoke"),
+    KnowledgeEntry(
+        id="data-locality",
+        topic="Data",
+        keywords=("local or cloud", "locally or", "in the cloud", "on my machine", "on my computer", "on my mac", "leave my", "leaves my",
+                  "where is my data", "where does my data", "data processed", "processed locally", "data stay"),
+        question="Where is my data kept, and what leaves this Mac?",
+        answer=(
+            "What the app keeps (your settings and keys, your notes and reminders, Your context, the records of the applications "
+            "installed here, and what it read from folders you allowed) is stored on this Mac, in the app's own sandboxed folder. "
+            "Nothing goes to ReDevOps. The app contacts a service only when you set it up: when you use a model you authorized or an "
+            "application you connected, what that request needs goes directly from this Mac to that provider (a model receives only "
+            "the kinds of content you allowed for its address), and that provider's own privacy policy applies."),
+        source="The app's sandboxed container · Where your words may go · Apps, Connect & verify · Privacy notice, rAIls Apps"),
+    KnowledgeEntry(
+        id="third-party-sharing",
+        topic="Data",
+        keywords=("share my data", "sell my data", "sells my data", "selling my data", "train on my", "trained on my", "train models",
+                  "training data", "third part", "third-part", "who sees my data", "does redevops", "redevops see", "redevops receive",
+                  "redevops get", "telemetry"),
+        question="Does ReDevOps receive, share or sell my data?",
+        answer=(
+            "ReDevOps receives nothing from this app: it has no telemetry, analytics or crash reporting, and what you send to a "
+            "provider does not pass through ReDevOps servers, so ReDevOps has none of your data to share or sell. What you send to a "
+            "model provider or an application you connected goes directly to it, under that provider's own privacy policy, "
+            "including whether it keeps what it receives or trains on it."),
+        source="Privacy notice, rAIls Apps (desktop application) · App Privacy: Data Not Collected · no built-in endpoint in the Store build"),
+)}
+
+
+def server_only(e: KnowledgeEntry) -> bool:
+    """Whether ``e`` speaks of the server product anywhere a person can read it (``SERVER_ONLY_TERMS``)."""
+    return any(SERVER_ONLY_TERMS.search(t or "") for t in (e.question, e.answer, e.detail, e.source))
+
+
+_STORE_VIEW: Tuple[KnowledgeEntry, ...] = tuple(STORE_ANSWERS.values())
+
+
+def knowledge() -> Tuple[KnowledgeEntry, ...]:
+    """The curated entries of THIS build, for the answers, the "what can I ask" menu and the model's choice: all of them, except in the
+    Mac App Store build (``distribution.is_mac_app_store``: ``AGENTIC_OS_DISTRIBUTION=mas``, set by the Store sidecar's own PyInstaller
+    runtime hook, packaging/pyi_rth_mas_distribution.py), where they are ``STORE_ANSWERS`` and nothing else."""
+    from agentic_os.distribution import is_mac_app_store
+    return _STORE_VIEW if is_mac_app_store() else STACK_KNOWLEDGE
+
+
 def help_questions() -> Tuple[dict, ...]:
-    """The canonical questions, for an in-UI 'what can I ask Sidekick' menu."""
-    return tuple({"id": e.id, "topic": e.topic, "question": e.question} for e in STACK_KNOWLEDGE)
+    """The canonical questions of this build, for an in-UI 'what can I ask Sidekick' menu."""
+    return tuple({"id": e.id, "topic": e.topic, "question": e.question} for e in knowledge())
 
 
 _SHORT_WORD = 5      # a single short word is matched as a word ("pay" is not "payments", "pair" is not "repair", "gate" is not "investigate")
@@ -1120,7 +1218,7 @@ def answer_stack_question(text: str) -> Optional[KnowledgeEntry]:
     business = _is_business_question(t)
     best: Optional[KnowledgeEntry] = None
     best_score = 0
-    for entry in STACK_KNOWLEDGE:
+    for entry in knowledge():
         # weight by keyword length: a specific multi-word phrase ("does the ai", "see my token")
         # outweighs a generic single term ("token") that several topics legitimately share.
         score = sum(len(kw) for kw in entry.keywords
