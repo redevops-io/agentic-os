@@ -60,7 +60,8 @@ def test_every_command_the_ui_invokes_is_registered_in_the_rust_handler():
     assert {"device_report", "start_native", "stop_native", "docker_available", "about_info", "about_text", "flavour"} <= used
     assert {"linked_apps_list", "linked_apps_set_url", "linked_apps_status", "linked_app_open"} <= used
     assert {"folders_list", "folders_choose", "folders_remove"} <= used
-    assert {"model_status", "model_detect", "model_use_local", "model_set_remote", "model_test", "model_remove"} <= used
+    assert {"model_status", "model_detect", "model_list", "model_use_local", "model_set_remote", "model_test", "model_remove"} <= used
+    assert {"config_action", "linked_urls_status", "linked_url_open"} <= used
     default, mas = _handler_commands("default"), _handler_commands("mas")
     assert used <= set(default) | set(mas), f"UI invokes unregistered commands: {used - set(default) - set(mas)}"
     rs_all = "\n".join(p.read_text(encoding="utf-8") for p in sorted((LAUNCHER / "src-tauri" / "src").glob("*.rs")))
@@ -232,7 +233,7 @@ def _top_level_items(rs: str) -> list[str]:
 
 def test_every_item_that_drives_docker_or_compose_is_compiled_out_of_the_mas_flavour():
     rs = MAIN_RS.read_text(encoding="utf-8")
-    start, end = "// ── Advanced: Docker capability", "// ── Apps, Mac App Store flavour"
+    start, end = "// ── Advanced: Docker capability", "// ── Apps, every flavour"
     assert rs.count(start) == 1 and rs.count(end) == 1
     gated_region = 0
     for item in _top_level_items(rs):
@@ -250,13 +251,24 @@ def test_every_item_that_drives_docker_or_compose_is_compiled_out_of_the_mas_fla
             gated_region += in_region
     assert gated_region >= 20, gated_region                            # the Docker and Apps sections, item by item
     assert f"{NOT_MAS_CFG}\nuse std::collections::HashSet;" in rs      # used by apps_status only
-    # and the mas-only code is gated the other way
-    for name in ("linked_apps_list", "linked_apps_set_url", "linked_apps_status", "linked_app_open", "open_with_launch_services", "linked_apps_dir",
-                 "folders_list", "folders_choose", "folders_remove", "notify_sidecar_of_folders", "store_identity", "credentials_master_key",
-                 "run_model_command", "model_action", "model_status", "model_detect", "model_use_local", "model_set_remote", "model_test", "model_remove"):
+    # the mas-only code (deployment mechanics: the sandbox's folders, LaunchServices, the Store identity) is gated the other way
+    for name in ("open_with_launch_services", "folders_list", "folders_choose", "folders_remove", "notify_sidecar_of_folders", "store_identity"):
         assert re.search(rf'#\[cfg\(feature = "mas"\)\]\n(?:#\[tauri::command\]\n)?(?:async )?fn {name}\b', rs), name
-    assert '#[cfg(any(feature = "mas", test))]\nmod linked_apps;' in rs
+    # ... and the views a person configures the installation with are the same in both flavours: never gated
+    for name in ("linked_apps_list", "linked_apps_set_url", "linked_apps_status", "linked_urls_status", "linked_app_open", "linked_url_open",
+                 "linked_apps_dir", "credentials_master_key", "run_sidecar_command", "sidecar_action", "model_action", "model_status",
+                 "model_detect", "model_list", "model_use_local", "model_set_remote", "model_test", "model_remove", "config_action"):
+        m = re.search(rf'\n((?:#\[[^\n]*\]\n)*)(?:async )?fn {name}\b', rs)
+        assert m and "feature" not in m.group(1), name
+    for module in ("linked_apps", "model_config", "credentials_key", "config_cmd"):
+        assert f"\nmod {module};" in rs and f'))]\nmod {module};' not in rs, module
     assert '#[cfg(any(feature = "mas", test))]\nmod folder_grants;' in rs
+    # opening a linked app: LaunchServices in the Store flavour, the private redirect file (never the address on a command line)
+    # in the default one
+    assert '#[cfg(feature = "mas")]\nfn open_link(' in rs and '#[cfg(not(feature = "mas"))]\nfn open_link(' in rs
+    default_open = rs.split('#[cfg(not(feature = "mas"))]\nfn open_link(')[1].split("\n}\n")[0]
+    assert "opener::write_link_redirect(&dir, &url)" in default_open and "open_in_browser(&file)" in default_open
+    assert "Command" not in default_open
     assert '#[cfg(all(feature = "mas", not(target_os = "macos")))]\ncompile_error!' in rs
 
 
@@ -280,19 +292,23 @@ def test_the_mas_opener_writes_no_file_and_spawns_no_process():
     assert '#[cfg(all(feature = "mas", target_os = "macos"))]\npub mod launch_services' in opener
 
 
-def test_the_mas_dependencies_are_optional_macos_only_and_add_no_plugin():
+def test_the_macos_dependencies_are_macos_only_already_resolved_and_app_kit_is_mas_only():
     cargo = (SRC / "Cargo.toml").read_text(encoding="utf-8")
-    # objc2: the https probe's NSURLSession delegate (security review of #1146, L-4) and the Folders view; core-foundation: the
-    # Keychain queries of the credential store's master key (src/credentials_key.rs)
-    assert 'mas = ["dep:block2", "dep:core-foundation", "dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit"]' in cargo
+    # objc2-app-kit: LaunchServices and the Folders view (mas only); block2/objc2/objc2-foundation: the https probe's NSURLSession
+    # delegate (both flavours); core-foundation: the Keychain queries of the credential store's master key (both flavours)
+    assert 'mas = ["dep:objc2-app-kit"]' in cargo
     mac = cargo.split("[target.'cfg(target_os = \"macos\")'.dependencies]")[1].split("\n[")[0]
-    for crate in ("block2", "core-foundation", "objc2", "objc2-foundation", "objc2-app-kit"):
-        assert re.search(rf"^{crate} = {{ version = \"[0-9.]+\", optional = true", mac, re.M), crate
+    assert re.search(r'^objc2-app-kit = \{ version = "[0-9.]+", optional = true', mac, re.M)
+    for crate in ("block2", "core-foundation", "objc2", "objc2-foundation"):
+        assert re.search(rf'^{crate} = (?:"[0-9.]+"|\{{ version = "[0-9.]+", default-features = false)', mac, re.M), crate
     assert mac.count("default-features = false") == 2
+    linux = cargo.split("[target.'cfg(target_os = \"linux\")'.dependencies]")[1].split("\n[")[0]
+    assert re.findall(r"^[a-z0-9-]+ = ", linux, re.M) == ["dbus = "], linux
+    assert '"Win32_Security_Credentials",' in cargo.split("[target.'cfg(windows)'.dependencies]")[1]
     lock = (SRC / "Cargo.lock").read_text(encoding="utf-8")
-    for crate in ("block2", "core-foundation", "objc2", "objc2-foundation", "objc2-app-kit"):
+    for crate in ("block2", "core-foundation", "objc2", "objc2-foundation", "objc2-app-kit", "dbus"):
         assert f'name = "{crate}"' in lock, f"{crate} must already be in the resolved tree"
-    assert "objc2-uniform-type-identifiers" not in lock
+    assert "objc2-uniform-type-identifiers" not in lock and 'name = "secret-service"' not in lock and 'name = "keyring"' not in lock
 
 
 def test_the_mas_folders_view_uses_the_system_panel_a_bookmark_and_the_tether_pipe_only():
@@ -314,7 +330,7 @@ def test_the_mas_folders_view_uses_the_system_panel_a_bookmark_and_the_tether_pi
     # the tether pipe carries only the key record and the grants records; the other send_line is the `model` command's own request pipe
     assert "send_line" not in rs.replace("running.child.send_line", "").replace("if child.send_line(input).is_err()", "")
     lifecycle = (SRC / "src" / "lifecycle.rs").read_text(encoding="utf-8")
-    assert '#[cfg(any(feature = "mas", test))]\n    pub fn send_line' in lifecycle
+    assert '\n    pub fn send_line' in lifecycle and ')]\n    pub fn send_line' not in lifecycle         # the key record: every flavour
 
 
 def test_the_mas_build_names_itself_as_its_store_record_and_shows_no_candidate_or_docker_wording():
@@ -413,25 +429,32 @@ def test_the_deb_depends_on_the_program_the_launcher_uses_to_open_the_browser():
     assert all(isinstance(d, str) and d for d in depends)
 
 
-def test_the_mas_model_view_hands_everything_to_the_sidecar_on_stdin_and_never_shows_a_key():
-    """UIA-05: the Store build's Model view. Each action runs `redevops-sidecar model` as a managed process tree with the request
-    (and the credential store's key) on its stdin only; the page sends a key once and gets back only whether one is kept."""
+def test_the_model_view_hands_everything_to_the_sidecar_on_stdin_and_never_shows_a_key():
+    """UIA-05, now in every build: the Model view and the connections. Each action runs `redevops-sidecar model` (or `config`) as a
+    managed process tree with the request (and the credential store's key) on its stdin only; the page sends a key once and gets
+    back only whether one is kept."""
     rs = MAIN_RS.read_text(encoding="utf-8")
-    run = rs.split("fn run_model_command")[1].split("\n}\n")[0]
-    assert 'cmd.arg("model")' in run and run.count(".arg(") == 1 and ".args(" not in run and ".env(" not in run
+    run = rs.split("fn run_sidecar_command")[1].split("\n}\n")[0]
+    assert "cmd.arg(word)" in run and run.count(".arg(") == 1 and ".args(" not in run and ".env(" not in run
     assert "lifecycle::ManagedChild::spawn(&mut cmd)" in run and "child.send_line(input)" in run
-    action = rs.split("async fn model_action")[1].split("\n}\n")[0]
+    assert set(re.findall(r'sidecar_action\(app, "([a-z]+)"', rs)) == {"model", "config"}
+    action = rs.split("async fn sidecar_action")[1].split("\n}\n")[0]
     assert "credentials_master_key(&app)" in action and "model_config::request_line(req, key.as_ref().ok())" in action
     cfg = (SRC / "src" / "model_config.rs").read_text(encoding="utf-8").split("#[cfg(test)]")[0]
     assert "crate::linked_apps::parse(url)" in cfg                    # the launcher's address rules (security review of #1146, L-3)
-    for word in ("Command", "std::env", "std::fs", "println!", "eprintln!"):
-        assert word not in cfg, word
-    assert '#[cfg(any(feature = "mas", test))]\nmod model_config;' in rs
+    conf = (SRC / "src" / "config_cmd.rs").read_text(encoding="utf-8").split("#[cfg(test)]")[0]
+    assert "crate::linked_apps::parse(str_arg(args, \"url\"))" in conf
+    for src in (cfg, conf):
+        for word in ("Command", "std::env", "std::fs", "println!", "eprintln!"):
+            assert word not in src, word
     js = (UI / "app.js").read_text(encoding="utf-8")
-    model_js = js.split("// ── Model, Mac App Store build")[1].split("// ── AI agents")[0]
+    model_js = js.split("// ── Model: the model that answers Sidekick")[1].split("// ── Connections")[0]
     assert 'type: "password"' not in model_js and "innerHTML" not in model_js
     assert '$("model-key").value = ""' in model_js                    # cleared after a save and when the view closes
     assert "key_stored" in model_js and "model-key\").value)" not in model_js
+    conn_js = js.split("// ── Connections")[1].split("// ── AI agents")[0]
+    assert "innerHTML" not in conn_js and 'type: f.secret === true ? "password" : "text"' in conn_js
+    assert "input.value = \"\"" in conn_js                                 # every typed field is cleared after it is sent
     html = (UI / "index.html").read_text(encoding="utf-8")
     assert '<input id="model-key" type="password"' in html and 'autocomplete="off"' in html.split('id="model-key"')[1].split(">")[0]
-    assert '<button id="open-model" type="button" class="link" aria-controls="view-model" hidden>Model</button>' in html
+    assert '<button id="open-model" type="button" class="link" aria-controls="view-model">Model</button>' in html

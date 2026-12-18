@@ -1,6 +1,7 @@
-// The connected-client Apps view of the Mac App Store flavour (cargo feature `mas`).
+// The connected-client part of the Apps view, in every build.
 //
-// The sandboxed Store build cannot run Docker, so it never starts or stops the business apps. It shows the apps
+// The sandboxed Store build cannot run Docker, so it never starts or stops the business apps; the default build starts
+// them with Docker when Docker is there, and connects to them wherever they run otherwise. Both show the apps
 // wherever they already run (started from the DMG build or Docker on this Mac, or a hosted deployment): one row per
 // app, with an address the user can change, a status read from the app's own `GET <address>/health` and a button that
 // opens the address in the browser.
@@ -21,7 +22,8 @@
 // compose file publishes only the console's port on the host; an agent row answers once its port is published or the
 // row points at where the agent is reachable (README "Verify" loop).
 //
-// Compiled for the mas flavour and for the unit tests of both flavours (`#[cfg(any(feature = "mas", test))]`).
+// Compiled in both flavours. The https probe uses NSURLSession on macOS (both flavours); elsewhere an https address is shown
+// as not checked.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -436,7 +438,7 @@ pub fn http_get(addr: &Address, path: &str, budget: Duration) -> Result<(u16, Ve
 }
 
 /// Probe `<address>/health`. Plain http goes over a socket of this process; https goes through the system's URL loading
-/// (NSURLSession, ephemeral: no cookie, no cache) in the mas flavour on macOS. Without it an https address is not checked.
+/// (NSURLSession, ephemeral: no cookie, no cache) on macOS, in both flavours. Without it an https address is not checked.
 pub fn probe(url: &str, budget: Duration) -> Status {
     let addr = match parse(url) {
         Ok(a) => a,
@@ -450,16 +452,16 @@ pub fn probe(url: &str, budget: Duration) -> Status {
             Err(kind) => unreachable(kind),
         };
     }
-    #[cfg(all(feature = "mas", target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     {
         match macos::https_get(&format!("{}/health", addr.url()), budget) {
             Ok((code, body)) => classify(code, &body),
             Err(s) => s,
         }
     }
-    #[cfg(not(all(feature = "mas", target_os = "macos")))]
+    #[cfg(not(target_os = "macos"))]
     {
-        status("unchecked", "Not checked: https is probed by the Mac App Store build only.")
+        status("unchecked", "Not checked: https is probed on macOS only.")
     }
 }
 
@@ -491,6 +493,42 @@ pub fn status_json(dir: &Path) -> String {
     let map: serde_json::Map<String, serde_json::Value> =
         results.into_iter().map(|(id, s)| (id.to_string(), serde_json::to_value(s).unwrap_or_default())).collect();
     serde_json::Value::Object(map).to_string()
+}
+
+/// The most addresses one `urls_status_json` call probes (the linked suite services the sidecar's configuration reports).
+pub const MAX_PROBED_URLS: usize = 24;
+
+/// Probe the addresses the page passes: the linked suite services of the per-installation configuration (named by the person
+/// or by the suite's own manifest, so each is shown as confirmed). Each address is parsed again here; an invalid one is
+/// reported as such and never contacted. JSON: `[{"url", "state", "text"}, ...]` in the given order.
+pub fn urls_status_json(urls: &[String]) -> Result<String, String> {
+    if urls.len() > MAX_PROBED_URLS {
+        return Err("Too many addresses to check at once.".to_string());
+    }
+    let results: Vec<Status> = std::thread::scope(|sc| {
+        let handles: Vec<_> = urls
+            .iter()
+            .map(|u| {
+                sc.spawn(move || match parse(u) {
+                    Ok(a) => row_status(&a.url(), true, PROBE_BUDGET),
+                    Err(_) => status("error", "The address is not valid."),
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap_or_else(|_| status("error", "The check failed."))).collect()
+    });
+    let rows: Vec<serde_json::Value> = urls
+        .iter()
+        .zip(results)
+        .map(|(u, s)| {
+            let mut v = serde_json::to_value(s).unwrap_or_default();
+            if let Some(o) = v.as_object_mut() {
+                o.insert("url".to_string(), serde_json::Value::String(u.clone()));
+            }
+            v
+        })
+        .collect();
+    Ok(serde_json::Value::Array(rows).to_string())
 }
 
 /// What an https probe ends with: the status code and at most MAX_BODY bytes of the body, or a status to show as it is.
@@ -594,7 +632,7 @@ impl HttpsProbe {
     }
 }
 
-#[cfg(all(feature = "mas", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 mod macos {
     use super::{status, Challenge, HttpsProbe, ProbeOutcome};
     use block2::DynBlock;
@@ -928,9 +966,9 @@ mod tests {
         drop(silent);
     }
 
-    /// The https path (NSURLSession, mas flavour) against a local peer that does not speak TLS: a bounded "not reachable",
+    /// The https path (NSURLSession, macOS) against a local peer that does not speak TLS: a bounded "not reachable",
     /// and the completion handler's answer arrives through the channel (no hang, no crash).
-    #[cfg(all(feature = "mas", target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     #[test]
     fn an_https_address_goes_through_the_system_url_loading_and_a_failed_tls_handshake_is_not_reachable() {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1156,5 +1194,19 @@ mod tests {
         let mut p = HttpsProbe::default();
         p.on_complete(true);
         assert_eq!(p.take_outcome().unwrap().unwrap_err().state, "down");
+    }
+
+    #[test]
+    fn extra_addresses_are_parsed_again_and_bounded() {
+        let out: serde_json::Value = serde_json::from_str(&urls_status_json(&["ftp://x".to_string(), "http://198.51.100.7:80".to_string()]).unwrap()).unwrap();
+        let rows = out.as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for r in rows {
+            assert_eq!(r["state"], "error", "{r}");
+        }
+        assert_eq!(rows[0]["url"], "ftp://x");
+        let many: Vec<String> = (0..=MAX_PROBED_URLS).map(|i| format!("http://127.0.0.1:{}", 1000 + i)).collect();
+        assert!(urls_status_json(&many).is_err());
+        assert_eq!(urls_status_json(&[]).unwrap(), "[]");
     }
 }

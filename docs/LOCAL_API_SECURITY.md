@@ -162,6 +162,11 @@ or a freshly started browser runs (review finding SR-01). Instead the launcher (
 The redirect is a top-level navigation from a `file:` page to `http:`, with the fragment as part of the target,
 which Chromium, WebKit and Gecko allow (observed in headless Chromium; see section 8 for the browsers not tried).
 
+The default flavour opens a linked app or suite service (the Apps view's Open) the same way: a redirect page written as above
+(`write_link_redirect`), whose address must be the launcher's own canonical form of a stored address (`link_url_ok`: http(s)
+under the linked-apps transport rule, no user name, password, query or fragment, only `[A-Za-z0-9-._~:/%[]]`). That page carries
+no code; the opener's argv still holds only the file path.
+
 ### 4.3.1 The Mac App Store flavour: LaunchServices instead of the redirect file (SR-01 revision)
 
 The Mac App Store build of the launcher (cargo feature `mas`, `deploy/launcher/src-tauri/src/opener.rs` `launch_services`,

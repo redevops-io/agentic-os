@@ -9,9 +9,11 @@
 //
 // MAC APP STORE FLAVOUR (cargo feature `mas`, off by default; docs/release/MAC_APP_STORE.md section 10): the sandboxed
 // Store build runs the control plane and CONNECTS to the business apps wherever they already run. Everything that
-// drives Docker or `docker compose` is compiled out (`#[cfg(not(feature = "mas"))]` below), the Apps screen becomes a
-// connected-client view (src/linked_apps.rs), and the UI is opened through LaunchServices instead of a redirect file
-// (opener.rs `launch_services`). build.rs, `generate_handler!` below and capabilities-mas/mas.json list its commands.
+// drives Docker or `docker compose` is compiled out (`#[cfg(not(feature = "mas"))]` below), and the UI is opened through
+// LaunchServices instead of a redirect file (opener.rs `launch_services`). Only such deployment mechanics differ: the
+// credential store (src/credentials_key.rs), the Model view (src/model_config.rs), the connected-client Apps view
+// (src/linked_apps.rs) and the connections (src/config_cmd.rs) are the same in both flavours. build.rs,
+// `generate_handler!` below and the two capability files list the commands.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(all(feature = "mas", not(target_os = "macos")))]
@@ -19,16 +21,14 @@ compile_error!("the `mas` feature builds the Mac App Store flavour, which is mac
 
 mod about;
 mod capability;
-#[cfg(any(feature = "mas", test))]
+mod config_cmd;
 mod credentials_key;
 #[cfg(any(feature = "mas", test))]
 mod folder_grants;
 mod guard;
 mod launch;
 mod lifecycle;
-#[cfg(any(feature = "mas", test))]
 mod linked_apps;
-#[cfg(any(feature = "mas", test))]
 mod model_config;
 mod opener;
 mod sidecar_env;
@@ -119,24 +119,19 @@ async fn start_native(app: tauri::AppHandle, server: State<'_, Server>) -> Resul
     // The sidecar starts from an allowlisted environment, not the session's (src/sidecar_env.rs).
     let mut cmd = sidecar_env::command(sidecar());
     cmd.args(["serve", "--exit-on-stdin-eof"]);
-    // Mac App Store flavour: the same pipe also carries the folders the user granted in the Folders view (src/folder_grants.rs).
+    // Every flavour: the same pipe first carries the master key of the app's encrypted credential store (src/credentials_key.rs) ...
+    cmd.arg("--credentials-key-on-stdin");
+    // ... and, in the Mac App Store flavour, the folders the user granted in the Folders view (src/folder_grants.rs).
     #[cfg(feature = "mas")]
     cmd.arg("--folder-grants-on-stdin");
-    // ... and, first, the master key of the app's encrypted credential store (src/credentials_key.rs).
-    #[cfg(feature = "mas")]
-    cmd.arg("--credentials-key-on-stdin");
-    #[allow(unused_mut)]
     let mut running = launch::start_sidecar(&mut cmd, launch::READY_TIMEOUT).map_err(|e| e.to_string())?;
-    // A Keychain that cannot be read does not stop the start: the sidecar then runs without a credential store and says so
+    // A key store that cannot be read does not stop the start: the sidecar then runs without a credential store and says so
     // where a credential would be entered.
-    #[cfg(feature = "mas")]
-    if let Ok(key) = credentials_master_key(&app) {
-        let _ = running.child.send_line(&key.record_line());
+    if let Ok((key, kind)) = credentials_master_key(&app) {
+        let _ = running.child.send_line(&key.record_line(kind));
     }
     #[cfg(feature = "mas")]
     let _ = running.child.send_line(&app.state::<folder_grants::Grants>().record());
-    #[cfg(not(feature = "mas"))]
-    let _ = &app;
     let url = capability::plain_url(running.port, &running.base_path);
     *guard = Some(running);
     Ok(url)
@@ -712,29 +707,25 @@ fn apply_selected_apps(profiles: Vec<String>) -> Result<String, String> {
     Ok(format!("{up_out}{stop_out}"))
 }
 
-// ── Apps, Mac App Store flavour: the connected-client view (src/linked_apps.rs) ────────────
-// The Store build starts and stops no app. It lists the apps wherever they already run, reads each one's own
-// `GET /health`, and opens an app's address in the browser. The addresses live in the app's config directory.
+// ── Apps, every flavour: the connected-client view (src/linked_apps.rs) ────────────
+// The apps wherever they already run (started here with Docker, on this computer or in a hosted deployment): each one's
+// own `GET /health` is read and an app's address opens in the browser. The addresses live in the app's config directory.
 
-#[cfg(feature = "mas")]
 fn linked_apps_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     app.path().app_config_dir().map_err(|e| format!("no per-user configuration directory: {e}"))
 }
 
-#[cfg(feature = "mas")]
 #[tauri::command]
 fn linked_apps_list(app: tauri::AppHandle) -> Result<String, String> {
     Ok(linked_apps::list_json(&linked_apps_dir(&app)?))
 }
 
-#[cfg(feature = "mas")]
 #[tauri::command]
 fn linked_apps_set_url(app: tauri::AppHandle, id: String, url: String) -> Result<String, String> {
     linked_apps::set_url(&linked_apps_dir(&app)?, &id, &url)
 }
 
 /// Probe every app at once (each bounded by linked_apps::PROBE_BUDGET); async so the window stays responsive.
-#[cfg(feature = "mas")]
 #[tauri::command]
 async fn linked_apps_status(app: tauri::AppHandle) -> Result<String, String> {
     let dir = linked_apps_dir(&app)?;
@@ -743,37 +734,76 @@ async fn linked_apps_status(app: tauri::AppHandle) -> Result<String, String> {
         .map_err(|e| format!("the check failed: {e}"))
 }
 
-/// Open the address in effect for `id` in the user's browser (LaunchServices). The address is parsed again here.
-#[cfg(feature = "mas")]
+/// Probe the linked suite services the sidecar's configuration reports (at most linked_apps::MAX_PROBED_URLS; each address
+/// is parsed again).
+#[tauri::command]
+async fn linked_urls_status(urls: Vec<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || linked_apps::urls_status_json(&urls))
+        .await
+        .map_err(|e| format!("the check failed: {e}"))?
+}
+
+/// Open the address in effect for `id` in the user's browser. The address is parsed again here.
 #[tauri::command]
 async fn linked_app_open(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let entry = linked_apps::find(&id).ok_or_else(|| "Not an app of this list.".to_string())?;
     let url = linked_apps::effective_url(&linked_apps_dir(&app)?, entry);
     let url = linked_apps::parse(&url).map_err(str::to_string)?.url();
-    open_with_launch_services(&app, url, false)
+    open_link(&app, url)
 }
 
-// ── Credentials, Mac App Store flavour: the master key of the app's encrypted credential store (src/credentials_key.rs) ──
-// A generic-password Keychain item the app creates on its first start; read once per run and handed to the sidecar on its
-// stdin only (start_native), never to the page.
+/// Open a linked suite service's address (from the sidecar's configuration) in the user's browser, parsed again here.
+#[tauri::command]
+async fn linked_url_open(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    let url = linked_apps::parse(&url).map_err(str::to_string)?.url();
+    open_link(&app, url)
+}
 
+/// Mac App Store flavour: LaunchServices gets the address.
 #[cfg(feature = "mas")]
-fn credentials_master_key(app: &tauri::AppHandle) -> Result<credentials_key::MasterKey, String> {
-    app.state::<credentials_key::Cache>().get_or_obtain(&credentials_key::KeychainItem)
+fn open_link(app: &tauri::AppHandle, url: String) -> Result<(), String> {
+    open_with_launch_services(app, url, false)
 }
 
-// ── Model, Mac App Store flavour: the model that answers Sidekick (src/model_config.rs) ─────────────────────────────
+/// Default flavour: as for the UI, the OS opener gets only the path of a private redirect page, never the address.
+#[cfg(not(feature = "mas"))]
+fn open_link(app: &tauri::AppHandle, url: String) -> Result<(), String> {
+    let dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("no per-user cache directory: {e}"))?
+        .join("launch");
+    let file = opener::write_link_redirect(&dir, &url).map_err(|e| format!("could not prepare the private page: {}", e.kind()))?;
+    opener::remove_after(file.clone(), opener::FILE_LIFETIME);
+    if let Err(e) = open_in_browser(&file) {
+        opener::remove(&file);
+        return Err(e);
+    }
+    Ok(())
+}
+
+// ── Credentials, every flavour: the master key of the app's encrypted credential store (src/credentials_key.rs) ──
+// Kept in this computer's own secret store (Keychain, Credential Manager, Secret Service; a private key file only on Linux
+// without a Secret Service); read once per run and handed to the sidecar on its stdin only (start_native, the model and
+// config commands), never to the page.
+
+fn credentials_master_key(app: &tauri::AppHandle) -> Result<(credentials_key::MasterKey, credentials_key::StoreKind), String> {
+    let dir = app.path().app_data_dir().map_err(|e| format!("no per-user data directory: {e}"))?;
+    app.state::<credentials_key::Cache>().get_or(|| credentials_key::obtain_for_platform(&dir))
+}
+
+// ── Model, every flavour: the model that answers Sidekick (src/model_config.rs) ─────────────────────────────────────
 // Each action runs the sidecar's `model` command with one JSON request on its stdin (the person's checked input and the
-// credential store's key); its one-line JSON answer goes to the page. No argument carries anything but the word `model`.
+// credential store's key); its one-line JSON answer goes to the page. No argument carries anything but the word `model`
+// (or `config`, for the connections: src/config_cmd.rs).
 
-/// Run `redevops-sidecar model` as a managed process tree, write the one request line on its stdin, and return what it prints
-/// (bounded wait; the whole tree is stopped afterwards, and at once when it does not answer in time).
-#[cfg(feature = "mas")]
-fn run_model_command(input: &str) -> Result<String, String> {
+/// Run `redevops-sidecar <word>` as a managed process tree, write the one request line on its stdin, and return what it
+/// prints (bounded wait; the whole tree is stopped afterwards, and at once when it does not answer in time).
+fn run_sidecar_command(word: &'static str, input: &str) -> Result<String, String> {
     use std::io::Read;
     use std::process::Stdio;
     let mut cmd = sidecar_env::command(sidecar());
-    cmd.arg("model").stdout(Stdio::piped()).stderr(Stdio::null());
+    cmd.arg(word).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = lifecycle::ManagedChild::spawn(&mut cmd).map_err(|e| format!("The app's service could not be started: {}.", e.kind()))?;
     if child.send_line(input).is_err() {
         child.stop(std::time::Duration::from_secs(2));
@@ -789,7 +819,8 @@ fn run_model_command(input: &str) -> Result<String, String> {
         let r = stdout.take(1024 * 1024).read_to_end(&mut buf).map(|_| buf);
         let _ = tx.send(r);
     });
-    // a Test waits for the model (20 s at most in the sidecar); the command's own start adds a few seconds
+    // a Test waits for the model (20 s at most in the sidecar), a Connect for the app's own check (15 s); the command's own
+    // start adds a few seconds
     let got = rx.recv_timeout(std::time::Duration::from_secs(60));
     child.stop(std::time::Duration::from_secs(2));
     match got {
@@ -798,40 +829,58 @@ fn run_model_command(input: &str) -> Result<String, String> {
     }
 }
 
-/// One Model action: the request line with the store key (when the Keychain gives it), run off the async runtime.
-#[cfg(feature = "mas")]
-async fn model_action(app: tauri::AppHandle, req: serde_json::Map<String, serde_json::Value>) -> Result<String, String> {
+/// The request line with the store key (when the OS store gives it) and its problem in words otherwise, for `word`'s command.
+async fn sidecar_action(
+    app: tauri::AppHandle,
+    word: &'static str,
+    req: serde_json::Map<String, serde_json::Value>,
+) -> Result<(String, Option<String>), String> {
     let key = credentials_master_key(&app);
     let line = model_config::request_line(req, key.as_ref().ok());
     let problem = key.err();
-    let out = tauri::async_runtime::spawn_blocking(move || run_model_command(&line))
+    let out = tauri::async_runtime::spawn_blocking(move || run_sidecar_command(word, &line))
         .await
-        .map_err(|e| format!("The model action failed: {e}"))??;
+        .map_err(|e| format!("The action failed: {e}"))??;
+    Ok((out, problem))
+}
+
+/// One Model action, run off the async runtime.
+async fn model_action(app: tauri::AppHandle, req: serde_json::Map<String, serde_json::Value>) -> Result<String, String> {
+    let (out, problem) = sidecar_action(app, "model", req).await?;
     model_config::answer(&out, problem.as_deref())
 }
 
-#[cfg(feature = "mas")]
 #[tauri::command]
 async fn model_status(app: tauri::AppHandle) -> Result<String, String> {
     model_action(app, model_config::simple("status")).await
 }
 
-/// Look for a model server on this Mac (Ollama, LM Studio; loopback only).
-#[cfg(feature = "mas")]
+/// Look for a model server on this computer (loopback only, the common ports; found only when /v1/models lists a model).
 #[tauri::command]
 async fn model_detect(app: tauri::AppHandle) -> Result<String, String> {
     model_action(app, model_config::simple("detect")).await
 }
 
-#[cfg(feature = "mas")]
+/// The models an OpenAI-compatible server offers: at a typed address (a typed key is used once, not kept) or at an allowed one.
 #[tauri::command]
-async fn model_use_local(app: tauri::AppHandle, url: String, model: String, categories: Vec<String>) -> Result<String, String> {
-    let req = model_config::use_local(&url, &model, &categories)?;
+async fn model_list(app: tauri::AppHandle, url: String, key: String, id: String) -> Result<String, String> {
+    let req = model_config::list_models(&url, &key, &id)?;
+    model_action(app, req).await
+}
+
+#[tauri::command]
+async fn model_use_local(
+    app: tauri::AppHandle,
+    url: String,
+    model: String,
+    categories: Vec<String>,
+    roles: Option<Vec<String>>,
+) -> Result<String, String> {
+    let req = model_config::use_local(&url, &model, &categories, roles.as_deref())?;
     model_action(app, req).await
 }
 
 /// An OpenAI-compatible server at an address: the key goes to the sidecar's credential store and is never returned.
-#[cfg(feature = "mas")]
 #[tauri::command]
 async fn model_set_remote(
     app: tauri::AppHandle,
@@ -840,24 +889,33 @@ async fn model_set_remote(
     key: String,
     categories: Vec<String>,
     allow_external: bool,
+    roles: Option<Vec<String>>,
 ) -> Result<String, String> {
-    let req = model_config::set_remote(&url, &model, &key, &categories, allow_external)?;
+    let req = model_config::set_remote(&url, &model, &key, &categories, allow_external, roles.as_deref())?;
     model_action(app, req).await
 }
 
 /// One minimal real request to an allowed model; the answer says in words whether it replied.
-#[cfg(feature = "mas")]
 #[tauri::command]
 async fn model_test(app: tauri::AppHandle, id: String) -> Result<String, String> {
     let req = model_config::with_id("test", &id)?;
     model_action(app, req).await
 }
 
-#[cfg(feature = "mas")]
 #[tauri::command]
 async fn model_remove(app: tauri::AppHandle, id: String) -> Result<String, String> {
     let req = model_config::with_id("revoke", &id)?;
     model_action(app, req).await
+}
+
+// ── Connections, every flavour: apps, linked suite services, the suite manifest (src/config_cmd.rs) ────────────────
+
+/// One configuration action (`op` with its arguments, checked in config_cmd::request) through the sidecar's `config` command.
+#[tauri::command]
+async fn config_action(app: tauri::AppHandle, op: String, args: serde_json::Value) -> Result<String, String> {
+    let req = config_cmd::request(&op, &args)?;
+    let (out, problem) = sidecar_action(app, "config", req).await?;
+    Ok(config_cmd::answer(&out, problem.as_deref()))
 }
 
 // ── Folders, Mac App Store flavour: the folders the user lets the sandboxed app read (src/folder_grants.rs) ──────
@@ -920,12 +978,9 @@ fn context() -> tauri::Context {
 }
 
 fn main() {
-    let builder = tauri::Builder::default().manage(Server(Mutex::new(None)));
+    // The credential store's master key is read from the OS store once per run, when it is first needed (every flavour).
+    let builder = tauri::Builder::default().manage(Server(Mutex::new(None))).manage(credentials_key::Cache::default());
     // Mac App Store flavour: the granted folders are resolved and accessed again before the window can start the sidecar.
-    #[cfg(feature = "mas")]
-    // ... and the credential store's master key is read from the Keychain once per run, when the sidecar is first started.
-    #[cfg(feature = "mas")]
-    let builder = builder.manage(credentials_key::Cache::default());
     #[cfg(feature = "mas")]
     let builder = builder.manage(folder_grants::Grants::default()).setup(|app| {
         if let Some(window) = app.get_webview_window("main") {
@@ -960,14 +1015,12 @@ fn main() {
             apps_status,
             #[cfg(not(feature = "mas"))]
             apply_selected_apps,
-            #[cfg(feature = "mas")]
             linked_apps_list,
-            #[cfg(feature = "mas")]
             linked_apps_set_url,
-            #[cfg(feature = "mas")]
             linked_apps_status,
-            #[cfg(feature = "mas")]
+            linked_urls_status,
             linked_app_open,
+            linked_url_open,
             #[cfg(feature = "mas")]
             folders_list,
             #[cfg(feature = "mas")]
@@ -976,18 +1029,14 @@ fn main() {
             folders_remove,
             #[cfg(feature = "mas")]
             store_identity,
-            #[cfg(feature = "mas")]
             model_status,
-            #[cfg(feature = "mas")]
             model_detect,
-            #[cfg(feature = "mas")]
+            model_list,
             model_use_local,
-            #[cfg(feature = "mas")]
             model_set_remote,
-            #[cfg(feature = "mas")]
             model_test,
-            #[cfg(feature = "mas")]
             model_remove,
+            config_action,
             agents_list,
             agents_connect,
             agents_disconnect,
@@ -1224,7 +1273,23 @@ mod tests {
 
     const DOCKER_COMMANDS: &[&str] =
         &["docker_available", "advanced_docker_up", "advanced_docker_down", "advanced_docker_purge", "list_installable_apps", "apps_status", "apply_selected_apps"];
-    const LINKED_COMMANDS: &[&str] = &["linked_apps_list", "linked_apps_set_url", "linked_apps_status", "linked_app_open"];
+    /// The Apps view's connected-client part, the Model view and the connections: the same in both flavours.
+    const SHARED_VIEW_COMMANDS: &[&str] = &[
+        "linked_apps_list",
+        "linked_apps_set_url",
+        "linked_apps_status",
+        "linked_urls_status",
+        "linked_app_open",
+        "linked_url_open",
+        "model_status",
+        "model_detect",
+        "model_list",
+        "model_use_local",
+        "model_set_remote",
+        "model_test",
+        "model_remove",
+        "config_action",
+    ];
 
     fn permission(command: &str) -> String {
         format!("allow-{}", command.replace('_', "-"))
@@ -1243,7 +1308,7 @@ mod tests {
             for c in DOCKER_COMMANDS {
                 assert!(!perms.contains(&permission(c)), "{c} must not be granted in the mas flavour");
             }
-            for c in LINKED_COMMANDS {
+            for c in SHARED_VIEW_COMMANDS {
                 assert!(perms.contains(&permission(c)), "{c}");
             }
             assert!(!perms.iter().any(|p| p.contains("docker") || p.contains("compose") || p.contains("install")), "{perms:?}");
@@ -1257,7 +1322,10 @@ mod tests {
             for c in DOCKER_COMMANDS {
                 assert!(perms.contains(&permission(c)), "{c}");
             }
-            for c in LINKED_COMMANDS {
+            for c in SHARED_VIEW_COMMANDS {
+                assert!(perms.contains(&permission(c)), "{c} is in both flavours");
+            }
+            for c in ["folders_list", "folders_choose", "folders_remove", "store_identity"] {
                 assert!(!perms.contains(&permission(c)), "{c} belongs to the mas flavour only");
                 assert!(!ACL_MANIFESTS.contains(&format!("\"{c}\"")), "{c} is defined in the default ACL");
             }

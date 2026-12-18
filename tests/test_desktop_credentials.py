@@ -215,22 +215,33 @@ def test_a_real_process_gets_the_key_on_stdin_only(tmp_path):
 
 
 # ---------------------------------------------------------------------------------------------------------------------- the launcher
-def test_the_launcher_sends_the_key_first_and_only_in_the_mac_app_store_flavour():
+def test_the_launcher_sends_the_key_first_in_every_flavour():
     rs = (REPO / "deploy" / "launcher" / "src-tauri" / "src" / "main.rs").read_text(encoding="utf-8")
     assert rs.count('"--credentials-key-on-stdin"') == 1
-    assert '#[cfg(feature = "mas")]\n    cmd.arg("--credentials-key-on-stdin");' in rs
+    assert '\n    cmd.arg("--credentials-key-on-stdin");' in rs and ')]\n    cmd.arg("--credentials-key-on-stdin");' not in rs
     start = rs.split("async fn start_native")[1].split("async fn stop_native")[0]
-    key_at = start.index("key.record_line()")
-    assert '#[cfg(feature = "mas")]\n    if let Ok(key) = credentials_master_key(&app) {' in start
+    key_at = start.index("key.record_line(kind)")
+    assert "\n    if let Ok((key, kind)) = credentials_master_key(&app) {" in start and ")]\n    if let Ok((key, kind))" not in start
     assert key_at < start.index("folder_grants::Grants>().record()")
     helper = rs.split("fn credentials_master_key")[1].split("\n}\n")[0]
-    assert "credentials_key::KeychainItem" in helper and "Cache" in helper
-    assert '#[cfg(any(feature = "mas", test))]\nmod credentials_key;' in rs
-    key_rs = (REPO / "deploy" / "launcher" / "src-tauri" / "src" / "credentials_key.rs").read_text(encoding="utf-8").split("#[cfg(test)]")[0]
-    keychain = key_rs.split("mod keychain {")[1]
-    assert '#[cfg(feature = "mas")]\nmod keychain {' in key_rs
+    assert "credentials_key::obtain_for_platform(&dir)" in helper and "Cache" in helper and "app_data_dir()" in helper
+    assert "\nmod credentials_key;" in rs and ')]\nmod credentials_key;' not in rs
+    key_rs = (REPO / "deploy" / "launcher" / "src-tauri" / "src" / "credentials_key.rs").read_text(encoding="utf-8").split("#[cfg(test)]\nmod tests")[0]
+    keychain = key_rs.split("mod keychain {")[1].split("\n}\n")[0]
+    assert '#[cfg(target_os = "macos")]\nmod keychain {' in key_rs
     assert "SecItemCopyMatching" in keychain and "SecItemAdd" in keychain and '#[link(name = "Security", kind = "framework")]' in keychain
-    # never through the `security` command, a file, the environment, a log or the page
-    for word in ("Command", "std::env", "set_var", "std::fs", "println!", "eprintln!", "tauri::command"):
-        assert word not in key_rs, word
     assert "kSecAttrSynchronizable" not in key_rs and "kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly" in keychain
+    credman = key_rs.split("mod credman {")[1].split("\n}\n")[0]
+    assert '#[cfg(windows)]\nmod credman {' in key_rs and "CredReadW" in credman and "CredWriteW" in credman and "CRED_TYPE_GENERIC" in credman
+    ss = key_rs.split("mod secret_service {")[1]
+    assert '#[cfg(target_os = "linux")]\nmod secret_service {' in key_rs and '"org.freedesktop.secrets"' in ss and '("plain", Variant(""))' in ss
+    # never through a command (the `security` CLI, secret-tool), a log or the page; the environment only for the debug-build
+    # scratch name; a file only as the Linux key file
+    for word in ("Command", "set_var", "println!", "eprintln!", "tauri::command"):
+        assert word not in key_rs, word
+    assert key_rs.count("std::env") == 1 and "cfg!(debug_assertions), std::env::var(OVERRIDE_ENV)" in key_rs
+    fs_users = [part.split("\n")[0] for part in key_rs.split("\nimpl ")[1:] if "std::fs" in part.split("\n}\n")[0]]
+    assert fs_users == ["KeyFileItem {", "KeyItem for KeyFileItem {"], fs_users
+    # the store kind travels with the key, and the Store build keeps the item it always had
+    assert 'pub const MAS_SERVICE: &str = "io.redevops.agentic-apps.credentials";' in key_rs
+    assert "STORE_KEY: kind.as_str()" in key_rs

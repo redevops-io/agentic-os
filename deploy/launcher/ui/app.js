@@ -90,8 +90,9 @@
   legacyNote().then((n) => { if (n) say(out.textContent + n); });
   // The flavour decides the Apps screen. The Mac App Store build ("mas") has no Docker and no Docker commands: its Apps
   // screen is the connected-client view (status and links of apps that run elsewhere). Any other answer, or none, is the
-  // default build, where the Docker controls appear only when Docker is actually present.
-  let isMas = false;
+  // default build, where the Docker controls appear only when Docker is actually present. Both show the connections
+  // (business apps and suite services, through the sidecar's `config` command) and the Model view.
+  let isMas = false, hasDocker = false;
   // The Mac App Store build names itself as its App Store record does ("rAIls Apps", App Review Guideline 2.3.8) and shows
   // no candidate or Docker wording (2.2). The launcher sets the window title the same way (main.rs, STORE_WINDOW_TITLE).
   const STORE_NAME = "rAIls Apps";
@@ -107,13 +108,15 @@
   let storeIdentity = {};
   const flavourKnown = (async () => {
     try { isMas = (await invoke("flavour")) === "mas"; } catch (e) { isMas = false; }
+    if (isMas) $("view-linked").append($("conn"));     // the one connections block lives in the view this build shows
+    $("open-apps").hidden = false;                       // shown once the flavour (and so the Apps screen) is known
     if (!isMas) return;
-    applyStoreText(); $("open-apps").hidden = false; $("open-folders").hidden = false; $("open-model").hidden = false;
+    applyStoreText(); $("open-folders").hidden = false;
     try { storeIdentity = obj(JSON.parse(await invoke("store_identity"))); } catch (e) { storeIdentity = {}; }
   })();
   flavourKnown.then(async () => {
     if (isMas) return;
-    try { if (await invoke("docker_available")) { $("advanced").hidden = false; $("open-apps").hidden = false; } }
+    try { if (await invoke("docker_available")) { hasDocker = true; $("advanced").hidden = false; $("apps-docker").hidden = false; if (!$("view-apps").hidden) loadApps(); } }
     catch (e) { /* no Docker controls */ }
   });
 
@@ -168,9 +171,11 @@
     $("view-main").hidden = true;
     $("view-apps").hidden = false;
     $("apps-title").focus();
-    loadApps();
+    if (hasDocker) loadApps();
+    loadConn();
   };
   const hideApps = () => {
+    clearConnFields();
     $("view-apps").hidden = true;
     $("view-main").hidden = false;
     $("open-apps").focus();
@@ -252,9 +257,10 @@
     $("view-main").hidden = true;
     $("view-linked").hidden = false;
     $("linked-title").focus();
-    loadLinked();
+    loadLinked().then(loadConn);
   };
   const hideLinked = () => {
+    clearConnFields();
     $("view-linked").hidden = true;
     $("view-main").hidden = false;
     $("open-apps").focus();
@@ -337,9 +343,10 @@
   // A folder can also arrive from Finder ("Open With", a drop on the Dock icon): show it when the window comes back.
   window.addEventListener("focus", () => { if (!$("view-folders").hidden) loadFolders(); });
 
-  // ── Model, Mac App Store build: the model that answers Sidekick ──────────────────────────────────────
-  // Every action is one launcher command that runs the sidecar's `model` command and returns its JSON answer. A key typed here is
-  // sent once to be kept in the app's encrypted credential store; the answers say only whether a key is kept ("key_stored").
+  // ── Model: the model that answers Sidekick ───────────────────────────────────────────────────────────
+  // Every build. Every action is one launcher command that runs the sidecar's `model` command and returns its JSON answer. A key
+  // typed here is sent once to be kept in the app's encrypted credential store; the answers say only whether a key is kept
+  // ("key_stored"). "List models" sends the address and the typed key once to read the server's model list; nothing is kept.
   const MODEL_ID = /^me_[0-9a-f]{10}$/;
   const modelSetStatus = (t) => { $("model-status").textContent = t; };
   const modelShowError = (message) => {
@@ -348,12 +355,24 @@
     box.hidden = false;
   };
   const modelCats = () => [...document.querySelectorAll("#model-cats input[type=checkbox]")].filter((c) => c.checked).map((c) => c.value);
+  // Roles are sent only when one is ticked: none ticked keeps the endpoint for everything it may receive.
+  const ROLE_WORDS = { sidekick: "Sidekick", apps: "the business apps", planner: "planning" };
+  const modelRoles = () => [...document.querySelectorAll("#model-roles input[type=checkbox]")].filter((c) => c.checked).map((c) => c.value);
+  const withRoles = (args) => { const r = modelRoles(); return r.length ? { ...args, roles: r } : args; };
+  // Where the app keeps keys, in the sidecar's own words (credentials.words): shown as text.
+  const showStoreWords = (res, id) => {
+    const words = str(obj(res.credentials).words);
+    if (!words) return;
+    $(id).textContent = words;
+    $(id).hidden = false;
+  };
   let modelWords = {};
   const parseModel = (raw) => {
     const res = obj(JSON.parse(raw));
     if (str(res.keychain_problem)) modelShowError(str(res.keychain_problem) + " A key cannot be saved until this is solved.");
     if (res.ok === false) throw new Error(str(res.words) || "That did not work.");
     if (res.categories) modelWords = obj(res.categories);
+    showStoreWords(res, "model-store");
     return res;
   };
   const renderModels = (res) => {
@@ -371,10 +390,12 @@
       const name = str(e.url) + (str(e.model) ? " (" + str(e.model) + ")" : "");
       const facts = [
         id === serving ? "Answers your questions." : "Allowed, not answering questions now.",
-        e.boundary === "outside" ? "Outside this Mac's network." : "On this Mac or its network.",
+        e.boundary === "outside" ? "Outside this computer's network." : "On this computer or its network.",
         e.key_stored === true ? "Key: saved." : (str(e.key_env) ? "Key: read from the variable " + str(e.key_env) + "." : "No key."),
         "May receive: " + (arr(e.categories).map((c) => str(modelWords[c]) || str(c)).join("; ") || "nothing") + ".",
       ];
+      const roles = arr(e.roles).map(str).filter((r) => Object.prototype.hasOwnProperty.call(ROLE_WORDS, r));
+      if (roles.length) facts.push("Used for: " + roles.map((r) => ROLE_WORDS[r]).join(", ") + ".");
       const result = el("span", { class: "model-result", role: "status" });
       const test = el("button", { type: "button", text: "Test", "aria-label": "Test " + name });
       test.onclick = async () => {
@@ -416,7 +437,7 @@
     const box = $("model-local");
     $("model-error").hidden = true;
     btn.disabled = true;
-    modelSetStatus("Looking for a model server on this Mac…");
+    modelSetStatus("Looking for a model server on this computer…");
     box.replaceChildren();
     try {
       const res = parseModel(await invoke("model_detect"));
@@ -431,8 +452,8 @@
             $("model-error").hidden = true;
             pick.disabled = true;
             try {
-              renderModels(parseModel(await invoke("model_use_local", { url, model: m, categories: modelCats() })));
-              modelSetStatus("Sidekick may now use " + m + " on this Mac.");
+              renderModels(parseModel(await invoke("model_use_local", withRoles({ url, model: m, categories: modelCats() }))));
+              modelSetStatus("Sidekick may now use " + m + " on this computer.");
               pick.textContent = "Allowed";
             } catch (err) { modelShowError("Could not use that model: " + (err.message || err)); pick.disabled = false; }
           };
@@ -441,8 +462,8 @@
         }
       }
       const checked = arr(res.checked).map(obj).map((c) => str(c.server)).filter(Boolean).join(" and ");
-      if (!found.length) box.append(el("p", { class: "note", text: "No model server answered on this Mac" + (checked ? " (looked for " + checked + ")" : "") + ". Start one, load a model in it, then look again; or give an address below." }));
-      modelSetStatus(found.length ? "Found a model server on this Mac. Pick a model." : "");
+      if (!found.length) box.append(el("p", { class: "note", text: "No model server answered on the usual ports of this computer" + (checked ? " (looked for " + checked + ")" : "") + ". Start one, load a model in it, then look again; or give its address below." }));
+      modelSetStatus(found.length ? "Found a model server on this computer. Pick a model." : "");
     } catch (e) { modelShowError("Could not look for a model server: " + (e.message || e)); modelSetStatus(""); }
     finally { btn.disabled = false; }
   };
@@ -453,10 +474,10 @@
     btn.disabled = true;
     modelSetStatus("Saving…");
     try {
-      const res = parseModel(await invoke("model_set_remote", {
+      const res = parseModel(await invoke("model_set_remote", withRoles({
         url: $("model-url").value, model: $("model-name").value, key: $("model-key").value, categories: modelCats(),
         allowExternal: !outsideRow.hidden && $("model-outside").checked,
-      }));
+      })));
       $("model-key").value = "";
       outsideRow.hidden = true;
       $("model-outside").checked = false;
@@ -470,7 +491,31 @@
       modelSetStatus("");
     } finally { btn.disabled = false; }
   };
-  $("model-url").oninput = () => { $("model-outside-row").hidden = true; $("model-outside").checked = false; };
+  // List the models of the server at the typed address (its /v1/models), with the typed key if any; the key stays in its field
+  // for Save and is not kept by this. The names fill a picker; picking one fills "Model name".
+  const hidePick = () => { $("model-pick").hidden = true; $("model-pick-label").hidden = true; $("model-pick").replaceChildren(); };
+  $("model-list-names").onclick = async () => {
+    const btn = $("model-list-names");
+    $("model-error").hidden = true;
+    hidePick();
+    btn.disabled = true;
+    modelSetStatus("Asking the server for its models…");
+    try {
+      const res = parseModel(await invoke("model_list", { url: $("model-url").value, key: $("model-key").value, id: "" }));
+      const names = [...new Set(arr(res.models).map((m) => str(m) || str(obj(m).id)).filter(Boolean))].slice(0, 500);
+      if (!names.length) { modelSetStatus(str(res.words) || "The server listed no model."); return; }
+      const pick = $("model-pick");
+      pick.append(el("option", { value: "", text: "Choose a model…" }));
+      for (const n of names) pick.append(el("option", { value: n, text: n }));
+      pick.hidden = false;
+      $("model-pick-label").hidden = false;
+      modelSetStatus(names.length === 1 ? "The server lists 1 model." : "The server lists " + names.length + " models.");
+      pick.focus();
+    } catch (e) { modelShowError("Could not list the models: " + (e.message || e)); modelSetStatus(""); }
+    finally { btn.disabled = false; }
+  };
+  $("model-pick").onchange = () => { if ($("model-pick").value) $("model-name").value = $("model-pick").value; };
+  $("model-url").oninput = () => { $("model-outside-row").hidden = true; $("model-outside").checked = false; hidePick(); };
   const showModel = () => {
     $("view-main").hidden = true;
     $("view-model").hidden = false;
@@ -482,11 +527,242 @@
   const hideModel = () => {
     $("view-model").hidden = true;
     $("model-key").value = "";
+    hidePick();
     $("view-main").hidden = false;
     $("open-model").focus();
   };
   $("open-model").onclick = showModel;
   $("model-back").onclick = hideModel;
+
+  // ── Connections: business apps and suite services, in every build ─────────────────────────────────────
+  // config_action runs the sidecar's `config` command (the op and its checked arguments on its stdin, with the credential store's
+  // key) and returns its JSON answer. An app's fields are sent once; every typed field is emptied after it is sent, and answers never
+  // contain a key. Addresses are shown as text and opened by the launcher; the page contacts nothing itself. A sidecar without the
+  // command answers `unsupported`: the section is replaced by a plain note.
+  const PROVIDER = /^[a-z][a-z0-9_]{0,63}$/;
+  const SERVICE_ID = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+  const connSetStatus = (t) => { $("conn-status").textContent = t; };
+  const connShowError = (message) => {
+    const box = $("conn-error");
+    box.textContent = message;
+    box.hidden = false;
+    connSetStatus("");
+  };
+  const connUnsupported = () => {
+    $("conn-body").hidden = true;
+    $("conn-store").hidden = true;
+    $("conn-error").hidden = true;
+    connSetStatus("");
+    const note = $("conn-unsupported");
+    note.textContent = "Connections cannot be changed from this window with this version of the app's service. Use Apps in the browser (Start & open) instead.";
+    note.hidden = false;
+  };
+  class ConnUnsupported extends Error {}
+  // Leaving the view empties every field typed and not sent.
+  const clearConnFields = () => { for (const i of document.querySelectorAll("#conn input")) i.value = ""; };
+  const connCall = async (op, args) => {
+    const res = obj(JSON.parse(await invoke("config_action", { op, args: args || {} })));
+    if (res.ok === false) {
+      const code = str(res.error);
+      if (code === "unsupported" || (op === "status" && code === "bad_request")) { connUnsupported(); throw new ConnUnsupported(); }
+      throw new Error(str(res.words) || "That did not work.");
+    }
+    return res;
+  };
+  const connFail = (what) => (e) => { if (!(e instanceof ConnUnsupported)) connShowError(what + (e.message || e)); };
+  const healthClass = (h) => (h === "ok" ? "state-up" : h === "bad" ? "state-down" : "state-unchecked");
+
+  const connAppRow = (r) => {
+    const provider = str(r.provider);
+    const name = str(r.display_name) || provider;
+    const connected = r.state === "VERIFIED_READ";
+    const result = el("span", { class: "conn-result", role: "status" });
+    const facts = [str(r.used_for), connected ? (str(r.verified) || "Connected.") : "Not connected."].filter(Boolean).join(" ");
+    const fields = arr(r.credential_fields).map(obj).filter((f) => PROVIDER.test(str(f.name))).slice(0, 16);
+    const form = el("div", { class: "conn-fields", role: "group", "aria-label": "Connect " + name });
+    form.hidden = true;
+    const inputs = [];
+    for (const f of fields) {
+      const fname = str(f.name);
+      const id = "conn-f-" + provider + "-" + fname;
+      const props = { type: f.secret === true ? "password" : "text", id, maxlength: "4096", autocomplete: "off", spellcheck: "false" };
+      if (f.secret !== true && str(f.example)) props.placeholder = str(f.example);
+      const input = el("input", props);
+      input.dataset.field = fname;
+      input.dataset.optional = f.optional === true ? "1" : "";
+      inputs.push(input);
+      form.append(el("label", { for: id, text: (str(f.label) || fname) + (f.optional === true ? " (optional)" : "") }), input);
+    }
+    const send = el("button", { type: "button", class: "primary", text: "Connect and check", "aria-label": "Connect and check " + name });
+    form.append(send);
+    const buttons = [];
+    if (fields.length) {
+      const open = el("button", { type: "button", text: connected ? "Change" : "Connect", "aria-expanded": "false", "aria-label": (connected ? "Change the connection of " : "Connect ") + name });
+      open.onclick = () => {
+        form.hidden = !form.hidden;
+        open.setAttribute("aria-expanded", String(!form.hidden));
+        if (!form.hidden && inputs.length) inputs[0].focus();
+      };
+      buttons.push(open);
+    }
+    send.onclick = async () => {
+      $("conn-error").hidden = true;
+      const values = {};
+      for (const input of inputs) if (input.value.trim() || !input.dataset.optional) values[input.dataset.field] = input.value;
+      send.disabled = true;
+      connSetStatus("Checking with " + name + "…");
+      try {
+        const res = await connCall("connect", { provider, fields: values });
+        const o = obj(res.outcome);
+        if (o.verified === true) renderConn(res);        // refused: nothing was kept, the form stays open to try again
+        connSetStatus(o.verified === true ? name + " accepted it: connected." : (str(o.detail) || str(res.words) || name + " did not accept it; nothing was kept."));
+      } catch (e) { connFail("Not connected: ")(e); }
+      finally {
+        for (const input of inputs) input.value = "";
+        send.disabled = false;
+      }
+    };
+    if (connected && r.can_check !== false) {
+      const check = el("button", { type: "button", text: "Check", "aria-label": "Check " + name });
+      check.onclick = async () => {
+        $("conn-error").hidden = true;
+        check.disabled = true;
+        result.textContent = "Checking…";
+        try {
+          const res = await connCall("check", { provider });
+          const o = obj(res.outcome);
+          renderConn(res);
+          connSetStatus(o.verified === true ? name + " answered: the connection works." : (str(o.detail) || str(res.words) || name + " did not accept the saved key."));
+        } catch (e) { result.textContent = ""; connFail("Could not check it: ")(e); check.disabled = false; }
+      };
+      buttons.push(check);
+    }
+    if (connected && r.can_disconnect !== false) {
+      const off = el("button", { type: "button", text: "Disconnect", "aria-label": "Disconnect " + name });
+      off.onclick = async () => {
+        $("conn-error").hidden = true;
+        off.disabled = true;
+        try {
+          renderConn(await connCall("disconnect", { provider }));
+          connSetStatus("Disconnected " + name + ". Its key was removed from this computer.");
+        } catch (e) { connFail("Could not disconnect it: ")(e); off.disabled = false; }
+      };
+      buttons.push(off);
+    }
+    return el("div", { class: "conn-row", role: "group", "aria-label": name },
+      el("span", { class: "conn-name", text: name }),
+      el("span", { class: "conn-state " + healthClass(connected ? str(r.health) : "mut"), text: facts }),
+      ...buttons, result, form);
+  };
+
+  // Suite services: the ones the configuration links (removable here), and in the default build also the launcher's own list of
+  // apps (linked_apps_list, fixed rows). Their status comes from the launcher (linked_urls_status), never from the page.
+  const renderServices = async (linked) => {
+    const list = $("conn-services");
+    list.replaceChildren();
+    const rows = [];
+    const seen = new Set();
+    for (const l of arr(linked).map(obj)) {
+      const id = str(l.id), url = str(l.url);
+      if (!SERVICE_ID.test(id) || !url || seen.has(id)) continue;
+      seen.add(id);
+      rows.push({ id, label: str(l.label) || id, url, own: true });
+    }
+    if (!isMas) {
+      try {
+        for (const a of arr(JSON.parse(await invoke("linked_apps_list"))).map(obj)) {
+          const id = str(a.id), url = str(a.url);
+          if (!/^[a-z-]{1,40}$/.test(id) || !url || seen.has(id)) continue;
+          seen.add(id);
+          rows.push({ id, label: str(a.label) || id, url, own: false });
+        }
+      } catch (e) { /* the fixed list is optional here */ }
+    }
+    const states = [];
+    for (const r of rows.slice(0, 24)) {
+      const state = el("span", { class: "linked-state state-unchecked", text: "Not checked yet." });
+      states.push(state);
+      const open = el("button", { type: "button", text: "Open", "aria-label": "Open " + r.label + " in the browser" });
+      open.onclick = async () => {
+        $("conn-error").hidden = true;
+        try {
+          await (r.own ? invoke("linked_url_open", { url: r.url }) : invoke("linked_app_open", { id: r.id }));
+          connSetStatus("Opened " + r.label + " in your browser.");
+        } catch (e) { connShowError("Could not open it: " + e); }
+      };
+      const kids = [el("span", { class: "conn-name", text: r.label }), el("span", { class: "conn-url mono", text: r.url }), state, open];
+      if (r.own) {
+        const unlink = el("button", { type: "button", text: "Remove", "aria-label": "Remove the link to " + r.label });
+        unlink.onclick = async () => {
+          $("conn-error").hidden = true;
+          unlink.disabled = true;
+          try {
+            renderConn(await connCall("unlink", { id: r.id }));
+            connSetStatus("Removed the link to " + r.label + ".");
+            $("conn-link-id").focus();
+          } catch (e) { connFail("Could not remove it: ")(e); unlink.disabled = false; }
+        };
+        kids.push(unlink);
+      }
+      list.append(el("div", { class: "conn-row", role: "group", "aria-label": r.label }, ...kids));
+    }
+    if (!rows.length) { list.append(el("p", { class: "note", text: "No suite service is linked yet. Link one below, or import a suite manifest." })); return; }
+    try {
+      const res = arr(JSON.parse(await invoke("linked_urls_status", { urls: rows.slice(0, 24).map((r) => r.url) })));
+      res.map(obj).forEach((st, i) => {
+        if (!states[i]) return;
+        const s = STATES.includes(st.state) ? st.state : "unchecked";
+        states[i].className = "linked-state state-" + s;
+        states[i].textContent = str(st.text) || "Not checked.";
+      });
+    } catch (e) { /* the rows stay "Not checked yet." */ }
+  };
+
+  const renderConn = (res) => {
+    $("conn-unsupported").hidden = true;
+    $("conn-body").hidden = false;
+    showStoreWords(res, "conn-store");
+    const list = $("conn-list");
+    list.replaceChildren();
+    const rows = (Array.isArray(res.connections) ? res.connections : arr(obj(res.connections).rows)).map(obj)
+      .filter((r) => PROVIDER.test(str(r.provider)));
+    for (const r of rows) list.append(connAppRow(r));
+    if (!rows.length) list.append(el("p", { class: "note", text: "No business app can be connected from this window in this version." }));
+    renderServices(res.linked_services);
+  };
+  const loadConn = async () => {
+    $("conn-error").hidden = true;
+    connSetStatus("Loading connections…");
+    try { renderConn(await connCall("status")); connSetStatus(""); }
+    catch (e) { connFail("Could not load the connections: ")(e); }
+  };
+  $("conn-link").onclick = async () => {
+    const btn = $("conn-link");
+    $("conn-error").hidden = true;
+    btn.disabled = true;
+    try {
+      const label = $("conn-link-label").value.trim();
+      const args = { id: $("conn-link-id").value.trim(), url: $("conn-link-url").value.trim() };
+      if (label) args.label = label;
+      renderConn(await connCall("link", args));
+      connSetStatus("Linked " + (label || args.id) + ".");
+      for (const id of ["conn-link-id", "conn-link-label", "conn-link-url"]) $(id).value = "";
+    } catch (e) { connFail("Not linked: ")(e); }
+    finally { btn.disabled = false; }
+  };
+  $("conn-import").onclick = async () => {
+    const btn = $("conn-import");
+    $("conn-error").hidden = true;
+    btn.disabled = true;
+    connSetStatus("Importing the suite manifest…");
+    try {
+      const res = await connCall("import_manifest", { path: $("conn-manifest").value.trim() });
+      renderConn(res);
+      connSetStatus(str(res.words) || "Imported the suite manifest.");
+      $("conn-manifest").value = "";
+    } catch (e) { connFail("Not imported: ")(e); }
+    finally { btn.disabled = false; }
+  };
 
   // ── AI agents: connect, list, disconnect ───────────────────────────────────────────────
   // The sidecar's own `agent` command owns every rule (scoped, read-only from here, expiring). This page sends a name and a client

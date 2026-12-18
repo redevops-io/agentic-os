@@ -12,7 +12,10 @@ webview's initialization script, which is not subject to the page CSP), loads th
   * the Mac App Store flavour (the stub answers `flavour` with "mas"): no Docker control and no Docker command, and the
     connected-client Apps view (addresses, status as text, save and open through the launcher), and the Folders view (paths as
     text, add through the launcher's panel, remove by id), axe included; it shows the Store name "rAIls Apps" and no candidate
-    or Docker wording.
+    or Docker wording;
+  * in every build: the Model view (list models, roles, the credential store's words) and the connections in the Apps view
+    (`config_action`: secret fields are password inputs, emptied after they are sent; the section is replaced by a note when the
+    sidecar has no `config` command).
 
 WHAT THIS PROXY CANNOT SHOW (UNVERIFIED until the native GUI acceptance run): the real WKWebView (macOS) and
 WebView2 (Windows); the `tauri://localhost` / `http://tauri.localhost` origins; the `ipc:` custom-protocol fetch
@@ -221,6 +224,45 @@ STUB = """
         fixture.modelEndpoints = fixture.modelEndpoints.filter((e) => e.id !== args.id);
         return Promise.resolve(JSON.stringify({...window.__modelView(), revoked: true}));
       }
+      // every build: the connections (answers shaped like `redevops-sidecar config`)
+      case "config_action": {
+        if (fixture.configMode === "unsupported") return Promise.resolve(JSON.stringify({ok: false, error: "unsupported", words: "no config command"}));
+        const view = () => ({ok: true, schema: "aos.installation-config/v1", credentials: {available: true, store: "key-file",
+          words: "Keys are kept encrypted in a file next to the app's data; anyone who can read your files can read them."},
+          connections: fixture.connections, linked_services: fixture.linkedServices});
+        const row = (p) => fixture.connections.find((r) => r.provider === p);
+        switch (args.op) {
+          case "status": return Promise.resolve(JSON.stringify(view()));
+          case "connect": {
+            window.__fieldsSent = (window.__fieldsSent || 0) + 1;
+            const ok = (args.args.fields || {}).api_key === "good-key-QX7";
+            if (ok) Object.assign(row(args.args.provider), {state: "VERIFIED_READ", health: "ok", verified: "Checked with Example CRM <b>now</b>", can_check: true, can_disconnect: true});
+            return Promise.resolve(JSON.stringify({...view(), outcome: {provider: args.args.provider, verified: ok, detail: ok ? "" : "Example CRM refused the key."}}));
+          }
+          case "check": return Promise.resolve(JSON.stringify({...view(), outcome: {provider: args.args.provider, verified: true}}));
+          case "disconnect": {
+            Object.assign(row(args.args.provider), {state: "NOT_CONNECTED", health: "mut", verified: "", can_check: false, can_disconnect: false});
+            return Promise.resolve(JSON.stringify(view()));
+          }
+          case "link": {
+            if (!/^https:\\/\\//.test(args.args.url || "")) return Promise.resolve(JSON.stringify({ok: false, error: "bad_request", words: "Give an https:// address."}));
+            fixture.linkedServices.push({id: args.args.id, label: args.args.label || args.args.id, url: args.args.url});
+            return Promise.resolve(JSON.stringify(view()));
+          }
+          case "unlink": {
+            fixture.linkedServices = fixture.linkedServices.filter((l) => l.id !== args.args.id);
+            return Promise.resolve(JSON.stringify(view()));
+          }
+          case "import_manifest": return Promise.resolve(JSON.stringify({ok: false, error: "bad_request", words: "That file is not a suite manifest."}));
+          default: return Promise.resolve(JSON.stringify({ok: false, error: "bad_request", words: "Unknown."}));
+        }
+      }
+      case "linked_urls_status": return Promise.resolve(JSON.stringify(args.urls.map((u) => ({url: u, state: "up", text: "Running."}))));
+      case "linked_url_open": return Promise.resolve(null);
+      case "model_list": {
+        window.__keysSent = (window.__keysSent || 0) + (args.key ? 1 : 0);
+        return Promise.resolve(JSON.stringify({ok: true, models: ["gpt-x", {id: "gpt-y"}, "<b>z</b>"], words: "The server lists 3 models."}));
+      }
       case "about_info":
         if (mode === "missing") return Promise.reject("ABOUT_RECORD_MISSING: The build record (Licenses/about.json) is not part of this build.");
         if (mode === "malformed") return Promise.resolve("{not json");
@@ -259,12 +301,19 @@ MODEL_ENDPOINTS = [{"id": "me_0123456789", "url": "http://127.0.0.1:8000/<img sr
                     "categories": ["question"], "key_env": "", "key_stored": False}]
 MODEL_FOUND = [{"server": "Ollama", "url": "http://127.0.0.1:11434", "models": ["llama3.2:latest", "qwen3:8b"], "authorized": []}]
 
+# The connections the stub's `config` answers list: one business app (an address and a key) and one linked suite service.
+CONNECTIONS = [{"provider": "example_crm", "display_name": "Example CRM", "used_for": "Customers and deals.", "state": "NOT_CONNECTED",
+                "health": "mut", "verified": "", "credential_fields": [
+                    {"name": "base_url", "label": "Address", "secret": False, "optional": False, "example": "https://crm.example.invalid"},
+                    {"name": "api_key", "label": "API key", "secret": True, "optional": False, "example": ""}]}]
+LINKED_SERVICES = [{"id": "suite-crm", "label": "Suite CRM", "url": "https://crm.example.invalid"}]
+
 # What the Store build's launcher answers to `store_identity` (its own Info.plist), in the stub.
 STORE_IDENTITY = {"bundle_identifier": "io.redevops.agentic-apps.r0prime.mas", "version": "1.0", "build": "3"}
 
 
 def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choose_fails: bool = False, store_identity=None,
-          agent_port_held: bool = True) -> str:
+          agent_port_held: bool = True, config_mode: str = "ok") -> str:
     record = (FIXTURE / "about.json").read_text(encoding="utf-8")
     if record_override is not None:
         rec = json.loads(record)
@@ -276,7 +325,9 @@ def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choo
                                           "folders": json.loads(json.dumps(FOLDERS)), "chooseFails": choose_fails,
                                           "modelEndpoints": json.loads(json.dumps(MODEL_ENDPOINTS)), "modelFound": json.loads(json.dumps(MODEL_FOUND)),
                                           "storeIdentity": STORE_IDENTITY if store_identity is None else store_identity,
-                                          "agentPortHeld": agent_port_held})}
+                                          "agentPortHeld": agent_port_held, "configMode": config_mode,
+                                          "connections": json.loads(json.dumps(CONNECTIONS)),
+                                          "linkedServices": json.loads(json.dumps(LINKED_SERVICES))})}
 
 
 @pytest.fixture(scope="module")
@@ -396,13 +447,15 @@ def test_the_six_buttons_call_the_stub_and_show_the_status_text(browser, served)
 
 def test_the_apps_screen_lists_apps_and_applies_the_checked_ones(browser, served):
     ctx, page, problems, _ = _open(browser, served, _stub())
-    _wait(page, "() => !document.getElementById('open-apps').hidden")        # docker_available -> true in the stub
+    _wait(page, "() => !document.getElementById('advanced').hidden")        # docker_available -> true in the stub
     page.evaluate("window.__calls.length = 0")
     page.click("#open-apps")
     _wait(page, "() => !document.getElementById('view-apps').hidden")
     assert "Agentic Apps R0-prime does not have a ticket" not in page.content()  # sanity: real page, not a blank one
     _wait(page, "() => document.querySelectorAll('#apps-list .app-row').length === 2")   # the 2 apps the stub returns
-    assert _calls(page) == ["list_installable_apps", "apps_status"]
+    _wait(page, "() => document.querySelectorAll('#conn-services .conn-row').length === 3")
+    # the Docker part, then the connections (config status, the launcher's fixed list, the status of every service)
+    assert _calls(page) == ["list_installable_apps", "config_action", "apps_status", "linked_apps_list", "linked_urls_status"]
     assert page.locator("#apps-list").inner_text().count("Tested against") == 2
 
     page.check("#app-revenue")
@@ -909,7 +962,7 @@ def _axe_source() -> str:
 
 @pytest.mark.parametrize("viewport", [(560, 640), (320, 640)], ids=["560x640", "narrow-320"])
 @pytest.mark.parametrize("scheme", ["light", "dark"])
-@pytest.mark.parametrize("state", ["main", "main-armed-waiting", "main-armed", "about", "about-viewer", "about-error", "about-states", "agents", "agents-connected", "apps", "mas-main", "mas-apps", "mas-folders"])
+@pytest.mark.parametrize("state", ["main", "main-armed-waiting", "main-armed", "about", "about-viewer", "about-error", "about-states", "agents", "agents-connected", "apps", "apps-connect", "model", "mas-main", "mas-apps", "mas-folders", "mas-model"])
 def test_axe_has_no_violation_in_the_launcher_page(browser, viewport, scheme, state):
     axe_src = _axe_source()
     a = _Server(UI, {"Content-Security-Policy": CSP, "X-Content-Type-Options": NOSNIFF})
@@ -924,6 +977,13 @@ def test_axe_has_no_violation_in_the_launcher_page(browser, viewport, scheme, st
         if state == "mas-apps":
             page.click("#open-apps")
             _wait(page, "() => document.getElementById('linked-status').textContent === 'Checked.'")
+            _wait(page, "() => document.querySelectorAll('#conn-services .conn-row').length === 1")
+        elif state in ("model", "mas-model"):
+            page.click("#open-model")
+            _wait(page, "() => document.querySelectorAll('#model-list .model-row').length === 1")
+            page.fill("#model-url", "https://models.example.invalid")
+            page.click("#model-list-names")
+            _wait(page, "() => !document.getElementById('model-pick').hidden")
         elif state == "mas-folders":
             page.click("#open-folders")
             _wait(page, "() => document.querySelectorAll('#folders-list .folder-row').length === 3")
@@ -932,9 +992,12 @@ def test_axe_has_no_violation_in_the_launcher_page(browser, viewport, scheme, st
             assert page.locator("#docker-purge").inner_text() == WAIT_LABEL
             if state == "main-armed":
                 _purge_ready(page)
-        elif state == "apps":
+        elif state in ("apps", "apps-connect"):
             page.click("#open-apps")
             page.wait_for_selector("#apps-list .app-row")
+            _wait(page, "() => document.querySelectorAll('#conn-services .conn-row').length === 3")
+            if state == "apps-connect":
+                page.click("button[aria-label='Connect Example CRM']")
         elif state in ("agents", "agents-connected"):
             page.click("#open-agents")
             page.wait_for_selector("#agents-list .note")
@@ -1147,7 +1210,12 @@ def test_the_default_flavour_still_shows_the_docker_controls_and_not_the_connect
     _wait(page, "() => !document.getElementById('view-apps').hidden")
     assert page.evaluate("document.getElementById('view-linked').hidden") is True
     assert page.evaluate("document.getElementById('open-folders').hidden") is True, "no Folders view outside the Mac App Store build"
-    assert not [c for c in _calls(page) if c.startswith("linked_") or c.startswith("folders_")]
+    assert page.evaluate("document.getElementById('apps-docker').hidden") is False
+    page.wait_for_selector("#apps-list .app-row")
+    _wait(page, "() => document.querySelectorAll('#conn-services .conn-row').length === 3")
+    assert page.evaluate("document.getElementById('view-apps').contains(document.getElementById('conn'))")
+    # the default build has no connected-client view and no Folders: it reads the launcher's fixed list only to show the services
+    assert not [c for c in _calls(page) if c in ("linked_apps_set_url", "linked_apps_status") or c.startswith("folders_")]
     assert _viol(page) == [] and problems == []
     ctx.close()
 
@@ -1160,7 +1228,10 @@ def test_the_mas_apps_screen_lists_addresses_and_status_as_text_saves_and_opens_
     page.click("#open-apps")
     _wait(page, "() => !document.getElementById('view-linked').hidden")
     _wait(page, "() => document.getElementById('linked-status').textContent === 'Checked.'")
-    assert _calls(page) == ["linked_apps_list", "linked_apps_status"]
+    _wait(page, "() => document.querySelectorAll('#conn-services .conn-row').length === 1")
+    assert _calls(page)[:2] == ["linked_apps_list", "linked_apps_status"]
+    assert page.evaluate("document.getElementById('view-linked').contains(document.getElementById('conn'))")
+    page.wait_for_timeout(100)
     assert page.evaluate("document.activeElement.id") == "linked-title"
     assert page.input_value("#linked-url-console") == "http://192.0.2.10:8080"
     assert page.input_value("#linked-url-revenue") == "https://apps.example.invalid/revenue"
@@ -1299,11 +1370,98 @@ def test_the_mas_model_view_picks_a_local_model_saves_a_remote_one_and_never_sho
     ctx.close()
 
 
-def test_the_default_flavour_has_no_model_view(browser, served):
-    ctx, page, problems, _ = _open(browser, served, _stub(flavour="default"))
+def test_the_default_flavour_has_the_model_view_lists_models_and_sends_roles_only_when_ticked(browser, served):
+    key = "sk-test-LM4-list-key"
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="default"), viewport=(640, 1100))
     _wait(page, "() => window.__calls.some((c) => c.name === 'flavour')")
-    page.wait_for_timeout(200)
-    assert page.evaluate("document.getElementById('open-model').hidden") is True
-    assert not [c for c in _calls(page) if c.startswith("model_")]
+    assert page.evaluate("document.getElementById('open-model').hidden") is False
+    assert not [c for c in _calls(page) if c.startswith("model_")], "nothing is asked before the view opens"
+    page.click("#open-model")
+    _wait(page, "() => document.querySelectorAll('#model-list .model-row').length === 1")
+    page.fill("#model-url", "https://models.example.invalid")
+    page.fill("#model-key", key)
+    page.click("#model-list-names")
+    _wait(page, "() => !document.getElementById('model-pick').hidden")
+    call = [c for c in page.evaluate("window.__calls") if c["name"] == "model_list"][0]["args"]
+    assert call == {"url": "https://models.example.invalid", "key": key, "id": ""}
+    opts = page.eval_on_selector_all("#model-pick option", "os => os.map((o) => o.value)")
+    assert opts == ["", "gpt-x", "gpt-y", "<b>z</b>"] and page.locator("#view-model b").count() == 0
+    page.select_option("#model-pick", "gpt-y")
+    assert page.input_value("#model-name") == "gpt-y"
+    assert page.input_value("#model-key") == key, "listing does not keep the key; it stays in its field for Save"
+    page.check("#model-role-apps")
+    page.click("#model-detect")
+    _wait(page, "() => document.querySelectorAll('#model-local .model-row').length === 2")
+    page.click("#model-local button[aria-label='Use qwen3:8b from Ollama']")
+    _wait(page, "() => document.querySelectorAll('#model-list .model-row').length === 2")
+    use = [c for c in page.evaluate("window.__calls") if c["name"] == "model_use_local"][0]["args"]
+    assert use == {"url": "http://127.0.0.1:11434", "model": "qwen3:8b", "categories": ["question", "knowledge"], "roles": ["apps"]}
+    page.keyboard.press("Escape")
+    _wait(page, "() => !document.getElementById('view-main').hidden")
+    assert page.input_value("#model-key") == "" and key not in page.content()
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_connections_send_secret_fields_once_as_password_inputs_and_empty_them(browser, served):
+    key = "good-key-QX7"
+    ctx, page, problems, requested = _open(browser, served, _stub(flavour="default"), viewport=(640, 1100))
+    a, other = served
+    _wait(page, "() => !document.getElementById('advanced').hidden")
+    page.click("#open-apps")
+    _wait(page, "() => document.querySelectorAll('#conn-list .conn-row').length === 1")
+    assert "anyone who can read your files" in page.inner_text("#conn-store")
+    page.click("button[aria-label='Connect Example CRM']")
+    assert page.get_attribute("#conn-f-example_crm-api_key", "type") == "password"
+    assert page.get_attribute("#conn-f-example_crm-base_url", "type") == "text"
+    page.fill("#conn-f-example_crm-base_url", "https://crm.example.invalid")
+    page.fill("#conn-f-example_crm-api_key", "wrong-key")
+    page.click("button[aria-label='Connect and check Example CRM']")
+    _wait(page, "() => /refused the key/.test(document.getElementById('conn-status').textContent)")
+    assert page.input_value("#conn-f-example_crm-api_key") == "" and page.input_value("#conn-f-example_crm-base_url") == ""
+    page.fill("#conn-f-example_crm-base_url", "https://crm.example.invalid")
+    page.fill("#conn-f-example_crm-api_key", key)
+    page.click("button[aria-label='Connect and check Example CRM']")
+    _wait(page, "() => /accepted it/.test(document.getElementById('conn-status').textContent)")
+    sent = [c for c in page.evaluate("window.__calls") if c["name"] == "config_action" and c["args"]["op"] == "connect"]
+    assert sent[-1]["args"] == {"op": "connect", "args": {"provider": "example_crm", "fields": {"base_url": "https://crm.example.invalid", "api_key": key}}}
+    assert key not in page.content() and page.locator("#conn b").count() == 0
+    assert "Checked with Example CRM <b>now</b>" in page.inner_text("#conn-list")
+    page.click("button[aria-label='Check Example CRM']")
+    _wait(page, "() => /connection works/.test(document.getElementById('conn-status').textContent)")
+    page.click("button[aria-label='Disconnect Example CRM']")
+    _wait(page, "() => /^Disconnected/.test(document.getElementById('conn-status').textContent)")
+    # linked services: link one, open one through the launcher, remove one
+    page.fill("#conn-link-id", "ledger")
+    page.fill("#conn-link-url", "http://192.0.2.30")
+    page.click("#conn-link")
+    _wait(page, "() => !document.getElementById('conn-error').hidden")
+    assert "https://" in page.inner_text("#conn-error")
+    page.fill("#conn-link-url", "https://ledger.example.invalid")
+    page.click("#conn-link")
+    _wait(page, "() => document.querySelectorAll('#conn-services .conn-row').length === 4")
+    page.evaluate("window.__calls.length = 0")
+    page.click("button[aria-label='Open Suite CRM in the browser']")
+    _wait(page, "() => document.getElementById('conn-status').textContent.startsWith('Opened')")
+    assert page.evaluate("window.__calls") == [{"name": "linked_url_open", "args": {"url": "https://crm.example.invalid"}}]
+    page.click("button[aria-label='Remove the link to ledger']")
+    _wait(page, "() => document.querySelectorAll('#conn-services .conn-row').length === 3")
+    page.fill("#conn-manifest", "/nowhere/suite.json")
+    page.click("#conn-import")
+    _wait(page, "() => /not a suite manifest/.test(document.getElementById('conn-error').textContent)")
+    assert all(u.startswith(a.base) or u.startswith("data:") for u in requested), "the page contacts no app itself"
+    assert other.hits == []
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_without_the_config_command_the_connections_become_a_plain_note(browser, served):
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas", config_mode="unsupported"))
+    _wait(page, "() => !document.getElementById('open-apps').hidden")
+    page.click("#open-apps")
+    _wait(page, "() => !document.getElementById('conn-unsupported').hidden")
+    assert page.evaluate("document.getElementById('conn-body').hidden") is True
+    assert page.evaluate("document.getElementById('conn-error').hidden") is True
+    assert "Use Apps in the browser" in page.inner_text("#conn-unsupported")
     assert _viol(page) == [] and problems == []
     ctx.close()
