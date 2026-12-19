@@ -16,7 +16,9 @@ from tests.test_governed_writes import CASES, COMMENT, World, _changes, _env, co
 #: every action that exists is either eligible for developer mode or named here as never eligible: a new one must choose
 NEVER = {"economics.request_payment_correction",      # changes the ledger, needs an attestation
          "market.request_change_plan",                # records a person's judgement about what to change
-         "apps.request_install"}                      # installs an application: what it may use is a person's decision
+         "apps.request_install",                      # installs an application: what it may use is a person's decision
+         # the writes only a workflow run a person launched proposes (agentic_os/workflows): a message to a customer, and what records it
+         "support.request_outreach", "crm.request_note", "crm.request_task", "workflows.request_steps"}
 LIMITS = {"acme": {"policy_refs": ["app:*", "writes:decide", "writes:preauthorize"]},
           "globex": {"policy_refs": ["app:*", "writes:decide", "writes:preauthorize"]},
           "plain": {"policy_refs": ["app:*", "writes:decide"]}}

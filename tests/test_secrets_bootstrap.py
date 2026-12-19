@@ -1,6 +1,7 @@
 import base64
 import logging
 import os
+import re
 import stat
 import sys
 from pathlib import Path
@@ -418,7 +419,9 @@ def test_shell_bootstrap_script_idempotent(tmp_path):
     f = tmp_path / ".config/redevops/secrets.env"
     first = f.read_text()
     out = subprocess.run([sh, script], env=env, check=True, capture_output=True, text=True).stdout
-    assert f.read_text() == first and out.count("already-set") == 3 + 4    # platform secrets + the bundle's passwords
+    bundle = Path(__file__).resolve().parents[1] / "deploy" / "apps" / "bundle-passwords.sh"
+    generated = len(re.findall(r"(?m)^password \w+", bundle.read_text()))
+    assert generated and f.read_text() == first and out.count("already-set") == 3 + generated    # platform secrets + the bundle's passwords
     vals = bs.parse_dotenv(first)
     assert all(MANAGED[n].validate(vals[n])[0] for n in NAMES)
     assert stat.S_IMODE(f.stat().st_mode) == 0o600

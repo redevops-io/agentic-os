@@ -120,7 +120,7 @@ silent install) are unaffected by the later signing-pipeline-only commits betwee
 
 | Id | Decision | Recommendation |
 |---|---|---|
-| D-MS-1 | Open a Partner Center account (individual or company) and reserve the name; which legal person publishes | Owner; company account if the publisher is RedevOps |
+| D-MS-1 | Open a Partner Center account (individual or company) and reserve the name; which legal person publishes | Owner; company account if the publisher is ReDevOps.io |
 | D-MS-2 | Route S-A (EXE/MSI listing), S-B (MSIX), or both; and whether to pursue the Store at all before the first direct release | S-A first, after signing and the licence decisions |
 | D-MS-3 | x64 only, or add ARM64; minimum Windows version (10 1809 vs 11) | x64 only for the first Store listing |
 | D-MS-4 | A code-signing certificate for S-A - **engineering is done and in active use**: Azure Trusted Signing, chaining to `Microsoft Identity Verification Root Certificate Authority 2020`, has signed the real S-A installers repeatedly via `windows-signing-r0prime.yml`. Still an explicit owner decision, now narrower: confirm this *existing* signing credential may be reused for an actual Store submission (vs. provisioning a separate certificate for that specific purpose) | Owner |

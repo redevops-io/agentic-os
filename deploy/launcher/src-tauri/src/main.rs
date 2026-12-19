@@ -9,9 +9,11 @@
 //
 // MAC APP STORE FLAVOUR (cargo feature `mas`, off by default; docs/release/MAC_APP_STORE.md section 10): the sandboxed
 // Store build runs the control plane and CONNECTS to the business apps wherever they already run. Everything that
-// drives Docker or `docker compose` is compiled out (`#[cfg(not(feature = "mas"))]` below), the Apps screen becomes a
-// connected-client view (src/linked_apps.rs), and the UI is opened through LaunchServices instead of a redirect file
-// (opener.rs `launch_services`). build.rs, `generate_handler!` below and capabilities-mas/mas.json list its commands.
+// drives Docker or `docker compose` is compiled out (`#[cfg(not(feature = "mas"))]` below), and the UI is opened through
+// LaunchServices instead of a redirect file (opener.rs `launch_services`). Only such deployment mechanics differ: the
+// credential store (src/credentials_key.rs), the Model view (src/model_config.rs), the connected-client Apps view
+// (src/linked_apps.rs) and the connections (src/config_cmd.rs) are the same in both flavours. build.rs,
+// `generate_handler!` below and the two capability files list the commands.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(all(feature = "mas", not(target_os = "macos")))]
@@ -19,16 +21,14 @@ compile_error!("the `mas` feature builds the Mac App Store flavour, which is mac
 
 mod about;
 mod capability;
-#[cfg(any(feature = "mas", test))]
+mod config_cmd;
 mod credentials_key;
 #[cfg(any(feature = "mas", test))]
 mod folder_grants;
 mod guard;
 mod launch;
 mod lifecycle;
-#[cfg(any(feature = "mas", test))]
 mod linked_apps;
-#[cfg(any(feature = "mas", test))]
 mod model_config;
 mod opener;
 mod sidecar_env;
@@ -52,6 +52,17 @@ impl Server {
     /// Poison-tolerant lock (a panicking command must not stop us from cleaning up on exit).
     fn lock(&self) -> MutexGuard<'_, Option<Running>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether a control plane this launcher started may be running, without waiting: a Start holds the lock across the
+    /// wait for the service to be ready (up to launch::READY_TIMEOUT), and an async command must not block on it (review N5).
+    /// A held lock counts as running, so a check that depends on it stays on the safe side.
+    fn running_now(&self) -> bool {
+        match self.0.try_lock() {
+            Ok(mut guard) => running_url(&mut guard).is_some(),
+            Err(std::sync::TryLockError::Poisoned(p)) => running_url(&mut p.into_inner()).is_some(),
+            Err(std::sync::TryLockError::WouldBlock) => true,
+        }
     }
 
     /// Take the tree out of the mutex and stop it (blocking up to the grace period).
@@ -102,14 +113,18 @@ fn run_wait(cmd: &mut Command) -> Result<String, String> {
 /// plain URL (no launch code). Nothing is opened here; `open_ui` mints a fresh launch code per open.
 #[tauri::command]
 async fn start_native(app: tauri::AppHandle, server: State<'_, Server>) -> Result<String, String> {
-    let mut guard = server.lock();
-    if let Some(running) = guard.as_mut() {
-        if running.child.is_running() {
-            return Ok(capability::plain_url(running.port, &running.base_path)); // OUR authenticated child
-        }
-        // It exited on its own (crash): drop the dead handle (wipes its secret) and start fresh.
-        *guard = None;
+    if let Some(url) = running_url(&mut server.lock()) {
+        return Ok(url); // OUR authenticated child
     }
+    // The credential store's key is read before the server lock is taken and off the async runtime: a keyring's unlock prompt
+    // may wait for the person, and Stop or quit must not wait for it.
+    let key = credentials_master_key_async(&app).await;
+    let mut guard = server.lock();
+    if let Some(url) = running_url(&mut guard) {
+        return Ok(url); // another Start finished first
+    }
+    // It exited on its own (crash): drop the dead handle (wipes its secret) and start fresh.
+    *guard = None;
 
     // The capability handshake (docs/LOCAL_API_SECURITY.md section 4) replaces the old
     // fixed-port "is something listening" check: the sidecar binds an OS-chosen port, reports it with a one-run secret,
@@ -119,28 +134,45 @@ async fn start_native(app: tauri::AppHandle, server: State<'_, Server>) -> Resul
     // The sidecar starts from an allowlisted environment, not the session's (src/sidecar_env.rs).
     let mut cmd = sidecar_env::command(sidecar());
     cmd.args(["serve", "--exit-on-stdin-eof"]);
-    // Mac App Store flavour: the same pipe also carries the folders the user granted in the Folders view (src/folder_grants.rs).
+    // Every flavour: the same pipe first carries the master key of the app's encrypted credential store (src/credentials_key.rs) ...
+    cmd.arg("--credentials-key-on-stdin");
+    // ... and, in the Mac App Store flavour, the folders the user granted in the Folders view (src/folder_grants.rs).
     #[cfg(feature = "mas")]
     cmd.arg("--folder-grants-on-stdin");
-    // ... and, first, the master key of the app's encrypted credential store (src/credentials_key.rs).
-    #[cfg(feature = "mas")]
-    cmd.arg("--credentials-key-on-stdin");
-    #[allow(unused_mut)]
     let mut running = launch::start_sidecar(&mut cmd, launch::READY_TIMEOUT).map_err(|e| e.to_string())?;
-    // A Keychain that cannot be read does not stop the start: the sidecar then runs without a credential store and says so
-    // where a credential would be entered.
-    #[cfg(feature = "mas")]
-    if let Ok(key) = credentials_master_key(&app) {
-        let _ = running.child.send_line(&key.record_line());
+    // A key store that cannot be read does not stop the start: the sidecar then runs without a credential store and says so
+    // where a credential would be entered. Remembered, so that a key that can be read later is not used by actions whose
+    // effect this running service could not see (model_config::keyless_refusal).
+    app.state::<KeylessStart>().0.store(key.is_err(), std::sync::atomic::Ordering::SeqCst);
+    if let Ok((key, kind)) = &key {
+        let _ = running.child.send_line(&key.record_line(*kind));
     }
     #[cfg(feature = "mas")]
     let _ = running.child.send_line(&app.state::<folder_grants::Grants>().record());
-    #[cfg(not(feature = "mas"))]
-    let _ = &app;
     let url = capability::plain_url(running.port, &running.base_path);
     *guard = Some(running);
     Ok(url)
 }
+
+/// The address of the control plane this launcher started, when it still runs (a dead handle is dropped by the caller).
+fn running_url(guard: &mut MutexGuard<'_, Option<Running>>) -> Option<String> {
+    let running = guard.as_mut()?;
+    if running.child.is_running() {
+        Some(capability::plain_url(running.port, &running.base_path))
+    } else {
+        None
+    }
+}
+
+/// How often the running copy looks for a second copy's request to show its window (credentials_key::SHOW_REQUEST_FILE).
+const SHOW_REQUEST_POLL: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Held for the life of the process: this is the one running copy of the app (credentials_key::instance_lock).
+struct InstanceLock(#[allow(dead_code)] std::fs::File);
+
+/// Whether the running control plane was started without the credential store's key.
+#[derive(Default)]
+struct KeylessStart(std::sync::atomic::AtomicBool);
 
 /// Stop the native control plane: the whole process tree, gracefully first (also called on quit).
 #[tauri::command]
@@ -357,14 +389,14 @@ fn advanced_docker_purge() -> Result<String, String> {
 
 // ── Apps: checkable business-apps suite (opt-in; needs the docker plug + the bundled CLI) ─────
 //
-// Wired to deploy/apps/compose.yml's Compose profiles (one per domain agent; see that file's own
+// Wired to deploy/apps/compose.yml's Compose profiles (one per domain suite; see that file's own
 // "PROFILES" header comment and tests/test_apps_compose_profiles.py for the invariant this relies on).
 // `docker_available()` above already gates whether the UI shows this section at all - the same bundled
 // `docker` binary serves both the pre-existing sidekick-devops buttons and this one.
 
 #[cfg(not(feature = "mas"))]
-/// Static listing for the Apps screen's checkboxes. Labels and "tested against" paths are taken from
-/// deploy/apps/compose.yml's own descriptive comments next to each domain agent, not re-derived here.
+/// Static listing for the Apps screen's checkboxes: one per domain suite of deploy/apps/compose.yml (the public
+/// `rails-suite-<suite>` images). "Tested against" names the apps each suite serves (agentic_os/suites.py).
 #[derive(serde::Serialize)]
 struct InstallableApp {
     profile: &'static str,
@@ -376,45 +408,45 @@ struct InstallableApp {
 const INSTALLABLE_APPS: &[InstallableApp] = &[
     InstallableApp {
         profile: "revenue",
-        label: "Revenue — prospecting + next-best-action over Twenty CRM",
-        tested_against: &["apps/outreach-engine"],
+        label: "Revenue — CRM, outreach and market radar over ERPNext, Twenty, Listmonk, changedetection and Postiz",
+        tested_against: &["apps/agentic-crm", "apps/outreach-engine", "apps/market-radar", "apps/growth-assistant"],
     },
     InstallableApp {
         profile: "intelligence",
-        label: "Intelligence — growth + BI + market-radar over Metabase",
-        tested_against: &["apps/growth-engine", "apps/market-radar"],
+        label: "Intelligence — control tower and growth over Metabase, Umami and changedetection",
+        tested_against: &["apps/control-tower", "apps/growth-engine", "apps/market-radar"],
     },
     InstallableApp {
         profile: "content",
-        label: "Content — content engine over Postiz",
-        tested_against: &["apps/social-autopilot"],
+        label: "Content — social autopilot over Postiz",
+        tested_against: &["apps/social-autopilot", "apps/growth-assistant"],
     },
     InstallableApp {
         profile: "finance",
-        label: "Finance — billing + books financial-ops loop",
+        label: "Finance — billing and books over Lago and ERPNext",
         tested_against: &["apps/billing", "apps/books"],
     },
     InstallableApp {
         profile: "customer-success",
-        label: "Customer Success — support + guide + lifecycle missions",
+        label: "Customer Success — support, guide and lifecycle over Chatwoot and Listmonk",
         tested_against: &["apps/support", "apps/guide", "apps/lifecycle"],
     },
     InstallableApp {
         profile: "security-compliance",
-        label: "Security & Compliance — multi-representation KYC + controls",
-        tested_against: &["apps/compliance", "apps/control-tower"],
+        label: "Security & Compliance — compliance, privacy and edge sentinel",
+        tested_against: &["apps/compliance", "apps/agentic-privacy", "apps/edge-sentinel"],
     },
 ];
 
 #[cfg(not(feature = "mas"))]
 fn agent_service_name(profile: &str) -> &'static str {
     match profile {
-        "revenue" => "revenue-agent",
-        "intelligence" => "intelligence-agent",
-        "content" => "content-agent",
-        "finance" => "finance-agent",
-        "customer-success" => "customer-success",
-        "security-compliance" => "security-compliance",
+        "revenue" => "suite-revenue",
+        "intelligence" => "suite-intelligence",
+        "content" => "suite-content",
+        "finance" => "suite-finance",
+        "customer-success" => "suite-customer-success",
+        "security-compliance" => "suite-security-compliance",
         _ => "",
     }
 }
@@ -500,16 +532,30 @@ enum EnvFill {
 
 #[cfg(not(feature = "mas"))]
 /// Every key deploy/apps/compose.yml refuses to render without (`${KEY:?...}`), even for a plain `ps`. There is no
-/// terminal here for `./bootstrap-secrets.sh`, so the launcher generates them, once, the way that script does.
+/// terminal here for `./suite.sh up`, so the launcher generates them, once, the way `bundle-passwords.sh` does.
 /// `tests/test_apps_compose_profiles.py` checks this list against the compose file.
 const APPS_REQUIRED_ENV: &[(&str, EnvFill)] = &[
     ("AGENTIC_OS_PROFILE", EnvFill::Fixed("development")),
+    ("AGENTIC_OS_APPROVAL_SECRET", EnvFill::Secret),
+    ("AGENTIC_OS_CONTROL_TOKEN", EnvFill::Secret),
     ("TWENTY_APP_SECRET", EnvFill::Secret),
-    ("POSTIZ_JWT_SECRET", EnvFill::Secret),
     ("TWENTY_DB_PASSWORD", EnvFill::Secret),
     ("METABASE_DB_PASSWORD", EnvFill::Secret),
+    ("POSTIZ_JWT_SECRET", EnvFill::Secret),
     ("POSTIZ_DB_PASSWORD", EnvFill::Secret),
-    ("AGENTIC_OS_APPROVAL_SECRET", EnvFill::Secret),
+    ("ERPNEXT_DB_ROOT_PASSWORD", EnvFill::Secret),
+    ("ERPNEXT_ADMIN_PASSWORD", EnvFill::Secret),
+    ("CHATWOOT_DB_PASSWORD", EnvFill::Secret),
+    ("CHATWOOT_SECRET_KEY_BASE", EnvFill::Secret),
+    ("LAGO_DB_PASSWORD", EnvFill::Secret),
+    ("LAGO_SECRET_KEY_BASE", EnvFill::Secret),
+    ("LAGO_ENCRYPTION_PRIMARY_KEY", EnvFill::Secret),
+    ("LAGO_ENCRYPTION_DETERMINISTIC_KEY", EnvFill::Secret),
+    ("LAGO_ENCRYPTION_KEY_DERIVATION_SALT", EnvFill::Secret),
+    ("LISTMONK_DB_PASSWORD", EnvFill::Secret),
+    ("LISTMONK_ADMIN_PASSWORD", EnvFill::Secret),
+    ("UMAMI_DB_PASSWORD", EnvFill::Secret),
+    ("UMAMI_APP_SECRET", EnvFill::Secret),
     ("OUTREACH_BASIC_AUTH", EnvFill::OperatorLogin),
 ];
 
@@ -578,11 +624,12 @@ fn write_private(path: &std::path::Path, text: &str) -> Result<(), String> {
 }
 
 #[cfg(not(feature = "mas"))]
-/// A failed image pull reads as a bare "denied" / "unauthorized" from the registry. The agent and console images
-/// are private, so say what is needed instead of leaving the user to guess. Inside the snap the bundled Docker client
-/// keeps its own login (under the snap's home), so a `docker login` run outside the snap is never sent with the pull:
-/// confirmed in a real confined run ("no basic auth credentials" after a host login, success after a login through
-/// `snap run --shell railsapps`). A docker socket "permission denied" is a different problem and is left as it is.
+/// A failed image pull reads as a bare "denied" / "unauthorized" from the registry. The suite and Projects images are
+/// public, so a refusal means the version named in the `.env` (SUITE_VERSION) is not published, or the Docker client
+/// sends a stored login that the registry no longer accepts (GHCR refuses an anonymous-readable pull with a bad
+/// credential). Say both instead of leaving the user to guess. Inside the snap the bundled Docker client keeps its own
+/// login (under the snap's home), so the stored login to remove is that one. A docker socket "permission denied" is a
+/// different problem and is left as it is.
 fn with_registry_hint(err: String, in_snap: bool) -> String {
     let l = err.to_ascii_lowercase();
     let pull_refused = l.contains("unauthorized")
@@ -593,11 +640,11 @@ fn with_registry_hint(err: String, in_snap: bool) -> String {
         return err;
     }
     let how = if in_snap {
-        "sign in with the app's own Docker client: snap run --shell railsapps -c 'docker login ghcr.io' (a docker login outside the app is not used by it)"
+        "remove the app's own stored login: snap run --shell railsapps -c 'docker logout ghcr.io' (a login outside the app is not used by it)"
     } else {
-        "run `docker login ghcr.io`"
+        "run `docker logout ghcr.io`"
     };
-    format!("{err}\nThe agent and console images are private: {how}, with an account that has been granted read access to them, then apply again.")
+    format!("{err}\nThe suite images are public and need no account. Check that SUITE_VERSION in the Apps .env names a published version; if it does, {how} and apply again.")
 }
 
 #[cfg(not(feature = "mas"))]
@@ -712,29 +759,25 @@ fn apply_selected_apps(profiles: Vec<String>) -> Result<String, String> {
     Ok(format!("{up_out}{stop_out}"))
 }
 
-// ── Apps, Mac App Store flavour: the connected-client view (src/linked_apps.rs) ────────────
-// The Store build starts and stops no app. It lists the apps wherever they already run, reads each one's own
-// `GET /health`, and opens an app's address in the browser. The addresses live in the app's config directory.
+// ── Apps, every flavour: the connected-client view (src/linked_apps.rs) ────────────
+// The apps wherever they already run (started here with Docker, on this computer or in a hosted deployment): each one's
+// own `GET /health` is read and an app's address opens in the browser. The addresses live in the app's config directory.
 
-#[cfg(feature = "mas")]
 fn linked_apps_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     app.path().app_config_dir().map_err(|e| format!("no per-user configuration directory: {e}"))
 }
 
-#[cfg(feature = "mas")]
 #[tauri::command]
 fn linked_apps_list(app: tauri::AppHandle) -> Result<String, String> {
     Ok(linked_apps::list_json(&linked_apps_dir(&app)?))
 }
 
-#[cfg(feature = "mas")]
 #[tauri::command]
 fn linked_apps_set_url(app: tauri::AppHandle, id: String, url: String) -> Result<String, String> {
     linked_apps::set_url(&linked_apps_dir(&app)?, &id, &url)
 }
 
 /// Probe every app at once (each bounded by linked_apps::PROBE_BUDGET); async so the window stays responsive.
-#[cfg(feature = "mas")]
 #[tauri::command]
 async fn linked_apps_status(app: tauri::AppHandle) -> Result<String, String> {
     let dir = linked_apps_dir(&app)?;
@@ -743,37 +786,93 @@ async fn linked_apps_status(app: tauri::AppHandle) -> Result<String, String> {
         .map_err(|e| format!("the check failed: {e}"))
 }
 
-/// Open the address in effect for `id` in the user's browser (LaunchServices). The address is parsed again here.
-#[cfg(feature = "mas")]
+/// Probe the linked suite services the sidecar's configuration reports (at most linked_apps::MAX_PROBED_URLS; each address
+/// is parsed again).
+#[tauri::command]
+async fn linked_urls_status(urls: Vec<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || linked_apps::urls_status_json(&urls))
+        .await
+        .map_err(|e| format!("the check failed: {e}"))?
+}
+
+/// Open the address in effect for `id` in the user's browser. The address is parsed again here.
 #[tauri::command]
 async fn linked_app_open(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let entry = linked_apps::find(&id).ok_or_else(|| "Not an app of this list.".to_string())?;
     let url = linked_apps::effective_url(&linked_apps_dir(&app)?, entry);
     let url = linked_apps::parse(&url).map_err(str::to_string)?.url();
-    open_with_launch_services(&app, url, false)
+    open_link(&app, url)
 }
 
-// ── Credentials, Mac App Store flavour: the master key of the app's encrypted credential store (src/credentials_key.rs) ──
-// A generic-password Keychain item the app creates on its first start; read once per run and handed to the sidecar on its
-// stdin only (start_native), never to the page.
+/// Open a linked suite service's address (from the sidecar's configuration) in the user's browser, parsed again here.
+#[tauri::command]
+async fn linked_url_open(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    let url = linked_apps::parse(&url).map_err(str::to_string)?.url();
+    open_link(&app, url)
+}
 
+/// Mac App Store flavour: LaunchServices gets the address.
 #[cfg(feature = "mas")]
-fn credentials_master_key(app: &tauri::AppHandle) -> Result<credentials_key::MasterKey, String> {
-    app.state::<credentials_key::Cache>().get_or_obtain(&credentials_key::KeychainItem)
+fn open_link(app: &tauri::AppHandle, url: String) -> Result<(), String> {
+    open_with_launch_services(app, url, false)
 }
 
-// ── Model, Mac App Store flavour: the model that answers Sidekick (src/model_config.rs) ─────────────────────────────
+/// Default flavour: as for the UI, the OS opener gets only the path of a private redirect page, never the address.
+#[cfg(not(feature = "mas"))]
+fn open_link(app: &tauri::AppHandle, url: String) -> Result<(), String> {
+    let dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("no per-user cache directory: {e}"))?
+        .join("launch");
+    let file = opener::write_link_redirect(&dir, &url).map_err(|e| format!("could not prepare the private page: {}", e.kind()))?;
+    opener::remove_after(file.clone(), opener::FILE_LIFETIME);
+    if let Err(e) = open_in_browser(&file) {
+        opener::remove(&file);
+        return Err(e);
+    }
+    Ok(())
+}
+
+// ── Credentials, every flavour: the master key of the app's encrypted credential store (src/credentials_key.rs) ──
+// Kept in this computer's own secret store (Keychain, Credential Manager, Secret Service; a private key file only on Linux
+// without a Secret Service); read once per run and handed to the sidecar on its stdin only (start_native, the model and
+// config commands), never to the page.
+
+fn credentials_master_key(app: &tauri::AppHandle) -> Result<(credentials_key::MasterKey, credentials_key::StoreKind), String> {
+    let dir = app.path().app_data_dir().map_err(|e| format!("no per-user data directory: {e}"))?;
+    app.state::<credentials_key::Cache>().get_or(|| credentials_key::obtain_for_platform(&dir))
+}
+
+/// How long a Start or an action waits for the OS store: a keyring's unlock prompt waits up to 120 s for the person.
+const KEY_WAIT: std::time::Duration = std::time::Duration::from_secs(150);
+
+/// The master key, read on a thread of its own (never on the async runtime, never under a lock of this app), waited for at
+/// most KEY_WAIT. A store that does not answer in time is reported in words; the read goes on, and a later action uses it.
+async fn credentials_master_key_async(app: &tauri::AppHandle) -> Result<(credentials_key::MasterKey, credentials_key::StoreKind), String> {
+    let handle = app.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(credentials_master_key(&handle));
+    });
+    tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(KEY_WAIT))
+        .await
+        .map_err(|e| format!("The credential key could not be read: {e}"))?
+        .unwrap_or_else(|_| Err(credentials_key::KEY_TIMEOUT.to_string()))
+}
+
+// ── Model, every flavour: the model that answers Sidekick (src/model_config.rs) ─────────────────────────────────────
 // Each action runs the sidecar's `model` command with one JSON request on its stdin (the person's checked input and the
-// credential store's key); its one-line JSON answer goes to the page. No argument carries anything but the word `model`.
+// credential store's key); its one-line JSON answer goes to the page. No argument carries anything but the word `model`
+// (or `config`, for the connections: src/config_cmd.rs).
 
-/// Run `redevops-sidecar model` as a managed process tree, write the one request line on its stdin, and return what it prints
-/// (bounded wait; the whole tree is stopped afterwards, and at once when it does not answer in time).
-#[cfg(feature = "mas")]
-fn run_model_command(input: &str) -> Result<String, String> {
+/// Run `redevops-sidecar <word>` as a managed process tree, write the one request line on its stdin, and return what it
+/// prints (bounded wait; the whole tree is stopped afterwards, and at once when it does not answer in time).
+fn run_sidecar_command(word: &'static str, input: &str) -> Result<String, String> {
     use std::io::Read;
     use std::process::Stdio;
     let mut cmd = sidecar_env::command(sidecar());
-    cmd.arg("model").stdout(Stdio::piped()).stderr(Stdio::null());
+    cmd.arg(word).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = lifecycle::ManagedChild::spawn(&mut cmd).map_err(|e| format!("The app's service could not be started: {}.", e.kind()))?;
     if child.send_line(input).is_err() {
         child.stop(std::time::Duration::from_secs(2));
@@ -789,7 +888,8 @@ fn run_model_command(input: &str) -> Result<String, String> {
         let r = stdout.take(1024 * 1024).read_to_end(&mut buf).map(|_| buf);
         let _ = tx.send(r);
     });
-    // a Test waits for the model (20 s at most in the sidecar); the command's own start adds a few seconds
+    // a Test waits for the model (20 s at most in the sidecar), a Connect for the app's own check (15 s); the command's own
+    // start adds a few seconds
     let got = rx.recv_timeout(std::time::Duration::from_secs(60));
     child.stop(std::time::Duration::from_secs(2));
     match got {
@@ -798,40 +898,71 @@ fn run_model_command(input: &str) -> Result<String, String> {
     }
 }
 
-/// One Model action: the request line with the store key (when the Keychain gives it), run off the async runtime.
-#[cfg(feature = "mas")]
-async fn model_action(app: tauri::AppHandle, req: serde_json::Map<String, serde_json::Value>) -> Result<String, String> {
-    let key = credentials_master_key(&app);
+/// The request line with the store key (when the OS store gives it) and its problem in words otherwise, for `word`'s command.
+async fn sidecar_action(
+    app: tauri::AppHandle,
+    word: &'static str,
+    req: serde_json::Map<String, serde_json::Value>,
+) -> Result<(String, Option<String>), String> {
+    let key = credentials_master_key_async(&app).await;
+    let op = req.get("op").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+    let started_keyless = app.state::<KeylessStart>().0.load(std::sync::atomic::Ordering::SeqCst);
+    let running = app.state::<Server>().running_now();
+    if let Some(words) = model_config::keyless_refusal(started_keyless && running, key.is_ok(), &op) {
+        return Err(words.to_string());
+    }
     let line = model_config::request_line(req, key.as_ref().ok());
     let problem = key.err();
-    let out = tauri::async_runtime::spawn_blocking(move || run_model_command(&line))
+    let out = tauri::async_runtime::spawn_blocking(move || run_sidecar_command(word, &line))
         .await
-        .map_err(|e| format!("The model action failed: {e}"))??;
+        .map_err(|e| format!("The action failed: {e}"))??;
+    Ok((out, problem))
+}
+
+/// One Model action, run off the async runtime.
+async fn model_action(app: tauri::AppHandle, req: serde_json::Map<String, serde_json::Value>) -> Result<String, String> {
+    let (out, problem) = sidecar_action(app, "model", req).await?;
     model_config::answer(&out, problem.as_deref())
 }
 
-#[cfg(feature = "mas")]
 #[tauri::command]
 async fn model_status(app: tauri::AppHandle) -> Result<String, String> {
     model_action(app, model_config::simple("status")).await
 }
 
-/// Look for a model server on this Mac (Ollama, LM Studio; loopback only).
-#[cfg(feature = "mas")]
+/// Look for a model server on this computer (loopback only, the common ports; found only when /v1/models lists a model).
 #[tauri::command]
 async fn model_detect(app: tauri::AppHandle) -> Result<String, String> {
     model_action(app, model_config::simple("detect")).await
 }
 
-#[cfg(feature = "mas")]
+/// The models an OpenAI-compatible server offers: at a typed address (a typed key is used once, not kept) or at an allowed one.
 #[tauri::command]
-async fn model_use_local(app: tauri::AppHandle, url: String, model: String, categories: Vec<String>) -> Result<String, String> {
-    let req = model_config::use_local(&url, &model, &categories)?;
+async fn model_list(
+    app: tauri::AppHandle,
+    url: String,
+    key: String,
+    id: String,
+    allow_external: Option<bool>,
+) -> Result<String, String> {
+    let req = model_config::list_models(&url, &key, &id, allow_external == Some(true))?;
+    model_action(app, req).await
+}
+
+#[tauri::command]
+async fn model_use_local(
+    app: tauri::AppHandle,
+    url: String,
+    model: String,
+    categories: Vec<String>,
+    roles: Option<Vec<String>>,
+    save_anyway: Option<bool>,
+) -> Result<String, String> {
+    let req = model_config::use_local(&url, &model, &categories, roles.as_deref(), save_anyway == Some(true))?;
     model_action(app, req).await
 }
 
 /// An OpenAI-compatible server at an address: the key goes to the sidecar's credential store and is never returned.
-#[cfg(feature = "mas")]
 #[tauri::command]
 async fn model_set_remote(
     app: tauri::AppHandle,
@@ -840,24 +971,35 @@ async fn model_set_remote(
     key: String,
     categories: Vec<String>,
     allow_external: bool,
+    roles: Option<Vec<String>>,
+    save_anyway: Option<bool>,
 ) -> Result<String, String> {
-    let req = model_config::set_remote(&url, &model, &key, &categories, allow_external)?;
+    let req = model_config::set_remote(&url, &model, &key, &categories, allow_external, roles.as_deref(), save_anyway == Some(true))?;
     model_action(app, req).await
 }
 
 /// One minimal real request to an allowed model; the answer says in words whether it replied.
-#[cfg(feature = "mas")]
 #[tauri::command]
 async fn model_test(app: tauri::AppHandle, id: String) -> Result<String, String> {
     let req = model_config::with_id("test", &id)?;
     model_action(app, req).await
 }
 
-#[cfg(feature = "mas")]
 #[tauri::command]
 async fn model_remove(app: tauri::AppHandle, id: String) -> Result<String, String> {
     let req = model_config::with_id("revoke", &id)?;
     model_action(app, req).await
+}
+
+// ── Connections, every flavour: apps, linked suite services, the suite manifest (src/config_cmd.rs) ────────────────
+
+/// One configuration action (`op` with its arguments, checked in config_cmd::request) through the sidecar's `config` command.
+#[tauri::command]
+async fn config_action(app: tauri::AppHandle, op: String, args: serde_json::Value) -> Result<String, String> {
+    // import_manifest carries the texts of the files the person chose in the page's file chooser, never a path
+    let req = config_cmd::request(&op, &args)?;
+    let (out, problem) = sidecar_action(app, "config", req).await?;
+    Ok(config_cmd::answer(&out, problem.as_deref()))
 }
 
 // ── Folders, Mac App Store flavour: the folders the user lets the sandboxed app read (src/folder_grants.rs) ──────
@@ -920,12 +1062,12 @@ fn context() -> tauri::Context {
 }
 
 fn main() {
-    let builder = tauri::Builder::default().manage(Server(Mutex::new(None)));
+    // The credential store's master key is read from the OS store once per run, when it is first needed (every flavour).
+    let builder = tauri::Builder::default()
+        .manage(Server(Mutex::new(None)))
+        .manage(credentials_key::Cache::default())
+        .manage(KeylessStart::default());
     // Mac App Store flavour: the granted folders are resolved and accessed again before the window can start the sidecar.
-    #[cfg(feature = "mas")]
-    // ... and the credential store's master key is read from the Keychain once per run, when the sidecar is first started.
-    #[cfg(feature = "mas")]
-    let builder = builder.manage(credentials_key::Cache::default());
     #[cfg(feature = "mas")]
     let builder = builder.manage(folder_grants::Grants::default()).setup(|app| {
         if let Some(window) = app.get_webview_window("main") {
@@ -960,14 +1102,12 @@ fn main() {
             apps_status,
             #[cfg(not(feature = "mas"))]
             apply_selected_apps,
-            #[cfg(feature = "mas")]
             linked_apps_list,
-            #[cfg(feature = "mas")]
             linked_apps_set_url,
-            #[cfg(feature = "mas")]
             linked_apps_status,
-            #[cfg(feature = "mas")]
+            linked_urls_status,
             linked_app_open,
+            linked_url_open,
             #[cfg(feature = "mas")]
             folders_list,
             #[cfg(feature = "mas")]
@@ -976,18 +1116,14 @@ fn main() {
             folders_remove,
             #[cfg(feature = "mas")]
             store_identity,
-            #[cfg(feature = "mas")]
             model_status,
-            #[cfg(feature = "mas")]
             model_detect,
-            #[cfg(feature = "mas")]
+            model_list,
             model_use_local,
-            #[cfg(feature = "mas")]
             model_set_remote,
-            #[cfg(feature = "mas")]
             model_test,
-            #[cfg(feature = "mas")]
             model_remove,
+            config_action,
             agents_list,
             agents_connect,
             agents_disconnect,
@@ -997,6 +1133,35 @@ fn main() {
         ])
         .build(context())
         .expect("error while building the ReDevOps launcher");
+
+    // One copy of the app per user: a second one (a double-click, autostart plus a manual start) ends here, before it can
+    // start a second control plane over the same data or make a second credential key. It first asks the running copy to
+    // show and focus its window, so a second double-click brings the app forward (review N7). A folder that cannot be
+    // locked does not stop the app.
+    if let Ok(dir) = app.path().app_data_dir() {
+        match credentials_key::instance_lock(&dir) {
+            credentials_key::Instance::Only(lock) => {
+                app.manage(InstanceLock(lock));
+                let _ = credentials_key::take_show_request(&dir); // one left from before this copy is not for it
+                let handle = app.handle().clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(SHOW_REQUEST_POLL);
+                    if credentials_key::take_show_request(&dir) {
+                        if let Some(window) = handle.get_webview_window("main") {
+                            let _ = window.unminimize();
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    }
+                });
+            }
+            credentials_key::Instance::Another => {
+                let _ = credentials_key::request_show(&dir);
+                std::process::exit(0)
+            }
+            credentials_key::Instance::Unknown => {}
+        }
+    }
 
     // SIGTERM / SIGINT / SIGHUP become a graceful `exit(0)` request so the Exit hook below runs (stops the control
     // plane, deletes the redirect pages). A second signal, or an exit that does not happen within 5 s, forces the
@@ -1054,6 +1219,20 @@ mod tests {
         assert_eq!(overlay["productName"], STORE_WINDOW_TITLE);
     }
 
+    /// Review N5: a Start holds the Server lock while it waits for the service; the running check of an action does not wait
+    /// for it, and counts a held lock as running (the safe side for the keyless check).
+    #[test]
+    fn the_running_check_does_not_wait_for_a_start_in_progress() {
+        let server = Server(Mutex::new(None));
+        assert!(!server.running_now(), "nothing started");
+        let held = server.lock();
+        let t = std::time::Instant::now();
+        assert!(server.running_now(), "a Start in progress counts as running");
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+        drop(held);
+        assert!(!server.running_now());
+    }
+
     /// The Store identity keeps only values of the form Apple requires; anything else becomes "" (the page then leaves the row out).
     #[test]
     fn the_store_identity_keeps_only_well_formed_values() {
@@ -1087,8 +1266,9 @@ mod tests {
         let example = "APPS_TAG=stable\nAGENTIC_OS_PROFILE=\nTWENTY_APP_SECRET=\nTWENTY_DB_PASSWORD=\nTENANT=x\n";
         let new = env_with_required(example, &mut fake).unwrap();
         let head: Vec<&str> = new.lines().take(5).collect();
-        assert_eq!(head[..3], ["APPS_TAG=stable", "AGENTIC_OS_PROFILE=development", "TWENTY_APP_SECRET=gen1"], "{new}");
-        assert!(head[3].starts_with("TWENTY_DB_PASSWORD=gen") && head[4] == "TENANT=x", "empty lines are filled in place: {new}");
+        assert_eq!(head[..2], ["APPS_TAG=stable", "AGENTIC_OS_PROFILE=development"], "{new}");
+        assert!(head[2].starts_with("TWENTY_APP_SECRET=gen") && head[3].starts_with("TWENTY_DB_PASSWORD=gen") && head[4] == "TENANT=x",
+                "empty lines are filled in place: {new}");
         for (key, _) in APPS_REQUIRED_ENV {
             let vals: Vec<&str> = new.lines().filter_map(|l| env_value(l, key)).collect();
             assert_eq!(vals.len(), 1, "{key}: exactly one line");
@@ -1111,15 +1291,16 @@ mod tests {
 
     #[cfg(not(feature = "mas"))]
     #[test]
-    fn a_refused_pull_says_a_registry_login_is_needed_and_nothing_else_does() {
+    fn a_refused_pull_says_what_to_check_and_nothing_else_does() {
         for refused in [
-            "exit 1\n\n revenue-agent Error Head \"https://ghcr.io/v2/redevops-io/agentic-revenue-agent/manifests/stable\": denied",
+            "exit 1\n\n suite-revenue Error Head \"https://ghcr.io/v2/redevops-io/rails-suite-revenue/manifests/0.8.6\": denied",
             "Error response from daemon: unauthorized",
             "unexpected status: 403 Forbidden",
             "pull access denied, repository does not exist or may require authorization: authorization failed: no basic auth credentials",
         ] {
-            assert!(with_registry_hint(refused.to_string(), false).contains("`docker login ghcr.io`"), "{refused}");
-            assert!(with_registry_hint(refused.to_string(), true).contains("snap run --shell railsapps -c 'docker login ghcr.io'"), "{refused}");
+            assert!(with_registry_hint(refused.to_string(), false).contains("`docker logout ghcr.io`"), "{refused}");
+            assert!(with_registry_hint(refused.to_string(), true).contains("snap run --shell railsapps -c 'docker logout ghcr.io'"), "{refused}");
+            assert!(with_registry_hint(refused.to_string(), true).contains("SUITE_VERSION"), "{refused}");
         }
         for other in [
             "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock",
@@ -1240,7 +1421,23 @@ mod tests {
 
     const DOCKER_COMMANDS: &[&str] =
         &["docker_available", "advanced_docker_up", "advanced_docker_down", "advanced_docker_purge", "list_installable_apps", "apps_status", "apply_selected_apps"];
-    const LINKED_COMMANDS: &[&str] = &["linked_apps_list", "linked_apps_set_url", "linked_apps_status", "linked_app_open"];
+    /// The Apps view's connected-client part, the Model view and the connections: the same in both flavours.
+    const SHARED_VIEW_COMMANDS: &[&str] = &[
+        "linked_apps_list",
+        "linked_apps_set_url",
+        "linked_apps_status",
+        "linked_urls_status",
+        "linked_app_open",
+        "linked_url_open",
+        "model_status",
+        "model_detect",
+        "model_list",
+        "model_use_local",
+        "model_set_remote",
+        "model_test",
+        "model_remove",
+        "config_action",
+    ];
 
     fn permission(command: &str) -> String {
         format!("allow-{}", command.replace('_', "-"))
@@ -1259,7 +1456,7 @@ mod tests {
             for c in DOCKER_COMMANDS {
                 assert!(!perms.contains(&permission(c)), "{c} must not be granted in the mas flavour");
             }
-            for c in LINKED_COMMANDS {
+            for c in SHARED_VIEW_COMMANDS {
                 assert!(perms.contains(&permission(c)), "{c}");
             }
             assert!(!perms.iter().any(|p| p.contains("docker") || p.contains("compose") || p.contains("install")), "{perms:?}");
@@ -1273,7 +1470,10 @@ mod tests {
             for c in DOCKER_COMMANDS {
                 assert!(perms.contains(&permission(c)), "{c}");
             }
-            for c in LINKED_COMMANDS {
+            for c in SHARED_VIEW_COMMANDS {
+                assert!(perms.contains(&permission(c)), "{c} is in both flavours");
+            }
+            for c in ["folders_list", "folders_choose", "folders_remove", "store_identity"] {
                 assert!(!perms.contains(&permission(c)), "{c} belongs to the mas flavour only");
                 assert!(!ACL_MANIFESTS.contains(&format!("\"{c}\"")), "{c} is defined in the default ACL");
             }

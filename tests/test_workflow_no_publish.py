@@ -127,6 +127,7 @@ PUBLISH_ALLOWED_WORKFLOWS = {
     "oci-maintenance-release.yml": "signed GHCR publish of a patch of already published runtime and Projects images, dispatched from main only and approved in the maintenance-release environment; never installers",
     "oci-redevops-ts.yml": "signed GHCR publish of the single-pull bundle, from main only; container images and a compose artifact, never installers",
     "oci-release.yml": "signed GHCR publish of the runtime and Projects images, built from a release tag contained in main; never installers",
+    "oci-suite-release.yml": "signed GHCR publish of the six public community suite images (rails-suite-<suite>, Dockerfile.suite), built from a release tag contained in main; never installers",
     "oci-redevops-projects.yml": "signed GHCR publish of the Projects UI standalone image (redevops-projects), gated on the UI source actually being published",
     "release-publish.yml": "GitHub Release of the signed R0-prime Windows installers, gated on the distribution gate passing",
     "snap-railsapps.yml": "build and Snap Store edge-channel publish of railsapps, gated on the distribution gate passing and a confirmation phrase naming the known SNAP-D1 defect",
@@ -192,6 +193,17 @@ def test_the_release_image_publisher_builds_only_a_tag_contained_in_main_signs_i
     assert 'git merge-base --is-ancestor "$COMMIT" origin/main' in text and "Refuse to overwrite an existing tag" in text
     assert 'cosign sign --yes --recursive "ghcr.io/redevops-io/${NAME}@${{ steps.build.outputs.digest }}"' in text
     assert "contents: write" not in text
+
+
+def test_the_suite_image_publisher_keeps_the_release_publishers_guards():
+    """oci-suite-release.yml is allowlisted on the same terms as oci-release.yml: a release tag contained in main, a typed confirmation,
+    no overwrite, the privacy gates before and after the push, signed by digest (tests/test_suite_images.py checks the rest)."""
+    text = (ROOT / ".github/workflows/oci-suite-release.yml").read_text(encoding="utf-8")
+    assert '[ "$GITHUB_REF" = "refs/tags/$REF" ]' in text and '[ "$CONFIRM" = "PUBLISH $REF" ]' in text
+    assert 'git merge-base --is-ancestor "$COMMIT" origin/main' in text and "Refuse to overwrite an existing tag" in text
+    assert "image_gate.py scan-layout" in text and "image_gate.py verify-pushed" in text
+    assert 'cosign sign --yes --recursive "ghcr.io/redevops-io/${NAME}@${{ steps.build.outputs.digest }}"' in text
+    assert "contents: write" not in text and set(re.findall(r"secrets\.([A-Za-z0-9_]+)", text)) == {"GITHUB_TOKEN", "PRIVACY_DENYLIST"}
 
 
 # -- the maintenance publisher ----------------------------------------------------------------------------------------------------------

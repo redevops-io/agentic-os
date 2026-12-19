@@ -225,7 +225,7 @@ def _copy_tree(tmp_path: Path) -> Path:
     for rel in ("LICENSE", "LICENSE-COMMONS-CLAUSE", "LICENSE.md", "LICENSING.md", "README.md", "modules.yaml",
                 "pyproject.toml", "deploy/launcher/src-tauri/Cargo.toml",
                 "deploy/launcher/src-tauri/tauri.conf.json", "agentic_os/stack_knowledge.py",
-                "packaging/DECISIONS-REQUIRED.md"):
+                "packaging/DECISIONS-REQUIRED.md", "packaging/stores/macos-mas/Info.plist.additions.plist"):
         (dst / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / rel, dst / rel)
     return dst
@@ -242,6 +242,11 @@ def _copy_tree(tmp_path: Path) -> Path:
      "            \"Commons Clause)", "open source (AGPL-3.0)", "licensing answer"),
     ("README.md", "source-available", "freely available", "README.md licence"),
     ("packaging/DECISIONS-REQUIRED.md", "D-LIC-12", "D-LIC-99", "D-LIC-12 appears in LICENSING.md"),
+    # one form for the holder (owner decision 2026-12-18): each place that carries the copyright line must carry it exactly
+    ("deploy/launcher/src-tauri/tauri.conf.json", "Copyright (c) 2025-2026 ReDevOps.io.", "Copyright (c) 2025-2026 RedevOps.", "bundle.copyright"),
+    ("LICENSE.md", "Copyright (c) 2025-2026 ReDevOps.io.", "Copyright (c) 2025-2026 ReDevOps.io LLC.", "LICENSE.md does not carry the copyright line"),
+    ("packaging/stores/macos-mas/Info.plist.additions.plist", "Copyright (c) 2025-2026 ReDevOps.io.", "Copyright (c) 2025-2026 ReDevOps.",
+     "Info.plist.additions.plist does not carry the copyright line"),
 ])
 def test_statement_check_fails_when_a_field_drifts(tmp_path, rel, old, new, needle):
     repo = _copy_tree(tmp_path)
@@ -256,7 +261,7 @@ def test_statement_check_fails_when_a_field_drifts(tmp_path, rel, old, new, need
 
 def test_committed_artifact_configuration_delivers_licences():
     conf = json.loads((ROOT / "deploy/launcher/src-tauri/tauri.conf.json").read_text())["bundle"]
-    assert conf["resources"] == {"licenses/": "Licenses/"} and "RedevOps" in conf["copyright"]
+    assert conf["resources"] == {"licenses/": "Licenses/"} and conf["copyright"] == "Copyright (c) 2025-2026 ReDevOps.io."
     assert "licenses/" in (ROOT / ".gitignore").read_text()   # generated, never committed
 
 

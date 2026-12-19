@@ -722,7 +722,7 @@ def _only_own_approvals(rows: Any, own: frozenset, key: str) -> bool:
 
 
 def empties_ok(path: str, status: int, body: Any, *, sources_expected: int = 0, project_ids: Sequence[str] = ("main",),
-               approvals: frozenset = frozenset()) -> List[str]:
+               approvals: frozenset = frozenset(), endpoints: frozenset = frozenset(), source_names: Optional[List[str]] = None) -> List[str]:
     base = path.split("?")[0]
     m = re.fullmatch(r"/api/projects/([^/]+)(/[a-z-]+)", base)
     if not m or status != 200:
@@ -744,8 +744,18 @@ def empties_ok(path: str, status: int, body: Any, *, sources_expected: int = 0, 
             return ["%s lists %d sources, expected %d" % (base, len(body), sources_expected)]
     if suffix == "/priorities" and isinstance(body, dict) and (body.get("deferred") or (body.get("surfaced") and not _only_own_approvals(body["surfaced"], approvals, "candidate_id"))):
         return ["%s surfaces cases" % base]
-    if suffix == "/runtime" and isinstance(body, dict) and (body.get("apps") or body.get("sources") or body.get("models") and not body["models"] == []):
-        return ["%s reports apps, sources or models this installation does not have" % base]
+    if suffix == "/runtime" and isinstance(body, dict):
+        # The runtime reports the installation's real state (audit TF-1): the sources the person registered here, the model endpoints the
+        # person authorized here (GET /api/model-egress, by URL), and no app, since none is connected in a swept state.
+        expected = sources_expected if m.group(1) in project_ids else 0
+        rows = body.get("sources") or []
+        models = body.get("models") or []
+        if body.get("apps") or len(rows) != expected or any(not isinstance(r, dict) or r.get("state") not in ("ok", "warn") for r in rows) or any(
+                not isinstance(r, dict) or r.get("url") not in endpoints for r in models):
+            return ["%s reports apps, sources or models this installation does not have" % base]
+        # the same sources by NAME as the installation's own /sources list (a same-count swap is caught here, not only by the sentinel scan)
+        if source_names is not None and m.group(1) in project_ids and sorted(str(r.get("name", "")) for r in rows) != sorted(source_names):
+            return ["%s reports sources by other names than /api/projects/%s/sources" % (base, m.group(1))]
     return []
 
 
@@ -754,6 +764,10 @@ def judge_sweep(results: Dict[str, Tuple[int, Any]], sent: Sentinels, *, sources
     problems: List[str] = []
     approvals = own_approvals((results.get("/api/approvals", (0, {}))[1] or {}).get("waiting") if isinstance((results.get("/api/approvals", (0, {}))[1]), dict) else [])
     guides = shipped_guide_rows() if guides is None else guides
+    egress = (results.get("/api/model-egress", (0, {}))[1])
+    endpoints = frozenset(str(e.get("url")) for e in (egress.get("endpoints") or [] if isinstance(egress, dict) else []) if isinstance(e, dict))
+    listed = (results.get("/api/projects/main/sources", (0, None)))[1]
+    source_names = [str(x.get("name", "")) for x in listed if isinstance(x, dict)] if isinstance(listed, list) else None
     for path, (status, body) in results.items():
         judged = as_judged(path, body, guides)
         for h in sent.hits(judged):
@@ -766,7 +780,8 @@ def judge_sweep(results: Dict[str, Tuple[int, Any]], sent: Sentinels, *, sources
         for f in flags_of(path, body):
             problems.append("%s -> %s: flag %s" % (path, status, f))
         problems.extend(pretend_wording(path, body))
-        for e in empties_ok(path, status, body, sources_expected=sources_expected, project_ids=project_ids, approvals=approvals):
+        for e in empties_ok(path, status, body, sources_expected=sources_expected, project_ids=project_ids, approvals=approvals, endpoints=endpoints,
+                            source_names=source_names):
             problems.append(e)
         if status >= 500 and status != 501:          # 501 is the documented "this deployment has no such source" answer
             problems.append("%s -> %s: server error" % (path, status))

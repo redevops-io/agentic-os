@@ -7,7 +7,7 @@
 - Full AGPL text: [LICENSE](LICENSE)
 - The added condition: [LICENSE-COMMONS-CLAUSE](LICENSE-COMMONS-CLAUSE)
 
-Copyright (c) 2025-2026 RedevOps.
+Copyright (c) 2025-2026 ReDevOps.io.
 
     SPDX-License-Identifier: LicenseRef-AGPL-3.0-or-later-with-Commons-Clause
 
@@ -130,7 +130,7 @@ one.
 ## Scope of the Commons Clause condition ("the Software")
 
 `LICENSE-COMMONS-CLAUSE` is the standard Commons Clause License Condition v1.0 with its three fill-in lines (Software: `agentic-os`;
-License: AGPL-3.0-or-later; Licensor: RedevOps). It is kept exactly as it is. This section states what the Licensor means by
+License: AGPL-3.0-or-later; Licensor: ReDevOps.io). It is kept exactly as it is. This section states what the Licensor means by
 "the Software" there, so that the one-word name is not read wider or narrower than intended. It is drafted for counsel (question N2);
 until counsel has reviewed it, it records the Licensor's intent and is not a legal conclusion.
 
@@ -150,10 +150,10 @@ until counsel has reviewed it, it records the Licensor's intent and is not a leg
 
 ## Contribution history
 
-All authoring commits in this repository are by RedevOps (Alex Mats, under two
+All authoring commits in this repository are by ReDevOps.io (Alex Mats, under two
 git identities). The remaining commits are GitHub merge commits produced by the
 `arybach` account operating the merge button on `redevops-io/*` branches, which
-introduce no third-party authorship. On that basis RedevOps holds the copyright
+introduce no third-party authorship. On that basis ReDevOps.io holds the copyright
 needed to relicense. Recorded here because relicensing over outside
 contributions without a CLA is the usual way this goes wrong, and the check
 should be visible rather than assumed. Contributor terms for outside

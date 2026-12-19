@@ -139,8 +139,15 @@ Checks: `cargo test sidecar_env` (canary variables planted in the parent, and a 
 - **Least privilege.** `capabilities/default.json` lists only `allow-<command>` for the app's own commands
   (generated from `APP_COMMANDS` and `DEFAULT_ONLY_COMMANDS` in `build.rs`); no `core:*`, shell, fs, http, opener or other plugin permission.
   The Mac App Store flavour (`cargo build --features mas`, or `cargo tauri build --config tauri.mas.conf.json`) compiles
-  `capabilities-mas/mas.json` instead: no Docker or compose command, the connected-client Apps view, and LaunchServices
-  to open the browser (`docs/release/MAC_APP_STORE.md` section 11).
+  `capabilities-mas/mas.json` instead: no Docker or compose command, the Folders view and the Store identity, and
+  LaunchServices to open the browser (`docs/release/MAC_APP_STORE.md` section 11). Both flavours have the Model view, the
+  connected-client rows and the connections (`config_action`, the sidecar's `config` command), and both hand the sidecar the
+  credential store's key on its stdin (`src/credentials_key.rs`: Keychain, Credential Manager or Secret Service; section 14 there).
+  Apps › "Import suite connections" opens the system's file chooser: the person picks `connection-manifest.json` and its
+  `keys.env` in the folder `./suite.sh up` printed. The page sends their texts (bounded by the launcher), never a path, so the
+  import also works in the Store build's sandbox; the sidecar resolves the manifest's key references from the chosen keys text. A connect field whose name says url or address follows the linked-address rules.
+  One copy of the launcher runs per user (`<app data dir>/launcher.lock`); a second one asks the first to show its window
+  (`<app data dir>/launcher.show`) and exits.
   `src/guard.rs` is a navigation guard: the webview can only be at the app's own origin
   (`tauri://localhost`, `http(s)://tauri.localhost`, `about:blank`); anything else (including `127.0.0.1`) is cancelled.
 - **Remove container data** (advanced section) needs two clicks: the webview has no native dialogs (confirm/alert/prompt are

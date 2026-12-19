@@ -1,8 +1,8 @@
 redevops-legal-decision: 2
 bundle: RELEASE_OWNER_APPROVAL_0.6.0
-base-commit: fdcba4079493a111985d4f8aa13c0eecc4dac5e2
-base-tree: 4ea43507682da933128a9c32ebf16c48669b43df
-manifest-sha256: c33db05b553712ab804f5d5b86f2dc6420ae5ca4f998fe320560b19759b1c1b7
+base-commit: 850b08e4054c02f2da11d0db1f6e57f4fa6b2f9a
+base-tree: 134171e8c654f3855e1b5ccccd8247e99e0d4e8b
+manifest-sha256: 6d2fb2c234a3ed6459cfc487a1f3c53d4e0b51e07c26183f461eb1a0746c5f6a
 decision: D-LIC-2 a
 decision: D-LIC-7 b
 decision: D-LIC-8 c
@@ -22,7 +22,7 @@ decision: pins-04 a
 
 ## 0. Summary: what you are authorizing
 
-By signing this document once you would, **for release 0.6.0 built from the release commit derived from `fdcba4079493a111985d4f8aa13c0eecc4dac5e2`** (tree `4ea43507682da933128a9c32ebf16c48669b43df`):
+By signing this document once you would, **for release 0.6.0 built from the release commit derived from `850b08e4054c02f2da11d0db1f6e57f4fa6b2f9a`** (tree `134171e8c654f3855e1b5ccccd8247e99e0d4e8b`):
 
 1. **Record 9 owner-only decisions** (D-LIC-2, D-LIC-7, D-LIC-8, D-LIC-11, D-LIC-13, D-LIC-14, D-LIC-15, D-LIC-17, pins-04) with the options in section 4. They are mapped onto their existing gate identifiers; each stays a separate entry in `packaging/distribution-gate.json`.
 2. **State the facts in section 4 as the owner's own** (marked *attests* or *Owner statement*): the owner statements of D-LIC-2, D-LIC-8, D-LIC-11.
@@ -48,18 +48,18 @@ By signing this document once you would, **for release 0.6.0 built from the rele
 | Company in the signing records | ReDevOps.io LLC, Aventura, Florida, US | Azure identity validation and Developer ID (observed 2026-11-04) |
 | Apple signing identity | Developer ID Application: ReDevOps.io LLC (Q8A92DM4T7) | keychain identity, observed 2026-11-04 |
 | Azure identity validation | 31b37fcd-8c3a-4280-a402-bad98f4728a8 (ReDevOps.io LLC, valid to 2028-12-27) | Azure Artifact Signing, observed 2026-11-04 |
-| Copyright holder in the licence files | RedevOps | `LICENSE.md`, `LICENSING.md` |
+| Copyright holder in the licence files | ReDevOps.io | `LICENSE.md`, `LICENSING.md` |
 
 * **To confirm by the owner:** Two names appear in the records: the signature name on the 2026-11-10 form and the git author name. The owner states below which name signs this approval; nothing here decides it.
-* **To confirm by the owner:** The licence files name 'RedevOps' as copyright holder and Licensor; the signing identities name 'ReDevOps.io LLC'. Whether these are the same legal person is a fact only the owner can state (D-LIC-1); the approval records the question and does not answer it.
+* **To confirm by the owner:** The licence files name 'ReDevOps.io' as copyright holder and Licensor; the signing identities name 'ReDevOps.io LLC'. The owner stated on 2026-12-18 that 'ReDevOps.io' is the one form for the holder and Licensor in every text (D-LIC-1).
 
 ## 2. Source, commit and artifacts
 
 | Item | Value |
 |---|---|
-| Release-preparation commit F (the commit this document is generated on) | `fdcba4079493a111985d4f8aa13c0eecc4dac5e2` |
-| Its source tree | `4ea43507682da933128a9c32ebf16c48669b43df` |
-| Decision manifest at F | `packaging/release/decision-manifest-0.6.0.json`, sha256 `c33db05b553712ab804f5d5b86f2dc6420ae5ca4f998fe320560b19759b1c1b7` |
+| Release-preparation commit F (the commit this document is generated on) | `850b08e4054c02f2da11d0db1f6e57f4fa6b2f9a` |
+| Its source tree | `134171e8c654f3855e1b5ccccd8247e99e0d4e8b` |
+| Decision manifest at F | `packaging/release/decision-manifest-0.6.0.json`, sha256 `6d2fb2c234a3ed6459cfc487a1f3c53d4e0b51e07c26183f461eb1a0746c5f6a` |
 | Immutable reference: frozen_c317_commit | `016143ff1a8ab39524d1f042916dcf01298d9d04` |
 | Immutable reference: frozen_c317_tree | `71ad4586e1f40c5d989143f504d956487f4f244b` |
 | Immutable reference: licensing_candidate_f823e238 | `f823e238cdf28d174343830d86d9e0862bf7f59b` |
@@ -92,10 +92,10 @@ Separate repositories whose code the artifacts contain are Schedule C. The path-
 | File | sha256 |
 |---|---|
 | `LICENSE` | `0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0` |
-| `LICENSE-COMMONS-CLAUSE` | `19f3499cb454c45d547b2272566497f80be2b3fa17e305488f62973d08a9aabd` |
-| `LICENSE.md` | `6c091485792196a90a8b137aad4e136a48090ec376b54780920814dcef0a3846` |
-| `LICENSING.md` | `103fd5c84287cd4c8c1176e3118ac34b4b501947270973d911439b9149803158` |
-| `docs/legal/COMPONENT_LICENCE_INVENTORY.md` | `760049a03f86e60a0b9bf8980a1820a1272140681c4122567af8800b3701d1cd` |
+| `LICENSE-COMMONS-CLAUSE` | `574d1ebc4a114ca3a002630ce379804f2be77bf0929fc5a81aaccaaa1e4a5d62` |
+| `LICENSE.md` | `b0d3346efb04ea46edbfe1754c54ecbc6a8e9dc8d3fb48143f886f9e561e17f4` |
+| `LICENSING.md` | `fcfededf760960440cd140cd1d98ddff91b10d2598c66de926aa1612ee10e6ad` |
+| `docs/legal/COMPONENT_LICENCE_INVENTORY.md` | `c4202bef08e651c395094f13dae333ed0359937bfb7be160cf0cbeed8074b270` |
 | `apps/README.md` | `c00ccaf40e034f31913bd8b8362a039e02c6a7d8397205227ba6fdb537370bd3` |
 
 No per-file SPDX headers are added in this release. The Commons Clause standard text and the AGPL text are unchanged.
@@ -231,7 +231,7 @@ By signing, the owner acknowledges (these are statements about what this documen
 |---|---|
 | T1 | D-LIC-2 option (a): licence files exist in the new tags redevops-connectors v0.1.1 (v0.1.0 plus the licence commit, tag object 04d39844) and knowledge-frontier v0.2.1 (v0.2.0 plus licence files, tag object d2b52a08), created in local clones and pushed ONLY to the workspace mirrors; pins, locks, inventory and docs name them. Open: both tags must be pushed to the public GitHub repositories before a binary is distributed (pins-04), and the sidecar/wheelhouse/SBOM must be rebuilt from these pins. Note: the earlier pyprojects declared plain AGPL-3.0-or-later; the new tags apply the family licence the owner stated for D-LIC-2. |
 | T2 | No legal-decision key exists in packaging/legal-allowed-signers (it ships empty). The owner creates a key separate from the release key (the gate refuses the release key as a legal signer) and confirms its fingerprint through an independent channel. |
-| T3 | The About page has five legal slots (copyright line, licence statement, source offer, no-warranty, section 13 notice). Each needs an approved text file with its own detached signature, and each slot lists decisions that include counsel decisions. A distribution build is refused until they are filled. |
+| T3 | The About page has five legal slots (copyright line, licence statement, source offer, no-warranty, section 13 notice). Each needs an approved text file whose sha256 is covered by the owner's signature. The texts are drafted in docs/legal/approved/*.en.txt and are approved by the owner-decision-without-counsel document (record header version 3, slot lines), which must be signed after the first approval; until then every slot stays a placeholder and a distribution build is refused. The texts are the owner's wording, not counsel's. |
 | T4 | pins-04 needs the release commit and tag to be pushed to the public repository before a binary is distributed; no push has been made. |
 | T5 | The Windows and Linux native build hosts are driven by drivers in scripts/release/native/ (an Azure VM and a Lima VM, each run twice in separate directories, twice in one directory, and twice with SOURCE_DATE_EPOCH). The pack output is arranged into the layout S4 and S5 read by scripts/release/arrange_native.py, which refuses a tampered, unlisted, symlinked or traversing pack and records whether the builds are byte-identical. Both drivers were run to completion for commit 7ecaa12c (later commits changed only the native drivers, the analyzer, their tests and one generated owner form, none of which is built into the product) and the results are in RELEASE_NATIVE_QUALIFICATION_2026-11-11 in the records folder: on both platforms the sidecar, launcher, About record and SBOM are byte-identical in every pair; the installers are NOT byte-identical (Linux .deb: tar member mtimes; Windows NSIS and MSI: member mtimes, a fresh MSI revision UUID and regenerated identifiers; the files inside are identical; SOURCE_DATE_EPOCH does not reach these tools). Reproducibility of the installers is therefore not claimed. Open: the installers would need pinned mtimes and MSI identifiers in the packaging configuration, which is not part of this preparation; the builds were not re-run on the final release commit, only on 7ecaa12c; Windows inner executables for the signing stage come from the Windows host helper, not from this adapter. |
 | T6 | macOS signing package for a distribution run: the c317 package (revision 4.1) cannot be reused (its pre-run check asserts that the gate REFUSES, it pins c317 constants, writes distribution=no, and its post-run check 4 is defective, X-2). Replaced by scripts/release/signing_package.py (derives every value from the release commit, distribution=yes, gate must ALLOW, no constants) and scripts/release/verify_signed.py, with tests. Status: two independent AI reviews are recorded in RELEASE_SIGNING_PACKAGES_2026-11-11 in the records folder: the first REJECTED the first version (six required findings, all fixed with tests), the second approved the fixes with advisories (one new required item, fixed afterwards and not re-reviewed). The scope files were checked against the keys and comparisons of the real signing scripts; the macOS verifier was run on the real c317 signed pair (X-2); the runbooks and the Windows and SSHSIG paths have run only on synthetic fixtures; no signing script has run --real for this lineage except the c317 private macOS run. |
@@ -239,6 +239,7 @@ By signing, the owner acknowledges (these are statements about what this documen
 | T8 | Orchestrator stages S5 (signing packages), S6 (owner signing), S7 (verification) and S9 (result) are implemented and tested on synthetic fixtures. S6 never signs: it reports OWNER until the owner's outputs are in place and then PASS; S7 verifies them (for Windows only with the pinned Authenticode verifier and the signed package, otherwise it FAILS). They have not run on a real release, because S1 stops first while counsel decisions are open. S8 (push and tag) still refuses unless S0 to S7 PASSED in the same run. Limit: the Windows container stage signs the rebuilt installers as given; the signing script does not inspect their contents, so the tie between the signed inner files and the installers is the owner's rebuild step and the container listing, not a check of this toolchain. Limit: the About record is checked for the release commit, distribution mode and approved legal slots, but is not bound to the individual deliverables (for Linux nothing else ties it to the packages). |
 | T9 | The legal-decision signer's fingerprint must be recorded by the owner from an independent channel and passed to the orchestrator; the repository cannot establish it. |
 | T10 | Artwork: D-LIC-8 is prepared as option c (hero image removed from the product) and D-LIC-11 as option b (generated neutral launcher icons, provenance and hashes in docs/legal/ARTWORK_PROVENANCE.md, no authorship or rights asserted). They become decided only if the owner signs the approval. Not covered by any record: apps/social-autopilot/reel/assets/hero.jpg and the 18 images in deploy/assets/repos/ (listed in the provenance record, not part of the desktop product's shipped set). Rights in script output written by an AI coding agent remain a counsel question (Q29). The built UI keeps one sample item whose picture path is /hero.jpg; that picture cannot load. |
+| T11 | The gate's signer-list handling was found by an independent review to be exploitable in the commit that carries the first approval (c914ddd, tag v0.6.0): the gate and ssh-keygen read legal-allowed-signers differently, so a repository writer could hide an attacker key in that file and have a forged record accepted. The fix (printable-ASCII file only, ssh-keygen receives only the keys the gate parsed itself, options limited to namespaces/valid-after/valid-before) is on this branch after c914ddd and is NOT in the published tag v0.6.0, which cannot be moved. The tagged tree is therefore a source release with a known weakness in its release gate; binaries should be built from a commit that contains the fix, and a v0.6.1 tag is the clean way to name it. The first approval is not affected as a decision: its signature is valid and the real signer file contains only the owner's key. |
 | L1 | The decisions of section 5 are OPEN: D-LIC-1, D-LIC-3, D-LIC-4, D-LIC-5, D-LIC-6, D-LIC-9, D-LIC-10, D-LIC-12, D-LIC-16, D-LIC-18, pins-03, pins-08. (D-LIC-16 applies to the QA bundle only, not to the three desktop platforms; D-LIC-18 to macOS only; D-LIC-9 and pins-08 to Windows only.) |
 
 ## 10. How this approval becomes effective

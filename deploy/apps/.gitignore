@@ -1,0 +1,2 @@
+# suite.sh state: the keys file, the connection manifest and the seed ids of each installation (secrets: never commit)
+.suite/

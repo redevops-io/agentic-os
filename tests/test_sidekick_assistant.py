@@ -106,7 +106,7 @@ def test_openai_compat_extracts_content_not_reasoning(monkeypatch):
     def fake_urlopen(req, timeout=None):
         return _Resp(_json.dumps(payload).encode())
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr("agentic_os.sidekick_assistant._urlopen", fake_urlopen)
     out = OpenAICompatModel("http://x:8000", "m").complete("sys", "user")
     assert out == "The final answer."          # reasoning_content is ignored
 
@@ -115,7 +115,7 @@ def test_openai_compat_returns_empty_on_error(monkeypatch):
     import urllib.request
     def boom(req, timeout=None):
         raise OSError("connection refused")
-    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    monkeypatch.setattr("agentic_os.sidekick_assistant._urlopen", boom)
     assert OpenAICompatModel("http://x:8000", "m").complete("s", "u") == ""
 
 

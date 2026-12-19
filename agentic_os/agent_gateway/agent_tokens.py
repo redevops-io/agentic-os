@@ -78,6 +78,13 @@ MAX_MINUTES = 24 * 60                 # a lifetime given in minutes is for a tem
 MAX_RATE = 600                        # capability calls a minute
 MAX_ACTIONS = 5000                    # calls one authority record allows over its life
 _ID = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
+#: agent ids that name something else's stored authority: ``workflow-<run>`` is a workflow run's (agentic_os/workflows/runner.py). No agent
+#: is issued, loaded or given authority under them, so none can share a run's grants.
+RESERVED_PREFIXES = ("workflow-",)
+
+
+def reserved(agent_id: Any) -> bool:
+    return isinstance(agent_id, str) and agent_id.strip().casefold().startswith(RESERVED_PREFIXES)
 _HASH = re.compile(r"^[0-9a-f]{64}$")
 _FIELDS = {"id", "token_sha256", "grants", "expires_at", "tenant", "label", "revoked", "created_at", "rate_per_minute"}
 _log = logging.getLogger("agentic_os.agent_gateway.agents")
@@ -106,6 +113,7 @@ def _entries(doc: Any) -> List[Dict[str, Any]]:
         grants, exp = a.get("grants"), a.get("expires_at")
         problem = ("unknown field(s) " + ", ".join(sorted(set(a) - _FIELDS)) if set(a) - _FIELDS else
                    "bad id" if not (isinstance(aid, str) and _ID.match(aid)) else
+                   "the id is reserved (workflow runs)" if reserved(aid) else
                    "bad token_sha256" if not (isinstance(h, str) and _HASH.match(h)) else
                    "grants must be a non-empty list of read grants" if not (isinstance(grants, list) and grants and set(map(str, grants)) <= ALLOWED_GRANTS) else
                    "expires_at must be a number" if not (isinstance(exp, (int, float)) and not isinstance(exp, bool)) else
@@ -252,6 +260,8 @@ def record_authority(authority_db: str, agent_id: str, grants: List[str], *, ten
                      max_actions: int = MAX_ACTIONS) -> str:
     """Store what this agent may do: exactly the capabilities its grants name, each at its own risk tier, for its tenant,
     until its token ends. No delegation, no spend. Returns the record's digest."""
+    if reserved(agent_id):
+        raise ValueError("this agent id is reserved (workflow runs): no authority is recorded under it")
     from agentic_os.mission.authority import AuthorityEnvelope, AutonomyBudget, Grant, SqliteEnvelopeStore  # noqa: PLC0415
     tiers = capability_tiers(grants)
     env = AuthorityEnvelope(
@@ -294,6 +304,8 @@ def issue(path: str, agent_id: str, grants: List[str], *, days: Optional[int] = 
     now = time.time() if now is None else now
     if not _ID.match(agent_id):
         raise ValueError("an agent id is lower-case letters, digits, '.', '_' or '-' (at most 64)")
+    if reserved(agent_id):
+        raise ValueError(f"agent ids starting with {', '.join(RESERVED_PREFIXES)} are reserved (workflow runs): choose another id")
     if not grants or not set(grants) <= ALLOWED_GRANTS:
         raise ValueError(f"grants must be among {', '.join(sorted(ALLOWED_GRANTS))}")
     if (days is None) == (minutes is None):

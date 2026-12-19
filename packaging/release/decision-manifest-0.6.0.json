@@ -22,12 +22,12 @@
     "apple_developer_id": "Developer ID Application: ReDevOps.io LLC (Q8A92DM4T7)",
     "apple_team_id": "Q8A92DM4T7",
     "azure_identity_validation": "31b37fcd-8c3a-4280-a402-bad98f4728a8 (ReDevOps.io LLC, valid to 2028-12-27)",
-    "copyright_holder_in_licence_files": "RedevOps",
+    "copyright_holder_in_licence_files": "ReDevOps.io",
     "sources": [
       "CROSS_PLATFORM_READINESS_REPORT_2026-11-04.md and R0_RELEASE_READINESS_AUDIT_2026-11-04.md (Developer ID and Azure identity facts, observed 2026-11-04)",
-      "LICENSE.md and LICENSING.md (copyright line 'Copyright (c) 2025-2026 RedevOps.')"
+      "LICENSE.md and LICENSING.md (copyright line 'Copyright (c) 2025-2026 ReDevOps.io.')"
     ],
-    "fact_to_confirm": "The licence files name 'RedevOps' as copyright holder and Licensor; the signing identities name 'ReDevOps.io LLC'. Whether these are the same legal person is a fact only the owner can state (D-LIC-1); the approval records the question and does not answer it."
+    "fact_to_confirm": "The licence files name 'ReDevOps.io' as copyright holder and Licensor; the signing identities name 'ReDevOps.io LLC'. The owner stated on 2026-12-18 that 'ReDevOps.io' is the one form for the holder and Licensor in every text (D-LIC-1)."
   },
   "source": {
     "protected_refs": {
@@ -333,7 +333,7 @@
     "decisions": {
       "D-LIC-1": {
         "option": "o",
-        "owner_statement": "The short licence statement and the copyright line stay as written: 'Copyright (c) 2025-2026 RedevOps.' and the family-licence statement of LICENSING.md section 1. The owner states these as the intended wording of the product; no counsel has worded or reviewed them."
+        "owner_statement": "The short licence statement and the copyright line stay as written: 'Copyright (c) 2025-2026 ReDevOps.io.' and the family-licence statement of LICENSING.md section 1. The owner states these as the intended wording of the product; no counsel has worded or reviewed them."
       },
       "D-LIC-3": {
         "option": "o",

@@ -260,13 +260,13 @@ def test_the_store_build_keeps_app_keys_in_its_own_credential_store(tmp_path, fa
     svc = service()
     assert svc.connect("slack", {"access_token": GOOD})["connected"] is True
     assert creds.names() == ["apps/slack"]
-    kept = _files(tmp_path / "credentials")
+    kept = [p for p in _files(tmp_path / "credentials") if p.suffix == ".enc"]          # beside it: the store's key check value
     assert len(kept) == 1 and GOOD.encode() not in kept[0].read_bytes()
     again = service()                                               # a restart with the same Keychain key
     assert again.has("slack") and again.fields("slack") == {"access_token": GOOD}
     assert again.check("slack")["verified"] is True
     assert again.disconnect("slack")["connected"] is False
-    assert creds.names() == [] and _files(tmp_path / "credentials") == []
+    assert creds.names() == [] and [p.name for p in _files(tmp_path / "credentials")] == ["key-check"]      # no key, only the check value
 
 
 def test_a_development_store_is_never_used_for_app_credentials(monkeypatch):
@@ -347,7 +347,7 @@ def test_a_connected_business_app_feeds_its_dashboard_and_disconnecting_removes_
 
     hidden = revenue_hidden()
     twenty = next(n for n in hidden["needs"] if n["id"] == "twenty")
-    assert twenty["connect_app"] == "twenty" and twenty["remedy"].startswith("open Apps")
+    assert twenty["connect_app"] == "twenty" and twenty["remedy"].startswith("open Connections, then Apps")
     out = svc.connect("twenty", {"base_url": fake.base, "api_key": TWENTY_KEY})
     assert out["connected"] is True
     assert revenue_hidden() is None
@@ -476,6 +476,40 @@ def test_the_apps_list_serves_only_shipped_guide_cards_until_an_app_is_connected
     c.post("/api/apps/slack/connect", json={"fields": {"access_token": GOOD}})
     slack = next(a for a in c.get("/api/projects/main/apps").json() if a["provider"] == "slack")
     assert slack["state"] == "VERIFIED_READ" and not di.is_shipped_card(slack, guides)       # the person's own connection
+
+
+def test_the_available_list_puts_what_feeds_a_dashboard_first_and_says_what_is_connect_only(env, fake, tmp_path, monkeypatch):
+    """Audit TF-5: the applications that feed a dashboard come first; the connectors nothing reads are under an honest heading. The same in
+    both editions; the headings name no connector app (the demo-isolation rule above)."""
+    from tests._demo_isolation_support import di
+    svc = env.service()
+    kinds = [r["provider"] for r in svc.rows()]
+    business = {"twenty", "erpnext", "chatwoot", "lago", "umami", "listmonk"}
+    assert set(kinds[: len(business)]) == business                          # the business applications first
+    catalogue = [r["provider"] for r in svc.catalogue_rows()]
+    assert catalogue[0] == "postiz" and sorted(catalogue) == sorted(ac.OFFERED_CONNECTORS)   # the one connector a dashboard reads leads
+    info = svc.connect_info()
+    assert info["groups"]["feeds"]["title"] == "Feeds a dashboard"
+    assert info["groups"]["connect_only"]["title"] == "Connect only: nothing in this version reads from it yet"
+    assert "do not change" in info["groups"]["connect_only"]["note"]
+    guides = di.shipped_guide_rows()
+    named = json.dumps(info["groups"]).lower()
+    assert not [g for g in guides.values() if g["display_name"].lower() in named]
+    # the address field says that an app on this computer is accepted, and it is
+    twenty = next(r for r in svc.rows() if r["provider"] == "twenty")
+    label = next(f["label"] for f in twenty["credential_fields"] if f["name"] == "base_url")
+    assert label == "Address (https://… or http://localhost:PORT)"
+    assert not ac.address_problem("http://localhost:3010") and not ac.address_problem("http://127.0.0.1:3010")
+    assert ac.address_problem("http://crm.example.com")
+
+
+def test_the_dashboards_say_where_to_connect_an_app_that_runs_on_this_computer():
+    """Audit TF-6: the remedy names the rail's Connections, and an app may run on this computer (for example in Docker)."""
+    from agentic_os.dashboards.sources import NOT_CONNECTED, desktop_need
+    need = desktop_need("twenty", NOT_CONNECTED, "")
+    assert need["remedy"].startswith("open Connections, then Apps, then Available, then Twenty CRM")
+    assert "on this computer (for example in Docker) or on a server" in need["remedy"] and "over the internet" not in need["remedy"]
+    assert desktop_need("context_sources", NOT_CONNECTED, "")["remedy"].startswith("open Connections, then Data sources, then Add source")
 
 
 def test_the_sample_provider_keeps_its_sample_apps(env, tmp_path, monkeypatch):
