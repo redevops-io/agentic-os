@@ -1,139 +1,259 @@
-# ReDevOps Business Apps — portable deployment
+# rAIls community suite: the six domain suites on one Docker host
 
-The four-business-systems agentic suite, packaged to run on one Docker host
-(self-host or a cloud VM). This is the same stack that runs at
-`demo.redevops.io/demo`, with the proxmox-specific bits (cloudflared, host
-networking, the local registry) removed and every image pulled from GHCR.
+This directory runs the community application suite on your own machine: the six domain suites, each over the
+open-source systems its apps act through, plus Projects (the console and dashboards). One command generates the
+secrets, starts what you chose, creates the API keys, seeds one synthetic company into every system and writes a
+connection manifest.
 
-## What deploys
+Everything here is public. The suite images are built from this repository (`Dockerfile.suite`) and published as
+`ghcr.io/redevops-io/rails-suite-<suite>`; Projects is `ghcr.io/redevops-io/redevops-projects`; every other image is
+the upstream project's own, pinned by digest. No registry account or login is needed. CI checks that
+(`scripts/check_suite_public.py --deploy`).
 
-| Layer | Services | Registry |
-|---|---|---|
-| **Operating console** | `projects-console` (the `demo.redevops.io/demo` surface) | private (GHCR, access required) |
-| **Projects and dashboards** | `projects` (signed `redevops-projects` image, pinned by digest) on port 8090 | public (GHCR) |
-| **6 governed domain agents** | revenue · intelligence · finance · customer-success · content · security-compliance | private (GHCR, access required) |
-| **OSS cores** | Twenty CRM · Metabase · Postiz (+ their Postgres/Redis) | public (Docker Hub) |
-| **Front door** | Caddy | public |
+If a suite image cannot be pulled, `./suite.sh up` builds the suite images from this checkout instead. This happens
+before a version is published, or while its package is not yet public. The build uses `Dockerfile.suite` and public
+sources only, takes a few minutes once, and the script says when it does this.
 
-The domain agents include the **learning + discovery** engine. The console and
-agent images are private: pulling them needs a registry account that has been
-granted read access (`docker login ghcr.io`). The runtimes + control plane underneath install
-separately (see `/projects/core-install`).
+## What runs
 
-## Registry access
+| profile | suite image | apps | systems it starts |
+| --- | --- | --- | --- |
+| `revenue` | `rails-suite-revenue` | agentic-crm, outreach-engine, market-radar, growth-assistant | ERPNext, Twenty, changedetection.io, Listmonk, Postiz |
+| `intelligence` | `rails-suite-intelligence` | control-tower, growth-engine, market-radar | Metabase, Umami, changedetection.io |
+| `finance` | `rails-suite-finance` | billing, books | Lago, ERPNext |
+| `customer-success` | `rails-suite-customer-success` | support, guide, lifecycle | Chatwoot, Listmonk |
+| `content` | `rails-suite-content` | social-autopilot, growth-assistant | Postiz, ERPNext, Listmonk |
+| `security-compliance` | `rails-suite-security-compliance` | compliance, agentic-privacy, edge-sentinel | none (see "Not included") |
+| `workflows` | revenue, finance, customer-success | the four workflow templates below | Twenty, ERPNext, Chatwoot, Lago, Listmonk |
 
-The desktop application and the public parts of this stack (Projects, the OSS cores, Caddy) need no account. The six
-agents and the console are **private images**: pulling them needs a GitHub account that has been granted read access to
-the `ghcr.io/redevops-io/agentic-*` packages. Without it, an anonymous pull is refused (HTTP 401/403).
+The `workflows` profile is the set the four cross-app workflow templates need:
 
-* On a Docker host (this README): `docker login ghcr.io` before the first `up`.
-* From the Linux snap's Apps screen: the app's own Docker client keeps its own login, so sign in through the app,
-  `snap run --shell railsapps -c 'docker login ghcr.io'`. A `docker login` outside the app is not used by it.
+| template | systems |
+| --- | --- |
+| lead to follow-up | Twenty, then Listmonk or Chatwoot |
+| overdue invoice | Lago or ERPNext, Twenty, Chatwoot |
+| support escalation | Chatwoot, Twenty, ERPNext |
+| month-end payment correction | ERPNext |
 
-## Prerequisites
+Projects (`projects`) has no profile and always starts.
 
-- A host with **>= 32 GB RAM** and **Docker + Docker Compose v2** (Twenty +
-  Metabase + Postiz + four Postgres instances are heavy).
-- An **OpenAI-compatible LLM endpoint** the host can reach (your own vLLM/Ollama,
-  or a hosted provider).
+## Requirements
 
-## Deploy
+- **Docker.** On a Mac: Docker Desktop (Apple silicon or Intel). On Linux: Docker Engine with the Compose plugin.
+  Compose v2.24 or later.
+- **bash and awk** on the host, and **openssl** or `/dev/urandom` for the random values. They are present on macOS and
+  on common Linux distributions. Python is not needed on the host: the bootstrap runs inside the Projects container.
+- **Memory available to Docker.** On a Mac this is the Docker Desktop setting (Settings, Resources, Memory), not the
+  Mac's RAM. The table gives the sum of the containers' memory limits, which is the most the profile can use. Idle use is
+  lower. On Apple silicon, the 27 containers of `workflows` used 3.0 GB once seeded:
+
+  | containers | idle use |
+  | --- | --- |
+  | Chatwoot | 0.8 GB |
+  | Lago | 0.7 GB |
+  | Twenty | 0.65 GB |
+  | ERPNext | 0.5 GB |
+  | the three suites | 0.2 GB |
+  | Projects | 0.1 GB |
+  | Listmonk | 0.1 GB |
+
+  The `intelligence` profile used 1.9 GB, most of it Metabase (1.45 GB with its database). The first start needs more
+  than idle use, because every database migrates at once.
+
+  | profiles | containers' memory limits | give Docker at least |
+  | --- | --- | --- |
+  | `security-compliance` | 1.25 GB | 4 GB |
+  | `intelligence` or `customer-success` | 4.1 to 4.25 GB | 6 GB |
+  | `finance` or `content` | 6.5 to 7 GB | 8 GB |
+  | `workflows` (the default) | 12.6 GB | 8 GB (12 GB is comfortable) |
+  | `revenue` | 9.6 GB | 12 GB |
+  | all profiles | 19.5 GB | 24 GB |
+
+  With less memory than this, the first start is slow and can fail its health checks. The databases' first-boot
+  migrations swap. Start one profile at a time, or stop other containers.
+- **Disk.** About 15 GB for the images of `workflows`, plus the data volumes.
+- **First start.** It pulls the images and runs every system's database migrations. With the images already pulled
+  and enough memory, `workflows` was healthy in about one minute on Apple silicon. Pulling the images takes longer.
+  Under memory pressure, Twenty's migrations alone took 13 minutes. Later starts take one to three minutes.
+- **Architecture.** Every image runs on `linux/amd64` and `linux/arm64`, so no emulation is needed on Apple silicon or
+  on ARM servers.
+
+| system | image | amd64 | arm64 |
+| --- | --- | --- | --- |
+| suites, Projects | `ghcr.io/redevops-io/rails-suite-*`, `redevops-projects` | yes | yes |
+| ERPNext v16 | `frappe/erpnext` + `mariadb` + `redis` | yes | yes |
+| Twenty | `twentycrm/twenty` + `postgres` + `redis` | yes | yes |
+| Chatwoot | `chatwoot/chatwoot` + `pgvector/pgvector` + `redis` | yes | yes |
+| Lago | `getlago/api`, `getlago/front`, `getlago/postgres-partman` + `redis` | yes | yes |
+| Listmonk | `listmonk/listmonk` + `postgres` | yes | yes |
+| changedetection.io | `ghcr.io/dgtlmoon/changedetection.io` | yes | yes |
+| Metabase | `metabase/metabase` + `postgres` | yes | yes |
+| Umami | `ghcr.io/umami-software/umami` + `postgres` | yes | yes |
+| Postiz | `ghcr.io/gitroomhq/postiz-app` + `postgres` + `redis` | yes | yes |
+
+## Start
 
 ```bash
-git clone --branch v0.4.34 https://github.com/redevops-io/agentic-os.git
+git clone https://github.com/redevops-io/agentic-os.git
 cd agentic-os/deploy/apps
-
-cp .env.example .env
-# edit .env: set AGENTIC_OS_PROFILE (development for a trial, production for real use: see below),
-# point REDEVOPS_LLM_BASE_URL at your model, set TENANT, set APPS_TAG=v0.4.13.
-
-# Platform secrets (TWENTY_APP_SECRET, AGENTIC_OS_APPROVAL_SECRET, OUTREACH_BASIC_AUTH) are generated
-# for you, idempotently, into ~/.config/redevops/secrets.env (Windows: .\bootstrap-secrets.ps1):
-# It also writes this installation's own database passwords and Postiz signing key into .env.
-./bootstrap-secrets.sh               # or: make secrets
-docker login ghcr.io                  # the console and agent images are private
-# one --profile per agent you run (revenue, intelligence, content, finance, customer-success, security-compliance);
-# without one, only the front door, Projects and the console start
-docker compose --env-file .env --env-file ~/.config/redevops/secrets.env --profile revenue up -d
-# See docs/SECRETS.md.
-
-# watch it come up (first boot pulls images + runs DB migrations)
-docker compose ps
+./suite.sh up                       # the workflows profile
+./suite.sh up revenue intelligence  # or any set of profiles
 ```
 
-Open **http://\<host\>:8080** — the operating console, with a tile per business
-system and a cross-domain attention queue.
+`./suite.sh up` does the following, in order:
 
-Open **http://\<host\>:8090** — Projects, with the dashboards (`PROJECTS_HTTP_PORT` in `.env` changes the port). It asks for the operator sign-in that
-`bootstrap-secrets` generated (`agentic-os secrets get OUTREACH_BASIC_AUTH`, or read it in
-`~/.config/redevops/secrets.env`: the part before the colon is the user, the rest is the password). A dashboard is
-offered when its application is connected: put `TWENTY_API_KEY`, `POSTIZ_API_KEY` or the Metabase admin sign-in in `.env`
-and edit `dashboards.yaml`. The QA dashboard appears when the first test results are reported to it
-(`docs/DASHBOARDS.md`). An application without a credential is shown as not connected, never as zero.
+1. It creates the keys file `.suite/<project>/keys.env` (mode 0600, in a 0700 directory) from `.env.example`. It
+   generates every password and secret the systems need, once. It never prints them and never replaces one that
+   exists.
+2. It starts the profiles and waits until every service is healthy. Set `SUITE_WAIT_SECONDS` to change the limit,
+   which is 30 minutes by default.
+3. It creates an administrator and an API key in each system that allows it, and writes them to the keys file:
+   - ERPNext: setup wizard, then an API key pair
+   - Twenty: workspace, then an API key
+   - Chatwoot: account, then a user token and an API inbox
+   - Lago: organization, then an API key
+   - Listmonk: API user
+   - changedetection.io: its API key
+   - Metabase: setup and the administrator
+   - Umami: administrator password and a website
+4. It restarts the suites, so they read their keys.
+5. It seeds one synthetic tenant, **Summit Roofing Co.** (`bootstrap/tenant.json`), into every running system. The
+   tenant has three customer accounts, the opportunities, an overdue invoice, a payment that does not match its
+   invoice, an open sales order, an urgent support conversation, and a mailing list. Every name and address is
+   invented, and every e-mail address is under `.example`.
+6. It runs one authenticated read per system and per suite, and writes the connection manifest. It prints the
+   manifest's absolute path and the next step: in the desktop app, open **Apps › Import suite connections** and choose
+   that file and the `keys.env` next to it. This chooser import sends the contents of the two files you chose, never a
+   path, and resolves every key reference from that `keys.env`. `MANIFEST.md` also describes the full app's path import. The script writes nothing into the desktop
+   app's own folders.
 
-`AGENTIC_OS_PROFILE` is required: the agent and console images do not start without it, and Compose refuses to
-render `compose.yml` while it is empty. `development` suits a local trial with `SHADOW_MODE=true`. `production`
-enforces approvals: it needs `AGENTIC_OS_APPROVAL_SECRET` (generated by `bootstrap-secrets`) and durable stores. The
-revenue agent keeps its replay store on its state volume.
+Run `./suite.sh up` again at any time: it keeps the keys and the seeded records and creates nothing twice.
 
-### Upgrading an existing install
+Then open Projects at <http://127.0.0.1:8090>. The sign-in is `OUTREACH_BASIC_AUTH` in the keys file: the part before
+the colon is the user name, and the rest is the password. Each system is on its own port (below), and its administrator
+password is in the keys file as well.
 
-**Profile.** Since 2026-12-03 the agent and console images stop at start-up (exit code 64) when `AGENTIC_OS_PROFILE`
-is empty; older images ran it as development with a warning. Add `AGENTIC_OS_PROFILE=development` (or `production`) to
-your `.env` before pulling new images.
+| command | what it does |
+| --- | --- |
+| `./suite.sh up [profile ...]` | start, or start again; idempotent |
+| `./suite.sh status` | the services and their health |
+| `./suite.sh verify` | the authenticated read per system again, and the manifest written again |
+| `./suite.sh down` | stop and remove the containers; the data and the keys are kept |
+| `./suite.sh reset --yes` | remove the containers, **all data volumes** and networks of this installation, and its state folder (`make reset CONFIRM=yes` does the same) |
 
-**Revenue agent state.** The revenue agent's suppression list, send ledger and approvals now live on the
-`revenue_state` volume, so they survive image updates. An earlier install kept them inside the container, and the first
-`up` with this file replaces that container. If the revenue agent is running, copy its state out first and back after:
+`reset` deletes a state folder only if `suite.sh` made it, that is, if it holds the `.rails-suite-state` mark and only
+the files listed below. It refuses `/`, your home folder and this directory. In any other case it removes nothing and
+says why. `SUITE_STATE_DIR` must name an empty or new folder.
 
-```bash
-docker compose cp revenue-agent:/data/outreach-state ./outreach-state-backup     # before the upgrade
-docker compose --env-file .env --env-file ~/.config/redevops/secrets.env --profile revenue up -d
-docker compose cp ./outreach-state-backup/. revenue-agent:/data/outreach-state    # after it
-docker compose restart revenue-agent
-```
+Options:
+- `--project NAME` runs a second, separate installation (compose project, volumes, keys file).
+- `--build` builds the suite images from this checkout (`Dockerfile.suite`) instead of pulling them. Local builds are
+  named `local/<project>/rails-suite-<suite>:dev`.
 
-**Database passwords.** The database passwords no longer have a default. A database keeps the password its volume was created with, so
-`bootstrap-secrets` does not generate one for a database that already exists: it names the missing setting and stops.
+The keys file is the only source of the installation's settings and secrets. A setting that names a line of
+`.env.example` and is set in your shell is copied into the keys file on the first `up` only, for example
+`TWENTY_PORT=3110 ./suite.sh up`. Secrets are never taken from the shell. After the first `up`, the script ignores a
+value exported in your shell, for example an `AGENTIC_OS_CONTROL_TOKEN` you use for agentic-os. It names the ignored
+variables, never their values. To change a setting, edit the keys file.
 
-1. Put the current password in `.env`. If you had never set `TWENTY_DB_PASSWORD`, `METABASE_DB_PASSWORD` or
-   `POSTIZ_DB_PASSWORD`, the database was created with the fallback that your previous `compose.yml` carried
-   (`git show <your previous version>:deploy/apps/compose.yml`). If you had set it, it is already in your `.env`.
-2. Run `./bootstrap-secrets.sh` again and start the stack. Nothing is changed in any database.
-3. A password that was a published default is public. Replace it when convenient: change it inside the database
-   (`docker compose exec twenty-db psql -U postgres -c '\password'`, likewise `metabase-db` with `-U metabase` and
-   `postiz-db` with `-U postiz`), put the same value in `.env`, then `docker compose up -d`.
+## The files it writes
 
-## First-run wiring
+| file | mode | content |
+| --- | --- | --- |
+| `.suite/<project>/keys.env` | 0600 | every setting, generated secret and API key of this installation; it is the `--env-file` of compose |
+| `.suite/<project>/connection-manifest.json` | 0600 | each system's address, how it authenticates and the **name** of its key in `keys.env` (never a value), and the ids of the seeded tenant; the desktop app imports it; schema `aos.suite-manifest/v1` in [MANIFEST.md](MANIFEST.md) |
+| `.suite/<project>/seed.json` | 0600 | the ids of the seeded records |
+| `.suite/<project>/model.env` | 0600 | the model the suites call; written by the full desktop app or by you (see "Model endpoint") |
+| `.suite/<project>/profiles`, `lago_overdue.txt`, `.rails-suite-state` | 0600 | the profiles last started, the seeded overdue invoice's dates, and the mark that lets `reset` delete the folder |
 
-- **Twenty** (`:3010`): open it at the address in `TWENTY_SERVER_URL` (default `http://localhost:3010`; set it to `http://<host>:<port>` when you browse from another machine, or the page stays blank). Create an account, then a personal **API key**
-  (Settings → APIs). Paste it into `.env` as `TWENTY_API_KEY` and
-  `docker compose up -d revenue-agent` to connect the revenue agent.
-- **Metabase** (`:3001`) and **Postiz** (`:4200`): complete their first-run setup;
-  the intelligence / finance / content agents connect by service name automatically.
+`.suite/` is ignored by git. Keep the keys file private, and back it up together with the volumes. A database keeps
+the password it was created with.
 
-Agents **degrade gracefully** — a core that isn't wired yet just shows
-`connected: false` on that agent's `/health`; nothing crashes.
+## Addresses
 
-## Verify
+Every port is published on `127.0.0.1` only. To reach the stack from another machine, put TLS and your own
+authentication in front of it first. Then set `AOS_BIND_ADDR` in the keys file.
 
-```bash
-for p in 8220 8221 8222 8230 8231 8232; do
-  curl -fsS http://localhost:$p/health && echo || echo "agent on $p not ready yet"
-done
-curl -fsS http://localhost:8080/health && echo   # console
-```
+| service | address | setting |
+| --- | --- | --- |
+| Projects | http://127.0.0.1:8090 | `PROJECTS_HTTP_PORT` |
+| suite-revenue, -intelligence, -finance, -customer-success, -content, -security-compliance | http://127.0.0.1:8301 to 8306 | `SUITE_<NAME>_PORT` |
+| ERPNext | http://127.0.0.1:8092 | `ERPNEXT_PORT` |
+| Twenty | http://localhost:3010 | `TWENTY_PORT`, `TWENTY_SERVER_URL` (keep both in step) |
+| Chatwoot | http://127.0.0.1:3003 | `CHATWOOT_PORT` |
+| Lago (API, app) | http://127.0.0.1:3020, http://127.0.0.1:8095 | `LAGO_API_PORT`, `LAGO_FRONT_PORT` |
+| Listmonk | http://127.0.0.1:9000 | `LISTMONK_PORT` |
+| changedetection.io | http://127.0.0.1:5001 | `CHANGEDETECTION_PORT` |
+| Metabase | http://127.0.0.1:3001 | `METABASE_PORT` |
+| Umami | http://127.0.0.1:3002 | `UMAMI_PORT` |
+| Postiz | http://127.0.0.1:4200 | `POSTIZ_PORT` |
 
-## Safety
+A suite serves `GET /health` and `GET /suite` without a credential. Running a capability
+(`POST /m/<app>/invoke`) needs `Authorization: Bearer <AGENTIC_OS_CONTROL_TOKEN>`. A capability with side effects
+still needs an approval.
 
-`SHADOW_MODE=true` (the default) keeps every agent in **stage-for-approval**
-mode: it drafts the action and a human approves it in the console — nothing is
-sent to a real CRM / social account / customer until you approve. Flip to
-`false` only once you've reviewed the behavior for your tenant.
+## Model endpoint
 
-## Teardown
+The suites call an OpenAI-compatible `/v1` endpoint: your own vLLM, Ollama or LM Studio, or a hosted provider. They
+read it from `.suite/<project>/model.env`, after the defaults in `model.defaults.env`, which point at a server on the
+Docker host with no key.
 
-```bash
-docker compose down           # stop, keep data volumes
-docker compose down -v        # stop and delete all data
-```
+- **With the full desktop app:** after the import (above), the app writes `model.env` for the model you choose into
+  the manifest's `env_dir`, this state folder, and writes it again when you change the model. It writes there only if
+  the folder carries `suite.sh`'s `.rails-suite-state` marker and passes the checks listed in `MANIFEST.md`
+  ("`env_dir` and `model.env`").
+- **With the Store build, or without the desktop app:** write `model.env` yourself (mode 0600), next to `keys.env`, with
+  `REDEVOPS_LLM_BASE_URL`, `REDEVOPS_LLM_MODEL` and, if the provider needs one, `REDEVOPS_LLM_API_KEY`. The Store build
+  shows you these lines.
+
+Then run `./suite.sh up`, so the suites restart with it. The seeding and the reads above do not need a model.
+
+**A model server on this computer.** Inside a container, `127.0.0.1` and `localhost` are the container itself.
+Write the address as `http://host.docker.internal:<port>/v1`. `suite.sh up` warns when `model.env` names a loopback
+address.
+- **Mac (Docker Desktop):** `host.docker.internal` reaches a server that listens on `127.0.0.1`. Nothing else is
+  needed.
+- **Linux (Docker Engine):** compose maps `host.docker.internal` to the host's Docker bridge address (`host-gateway`,
+  usually `172.17.0.1`). A server that listens only on `127.0.0.1` is not reachable there. Start it on the bridge
+  address, or on `0.0.0.0` with a firewall that keeps the port off other networks. Examples:
+  - Ollama: `OLLAMA_HOST=172.17.0.1:11434`
+  - vLLM: `--host 172.17.0.1`
+  - LM Studio: serve on the local network
+
+## Profile and safety
+
+`AGENTIC_OS_PROFILE` is `development` unless you set it. The suite images do not start without a profile.
+`production` enforces approvals and needs the durable stores, which the suites keep on their `/data` volumes.
+`SUITE_PERMISSIONS=1` turns on the basic permissions plane (run `agentic-os permissions init` first). With `off`, the
+suites run without it, and approvals still apply.
+
+## Without suite.sh
+
+`docker compose --env-file .suite/<project>/keys.env -p <project> --profile <p> up -d` starts the same services.
+It creates no key and seeds nothing.
+
+Overlays:
+- `compose.egress.yml` puts the stack on an internal network behind an allowlist egress proxy; see
+  `../egress/README.md`.
+- `compose.metabase-theme.yml` applies the console's theme to Metabase.
+- `compose.build.yml` is what `--build` adds.
+
+## Not included, and caveats
+
+- **CrowdSec and OpenSCAP.** They are host-level tools, and the `security-compliance` suite runs without them.
+  edge-sentinel and compliance report them as not connected.
+- **ONLYOFFICE.** It is optional, and no app of the six suites needs it.
+- **The Postiz API key.** Postiz creates its public API key only in its own settings page. Create it there, put it in
+  the keys file as `POSTIZ_API_KEY`, and run `./suite.sh up` again. Until then, the content suite shows Postiz as not
+  connected.
+- **changedetection.io's example watches.** A new changedetection.io adds two example watches and fetches them once
+  when it first starts. Those pages are on news.ycombinator.com and changedetection.io. `suite.sh` removes both watches
+  right after it reads the API key.
+- **Twenty's sample records.** A new Twenty workspace has Twenty's own sample companies and people. The seeded tenant
+  is added next to them.
+
+## Upgrading from the earlier deploy/apps stack
+
+The earlier file ran a private console and six private agent images under the compose project `apps`. None of them is
+used here. Stop the earlier stack with `docker compose -p apps down`. Its volumes stay until you remove them. This
+stack uses its own compose project (`rails-suite` by default), its own volumes and a new keys file.

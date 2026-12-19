@@ -153,6 +153,7 @@ jobs:
       # Fails closed: a tag counts as absent ONLY when the registry answers 404 for its manifest. A 5xx, a rate limit, a token
       # failure or a network error stops the run instead of letting the push move a tag. Both tags this run pushes are checked.
       - name: Refuse to overwrite an existing tag
+        shell: bash
         env:
           REGISTRY_USER: ${{ github.actor }}
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -165,9 +166,12 @@ jobs:
             "https://ghcr.io/token?service=ghcr.io&scope=repository:${REPO}:pull,push" \
             | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["token"])')" \
             || { echo "::error::no registry token to check the tags of ghcr.io/${REPO}; nothing is pushed"; exit 1; }
+          # a registry token is base64url/JWT text; anything else (empty, a quote, a newline) stops the run before it reaches a config line
+          case "$tok" in ""|*[!A-Za-z0-9._~+/=-]*) echo "::error::the registry token for ghcr.io/${REPO} is empty or malformed; nothing is pushed"; exit 1;; esac
+          echo "::add-mask::${tok}"
           for t in "$VERSION" "$VERSION-$SHORT"; do
             code="$(printf 'header = "Authorization: Bearer %s"\n' "$tok" | curl -q -K - -sS --max-time 30 -o "$RUNNER_TEMP/tag-check.json" -w '%{http_code}' \
-              -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+              -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.artifact.manifest.v1+json' \
               "https://ghcr.io/v2/${REPO}/manifests/${t}")" || code="000"
             case "$code" in
               404) echo "ghcr.io/${REPO}:${t} does not exist yet" ;;

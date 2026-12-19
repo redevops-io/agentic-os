@@ -1,6 +1,6 @@
 # Opt-in overlay: front Metabase with the ReDevOps accessibility + brand theme proxy.
 #
-#   docker compose -f compose.yml -f compose.metabase-theme.yml up -d
+#   docker compose -f compose.yml -f compose.metabase-theme.yml --env-file <keys.env> --profile intelligence up -d
 #
 # Metabase's native whitelabel / custom-CSS is an Enterprise-only feature, so the OSS image we ship can't be
 # themed through the product. This overlay injects a small stylesheet at the edge: an nginx sidecar proxies
@@ -15,14 +15,15 @@ services:
     ports: !reset []
 
   metabase-theme:
-    image: nginx:alpine
+    image: nginx@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de   # nginx:1.29-alpine
+    profiles: [intelligence]
     restart: unless-stopped
     networks: [apps]
     depends_on: [metabase]
     environment:
       - MB_UPSTREAM=metabase:3000
     ports:
-      - "${METABASE_PORT:-3001}:3000"      # the same host port users already expect, now themed
+      - "${AOS_BIND_ADDR:-127.0.0.1}:${METABASE_PORT:-3001}:3000"      # the same host port users already expect, now themed
     volumes:
       - ./metabase-theme/default.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ./metabase-theme/theme.css:/theme/theme.css:ro

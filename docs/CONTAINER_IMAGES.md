@@ -191,20 +191,44 @@ docker run --rm -p 127.0.0.1:8303:8300 -e AGENTIC_OS_PROFILE=development -e AGEN
 ```
 
 `apps/video-ad` is in no suite: it needs a video engine that is not public. Before every build, `scripts/check_suite_public.py`
-checks statically that each suite composes only public code. It reads `Dockerfile.suite` instruction by instruction:
-- the base is the pinned base of `Dockerfile`
-- `COPY --from` names only the file's own stages, and `RUN` mounts only caches
+checks statically that each suite composes only public code. It reads `Dockerfile.suite` the way Docker reads it:
+- the file holds only printable ASCII, space and newline (no tab, carriage return, form feed, vertical tab or Unicode
+  space, any of which could make the check and Docker split the file differently)
+- lines are split on newline only; a continuation is joined with nothing inserted; a blank or comment line inside a
+  continuation is refused
+- `<<` appears only in the one heredoc RUN, which is exactly `python - <<'TAG'`. Its body must match, byte for byte, a
+  body listed by sha256 in the checker (`HEREDOC_SHA256`, with a comment on what it does). Changing that Python means
+  changing the checker, in a reviewed pull request
+- the base is the pinned base of `Dockerfile` (by digest), or a stage of the file
+- every `COPY` is one of a fixed list of sources and destinations (`DOCKERFILE_COPY`), so nothing lands in `/etc`, a
+  pip configuration folder or `site-packages`; `WORKDIR` is `/app` only
+- every other `RUN` is a chain (`&&` only) of allowlisted commands: `apt-get` for git, `pip install` of the checkout
+  without extras plus `uvicorn`, removing the apt lists and logs, creating the `app` user and `/data`. No other command,
+  operator, variable, substitution or `RUN` flag
+- `ENV` sets only listed names to their exact values (`HOME=/home/app`, `PYTHONPATH=/app/apps`, ...), and only after the
+  last `pip install`; `ARG` sets only `SOURCE_DATE_EPOCH` and `SUITE`; `PIP_*`, `UV_*`, `XDG_*` and proxy variables are refused
 - no parser directive (`# syntax=`, `# escape=`, `# check=`), so the builder's own frontend is used
-- nothing downloads (no `ADD`, URL, `curl` or `wget`); continuation lines are joined as Docker joins them, across blank lines
-- pip installs only the checkout, without extras, plus `uvicorn`; the project's dependencies and its `[build-system]`
-  requirements fetch only from the listed public repositories (`git+https` only)
+- the project's dependencies and its `[build-system]` requirements fetch only from the listed public repositories
+  (`git+https` only)
 - apps import only the standard library and listed public modules, including through literal `importlib.import_module`/`__import__`
 
-With `--deploy` it also checks every file under `deploy/apps`, for images, build contexts, registry logins and repository names.
-It refuses compose features that bring in other inputs: a top-level `include`, `extends` from a file outside `deploy/apps`,
-`build.additional_contexts`, `build.dockerfile_inline`, a Dockerfile other than `Dockerfile.suite`, a build context outside
-the repository, and symbolic links.
-It is a lint of the files as written, not a substitute for review. The release workflow also scans the built layers. After
+With `--deploy` it also checks every file under `deploy/apps`, for images, build inputs, registry logins and repository names.
+It refuses compose features that bring in other inputs: `extends` from a file outside `deploy/apps`, and symbolic links.
+Every YAML file under `deploy/apps` is read, except the git-ignored state folder `deploy/apps/.suite`. No such file may have a
+top-level `include`, `models`, `configs` or `secrets`. A compose file has only the top-level keys `services`, `volumes`,
+`networks`, `name` and `x-*`, and each service only the keys the suite uses (`provider`, `models`, `develop` and the
+like are refused).
+There are two kinds of build:
+- A suite image is `{context: ../.., dockerfile: Dockerfile.suite}`, with at most `args: {SUITE: <suite>}`.
+- The optional egress overlay (`compose.egress.yml`) builds `deploy/egress` with no `dockerfile:` key and no arguments.
+  Its Dockerfile is checked too: a `python:N.M-slim` base pinned by digest, `useradd` as the only RUN, and COPY of its
+  own files only.
+
+A string `build:` other than `../egress`, any other context or Dockerfile, `cache_from`, `cache_to` and every other build
+key are refused. The
+`suite-public-check` workflow runs the check with `--deploy` on every pull request and on `main`.
+It checks how the images are built, not what they run: `CMD`, `ENTRYPOINT` and the `HEALTHCHECK` command are not
+checked beyond their URLs, and are left to review. It is a lint of the files as written, not a substitute for review. The release workflow also scans the built layers. After
 publishing, the workflow fails unless an anonymous client can pull the pushed digest. It never changes a package's visibility: a new
 package that GitHub created private must be made public by the owner before its digest is pinned in `deploy/apps`.
 

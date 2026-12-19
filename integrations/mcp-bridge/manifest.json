@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "description": "Use the capabilities one rAIls deployment grants you, from Claude Desktop. Every call is checked and recorded by that deployment.",
   "long_description": "A local MCP server that forwards each tool call to the Governed Agent Gateway of a rAIls deployment (cloud, on-premises or this machine). The tools you see are the capabilities that deployment grants your token. Permission, budget, approval and egress policy are applied by the deployment, and each call is written to its audit log; this extension holds no business data and adds no authority.",
-  "author": { "name": "ReDevOps.io LLC", "url": "https://redevops.io" },
+  "author": { "name": "ReDevOps.io", "url": "https://redevops.io" },
   "homepage": "https://redevops.app",
   "documentation": "https://github.com/redevops-io/agentic-os/blob/main/integrations/mcp-bridge/README.md",
   "license": "AGPL-3.0-or-later",

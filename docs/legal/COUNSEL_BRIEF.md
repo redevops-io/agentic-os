@@ -22,7 +22,7 @@ owner; the owner records decisions in `docs/legal/OWNER_DECISION_FORM.md`; the m
   repository (its npm lock is not recorded). `knowledge-frontier` v0.1.0 was removed from the frozen binary.
 * **Licence the owner states.** “The ReDevOps core platform (the agentic-os control plane, sidecar, launcher, Projects UI and the Agentic Apps desktop distribution that contains them) is source-available (family licence: AGPL-3.0-or-later
   with the Commons Clause).” with the identifier `LicenseRef-AGPL-3.0-or-later-with-Commons-Clause` and the line “Copyright (c)
-  2025-2026 RedevOps.” (`LICENSING.md`, `LICENSE.md`). The files `LICENSE` (GNU AGPL v3, 19 November 2007), `LICENSE-COMMONS-CLAUSE`
+  2025-2026 ReDevOps.io.” (`LICENSING.md`, `LICENSE.md`). The files `LICENSE` (GNU AGPL v3, 19 November 2007), `LICENSE-COMMONS-CLAUSE`
   and `LICENSE.md` are in the repository and in the shipped `Licenses/` folder (EXACT_TEXTS `commons-clause`, `licence-md-*`).
 * **What each artifact carries today (OBSERVED, final2 candidate listings).** Inside the `.app`: `Contents/Resources/Licenses/` with
   `LICENSE`, `LICENSE-COMMONS-CLAUSE`, `LICENSE.md`, `LICENSING.md`, `THIRD_PARTY_NOTICES.txt` (about 1.2 MB, 406 components in the
@@ -40,8 +40,8 @@ Key passages (full sections are in that file):
 * AGPL 13: “if you modify the Program, your modified version must prominently offer all users interacting with it remotely through a computer network (if your version supports such interaction) an opportunity to receive the Corresponding Source of your version”
 * AGPL 6: object code may be conveyed “provided that you also convey the machine-readable Corresponding Source under the terms of this License, in one of these ways”, (a) to (e).
 * AGPL 5(d) and 0: “If the work has interactive user interfaces, each must display Appropriate Legal Notices”; the term means “a convenient and prominently visible feature that (1) displays an appropriate copyright notice, and (2) tells the user that there is no warranty for the work (except to the extent that warranties are provided), that licensees may convey the work under this License, and how to view a copy of this License.”
-* Commons Clause: “the grant of rights under the License will not include, and the License does not grant to you, the right to Sell the Software.” and “Any license notice or attribution required by the License must also include this Commons Clause License Condition notice.” It names “Software:  agentic-os” and “Licensor:  RedevOps”.
-* `LICENSE.md`: the repository relicensed on 2026-08-08; releases up to `v0.1.0` “were distributed under **AGPL-3.0-or-later alone**”; “Anything importing these packages is a work based on them and takes on both the AGPL's network obligation and the Commons Clause's restriction on selling.”; “All authoring commits in this repository are by RedevOps (Alex Mats, under two git identities).”
+* Commons Clause: “the grant of rights under the License will not include, and the License does not grant to you, the right to Sell the Software.” and “Any license notice or attribution required by the License must also include this Commons Clause License Condition notice.” It names “Software:  agentic-os” and “Licensor:  ReDevOps.io”.
+* `LICENSE.md`: the repository relicensed on 2026-08-08; releases up to `v0.1.0` “were distributed under **AGPL-3.0-or-later alone**”; “Anything importing these packages is a work based on them and takes on both the AGPL's network obligation and the Commons Clause's restriction on selling.”; “All authoring commits in this repository are by ReDevOps.io (Alex Mats, under two git identities).”
 
 ## 3. What is in the binaries (licences present)
 
@@ -70,10 +70,10 @@ text is `redevops-connectors` (Q7).
 ### 4.1 Product licence and holder (decision D-LIC-1)
 
 Facts: section 1 above; the relicensing date and the statement that earlier releases remain AGPL-only; the contribution-history
-paragraph. No file of the repository states what legal person "RedevOps" is (UNVERIFIED; the owner knows).
+paragraph. The owner stated on 2026-12-18 that the holder and Licensor are named "ReDevOps.io" in every such text; the signing identities name "ReDevOps.io LLC".
 
 * **Q1.** Do `LICENSE`, `LICENSE-COMMONS-CLAUSE` and `LICENSE.md` validly set out the terms under which the holder may convey these packages? The Commons Clause names only “agentic-os” as the Software: do its terms reach the Tauri launcher crate, the installers and the vendored UI in the same repository?
-* **Q2.** Is "RedevOps" a legal person that holds the copyright in all authoring commits (the repository says they are by “Alex Mats, under two git identities”)? What should the holder line and the Commons Clause "Licensor" say? Is the evidence recorded in `LICENSE.md` ("Contribution history") enough for the 2026-08-08 relicensing?
+* **Q2.** Is "ReDevOps.io" a legal person that holds the copyright in all authoring commits (the repository says they are by “Alex Mats, under two git identities”)? What should the holder line and the Commons Clause "Licensor" say? Is the evidence recorded in `LICENSE.md` ("Contribution history") enough for the 2026-08-08 relicensing?
 * **Q3.** Is the short statement above, with a `LicenseRef-` identifier, acceptable in package metadata, installers and the UI, or is a longer statement needed? Is the word "source-available" appropriate?
 
 ### 4.2 Commons Clause and other licences in one binary (D-LIC-3)
@@ -227,7 +227,7 @@ the 2026-08-08 relicensing record in `LICENSE.md` (releases at or before `v0.1.0
 core? A DCO certifies origin and does not by itself grant relicensing or enforcement rights; a CLA is not automatically required to accept
 contributions. Outside contributions are not being merged until this is decided.
 
-**N4.** `LICENSE.md` (Contribution history) says all authoring commits are by RedevOps. The inventory (flags F1 and F2) records four commits
+**N4.** `LICENSE.md` (Contribution history) says all authoring commits are by ReDevOps.io. The inventory (flags F1 and F2) records four commits
 authored by an AI agent and three author identities of the owner. Is the statement adequate as written, and what evidence should accompany
 it before outside contributions are accepted?
 
