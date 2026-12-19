@@ -95,7 +95,14 @@ only_state_files() { # every entry of $state is a regular file that suite.sh or 
   for f in "$state"/* "$state"/.[!.]* "$state"/..?*; do
     [ -e "$f" ] || [ -L "$f" ] || continue
     [ -f "$f" ] && [ ! -L "$f" ] || return 1
-    case "${f##*/}" in keys.env|connection-manifest.json|connections.json|seed.json|model.env|profiles|lago_overdue.txt|"$MARKER"|*.tmp|*.tmp.*) ;; *) return 1;; esac
+    # dot names: the marker, and the desktop app's model.env temp file (old name .model.env.<x>.tmp; now model.env.<hex>.tmp).
+    # Every other dot name is foreign, so that reset (which removes these by name) never leaves the folder non-empty.
+    case "${f##*/}" in
+      "$MARKER"|.model.env.*.tmp) ;;
+      .*) return 1;;
+      keys.env|connection-manifest.json|connections.json|seed.json|model.env|profiles|lago_overdue.txt|model.env.*.tmp|*.tmp|*.tmp.*) ;;
+      *) return 1;;
+    esac
   done
   return 0
 }
@@ -389,7 +396,7 @@ case "$cmd" in
     left="$(docker volume ls -q --filter "label=com.docker.compose.project=$project" 2>/dev/null || true)"
     [ -z "$left" ] || die "these volumes of $project are still there (in use?): $(echo $left)"
     if [ -n "$real" ]; then
-      ( cd "$real" && rm -f -- keys.env connection-manifest.json connections.json seed.json model.env profiles lago_overdue.txt ./*.tmp ./*.tmp.* "$MARKER" )
+      ( cd "$real" && rm -f -- keys.env connection-manifest.json connections.json seed.json model.env profiles lago_overdue.txt ./*.tmp ./*.tmp.* ./.model.env.*.tmp "$MARKER" )
       rmdir -- "$real"
     fi
     say "installation $project removed (containers, volumes, networks and its state folder)"

@@ -190,27 +190,52 @@ docker run --rm -p 127.0.0.1:8303:8300 -e AGENTIC_OS_PROFILE=development -e AGEN
   -e AGENTIC_OS_CONTROL_TOKEN="$(openssl rand -hex 24)" rails-suite-finance
 ```
 
-`apps/video-ad` is in no suite: it needs a video engine that is not public. Before every build, `scripts/check_suite_public.py`
-checks statically that each suite composes only public code. It reads `Dockerfile.suite` the way Docker reads it:
+`apps/video-ad` is in no suite: it needs a video engine that is not public. Three things keep it out of every suite image:
+1. `agentic_os/suites.py` may hold only literal suite declarations. No statement there can add an app at import time,
+   and no suite may list an excluded app.
+2. `Dockerfile.suite.dockerignore` keeps `apps/video-ad`, and the kernel's capability manifest that names it, out of the
+   suite build's context. Whatever code runs during the build, it cannot copy what is not there.
+3. Before anything is pushed, the publish workflow lists every file of every layer of both platforms
+   (`scripts/release/suite_image_apps.py`). The run fails if any path names `video-ad` or `video_ad`, or if `/app/apps`
+   holds anything but the suite's own apps.
+
+Before every build, `scripts/check_suite_public.py` checks statically that each suite composes only public code. It
+reads `Dockerfile.suite` the way Docker reads it:
 - the file holds only printable ASCII, space and newline (no tab, carriage return, form feed, vertical tab or Unicode
   space, any of which could make the check and Docker split the file differently)
 - lines are split on newline only; a continuation is joined with nothing inserted; a blank or comment line inside a
   continuation is refused
-- `<<` appears only in the one heredoc RUN, which is exactly `python - <<'TAG'`. Its body must match, byte for byte, a
+- `<<` appears only in the one heredoc RUN, which is exactly `--network=none python - <<'TAG'`. Its body must match, byte for byte, a
   body listed by sha256 in the checker (`HEREDOC_SHA256`, with a comment on what it does). Changing that Python means
   changing the checker, in a reviewed pull request
 - the base is the pinned base of `Dockerfile` (by digest), or a stage of the file
-- every `COPY` is one of a fixed list of sources and destinations (`DOCKERFILE_COPY`), so nothing lands in `/etc`, a
-  pip configuration folder or `site-packages`; `WORKDIR` is `/app` only
+- every `COPY` is one of a fixed list of stages, sources and destinations (`DOCKERFILE_COPY`), so nothing lands in
+  `/etc`, a pip configuration folder or `site-packages`. Only the throwaway `select` stage takes `apps/`. The image, which
+  is the last and unnamed stage, takes only what `select` chose. `WORKDIR` is `/app` only
+- `RUN --network=none` on every RUN except the install RUN (`apt-get` and `pip`, which fetch the pinned public
+  dependencies)
 - every other `RUN` is a chain (`&&` only) of allowlisted commands: `apt-get` for git, `pip install` of the checkout
   without extras plus `uvicorn`, removing the apt lists and logs, creating the `app` user and `/data`. No other command,
-  operator, variable, substitution or `RUN` flag
+  operator, variable or substitution, and no `RUN` flag but `--network=none`
 - `ENV` sets only listed names to their exact values (`HOME=/home/app`, `PYTHONPATH=/app/apps`, ...), and only after the
   last `pip install`; `ARG` sets only `SOURCE_DATE_EPOCH` and `SUITE`; `PIP_*`, `UV_*`, `XDG_*` and proxy variables are refused
 - no parser directive (`# syntax=`, `# escape=`, `# check=`), so the builder's own frontend is used
 - the project's dependencies and its `[build-system]` requirements fetch only from the listed public repositories
   (`git+https` only)
-- apps import only the standard library and listed public modules, including through literal `importlib.import_module`/`__import__`
+- apps import only the standard library and listed public modules, including through literal `importlib.import_module`/`__import__`.
+  A suite app may not hold a symbolic link (the build would copy its target unscanned) or a compiled module
+
+**What the check cannot promise.** The hash pin fixes the heredoc's text, not what that text runs. The heredoc imports the
+checkout's kernel (`agentic_os`), and `pip install .` runs the checkout's build hook (`hatch_build.py`) and its build
+backend. That code is trusted at the reviewed commit. The check does not read it, so it cannot promise that code run
+during the build fetches nothing. The protection is the following:
+- review of the tagged commit;
+- `--network=none` on the heredoc and every other RUN but the install RUN, so the kernel import has no network;
+- the release workflow's layer scans, the privacy gate and the suite gate above.
+
+The install RUN keeps the network. Taking it away would need the dependencies vendored first. The project's direct-URL
+git dependencies (`name @ git+https://...`) cannot be satisfied from a local wheel folder without repeating the
+dependency list in the Dockerfile, so that is not done.
 
 With `--deploy` it also checks every file under `deploy/apps`, for images, build inputs, registry logins and repository names.
 It refuses compose features that bring in other inputs: `extends` from a file outside `deploy/apps`, and symbolic links.
@@ -228,7 +253,8 @@ A string `build:` other than `../egress`, any other context or Dockerfile, `cach
 key are refused. The
 `suite-public-check` workflow runs the check with `--deploy` on every pull request and on `main`.
 It checks how the images are built, not what they run: `CMD`, `ENTRYPOINT` and the `HEALTHCHECK` command are not
-checked beyond their URLs, and are left to review. It is a lint of the files as written, not a substitute for review. The release workflow also scans the built layers. After
+checked beyond their URLs, and are left to review. It is a lint of the files as written, not a substitute for review.
+The release workflow also scans the built layers. After
 publishing, the workflow fails unless an anonymous client can pull the pushed digest. It never changes a package's visibility: a new
 package that GitHub created private must be made public by the owner before its digest is pinned in `deploy/apps`.
 

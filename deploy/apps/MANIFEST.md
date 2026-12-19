@@ -38,7 +38,7 @@ these checks pass:
   resolves the real path and checks and writes there.
 - It is a folder, not the root of a file system and not your home folder.
 - It is owned by you and not writable by group or others.
-- It holds the `.rails-suite-state` marker, a regular file (not a link) owned by you.
+- It holds the `.rails-suite-state` marker, a regular file (not a link), owned by you on macOS and Linux.
 - An existing `model.env` there is a regular file (not a link) that the app wrote itself; its first line is the
   app's header. Any other file of that name is never replaced.
 
@@ -64,7 +64,8 @@ these are never written as refs. `auth` does name the same login identities by `
 **The reference format.**
 - A reference is a JSON object `{"ref": "NAME"}` inside `connection.fields`. Inside `auth`, it is one of the fields
   `ref`, `key_ref`, `secret_ref` or `user_ref`, and its value is a `NAME`.
-- `NAME` matches `[A-Z][A-Z0-9_]*`. It resolves to the value of the last `NAME=` line of the keys file the person chose.
+- `suite.sh` writes every `NAME` to match `[A-Z][A-Z0-9_]*`. The desktop reader is wider: it also accepts lower case
+  and a leading `_`. A `NAME` resolves to the value of the last `NAME=` line of the keys file.
 - `secrets` is `{"store": "file", "format": "dotenv", "mode": "0600", "path": <absolute path>}`. It says what kind of
   file the references resolve from and where `up` wrote it. The chooser import never opens `path`. The path import
   opens it only under the checks above. A reader refuses any other `store` or `format`.
@@ -78,7 +79,7 @@ A reference names a line of the keys file and never holds a value:
 - in `connection.fields`, a secret field is the object `{"ref": "NAME"}`
 - in `auth`, the fields `key_ref`, `secret_ref`, `user_ref` and `ref` hold the bare `NAME`
 
-`NAME` matches `[A-Z][A-Z0-9_]*`. To resolve a reference, a reader does the following:
+`suite.sh` writes every `NAME` to match `[A-Z][A-Z0-9_]*`. To resolve a reference, a reader does the following:
 1. It accepts only `secrets.store == "file"` and `secrets.format == "dotenv"`.
 2. In the chooser import, it reads the keys file the person chose, as contents. In the path import, it opens
    `secrets.path` only if that path is absolute and names a regular file, not a symbolic link, owned by the reading
