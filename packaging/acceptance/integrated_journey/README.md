@@ -3,8 +3,11 @@
 From the installer to cross-app work, on the installed product build. The journey uses real application services with synthetic
 business data and a real OpenAI-compatible model server. A person's actions are performed in the app's UI, in a real browser.
 Nothing in it is a mock of an integration. A desktop release (and the Store build) is not qualified until this journey passes on
-macOS (DMG), the macOS Store build and Linux (deb). These are the `integrated-journey-*` gates in
-[`required_gates.json`](../required_gates.json).
+macOS (DMG), the macOS Store build and Linux (deb and snap). These are the `integrated-journey-*` gates in
+[`required_gates.json`](../required_gates.json). Windows follows and does not block.
+
+The rule for every step: it never passes unless what it names really happened, and any doubt is a failure. A read of a real
+application that fails is a failure, never "unchanged"; a refusal for another cause than the one a step checks is a failure.
 
 ## Where it lives and why
 
@@ -24,7 +27,7 @@ browser agent, so a step's result does not depend on a model's judgement or a pa
 | macOS, desktop DMG | `python3 packaging/acceptance/integrated_journey/journey.py --platform macos-dmg --installer <app.dmg> --out <new dir>` |
 | macOS, Store build | `python3 packaging/acceptance/integrated_journey/journey.py --platform macos-store --installer "<rAIls Apps.app>" --out <new dir>` |
 | Linux, deb (Lima VM on a Mac) | `packaging/acceptance/integrated_journey/run_linux_lima.sh --deb <app_arm64.deb> --out <new dir> [--vm NAME]` |
-| Linux, snap | `run_linux_lima.sh --snap <app.snap> --out <new dir>` |
+| Linux, snap (Lima VM on a Mac) | `packaging/acceptance/integrated_journey/run_linux_lima.sh --snap <app.snap> --out <new dir>` |
 | Linux, CI | `.github/workflows/integrated-journey.yml` (nightly and by hand; amd64 deb of a native-packaging run) |
 | Windows (signing VM) | `pwsh -File packaging/acceptance/integrated_journey/run_windows.ps1 -Installer <setup.exe or .msi> -Out <new dir> -ModelGguf <file.gguf>` |
 | Team deployment (template 4) | `python3 packaging/acceptance/integrated_journey/team_journey.py --out <new dir> [--suite-build] [--projects-image REF]` |
@@ -36,8 +39,49 @@ What the macOS commands need:
 - A free disk for the suite's images.
 
 Run them under `env -i` with a short allowlist (`PATH`, `HOME`, `LANG`, `TMPDIR`, `PLAYWRIGHT_BROWSERS_PATH`). The app runs with a scratch
-`HOME` and a null keyring, so the login Keychain is never touched. The Store build runs sandboxed as a copy under a scratch bundle id
-(`io.redevops.sandboxspike.isuitef`), never under the real app's container.
+`HOME` and a null keyring, so the login Keychain is never touched.
+
+The Store build is given as `build-mas.sh --assemble-only` wrote it: `<out>/unsigned/<App>.app`, with `APP-DIGEST.txt` beside it. Its
+tree digest must be the one in that file, which is the digest `owner-sign-upload-mas.sh` checks before it signs and uploads. It runs
+sandboxed as a copy under a scratch bundle id of this run only (`io.redevops.sandboxspike.isuitef<8 random hex digits>`), so two runs
+never share a container. The container is found under the account's real home folder, whatever `HOME` the harness has. The run stops
+if that container already exists, and `uninstall` fails if it is still there afterwards. The real app's container is never touched.
+
+Every file of the copy that runs is compared with the given app (`install/store-files.json`). Each file is identical, or changed for
+one of these reasons, checked where it can be:
+
+- the main executable is the sandbox check host, which starts the sidecar as the launcher does (no WebDriver exists for WKWebView, so
+  the launcher window itself is not driven);
+- `Contents/Info.plist` differs only in `CFBundleIdentifier`;
+- `Contents/MacOS/rails-mcp`, the MCP helper, embeds the scratch bundle id and is re-signed;
+- code signature files (`_CodeSignature/`) are ad hoc;
+- any other Mach-O file is identical once its code signature is taken out.
+
+Any other difference fails `install`.
+
+### Development runs and the verdict
+
+The verdict is `PASS` only for a qualifying run. Any of these makes a run a development run. Its verdict is then `REHEARSAL` (exit 3)
+even when every step passed, and the gates refuse it:
+
+- `--suite-manifest` (a suite someone else started) or `--suite-cmd` (another bootstrap command);
+- the builtin model server, or any server that does not answer the language check (see below);
+- a checkout whose tracked files differ from its commit (`uv.lock` aside), or whose commit is not known.
+
+`--keep-suite` leaves the suite running and makes `cleanup` fail.
+
+### Secrets
+
+Nothing secret is ever under `--out`. These live in a private `0700` folder in the temporary directory, which `cleanup` removes:
+
+- the suite's state with its `keys.env`;
+- the agent's connect answer with its token;
+- the app's scratch home with its credential store;
+- the team tokens.
+
+The one-time launch code is redacted from the sidecar's logs and from failure evidence. The screen that shows an agent's token once is
+never captured. Docker runs with a scratch `DOCKER_CONFIG` that has no registry login and no credential helper, because every image
+of the suite is public. The engine the person's own configuration points at is passed as `DOCKER_HOST`.
 
 ### The model
 
@@ -47,12 +91,16 @@ Run them under `env -i` with a short allowlist (`PATH`, `HOME`, `LANG`, `TMPDIR`
    `mlx_lm.server`. macOS on Apple silicon only.
 2. **`llama`**: `llama-server` with a `.gguf` file you name in `--model-path`.
 3. **`builtin`**: a minimal OpenAI-compatible server. It speaks real HTTP and returns deterministic text, but it is not a language
-   model. The gates refuse a run on it (`model_server.is_language_model` must be true).
+   model. A run on it is a development run (verdict `REHEARSAL`), and the gates refuse it (`model_server.is_language_model` must be true).
 
 Other options:
 
 - **`url`**: use a model server someone else started on this machine's loopback. `run_linux_lima.sh` uses it to forward the Mac's MLX
-  server into the VM.
+  server into the VM. It is refused if `/v1/models` says it is the builtin server.
+
+Whatever the kind, a server counts as a language model only once it answered, through the recording front, a question with one right
+answer: "What is the capital city of France?" must come back naming Paris. An echo, a canned reply or the builtin server fails
+`model-server`.
 - Nothing is ever downloaded by the journey itself. The CI workflow downloads a 400 MB GGUF.
 
 Every call the app makes to the model passes through a recording front (`model/calls.jsonl`). The front records:
@@ -66,8 +114,11 @@ The words themselves are not recorded.
 ### The suite
 
 `suite-up` runs the public bootstrap in `deploy/apps` with the `workflows` profile, under a compose project of this run only
-(`isuite-f-<n>`). `cleanup` removes exactly that project. `--suite-manifest FILE` uses a suite that someone else started; that run
-does not remove it. The contract the bootstrap meets is in [`suite.py`](suite.py):
+(`isuite-f-<8 random hex digits>`). It refuses to start if any container, volume or network already carries that project's label.
+`cleanup` removes exactly that project. Before the bootstrap, the images of the `workflows` profile are read with `docker compose
+config`, with placeholder values for the settings the bootstrap generates. A private image there fails the step, and so does a
+compose file that cannot be read. `--suite-manifest FILE` uses a suite that someone else started; that run does not remove it, and it
+is a development run. The contract the bootstrap meets is in [`suite.py`](suite.py):
 
 - the command and its arguments;
 - `SUITE_PORT_BASE`;
@@ -125,16 +176,41 @@ tether. The journey checks the sidecar's half on every platform:
   is orphaned.
 - `credentials-no-key`: the same, with no store key at all (the OS store is locked or refused).
 
+In `credentials-other-key` and `credentials-no-key`, the sidecar must still be running and answering. The person must be told why,
+in the app's own words: "locked with a different key" for another key, and "credential store is not open" for no key. Those are
+`KEY_MISMATCH` and `UNAVAILABLE` in `agentic_os/desktop_credentials.py`.
+
 `os-store` is the launcher's half: the real launcher with the OS store. That is the Keychain on the notarized DMG and the Store build,
-Secret Service on GNOME, the key file in the strict snap, and Credential Manager on Windows. The checks are workstream B's
-`REAL_STORE_CHECKS.md`. They drive the launcher window and the OS store's own tools, so they are done by hand on a scratch user or VM,
-never on a person's own account, and recorded as JSON:
+Secret Service on GNOME, the key file in the strict snap, and Credential Manager on Windows. The checks drive the launcher window and
+the OS store's own tools, so they are done by hand on a scratch user or VM, never on a person's own account. Each check is described
+in `OS_STORE_CHECK_TEXT` in [`journey.py`](journey.py):
+
+- 1.x: the DMG and the macOS Keychain;
+- 2.1: the Store build;
+- 3.x: Windows Credential Manager;
+- 4.x: GNOME Secret Service;
+- 7.x: a start over SSH with no session bus;
+- 8.x: the strict snap's key file;
+- 9.x: key-file crash recovery;
+- 10.1: a key mismatch, with and without saved records.
+
+The checks are recorded as JSON in a folder that also holds their evidence files:
 
 ```json
-{"system": "scratch macOS user on ...", "build": "...", "checks": {"1.1": {"pass": true, "evidence": ["shot.png", "ls.txt"]}}}
+{"schema": "redevops.os-store-record/1", "scratch_system": true, "system": "scratch macOS user on ...", "platform": "macos-dmg",
+ "installer_sha256": "<the sha256 of the installer the journey installs>",
+ "checks": {"1.1": {"pass": true, "evidence": ["shot.png", "ls.txt"]}}}
 ```
 
-`--os-store-record FILE` passes the record to the journey, and the step checks that every check the platform needs passed with evidence:
+`--os-store-record FILE` passes the record to the journey. The step requires all of these:
+
+- `scratch_system: true`;
+- the journey's platform;
+- the sha256 of the installer this journey installed;
+- every check the platform needs, passed;
+- evidence files that exist beside the record.
+
+The record and every evidence file are hashed into `journey.json` (`os_store_record`). The checks each platform needs:
 
 | platform | checks |
 |---|---|
@@ -160,7 +236,7 @@ project of its own. It then restarts the suite's Projects service as a team runs
 
 `--projects-image` runs another public Projects image, one that contains the templates, until the suite pins it.
 
-Separation of duties compares people, never credential names (review B2 on #1188). The mapping is
+Separation of duties compares people, never credential names. The mapping is
 `{"robin": ["operator", "admin"], "sam": ["approver:<tenant>"]}`:
 
 - robin holds two credentials: the suite's operator sign-in (HTTP Basic) and the admin token;
@@ -179,11 +255,20 @@ The steps are:
    ERPNext.
 7. A repeated launch changes nothing.
 
-Each refusal must be a separation-of-duties refusal, not a failed sign-in (a 401 fails the step). The request must still be waiting
-afterwards, and ERPNext must be unchanged.
+Each refusal must be the server's own separation-of-duties refusal: HTTP 403, error `refused`, with the words "(separation of
+duties)" from `agentic_os/governed_writes`. A failed sign-in, a credential without the right to decide, or a wrong digest fails the
+step. Before the attempt, that credential must read the waiting request with its digest (HTTP 200). Before and after, the request
+must be `pending` and its run stage `waiting_approval`. ERPNext must be read as a count before and after, and be unchanged; an
+unreadable ERPNext fails the step.
 
-The admin and approver tokens are random. They are written to a 0600 env file of this run, never into the evidence, and cleanup
-deletes them.
+The positive control: the approver's credential that was refused while it was named for nobody approves the second run
+(`correction-approve`) once it is named for sam again.
+
+`tested.json` names the Projects image that ran, by the running container's image id (sha256), with its repository digests. A restart
+onto another image fails.
+
+The admin and approver tokens are random. They are written to a 0600 env file in the private folder, never into the evidence, and
+cleanup deletes them.
 
 ## The result
 
@@ -192,18 +277,23 @@ deletes them.
 - `id`, `status` (`pass` or `fail`) and `seconds`;
 - `detail`;
 - `evidence` (paths relative to `<out>`, including screenshots under `screens/`);
-- `workstream`;
 - `blocked_by`, when a step could not run because a step it needs failed. Such a step is recorded as `fail`, never as `pass`.
 
 The file also holds:
 
-- the installer and sidecar sha256;
-- the model server facts;
-- the suite facts;
-- `summary`, `verdict`, and the first failures grouped by workstream.
+- `installer_sha256` (the same as `tested.json`'s), the installer and sidecar sha256;
+- `repo_commit` and `repo_dirty`. The Linux VM gets an archive of the commit, so `run_linux_lima.sh` passes them in;
+- the model server facts, including its language check;
+- the suite facts: `bootstrap`, `given_manifest`, `given_command`, the images and the manifest's sha256;
+- `qualifying` and `non_qualifying` (why a run is a development run);
+- `evidence_sha256`: the sha256 of every other evidence file (`model/calls.jsonl`, screenshots, logs, `tested.json`);
+- `summary` (with `first_failures`) and `verdict`.
 
 `<out>/tested.json` names the installer for `gate_retention.py`. `status.py <out> [<out> ...]` prints a step-by-platform table.
-The process exits 0 only when every step passed.
+The process exits 0 only on `PASS`.
+
+`gate_retention.py` judges each platform's run separately. Every hand-run gate of one platform must have started the same sidecar
+(`one sidecar` is per platform). The platforms' sidecars differ by nature: Mach-O, ELF, and the Store copy's re-signed one.
 
 ## Windows runbook (signing VM, Docker Desktop)
 

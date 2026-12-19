@@ -18,12 +18,15 @@ Nothing here reads a credential's value except to pass it to the application it 
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
 import re
+import secrets
 import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -33,6 +36,68 @@ from cores import REQUIRED_CORES
 PROFILE = "workflows"
 #: words that mark a private image (the public suite starts none; the bootstrap's own CI check is the authority, this is a second look)
 PRIVATE_MARKERS = ("enterprise", "/staged-", "private")
+#: the only bootstrap a qualifying run uses (deploy/apps/README.md); anything else (a given command, a given manifest) is a development run
+PUBLIC_BOOTSTRAP = "deploy/apps/suite.sh up"
+_REQUIRED_VAR = re.compile(r"\$\{([A-Z_][A-Z0-9_]*):\?")
+
+
+def new_project(prefix: str) -> str:
+    """A compose project name of this run only: the prefix and 8 random hex digits (never a name another run or stack may hold)."""
+    return f"{prefix}-{secrets.token_hex(4)}"
+
+
+def private_dir(prefix: str = "isuite-private-") -> Path:
+    """A 0700 folder OUTSIDE the evidence for what must never be evidence: the suite's keys, the agent's token, the team tokens."""
+    return Path(tempfile.mkdtemp(prefix=prefix))
+
+
+def project_resources(project: str, env: Dict[str, str]) -> Dict[str, List[str]]:
+    """Containers, volumes and networks labelled with this compose project. Raises SuiteError when Docker cannot be asked: a project
+    whose resources cannot be listed is never taken to be empty."""
+    lab = f"label=com.docker.compose.project={project}"
+    out: Dict[str, List[str]] = {}
+    for kind, argv in (("containers", ["docker", "ps", "-aq", "--filter", lab]), ("volumes", ["docker", "volume", "ls", "-q", "--filter", lab]),
+                       ("networks", ["docker", "network", "ls", "-q", "--filter", lab])):
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise SuiteError(f"docker could not list the {kind} of project {project} ({type(e).__name__})") from None
+        if r.returncode != 0:
+            raise SuiteError(f"docker could not list the {kind} of project {project} (exit {r.returncode})")
+        out[kind] = r.stdout.split()
+    return out
+
+
+def scratch_docker_env(env: Dict[str, str], where: Path) -> Dict[str, str]:
+    """The environment for docker and compose with a scratch DOCKER_CONFIG: no credential helper and no saved registry login (every image
+    of the suite is public), the engine the person's own configuration points at named by DOCKER_HOST, and the CLI plugins (compose)
+    linked from where the person's docker finds them. Raises SuiteError when docker compose does not work with it."""
+    out = dict(env)
+    host = out.get("DOCKER_HOST", "")
+    if not host:
+        r = subprocess.run(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], capture_output=True, text=True, env=env, timeout=60)
+        host = r.stdout.strip() if r.returncode == 0 else ""
+    plugins: List[str] = []
+    r = subprocess.run(["docker", "info", "--format", "{{range .ClientInfo.Plugins}}{{.Path}}\n{{end}}"], capture_output=True, text=True, env=env, timeout=60)
+    if r.returncode == 0:
+        plugins = [x.strip() for x in r.stdout.splitlines() if x.strip()]
+    cfg = where / "docker-config"
+    (cfg / "cli-plugins").mkdir(parents=True, exist_ok=True)
+    os.chmod(cfg, 0o700)
+    (cfg / "config.json").write_text(json.dumps({"auths": {}}) + "\n", encoding="utf-8")
+    for pth in plugins:
+        src = Path(pth)
+        dst = cfg / "cli-plugins" / src.name
+        if src.is_file() and not dst.exists():
+            dst.symlink_to(src)
+    out["DOCKER_CONFIG"] = str(cfg)
+    if host:
+        out["DOCKER_HOST"] = host
+    r = subprocess.run(["docker", "compose", "version"], capture_output=True, text=True, env=out, timeout=60)
+    if r.returncode != 0:
+        raise SuiteError("docker compose does not run with a scratch DOCKER_CONFIG (no registry login, no credential helper): "
+                         + (r.stderr.strip()[-200:] or f"exit {r.returncode}"))
+    return out
 
 
 class SuiteError(RuntimeError):
@@ -67,30 +132,30 @@ def bootstrap_command(repo: Path, explicit: str, project: str, state: Path, buil
 
 
 def compose_facts(repo: Path, env: Dict[str, str]) -> Dict[str, Any]:
-    """Which profiles compose.yml declares and which images the workflows profile would start (docker compose config)."""
+    """Which profiles compose.yml declares and which images the workflows profile would start (docker compose config). The settings the
+    bootstrap generates (``${KEY:?}``) do not exist yet: they are given placeholder values for this look only, so that the images are
+    always read. Raises SuiteError when they cannot be read: the private-image check is never silently skipped."""
     f = compose_file(repo)
     out: Dict[str, Any] = {"compose_file": str(f), "exists": f.is_file()}
     if not f.is_file():
         return out
-    r = subprocess.run(["docker", "compose", "-f", str(f), "config", "--profiles"], capture_output=True, text=True, env=env, timeout=120)
-    out["profiles"] = sorted(set(r.stdout.split())) if r.returncode == 0 else []
+    text = f.read_text(encoding="utf-8")
+    placeholders = sorted({n for n in _REQUIRED_VAR.findall(text) if not env.get(n)})
+    look = {**env, **{n: ("1" if n.endswith("_PORT") else "placeholder-for-config") for n in placeholders}}
+    out["placeholders_for_config"] = len(placeholders)
+    r = subprocess.run(["docker", "compose", "-f", str(f), "config", "--profiles"], capture_output=True, text=True, env=look, timeout=120)
     if r.returncode != 0:
-        # a compose file whose required settings (${KEY:?}) only exist once the bootstrap generated them: read the declared profiles
-        out["config_error"] = "needs its generated settings; profiles read from the file"
-        names = set()
-        for m in re.finditer(r"^\s*profiles:\s*\[([^\]]*)\]", f.read_text(encoding="utf-8"), re.M):
-            names |= {x.strip().strip("'\"") for x in m.group(1).split(",") if x.strip()}
-        for m in re.finditer(r"^(\s*)profiles:\s*\n((?:\1\s+-\s*\S+\s*\n)+)", f.read_text(encoding="utf-8"), re.M):
-            names |= {x.strip().lstrip("-").strip().strip("'\"") for x in m.group(2).splitlines() if x.strip()}
-        out["profiles"] = sorted(names)
-    if PROFILE in out.get("profiles", []):
-        r2 = subprocess.run(["docker", "compose", "-f", str(f), "--profile", PROFILE, "config", "--format", "json"], capture_output=True, text=True, env=env, timeout=120)
-        if r2.returncode == 0:
-            services = (json.loads(r2.stdout).get("services") or {})
-            out["services"] = sorted(services)
-            out["images"] = sorted({str(s.get("image", "")) for s in services.values() if s.get("image")})
-            out["built_locally"] = sorted(k for k, s in services.items() if s.get("build") and not s.get("image"))
-            out["private_images"] = [i for i in out["images"] if any(m in i.lower() for m in PRIVATE_MARKERS)]
+        raise SuiteError("docker compose cannot read deploy/apps/compose.yml: " + (r.stderr.strip()[-300:] or f"exit {r.returncode}"), out)
+    out["profiles"] = sorted(set(r.stdout.split()))
+    if PROFILE in out["profiles"]:
+        r2 = subprocess.run(["docker", "compose", "-f", str(f), "--profile", PROFILE, "config", "--format", "json"], capture_output=True, text=True, env=look, timeout=120)
+        if r2.returncode != 0:
+            raise SuiteError(f"docker compose cannot list the images of the {PROFILE} profile: " + (r2.stderr.strip()[-300:] or f"exit {r2.returncode}"), out)
+        services = (json.loads(r2.stdout).get("services") or {})
+        out["services"] = sorted(services)
+        out["images"] = sorted({str(s.get("image", "")) for s in services.values() if s.get("image")})
+        out["built_locally"] = sorted(k for k, s in services.items() if s.get("build") and not s.get("image"))
+        out["private_images"] = [i for i in out["images"] if any(m in i.lower() for m in PRIVATE_MARKERS)]
     return out
 
 
@@ -194,11 +259,14 @@ def manifest_problems(m: Dict[str, Any]) -> List[str]:
 
 class Suite:
     def __init__(self, repo: Path, out: Path, project: str, port_base: int, explicit_cmd: str = "", env: Optional[Dict[str, str]] = None,
-                 build: bool = False):
+                 build: bool = False, state: Optional[Path] = None):
         if not re.fullmatch(r"isuite-[a-z0-9-]{1,40}", project):
             raise SuiteError("the compose project must be a unique isuite-* name (never another stack's)")
         self.repo, self.out, self.project, self.port_base, self.explicit = repo, out, project, port_base, explicit_cmd
-        self.state = out / "suite-state"
+        # the suite's state holds its keys (keys.env): never inside the evidence folder
+        self.state = state if state is not None else private_dir("isuite-state-") / "suite-state"
+        if str(self.state.resolve()).startswith(str(out.resolve()) + os.sep):
+            raise SuiteError("the suite's state folder (its keys) must not be inside the evidence folder")
         self.env = dict(env or {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "LANG")})
         self.env.update({"COMPOSE_PROJECT_NAME": project, "SUITE_PROFILE": PROFILE, "SUITE_STATE_DIR": str(self.state), "SUITE_PORT_BASE": str(port_base)})
         self.build = build
@@ -208,9 +276,14 @@ class Suite:
         self.started = False
 
     def up(self, timeout: int = 3600) -> Dict[str, Any]:
-        facts = compose_facts(self.repo, self.env)
+        found = project_resources(self.project, self.env)
+        if any(found.values()):
+            raise SuiteError(f"compose project {self.project} already has " + ", ".join(f"{len(v)} {k}" for k, v in found.items() if v)
+                             + ": they are not this run's, so this run neither uses nor removes them", {"existing": {k: len(v) for k, v in found.items()}})
         cmd = bootstrap_command(self.repo, self.explicit, self.project, self.state, self.build)
+        facts = compose_facts(self.repo, self.env)
         facts["bootstrap"] = cmd[1] if cmd else None
+        facts["given_command"] = bool(self.explicit)
         facts["images_built_here"] = bool(self.build)
         problems = []
         if not facts.get("exists"):
@@ -257,7 +330,7 @@ class Suite:
         bad = manifest_problems(self.manifest)
         if bad:
             raise SuiteError("the suite manifest is incomplete: " + "; ".join(bad), facts)
-        facts["manifest"] = str(mp)
+        facts["manifest_sha256"] = hashlib.sha256(mp.read_bytes()).hexdigest()
         facts["cores"] = sorted((self.manifest.get("apps") or {}).keys())
         return facts
 

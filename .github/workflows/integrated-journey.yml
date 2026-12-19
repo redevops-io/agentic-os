@@ -3,8 +3,9 @@
 # GGUF, llama.cpp's server on loopback), the UI driven in Chromium. packaging/acceptance/integrated_journey/journey.py; evidence uploaded.
 #
 # Long (the suite's images and its bootstrap), so it is not run on every pull request: nightly on main, and by hand. It is the CI half of
-# the release gate; the required evidence for a candidate is the hand-run journey on macOS (DMG and the Store build) and Linux (deb),
-# registered in packaging/acceptance/required_gates.json (integrated-journey-*). This run's result is not one of them.
+# the release gate; the required evidence for a candidate is the hand-run journey on macOS (DMG and the Store build) and Linux (deb and
+# snap), registered in packaging/acceptance/required_gates.json (integrated-journey-*). This run's result is not one of them. A run on the
+# builtin server (model: builtin) is a smoke run: its verdict is REHEARSAL (exit 3), never PASS, and the summary says so.
 name: integrated-journey
 
 on:
@@ -17,7 +18,7 @@ on:
         required: false
         default: ""
       model:
-        description: "llama: Qwen2.5-0.5B-Instruct on llama.cpp's server (a language model); builtin: the harness's minimal server (not a model; the journey says so)"
+        description: "llama: Qwen2.5-0.5B-Instruct on llama.cpp's server (a language model); builtin: the harness's minimal server (not a model: a smoke run, verdict REHEARSAL)"
         required: false
         default: "llama"
         type: choice
@@ -114,7 +115,8 @@ jobs:
           path: |
             journey/
             !journey/home/
-            !journey/suite-state/keys.env
+            !journey/suite-state/
+            !journey/.agent-connect.json
           if-no-files-found: warn
 
       - name: The model server stops
@@ -122,4 +124,14 @@ jobs:
         run: docker rm -f journey-model >/dev/null 2>&1 || true
 
       - name: Verdict
-        run: test "${{ steps.journey.outputs.rc }}" = 0
+        env:
+          RC: ${{ steps.journey.outputs.rc }}
+          MODEL: ${{ inputs.model }}
+        run: |
+          # 0 is PASS. A smoke run on the builtin server can at best be REHEARSAL (3): accepted as a smoke result, and said to be one.
+          if [ "$RC" = 0 ]; then exit 0; fi
+          if [ "$RC" = 3 ] && [ "$MODEL" = builtin ]; then
+            echo "REHEARSAL: every step passed on the builtin server; this is a smoke run, not a qualifying result" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          exit 1

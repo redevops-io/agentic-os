@@ -292,12 +292,13 @@ class UI:
         btn, _ = self._button([r"^connect$"])
         if btn is None:
             raise UiError("no Connect button in the agent form")
+        shot = self.shot("agent connect form")                       # before Connect: the screen after it shows the agent's token once
         btn.click()
         deadline = time.time() + 30
         while time.time() < deadline and "status" not in captured:
             self.page.wait_for_timeout(300)
         self.page.remove_listener("response", grab)
-        shot = self.shot("agent connected")
+        self.go("approvals")                                          # off the screen that shows the token: no screenshot or page text keeps it
         if captured.get("status") != 200 or not isinstance(captured.get("doc"), dict):
             raise UiError(f"connecting the agent answered {captured.get('status')}")
         doc = captured["doc"]
@@ -384,8 +385,14 @@ class UI:
             raise UiError(f"GET /api/approvals answered {r['status']}")
         return [w for w in r["json"].get("waiting") or [] if isinstance(w, dict)]
 
-    def decide(self, match: List[str], decision: str, known_ids: List[str]) -> Dict[str, Any]:
-        """Approvals: open the NEW waiting card (not in known_ids) whose title matches the template, press Approve or Reject."""
+    #: the states of a decided approval card, by decision (agentic_os/projects/approval_center.py)
+    UNDECIDED = {"pending", "awaiting_approval", "AWAITING_APPROVAL"}
+    REJECTED = {"rejected", "REJECTED"}
+    NOT_APPROVED = UNDECIDED | REJECTED | {"expired", "withdrawn"}
+
+    def decide(self, match: List[str], decision: str, known_ids: List[str], confirm_s: float = 90) -> Dict[str, Any]:
+        """Approvals: open the NEW waiting card (not in known_ids) whose title matches the template, press Approve or Reject, and confirm
+        that the decision registered: that approval leaves the waiting list and is among the recent ones with the decision's outcome."""
         deadline = time.time() + 180
         fresh: List[Dict[str, Any]] = []
         while time.time() < deadline:
@@ -396,7 +403,9 @@ class UI:
         if not fresh:
             raise UiError("no approval waits for the run within 180 s")
         rx = re.compile("|".join(re.escape(m) for m in match), re.I)
-        mine = [w for w in fresh if rx.search(json.dumps(w))] or fresh
+        mine = [w for w in fresh if rx.search(json.dumps(w))]
+        if not mine:
+            raise UiError(f"no new waiting approval matches the template ({len(fresh)} new, none named {match})")
         target = mine[0]
         self.go("approvals")
         review = self.page.get_by_role("button", name=re.compile(r"^review: ", re.I)).filter(has_text=re.compile(r"review", re.I))
@@ -415,7 +424,32 @@ class UI:
             raise UiError(f"the {decision.title()} button is disabled on the approval (an attestation or a second person may be required)")
         act.first.click()
         self.page.wait_for_timeout(2500)
-        return {"approval_id": target.get("id"), "title": title[:120], "decision": decision, "shot_before": before_shot, "shot_after": self.shot(f"approval {decision} after")}
+        after_shot = self.shot(f"approval {decision} after")
+        settled = self.decision_registered(str(target.get("id")), decision, confirm_s)
+        return {"approval_id": target.get("id"), "title": title[:120], "decision": decision, "registered_state": settled,
+                "shot_before": before_shot, "shot_after": after_shot}
+
+    def decision_registered(self, approval_id: str, decision: str, wait_s: float = 90) -> str:
+        """The state the approval settled in, once it left the waiting list and shows among the recent ones with the decision's outcome
+        (rejected for a rejection; anything decided but a rejection or an expiry for an approval). UiError when it does not."""
+        deadline = time.time() + wait_s
+        seen = "not read"
+        while True:
+            r = self.api("GET", "/api/approvals")
+            if r["status"] == 200 and isinstance(r["json"], dict):
+                waiting = {str(w.get("id")) for w in r["json"].get("waiting") or [] if isinstance(w, dict)}
+                done = next((c for c in r["json"].get("recent") or [] if isinstance(c, dict) and str(c.get("id")) == approval_id), None)
+                seen = "still waiting" if approval_id in waiting else (f"recent, state {done.get('state')!r}" if done else "neither waiting nor recent")
+                if approval_id not in waiting and done is not None:
+                    state = str(done.get("state"))
+                    ok = state in self.REJECTED if decision == "reject" else state not in self.NOT_APPROVED
+                    if ok:
+                        return state
+            else:
+                seen = f"GET /api/approvals answered {r['status']}"
+            if time.time() >= deadline:
+                raise UiError(f"the {decision} of approval {approval_id} did not register within {int(wait_s)} s ({seen})")
+            time.sleep(2)
 
     def close(self) -> None:
         try:

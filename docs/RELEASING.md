@@ -123,8 +123,17 @@ gh workflow run published-artifacts-acceptance.yml --ref main -f release_tag=r0p
 ```
 
 **The integrated journey is a required gate.** A desktop candidate is not qualified until the integrated journey has passed on the
-frozen candidate. The Store build is not submitted until the journey has passed on it either. The journey goes from the installer to
-cross-app work:
+frozen candidate. The Store build is not submitted until the journey has passed on the assembled app that is uploaded. That is the
+`.app` from `build-mas.sh --assemble-only` whose tree digest is in its `APP-DIGEST.txt`, the digest `owner-sign-upload-mas.sh` checks
+before it signs and uploads. The journey runs a sandboxed copy of that app under a scratch bundle id. Every file of the copy is
+compared with the assembled app, and the copy may differ only in these ways:
+
+- the main executable is replaced by the sandbox check host, so the launcher window itself is not driven on the Store build;
+- `Info.plist` has the scratch bundle id;
+- the MCP helper embeds the scratch bundle id;
+- the code signatures are ad hoc.
+
+The journey goes from the installer to cross-app work:
 
 - installed from the installer;
 - the community suite started by the public bootstrap, with one synthetic tenant;
@@ -137,13 +146,14 @@ cross-app work:
 - a restart;
 - the removal.
 
-It runs on three platforms:
+It runs on four platforms:
 
 | Gate | Platform | Command |
 |---|---|---|
 | `integrated-journey-macos-dmg` | macOS, DMG | `journey.py --platform macos-dmg` |
 | `integrated-journey-macos-store` | macOS, the Store build as assembled for upload | `journey.py --platform macos-store` |
-| `integrated-journey-linux-deb` | Linux, deb | `run_linux_lima.sh` |
+| `integrated-journey-linux-deb` | Linux, deb | `run_linux_lima.sh --deb` |
+| `integrated-journey-linux-snap` | Linux, strict snap | `run_linux_lima.sh --snap` |
 
 The month-end payment correction needs a second approver, so it is offered on team deployments only. It has its own required gate,
 run on a team deployment: the public Projects image with the public suite, and two distinct, verified people. The people come from the
@@ -155,13 +165,22 @@ deployment's credential-to-person mapping (`AGENTIC_OS_PEOPLE`), never from cred
 
 It checks that:
 
-- the person who launched the correction cannot approve it, with that credential or with another one he holds;
+- the person who launched the correction cannot approve it, with that credential or with another one he holds. Each refusal must be
+  the server's separation-of-duties refusal, never a failed sign-in or a wrong digest;
 - a credential the mapping names for nobody cannot approve it (fail closed);
 - the second person approves it, and the cancelled original and its amendment are read back from ERPNext;
 - a refused run and a repeated launch change nothing.
 
-`gate_retention.py --scope qualification` (and every later scope) requires each run's `journey.json`, with every step passed, and
-its `tested.json`; the desktop runs also need a language model. Each run goes in the manual evidence folder named after its gate. The Windows run on the signing
+`gate_retention.py --scope qualification` (and every later scope) requires each run's `journey.json`, with every step passed and
+the verdict `PASS`, and its `tested.json`. A run is `PASS` only when it qualifies:
+
+- the suite was started by that run through `deploy/apps/suite.sh up`;
+- the model server answered as a language model;
+- the checkout was its commit.
+
+A run on a given suite, on the builtin model, or with `--keep-suite` is a development run and does not qualify. Each run's
+`tested.json` names the bytes it ran: the installer, or the Projects image for the team run. Every hand-run gate of one platform
+must have started the same sidecar. Each run goes in the manual evidence folder named after its gate. The Windows run on the signing
 VM follows the runbook in [`packaging/acceptance/integrated_journey/README.md`](../packaging/acceptance/integrated_journey/README.md);
 it does not block a release. The `integrated-journey` workflow runs the Linux journey nightly in CI. That run is a progress signal;
 the hand-run evidence is what qualifies a candidate.

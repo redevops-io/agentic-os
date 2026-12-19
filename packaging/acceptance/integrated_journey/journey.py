@@ -30,8 +30,12 @@ What it does, in order (each a step with its own pass/fail, duration and evidenc
   cleanup              the suite's containers and volumes (this run's project only) and the model server are gone
 
 A step that cannot run because one it needs failed is recorded as failed with ``blocked_by``; nothing is ever recorded as passed
-without having run. The process exits 0 only when every step passed. Evidence is under <out>: journey.json (the summary),
-tested.json (the installer and sidecar hashes, for gate_retention.py), screens/, model/calls.jsonl, logs.
+without having run. The verdict is PASS only when every step passed AND the run can qualify: a run on a suite it did not start itself
+through the public bootstrap (--suite-manifest, --suite-cmd), on the builtin model server, or from a checkout whose tracked files differ
+from its commit is a development run, verdict REHEARSAL (exit 3), never PASS. The process exits 0 only on PASS. Evidence is under <out>:
+journey.json (the summary, with the sha256 of every other evidence file), tested.json (the installer and sidecar hashes, for
+gate_retention.py), screens/, model/calls.jsonl, logs. Nothing secret is ever under <out>: the suite's keys, the agent's token and the
+app's scratch home are in a private folder outside it that cleanup removes.
 """
 from __future__ import annotations
 
@@ -40,6 +44,7 @@ import json
 import os
 import platform as _platform
 import re
+import hashlib
 import secrets
 import shutil
 import sys
@@ -56,6 +61,7 @@ import mcp_stdio  # noqa: E402
 import model_server  # noqa: E402
 import platforms  # noqa: E402
 import suite as suite_mod  # noqa: E402
+from ui import UiError  # noqa: E402 - no browser at import: playwright is loaded only when the UI starts
 
 SCHEMA = "redevops.integrated-journey/1"
 TEMPLATES = json.loads((HERE / "templates.json").read_text(encoding="utf-8"))["templates"]
@@ -65,39 +71,39 @@ SETTLE_S = 15
 
 
 def step_table() -> List[Dict[str, Any]]:
-    """Every step of the journey: id, what it proves, which workstream's work it exercises, what it needs."""
+    """Every step of the journey: id, what it proves, what it needs."""
     rows = [
-        {"id": "install", "proves": "the product build is installed from its installer", "workstream": "F", "needs": []},
-        {"id": "first-start", "proves": "the installed app starts as its launcher starts it and the UI opens a session", "workstream": "F", "needs": ["install"]},
-        {"id": "suite-up", "proves": "the public bootstrap starts the community suite (workflows profile) with no private image", "workstream": "A", "needs": []},
-        {"id": "suite-tenant", "proves": "each core answers its authenticated API and holds the synthetic tenant", "workstream": "A", "needs": ["suite-up"]},
-        {"id": "model-server", "proves": "a real OpenAI-compatible model server answers on loopback", "workstream": "F", "needs": []},
-        {"id": "model-connect-ui", "proves": "a generic OpenAI-compatible endpoint is connected through the UI and its test reaches the server", "workstream": "B", "needs": ["first-start", "model-server"]},
-        {"id": "model-answers", "proves": "Sidekick's answer used a completion the connected model really returned", "workstream": "B", "needs": ["first-start", "model-server"]},
-        {"id": "model-reaches-suite", "proves": "the chosen model is what the installation hands its other readers", "workstream": "B", "needs": ["first-start", "model-server"]},
-        {"id": "apps-connect", "proves": "Twenty, ERPNext, Chatwoot, Lago and Listmonk are connected and verified in Connections > Apps", "workstream": "B", "needs": ["first-start", "suite-up"]},
-        {"id": "agent-mcp", "proves": "an agent connected in the UI reaches the app through the built-in MCP helper", "workstream": "C", "needs": ["first-start"]},
+        {"id": "install", "proves": "the product build is installed from its installer", "needs": []},
+        {"id": "first-start", "proves": "the installed app starts as its launcher starts it and the UI opens a session", "needs": ["install"]},
+        {"id": "suite-up", "proves": "the public bootstrap starts the community suite (workflows profile) with no private image", "needs": []},
+        {"id": "suite-tenant", "proves": "each core answers its authenticated API and holds the synthetic tenant", "needs": ["suite-up"]},
+        {"id": "model-server", "proves": "a real OpenAI-compatible model server answers on loopback", "needs": []},
+        {"id": "model-connect-ui", "proves": "a generic OpenAI-compatible endpoint is connected through the UI and its test reaches the server", "needs": ["first-start", "model-server"]},
+        {"id": "model-answers", "proves": "Sidekick's answer used a completion the connected model really returned", "needs": ["first-start", "model-server"]},
+        {"id": "model-reaches-suite", "proves": "the chosen model is what the installation hands its other readers", "needs": ["first-start", "model-server"]},
+        {"id": "apps-connect", "proves": "Twenty, ERPNext, Chatwoot, Lago and Listmonk are connected and verified in Connections > Apps", "needs": ["first-start", "suite-up"]},
+        {"id": "agent-mcp", "proves": "an agent connected in the UI reaches the app through the built-in MCP helper", "needs": ["first-start"]},
     ]
     for t in TEMPLATES:
         tid = t["id"]
         if t.get("scope") == "team":                      # owner decision 2026-12-18: team deployments only (team_journey.py qualifies it)
             rows.append({"id": f"{tid}-team-only", "proves": f"{t['title']}: shown as needing a second approver, available on team deployments, "
-                         "and cannot be run here (no Run button; the API refuses a launch)", "workstream": "D", "needs": ["first-start"], "template": tid})
+                         "and cannot be run here (no Run button; the API refuses a launch)", "needs": ["first-start"], "template": tid})
             continue
         rows += [
-            {"id": f"{tid}-launch", "proves": f"{t['title']}: launched from the UI for its seeded record, an approval waits, no effect yet in the real apps", "workstream": "D", "needs": ["apps-connect"], "template": tid},
-            {"id": f"{tid}-refuse", "proves": f"{t['title']}: that run, refused in the UI, changes nothing in the real apps", "workstream": "D", "needs": [f"{tid}-launch"], "template": tid},
-            {"id": f"{tid}-approve", "proves": f"{t['title']}: launched again and approved in the UI, every effect read back from the real apps exactly once", "workstream": "D", "needs": [f"{tid}-launch"], "template": tid},
-            {"id": f"{tid}-repeat", "proves": f"{t['title']}: launching it again sends nothing a second time", "workstream": "D", "needs": [f"{tid}-approve"], "template": tid},
+            {"id": f"{tid}-launch", "proves": f"{t['title']}: launched from the UI for its seeded record, an approval waits, no effect yet in the real apps", "needs": ["apps-connect"], "template": tid},
+            {"id": f"{tid}-refuse", "proves": f"{t['title']}: that run, refused in the UI, changes nothing in the real apps", "needs": [f"{tid}-launch"], "template": tid},
+            {"id": f"{tid}-approve", "proves": f"{t['title']}: launched again and approved in the UI, every effect read back from the real apps exactly once", "needs": [f"{tid}-launch"], "template": tid},
+            {"id": f"{tid}-repeat", "proves": f"{t['title']}: launching it again sends nothing a second time", "needs": [f"{tid}-approve"], "template": tid},
         ]
     rows += [
-        {"id": "restart", "proves": "after a restart the model, app connections, agent and decided approvals are still there", "workstream": "B", "needs": ["first-start"]},
-        {"id": "credentials-round-trip", "proves": "a model key and an app key saved in the app's credential store are read back and used after a restart", "workstream": "B", "needs": ["apps-connect", "model-server"]},
-        {"id": "credentials-other-key", "proves": "started with a different store key (an OS store that lost or replaced its item), the app fails closed with clear words, and the saved keys are not lost: with the right key they work again", "workstream": "B", "needs": ["credentials-round-trip"]},
-        {"id": "credentials-no-key", "proves": "started with no store key (OS store locked or denied), the app fails closed with clear words, saves nothing, and the saved keys work again once the key is back", "workstream": "B", "needs": ["credentials-round-trip"]},
-        {"id": "os-store", "proves": "the installed launcher keeps its store key in the OS store (Keychain, Secret Service, key file, Credential Manager) and the round trip holds through it, including a locked or denied store", "workstream": "B", "needs": ["install"]},
-        {"id": "uninstall", "proves": "the app is removed and nothing it started is left running", "workstream": "F", "needs": ["install"]},
-        {"id": "cleanup", "proves": "this run's suite project and model server are gone", "workstream": "F", "needs": []},
+        {"id": "restart", "proves": "after a restart the model, app connections, agent and decided approvals are still there", "needs": ["first-start"]},
+        {"id": "credentials-round-trip", "proves": "a model key and an app key saved in the app's credential store are read back and used after a restart", "needs": ["apps-connect", "model-server"]},
+        {"id": "credentials-other-key", "proves": "started with a different store key (an OS store that lost or replaced its item), the app fails closed with clear words, and the saved keys are not lost: with the right key they work again", "needs": ["credentials-round-trip"]},
+        {"id": "credentials-no-key", "proves": "started with no store key (OS store locked or denied), the app fails closed with clear words, saves nothing, and the saved keys work again once the key is back", "needs": ["credentials-round-trip"]},
+        {"id": "os-store", "proves": "the installed launcher keeps its store key in the OS store (Keychain, Secret Service, key file, Credential Manager) and the round trip holds through it, including a locked or denied store", "needs": ["install"]},
+        {"id": "uninstall", "proves": "the app is removed and nothing it started is left running", "needs": ["install"]},
+        {"id": "cleanup", "proves": "this run's suite project and model server are gone", "needs": []},
     ]
     return rows
 
@@ -117,10 +123,32 @@ class Journey:
         self.order = [r["id"] for r in step_table()]
         self.ctx: Dict[str, Any] = {}
         self.t0 = time.time()
+        self._private: Optional[Path] = None
         self.doc: Dict[str, Any] = {
             "schema": SCHEMA, "platform": a.platform, "variant": platforms.variant_of(a.platform), "host": f"{_platform.system()} {_platform.machine()}",
-            "repo_commit": _git(self.repo, "rev-parse", "HEAD"), "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "installer": {}, "model_server": {},
-            "suite": {}, "notes": []}
+            **repo_identity(self.repo), "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "installer": {}, "model_server": {},
+            "suite": {}, "notes": [], "qualifying": True, "non_qualifying": []}
+        self._judge_checkout()
+
+    @property
+    def private(self) -> Path:
+        """A 0700 folder outside the evidence for what must never be evidence (the suite's keys, the agent's token, the app's scratch
+        home); cleanup removes it."""
+        if self._private is None:
+            self._private = suite_mod.private_dir("isuite-private-")
+        return self._private
+
+    def non_qualifying(self, why: str) -> None:
+        """This run can at best be a development run (verdict REHEARSAL), whatever its steps do."""
+        self.doc["qualifying"] = False
+        if why not in self.doc["non_qualifying"]:
+            self.doc["non_qualifying"].append(why)
+
+    def _judge_checkout(self) -> None:
+        if not re.fullmatch(r"[0-9a-f]{40}", str(self.doc.get("repo_commit") or "")):
+            self.non_qualifying("the commit of the checkout that ran is not known")
+        elif self.doc.get("repo_dirty") is not False:
+            self.non_qualifying("the checkout that ran has tracked changes not in its commit (or they cannot be checked)")
 
     # ── bookkeeping ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
     def rel(self, p: Any) -> Any:
@@ -139,14 +167,12 @@ class Journey:
         steps = [self.steps[i] for i in self.order]
         passed = sum(1 for s in steps if s["status"] == "pass")
         failed = [s["id"] for s in steps if s["status"] == "fail"]
-        by_ws: Dict[str, List[str]] = {}
-        for s in steps:
-            if s["status"] == "fail" and not s.get("blocked_by"):
-                by_ws.setdefault(s["workstream"], []).append(s["id"])
+        first = [s["id"] for s in steps if s["status"] == "fail" and not s.get("blocked_by")]
+        verdict = "FAIL" if passed != len(steps) else "PASS" if self.doc.get("qualifying") is True else "REHEARSAL"
         self.doc.update({"steps": [self._clean(s) for s in steps], "seconds": round(time.time() - self.t0, 1),
                          "summary": {"total": len(steps), "passed": passed, "failed": len(failed), "not_run": sum(1 for s in steps if s["status"] == "not-run"),
-                                     "first_failures_by_workstream": by_ws},
-                         "verdict": "PASS" if passed == len(steps) else "FAIL"})
+                                     "first_failures": first},
+                         "verdict": verdict})
         tmp = self.out / "journey.json.tmp"
         tmp.write_text(json.dumps(self.doc, indent=1) + "\n", encoding="utf-8")
         tmp.replace(self.out / "journey.json")
@@ -178,7 +204,7 @@ class Journey:
             ui = self.ctx["ui"]
             try:
                 s.setdefault("evidence", {})["failure_screen"] = ui.shot(f"FAILED {sid}")
-                s["evidence"]["failure_url"] = ui.page.url
+                s["evidence"]["failure_url"] = re.sub(r"#lc=[^&\s]*", "#lc=<redacted>", ui.page.url)
                 s["evidence"]["failure_text"] = re.sub(r"\s+", " ", ui.page.inner_text("body"))[:700]
             except Exception:  # noqa: BLE001 - the failure is recorded either way
                 pass
@@ -192,14 +218,16 @@ class Journey:
         inst = platforms.install(self.a.platform, self.a.installer, self.out / "install", self.repo)
         self.ctx["inst"] = inst
         self.doc["installer"] = {"name": inst.installer.name, "sha256": inst.installer_sha256, "sidecar_sha256": inst.sidecar_sha256, **inst.facts}
+        self.doc["installer_sha256"] = inst.installer_sha256           # what tested.json names (gate bind_sha256)
         (self.out / "tested.json").write_text(json.dumps({"artifact": inst.installer.name, "sha256": inst.installer_sha256,
-                                                          "installer_sha256": inst.installer_sha256, "sidecar_sha256": inst.sidecar_sha256}, indent=1) + "\n")
+                                                          "installer_sha256": inst.installer_sha256, "sidecar_sha256": inst.sidecar_sha256,
+                                                          "repo_commit": self.doc.get("repo_commit"), "repo_dirty": self.doc.get("repo_dirty")}, indent=1) + "\n")
         return f"installed {inst.installer.name} (sha256 {inst.installer_sha256[:12]}); sidecar {inst.sidecar_sha256[:12]}", inst.facts
 
     def _start_app(self, label: str, key_mode: str = "same"):
         inst = self.ctx["inst"]
         ports = self.ctx.setdefault("agent_ports", platforms.free_ports(3))
-        run = platforms.start(inst, self.out / "home", self.out / f"sidecar-{label}.log", ports, extra_env=self.ctx.get("operator_env"),
+        run = platforms.start(inst, self.private / "home", self.out / f"sidecar-{label}.log", ports, extra_env=self.ctx.get("operator_env"),
                               key_mode=key_mode)
         self.ctx["run"] = run
         return run
@@ -219,6 +247,8 @@ class Journey:
 
     def s_suite_up(self):
         if self.a.suite_manifest:
+            self.non_qualifying("--suite-manifest: the suite was not started by this run through the public bootstrap")
+            self.doc["suite"] = {"bootstrap": None, "given_manifest": True, "given_command": False}
             m = json.loads(Path(self.a.suite_manifest).read_text(encoding="utf-8"))
             if m.get("schema") == "aos.suite-manifest/v1":
                 m = suite_mod.from_suite_manifest(m, Path(self.repo) / "deploy" / "apps" / "bootstrap" / "tenant.json")
@@ -226,22 +256,29 @@ class Journey:
             if bad:
                 raise StepFailed("the given suite manifest is incomplete: " + "; ".join(bad))
             self.ctx["manifest"] = m
-            self.doc["suite"] = {"given_manifest": True, "cores": sorted((m.get("apps") or {}).keys())}
-            return "using the suite named by --suite-manifest (started and owned by someone else; not torn down by this run)", {}
+            self.doc["suite"]["cores"] = sorted((m.get("apps") or {}).keys())
+            return "using the suite named by --suite-manifest (started and owned by someone else; not torn down by this run; a development run)", {}
+        if self.a.suite_cmd:
+            self.non_qualifying("--suite-cmd: the suite was started by a given command, not the public bootstrap")
         env = platforms.base_env(Path.home())
         env["HOME"] = os.environ.get("HOME", env["HOME"])
+        env = suite_mod.scratch_docker_env(env, self.private)        # no registry login and no credential helper: every image is public
         docker = suite_mod.docker_available(env)
-        project = f"isuite-f-{int(time.time()) % 100000}"
-        base = 41000 + (int(time.time()) % 200) * 50
-        s = suite_mod.Suite(self.repo, self.out, project, base, self.a.suite_cmd, env=env, build=self.a.suite_build)
+        project = suite_mod.new_project("isuite-f")
+        base = 41000 + secrets.randbelow(200) * 50
+        s = suite_mod.Suite(self.repo, self.out, project, base, self.a.suite_cmd, env=env, build=self.a.suite_build, state=self.private / "suite-state")
         self.ctx["suite"] = s
+        self.doc["suite"] = {"project": project, "docker": docker, "given_manifest": False, "given_command": bool(self.a.suite_cmd)}
         try:
             facts = s.up(timeout=self.a.suite_timeout)
         except suite_mod.SuiteError as e:
-            self.doc["suite"] = {"project": project, "docker": docker, **e.facts}
+            self.doc["suite"].update(e.facts)
             raise StepFailed(str(e), e.facts) from None
         self.ctx["manifest"] = s.manifest
-        self.doc["suite"] = {"project": project, "docker": docker, **facts}
+        self.doc["suite"].update(facts)
+        self.doc["suite"]["given_command"] = bool(self.a.suite_cmd)
+        if facts.get("bootstrap") != suite_mod.PUBLIC_BOOTSTRAP:
+            self.non_qualifying(f"the suite was started by {facts.get('bootstrap')!r}, not {suite_mod.PUBLIC_BOOTSTRAP}")
         what = (f"{len(facts['core_status'])} cores ({', '.join(f'{k} {v}' for k, v in sorted(facts['core_status'].items()))})" if facts.get("core_status")
                 else f"{len(facts.get('services', []))} services")
         return f"{facts['bootstrap']} started {what} in {facts['bootstrap_seconds']} s", facts
@@ -271,20 +308,29 @@ class Journey:
         kind, path = pick_model(self.a)
         ep = model_server.ModelEndpoint(kind, path, self.out / "model", self.a.model_alias)
         self.ctx["model"] = ep
-        d = ep.describe()
+        # one direct completion, through the front, proves the server answers before the app is involved; it is a question only a
+        # language model answers right, so a server that is not one (an echo, a canned reply, the builtin server) is never taken for one
+        probe = ep.check_language_model()
+        d = {**ep.describe(), "language_check": probe}
         self.doc["model_server"] = d
         if kind == "builtin":
-            self.doc["notes"].append("model: the builtin minimal OpenAI-compatible server (real HTTP, deterministic text, not a language model)")
-        # one direct completion, through the front, proves the server answers before the app is involved
-        import urllib.request  # noqa: PLC0415
-        req = urllib.request.Request(ep.url + "/chat/completions", method="POST", headers={"content-type": "application/json"},
-                                     data=json.dumps({"model": self.a.model_alias, "messages": [{"role": "user", "content": "Reply with one short sentence."}], "max_tokens": 24}).encode())
-        with urllib.request.urlopen(req, timeout=300) as r:
-            assert r.status == 200
+            self.non_qualifying("model: the builtin minimal OpenAI-compatible server (real HTTP, deterministic text, not a language model)")
+            d.pop("language_check", None)
+            import urllib.request  # noqa: PLC0415
+            req = urllib.request.Request(ep.url + "/chat/completions", method="POST", headers={"content-type": "application/json"},
+                                         data=json.dumps({"model": self.a.model_alias, "messages": [{"role": "user", "content": "Reply with one short sentence."}], "max_tokens": 24}).encode())
+            with urllib.request.urlopen(req, timeout=300) as r:
+                if r.status != 200:
+                    raise StepFailed(f"the builtin server answered {r.status}", d)
+        elif not d["is_language_model"]:
+            raise StepFailed(f"the {kind} server at {ep.url} did not answer as a language model (a question with one right answer: "
+                             f"status {probe.get('status')}, {probe.get('answer_chars', 0)} characters, right answer: no)", d)
         got = model_server.answered(ep.calls_now())
         if not got:
             raise StepFailed("the model server answered no completion", d)
-        return f"{kind} ({d['served_model_name']}) answers at {ep.url} as '{self.a.model_alias}'; a direct completion returned {got[-1]['completion_tokens']} tokens", d
+        return (f"{kind} ({d['served_model_name']}) answers at {ep.url} as '{self.a.model_alias}'"
+                + ("; it answered a factual question right" if d["is_language_model"] else "; not a language model (development run)")
+                + f"; {got[-1]['completion_tokens']} tokens"), d
 
     def s_model_connect_ui(self):
         ui, ep = self.ctx["ui"], self.ctx["model"]
@@ -386,7 +432,7 @@ class Journey:
 
     def s_agent_mcp(self):
         ui, run = self.ctx["ui"], self.ctx["run"]
-        secret = self.out / ".agent-connect.json"
+        secret = self.private / "agent-connect.json"                  # the agent's token: never in the evidence
         r = ui.connect_agent("Journey agent", secret)
         self.ctx["agent"] = {"id": r["agent_id"], "secret": secret}
         ev = {**r, "mcp": self._mcp(secret, run)}
@@ -423,6 +469,24 @@ class Journey:
 
     def _snap(self, tpl) -> Dict[str, Any]:
         return cores.snapshot(self._effects(tpl), self.ctx["cores"], self.ctx["manifest"])
+
+    @staticmethod
+    def _unread(before: Dict[str, Any], after: Dict[str, Any]) -> Dict[str, Any]:
+        """The probes that were not read as a count before or after: a read that failed is never "unchanged"."""
+        return {k: (before.get(k), after.get(k)) for k in sorted(set(before) | set(after))
+                if not isinstance(before.get(k), int) or not isinstance(after.get(k), int)}
+
+    def _must_be_unchanged(self, tpl, before: Dict[str, Any], after: Dict[str, Any], what: str, ev: Dict[str, Any]) -> Dict[str, Any]:
+        """Every probe read as a count both times, and none changed; otherwise the step fails."""
+        bad = self._unread(before, after)
+        if bad:
+            raise StepFailed(f"{what}: the real apps could not be read, so it is not known that nothing changed: "
+                             + "; ".join(f"{k}: {str(b)[:80]} -> {str(a)[:80]}" for k, (b, a) in bad.items()), {**ev, "unread": bad})
+        d = self._deltas(tpl, before, after)
+        changed = {k: v for k, v in d.items() if v != 0}
+        if changed:
+            raise StepFailed(f"{what}: {changed}", {**ev, "deltas": d})
+        return d
 
     def _deltas(self, tpl, before, after) -> Dict[str, Any]:
         out = {}
@@ -507,17 +571,17 @@ class Journey:
             raise StepFailed(f"launched from {r['where']}, but no approval waited within 180 s", r)
         time.sleep(SETTLE_S)
         mid = self._snap(tpl)
-        d = self._deltas(tpl, before, mid)
-        changed = {k: v for k, v in d.items() if v}
         self.ctx[f"{tpl['id']}:launch"] = {"before": before, "known": r["known"]}
-        if changed:
-            raise StepFailed(f"the real apps changed BEFORE approval: {changed}", {**r, "before": before, "waiting": mid})
+        self._must_be_unchanged(tpl, before, mid, "the real apps changed BEFORE approval", {**r, "before": before, "waiting": mid})
         return f"launched from {r['where']} ('{r['button']}'); approval {r['approval']} waits; nothing changed in the real apps", {**r, "before": before}
 
     def s_tpl_approve(self, tpl):
         """A new run for the same record (the refusal freed it), approved: every effect lands exactly once."""
         ui = self.ctx["ui"]
         before = self._snap(tpl)
+        errs = {k: v for k, v in before.items() if not isinstance(v, int)}
+        if errs:
+            raise StepFailed("the effects cannot be read from the real apps: " + "; ".join(f"{k}: {v}" for k, v in errs.items()), {"before": before})
         st = {**self._launch_and_wait(tpl), "before": before}
         if not st.get("approval"):
             raise StepFailed("launched again after the refusal, but no approval waited within 180 s", st)
@@ -546,29 +610,48 @@ class Journey:
         st = self.ctx[f"{tpl['id']}:launch"]
         dec = ui.decide(tpl["match"], "reject", st["known"])
         time.sleep(SETTLE_S + 15)
-        d = self._deltas(tpl, st["before"], self._snap(tpl))
-        changed = {k: v for k, v in d.items() if v}
-        ev = {**dec, "deltas": d}
-        if changed:
-            raise StepFailed(f"a refused run changed the real apps: {changed}", ev)
-        return "refused in the UI; nothing changed in the real apps", ev
+        d = self._must_be_unchanged(tpl, st["before"], self._snap(tpl), "a refused run changed the real apps", dict(dec))
+        return f"refused in the UI (registered: {dec.get('registered_state')}); nothing changed in the real apps", {**dec, "deltas": d}
+
+    #: what the UI says when it does not offer the same launch again (ui.launch_template): the only failure that counts as "not offered"
+    NOT_OFFERED = re.compile(r"does not offer the seeded record|does not allow a launch", re.I)
+
+    def _not_offered_again(self, tpl, e: Exception) -> Dict[str, Any]:
+        """A repeated launch the UI refused: only the UI's own "not offered" words count, and the API must agree (the preview for the
+        seeded record does not allow a launch, or the record is no longer a candidate). Anything else re-raises."""
+        if not isinstance(e, UiError) or not self.NOT_OFFERED.search(str(e)):
+            raise e
+        ui = self.ctx["ui"]
+        kid = tpl.get("kernel_id") or tpl["id"]
+        subject = cores.resolve(tpl["subject"], self.ctx["manifest"]) if tpl.get("subject") else ""
+        pv = ui.api("POST", f"/api/workflows/templates/{kid}/preview", {"subject_id": str(subject)})
+        can = (pv["json"] or {}).get("can_launch") if isinstance(pv["json"], dict) else None
+        cands = ui.api("GET", f"/api/workflows/templates/{kid}/candidates")
+        listed = ({str(c.get("id")) for c in (cands["json"] or {}).get("candidates") or [] if isinstance(c, dict)}
+                  if cands["status"] == 200 and isinstance(cands["json"], dict) else None)
+        api = {"preview_status": pv["status"], "can_launch": can, "candidates_status": cands["status"],
+               "subject_is_candidate": None if listed is None else str(subject) in listed}
+        if not ((pv["status"] == 200 and can is False) or (listed is not None and str(subject) not in listed)):
+            raise StepFailed(f"the UI did not offer the launch again ({str(e)[:200]}), but the API does not say it is refused for this "
+                             f"record ({api})", {"refused_launch": str(e)[:300], "api": api})
+        return {"refused_launch": str(e)[:300], "api": api, "approval": None}
 
     def s_tpl_repeat(self, tpl):
         ui = self.ctx["ui"]
         before = self._snap(tpl)
+        errs = {k: v for k, v in before.items() if not isinstance(v, int)}
+        if errs:
+            raise StepFailed("the effects cannot be read from the real apps: " + "; ".join(f"{k}: {v}" for k, v in errs.items()), {"before": before})
+        known = [str(w.get("id")) for w in ui.waiting_approvals()]      # outside the try: a failure to read approvals is a failure
         try:
             r = self._launch_and_wait(tpl)
-        except Exception as e:  # noqa: BLE001 - a launch the UI refuses as already done is a pass, if it changed nothing
-            r = {"refused_launch": str(e)[:300], "approval": None}
+        except UiError as e:
+            r = self._not_offered_again(tpl, e)
         if r.get("approval"):
-            r["decision"] = ui.decide(tpl["match"], "approve", r["known"])
+            r["decision"] = ui.decide(tpl["match"], "approve", r.get("known") or known)
         time.sleep(SETTLE_S + 15)
-        d = self._deltas(tpl, before, self._snap(tpl))
-        changed = {k: v for k, v in d.items() if v}
-        ev = {**r, "deltas": d}
-        if changed:
-            raise StepFailed(f"the same launch, repeated, changed the real apps again: {changed}", ev)
-        return ("repeated launch " + ("approved, " if r.get("approval") else "not offered again, ") + "nothing sent a second time"), ev
+        d = self._must_be_unchanged(tpl, before, self._snap(tpl), "the same launch, repeated, changed the real apps again", dict(r))
+        return ("repeated launch " + ("approved, " if r.get("approval") else "not offered again (the API agrees), ") + "nothing sent a second time"), {**r, "deltas": d}
 
     def s_restart(self):
         ui, run = self.ctx["ui"], self.ctx["run"]
@@ -620,7 +703,7 @@ class Journey:
             raise StepFailed(f"restarted in {run2.started_s} s; kept: {', '.join(kept) or 'nothing checked'}; " + "; ".join(bad), ev)
         return f"stopped ({stopped.get('stopped_by')}), started again in {run2.started_s} s; kept: {', '.join(kept)}; {said}", ev
 
-    # ── the credential store (#1187 review F1/F4) ──────────────────────────────────────────────────────────────────────────────
+    # ── the credential store ───────────────────────────────────────────────────────────────────────────────────────────────────
     MODEL_KEY_ALIAS = "journey-keyed"
 
     def _restart_with(self, label: str, key_mode: str):
@@ -678,10 +761,21 @@ class Journey:
         self.ctx["credentials_ok"] = True
         return f"a model key and the {provider} key were saved, the app restarted, and both were read back and used (the model server got the same key; {provider} accepted its key)", ev
 
+    #: the sidecar's own words for each way the store key can be wrong (agentic_os/desktop_credentials.py KEY_MISMATCH and UNAVAILABLE;
+    #: tests/test_integrated_journey.py holds them to those texts): the person must be told exactly this, not just any word about keys
+    STORE_WORDS = {"other": "locked with a different key", "none": "credential store is not open"}
+
+    def _alive(self) -> Dict[str, Any]:
+        """The sidecar is running and answering: a refusal from a sidecar that crashed is not "failing closed"."""
+        run, ui = self.ctx["run"], self.ctx["ui"]
+        st = ui.api("GET", "/api/desktop")["status"]
+        return {"running": run.alive(), "desktop_status": st, "ok": run.alive() and st == 200}
+
     def _fail_closed_then_recover(self, label: str, key_mode: str, what: str):
         ui, ep = self.ctx["ui"], self.ctx["model"]
         provider = self.ctx["app_key_provider"]
         self._restart_with(f"credentials-{label}", key_mode)
+        alive_before = self._alive()
         eg = ui.api("GET", "/api/model-egress")["json"] or {}
         creds = eg.get("credentials") if isinstance(eg, dict) else None
         during = {"credentials": creds, "model": self._model_key_used(), "app": self._app_check(provider)}
@@ -689,28 +783,34 @@ class Journey:
         r = ui.api("POST", "/api/model-egress", {"url": ep.url, "model": self.MODEL_KEY_ALIAS + "-2", "categories": ["question"],
                                                  "key": "jk-" + secrets.token_urlsafe(24), "note": "must be refused"})
         during["new_key_saved"] = r["status"] == 200
-        during["new_key_answer"] = str((r["json"] or {}).get("detail") if isinstance(r["json"], dict) else "")[:300]
+        during["new_key_status"] = r["status"]
+        during["new_key_answer"] = " ".join(_strings(r["json"]))[:600]
         if r["status"] == 200 and isinstance(r["json"], dict) and (r["json"].get("authorization") or {}).get("id"):
             ui.api("DELETE", f"/api/model-egress/{r['json']['authorization']['id']}")
+        alive_after = self._alive()
+        during["alive"] = [alive_before, alive_after]
         self._restart_with(f"credentials-{label}-back", "same")
         back = {"model": self._model_key_used(), "app": self._app_check(provider)}
         ev = {"during": during, "back": back}
         bad = []
+        if not (alive_before["ok"] and alive_after["ok"]):
+            bad.append(f"with {what} the sidecar was not running and answering ({alive_before}, {alive_after}): a crash is not failing closed")
         if during["model"]["right_key"]:
             bad.append(f"with {what} the saved model key was still sent")
         if during["app"]["status"] == 200 and during["app"]["health"] == "ok":
             bad.append(f"with {what} the saved {provider} key still checked out")
-        words = " ".join(str(x) for x in (during["model"]["said"], during["app"]["detail"], during["app"]["verified"], during["new_key_answer"],
-                                          json.dumps(creds or {}))).lower()
-        if not re.search(r"store|key|keychain|credential", words):
-            bad.append(f"with {what} nothing told the person why their keys cannot be used")
-        if during["new_key_saved"]:
-            bad.append(f"with {what} the app saved a new key anyway")
+        want = self.STORE_WORDS[key_mode]
+        told = " ".join([during["new_key_answer"], *_strings(creds)]).lower()       # the values the screen shows, never the field names
+        if want not in told:
+            bad.append(f"with {what} the person was not told why their keys cannot be used (the app's words for it, '{want} ...', "
+                       "are not in the refusal or the store's state)")
+        if during["new_key_saved"] or during["new_key_status"] < 400:
+            bad.append(f"with {what} the app saved a new key anyway ({during['new_key_status']})")
         if not back["model"]["right_key"] or back["app"]["health"] != "ok":
             bad.append(f"with the right key back, the saved keys did not work again (orphaned): {back}")
         if bad:
             raise StepFailed("; ".join(bad), ev)
-        return f"with {what}: keys unusable and said so, no new key saved; with the right key back both work again", ev
+        return f"with {what}: keys unusable and the app said so ('{want} ...'), no new key saved; with the right key back both work again", ev
 
     def s_credentials_other_key(self):
         return self._fail_closed_then_recover("other", "other", "a different store key")
@@ -718,37 +818,93 @@ class Journey:
     def s_credentials_no_key(self):
         return self._fail_closed_then_recover("none", "none", "no store key")
 
-    #: B's REAL_STORE_CHECKS.md, by number, that each platform's gate needs (the KDE and KeePassXC checks 5 and 6 are recommended on Linux)
+    #: The launcher's half of the credential store, checked by hand with the real launcher and the OS store (each check is described in
+    #: OS_STORE_CHECK_TEXT and in README.md). The KDE and KeePassXC checks (5.x, 6.x) are recommended on Linux, not required.
     OS_STORE_CHECKS = {"macos-dmg": ["1.1", "1.2", "1.3", "1.4", "10.1"], "macos-store": ["2.1", "10.1"],
                        "linux-deb": ["4.1", "4.2", "4.3", "4.4", "7.1", "7.2", "9.1", "9.2", "10.1"],
                        "linux-snap": ["8.1", "8.2", "8.3", "9.1", "9.2", "10.1"],
                        "windows-msi": ["3.1", "3.2", "3.3", "3.4", "10.1"], "windows-nsis": ["3.1", "3.2", "3.3", "3.4", "10.1"]}
+    OS_STORE_CHECK_TEXT = {
+        "1.1": "DMG, fresh user: Start, save a key, quit: exactly one login-Keychain item for the credential store; the marker says macos-keychain",
+        "1.2": "DMG: started again, the key reads back with no prompt (or one answered Always Allow) and no second item appears",
+        "1.3": "DMG: five more starts: still one item, and the key still reads back",
+        "1.4": "DMG: a re-signed build of the same version reads the key back after at most one access prompt",
+        "2.1": "Store build on an install with keys from a previous build: the existing Keychain item is used, the marker says macos-keychain, no new item",
+        "3.1": "Windows: after the first save, one generic credential for the store in Credential Manager; the marker says windows-credential-manager",
+        "3.2": "Windows: started again, the key reads back",
+        "3.3": "Windows: two starts at once: one window stays, one credential exists, the key reads back",
+        "3.4": "Windows: the credential removed: the Model view says saved keys exist and nothing was changed; no new credential; the credentials folder unchanged",
+        "4.1": "GNOME: one Secret Service item in the login keyring with the app's attributes; the marker says secret-service; no key file",
+        "4.2": "GNOME, keyring locked: the unlock prompt appears, unlocking reads the key back, the launcher window stays responsive",
+        "4.3": "GNOME, prompt dismissed: the words say the keyring stayed locked and nothing is created; Start again and unlock reads the key back",
+        "4.4": "GNOME, two items with the same attributes: the words say the keyring holds 2 items; nothing is changed",
+        "7.1": "Linux over SSH with no session bus, keys saved: the keyring words; no key file is created; the marker is unchanged",
+        "7.2": "Linux over SSH with no session bus, fresh account: a key file (0600, in a 0700 folder), the marker says key-file, the key-file words are shown",
+        "8.1": "Strict snap with no password-manager connection: a key file in SNAP_USER_DATA (0600), the marker says key-file, the key reads back",
+        "8.2": "Strict snap: after snap refresh the key reads back",
+        "8.3": "Strict snap: with password-manager-service connected the key file is still used and no keyring item is made",
+        "9.1": "Linux, empty key file and no saved keys: it is replaced by a 32-byte key and the start works",
+        "9.2": "Linux, saved keys and a truncated key file: the words say it is empty and saved keys exist; nothing is changed",
+        "10.1": "Any OS, the OS item replaced by another key, with and without saved records: the mismatch words, a Save with a key refused, the key-check "
+                "file byte-identical, no new record; with the original item back the saved keys work",
+    }
+    OS_STORE_SCHEMA = "redevops.os-store-record/1"
 
     def s_os_store(self):
-        """The launcher's own half: the key in the OS store, B's REAL_STORE_CHECKS.md. It drives the real launcher window and the OS
-        store (Keychain Access, Seahorse, Credential Manager), so it is done on a scratch user or VM and recorded there; this step
-        judges that record: ``--os-store-record FILE`` = {"system": ..., "build": ..., "checks": {"1.1": {"pass": true,
-        "evidence": [paths]}, ...}}. It never opens an OS store itself, and never on a person's own account."""
+        """The launcher's own half: the key in the OS store. It drives the real launcher window and the OS store (Keychain Access,
+        Seahorse, Credential Manager), so it is done on a scratch user or VM and recorded there; this step judges that record:
+        ``--os-store-record FILE`` = {"schema": "redevops.os-store-record/1", "scratch_system": true, "system": "<what it ran on>",
+        "platform": "<this platform>", "installer_sha256": "<the sha256 of the installer this journey installed>", "checks": {"1.1":
+        {"pass": true, "evidence": ["<file beside the record>", ...]}, ...}}. Every evidence file must exist beside the record; the
+        record and each file are hashed into journey.json. It never opens an OS store itself, and never on a person's own account."""
         need = self.OS_STORE_CHECKS.get(self.a.platform, ["10.1"])
         if not self.a.os_store_record:
-            where = ("this is marked a scratch system (JOURNEY_OS_STORE_SCRATCH=1): do REAL_STORE_CHECKS.md here and pass the record "
+            where = ("this is marked a scratch system (JOURNEY_OS_STORE_SCRATCH=1): do the OS store checks here and pass the record "
                      "with --os-store-record" if os.environ.get("JOURNEY_OS_STORE_SCRATCH") == "1"
                      else "not run here: the OS credential store is checked only on a scratch user or VM, never a person's own account")
-            raise StepFailed(f"{where}; needed for {self.a.platform}: checks {', '.join(need)} of integrated-suite B/REAL_STORE_CHECKS.md")
-        rec = json.loads(Path(self.a.os_store_record).read_text(encoding="utf-8"))
-        checks = rec.get("checks") or {}
-        missing = [c for c in need if c not in checks]
-        failed = [c for c in need if c in checks and checks[c].get("pass") is not True]
-        no_ev = [c for c in need if c in checks and checks[c].get("pass") is True and not checks[c].get("evidence")]
-        ev = {"record": str(self.a.os_store_record), "system": rec.get("system"), "build": rec.get("build"), "needed": need,
-              "checks": {c: checks.get(c) for c in need}}
-        if not str(rec.get("system") or "").strip() or "scratch" not in str(rec.get("system")).lower() and "vm" not in str(rec.get("system")).lower():
-            raise StepFailed("the record does not say it was made on a scratch user or VM", ev)
-        bad = ([f"not recorded: {', '.join(missing)}"] if missing else []) + ([f"failed: {', '.join(failed)}"] if failed else []) + \
-              ([f"passed without evidence: {', '.join(no_ev)}"] if no_ev else [])
+            raise StepFailed(f"{where}; needed for {self.a.platform}: OS store checks {', '.join(need)} (README.md, The credential store)")
+        path = Path(self.a.os_store_record).resolve()
+        raw = path.read_bytes()
+        rec = json.loads(raw)
+        if not isinstance(rec, dict):
+            raise StepFailed("the OS store record is not a JSON object")
+        base = path.parent
+        checks = rec.get("checks") if isinstance(rec.get("checks"), dict) else {}
+        want_sha = (self.ctx.get("inst").installer_sha256 if self.ctx.get("inst") else "") or ""
+        ev: Dict[str, Any] = {"record_sha256": hashlib.sha256(raw).hexdigest(), "system": rec.get("system"), "needed": need,
+                              "checks": {c: checks.get(c) for c in need}, "evidence_sha256": {}}
+        bad = []
+        if rec.get("schema") != self.OS_STORE_SCHEMA:
+            bad.append(f"its schema is {rec.get('schema')!r}, not {self.OS_STORE_SCHEMA}")
+        if rec.get("scratch_system") is not True:
+            bad.append("it does not record scratch_system: true (made on a scratch user or VM)")
+        if not str(rec.get("system") or "").strip():
+            bad.append("it does not say what system it was made on")
+        if rec.get("platform") != self.a.platform:
+            bad.append(f"it is a record of {rec.get('platform')!r}, not {self.a.platform}")
+        if not want_sha or rec.get("installer_sha256") != want_sha:
+            bad.append(f"it names installer {str(rec.get('installer_sha256'))[:12]}; this journey installed {want_sha[:12] or 'nothing known'}")
+        missing = [c for c in need if not isinstance(checks.get(c), dict)]
+        failed = [c for c in need if isinstance(checks.get(c), dict) and checks[c].get("pass") is not True]
+        no_ev = []
+        for c in need:
+            files = checks.get(c, {}).get("evidence") if isinstance(checks.get(c), dict) else None
+            if not isinstance(files, list) or not files:
+                if c not in missing:
+                    no_ev.append(c)
+                continue
+            for f in files:
+                fp = (base / str(f)).resolve()
+                if not str(fp).startswith(str(base) + os.sep) or not fp.is_file():
+                    no_ev.append(f"{c} ({str(f)[:60]}: not a file beside the record)")
+                    continue
+                ev["evidence_sha256"][os.path.relpath(fp, base)] = platforms.sha256_file(fp)
+        bad += ([f"not recorded: {', '.join(missing)}"] if missing else []) + ([f"failed: {', '.join(failed)}"] if failed else []) + \
+               ([f"without evidence: {', '.join(no_ev)}"] if no_ev else [])
+        self.doc["os_store_record"] = {k: ev[k] for k in ("record_sha256", "evidence_sha256")}
         if bad:
-            raise StepFailed("REAL_STORE_CHECKS.md " + "; ".join(bad), ev)
-        return f"REAL_STORE_CHECKS.md {', '.join(need)} passed on {rec.get('system')} ({rec.get('build')})", ev
+            raise StepFailed("the OS store record: " + "; ".join(bad), ev)
+        return f"OS store checks {', '.join(need)} passed on {rec.get('system')} for this installer ({want_sha[:12]})", ev
 
     def s_uninstall(self):
         run = self.ctx.get("run")
@@ -759,6 +915,8 @@ class Journey:
         bad = []
         if r.get("app_left"):
             bad.append("the application is still on disk")
+        if r.get("scratch_container_left") is not False and self.a.platform == "macos-store":
+            bad.append("the Store copy's scratch container is still there (or was not checked)")
         if r.get("running_after_removal"):
             bad.append(f"processes from it still run: {r['running_after_removal']}")
         if r.get("remove_exit") not in (None, 0):
@@ -775,20 +933,30 @@ class Journey:
         if self.ctx.get("model"):
             self.ctx["model"].stop()
             ev["model_server"] = "stopped"
+        bad = []
         s = self.ctx.get("suite")
         if s is not None and not self.a.keep_suite:
-            ev["suite"] = s.down()
+            try:
+                ev["suite"] = s.down()
+            except Exception as e:  # noqa: BLE001 - the private folder is removed all the same, and the step fails
+                ev["suite"] = {"error": f"{type(e).__name__}: {e}"[:300]}
+                bad.append(f"the suite project {s.project} could not be removed: {type(e).__name__}")
         elif s is not None:
-            ev["suite"] = f"kept running (--keep-suite): docker compose -p {s.project} down -v removes it"
-        secret = self.out / ".agent-connect.json"
-        if secret.exists():
-            secret.unlink()
-        bad = []
-        if isinstance(ev.get("suite"), dict) and (ev["suite"].get("containers_left") or ev["suite"].get("volumes_left")):
-            bad.append(f"left behind: {ev['suite'].get('containers_left')} container(s), {ev['suite'].get('volumes_left')} volume(s)")
+            ev["suite"] = f"kept running (--keep-suite): suite.sh --project {s.project} reset --yes removes it"
+            bad.append(f"the suite project {s.project} was kept running (--keep-suite): this run did not clean up")
+        if isinstance(ev.get("suite"), dict) and (ev["suite"].get("containers_left") or ev["suite"].get("volumes_left") or ev["suite"].get("keys_file_removed") is False):
+            bad.append(f"left behind: {ev['suite'].get('containers_left')} container(s), {ev['suite'].get('volumes_left')} volume(s)"
+                       + ("; the suite's keys file" if ev["suite"].get("keys_file_removed") is False else ""))
+        if self._private is not None and not self.a.keep_suite:
+            shutil.rmtree(self._private, ignore_errors=True)
+            ev["private_folder_removed"] = not self._private.exists()
+            if self._private.exists():
+                bad.append(f"the private folder {self._private} (the agent's token, the app's scratch home) could not be removed")
+        elif self._private is not None:
+            ev["private_folder_kept"] = str(self._private)
         if bad:
             raise StepFailed("; ".join(bad), ev)
-        return "suite project, model server and the agent's connect answer removed", ev
+        return "suite project, model server, the agent's token and the app's scratch home removed", ev
 
     def _close_ui(self) -> None:
         ui = self.ctx.pop("ui", None)
@@ -832,9 +1000,54 @@ class Journey:
             self.run_step("cleanup", self.s_cleanup)
             self._close_ui()
             self.doc["finished"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            self.doc["evidence_sha256"] = evidence_hashes(self.out)
             self.write()
-        print(json.dumps(self.doc["summary"]), flush=True)
-        return 0 if self.doc["verdict"] == "PASS" else 1
+        print(json.dumps({**self.doc["summary"], "verdict": self.doc["verdict"], "non_qualifying": self.doc["non_qualifying"]}), flush=True)
+        return exit_code(self.doc["verdict"])
+
+
+def exit_code(verdict: str) -> int:
+    """0 only for PASS; 3 for a development run whose steps all passed (REHEARSAL: never a qualifying result); 1 otherwise."""
+    return {"PASS": 0, "REHEARSAL": 3}.get(verdict, 1)
+
+
+def evidence_hashes(out: Path) -> Dict[str, str]:
+    """The sha256 of every evidence file under <out> but journey.json itself (calls.jsonl, screenshots, logs, tested.json)."""
+    hashes: Dict[str, str] = {}
+    for p in sorted(out.rglob("*")):
+        if p.is_file() and not p.is_symlink() and p.name not in ("journey.json", "journey.json.tmp"):
+            hashes[p.relative_to(out).as_posix()] = platforms.sha256_file(p)
+    return hashes
+
+
+def _strings(v: Any) -> List[str]:
+    """The string values in a JSON value (never its keys)."""
+    if isinstance(v, str):
+        return [v]
+    if isinstance(v, dict):
+        return [x for y in v.values() for x in _strings(y)]
+    if isinstance(v, list):
+        return [x for y in v for x in _strings(y)]
+    return []
+
+
+def repo_identity(repo: Path) -> Dict[str, Any]:
+    """The commit of the checkout that runs, and whether its tracked files differ from it (uv.lock aside, as the release build does).
+    A copy that is not a git checkout (the Linux VM gets an archive) is told them by run_linux_lima.sh: JOURNEY_REPO_COMMIT and
+    JOURNEY_REPO_DIRTY (0 or 1), computed on the checkout the archive was made from."""
+    commit = _git(repo, "rev-parse", "HEAD")
+    if re.fullmatch(r"[0-9a-f]{40}", commit):
+        import subprocess  # noqa: PLC0415
+        try:
+            r = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=no", "--", ".", ":!uv.lock"],
+                               capture_output=True, text=True, timeout=60)
+            dirty: Optional[bool] = bool(r.stdout.strip()) if r.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired):
+            dirty = None
+        return {"repo_commit": commit, "repo_dirty": dirty, "repo_commit_from": "git"}
+    given, flag = os.environ.get("JOURNEY_REPO_COMMIT", ""), os.environ.get("JOURNEY_REPO_DIRTY", "")
+    return {"repo_commit": given if re.fullmatch(r"[0-9a-f]{40}", given) else "", "repo_dirty": {"0": False, "1": True}.get(flag),
+            "repo_commit_from": "JOURNEY_REPO_COMMIT (an archive of that commit)"}
 
 
 def _safe(fn):
@@ -902,12 +1115,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--model-server", choices=("auto", "mlx", "llama", "builtin", "url"), default="auto")
     ap.add_argument("--model-path", default="", help="mlx: a model directory already on disk; llama: a .gguf file already on disk; url: a loopback address of a model server already running")
     ap.add_argument("--model-alias", default="qwen2.5-0.5b-instruct", help="the model name the person types in the UI")
-    ap.add_argument("--suite-cmd", default="", help="the bootstrap command, if not the one deploy/apps provides ({project}, {state}, {profile} are filled in)")
-    ap.add_argument("--suite-manifest", default="", help="use a suite someone else started (its manifest); this run neither starts nor removes it")
+    ap.add_argument("--suite-cmd", default="", help="development only: the bootstrap command, if not the one deploy/apps provides ({project}, {state}, "
+                    "{profile} are filled in); the run cannot qualify (verdict REHEARSAL at best)")
+    ap.add_argument("--suite-manifest", default="", help="development only: use a suite someone else started (its manifest); this run neither starts nor "
+                    "removes it, and cannot qualify (verdict REHEARSAL at best)")
     ap.add_argument("--suite-timeout", type=int, default=3600)
-    ap.add_argument("--os-store-record", default="", help="the record of B's REAL_STORE_CHECKS.md made on a scratch user or VM (JSON), judged by os-store")
+    ap.add_argument("--os-store-record", default="", help="the record of the OS store checks made on a scratch user or VM (JSON, redevops.os-store-record/1), judged by os-store")
     ap.add_argument("--suite-build", action="store_true", help="build the suite images from this checkout (suite.sh --build) instead of pulling them")
-    ap.add_argument("--keep-suite", action="store_true", help="leave this run's suite project running at the end (the cleanup step then fails)")
+    ap.add_argument("--keep-suite", action="store_true", help="development only: leave this run's suite project (and the private folder with its keys) "
+                    "at the end; the cleanup step then fails")
     ap.add_argument("--browser", default="chromium", choices=("chromium", "webkit", "firefox"))
     ap.add_argument("--headed", action="store_true")
     ap.add_argument("--only", default="", help="comma-separated step ids to run (the others are recorded as not run); for debugging, never for a gate")

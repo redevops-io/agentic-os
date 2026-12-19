@@ -2,9 +2,12 @@
 
   macos-dmg     the desktop DMG: attached read-only, the app copied out (as a person drags it), the copy's sidecar started as the
                 launcher starts it. HOME is a scratch folder; the login Keychain is never used (null keyring backend).
-  macos-store   the assembled Mac App Store app: a copy under a SCRATCH bundle id (io.redevops.sandboxspike.*), ad hoc signed with the
-                Store entitlements by packaging/macos/sandbox_ui_check.py prepare(), started sandboxed with HOME = its scratch
-                container, exactly as LaunchServices starts a Store app. The real Store container is never touched.
+  macos-store   the assembled Mac App Store app (build-mas.sh --assemble-only: the .app whose tree digest is in APP-DIGEST.txt beside it,
+                the bytes owner-sign-upload-mas.sh signs and uploads): a copy under a SCRATCH bundle id of this run only
+                (io.redevops.sandboxspike.isuitef<random>), ad hoc signed with the Store entitlements by
+                packaging/macos/sandbox_ui_check.py prepare(), started sandboxed with HOME = its scratch container, as LaunchServices
+                starts a Store app. Every file of the copy that ran is compared with the given app: only the files listed in
+                STORE_COPY_CHANGES may differ, each for its stated reason. The real Store container is never touched.
   linux-deb     apt-get install of the .deb (in a VM or a CI runner: it needs root), /usr/bin/redevops-sidecar.
   linux-snap    snap install --dangerous of the .snap, the sidecar run inside the snap's strict confinement (snap run --shell).
   windows-msi   msiexec /i /qn; windows-nsis: the setup with /S. The installed redevops-sidecar.exe.
@@ -38,8 +41,21 @@ PLATFORMS = ("macos-dmg", "macos-store", "linux-deb", "linux-snap", "windows-msi
 VARIANT = {"macos-dmg": "macos-arm64 (dmg)", "macos-store": "macos-arm64 (Mac App Store)", "linux-deb": "linux-{arch} (deb)",
            "linux-snap": "linux-{arch} (snap)", "windows-msi": "windows-x64 (msi)", "windows-nsis": "windows-x64 (nsis exe)"}
 SCRATCH_PREFIX = "io.redevops.sandboxspike."
-STORE_BUNDLE_ID = SCRATCH_PREFIX + "isuitef"
+#: the Store copy's bundle id is this plus 8 random hex digits, new for every run: two runs never share (or delete) one container
+STORE_BUNDLE_PREFIX = SCRATCH_PREFIX + "isuitef"
+_STORE_ID_RE = re.compile(re.escape(STORE_BUNDLE_PREFIX) + r"[0-9a-f]{8}")
 LAUNCH_RE = re.compile(r"(https?://127\.0\.0\.1:\d+)/#lc=([A-Za-z0-9_-]+)")
+#: the one-time launch code never reaches a log or the evidence
+_LC_RE = re.compile(rb"#lc=[A-Za-z0-9_-]+")
+#: how the Store copy that runs may differ from the assembled app it was made from, and why (everything else must be byte-identical)
+STORE_COPY_CHANGES = {
+    "main-executable": "the launcher (Contents/MacOS/<CFBundleExecutable>) is replaced by the sandbox check host: no WebDriver exists for "
+                       "WKWebView, so the window is not driven; the host starts the sidecar as the launcher does",
+    "info-plist": "Contents/Info.plist: CFBundleIdentifier is the scratch id; every other key is unchanged",
+    "mcp-helper": "Contents/MacOS/rails-mcp: its embedded Info.plist names the scratch id (its sandbox needs it), and it is re-signed",
+    "signature": "a code signature file (_CodeSignature/, embedded.provisionprofile): ad hoc instead of the Store identity",
+    "re-signed": "a Mach-O file whose bytes, without its code signature, are identical: it was only re-signed ad hoc",
+}
 
 
 class PlatformError(RuntimeError):
@@ -64,6 +80,27 @@ def free_ports(n: int) -> List[int]:
     for s in socks:
         s.close()
     return out
+
+
+def account_home() -> Path:
+    """The home folder of the account this process runs as, from the account database: the system puts a Store app's container there
+    whatever HOME this process was given (the harness may run under a scratch HOME)."""
+    try:
+        import pwd  # noqa: PLC0415 - POSIX only; the Store build is macOS only
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError) as e:
+        raise PlatformError(f"the account's home folder cannot be found ({type(e).__name__}): the Store container cannot be located") from None
+
+
+def new_store_bundle_id() -> str:
+    return STORE_BUNDLE_PREFIX + secrets.token_hex(4)
+
+
+def store_container(bundle_id: str) -> Path:
+    """The container of a scratch Store copy of THIS harness, and of nothing else (never the real app's)."""
+    if not _STORE_ID_RE.fullmatch(bundle_id):
+        raise PlatformError(f"refusing bundle id {bundle_id!r}: only this harness's scratch ids ({STORE_BUNDLE_PREFIX}<8 hex>)")
+    return account_home() / "Library" / "Containers" / bundle_id
 
 
 def linux_arch() -> str:
@@ -132,7 +169,19 @@ class Running:
                 self.proc.kill()
                 out["exit_code"] = self.proc.wait(10)
             out["stopped_by"] = "terminated after the tether was closed"
+        redact_log(self.log)
         return out
+
+
+def redact_log(log: Path) -> None:
+    """Whatever the sidecar wrote to its log (stderr included) keeps no one-time launch code."""
+    try:
+        raw = log.read_bytes()
+    except OSError:
+        return
+    clean = _LC_RE.sub(b"#lc=<redacted>", raw)
+    if clean != raw:
+        log.write_bytes(clean)
 
 
 # ── install ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -170,23 +219,35 @@ def install(platform_: str, installer: Path, work: Path, repo: Path) -> Installe
                                 "version": _plist_version(app)})
     if platform_ == "macos-store":
         if not installer.is_dir() or installer.suffix != ".app":
-            raise PlatformError("the Store build is given as the assembled .app (packaging/macos/build-mas.sh output)")
+            raise PlatformError("the Store build is given as the assembled .app (packaging/macos/build-mas.sh --assemble-only output)")
         chk = _load(repo / "packaging" / "macos" / "sandbox_ui_check.py", "sandbox_ui_check")
         mb = getattr(chk, "mas_bundle", None)
-        if mb is not None and hasattr(mb, "tree_digest"):
-            isha = mb.tree_digest(installer)            # the identity mas_bundle.py digest gives the assembled app (APP-DIGEST)
+        if mb is None or not hasattr(mb, "tree_digest"):
+            raise PlatformError("packaging/macos/mas_bundle.py tree_digest is not available: the assembled app cannot be named")
+        isha = mb.tree_digest(installer)                # the identity mas_bundle.py digest gives the assembled app (APP-DIGEST)
+        facts: Dict[str, Any] = {"digest": "mas_bundle.tree_digest"}
+        facts.update(app_digest_binding(installer, isha))
         sw = work / "store"
         if sw.exists():
             raise PlatformError(f"{sw} exists: use a new --out")
         sw.mkdir(parents=True)
-        container = Path.home() / "Library" / "Containers" / STORE_BUNDLE_ID
+        bundle_id = new_store_bundle_id()
+        container = store_container(bundle_id)
         if container.exists():
-            # a previous run's scratch container: ONLY this scratch id, never the real app's
-            shutil.rmtree(container, ignore_errors=True)
-        exe = Path(chk.prepare(installer.resolve(), sw, STORE_BUNDLE_ID))
-        return Installed(platform_, installer, isha, [str(exe)], exe.parent / "redevops-sidecar", app_dir=exe.parents[2], store_home=container / "Data",
-                         facts={"bundle_id": STORE_BUNDLE_ID, "signed_copy": str(exe.parents[2]), "version": _plist_version(exe.parents[2]),
-                                "digest": "mas_bundle.tree_digest" if mb is not None else "file list sha256"})
+            raise PlatformError(f"the scratch container {container} already exists: refusing (it is not this run's)")
+        exe = Path(chk.prepare(installer.resolve(), sw, bundle_id))
+        signed = exe.parents[2]
+        listing = compare_store_copy(installer, signed)
+        (work / "store-files.json").write_text(json.dumps(listing, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        facts.update({"bundle_id": bundle_id, "container": str(container), "signed_copy": str(signed), "version": _plist_version(signed),
+                      "copy_vs_given": {k: listing[k] for k in ("files", "identical", "changed", "unexplained", "missing", "extra")},
+                      "store_files_sha256": sha256_file(work / "store-files.json")})
+        if listing["unexplained"] or listing["missing"] or listing["extra"]:
+            raise PlatformError("the Store copy that would run is not the given app with only the listed changes: "
+                                f"unexplained {listing['unexplained'][:5]}, missing {listing['missing'][:5]}, extra {listing['extra'][:5]}")
+        facts["copy_bound_to_given"] = True
+        return Installed(platform_, installer, isha, [str(exe)], exe.parent / "redevops-sidecar", app_dir=signed, store_home=container / "Data",
+                         facts=facts)
     if platform_ == "linux-deb":
         pkg = _run(["dpkg-deb", "-f", str(installer), "Package"], log).stdout.strip()
         r = _run(["sudo", "-n", "apt-get", "install", "-y", str(installer.resolve())], log, timeout=1800,
@@ -221,6 +282,144 @@ def install(platform_: str, installer: Path, work: Path, repo: Path) -> Installe
             raise PlatformError(f"expected one installed redevops-sidecar.exe, found {len(found)}")
         return Installed(platform_, installer, isha, [str(found[0])], found[0], app_dir=found[0].parent)
     raise PlatformError(f"unknown platform {platform_}")
+
+
+def app_digest_binding(app: Path, digest: str) -> Dict[str, Any]:
+    """build-mas.sh writes the assembled app's tree digest to APP-DIGEST.txt beside it, and owner-sign-upload-mas.sh signs and uploads
+    only an app with the digest it is given: the journey runs on the app whose digest is that file's, or it does not run."""
+    f = app.parent / "APP-DIGEST.txt"
+    if not f.is_file():
+        raise PlatformError(f"no APP-DIGEST.txt beside {app.name}: give the app as build-mas.sh assembled it (<out>/unsigned/<App>.app)")
+    named = f.read_text(encoding="utf-8").strip()
+    if named != digest:
+        raise PlatformError(f"{app.name}'s tree digest is {digest[:12]}, but APP-DIGEST.txt names {named[:12]}: not the build that is uploaded")
+    out: Dict[str, Any] = {"app_digest_file": "APP-DIGEST.txt", "app_digest_matches": True}
+    b = app.parent / "BUILD.txt"
+    if b.is_file():
+        out["build_txt_sha256"] = sha256_file(b)
+    return out
+
+
+# ── the Store copy, file by file ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+_LC_CODE_SIGNATURE, _LC_SEGMENT_64, _MH_MAGIC_64 = 0x1D, 0x19, 0xFEEDFACF
+
+
+def _thin_without_signature(b: bytes) -> bytes:
+    """A 64-bit Mach-O image with its code signature taken out: the bytes before the signature, with the fields signing changes (the
+    load command count and size, the LC_CODE_SIGNATURE command, __LINKEDIT's sizes) zeroed and trailing zero padding dropped."""
+    import struct  # noqa: PLC0415
+    if len(b) < 32 or struct.unpack_from("<I", b, 0)[0] != _MH_MAGIC_64:
+        raise ValueError("not a 64-bit little-endian Mach-O image")
+    ncmds, sizeofcmds = struct.unpack_from("<II", b, 16)
+    if 32 + sizeofcmds > len(b):
+        raise ValueError("load commands run past the end")
+    out = bytearray(b)
+    end = len(b)
+    off = 32
+    for _ in range(ncmds):
+        cmd, size = struct.unpack_from("<II", b, off)
+        if size < 8 or off + size > 32 + sizeofcmds:
+            raise ValueError("a load command runs past the load commands")
+        if cmd == _LC_CODE_SIGNATURE:
+            dataoff, datasize = struct.unpack_from("<II", b, off + 8)
+            if dataoff + datasize > len(b) or dataoff < 32 + sizeofcmds:
+                raise ValueError("the code signature is outside the image")
+            end = dataoff
+            out[off:off + size] = bytes(size)
+        elif cmd == _LC_SEGMENT_64 and b[off + 8:off + 24].rstrip(b"\0") == b"__LINKEDIT":
+            out[off + 32:off + 40] = bytes(8)              # vmsize
+            out[off + 48:off + 56] = bytes(8)              # filesize
+        off += size
+    out[16:24] = bytes(8)                                  # ncmds, sizeofcmds
+    return bytes(out[:end]).rstrip(b"\0")
+
+
+def macho_digest_without_signature(path: Path) -> str:
+    """sha256 of a Mach-O file (thin or universal) with its code signature(s) taken out; ValueError when it is not one."""
+    return macho_digest_without_signature_bytes(path.read_bytes())
+
+
+def macho_digest_without_signature_bytes(b: bytes) -> str:
+    import struct  # noqa: PLC0415
+    if len(b) >= 8 and b[:4] in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
+        wide = b[3] == 0xBF
+        n = struct.unpack_from(">I", b, 4)[0]
+        if not 0 < n <= 16:
+            raise ValueError("not a universal Mach-O file")
+        h = hashlib.sha256(b"fat\0")
+        off = 8
+        for _ in range(n):
+            if wide:
+                cpu, sub, o, size = struct.unpack_from(">iiQQ", b, off)
+                off += 32
+            else:
+                cpu, sub, o, size = struct.unpack_from(">iiII", b, off)
+                off += 20
+            if o + size > len(b):
+                raise ValueError("a slice runs past the end")
+            h.update(f"{cpu}/{sub & 0xFFFFFF}\0".encode() + hashlib.sha256(_thin_without_signature(b[o:o + size])).digest())
+        return h.hexdigest()
+    return hashlib.sha256(_thin_without_signature(b)).hexdigest()
+
+
+def _files(app: Path) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    for p in sorted(app.rglob("*")):
+        rel = p.relative_to(app).as_posix()
+        if p.is_symlink():
+            out[rel] = "link:" + os.readlink(p)
+        elif p.is_file():
+            out[rel] = sha256_file(p)
+    return out
+
+
+def _signature_file(rel: str) -> bool:
+    return "/_CodeSignature/" in "/" + rel or rel.endswith("/CodeResources") or rel == "Contents/embedded.provisionprofile"
+
+
+def compare_store_copy(given: Path, ran: Path) -> Dict[str, Any]:
+    """Every file of the copy that runs (``ran``) against the assembled app (``given``): identical, or changed for one of the reasons
+    of STORE_COPY_CHANGES, which is checked where it can be (Info.plist key by key, a Mach-O file without its signature)."""
+    import plistlib  # noqa: PLC0415
+    a, b = _files(given), _files(ran)
+    try:
+        info_a = plistlib.loads((given / "Contents" / "Info.plist").read_bytes())
+        info_b = plistlib.loads((ran / "Contents" / "Info.plist").read_bytes())
+    except (OSError, ValueError) as e:
+        raise PlatformError(f"an Info.plist cannot be read ({type(e).__name__})") from None
+    main = "Contents/MacOS/" + str(info_a.get("CFBundleExecutable") or "")
+    changed: Dict[str, str] = {}
+    unexplained: List[str] = []
+    identical = 0
+    for rel in sorted(set(a) & set(b)):
+        if a[rel] == b[rel]:
+            identical += 1
+            continue
+        why = ""
+        if rel == main and info_a.get("CFBundleExecutable"):
+            why = "main-executable"
+        elif rel == "Contents/Info.plist":
+            rest = lambda d: {k: v for k, v in d.items() if k != "CFBundleIdentifier"}  # noqa: E731
+            why = "info-plist" if rest(info_a) == rest(info_b) else ""
+        elif rel == "Contents/MacOS/rails-mcp":
+            why = "mcp-helper"
+        elif _signature_file(rel):
+            why = "signature"
+        elif not (a[rel].startswith("link:") or b[rel].startswith("link:")):
+            try:
+                why = "re-signed" if macho_digest_without_signature(given / rel) == macho_digest_without_signature(ran / rel) else ""
+            except (OSError, ValueError):
+                why = ""
+        if why:
+            changed[rel] = why
+        else:
+            unexplained.append(rel)
+    missing = sorted(r for r in set(a) - set(b))
+    extra = sorted(r for r in set(b) - set(a) if not _signature_file(r))
+    changed.update({r: "signature" for r in set(b) - set(a) if _signature_file(r)})
+    return {"files": len(a), "identical": identical, "changed": dict(sorted(changed.items())), "unexplained": unexplained, "missing": missing,
+            "extra": extra, "reasons": STORE_COPY_CHANGES, "given": a, "ran": b}
 
 
 def _plist_version(app: Path) -> str:
@@ -337,7 +536,7 @@ def start(inst: Installed, home: Path, log: Path, agent_ports: List[int], extra_
 
     def pump() -> None:
         for raw in iter(p.stdout.readline, b""):
-            lf.write(raw)
+            lf.write(_LC_RE.sub(b"#lc=<redacted>", raw))      # the launch code is a one-time sign-in: never in a log
             lf.flush()
             buf.append(raw.decode("utf-8", "replace"))
     threading.Thread(target=pump, daemon=True).start()
@@ -374,8 +573,7 @@ def uninstall(inst: Installed, work: Path) -> Dict[str, Any]:
         if inst.platform == "macos-store":
             for d in (work / "store",):
                 shutil.rmtree(d, ignore_errors=True)
-            c = Path.home() / "Library" / "Containers" / STORE_BUNDLE_ID
-            assert c.name.startswith(SCRATCH_PREFIX)
+            c = store_container(str(inst.facts.get("bundle_id", "")))    # this run's scratch id, or it refuses
             shutil.rmtree(c, ignore_errors=True)
             out["scratch_container_left"] = c.exists()
         out["app_left"] = bool(inst.app_dir and inst.app_dir.exists())

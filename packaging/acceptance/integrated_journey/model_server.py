@@ -6,7 +6,10 @@ Three ways to get the model, in the order the journey prefers them:
   mlx      ``mlx_lm.server`` serving a small model already on disk (macOS, Apple silicon): ``--model-path DIR``
   llama    ``llama-server`` (llama.cpp) serving a small GGUF already on disk (any OS): ``--model-path FILE.gguf``
   builtin  the minimal OpenAI-compatible server below: deterministic text, real HTTP, real token counts. It is a real server process the
-           app talks to, NOT a language model; a journey run on it says so in its result (``model_server.kind == "builtin"``).
+           app talks to, NOT a language model; a journey run on it says so in its result (``model_server.kind == "builtin"``) and can
+           never qualify.
+  url      a server someone else started on this machine's loopback. It is refused if it says it is the builtin server; like mlx and
+           llama it counts as a language model only once it answered ``check_language_model``'s question right.
 
 Whatever answers, the app is pointed at the RECORDING FRONT (``RecordingFront``), a loopback proxy that forwards every request unchanged
 to the server, rewrites only the model alias to the server's own model id, and appends one line per call to ``calls.jsonl``: when, which
@@ -291,8 +294,12 @@ def start_backend(kind: str, model_path: str, out: Path, alias: str) -> Dict[str
         if not wait_http(up + "/v1/models", 60):
             raise RuntimeError(f"nothing answers /v1/models at {up}")
         with urllib.request.urlopen(up + "/v1/models", timeout=10) as r:
-            ids = [m.get("id") for m in (json.loads(r.read()).get("data") or [])]
-        return {"kind": kind, "upstream": up, "served_model": ids[0] if ids else alias, "is_language_model": True}
+            listed = [m for m in (json.loads(r.read()).get("data") or []) if isinstance(m, dict)]
+        if any(str(m.get("owned_by", "")).lower() == "builtin" for m in listed):
+            raise RuntimeError(f"the server at {up} is this harness's builtin server (owned_by builtin), not a language model")
+        ids = [m.get("id") for m in listed]
+        # whether it is a language model is not assumed: ModelEndpoint.check_language_model() asks it a question with one right answer
+        return {"kind": kind, "upstream": up, "served_model": ids[0] if ids else alias, "is_language_model": None}
     port = free_port()
     if kind == "builtin":
         httpd = _Threaded((LOOPBACK, port), make_builtin_handler(alias))
@@ -319,7 +326,7 @@ def start_backend(kind: str, model_path: str, out: Path, alias: str) -> Dict[str
     if not wait_http(f"http://{LOOPBACK}:{port}/v1/models", 240):
         proc.terminate()
         raise RuntimeError(f"{kind} server did not answer /v1/models within 240 s (log: {out / (kind + '-server.log')})")
-    return {"kind": kind, "upstream": f"http://{LOOPBACK}:{port}", "served_model": served, "proc": proc, "is_language_model": True}
+    return {"kind": kind, "upstream": f"http://{LOOPBACK}:{port}", "served_model": served, "proc": proc, "is_language_model": None}
 
 
 class ModelEndpoint:
@@ -333,9 +340,39 @@ class ModelEndpoint:
         self.front = RecordingFront(self.backend["upstream"], alias, self.backend["served_model"], self.calls)
         self.url = self.front.url
 
+    #: a question with one right answer: a language model names it; an echo, a canned reply or the builtin server does not
+    LANGUAGE_QUESTION = "What is the capital city of France? Answer with one word."
+    LANGUAGE_ANSWER = "paris"
+
+    def check_language_model(self) -> Dict[str, Any]:
+        """Ask the server, through the recording front, a question only a language model answers right. Sets ``is_language_model``
+        to whether it did; the answer's words are not kept, only whether the right one is in it. The builtin server is never one."""
+        out: Dict[str, Any] = {"asked": "one factual question through the recording front", "status": None, "right_answer": False}
+        if self.backend["kind"] == "builtin":
+            self.backend["is_language_model"] = False
+            return {**out, "skipped": "the builtin server is not a language model"}
+        body = json.dumps({"model": self.alias, "messages": [{"role": "user", "content": self.LANGUAGE_QUESTION}], "max_tokens": 24,
+                           "temperature": 0, "stream": False}).encode()
+        req = urllib.request.Request(self.url + "/chat/completions", data=body, method="POST", headers={"content-type": "application/json"})
+        text = ""
+        try:
+            with urllib.request.urlopen(req, timeout=300) as r:
+                out["status"] = r.status
+                doc = json.loads(r.read() or b"{}")
+            ch = (doc.get("choices") or [{}])[0] if isinstance(doc, dict) else {}
+            text = str((ch.get("message") or {}).get("content") or ch.get("text") or "")
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            out["error"] = type(e).__name__
+        words = text.strip().lower()
+        out["answer_chars"] = len(text)
+        out["right_answer"] = bool(out["status"] == 200 and self.LANGUAGE_ANSWER in words and not words.startswith("noted:")
+                                   and self.LANGUAGE_QUESTION.lower()[:30] not in words)
+        self.backend["is_language_model"] = out["right_answer"]
+        return out
+
     def describe(self) -> Dict[str, Any]:
         b = self.backend
-        return {"kind": b["kind"], "is_language_model": b["is_language_model"], "url": self.url, "alias": self.alias,
+        return {"kind": b["kind"], "is_language_model": b["is_language_model"] is True, "url": self.url, "alias": self.alias,
                 "served_model_sha256": _sha(str(b["served_model"]).encode()), "served_model_name": Path(str(b["served_model"])).name,
                 "pid": b["proc"].pid if b.get("proc") else os.getpid(), "calls_file": str(self.calls)}
 

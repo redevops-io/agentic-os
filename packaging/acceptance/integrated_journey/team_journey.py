@@ -29,8 +29,18 @@ Steps (each a row of journey.json, ``redevops.integrated-journey/1``, platform `
   correction-repeat        launching it again changes nothing
   cleanup                  this run's suite project and its files are removed
 
-Credentials: the suite's own (keys.env, referenced, never copied); the admin and approver tokens are random, kept in a 0600 env file of
-this run that cleanup deletes. Evidence never holds a credential, only the credential kinds and the people's names.
+Each refusal must carry the server's own separation-of-duties refusal (HTTP 403, error ``refused``, the words "(separation of duties)"
+of agentic_os/governed_writes), be attempted only after that credential read the waiting request with its digest (HTTP 200), and leave
+the request ``pending`` and its run stage ``waiting_approval``; a refusal for anything else (a bad sign-in, no right to decide, a wrong
+digest) fails the step. The positive control: the approver's credential, refused while it was named for nobody, approves the second run
+(correction-approve) once it is named for sam again. Every ERPNext read must be a count before and after: an unreadable ERPNext fails
+the step, never "unchanged".
+
+tested.json names the bytes that ran: the Projects image of the running container, by its image id (sha256), with its repository digests.
+
+Credentials: the suite's own (keys.env, referenced, never copied); the admin and approver tokens are random, kept in a 0600 env file in a
+private folder outside the evidence that cleanup deletes. Evidence never holds a credential, only the credential kinds and the people's
+names.
 """
 from __future__ import annotations
 
@@ -38,6 +48,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -55,23 +66,40 @@ import suite as suite_mod  # noqa: E402
 from journey import StepFailed  # noqa: E402
 
 TEMPLATE = next(t for t in journey.TEMPLATES if t.get("scope") == "team")
+#: how the server words a separation-of-duties refusal (agentic_os/governed_writes/service.py and people.py): HTTP 403, error "refused"
+SOD_STATUS, SOD_CODE, SOD_WORDS = 403, "refused", "(separation of duties)"
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+
+
+class NotOffered(StepFailed):
+    """The server does not offer the correction for the seeded payment (not a candidate, or its preview does not allow a launch)."""
+
+
+def server_error(doc: Any) -> Dict[str, str]:
+    """The error code and words of a refusal, as the server's HTTPException carries them ({"detail": {"error", "detail"}})."""
+    d = doc.get("detail") if isinstance(doc, dict) else None
+    if isinstance(d, dict):
+        return {"error": str(d.get("error") or ""), "detail": str(d.get("detail") or "")}
+    if isinstance(doc, dict):
+        return {"error": str(doc.get("error") or ""), "detail": str(d or "")}
+    return {"error": "", "detail": ""}
 KID = TEMPLATE.get("kernel_id") or TEMPLATE["id"]
 PLATFORM = "team-hosted"
 
 
 def step_table() -> List[Dict[str, Any]]:
     return [
-        {"id": "suite-up", "proves": "the public suite starts under this run's compose project, with the Projects image", "workstream": "A", "needs": []},
-        {"id": "team-deployment", "proves": "Projects runs as a team runs it: corrections on, the bank's statement export, ERPNext connected, two people mapped from three credentials", "workstream": "F", "needs": ["suite-up"]},
-        {"id": "team-people", "proves": "three credentials, two distinct verified people; nobody anonymous admitted; the correction offered because another known person can decide", "workstream": "D", "needs": ["team-deployment"]},
-        {"id": "correction-launch", "proves": "robin launches the correction for the seeded payment; an approval waits; ERPNext unchanged", "workstream": "D", "needs": ["team-people"]},
-        {"id": "correction-launcher-refused", "proves": "the person who launched it cannot approve it with the credential he launched with; ERPNext unchanged", "workstream": "D", "needs": ["correction-launch"]},
-        {"id": "correction-same-person-refused", "proves": "nor with his other credential (one person, two credentials); ERPNext unchanged", "workstream": "D", "needs": ["correction-launch"]},
-        {"id": "correction-unmapped-refused", "proves": "a credential named for nobody cannot approve it (fail closed); ERPNext unchanged", "workstream": "D", "needs": ["correction-launch"]},
-        {"id": "correction-refuse", "proves": "the second person refuses that run: it stops and ERPNext is unchanged", "workstream": "D", "needs": ["correction-launch"]},
-        {"id": "correction-approve", "proves": "launched again and approved by the second person: original cancelled, one amendment submitted, read back from ERPNext", "workstream": "D", "needs": ["correction-refuse"]},
-        {"id": "correction-repeat", "proves": "launching it again changes nothing in ERPNext", "workstream": "D", "needs": ["correction-approve"]},
-        {"id": "cleanup", "proves": "this run's suite project and files are removed", "workstream": "F", "needs": []},
+        {"id": "suite-up", "proves": "the public suite starts under this run's compose project, with the Projects image", "needs": []},
+        {"id": "team-deployment", "proves": "Projects runs as a team runs it: corrections on, the bank's statement export, ERPNext connected, two people mapped from three credentials", "needs": ["suite-up"]},
+        {"id": "team-people", "proves": "three credentials, two distinct verified people; nobody anonymous admitted; the correction offered because another known person can decide", "needs": ["team-deployment"]},
+        {"id": "correction-launch", "proves": "robin launches the correction for the seeded payment; an approval waits; ERPNext unchanged", "needs": ["team-people"]},
+        {"id": "correction-launcher-refused", "proves": "the person who launched it cannot approve it with the credential he launched with; ERPNext unchanged", "needs": ["correction-launch"]},
+        {"id": "correction-same-person-refused", "proves": "nor with his other credential (one person, two credentials); ERPNext unchanged", "needs": ["correction-launch"]},
+        {"id": "correction-unmapped-refused", "proves": "a credential named for nobody cannot approve it (fail closed); ERPNext unchanged", "needs": ["correction-launch"]},
+        {"id": "correction-refuse", "proves": "the second person refuses that run: it stops and ERPNext is unchanged", "needs": ["correction-launch"]},
+        {"id": "correction-approve", "proves": "launched again and approved by the second person: original cancelled, one amendment submitted, read back from ERPNext", "needs": ["correction-refuse"]},
+        {"id": "correction-repeat", "proves": "launching it again changes nothing in ERPNext", "needs": ["correction-approve"]},
+        {"id": "cleanup", "proves": "this run's suite project and files are removed", "needs": []},
     ]
 
 
@@ -84,9 +112,12 @@ class TeamJourney(journey.Journey):
         self.order = [r["id"] for r in step_table()]
         self.ctx: Dict[str, Any] = {}
         self.t0 = time.time()
+        self._private: Optional[Path] = None
         self.doc = {"schema": journey.SCHEMA, "platform": PLATFORM, "variant": "team (Projects image + suite)",
-                    "host": f"{os.uname().sysname} {os.uname().machine}", "repo_commit": journey._git(self.repo, "rev-parse", "HEAD"),
-                    "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "template": KID, "suite": {}, "notes": []}
+                    "host": f"{os.uname().sysname} {os.uname().machine}", **journey.repo_identity(self.repo),
+                    "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "template": KID, "suite": {}, "notes": [],
+                    "qualifying": True, "non_qualifying": []}
+        self._judge_checkout()
 
     # ── HTTP as one of the two people ──────────────────────────────────────────────────────────────────────────────────────────
     def call(self, who: str, method: str, route: str, body: Any = None) -> Dict[str, Any]:
@@ -111,19 +142,34 @@ class TeamJourney(journey.Journey):
     def deltas(self, before: Dict[str, Any], after: Dict[str, Any]) -> Dict[str, Any]:
         return {k: (after[k] - before[k]) if isinstance(before.get(k), int) and isinstance(after.get(k), int) else None for k in before}
 
+    def unchanged(self, before: Dict[str, Any], after: Dict[str, Any], what: str, ev: Dict[str, Any]) -> Dict[str, Any]:
+        """ERPNext read as a count both times and nothing changed; an unreadable ERPNext fails, it is never "unchanged"."""
+        bad = journey.Journey._unread(before, after)
+        if bad:
+            raise StepFailed(f"{what}: ERPNext could not be read, so it is not known that nothing changed: "
+                             + "; ".join(f"{k}: {str(b)[:80]} -> {str(a)[:80]}" for k, (b, a) in bad.items()), {**ev, "unread": bad})
+        d = self.deltas(before, after)
+        if any(v != 0 for v in d.values()):
+            raise StepFailed(f"{what}: {d}", {**ev, "deltas": d})
+        return d
+
     # ── steps ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────
     def s_suite_up(self):
-        project = f"isuite-ft-{os.getpid()}"
+        project = suite_mod.new_project("isuite-ft")
         env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "LANG", "TMPDIR")}
-        base = 42000 + (os.getpid() % 500) * 20
-        s = suite_mod.Suite(self.repo, self.out, project, base, env=env, build=self.a.suite_build)
+        env = suite_mod.scratch_docker_env(env, self.private)         # no registry login and no credential helper: every image is public
+        base = 42000 + secrets.randbelow(500) * 20
+        s = suite_mod.Suite(self.repo, self.out, project, base, env=env, build=self.a.suite_build, state=self.private / "suite-state")
         self.ctx["suite"] = s
+        self.doc["suite"] = {"project": project, "given_manifest": False, "given_command": False}
         try:
             facts = s.up(timeout=self.a.suite_timeout)
         except suite_mod.SuiteError as e:
-            self.doc["suite"] = {"project": project, **e.facts}
+            self.doc["suite"].update(e.facts)
             raise StepFailed(str(e), e.facts) from None
-        self.doc["suite"] = {"project": project, **{k: v for k, v in facts.items() if k != "ports"}}
+        self.doc["suite"].update({k: v for k, v in facts.items() if k != "ports"})
+        if facts.get("bootstrap") != suite_mod.PUBLIC_BOOTSTRAP:
+            self.non_qualifying(f"the suite was started by {facts.get('bootstrap')!r}, not {suite_mod.PUBLIC_BOOTSTRAP}")
         m = s.manifest
         self.ctx["manifest"], self.ctx["cores"] = m, cores.clients(m)
         raw = json.loads(s.manifest_path.read_text(encoding="utf-8"))
@@ -150,7 +196,7 @@ class TeamJourney(journey.Journey):
         (team / "statements" / tenant / "statement.csv").write_text(
             f"date,amount,reference,description\n{day},{bp['amount_on_statement']},{bp['reference']},incoming transfer\n", encoding="utf-8")
         approver, admin = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-        env_file = team / "team.env"                                   # the admin and approver tokens: 0600, deleted at cleanup
+        env_file = self.private / "team.env"                          # the admin and approver tokens: 0600, outside the evidence, deleted at cleanup
         old = os.umask(0o077)
         try:
             env_file.write_text(f"TEAM_APPROVER_TOKEN={approver}\nTEAM_ADMIN_TOKEN={admin}\n", encoding="utf-8")
@@ -174,9 +220,10 @@ class TeamJourney(journey.Journey):
                              "approver": "Bearer " + approver}
         people = self.people()
         self._projects_up(people, "team-up")
+        img = self.doc["projects_image"]
         return (f"Projects restarted for tenant {tenant}: writes and corrections on, statement export for {bp['reference']}, "
-                f"ERPNext connected, people {people}"), {"tenant": tenant, "image": self.a.projects_image or "the suite's pinned image",
-                                                          "people": people, "variables": sorted(self.ctx["base_env"]) + ["AGENTIC_OS_PEOPLE"]}
+                f"ERPNext connected, people {people}; image {img['ref']} ({img['id'][:19]})"), {
+                    "tenant": tenant, "image": img, "people": people, "variables": sorted(self.ctx["base_env"]) + ["AGENTIC_OS_PEOPLE"]}
 
     def people(self, *, unmapped_approver: bool = False) -> Dict[str, List[str]]:
         """AGENTIC_OS_PEOPLE: robin holds the operator sign-in and the admin token (one person, two credentials); sam the approver's."""
@@ -209,11 +256,42 @@ class TeamJourney(journey.Journey):
             try:
                 with urllib.request.urlopen(self.ctx["projects"] + "/healthz", timeout=5) as h:
                     if h.status == 200:
+                        self._bind_image()
                         return
             except (urllib.error.URLError, OSError):
                 pass
             time.sleep(3)
         raise StepFailed(f"Projects did not answer /healthz within 300 s after the restart ({log})")
+
+    def _bind_image(self) -> None:
+        """The Projects image the running container was made from, by its image id: written to tested.json the first time, and the same
+        on every restart (a restart onto other bytes fails)."""
+        s = self.ctx["suite"]
+        lab = ["--filter", f"label=com.docker.compose.project={s.project}", "--filter", "label=com.docker.compose.service=projects"]
+        ids = subprocess.run(["docker", "ps", "-q", *lab], capture_output=True, text=True, env=s.env, timeout=60).stdout.split()
+        if len(ids) != 1:
+            raise StepFailed(f"expected one running Projects container of project {s.project}, found {len(ids)}")
+        fmt = "{{.Image}}\t{{.Config.Image}}"
+        r = subprocess.run(["docker", "inspect", "--format", fmt, ids[0]], capture_output=True, text=True, env=s.env, timeout=60)
+        image_id, ref = (r.stdout.strip().split("\t") + [""])[:2] if r.returncode == 0 else ("", "")
+        hexid = image_id.split(":", 1)[1] if image_id.startswith("sha256:") else ""
+        if not _HEX64.fullmatch(hexid):
+            raise StepFailed(f"the Projects container's image cannot be named (docker inspect exit {r.returncode})")
+        d = subprocess.run(["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", image_id], capture_output=True, text=True,
+                           env=s.env, timeout=60)
+        try:
+            digests = sorted(json.loads(d.stdout or "null") or []) if d.returncode == 0 else []
+        except ValueError:
+            digests = []
+        img = {"ref": ref, "id": image_id, "repo_digests": digests}
+        known = self.doc.get("projects_image")
+        if known and known.get("id") != image_id:
+            raise StepFailed(f"Projects restarted on another image ({image_id[:19]}) than the one this run named ({known['id'][:19]})")
+        if not known:
+            self.doc["projects_image"], self.doc["projects_image_sha256"] = img, hexid
+            (self.out / "tested.json").write_text(json.dumps({"artifact": ref, "sha256": hexid, "image_id": image_id, "repo_digests": digests,
+                                                              "repo_commit": self.doc.get("repo_commit"), "repo_dirty": self.doc.get("repo_dirty")},
+                                                             indent=1) + "\n", encoding="utf-8")
 
     def s_team_people(self):
         seen = {w: self.call(w, "GET", "/api/writes?limit=5") for w in ("operator", "admin", "approver", "anonymous")}
@@ -243,12 +321,14 @@ class TeamJourney(journey.Journey):
         c = self.call("operator", "GET", f"/api/workflows/templates/{KID}/candidates")
         if c["status"] != 200:
             raise StepFailed(f"the operator cannot list the correction's candidates ({c['status']}: {str(c['json'])[:300]})")
-        if subject not in {str(x.get("id")) for x in (c["json"] or {}).get("candidates") or []}:
-            raise StepFailed(f"the seeded payment {subject} is not offered for correction", {"candidates": [x.get("id") for x in (c["json"] or {}).get("candidates") or []]})
+        if subject not in {str(x.get("id")) for x in (c["json"] or {}).get("candidates") or [] if isinstance(x, dict)}:
+            raise NotOffered(f"the seeded payment {subject} is not offered for correction", {"candidates": [x.get("id") for x in (c["json"] or {}).get("candidates") or [] if isinstance(x, dict)]})
         p = self.call("operator", "POST", f"/api/workflows/templates/{KID}/preview", {"subject_id": subject})
         pj = p["json"] if isinstance(p["json"], dict) else {}
-        if p["status"] != 200 or not pj.get("can_launch"):
-            raise StepFailed(f"the preview does not allow a launch ({p['status']}: {str(pj.get('blocked') or pj.get('detail') or pj)[:300]})")
+        if p["status"] == 200 and pj.get("can_launch") is False:
+            raise NotOffered(f"the preview does not allow a launch ({str(pj.get('blocked') or pj.get('detail') or pj)[:300]})")
+        if p["status"] != 200 or pj.get("can_launch") is not True:
+            raise StepFailed(f"the preview could not be read ({p['status']}: {str(pj.get('blocked') or pj.get('detail') or pj)[:300]})")
         r = self.call("operator", "POST", "/api/workflows/runs", {"template_id": KID, "subject_id": subject, "digest": pj.get("digest"), "sample": False})
         run = r["json"] if isinstance(r["json"], dict) else {}
         return {"status": r["status"], "run": run, "subject": subject, "separation_of_duties": any(s.get("separation_of_duties") for s in pj.get("stages") or [])}
@@ -258,36 +338,56 @@ class TeamJourney(journey.Journey):
         st = next((x for x in run.get("stages") or [] if x.get("state") == "waiting_approval" and x.get("request_id")), None)
         return str(st["request_id"]) if st else ""
 
-    def _state(self, rid: str) -> Any:
+    def _states(self, rid: str) -> Dict[str, Any]:
+        """The governed-write request's state (as the approver reads it) and its workflow stage's state (as the operator reads the run)."""
         r = self.call("approver", "GET", f"/api/writes/{rid}")
-        return (r["json"] or {}).get("state") if isinstance(r["json"], dict) else r["status"]
+        req = (r["json"] or {}).get("state") if r["status"] == 200 and isinstance(r["json"], dict) else f"unread ({r['status']})"
+        run_id = str((self.ctx.get("run") or {}).get("run_id") or "")
+        g = self.call("operator", "GET", f"/api/workflows/runs/{run_id}") if run_id else {"status": 0, "json": None}
+        stage = next((x.get("state") for x in ((g["json"] or {}).get("stages") or [] if g["status"] == 200 and isinstance(g["json"], dict) else [])
+                      if isinstance(x, dict) and str(x.get("request_id")) == rid), None)
+        return {"request": req, "stage": stage if stage is not None else f"unread ({g['status']})"}
 
-    def _decide(self, who: str, rid: str, approve: bool) -> Dict[str, Any]:
+    WAITING = {"request": "pending", "stage": "waiting_approval"}
+
+    def _shown(self, who: str, rid: str) -> Dict[str, Any]:
+        """``who`` reads the waiting request: HTTP 200 and its 64-hex digest, or the step fails (a refusal of a credential that cannot
+        even read the request, or of a wrong digest, says nothing about separation of duties)."""
         shown = self.call(who, "GET", f"/api/writes/{rid}")
         digest = (shown["json"] or {}).get("digest") if isinstance(shown["json"], dict) else None
-        r = self.call(who, "POST", f"/api/writes/{rid}/decision", {"approved": approve, "digest": digest or "0" * 64, "attested": True})
-        return {"status": r["status"], "shown": shown["status"],
-                "said": str((r["json"] or {}).get("detail") if isinstance(r["json"], dict) else r["json"])[:300],
+        if shown["status"] != 200 or not isinstance(digest, str) or not _HEX64.fullmatch(digest):
+            raise StepFailed(f"the {who} credential could not read the waiting request with its digest ({shown['status']})",
+                             {"credential": who, "shown": shown["status"]})
+        return {"status": 200, "digest": digest}
+
+    def _decide(self, who: str, rid: str, approve: bool) -> Dict[str, Any]:
+        shown = self._shown(who, rid)
+        r = self.call(who, "POST", f"/api/writes/{rid}/decision", {"approved": approve, "digest": shown["digest"], "attested": True})
+        err = server_error(r["json"]) if r["status"] >= 400 else {"error": "", "detail": ""}
+        return {"status": r["status"], "shown": shown["status"], "error": err["error"], "said": err["detail"][:300],
                 "state": (r["json"] or {}).get("state") if isinstance(r["json"], dict) else None}
 
     def _refused(self, who: str, what: str) -> tuple:
-        """``who`` tries to approve the waiting correction: it must be refused for separation of duties (not for a bad sign-in: a 401
-        would prove nothing), the request must still wait, and ERPNext must be unchanged."""
+        """``who`` tries to approve the waiting correction: it must be refused FOR SEPARATION OF DUTIES (the server's 403 ``refused``
+        with its "(separation of duties)" words; a bad sign-in, a missing right or a wrong digest proves nothing), after a 200 read
+        of the request with its digest, the request must wait before and after, and ERPNext must be read unchanged."""
         rid = self.ctx["request"]
-        before = self._state(rid)
+        before = self._states(rid)
+        ev: Dict[str, Any] = {"credential": who, "request_state": [before]}
+        if before != self.WAITING:
+            raise StepFailed(f"before {what}'s attempt the request is not waiting ({before})", ev)
         dec = self._decide(who, rid, True)
         time.sleep(journey.SETTLE_S)
-        after, d = self._state(rid), self.deltas(self.ctx["before"], self.erp())
-        ev = {"credential": who, "decision": dec, "request_state": [before, after], "deltas": d}
+        after = self._states(rid)
+        ev.update(decision=dec, request_state=[before, after])
         if dec["status"] < 400:
             raise StepFailed(f"{what} approved the correction ({dec['status']}: {dec['state']})", ev)
-        if dec["status"] == 401 or dec["shown"] == 401:
-            raise StepFailed(f"{what} was not signed in ({dec['status']}): the refusal says nothing about separation of duties", ev)
-        if after != before:
-            raise StepFailed(f"the request changed from {before} to {after} after {what}'s attempt", ev)
-        if any(d.values()):
-            raise StepFailed(f"ERPNext changed after {what}'s attempt: {d}", ev)
-        return f"{what}: refused ({dec['status']}: {dec['said'][:160]}); the request still waits; ERPNext unchanged", ev
+        if not (dec["status"] == SOD_STATUS and dec["error"] == SOD_CODE and SOD_WORDS in dec["said"]):
+            raise StepFailed(f"{what} was refused, but not for separation of duties ({dec['status']} {dec['error']}: {dec['said'][:200]})", ev)
+        if after != self.WAITING:
+            raise StepFailed(f"after {what}'s attempt the request is not waiting ({after})", ev)
+        d = self.unchanged(self.ctx["before"], self.erp(), f"ERPNext changed after {what}'s attempt", ev)
+        return f"{what}: refused for separation of duties ({dec['status']}: {dec['said'][:160]}); the request still waits; ERPNext unchanged", {**ev, "deltas": d}
 
     def s_correction_launch(self):
         before = self.erp()
@@ -297,12 +397,11 @@ class TeamJourney(journey.Journey):
         l1 = self._launch()
         rid = self._request(l1["run"])
         time.sleep(journey.SETTLE_S)
-        d = self.deltas(before, self.erp())
-        ev = {"launch": {k: v for k, v in l1.items() if k != "run"}, "run_state": l1["run"].get("state"), "request": rid, "deltas": d}
+        ev = {"launch": {k: v for k, v in l1.items() if k != "run"}, "run_state": l1["run"].get("state"), "request": rid}
         if l1["status"] != 200 or not rid:
             raise StepFailed(f"the launch did not leave an approval waiting ({l1['status']}: {str(l1['run'])[:300]})", ev)
-        if any(d.values()):
-            raise StepFailed(f"ERPNext changed before approval: {d}", ev)
+        d = self.unchanged(before, self.erp(), "ERPNext changed before approval", ev)
+        ev["deltas"] = d
         self.ctx["before"], self.ctx["request"], self.ctx["run"] = before, rid, l1["run"]
         return f"launched by robin (operator sign-in) for {l1['subject']}; approval {rid} waits (separation of duties: {l1['separation_of_duties']}); ERPNext unchanged", ev
 
@@ -318,21 +417,27 @@ class TeamJourney(journey.Journey):
             detail, ev = self._refused("approver", "the approver credential named for nobody")
         finally:
             self._projects_up(self.people(), "team-remapped")          # both people again, for the rest of the journey
-        return detail + "; restarted with both people", {**ev, "people_during": self.people(unmapped_approver=True)}
+        return detail + "; restarted with both people", {**ev, "people_during": self.people(unmapped_approver=True),
+                                                         "approver_reads_after_remap": self._shown("approver", self.ctx["request"])["status"]}
 
     def s_correction_refuse(self):
-        dec = self._decide("approver", self.ctx["request"], False)
+        rid = self.ctx["request"]
+        dec = self._decide("approver", rid, False)
         time.sleep(journey.SETTLE_S)
-        d = self.deltas(self.ctx["before"], self.erp())
-        ev = {"decision": dec, "deltas": d}
+        st = self._states(rid)
+        ev = {"decision": dec, "request_state": st}
         if dec["status"] != 200:
             raise StepFailed(f"the approver could not refuse ({dec['status']}: {dec['said']})", ev)
-        if any(d.values()):
-            raise StepFailed(f"a refused correction changed ERPNext: {d}", ev)
-        return "refused by the approver; ERPNext unchanged", ev
+        if st["request"] != "rejected":
+            raise StepFailed(f"after the refusal the request is {st['request']!r}, not rejected", ev)
+        ev["deltas"] = self.unchanged(self.ctx["before"], self.erp(), "a refused correction changed ERPNext", ev)
+        return "refused by the approver (the request is rejected); ERPNext unchanged", ev
 
     def s_correction_approve(self):
         before = self.erp()
+        errs = {k: v for k, v in before.items() if not isinstance(v, int)}
+        if errs:
+            raise StepFailed(f"ERPNext cannot be read: {errs}")
         l2 = self._launch()
         rid = self._request(l2["run"])
         if l2["status"] != 200 or not rid:
@@ -349,7 +454,8 @@ class TeamJourney(journey.Journey):
         after = self.erp()
         d = self.deltas(before, after)
         self.ctx["after_approve"] = after
-        ev = {"decision": dec, "deltas": d, "want": want}
+        ev = {"decision": dec, "deltas": d, "want": want,
+              "positive_control": "the approver credential refused while it was named for nobody approves this separate request once named for sam"}
         if dec["status"] != 200:
             raise StepFailed(f"the approver's approval was refused ({dec['status']}: {dec['said']})", ev)
         wrong = {k: (d.get(k), v) for k, v in want.items() if d.get(k) != v}
@@ -359,33 +465,49 @@ class TeamJourney(journey.Journey):
 
     def s_correction_repeat(self):
         before = self.erp()
+        errs = {k: v for k, v in before.items() if not isinstance(v, int)}
+        if errs:
+            raise StepFailed(f"ERPNext cannot be read: {errs}")
         try:
             l3 = self._launch()
             out: Dict[str, Any] = {"launch_status": l3["status"], "state": l3["run"].get("state")}
             rid = self._request(l3["run"])
             if rid:
                 out["decision"] = self._decide("approver", rid, True)
-        except StepFailed as e:                                        # refused as already corrected: wanted, if nothing changed
+        except NotOffered as e:                                        # the server no longer offers it (already corrected): wanted, if nothing changed
             out = {"refused": str(e)[:300]}
         time.sleep(journey.SETTLE_S + 15)
-        d = self.deltas(before, self.erp())
-        ev = {**out, "deltas": d}
-        if any(d.values()):
-            raise StepFailed(f"the repeated correction changed ERPNext again: {d}", ev)
-        return "a repeated correction " + ("was refused" if "refused" in out else "changed nothing") + "; ERPNext unchanged", ev
+        d = self.unchanged(before, self.erp(), "the repeated correction changed ERPNext again", out)
+        return "a repeated correction " + ("was not offered" if "refused" in out else "changed nothing") + "; ERPNext unchanged", {**out, "deltas": d}
 
     def s_cleanup(self):
         out: Dict[str, Any] = {}
+        bad = []
         s = self.ctx.get("suite")
         if s is not None and not self.a.keep_suite:
-            out = s.down()
+            try:
+                out = s.down()
+            except Exception as e:  # noqa: BLE001 - the private folder is removed all the same, and the step fails
+                out = {"error": f"{type(e).__name__}: {e}"[:300]}
+                bad.append(f"the suite project {s.project} could not be removed: {type(e).__name__}")
+            if out.get("containers_left") or out.get("volumes_left") or out.get("keys_file_removed") is False:
+                bad.append(f"this run's suite project left {out.get('containers_left')} containers and {out.get('volumes_left')} volumes")
+        elif s is not None:
+            out["suite"] = f"kept running (--keep-suite): suite.sh --project {s.project} reset --yes removes it"
+            bad.append(f"the suite project {s.project} was kept running (--keep-suite): this run did not clean up")
         env_file = self.ctx.get("env_file")
         if env_file and Path(env_file).exists():
             Path(env_file).unlink()
         out["team_credentials_removed"] = not (env_file and Path(env_file).exists())
-        if s is not None and not self.a.keep_suite and (out.get("containers_left") or out.get("volumes_left")):
-            raise StepFailed(f"this run's suite project left {out.get('containers_left')} containers and {out.get('volumes_left')} volumes", out)
-        return "suite project and the team credentials removed" if not self.a.keep_suite else "kept the suite (--keep-suite)", out
+        if self._private is not None and not self.a.keep_suite:
+            import shutil  # noqa: PLC0415
+            shutil.rmtree(self._private, ignore_errors=True)
+            out["private_folder_removed"] = not self._private.exists()
+            if self._private.exists():
+                bad.append(f"the private folder {self._private} could not be removed")
+        if bad:
+            raise StepFailed("; ".join(bad), out)
+        return "suite project and the team credentials removed", out
 
     def run(self) -> int:
         self.out.mkdir(parents=True, exist_ok=False)
@@ -394,8 +516,11 @@ class TeamJourney(journey.Journey):
                 self.run_step(sid, getattr(self, "s_" + sid.replace("-", "_")))
         finally:
             self.run_step("cleanup", self.s_cleanup)
-        print(json.dumps(self.doc["summary"]))
-        return 0 if self.doc["verdict"] == "PASS" else 1
+            self.doc["finished"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            self.doc["evidence_sha256"] = journey.evidence_hashes(self.out)
+            self.write()
+        print(json.dumps({**self.doc["summary"], "verdict": self.doc["verdict"], "non_qualifying": self.doc["non_qualifying"]}))
+        return journey.exit_code(self.doc["verdict"])
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -405,7 +530,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--suite-build", action="store_true", help="build the suite images from the checkout (until they are published)")
     ap.add_argument("--suite-timeout", type=int, default=3600)
     ap.add_argument("--projects-image", default="", help="the Projects image to run (default: the one the suite's compose pins)")
-    ap.add_argument("--keep-suite", action="store_true")
+    ap.add_argument("--keep-suite", action="store_true", help="development only: leave the suite project (and the private folder with its keys); cleanup then fails")
     a = ap.parse_args(argv)
     a.only = []
     return TeamJourney(a).run()

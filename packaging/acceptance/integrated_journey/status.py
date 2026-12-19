@@ -29,9 +29,8 @@ def cell(s: dict) -> str:
 
 def table(docs: list) -> str:
     order = [s["id"] for s in docs[0]["steps"]]
-    ws = {s["id"]: s.get("workstream", "") for s in docs[0]["steps"]}
-    head = "| step | ws | " + " | ".join(d["platform"] for d in docs) + " |"
-    rows = [head, "|" + "---|" * (2 + len(docs))]
+    head = "| step | " + " | ".join(d["platform"] for d in docs) + " |"
+    rows = [head, "|" + "---|" * (1 + len(docs))]
     notes = []
     for sid in order:
         cells = []
@@ -45,7 +44,7 @@ def table(docs: list) -> str:
                 notes.append(f"- {d['platform']} `{sid}`: {str(s.get('detail', ''))[:300]}")
                 c = f"FAIL[{len(notes)}]"
             cells.append(c)
-        rows.append(f"| {sid} | {ws.get(sid, '')} | " + " | ".join(cells) + " |")
+        rows.append(f"| {sid} | " + " | ".join(cells) + " |")
     tail = ["", "| run | installer | model | passed | verdict |", "|---|---|---|---|---|"]
     for d in docs:
         m = d.get("model_server") or {}

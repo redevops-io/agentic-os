@@ -37,11 +37,12 @@ MANIFEST = json.loads((REPO / "packaging" / "acceptance" / "required_gates.json"
 GATES = {g["id"]: g for g in MANIFEST["manual_gates"] if g["id"].startswith("integrated-journey-")}
 
 
-DESKTOP = {"integrated-journey-macos-dmg", "integrated-journey-macos-store", "integrated-journey-linux-deb"}
+DESKTOP = {"integrated-journey-macos-dmg", "integrated-journey-macos-store", "integrated-journey-linux-deb", "integrated-journey-linux-snap"}
 TEAM = "integrated-journey-team-template4"
 
 
-def test_the_three_required_platforms_are_registered_with_every_step_of_the_harness():
+def test_the_required_platforms_are_registered_with_every_step_of_the_harness():
+    """macOS DMG, the macOS Store build, Linux deb AND snap (the owner's list); Windows follows and does not block."""
     assert set(GATES) == DESKTOP | {TEAM}
     ids = [r["id"] for r in journey.step_table()]
     assert len(ids) == len(set(ids))
@@ -51,8 +52,15 @@ def test_the_three_required_platforms_are_registered_with_every_step_of_the_harn
         assert g["require_equals"]["verdict"] == "PASS" and g["require_equals"]["model_server.is_language_model"] is True
         assert g["require_equals"]["schema"] == journey.SCHEMA
         assert g["scope"] == "qualification" and g["class"] == "real-service"
+        # a qualifying run only: the suite this run started through the public bootstrap, and the installer journey.json names is tested.json's
+        assert g["require_equals"]["qualifying"] is True and g["require_equals"]["suite.bootstrap"] == "deploy/apps/suite.sh up"
+        assert g["require_equals"]["suite.given_manifest"] is False and g["require_equals"]["suite.given_command"] is False
+        assert g["bind_sha256"] == "installer_sha256"
+    assert {g["require_equals"]["platform"] for g in (GATES[i] for i in DESKTOP)} == {"macos-dmg", "macos-store", "linux-deb", "linux-snap"}
     assert GATES["integrated-journey-macos-dmg"]["binds"] == GATES["integrated-journey-linux-deb"]["binds"] == "unsigned-installer"
-    assert "binds" not in GATES["integrated-journey-macos-store"]       # the Store build is not one of the desktop installers
+    assert "binds" not in GATES["integrated-journey-macos-store"]       # the Store build is not one of the desktop installers: bound by its APP-DIGEST
+    assert GATES["integrated-journey-macos-store"]["require_equals"]["installer.app_digest_matches"] is True
+    assert GATES["integrated-journey-macos-store"]["require_equals"]["installer.copy_bound_to_given"] is True
 
 
 def test_the_month_end_correction_is_a_team_template_one_desktop_step_and_its_own_required_gate():
@@ -68,13 +76,15 @@ def test_the_month_end_correction_is_a_team_template_one_desktop_step_and_its_ow
     assert len(ids) == len(set(ids)) and g["required"] == ids and g["min_pass"] == len(ids)
     assert {"team-people", "correction-launcher-refused", "correction-same-person-refused", "correction-unmapped-refused",
             "correction-refuse", "correction-approve", "correction-repeat"} <= set(ids)
-    assert g["require_equals"] == {"schema": journey.SCHEMA, "platform": team_journey.PLATFORM, "verdict": "PASS"}
+    assert g["require_equals"] == {"schema": journey.SCHEMA, "platform": team_journey.PLATFORM, "verdict": "PASS", "qualifying": True,
+                                   "suite.bootstrap": "deploy/apps/suite.sh up", "suite.given_manifest": False, "suite.given_command": False}
     assert g["scope"] == "qualification" and g["class"] == "real-service" and g["file"] == "journey.json" and "binds" not in g
+    assert g["bind_sha256"] == "projects_image_sha256" and "projects_image" in g["require_keys"]
     assert team_journey.TEMPLATE["id"] == "month-end-payment-correction"
 
 
 def test_the_team_gate_compares_people_one_person_holds_two_credentials_and_the_unmapped_one_names_nobody(tmp_path):
-    """Review B2 on #1188: separation of duties compares people (AGENTIC_OS_PEOPLE), never credential names."""
+    """Separation of duties compares people (AGENTIC_OS_PEOPLE), never credential names."""
     a = argparse.Namespace(out=tmp_path / "team", repo=REPO, suite_build=False, suite_timeout=10, projects_image="", keep_suite=False, only=[])
     j = team_journey.TeamJourney(a)
     j.ctx["tenant"] = "summit-roofing"
@@ -110,7 +120,8 @@ def test_every_template_is_four_steps_and_every_effect_names_a_probe_that_exists
 
 def _journey(tmp_path, **kw):
     a = argparse.Namespace(platform="macos-dmg", installer=tmp_path / "x.dmg", out=tmp_path / "out", repo=REPO, only=[], browser="chromium", headed=False,
-                           model_server="builtin", model_path="", model_alias="m", suite_cmd="", suite_manifest="", suite_timeout=10, keep_suite=False)
+                           model_server="builtin", model_path="", model_alias="m", suite_cmd="", suite_manifest="", suite_timeout=10, keep_suite=False,
+                           os_store_record="", suite_build=False)
     for k, v in kw.items():
         setattr(a, k, v)
     j = journey.Journey(a)
@@ -127,7 +138,7 @@ def test_a_step_whose_prerequisite_failed_is_a_failure_that_names_it_never_a_pas
     s = j.steps["first-start"]
     assert s["status"] == "fail" and s["blocked_by"] == ["install"] and "not run" in s["detail"]
     doc = json.loads((j.out / "journey.json").read_text())
-    assert doc["verdict"] == "FAIL" and doc["summary"]["first_failures_by_workstream"] == {"F": ["install"]}
+    assert doc["verdict"] == "FAIL" and doc["summary"]["first_failures"] == ["install"]
     assert all(st["status"] != "pass" for st in doc["steps"])
 
 
@@ -208,7 +219,8 @@ def test_the_mcp_client_speaks_newline_delimited_json_rpc(tmp_path):
 
 
 def test_the_store_build_runs_only_under_a_scratch_bundle_id():
-    assert platforms.STORE_BUNDLE_ID.startswith(platforms.SCRATCH_PREFIX) and platforms.STORE_BUNDLE_ID.count(".") == 3
+    bid = platforms.new_store_bundle_id()
+    assert bid.startswith(platforms.SCRATCH_PREFIX) and bid.count(".") == 3 and bid != platforms.new_store_bundle_id()
     env = platforms.base_env(Path("/nonexistent-home"))
     assert env["REDEVOPS_SECRETS_NO_KEYRING"] == "1" and env["HOME"] == "/nonexistent-home"      # never the login Keychain
 
@@ -245,3 +257,598 @@ def test_the_public_suite_manifest_is_read_with_its_secrets_as_references(tmp_pa
     (d / "suite.sh").write_text("#!/bin/sh\n")
     argv, how = suite.bootstrap_command(tmp_path / "repo", "", "isuite-f-2", tmp_path / "s")
     assert how == "deploy/apps/suite.sh up" and argv[-4:] == ["--project", "isuite-f-2", "up", "workflows"]
+
+
+# ── regressions of the review of #1184 at be690672: the gate never reports PASS unless what it names happened, and any doubt is a FAIL ──
+# The probe_* tests are the review's confirmed probes P1-P7; the others cover the rest of its findings (F1-F18).
+
+import hashlib  # noqa: E402
+import http.server  # noqa: E402
+import os  # noqa: E402
+import plistlib  # noqa: E402
+import re  # noqa: E402
+import shutil  # noqa: E402
+import struct  # noqa: E402
+import threading  # noqa: E402
+
+import ui as ui_mod  # noqa: E402 - journey already imported it (no browser at import)
+
+GR_SPEC = importlib.util.spec_from_file_location("gate_retention_ij", REPO / "packaging" / "acceptance" / "gate_retention.py")
+gr = importlib.util.module_from_spec(GR_SPEC)
+GR_SPEC.loader.exec_module(gr)
+
+SEED = {"seed": {"twenty": {"lead_person_id": "p-1", "lead_email": "lead@leads.example.invalid"}}}
+LEAD = journey.TEMPLATES[0]
+
+
+def _quiet(monkeypatch):
+    monkeypatch.setattr(journey, "SETTLE_S", 0)
+    monkeypatch.setattr(journey.time, "sleep", lambda s: None)
+
+
+def _team(tmp_path, **kw):
+    a = argparse.Namespace(out=tmp_path / "team", repo=REPO, suite_build=False, suite_timeout=10, projects_image="", keep_suite=False, only=[])
+    for k, v in kw.items():
+        setattr(a, k, v)
+    t = team_journey.TeamJourney(a)
+    t.out.mkdir(parents=True)
+    return t
+
+
+def _fake_bin(tmp_path, body: str) -> Path:
+    b = tmp_path / "fakebin"
+    b.mkdir(parents=True, exist_ok=True)
+    (b / "docker").write_text("#!/bin/bash\n" + body)
+    (b / "docker").chmod(0o755)
+    return b
+
+
+class _FakeSuite:
+    project = "isuite-f-0badc0de"
+
+    def down(self):
+        return {"containers_left": 0, "volumes_left": 0, "keys_file_removed": True}
+
+
+class _UI:
+    """The UI's API surface the template steps use, without a browser."""
+
+    def __init__(self, waiting=None, launch_error=None, api=None):
+        self._waiting, self._launch_error, self._api = waiting, launch_error, api or {}
+
+    def waiting_approvals(self):
+        if isinstance(self._waiting, Exception):
+            raise self._waiting
+        return list(self._waiting or [])
+
+    def launch_template(self, tpl, subject=""):
+        if self._launch_error:
+            raise self._launch_error
+        return {"where": "workflows", "button": "Run", "title": tpl["title"]}
+
+    def decide(self, match, decision, known):
+        return {"decision": decision, "registered_state": "rejected" if decision == "reject" else "executed_verified"}
+
+    def api(self, method, route, body=None):
+        for k, v in self._api.items():
+            if route.endswith(k):
+                return v
+        return {"status": 404, "json": None}
+
+
+class _Cores(cores.Core):
+    """Twenty and Chatwoot answering fixed counts, or failing to be read."""
+    name = "twenty"
+
+    def __init__(self, count=None):
+        self.count = count
+
+    def _read(self, *_):
+        if self.count is None:
+            raise cores.CoreError("twenty: URLError reaching http://127.0.0.1:1")
+        return self.count
+
+    notes_for_person = outgoing_to_contact = messages_to = _read
+
+
+def _lead_journey(tmp_path, ui, count):
+    j = _journey(tmp_path)
+    j.ctx.update(ui=ui, manifest=SEED, cores={"twenty": _Cores(count), "chatwoot": _Cores(count)})
+    for sid in ("lead-to-followup-launch", "lead-to-followup-approve"):
+        j.steps[sid]["status"] = "pass"
+    j.ctx["lead-to-followup:launch"] = {"before": {p["id"]: 3 for p in j._effects(LEAD)}, "known": []}
+    return j
+
+
+def test_probe_p1_keep_suite_makes_cleanup_fail(tmp_path):
+    j = _journey(tmp_path, keep_suite=True)
+    j.ctx["suite"] = _FakeSuite()
+    assert not j.run_step("cleanup", j.s_cleanup)
+    assert j.steps["cleanup"]["status"] == "fail" and "--keep-suite" in j.steps["cleanup"]["detail"]
+
+
+def test_probe_p2_a_refusal_whose_effects_cannot_be_read_fails(tmp_path, monkeypatch):
+    _quiet(monkeypatch)
+    j = _lead_journey(tmp_path, _UI(), None)                   # Twenty and Chatwoot down after the decision
+    assert not j.run_step("lead-to-followup-refuse", lambda: j.s_tpl_refuse(LEAD))
+    assert "could not be read" in j.steps["lead-to-followup-refuse"]["detail"]
+    j = _lead_journey(tmp_path / "ok", _UI(), 3)               # the control: read, and unchanged
+    assert j.run_step("lead-to-followup-refuse", lambda: j.s_tpl_refuse(LEAD))
+
+
+def test_probe_p3_a_repeat_whose_launch_crashed_fails(tmp_path, monkeypatch):
+    _quiet(monkeypatch)
+    j = _lead_journey(tmp_path, _UI(waiting=RuntimeError("browser crashed")), 3)
+    assert not j.run_step("lead-to-followup-repeat", lambda: j.s_tpl_repeat(LEAD))
+    j = _lead_journey(tmp_path / "b", _UI(launch_error=journey.UiError("GET /api/approvals answered 500")), 3)
+    assert not j.run_step("lead-to-followup-repeat", lambda: j.s_tpl_repeat(LEAD))
+
+
+def test_a_repeat_counts_as_not_offered_only_when_the_ui_says_so_and_the_api_agrees(tmp_path, monkeypatch):
+    _quiet(monkeypatch)
+    said = journey.UiError("the preview for lead@leads.example.invalid does not allow a launch: already followed up")
+    agrees = {"/preview": {"status": 200, "json": {"can_launch": False}}, "/candidates": {"status": 200, "json": {"candidates": []}}}
+    j = _lead_journey(tmp_path, _UI(launch_error=said, api=agrees), 3)
+    assert j.run_step("lead-to-followup-repeat", lambda: j.s_tpl_repeat(LEAD)), j.steps["lead-to-followup-repeat"]["detail"]
+    disagrees = {"/preview": {"status": 200, "json": {"can_launch": True}},
+                 "/candidates": {"status": 200, "json": {"candidates": [{"id": "lead@leads.example.invalid"}]}}}
+    j = _lead_journey(tmp_path / "b", _UI(launch_error=said, api=disagrees), 3)
+    assert not j.run_step("lead-to-followup-repeat", lambda: j.s_tpl_repeat(LEAD))
+
+
+def test_a_launch_whose_effects_cannot_be_read_after_it_fails(tmp_path, monkeypatch):
+    _quiet(monkeypatch)
+    j = _lead_journey(tmp_path, _UI(), 3)
+    reads = iter([3, None])
+
+    class Flaky(_Cores):
+        def _read(self, *_):
+            v = next(reads, None)
+            if v is None:
+                raise cores.CoreError("down")
+            return v
+        notes_for_person = outgoing_to_contact = messages_to = _read
+    j.ctx["cores"] = {"twenty": Flaky(), "chatwoot": Flaky()}
+    monkeypatch.setattr(j, "_launch_and_wait", lambda tpl: {"approval": "a1", "known": [], "where": "workflows", "button": "Run"})
+    assert not j.run_step("lead-to-followup-launch", lambda: j.s_tpl_launch(LEAD))
+
+
+def _store_record(tmp_path, name, **change):
+    need = journey.Journey.OS_STORE_CHECKS["macos-dmg"]
+    d = tmp_path / "records"
+    d.mkdir(exist_ok=True)
+    (d / "shot.png").write_bytes(b"a screenshot")
+    rec = {"schema": journey.Journey.OS_STORE_SCHEMA, "scratch_system": True, "system": "a scratch macOS user", "platform": "macos-dmg",
+           "installer_sha256": "ab" * 32, "checks": {c: {"pass": True, "evidence": ["shot.png"]} for c in need}}
+    rec.update(change)
+    f = d / f"{name}.json"
+    f.write_text(json.dumps(rec))
+    j = _journey(tmp_path / name, os_store_record=str(f))
+    j.steps["install"]["status"] = "pass"
+    j.ctx["inst"] = argparse.Namespace(installer_sha256="ab" * 32)
+    return j
+
+
+def test_probe_p4_the_os_store_record_is_structured_bound_and_hashed(tmp_path):
+    need = journey.Journey.OS_STORE_CHECKS["macos-dmg"]
+    (tmp_path / "outside.png").write_bytes(b"x")
+    for name, change in (("vm-substring", {"scratch_system": None, "system": "the owner's own Mac (not a VM)"}),
+                         ("another-build", {"installer_sha256": "cd" * 32}),
+                         ("no-such-file", {"checks": {c: {"pass": True, "evidence": ["does-not-exist.png"]} for c in need}}),
+                         ("outside-the-record", {"checks": {c: {"pass": True, "evidence": ["../outside.png"]} for c in need}}),
+                         ("another-platform", {"platform": "linux-deb"})):
+        j = _store_record(tmp_path, name, **change)
+        assert not j.run_step("os-store", j.s_os_store), name
+    j = _store_record(tmp_path, "good")
+    assert j.run_step("os-store", j.s_os_store), j.steps["os-store"]["detail"]
+    assert j.doc["os_store_record"]["evidence_sha256"] == {"shot.png": hashlib.sha256(b"a screenshot").hexdigest()}
+    assert len(j.doc["os_store_record"]["record_sha256"]) == 64
+
+
+class _TeamCalls(team_journey.TeamJourney):
+    """The team gate against scripted server answers: the decision route's answer, each credential's view of the request."""
+    view_status = {"operator": 200, "admin": 200, "approver": 200}
+    decision = {"status": 403, "json": {"detail": {"error": "refused", "detail": "the person who proposed this cannot decide it: another person must "
+                                                                                    "(separation of duties)"}}}
+    state_after = "pending"
+    erp_now = {"original-cancelled": 0, "amendment-submitted": 0}
+    decided = False
+
+    def call(self, who, method, route, body=None):
+        if method == "GET" and route.startswith("/api/writes/"):
+            st = self.view_status.get(who, 200)
+            state = self.state_after if self.decided else "pending"
+            return {"status": st, "json": {"state": state, "digest": "d" * 64} if st == 200 else {"detail": {"error": "refused"}}}
+        if method == "GET" and route.startswith("/api/workflows/runs/"):
+            return {"status": 200, "json": {"stages": [{"request_id": "r1", "state": "waiting_approval" if self.state_after == "pending" else "running"}]}}
+        if route.endswith("/decision"):
+            self.decided = True
+            return self.decision
+        raise AssertionError(route)
+
+    def erp(self):
+        return dict(self.erp_now)
+
+
+def _team_refusal(tmp_path, monkeypatch, name, **attrs):
+    _quiet(monkeypatch)
+    monkeypatch.setattr(team_journey.time, "sleep", lambda s: None)
+    a = argparse.Namespace(out=tmp_path / name, repo=REPO, suite_build=False, suite_timeout=10, projects_image="", keep_suite=False, only=[])
+    t = type("T", (_TeamCalls,), attrs)(a)
+    t.out.mkdir(parents=True)
+    t.steps["correction-launch"]["status"] = "pass"
+    t.ctx.update(request="r1", run={"run_id": "run-1"}, before={"original-cancelled": 0, "amendment-submitted": 0})
+    return t.run_step("correction-launcher-refused", t.s_correction_launcher_refused), t
+
+
+def test_probe_p5_a_team_refusal_counts_only_for_separation_of_duties(tmp_path, monkeypatch):
+    wrong = {
+        "digest-409-and-no-view": {"view_status": {"operator": 403, "admin": 403, "approver": 200},
+                                   "decision": {"status": 409, "json": {"detail": {"error": "conflict", "detail": "the digest is not this request's"}}},
+                                   "erp_now": {"original-cancelled": "error: erpnext down", "amendment-submitted": "error: erpnext down"}},
+        "digest-409": {"decision": {"status": 409, "json": {"detail": {"error": "conflict", "detail": "the digest is not this request's"}}}},
+        "no-right-to-decide": {"decision": {"status": 403, "json": {"detail": {"error": "refused", "detail": "deciding needs an approver credential"}}}},
+        "sod-but-erpnext-unreadable": {"erp_now": {"original-cancelled": "error: down", "amendment-submitted": "error: down"}},
+        "sod-but-no-longer-waiting": {"state_after": "deciding"},
+    }
+    for name, attrs in wrong.items():
+        ok, t = _team_refusal(tmp_path, monkeypatch, name, **attrs)
+        assert not ok, (name, t.steps["correction-launcher-refused"]["detail"])
+    ok, t = _team_refusal(tmp_path, monkeypatch, "separation-of-duties")
+    assert ok, t.steps["correction-launcher-refused"]["detail"]
+
+
+def test_probe_p6_team_keep_suite_makes_cleanup_fail(tmp_path):
+    t = _team(tmp_path, keep_suite=True)
+    t.ctx["suite"] = _FakeSuite()
+    assert not t.run_step("cleanup", t.s_cleanup)
+
+
+def test_probe_p7_the_team_gate_names_the_projects_image_it_ran_in_tested_json(tmp_path):
+    img = "e" * 64
+    bin_ = _fake_bin(tmp_path, f'''case "$1" in
+  ps) echo c0ffee ;;
+  inspect) printf 'sha256:%s\\tghcr.io/redevops-io/redevops-projects@sha256:%s\\n' "${{IMG:-{img}}}" "${{IMG:-{img}}}" ;;
+  image) echo '["ghcr.io/redevops-io/redevops-projects@sha256:{img}"]' ;;
+esac
+''')
+    t = _team(tmp_path)
+    t.ctx["suite"] = argparse.Namespace(project="isuite-ft-0badc0de", env={"PATH": f"{bin_}:/usr/bin:/bin"})
+    t._bind_image()
+    tested = json.loads((t.out / "tested.json").read_text())
+    assert tested["sha256"] == img and tested["artifact"].endswith(img) and t.doc["projects_image_sha256"] == img
+    t.ctx["suite"].env["IMG"] = "f" * 64                       # a restart onto other bytes
+    with pytest.raises(journey.StepFailed):
+        t._bind_image()
+
+
+def test_a_run_on_a_suite_it_did_not_start_through_the_public_bootstrap_is_never_a_pass(tmp_path):
+    apps = {c: {"base_url": "http://127.0.0.1:41001", "credentials": {"api_key": "k"}} for c in cores.REQUIRED_CORES}
+    m = tmp_path / "manifest.json"
+    m.write_text(json.dumps({"apps": apps, "seed": {"twenty": {"lead_person_id": "p"}}}))
+    j = _journey(tmp_path, suite_manifest=str(m))
+    j.doc.update(qualifying=True, non_qualifying=[])          # whatever the checkout: only the given manifest is judged here
+    assert j.run_step("suite-up", j.s_suite_up)
+    for s in j.steps.values():
+        s["status"] = "pass"
+    j.write()
+    doc = json.loads((j.out / "journey.json").read_text())
+    assert doc["verdict"] == "REHEARSAL" and doc["qualifying"] is False and journey.exit_code(doc["verdict"]) == 3
+    gate = GATES["integrated-journey-macos-dmg"]
+    rows = gr.judge_gate(gate, j.out / "journey.json", gate["variant"])
+    assert {"verdict", "qualifying", "suite.given_manifest", "suite.bootstrap"} <= {r["check"] for r in rows}
+    j2 = _journey(tmp_path / "cmd", suite_cmd="true")
+    j2.doc.update(qualifying=True, non_qualifying=[])
+    j2.non_qualifying("--suite-cmd")
+    for s in j2.steps.values():
+        s["status"] = "pass"
+    j2.write()
+    assert json.loads((j2.out / "journey.json").read_text())["verdict"] == "REHEARSAL"
+
+
+def test_a_checkout_that_is_not_its_commit_cannot_qualify(tmp_path, monkeypatch):
+    monkeypatch.delenv("JOURNEY_REPO_COMMIT", raising=False)
+    assert journey.repo_identity(tmp_path)["repo_commit"] == ""
+    monkeypatch.setenv("JOURNEY_REPO_COMMIT", "a" * 40)
+    monkeypatch.setenv("JOURNEY_REPO_DIRTY", "0")
+    assert journey.repo_identity(tmp_path) == {"repo_commit": "a" * 40, "repo_dirty": False, "repo_commit_from": "JOURNEY_REPO_COMMIT (an archive of that commit)"}
+    j = _journey(tmp_path / "j", repo=tmp_path)
+    assert j.doc["qualifying"] is True
+    monkeypatch.setenv("JOURNEY_REPO_DIRTY", "1")
+    assert _journey(tmp_path / "k", repo=tmp_path).doc["qualifying"] is False
+
+
+class _Model(http.server.BaseHTTPRequestHandler):
+    """An OpenAI-compatible server on loopback whose answer is set per test (``answer``): a language model, or an echo pretending."""
+    answer = "Paris."
+    owned_by = "local"
+
+    def log_message(self, *a):
+        pass
+
+    def _json(self, doc):
+        raw = json.dumps(doc).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):  # noqa: N802
+        self._json({"object": "list", "data": [{"id": "small-model", "owned_by": self.owned_by}]})
+
+    def do_POST(self):  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)) or b"{}")
+        q = next((m["content"] for m in body.get("messages") or [] if m.get("role") == "user"), "")
+        text = self.answer.format(q=q)
+        self._json({"model": "small-model", "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": text}}],
+                    "usage": {"prompt_tokens": 9, "completion_tokens": len(text.split()) or 1}})
+
+
+def _serve(answer, owned_by="local"):
+    h = type("H", (_Model,), {"answer": answer, "owned_by": owned_by})
+    srv = model_server._Threaded(("127.0.0.1", 0), h)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}/v1"
+
+
+def test_the_url_model_kind_is_a_language_model_only_if_it_answers_like_one(tmp_path):
+    b = model_server.ModelEndpoint("builtin", "", tmp_path / "b", "m")
+    try:                                                         # the builtin server, passed as a url, is refused
+        with pytest.raises(RuntimeError):
+            model_server.ModelEndpoint("url", b.backend["upstream"] + "/v1", tmp_path / "u", "m")
+    finally:
+        b.stop()
+    for answer, want in (("Noted: {q}", False), ("I am a helpful assistant.", False), ("Paris.", True)):
+        srv, url = _serve(answer)
+        try:
+            j = _journey(tmp_path / f"j{len(answer)}", model_server="url", model_path=url)
+            ok = j.run_step("model-server", j.s_model_server)
+            assert ok is want and j.doc["model_server"]["is_language_model"] is want, (answer, j.steps["model-server"]["detail"])
+            j.ctx["model"].stop()
+        finally:
+            srv.shutdown()
+
+
+def test_a_builtin_model_run_is_a_rehearsal_never_a_pass(tmp_path):
+    j = _journey(tmp_path, model_server="builtin")
+    j.doc.update(qualifying=True, non_qualifying=[])
+    assert j.run_step("model-server", j.s_model_server)
+    j.ctx["model"].stop()
+    assert j.doc["model_server"]["is_language_model"] is False and j.doc["qualifying"] is False
+
+
+def test_the_store_container_is_this_runs_own_under_the_accounts_real_home(tmp_path, monkeypatch):
+    import pwd
+    monkeypatch.setenv("HOME", str(tmp_path))                  # a scratch HOME does not move where the system puts the container
+    bid = platforms.new_store_bundle_id()
+    assert platforms.store_container(bid) == Path(pwd.getpwuid(os.getuid()).pw_dir) / "Library" / "Containers" / bid
+    for bad in ("io.redevops.agentic-apps.r0prime.mas", "io.redevops.agentic-apps", platforms.STORE_BUNDLE_PREFIX, "io.redevops.sandboxspike.uicheck",
+                platforms.STORE_BUNDLE_PREFIX + "../x1234567"):
+        with pytest.raises(platforms.PlatformError):
+            platforms.store_container(bad)
+
+
+def test_uninstall_fails_when_the_store_copys_scratch_container_is_left(tmp_path, monkeypatch):
+    j = _journey(tmp_path, platform="macos-store")
+    j.steps["install"]["status"] = "pass"
+    j.ctx["inst"] = argparse.Namespace()
+    monkeypatch.setattr(journey.platforms, "uninstall", lambda inst, work: {"app_left": False, "running_after_removal": [], "scratch_container_left": True})
+    assert not j.run_step("uninstall", j.s_uninstall)
+    monkeypatch.setattr(journey.platforms, "uninstall", lambda inst, work: {"app_left": False, "running_after_removal": [], "scratch_container_left": False})
+    assert j.run_step("uninstall", j.s_uninstall)
+
+
+def _macho(code: bytes, signature: bytes, linkedit: int) -> bytes:
+    """A 64-bit Mach-O image: header, __LINKEDIT, LC_CODE_SIGNATURE, the code, the signature."""
+    seg = struct.pack("<II16sQQQQiiII", 0x19, 72, b"__LINKEDIT", 0, linkedit, 0, linkedit, 1, 1, 0, 0)
+    lc = struct.pack("<IIII", 0x1D, 16, 32 + 72 + 16 + len(code), len(signature))
+    return struct.pack("<IiiIIIII", 0xFEEDFACF, 0x100000C, 0, 2, 2, 72 + 16, 0, 0) + seg + lc + code + signature
+
+
+def _app(root: Path, bundle_id: str, main: bytes, sidecar: bytes, extra=None) -> Path:
+    app = root / "rAIls Apps.app"
+    (app / "Contents" / "MacOS").mkdir(parents=True)
+    (app / "Contents" / "Resources").mkdir()
+    (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "rails-apps", "CFBundleIdentifier": bundle_id,
+                                                                    "CFBundleShortVersionString": "0.1.12", **(extra or {})}))
+    (app / "Contents" / "MacOS" / "rails-apps").write_bytes(main)
+    (app / "Contents" / "MacOS" / "redevops-sidecar").write_bytes(sidecar)
+    (app / "Contents" / "Resources" / "notes.txt").write_text("synthetic")
+    return app
+
+
+def test_the_store_copy_that_runs_is_the_given_app_with_only_the_listed_changes(tmp_path):
+    code = b"\x90" * 64
+    a = _macho(code, b"S" * 32, 48)
+    assert platforms.macho_digest_without_signature_bytes(a) == platforms.macho_digest_without_signature_bytes(_macho(code, b"T" * 80, 96))
+    assert platforms.macho_digest_without_signature_bytes(a) != platforms.macho_digest_without_signature_bytes(_macho(b"\x91" + code[1:], b"S" * 32, 48))
+    given = _app(tmp_path / "given", "io.redevops.agentic-apps.r0prime.mas", b"launcher", a)
+    ran = _app(tmp_path / "ran", platforms.new_store_bundle_id(), b"sandbox check host", _macho(code, b"T" * 80, 96))
+    (ran / "Contents" / "_CodeSignature").mkdir()
+    (ran / "Contents" / "_CodeSignature" / "CodeResources").write_text("adhoc")
+    r = platforms.compare_store_copy(given, ran)
+    assert not (r["unexplained"] or r["missing"] or r["extra"]), r
+    assert r["changed"] == {"Contents/Info.plist": "info-plist", "Contents/MacOS/rails-apps": "main-executable",
+                            "Contents/MacOS/redevops-sidecar": "re-signed", "Contents/_CodeSignature/CodeResources": "signature"}
+    (ran / "Contents" / "Resources" / "notes.txt").write_text("changed")                         # any other change is unexplained
+    (ran / "Contents" / "MacOS" / "redevops-sidecar").write_bytes(_macho(b"\x91" + code[1:], b"T" * 80, 96))
+    r = platforms.compare_store_copy(given, ran)
+    assert r["unexplained"] == ["Contents/MacOS/redevops-sidecar", "Contents/Resources/notes.txt"]
+    other = _app(tmp_path / "other", platforms.new_store_bundle_id(), b"sandbox check host", a, extra={"LSMinimumSystemVersion": "99"})
+    assert "Contents/Info.plist" in platforms.compare_store_copy(given, other)["unexplained"]  # a plist key other than the bundle id
+
+
+def test_the_store_build_is_the_one_its_app_digest_file_names(tmp_path):
+    app = _app(tmp_path, "io.redevops.agentic-apps.r0prime.mas", b"launcher", b"sidecar")
+    with pytest.raises(platforms.PlatformError):
+        platforms.app_digest_binding(app, "1" * 64)                                              # no APP-DIGEST.txt beside it
+    (tmp_path / "APP-DIGEST.txt").write_text("2" * 64 + "\n")
+    with pytest.raises(platforms.PlatformError):
+        platforms.app_digest_binding(app, "1" * 64)
+    assert platforms.app_digest_binding(app, "2" * 64)["app_digest_matches"] is True
+
+
+def test_a_compose_project_that_already_has_resources_is_refused_and_names_are_random(tmp_path):
+    assert suite.new_project("isuite-f") != suite.new_project("isuite-f") and re.fullmatch(r"isuite-f-[0-9a-f]{8}", suite.new_project("isuite-f"))
+    bin_ = _fake_bin(tmp_path, 'case "$1" in ps) echo abc123 ;; *) exit 0 ;; esac\n')
+    s = suite.Suite(REPO, tmp_path / "ev", "isuite-f-0badc0de", 41000, env={"PATH": f"{bin_}:/usr/bin:/bin"}, state=tmp_path / "state" / "suite-state")
+    with pytest.raises(suite.SuiteError, match="already has 1 containers"):
+        s.up(timeout=5)
+    assert s.started is False                                    # so cleanup never removes what it did not create
+    bin2 = _fake_bin(tmp_path / "b", "exit 1\n")
+    with pytest.raises(suite.SuiteError):                       # resources that cannot be listed are never taken to be none
+        suite.project_resources("isuite-f-0badc0de", {"PATH": f"{bin2}:/usr/bin:/bin"})
+
+
+def test_the_private_image_check_runs_with_placeholders_for_the_generated_settings(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "deploy" / "apps").mkdir(parents=True)
+    (repo / "deploy" / "apps" / "compose.yml").write_text("services:\n  a:\n    image: x\n    environment:\n      K: ${FOO_SECRET:?generated by the bootstrap}\n")
+    bin_ = _fake_bin(tmp_path, '''[ -n "$FOO_SECRET" ] || { echo "required variable FOO_SECRET is missing a value" >&2; exit 1; }
+if [ "$4" = config ]; then echo workflows; else echo '{"services": {"a": {"image": "ghcr.io/example/enterprise-thing:1"}}}'; fi
+''')
+    facts = suite.compose_facts(repo, {"PATH": f"{bin_}:/usr/bin:/bin"})
+    assert facts["private_images"] == ["ghcr.io/example/enterprise-thing:1"] and facts["placeholders_for_config"] == 1
+    with pytest.raises(suite.SuiteError):
+        suite.compose_facts(repo, {"PATH": f"{_fake_bin(tmp_path / 'z', 'exit 1')}:/usr/bin:/bin"})
+
+
+def test_the_store_words_the_credential_steps_require_are_the_sidecars_own():
+    from agentic_os import desktop_credentials as dc
+    assert journey.Journey.STORE_WORDS["other"] in dc.KEY_MISMATCH and journey.Journey.STORE_WORDS["none"] in dc.UNAVAILABLE
+
+
+class _CredUI:
+    def __init__(self, creds):
+        self.creds = creds
+
+    def api(self, method, route, body=None):
+        if route == "/api/desktop":
+            return {"status": 200, "json": {}}
+        if method == "GET" and route == "/api/model-egress":
+            return {"status": 200, "json": {"credentials": self.creds}}
+        if method == "POST" and route == "/api/model-egress":
+            return {"status": 403, "json": {"detail": {"error": "refused", "detail": "not now"}}}
+        return {"status": 404, "json": None}
+
+
+def _fail_closed(tmp_path, creds, name):
+    j = _journey(tmp_path / name)
+    j.ctx.update(ui=_CredUI(creds), model=argparse.Namespace(url="http://127.0.0.1:9/v1"), run=argparse.Namespace(alive=lambda: True),
+                 app_key_provider="twenty")
+    back = iter([False, True])
+    j._restart_with = lambda label, mode: (None, None)
+    j._model_key_used = lambda: {"right_key": next(back), "said": ""}
+    j._app_check = lambda p: {"status": 503, "health": "error", "detail": "", "verified": ""} if j.ctx.get("_back") is None else {"health": "ok"}
+
+    def after_back(label, mode):
+        j.ctx["_back"] = True
+        return None, None
+    j._restart_with = lambda label, mode: after_back(label, mode) if label.endswith("-back") else (None, None)
+    j.steps["credentials-round-trip"]["status"] = "pass"
+    return j.run_step("credentials-other-key", j.s_credentials_other_key), j
+
+
+def test_failing_closed_needs_the_apps_own_words_not_a_field_named_key(tmp_path):
+    from agentic_os import desktop_credentials as dc
+    ok, j = _fail_closed(tmp_path, {"store": "keychain", "key_saved": True, "credential_store": "x"}, "names-only")
+    assert not ok and "not told why" in j.steps["credentials-other-key"]["detail"]
+    ok, j = _fail_closed(tmp_path, {"available": False, "problem": "key_mismatch", "words": dc.KEY_MISMATCH}, "words")
+    assert ok, j.steps["credentials-other-key"]["detail"]
+
+
+def test_a_decision_counts_only_once_the_approval_settled_with_its_outcome(monkeypatch):
+    monkeypatch.setattr(ui_mod.time, "sleep", lambda s: None)
+    u = ui_mod.UI.__new__(ui_mod.UI)
+    answers = iter([{"status": 200, "json": {"waiting": [{"id": "a1"}], "recent": []}},
+                    {"status": 200, "json": {"waiting": [], "recent": [{"id": "a1", "state": "rejected"}]}}])
+    u.api = lambda m, r, b=None: next(answers)
+    assert u.decision_registered("a1", "reject", 60) == "rejected"
+    u.api = lambda m, r, b=None: {"status": 200, "json": {"waiting": [], "recent": [{"id": "a1", "state": "executed_verified"}]}}
+    with pytest.raises(ui_mod.UiError):
+        u.decision_registered("a1", "reject", 0)               # approved, not rejected
+    u.api = lambda m, r, b=None: {"status": 200, "json": {"waiting": [{"id": "a1"}], "recent": []}}
+    with pytest.raises(ui_mod.UiError):
+        u.decision_registered("a1", "approve", 0)              # a Reject that needed a confirmation leaves it waiting
+    u.api = lambda m, r, b=None: {"status": 200, "json": {"waiting": [], "recent": [{"id": "a1", "state": "rejected"}]}}
+    with pytest.raises(ui_mod.UiError):
+        u.decision_registered("a1", "approve", 0)
+
+
+def test_the_launch_code_never_reaches_a_log_or_the_evidence(tmp_path):
+    log = tmp_path / "sidecar.log"
+    log.write_bytes(b"listening\nopen http://127.0.0.1:41234/#lc=Ab_c-123XYZ\n")
+    platforms.redact_log(log)
+    assert b"Ab_c-123XYZ" not in log.read_bytes() and b"#lc=<redacted>" in log.read_bytes()
+
+    class Page:
+        url = "http://127.0.0.1:41234/#lc=Ab_c-123XYZ"
+
+        def inner_text(self, _):
+            return "x"
+
+    class Shooting:
+        page = Page()
+
+        def shot(self, label):
+            return "screens/x.png"
+    j = _journey(tmp_path / "j")
+    j.ctx["ui"] = Shooting()
+    assert not j.run_step("model-server", lambda: 1 / 0)
+    assert "Ab_c-123XYZ" not in json.dumps(j.steps["model-server"])
+
+
+def test_every_evidence_file_is_hashed_into_journey_json(tmp_path):
+    out = tmp_path / "out"
+    (out / "model").mkdir(parents=True)
+    (out / "screens").mkdir()
+    (out / "model" / "calls.jsonl").write_text("{}\n")
+    (out / "screens" / "01.png").write_bytes(b"png")
+    (out / "journey.json").write_text("{}")
+    h = journey.evidence_hashes(out)
+    assert set(h) == {"model/calls.jsonl", "screens/01.png"} and h["screens/01.png"] == hashlib.sha256(b"png").hexdigest()
+
+
+def test_the_public_harness_names_no_internal_document_or_workstream():
+    words = ("REAL_STORE" + "_CHECKS", "integrated-suite " + "B", "workstream", "first_failures_by_" + "workstream")
+    files = [*IJ.iterdir(), REPO / "docs" / "RELEASING.md", REPO / ".github" / "workflows" / "integrated-journey.yml"]
+    for f in files:
+        if f.is_file():
+            text = f.read_text(encoding="utf-8")
+            assert not [w for w in words if w in text], f
+
+
+def test_the_suite_runs_docker_with_a_scratch_config_and_no_credential_helper(tmp_path):
+    plugin = tmp_path / "plugins" / "docker-compose"
+    plugin.parent.mkdir()
+    plugin.write_text("#!/bin/sh\n")
+    plugin.chmod(0o755)
+    bin_ = _fake_bin(tmp_path, f'''case "$1" in
+  context) echo unix:///tmp/example-engine.sock ;;
+  info) echo {plugin} ;;
+  compose) [ -n "$DOCKER_CONFIG" ] && [ -L "$DOCKER_CONFIG/cli-plugins/docker-compose" ] && [ "$DOCKER_HOST" = unix:///tmp/example-engine.sock ] || exit 1 ;;
+esac
+''')
+    env = suite.scratch_docker_env({"PATH": f"{bin_}:/usr/bin:/bin", "HOME": str(tmp_path)}, tmp_path / "private")
+    cfg = json.loads((Path(env["DOCKER_CONFIG"]) / "config.json").read_text())
+    assert cfg == {"auths": {}} and "credsStore" not in cfg and env["DOCKER_HOST"] == "unix:///tmp/example-engine.sock"
+    assert Path(env["DOCKER_CONFIG"]).parent == tmp_path / "private"
+    with pytest.raises(suite.SuiteError):                       # compose that does not run with it is a failure, not a quiet fallback
+        suite.scratch_docker_env({"PATH": f"{_fake_bin(tmp_path / 'z', 'exit 1')}:/usr/bin:/bin"}, tmp_path / "private2")
+
+
+def test_the_suites_keys_are_kept_outside_the_evidence(tmp_path):
+    s = suite.Suite(REPO, tmp_path / "ev", "isuite-f-0badc0de", 41000)
+    try:
+        assert not str(s.state.resolve()).startswith(str((tmp_path / "ev").resolve()))
+    finally:
+        shutil.rmtree(s.state.parent, ignore_errors=True)
+    with pytest.raises(suite.SuiteError):
+        suite.Suite(REPO, tmp_path / "ev", "isuite-f-0badc0de", 41000, state=tmp_path / "ev" / "suite-state")
+    j = _journey(tmp_path / "j")
+    j.ctx["suite"] = _FakeSuite()
+    priv = j.private
+    (priv / "agent-connect.json").write_text("{}")
+    assert not str(priv.resolve()).startswith(str(j.out.resolve()))
+    assert j.run_step("cleanup", j.s_cleanup) and not priv.exists()
