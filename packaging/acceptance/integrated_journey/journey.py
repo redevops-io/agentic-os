@@ -142,7 +142,7 @@ class Journey:
         self._private: Optional[Path] = None
         self.doc: Dict[str, Any] = {
             "schema": SCHEMA, "platform": a.platform, "variant": platforms.variant_of(a.platform), "host": f"{_platform.system()} {_platform.machine()}",
-            **checkout_identity(self.repo, self.out), "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "installer": {}, "model_server": {},
+            **checkout_identity(self.repo, self.out, archive_ok=str(a.platform).startswith("linux-")), "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "installer": {}, "model_server": {},
             "suite": {}, "notes": [], "qualifying": True, "non_qualifying": []}
         self._judge_checkout()
 
@@ -1072,11 +1072,12 @@ def _strings(v: Any) -> List[str]:
 HARNESS_ROOT = HERE.parents[2]
 
 
-def repo_identity(repo: Path, exclude: Sequence[Path] = ()) -> Dict[str, Any]:
+def repo_identity(repo: Path, exclude: Sequence[Path] = (), archive_ok: bool = False) -> Dict[str, Any]:
     """The commit of the checkout that runs, and whether its files differ from it: a tracked file changed, or any untracked file that
     is not ignored (uv.lock aside, as the release build does; ``exclude``: this run's own evidence folder when it is inside the
-    checkout). A copy that is not a git checkout (the Linux VM gets an archive) is told them by run_linux_lima.sh: JOURNEY_REPO_COMMIT
-    and JOURNEY_REPO_DIRTY (0 or 1), computed on the checkout the archive was made from."""
+    checkout). A copy that is not a git checkout is told them only when it is the archive run_linux_lima.sh copies into the Linux VM
+    (``archive_ok``, a Linux platform, and JOURNEY_REPO_FROM_ARCHIVE=1): JOURNEY_REPO_COMMIT and JOURNEY_REPO_DIRTY (0 or 1), computed
+    on the checkout the archive was made from. Anywhere else a copy whose git cannot be read has no known commit (it cannot qualify)."""
     commit = _git(repo, "rev-parse", "HEAD")
     if re.fullmatch(r"[0-9a-f]{40}", commit):
         import subprocess  # noqa: PLC0415
@@ -1094,6 +1095,8 @@ def repo_identity(repo: Path, exclude: Sequence[Path] = ()) -> Dict[str, Any]:
         except (OSError, subprocess.TimeoutExpired):
             dirty = None
         return {"repo_commit": commit, "repo_dirty": dirty, "repo_commit_from": "git"}
+    if not (archive_ok and os.environ.get("JOURNEY_REPO_FROM_ARCHIVE") == "1"):
+        return {"repo_commit": "", "repo_dirty": None, "repo_commit_from": "unknown (not a git checkout, and not the Linux VM's archive)"}
     given, flag = os.environ.get("JOURNEY_REPO_COMMIT", ""), os.environ.get("JOURNEY_REPO_DIRTY", "")
     return {"repo_commit": given if re.fullmatch(r"[0-9a-f]{40}", given) else "", "repo_dirty": {"0": False, "1": True}.get(flag),
             "repo_commit_from": "JOURNEY_REPO_COMMIT (an archive of that commit)"}
@@ -1123,14 +1126,14 @@ def _seed_keys(tpl: Dict[str, Any]) -> List[str]:
     return keys
 
 
-def checkout_identity(repo: Path, out: Path) -> Dict[str, Any]:
+def checkout_identity(repo: Path, out: Path, archive_ok: bool = False) -> Dict[str, Any]:
     """repo_identity of the repository the journey runs on and of the harness's own checkout (this file's): a harness changed, or from
     another commit than the repository, cannot qualify a run."""
-    rid = repo_identity(repo, (out,))
+    rid = repo_identity(repo, (out,), archive_ok)
     if HARNESS_ROOT.resolve() == Path(repo).resolve():
         hid = {"harness_commit": rid["repo_commit"], "harness_dirty": rid["repo_dirty"], "harness_checkout": "the repository's own"}
     else:
-        h = repo_identity(HARNESS_ROOT, (out,))
+        h = repo_identity(HARNESS_ROOT, (out,), archive_ok)
         hid = {"harness_commit": h["repo_commit"], "harness_dirty": h["repo_dirty"], "harness_checkout": "another checkout"}
     return {**rid, **hid}
 
@@ -1167,7 +1170,7 @@ def pick_model(a: argparse.Namespace):
     return "builtin", ""
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--platform", choices=platforms.PLATFORMS, required=True)
     ap.add_argument("--installer", type=Path, required=True, help="the DMG, the assembled Store .app, the .deb, the .snap, the .msi or the NSIS setup")
@@ -1188,8 +1191,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--browser", default="chromium", choices=("chromium", "webkit", "firefox"))
     ap.add_argument("--headed", action="store_true")
     ap.add_argument("--only", default="", help="comma-separated step ids to run (the others are recorded as not run); for debugging, never for a gate")
-    a = ap.parse_args(argv)
+    return ap
+
+
+def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+    a = parser().parse_args(argv)
     a.only = [x for x in a.only.split(",") if x] if a.only else []
+    return a
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    a = parse_args(argv)
     if a.out.exists() and any(a.out.iterdir()):
         print(f"{a.out} is not empty: use a new directory", file=sys.stderr)
         return 2

@@ -113,6 +113,13 @@ def store_container(bundle_id: str) -> Path:
 
 
 _STORE_LOCK: List[Any] = []
+#: where the per-account Store lock lives: a fixed folder, never $TMPDIR (a login shell and env -i give different ones, and two runs
+#: started from them must still share one lock)
+STORE_LOCK_DIR = Path("/tmp")
+
+
+def store_lock_path() -> Path:
+    return STORE_LOCK_DIR / f"{STORE_BUNDLE_PREFIX}-{os.getuid()}.lock"
 
 
 def store_run_lock() -> None:
@@ -121,8 +128,11 @@ def store_run_lock() -> None:
     if _STORE_LOCK:
         return
     import fcntl  # noqa: PLC0415 - POSIX only; the Store build is macOS only
-    import tempfile  # noqa: PLC0415
-    f = open(Path(tempfile.gettempdir()) / f"{STORE_BUNDLE_PREFIX}-{os.getuid()}.lock", "a+b")  # noqa: SIM115 - held for the process
+    try:                                                 # never through a link someone else placed there
+        fd = os.open(store_lock_path(), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except OSError as e:
+        raise PlatformError(f"the Store run lock {store_lock_path()} cannot be opened ({type(e).__name__})") from None
+    f = os.fdopen(fd, "r+b")
     try:
         fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:

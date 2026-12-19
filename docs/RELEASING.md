@@ -182,7 +182,9 @@ the verdict `PASS`, and its `tested.json`. A run is `PASS` only when it qualifie
 - the checkout was its commit, and so was the harness's own checkout (no changed tracked file, no untracked file);
 - for the team run, the Projects image was the one `deploy/apps/compose.yml` pins by digest.
 
-A run on a given suite or on the builtin model is a development run: verdict `REHEARSAL`, exit 4, which is not `gate_retention.py`'s
+Run each qualifying journey from a clean worktree of the candidate commit (`git worktree add --detach <dir> <sha>`, then run
+from it). An untracked file or a harness from another checkout makes the run a development run. A run on a given suite or on the
+builtin model is a development run too: verdict `REHEARSAL`, exit 4, which is not `gate_retention.py`'s
 exit 3 ("qualified only with the listed exceptions"). `--keep-suite` fails the run's cleanup. Each run's `tested.json` names the
 bytes it ran: the installer, or the Projects image for the team run. At presign and release, the snap run must name the candidate
 `.snap`, given to `gate_retention.py` as `--journey-artifacts FILE`, a JSON file `{"linux-arm64 (snap)": "<sha256>"}`, the same way the deb run

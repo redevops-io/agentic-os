@@ -78,7 +78,7 @@ def test_the_month_end_correction_is_a_team_template_one_desktop_step_and_its_ow
             "correction-refuse", "correction-approve", "correction-repeat"} <= set(ids)
     assert g["require_equals"] == {"schema": journey.SCHEMA, "platform": team_journey.PLATFORM, "verdict": "PASS", "qualifying": True,
                                    "suite.bootstrap": "deploy/apps/suite.sh up", "suite.given_manifest": False, "suite.given_command": False,
-                                   "projects_image.is_compose_pin": True}
+                                   "projects_image.is_compose_pin": True, "repo_commit_from": "git"}
     assert g["scope"] == "qualification" and g["class"] == "real-service" and g["file"] == "journey.json" and "binds" not in g
     assert g["bind_sha256"] == "projects_image_sha256" and "projects_image" in g["require_keys"]
     assert team_journey.TEMPLATE["id"] == "month-end-payment-correction"
@@ -566,15 +566,17 @@ def test_a_run_on_a_suite_it_did_not_start_through_the_public_bootstrap_is_never
 
 def test_a_checkout_that_is_not_its_commit_cannot_qualify(tmp_path, monkeypatch):
     monkeypatch.delenv("JOURNEY_REPO_COMMIT", raising=False)
-    assert journey.repo_identity(tmp_path)["repo_commit"] == ""
+    monkeypatch.setenv("JOURNEY_REPO_FROM_ARCHIVE", "1")
+    assert journey.repo_identity(tmp_path, archive_ok=True)["repo_commit"] == ""
     monkeypatch.setenv("JOURNEY_REPO_COMMIT", "a" * 40)
     monkeypatch.setenv("JOURNEY_REPO_DIRTY", "0")
-    assert journey.repo_identity(tmp_path) == {"repo_commit": "a" * 40, "repo_dirty": False, "repo_commit_from": "JOURNEY_REPO_COMMIT (an archive of that commit)"}
+    assert journey.repo_identity(tmp_path, archive_ok=True) == {"repo_commit": "a" * 40, "repo_dirty": False,
+                                                               "repo_commit_from": "JOURNEY_REPO_COMMIT (an archive of that commit)"}
     monkeypatch.setattr(journey, "HARNESS_ROOT", tmp_path)       # the harness runs from the same copy (as in the Linux VM)
-    j = _journey(tmp_path / "j", repo=tmp_path)
+    j = _journey(tmp_path / "j", repo=tmp_path, platform="linux-deb")
     assert j.doc["qualifying"] is True
     monkeypatch.setenv("JOURNEY_REPO_DIRTY", "1")
-    assert _journey(tmp_path / "k", repo=tmp_path).doc["qualifying"] is False
+    assert _journey(tmp_path / "k", repo=tmp_path, platform="linux-deb").doc["qualifying"] is False
 
 
 class _Model(http.server.BaseHTTPRequestHandler):
@@ -1162,7 +1164,6 @@ def test_delta_d9_the_lima_overlay_copies_only_tracked_files(tmp_path):
 
 def test_delta_d10_an_earlier_runs_scratch_containers_are_removed_and_nothing_else(tmp_path, monkeypatch):
     import subprocess
-    import tempfile
     monkeypatch.setattr(platforms, "account_home", lambda: tmp_path)
     root = tmp_path / "Library" / "Containers"
     names = [platforms.STORE_BUNDLE_PREFIX + "0badc0de", platforms.STORE_BUNDLE_PREFIX + "0badc0de.rails-mcp",
@@ -1172,13 +1173,14 @@ def test_delta_d10_an_earlier_runs_scratch_containers_are_removed_and_nothing_el
         (root / n / "Data").mkdir(parents=True)
     assert platforms.sweep_scratch_containers() == {"removed": sorted(names[:2]), "left": []}
     assert sorted(p.name for p in root.iterdir()) == sorted(names[2:])
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(platforms, "STORE_LOCK_DIR", tmp_path)
     monkeypatch.setattr(platforms, "_STORE_LOCK", [])
     platforms.store_run_lock()
     try:
-        other = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import platforms\n"
-                                "try:\n    platforms.store_run_lock()\nexcept platforms.PlatformError:\n    sys.exit(7)", str(IJ)],
-                               env={"PATH": "/usr/bin:/bin", "TMPDIR": str(tmp_path)}, timeout=60)
+        other = subprocess.run([sys.executable, "-c", "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import platforms\n"
+                                "platforms.STORE_LOCK_DIR = Path(sys.argv[2])\n"
+                                "try:\n    platforms.store_run_lock()\nexcept platforms.PlatformError:\n    sys.exit(7)", str(IJ), str(tmp_path)],
+                               env={"PATH": "/usr/bin:/bin", "TMPDIR": str(tmp_path / "elsewhere")}, timeout=60)
         assert other.returncode == 7                                                           # a second Store run waits its turn
     finally:
         for f in platforms._STORE_LOCK:
@@ -1198,3 +1200,87 @@ def test_delta_d11_a_rehearsal_has_its_own_exit_code_and_never_reads_as_pass(tmp
     table = status.table([doc])
     assert doc["verdict"] == "REHEARSAL" and "rehearsal pass" in table and "REHEARSAL, not qualifying" in table
     assert not re.search(r"\| PASS( \||$)", table), table
+
+
+
+# ── the second delta review of deed623e (E1-E4) ─────────────────────────────────────────────────────────────────────────────────────
+
+def test_e1_both_journeys_answer_help(capsys):
+    for mod in (journey, team_journey):
+        with pytest.raises(SystemExit) as e:
+            mod.main(["--help"])
+        assert e.value.code == 0, mod.__name__
+    assert "--projects-image" in capsys.readouterr().out
+
+
+def _attrs_read(mod, cls_names):
+    """Every ``self.a.<name>`` (and ``a.<name>`` on the parsed namespace) the given classes of a module read, from its source."""
+    import ast
+    tree = ast.parse(Path(mod.__file__).read_text(encoding="utf-8"))
+    out = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and node.name in cls_names:
+            for sub in ast.walk(node):
+                if (isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Attribute) and sub.value.attr == "a"
+                        and isinstance(sub.value.value, ast.Name) and sub.value.value.id == "self"):
+                    out.add(sub.attr)
+                elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id in ("getattr", "hasattr") and sub.args:
+                    first = sub.args[0]
+                    if (isinstance(first, ast.Attribute) and first.attr == "a" and len(sub.args) > 1
+                            and isinstance(sub.args[1], ast.Constant) and isinstance(sub.args[1].value, str)):
+                        out.add(sub.args[1].value)
+    return out
+
+
+def test_e1_every_option_the_journeys_read_is_one_their_command_line_parses(tmp_path):
+    """The team journey's --projects-image was lost from its parser while the class still read it: every run failed. The attributes the
+    classes read are taken from their source, so a lost or renamed option fails here."""
+    for mod, classes, argv in (
+            (journey, {"Journey"}, ["--platform", "macos-dmg", "--installer", str(tmp_path / "x.dmg"), "--out", str(tmp_path / "o1")]),
+            (team_journey, {"TeamJourney"}, ["--out", str(tmp_path / "o2")])):
+        read = _attrs_read(mod, classes)
+        assert read, mod.__name__
+        parsed = vars(mod.parse_args(argv))
+        assert not read - set(parsed), (mod.__name__, sorted(read - set(parsed)))
+    assert team_journey.parse_args(["--out", str(tmp_path / "o3"), "--projects-image", "example.invalid/p@sha256:" + "0" * 64]).projects_image
+
+
+def test_e2_a_checkout_whose_status_cannot_be_read_is_dirty(tmp_path):
+    import subprocess
+    script = IJ / "checkout_state.sh"
+    plain = tmp_path / "not-git"
+    plain.mkdir()
+    r = subprocess.run(["bash", str(script), "dirty", str(plain)], capture_output=True, timeout=60,
+                       env={"PATH": "/usr/bin:/bin", "GIT_CEILING_DIRECTORIES": str(tmp_path)})
+    assert r.returncode == 0 and r.stdout.strip() == b"1"
+    repo = _git_repo(tmp_path / "repo", {"a.txt": "a"})
+    (repo / ".git" / "index").write_bytes(b"not an index")                                    # rev-parse works, status does not
+    r = subprocess.run(["bash", str(script), "dirty", str(repo)], capture_output=True, timeout=60)
+    assert r.stdout.strip() == b"1"
+
+
+def test_e3_the_environment_names_the_commit_only_for_the_linux_vms_archive(tmp_path, monkeypatch):
+    monkeypatch.setenv("JOURNEY_REPO_COMMIT", "a" * 40)
+    monkeypatch.setenv("JOURNEY_REPO_DIRTY", "0")
+    monkeypatch.setattr(journey, "HARNESS_ROOT", tmp_path)
+    monkeypatch.delenv("JOURNEY_REPO_FROM_ARCHIVE", raising=False)
+    assert journey.repo_identity(tmp_path, archive_ok=True)["repo_commit"] == ""               # not marked as the VM's archive
+    monkeypatch.setenv("JOURNEY_REPO_FROM_ARCHIVE", "1")
+    assert journey.repo_identity(tmp_path)["repo_commit"] == ""                                # not a platform that gets an archive
+    for platform_ in ("macos-dmg", "macos-store"):
+        j = _journey(tmp_path / platform_, repo=tmp_path, platform=platform_)
+        assert j.doc["qualifying"] is False and j.doc["repo_commit"] == "", platform_
+    t = _team(tmp_path / "team", repo=tmp_path)
+    assert t.doc["qualifying"] is False and t.doc["repo_commit"] == ""
+    assert _journey(tmp_path / "deb", repo=tmp_path, platform="linux-deb").doc["repo_commit"] == "a" * 40
+    for gid in ("integrated-journey-macos-dmg", "integrated-journey-macos-store", TEAM):
+        assert GATES[gid]["require_equals"]["repo_commit_from"] == "git", gid
+    assert "JOURNEY_REPO_FROM_ARCHIVE=1" in (IJ / "run_linux_lima.sh").read_text()
+
+
+def test_e4_the_store_lock_does_not_depend_on_tmpdir(monkeypatch):
+    import tempfile
+    first = platforms.store_lock_path()
+    monkeypatch.setenv("TMPDIR", "/var/empty")
+    monkeypatch.setattr(tempfile, "tempdir", "/var/empty")
+    assert platforms.store_lock_path() == first and first.parent == Path("/tmp")

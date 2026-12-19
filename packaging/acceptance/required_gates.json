@@ -3196,7 +3196,8 @@
     "qualifying": true,
     "suite.bootstrap": "deploy/apps/suite.sh up",
     "suite.given_manifest": false,
-    "suite.given_command": false
+    "suite.given_command": false,
+    "repo_commit_from": "git"
    },
    "require_keys": [
     "installer"
@@ -3258,7 +3259,8 @@
     "suite.given_manifest": false,
     "suite.given_command": false,
     "installer.app_digest_matches": true,
-    "installer.copy_bound_to_given": true
+    "installer.copy_bound_to_given": true,
+    "repo_commit_from": "git"
    },
    "require_keys": [
     "installer"
@@ -3418,7 +3420,8 @@
     "suite.bootstrap": "deploy/apps/suite.sh up",
     "suite.given_manifest": false,
     "suite.given_command": false,
-    "projects_image.is_compose_pin": true
+    "projects_image.is_compose_pin": true,
+    "repo_commit_from": "git"
    },
    "require_keys": [
     "template",

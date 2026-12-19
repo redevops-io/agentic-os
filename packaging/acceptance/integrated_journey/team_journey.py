@@ -126,7 +126,7 @@ class TeamJourney(journey.Journey):
         self.t0 = time.time()
         self._private: Optional[Path] = None
         self.doc = {"schema": journey.SCHEMA, "platform": PLATFORM, "variant": "team (Projects image + suite)",
-                    "host": f"{os.uname().sysname} {os.uname().machine}", **journey.checkout_identity(self.repo, self.out),
+                    "host": f"{os.uname().sysname} {os.uname().machine}", **journey.checkout_identity(self.repo, self.out, archive_ok=False),
                     "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "template": KID, "suite": {}, "notes": [],
                     "qualifying": True, "non_qualifying": []}
         self._judge_checkout()
@@ -539,17 +539,26 @@ class TeamJourney(journey.Journey):
         return journey.exit_code(self.doc["verdict"])
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--out", type=Path, required=True, help="a new evidence directory")
     ap.add_argument("--repo", type=Path, default=None, help="the checkout whose deploy/apps is the suite (default: this one)")
     ap.add_argument("--suite-build", action="store_true", help="build the suite images from the checkout (until they are published)")
     ap.add_argument("--suite-timeout", type=int, default=3600)
-    X
+    ap.add_argument("--projects-image", default="", help="development only: run another Projects image; the run qualifies only if it is "
+                                                        "the one deploy/apps/compose.yml pins by digest")
     ap.add_argument("--keep-suite", action="store_true", help="development only: leave the suite project (and the private folder with its keys); cleanup then fails")
-    a = ap.parse_args(argv)
+    return ap
+
+
+def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+    a = parser().parse_args(argv)
     a.only = []
-    return TeamJourney(a).run()
+    return a
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    return TeamJourney(parse_args(argv)).run()
 
 
 if __name__ == "__main__":

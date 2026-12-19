@@ -46,7 +46,8 @@ tree digest must be the one in that file, which is the digest `owner-sign-upload
 sandboxed as a copy under a scratch bundle id of this run only (`io.redevops.sandboxspike.isuitef<8 random hex digits>`), so two runs
 never share a container. The container is found under the account's real home folder, whatever `HOME` the harness has. The run stops
 if that container already exists, and `uninstall` fails if it (or the MCP helper's, `<id>.rails-mcp`) is still there afterwards. One
-Store journey runs at a time per account (a lock file in the temporary folder). At its start, it removes the scratch containers an
+Store journey runs at a time per account (a lock file at `/tmp/io.redevops.sandboxspike.isuitef-<uid>.lock`, the same
+whatever `TMPDIR` is). At its start, it removes the scratch containers an
 earlier run left when it stopped before `uninstall`: only folders named `io.redevops.sandboxspike.isuitef<8 hex>` or
 `io.redevops.sandboxspike.isuitef<8 hex>.rails-mcp`. The real app's container is never touched.
 
@@ -65,7 +66,17 @@ one of these reasons, checked where it can be:
 
 Every file keeps the given file's mode, and no file may be setuid, setgid or sticky. Any other difference fails `install`.
 
+Known limit: the Mach-O comparisons leave out the code signature blob, and with it the entitlements the copy was signed with. The
+copy's entitlements come from `sign-mas.sh`'s templates in the same checkout, not from the given app, so this check says nothing
+about the given app's entitlements. Folder modes are not compared either.
+
 ### Development runs and the verdict
+
+Run a qualifying journey from a clean worktree of the candidate commit, for example
+`git worktree add --detach ../journey-<sha> <sha>`. Then run every command from that worktree. A checkout with untracked files, or a
+harness from another checkout, gives a `REHEARSAL`. On macOS and for the team run, the commit must be read from git. The environment
+variables `JOURNEY_REPO_COMMIT` and `JOURNEY_REPO_DIRTY` are accepted only from `run_linux_lima.sh`, for the archive it copies into
+the Linux VM (`JOURNEY_REPO_FROM_ARCHIVE=1`).
 
 The verdict is `PASS` only for a qualifying run. Any of these makes a run a development run. Its verdict is then `REHEARSAL` (exit 4)
 even when every step passed, and the gates refuse it:

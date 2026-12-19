@@ -8,7 +8,7 @@
 # copies THIS checkout (git archive of HEAD; only when the checkout is not its commit, also the working tree's TRACKED files under
 # packaging/acceptance/integrated_journey and deploy/apps, never an ignored or untracked one: checkout_state.sh) and the installer
 # into it, with the commit and whether the checkout differs from it, a tracked change or an untracked file (JOURNEY_REPO_COMMIT,
-# JOURNEY_REPO_DIRTY: the archive is not a git checkout, and a run from changed files cannot qualify), prepares Docker, Python and Playwright's Chromium there, and runs journey.py --platform linux-deb (or linux-snap)
+# JOURNEY_REPO_DIRTY, with JOURNEY_REPO_FROM_ARCHIVE=1: the archive is not a git checkout, and a run from changed files cannot qualify), prepares Docker, Python and Playwright's Chromium there, and runs journey.py --platform linux-deb (or linux-snap)
 # inside the VM. The model: by default (host-mlx) the small model already on this Mac is served by model_server.py on the Mac's
 # loopback and forwarded into the VM's loopback over the VM's own ssh (-R), so the app in the VM talks to 127.0.0.1 only; --model
 # builtin uses the minimal server inside the VM instead (journey.json says which). The evidence is copied back to --out.
@@ -86,7 +86,7 @@ if [ "$MODEL" = host-mlx ]; then
 fi
 
 set +e
-SH bash -lc "cd ~/isj/repo && sg docker -c 'JOURNEY_REPO_COMMIT=$COMMIT JOURNEY_REPO_DIRTY=$DIRTY ~/isj-venv/bin/python packaging/acceptance/integrated_journey/journey.py --platform $PLATFORM --installer ~/isj/pkg/$PKGNAME --out ~/isj/out ${MODEL_ARGS[*]} ${EXTRA[*]:-}'" 2>&1 | tee "$OUT/journey.console.txt"
+SH bash -lc "cd ~/isj/repo && sg docker -c 'JOURNEY_REPO_FROM_ARCHIVE=1 JOURNEY_REPO_COMMIT=$COMMIT JOURNEY_REPO_DIRTY=$DIRTY ~/isj-venv/bin/python packaging/acceptance/integrated_journey/journey.py --platform $PLATFORM --installer ~/isj/pkg/$PKGNAME --out ~/isj/out ${MODEL_ARGS[*]} ${EXTRA[*]:-}'" 2>&1 | tee "$OUT/journey.console.txt"
 RC=${PIPESTATUS[0]}
 set -e
 SH bash -c 'cd ~/isj && tar cf out.tar out' && limactl copy "$VM:isj/out.tar" "$STAGE/out.tar" && tar -C "$OUT" --strip-components=1 -xf "$STAGE/out.tar"
