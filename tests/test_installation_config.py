@@ -1778,7 +1778,7 @@ def test_review_n5_n7_forget_names_pending_copies_and_drops_them_only_when_the_p
     out = ccli.handle({"op": "suite_env_forget"}, config=cfg)["forgotten"]          # only pending copies remain: said, never "nothing recorded"
     assert out["forgotten"] is True and "No suite environment file was recorded" not in out["words"] and ra in out["words"]
     assert _pending_paths(cfg) == [ra]
-    out = ccli.handle({"op": "suite_env_forget", "drop_pending": True}, config=cfg)["forgotten"]
+    out = ccli.handle({"op": "suite_env_forget", "drop_paths": [ra]}, config=cfg)["forgotten"]
     assert out["dropped_pending"] == [ra] and "a copy of model.env holding a key may remain at: " + ra in out["words"]
     assert cfg.status()["suite_env"] == {} and "suite_env_pending_dropped" in [x["event"] for x in _audit_events(eg)]
     # nothing waits any more: a new folder can be written
@@ -1877,14 +1877,14 @@ def test_review_1200_f1_drop_pending_drops_only_what_waited_before_and_a_live_co
     before = cfg.status()["suite_env"]
     assert sorted(before["targets"]) == sorted([rb, rc]) and _pending_paths(cfg) == [ra]
     os.rename(c, tmp_path / "c-moved")
-    out = ccli.handle({"op": "suite_env_forget", "drop_pending": True}, config=cfg)["forgotten"]
+    out = ccli.handle({"op": "suite_env_forget", "drop_paths": [ra]}, config=cfg)["forgotten"]
     assert out["dropped_pending"] == [ra], "only the copy that waited before, which the person was shown"
     assert [p["path"] for p in out["pending"]] == [rc] and rc in out["words"] and "forget again and confirm" in out["words"]
     assert not (b / "model.env").exists(), "the live copy it can reach is deleted, as in a plain forget"
     assert _pending_paths(cfg) == [rc] and cfg.status()["suite_env"]["targets"] == []
     assert "suite_env_pending_dropped" in [x["event"] for x in _audit_events(eg)]
     # now only C waits: the next drop drops C, and names it
-    out = ccli.handle({"op": "suite_env_forget", "drop_pending": True}, config=cfg)["forgotten"]
+    out = ccli.handle({"op": "suite_env_forget", "drop_paths": [rc]}, config=cfg)["forgotten"]
     assert out["dropped_pending"] == [rc] and rc in out["words"] and cfg.status()["suite_env"] == {}
 
 
@@ -1922,3 +1922,57 @@ def test_review_1200_f7_the_suite_folder_is_the_parent_of_compose_file(desk, tmp
                                                             "services": [{"id": "projects", "url": "http://127.0.0.1:8090", "kind": "console"}]})
     cfg.import_manifest(str(m))
     assert cfg.status()["suite"]["folder"] == folder
+
+
+def test_review_1200_d1_stop_tracking_drops_only_the_paths_shown_and_names_a_copy_another_client_added(desk, fake, tmp_path):
+    """Review of #1200, D-1: the person is shown copy A waiting for removal and confirms. Meanwhile another client of the same configuration
+    (the browser console, the config command) writes a copy X and forgets it while X's folder is gone, so X waits too. Only A, the path the
+    person was shown, is dropped; X stays tracked and is named."""
+    eg, cfg = desk
+    eg.authorize(fake.url, categories=["question", "app_state"], model="m", key="SK-D1", roles=["apps"])
+    a, x = private_dir(tmp_path / "suite-a"), private_dir(tmp_path / "suite-x")
+    ra, rx = os.path.realpath(a / "model.env"), os.path.realpath(x / "model.env")
+    cfg.write_suite_env(str(a / "model.env"))
+    os.rename(a, tmp_path / "a-gone")
+    cfg.forget_suite_env()
+    shown = _pending_paths(cfg)
+    assert shown == [ra]                                                   # what the window lists on the first press
+    other = ic.for_desktop(egress=eg, connections=None)                     # another client of the same configuration
+    other.write_suite_env(str(x / "model.env"))
+    os.rename(x, tmp_path / "x-gone")
+    other.forget_suite_env()
+    assert sorted(_pending_paths(cfg)) == sorted([ra, rx])
+    out = ccli.handle({"op": "suite_env_forget", "drop_paths": shown}, config=cfg)["forgotten"]
+    assert out["dropped_pending"] == [ra] and out["not_dropped"] == [rx]
+    assert "Still tracked, because they were not in the list you confirmed: " + rx in out["words"]
+    assert _pending_paths(cfg) == [rx]
+    # without the list the person was shown, nothing is dropped
+    for req in ({"op": "suite_env_forget", "drop_pending": True}, {"op": "suite_env_forget", "drop_paths": []},
+                {"op": "suite_env_forget", "drop_paths": ["relative/model.env"]}, {"op": "suite_env_forget", "drop_paths": rx},
+                {"op": "suite_env_forget", "drop_paths": [rx] * 3 + [f"/p{i}" for i in range(ic.MAX_SUITE_TARGETS)]}):
+        out = ccli.handle(req, config=cfg)
+        assert out["ok"] is False and out["error"] in ("drop_paths_required", "bad_drop_paths"), (req, out)
+    assert _pending_paths(cfg) == [rx]
+    out = ccli.handle({"op": "suite_env_forget", "drop_paths": [rx]}, config=cfg)["forgotten"]
+    assert out["dropped_pending"] == [rx] and out["not_dropped"] == [] and cfg.status()["suite_env"] == {}
+
+
+def test_review_1200_d1_the_route_stops_tracking_only_the_paths_it_is_given(world):
+    r = world.delete("/api/installation-config/suite-env?drop_pending=true")
+    assert r.status_code == 422 and r.json()["detail"]["error"] == "drop_paths_required"
+    r = world.delete("/api/installation-config/suite-env?drop_path=relative%2Fmodel.env")
+    assert r.status_code == 422 and r.json()["detail"]["error"] == "bad_drop_paths"
+    r = world.delete("/api/installation-config/suite-env?drop_path=%2Fgone%2Fmodel.env&drop_path=%2Fother%2Fmodel.env")
+    assert r.status_code == 200 and r.json()["forgotten"]["dropped_pending"] == [] and r.json()["forgotten"]["not_dropped"] == []
+
+
+@pytest.mark.parametrize("compose,folder", [("/home/a\\b/deploy/apps/compose.yml", "/home/a\\b/deploy/apps"),
+                                            ("\\\\nas\\share\\suite\\compose.yml", "\\\\nas\\share\\suite")])
+def test_review_1200_d2_only_a_drive_letter_or_unc_prefix_makes_a_windows_path(desk, tmp_path, compose, folder):
+    eg, _ = desk
+    cfg = ic.for_desktop(egress=eg, connections=StubConnections())
+    suite = private_dir(tmp_path / "suite")
+    m = write_manifest(suite / "connection-manifest.json", {"schema": ic.MANIFEST_SCHEMA, "compose_file": compose,
+                                                            "services": [{"id": "projects", "url": "http://127.0.0.1:8090", "kind": "console"}]})
+    cfg.import_manifest(str(m))
+    assert cfg.status()["suite"].get("folder") == folder

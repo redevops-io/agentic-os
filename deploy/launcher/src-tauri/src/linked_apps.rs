@@ -739,9 +739,24 @@ mod tests {
         assert_eq!((s.state, s.text.as_str()), ("error", "Something answers there, but not over HTTP."));
     }
 
+    /// A loopback port where nothing listens, chosen below every system's ephemeral range (Linux 32768+, macOS and Windows
+    /// 49152+): the other tests bind port 0 and are given ephemeral ports, so none of them can be listening there while this
+    /// test probes it. A port freed by dropping a listener could be handed to a concurrent test (the flake seen in #1200).
+    fn refused_port() -> u16 {
+        let offset = (std::process::id() % 10_000) as u16;
+        for i in 0..10_000u16 {
+            let p = 20_000 + (offset + i) % 10_000;
+            if let Ok(l) = TcpListener::bind(("127.0.0.1", p)) {
+                drop(l);
+                return p;
+            }
+        }
+        panic!("no free loopback port between 20000 and 29999");
+    }
+
     #[test]
     fn nothing_listening_and_a_silent_peer_are_reported_as_not_reachable_within_the_budget() {
-        let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(); // bound then dropped: refused
+        let free = refused_port();
         let s = probe(&format!("http://127.0.0.1:{free}"), "/health", Duration::from_secs(3));
         assert_eq!(s.state, "down", "{s:?}");
         // Windows retries a refused loopback connect for about 2 s before it reports it; the budget may end first there
