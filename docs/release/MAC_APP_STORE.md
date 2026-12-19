@@ -538,17 +538,39 @@ launcher uses the login keychain instead. An item of the wrong size is never ove
 credential unreadable for good): the launcher starts the sidecar without a store.
 
 The key reaches the sidecar only on its stdin, the tether pipe that only the launcher holds: `serve ... --credentials-key-on-stdin`
-and one line `{"credentials_key": "<base64url>"}` right after the start, before the folder-grants record. The first key is kept
+and one line `{"credentials_key": "<base64url>", "credentials_store": "macos-keychain"}` right after the start, before the
+folder-grants record. The first key is kept
 for the life of the process. The key is never on a command line, in the environment, in a file or in a log, and no page or
 route ever receives it or a stored value: routes say only whether a value is kept. If the Keychain item is lost (for example
-the Mac was replaced and the container restored), the files cannot be decrypted with the new key; each credential reads as not
-kept and the person enters it again.
+the Mac was replaced and the container restored) while saved credentials exist, the launcher makes NO new key (it could not open
+them) and says so, naming the credentials folder to move away for a fresh start. A sidecar handed a key that opens none of the
+saved credentials does not open the store either (`desktop_credentials.KEY_MISMATCH`): it never starts as if it were empty.
 
-The default flavour (Developer ID DMG, Windows, Linux) compiles none of this and sends no record; its secret handling is
-unchanged. Verification: the Keychain path is unit-tested against a fake item (`credentials_key.rs` tests) and checked by the
-owner on a TestFlight build; the record, the store and the internal API by `tests/test_desktop_credentials.py`.
+Every build keeps a non-secret note of which store holds the key, `<app data dir>/credentials-key.where`, written once a key is
+established. A later start uses that store or stops with words: a desktop keyring that does not answer today (KeePassXC not
+started yet, a start over SSH without a session bus) never leads to a new key file. Two starts of the app obtain the key one
+after the other (`credentials-key.lock` beside the note), the stored item is read back after a create, a keyring with more
+than one matching item is refused, and a second copy of the launcher exits at once (`launcher.lock`). The key is read on a
+thread of its own, outside the launcher's locks, and waited for at most 150 s (a keyring's unlock prompt waits for the person).
+A control plane started while the key could not be read runs without the store; once the key can be read, the Model and
+connection actions other than status and detection ask the person to Stop and Start it first.
 
-**The model that answers Sidekick (UIA-05).** The launcher's Model view (Store flavour only) offers two ways, both going through the
+The default flavour (Developer ID DMG, Windows, Linux) has the same store and sends the same record. Only where the master key
+lives differs: on macOS a Keychain item of its own (service `io.redevops.agentic-apps.r0prime.credentials`, so the Store item
+above is never shared or replaced); on Windows a generic Credential Manager credential (target
+`io.redevops.agentic-apps.r0prime.credentials/credential-store-master-key-v1`, `CredReadW` / `CredWriteW`, protected by DPAPI
+for the user); on Linux a Secret Service item (attributes `application=io.redevops.agentic-apps.r0prime`,
+`purpose=credential-store-master-key-v1`, in the `default` collection, over the session bus). Only when no Secret Service answers
+(for example a strict snap without the `password-manager-service` interface) does the launcher keep the key in a file,
+`<app data dir>/credentials-key` (0600 in a 0700 directory, made complete under a temporary name and linked into place, read
+with `O_NOFOLLOW` and checked on the opened file), and the record says `"credentials_store": "key-file"` so the app can
+say that anyone who can read the user's files can read the keys. Debug builds only: `RDO_CREDENTIALS_ITEM_SERVICE` names a
+scratch item instead (never a name starting `io.redevops.agentic-apps`). Verification: each store path is unit-tested against a
+fake item (`credentials_key.rs` tests), the Windows and Linux code is compiled for those targets, and the Store Keychain path is
+checked by the owner on a TestFlight build; the record, the store and the internal API by `tests/test_desktop_credentials.py`.
+
+**The model that answers Sidekick (UIA-05).** The launcher's Model view (every build since the store above is in every build) offers
+two ways, both going through the
 same per-category authorization as the browser's "Where your words may go" screen (`agentic_os/model_egress.py`):
 
 - *On this Mac*: "Look for a model server on this Mac" asks Ollama (`127.0.0.1:11434`) and LM Studio (`127.0.0.1:1234`) for

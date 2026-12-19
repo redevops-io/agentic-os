@@ -118,7 +118,7 @@ def _licensing_answer(root: Path) -> str:
     i = src.index('id="licensing"')
     j = src.index("KnowledgeEntry(", i)
     seg = src[i:j]
-    k = seg.index("answer=(")
+    k = seg.index("answer=(") if "answer=(" in seg else seg.index("server=(")      # the licence is about the stack as a whole: its ``server`` part
     parts = re.findall(r'"((?:[^"\\]|\\.)*)"', seg[k:seg.index("source=")])
     return "".join(parts)
 

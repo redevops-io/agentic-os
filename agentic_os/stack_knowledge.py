@@ -9,12 +9,29 @@ points at where the behaviour is actually enforced in the codebase.
 Deterministic and model-free: :func:`answer_stack_question` scores a question against each
 entry's trigger terms and returns the best match (or ``None``), so the same question always
 yields the same authoritative answer.
+
+ONE set of entries for every build (docs/EDITIONS.md). The Mac App Store build and the desktop download give the same
+answers: only deployment mechanics differ between them (the sandbox, folder access, who starts Docker), and an entry that
+touches one says how each edition does it. An entry is written in two parts:
+
+* ``answer``: what is true of THIS app on the person's computer, in both editions. It never uses a word of the server
+  product (``SERVER_ONLY_TERMS``), so it cannot claim a feature this app does not have (App Review Guideline 2.1).
+* ``server``: what is true of the ReDevOps stack somewhere else, behind an explicit lead that says so: a server installation
+  (``SERVER``, run with Docker or Kubernetes) or the stack as a whole (``STACK``, its architecture and its roadmap).
+
+The text served (``answer`` after construction) is the two joined; ``here`` keeps the first part alone.
 """
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, Optional, Tuple
+
+#: Lead of the part of an answer that describes a server installation of the stack, not this app.
+SERVER = "On a server installation of the ReDevOps stack (run with Docker or Kubernetes, not this app):"
+#: Lead of the part of an answer that describes the stack as a whole: its architecture and what it ships or plans.
+STACK = "About the ReDevOps stack as a whole (this app runs part of it on your computer; not everything named here is in this app):"
+LEADS = (SERVER, STACK)
 
 
 @dataclass(frozen=True)
@@ -23,20 +40,130 @@ class KnowledgeEntry:
     topic: str
     keywords: Tuple[str, ...]     # lowercased trigger terms/phrases
     question: str                 # canonical phrasing (drives an in-UI "what can I ask" menu)
-    answer: str                   # authoritative, business-readable but exact (the overview tier)
+    answer: str                   # what is true of THIS app, in both editions ("" when the entry is only about the stack elsewhere)
     source: str = ""              # where the behaviour is defined/enforced
     detail: str = ""              # optional deeper/technical tier (also grounds the LLM fallback)
+    server: str = ""              # what is true of the stack elsewhere, served after ``lead``
+    lead: str = SERVER            # SERVER or STACK
+    here: str = field(default="", init=False, compare=False)   # ``answer`` as written: the part about this app
+
+    def __post_init__(self) -> None:
+        if self.lead not in LEADS:
+            raise ValueError(f"{self.id}: lead must be SERVER or STACK")
+        if not (self.answer or self.server):
+            raise ValueError(f"{self.id}: an entry says something")
+        object.__setattr__(self, "here", self.answer)
+        if self.server:
+            object.__setattr__(self, "answer", " ".join(p for p in (self.answer, self.lead, self.server) if p))
 
 
 STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
+    # ── Getting started in this app: how to set it up. Written against the screens of this version (docs/EDITIONS.md lists the
+    #    entries to read again after the suite, configuration and workflow-template changes). Both editions; where they differ in
+    #    mechanics, the answer says how each does it. ─────────────────────────────────────────────────────────────────────────────
+    KnowledgeEntry(
+        id="set-up-model",
+        topic="Getting started",
+        keywords=("set up a model", "setup a model", "set up the model", "set up an llm", "connect a model", "connect the model",
+                  "connect an llm", "connect the llm", "connect to the llm", "connect my llm", "connect the apps to the llm", "add a model",
+                  "use my own model", "choose a model", "pick a model", "configure a model", "llm endpoint", "model endpoint",
+                  "api endpoint", "openai-compatible", "openai compatible", "lm studio", "llama.cpp", "vllm", "model server",
+                  "model address", "local model", "ollama", "which model do i", "no model is set up"),
+        question="How do I set up a model?",
+        answer=(
+            "Open Settings, then Models (the same setting is under Your context, Where your words may go, and in the app's own "
+            "window under Model). For a model server on this computer, press \"Look for a model server on this computer\": it looks "
+            "for Ollama and LM Studio. Choose Use this model, tick what may be sent to it, then press Authorize. For any other server "
+            "that speaks the OpenAI-compatible API (llama.cpp, vLLM, LM Studio on another port, or a provider on the internet), fill in "
+            "\"Authorize a model address\": its address (https://..., or http://127.0.0.1:PORT for a server on this computer; a "
+            "trailing /v1 is accepted), the model name, an API key if it needs one, and what may be sent there, then press Authorize. "
+            "Press Test to check that it answers; the address then shows In use. Nothing is sent to a model until you authorize it, "
+            "and only the kinds of content you ticked. In this version the model helps Sidekick choose among the app's built-in help "
+            "and among passages of the documents you registered; it does not write answers of its own."),
+        source="Settings, Models · Your context, Where your words may go · agentic_os/model_egress.py"),
+    KnowledgeEntry(
+        id="connect-app",
+        topic="Getting started",
+        keywords=("connect an app", "connect an application", "connect apps", "connect the apps", "connect my apps", "connect my crm",
+                  "connect a crm", "connect my erp", "connect an erp", "connect twenty", "connect erpnext", "connect chatwoot",
+                  "connect lago", "connect umami", "connect listmonk", "connect postiz", "link an app",
+                  "connect my business", "enable a dashboard", "enable the dashboards", "dashboard is not available",
+                  "dashboards are not available", "dashboards not available", "dashboard not available", "no app is connected", "feed a dashboard", "feeds a dashboard"),
+        question="How do I connect an app (CRM, ERP, support, billing...)?",
+        answer=(
+            "Open Connections, then Apps, then Available. The applications listed first feed a dashboard: Twenty CRM, ERPNext, "
+            "Chatwoot, Lago billing, Umami analytics, Listmonk and Postiz. Choose one and press Connect. Enter the address you open it "
+            "at (https://..., or http://localhost:PORT when it runs on this computer, for example in Docker) and its API key, then "
+            "press Connect & verify: the app checks the key with that application and keeps it only if the application accepts it. Its "
+            "dashboard then appears under Work, Dashboards. The application has to be running already, on a server of yours or your "
+            "company's or on this computer. The connectors listed under \"Connect only\" are checked and kept, but nothing in this "
+            "version reads from them yet."),
+        source="Connections, Apps, Available · agentic_os/app_connections.py (Connect & verify) · agentic_os/dashboards/sources.py"),
+    KnowledgeEntry(
+        id="connect-agent",
+        topic="Getting started",
+        keywords=("connect claude", "claude desktop", "claude code", "connect cursor", "gemini cli", "connect an agent",
+                  "connect an ai agent", "connect my agent", "connect ai agent", "connect another agent", "mcp client", "mcp server",
+                  "use mcp", "agents tab", "connect codex", "connect an assistant"),
+        question="How do I connect Claude or another AI agent?",
+        answer=(
+            "Open Connections, then Agents. Give the agent a name, choose its client (Claude Desktop, Claude Code, Cursor, Gemini CLI "
+            "or another MCP client), tick what it may do, and press Connect. Copy the settings shown into that client's own "
+            "configuration: they start a small helper that comes with this app, which checks that it is talking to this app before it "
+            "hands over the agent's token. (The Mac App Store version shows the settings once, with the token in them; the desktop "
+            "download writes the token to a file only you can read and the settings name that file.) The agent can then read what "
+            "you allowed, for example your projects and dashboard figures. Whatever it proposes that would change something waits "
+            "for you in Approvals; no agent can approve. Press Revoke under Agents to disconnect it."),
+        source="Connections, Agents · agentic_os/local_agents.py (connect_agent: grants, a lasting authority, the client settings)"),
+    KnowledgeEntry(
+        id="install-editions",
+        topic="Getting started",
+        keywords=("kubernetes", "docker", "install it", "install this", "install the app", "how do i install", "run it on a server",
+                  "on a server", "server install", "community suite", "start the suite", "apps suite", "the suite",
+                  "mac app store version", "app store version", "desktop download", "which edition", "editions", "difference between the"),
+        question="How do I install it, and how do the Mac App Store version and the desktop download differ?",
+        answer=(
+            "This app runs on your computer. The Mac App Store version and the desktop download (macOS, Windows, Linux) are the same "
+            "app with the same screens and answers; they differ only in how they are installed and in what macOS lets a Mac App Store "
+            "app do. The business applications it connects to (the community suite: Twenty CRM, ERPNext, Chatwoot, Lago, Umami, "
+            "Listmonk and others) run separately, in Docker on this computer or on a server. In the desktop download the app's own "
+            "window can start the suite for you (it needs Docker). macOS does not let a Mac App Store app start Docker, so there you "
+            "start the suite yourself with its one command in Terminal, which the app's own window shows. Either way, you then "
+            "connect each application under Connections, Apps. The Mac App Store version also reads only the folders you allowed in "
+            "the app's own window, under Folders."),
+        server=(
+            "The whole stack (the control plane, the agents and the applications) runs as containers: with Docker Compose on one "
+            "machine, or on Kubernetes. The guides on redevops.io describe each."),
+        source="docs/EDITIONS.md (what differs between the editions, and why) · deploy/apps (the community suite)"),
+    KnowledgeEntry(
+        id="sidekick-help",
+        topic="Getting started",
+        keywords=("what can i ask", "what can you do", "what can sidekick do", "what do you know", "what can you answer",
+                  "what can you help", "how can you help", "help me get started", "where do i start", "how do i start",
+                  "getting started", "set up rails apps", "set up the app"),
+        question="What can I ask Sidekick?",
+        answer=(
+            "How to set this app up: setting up a model, connecting an app, connecting an AI agent, and allowing a folder. How it "
+            "keeps your keys and your data, and what may reach a model. What needs you (\"what needs me?\"). Questions about the "
+            "documents in the folders you registered, answered with the passages they come from. And how the ReDevOps stack works. "
+            "The setup card on Today and on Summary shows which of the setup steps are done."),
+        source="agentic_os/stack_knowledge.py (this list) · agentic_os/knowledge (your documents) · agentic_os/priority_engine.py"),
+    # ── Keys and data in this app (both editions), then the same subject on a server installation of the stack. ────────────────
     KnowledgeEntry(
         id="credentials",
         topic="Credentials",
-        keywords=("credential", "credentials", "how are my creds", "my creds", "password",
-                  "secret", "secrets", "token", "tokens", "api key", "where do my", "stored",
-                  "store my"),
-        question="How are my credentials handled?",
+        keywords=("credential", "credentials", "how are my creds", "my creds", "password", "secret", "secrets", "token", "tokens",
+                  "api key", "api keys", "my key", "my keys", "keys kept", "key kept", "where do my", "stored", "store my"),
+        question="How are my keys and credentials kept?",
         answer=(
+            "You enter each key yourself: a model's API key under Settings, Models (or Your context, Where your words may go), and "
+            "an application's key under Connections, Apps, Connect & verify. The app keeps each one as an encrypted file (AES-256-GCM) "
+            "in its own folder on this computer (in the Mac App Store version, the sandboxed folder macOS gives the app). The key that "
+            "unlocks those files is not kept beside them: it is an item in your system's own key store (the Keychain on a Mac, "
+            "Credential Manager on Windows, the Secret Service on Linux) that the app created on its first start. A key is never shown "
+            "back to you, written to a log, or returned to any page; the screens say only whether one is kept. It is used only for the "
+            "address you entered it for, at the moment the app calls that address. Nothing of it goes to ReDevOps."),
+        server=(
             "Three separate owners, kept on separate sides of a boundary. (1) The OAuth "
             "*app secret* (client id/secret) lives only in the deployment's connect layer — it "
             "never enters a Mission, a plan, the AI model, or telemetry. (2) When you Connect, "
@@ -45,66 +172,87 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "and Sidekick, and the model — only ever receive that *reference*; it's resolved to "
             "the real token at the moment of the call and never logged. So no secret is ever "
             "visible to the model or written to a log."),
-        source="integrations/hosted_oauth.py (client secret) · CredentialBroker (token) · "
-               "productivity.CapabilityGrant (Mission gets a ref only)"),
+        source="agentic_os/desktop_credentials.py (encrypted store; master key in the system key store) · server: "
+               "integrations/hosted_oauth.py (client secret) · CredentialBroker (token) · productivity.CapabilityGrant (Mission gets a ref only)"),
     KnowledgeEntry(
         id="secrets-to-model",
         topic="Credentials",
-        keywords=("model see", "llm see", "ai see", "does the model", "does the ai", "does the llm",
-                  "sent to the model", "sent to the ai", "in the prompt", "leak", "exposed to the",
-                  "see my token", "see my secret"),
-        question="Does the AI model ever see my secrets or tokens?",
+        keywords=("model see", "llm see", "ai see", "does the model", "does the ai", "does the llm", "sent to the model", "sent to the ai",
+                  "in the prompt", "leak", "exposed to the", "see my token", "see my secret", "see my key", "see my keys"),
+        question="Does the AI model ever see my keys or tokens?",
         answer=(
-            "No. The model plans against capability *references*, never secrets. Access tokens "
+            "No. What may reach a model is only what you allowed for its address, by kind: the words you type to Sidekick, entries "
+            "from Your context, and passages of documents you registered. The keys the app keeps are not one of those kinds, and the "
+            "app never adds them to what it sends. A model's own key is used only to call that model's address."),
+        server=(
+            "The model plans against capability *references*, never secrets. Access tokens "
             "and client secrets are resolved by the CredentialBroker at execution time — after "
             "planning, outside the model's context — and are kept out of prompts, plans and "
             "telemetry."),
-        source="CredentialBroker resolves at egress · CapabilityGrant carries a credential_ref"),
+        source="Where your words may go: an address receives only the kinds of content you allowed for it · server: CredentialBroker "
+               "resolves at egress · CapabilityGrant carries a credential_ref"),
     KnowledgeEntry(
         id="data-locality",
         topic="Data handling",
-        keywords=("locally or in the cloud", "local or cloud", "local or in the cloud",
-                  "where is my data", "where's my data", "data processed", "processed locally",
-                  "leave my machine", "leaves my machine", "on my machine", "my data go"),
-        question="Is my data processed locally or in the cloud?",
+        keywords=("locally or in the cloud", "local or cloud", "local or in the cloud", "locally or", "in the cloud", "where is my data",
+                  "where's my data", "where does my data", "data processed", "processed locally", "leave my machine", "leaves my machine",
+                  "on my machine", "on my computer", "on my mac", "leave my", "leaves my", "leaves my mac", "leaves my computer",
+                  "leaves this computer", "my data go", "data stay"),
+        question="Where is my data kept, and what leaves this computer?",
         answer=(
+            "What the app keeps (your settings and keys, your notes and reminders, Your context, the records of the applications "
+            "installed here, and what it read from folders you allowed) is stored on this computer, in the app's own folder (in the "
+            "Mac App Store version, the sandboxed folder macOS gives the app). Nothing goes to ReDevOps. The app contacts a service "
+            "only when you set it up: when you use a model you authorized or an application you connected, what that request needs "
+            "goes directly from this computer to that provider (a model receives only the kinds of content you allowed for its "
+            "address), and that provider's own privacy policy applies. A model server on this computer keeps everything on it."),
+        server=(
             "It depends on the operation, and you can tell from the app. Cloud suites (Google "
             "Workspace, Microsoft 365) send only the specific request you authorized to that "
             "provider's cloud API. Local operations — LibreOffice, desktop Office, Apple iWork, "
             "and raw file edits — run on your own machine through a local connector, so those "
             "documents never leave the box. Indexing/retrieval of your content runs on your own "
             "Context Runtime (your infrastructure), not a third party."),
-        source="productivity.PhysicalStrategy: CLOUD_API vs FILE_NATIVE / LOCAL_HEADLESS / "
-               "LOCAL_DESKTOP_AUTOMATION"),
+        source="The app's own folder · Where your words may go · Connections, Connect & verify · Privacy notice, rAIls Apps · server: "
+               "productivity.PhysicalStrategy: CLOUD_API vs FILE_NATIVE / LOCAL_HEADLESS / LOCAL_DESKTOP_AUTOMATION"),
     KnowledgeEntry(
         id="model-locality",
         topic="Data handling",
-        keywords=("where does the ai run", "where does the model run", "model run", "ai run",
-                  "inference", "local model", "cloud model", "run on my", "ollama", "pair",
-                  "which model", "own hardware"),
+        keywords=("where does the ai run", "where does the model run", "model run", "ai run", "inference", "cloud model", "run on my",
+                  "pair", "which model", "own hardware"),
         question="Where does the AI run — my hardware or the cloud?",
         answer=(
+            "Wherever the model you authorized runs, and nowhere else. A model server on this computer (Ollama, LM Studio, llama.cpp, "
+            "vLLM) keeps everything on it; an address on the internet receives what you allowed for it. Until you authorize a model, "
+            "nothing is sent to any model: Sidekick answers from the app's built-in help and from your own documents."),
+        server=(
             "Provider-agnostic. It uses whatever inference you have — a local model (NVIDIA PAIR, "
             "Ollama, a local vLLM) or a cloud provider — and cloud inference happens *only when "
             "Mission policy allows it*. Where a request runs is a governed, recorded decision, so "
             "you can keep sensitive work on your own hardware and let policy decide when it may "
             "leave."),
-        source="Mission policy plane (model resolution ladder; cloud gated by policy)"),
+        source="Settings, Models (agentic_os/model_egress.py) · server: Mission policy plane (model resolution ladder; cloud gated by policy)"),
     KnowledgeEntry(
         id="connect-scope",
         topic="Access & scope",
         keywords=("connect google", "connect microsoft", "connect my", "ingest", "see my drive",
                   "see my files", "see my email", "whole drive", "entire drive", "read everything",
                   "read all my", "mailbox", "what can it see", "what can the app see", "scope"),
-        question="If I connect Google/Microsoft, what can it see — does it ingest everything?",
+        question="If I connect an account, what can it see — does it ingest everything?",
         answer=(
+            "No. An application you connect under Connections, Apps gets the key you paste, and the app reads from it only what its "
+            "dashboards show. Your documents are read only from the folders you register under Connections, Data sources (in the Mac "
+            "App Store version, only folders you also allowed in the app's own window, under Folders). This app does not connect "
+            "Google or Microsoft accounts in this version: they need a sign-in it does not have."),
+        server=(
             "Connecting is scoped and split in two, and it does NOT ingest your whole account. As "
             "an App it can only take the actions you granted (create/update/send), each "
             "least-privilege. As a Source it reads only the folders or labels you pick. Scopes are "
             "least-privilege profiles — e.g. Google's drive.file sees only files the app created "
             "or you explicitly opened; reading an existing corpus takes a separate, explicit "
             "read-only grant you choose."),
-        source="productivity.ProviderRole APP/SOURCE · ScopeProfile · sources.SourceGrant"),
+        source="agentic_os/app_connections.py (NOT_OFFERED) · Data sources · server: productivity.ProviderRole "
+               "APP/SOURCE · ScopeProfile · sources.SourceGrant"),
     KnowledgeEntry(
         id="governance",
         topic="Governance",
@@ -113,24 +261,35 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "what stops", "is it safe", "safe", "gate"),
         question="What stops it from doing something dangerous — is anything auto-executed?",
         answer=(
+            "Nothing that changes something runs on its own. Dashboards and Sidekick only read. An AI agent you connected can propose "
+            "an action, for example installing an application; the proposal waits in Approvals until you decide, and no agent can "
+            "approve. Each agent has only the permissions you ticked, for the number of days you chose."),
+        server=(
             "Every side-effecting action runs under a GovernedEnvelope, is risk-tiered, and "
             "high-consequence actions (moving money, provisioning, deleting) park on a human "
             "approval gate — nothing mutating runs on its own. After a step runs it is re-observed "
             "to confirm it really happened, and if a step fails a saga unwinds the earlier ones. "
             "Access is deny-by-default: an app gets only what it was granted."),
-        source="integrations/execution.py GovernedEnvelope · tiers + approval gate · saga compensation"),
+        source="Approvals · agentic_os/local_agents.py (grants, days) · server: integrations/execution.py GovernedEnvelope · tiers + "
+               "approval gate · saga compensation"),
     KnowledgeEntry(
         id="revoke",
         topic="Access & scope",
-        keywords=("revoke", "disconnect", "remove access", "unlink", "take away access",
-                  "cut off", "stop an app"),
+        keywords=("revoke", "revoking", "disconnect", "remove access", "unlink", "take away access", "cut off", "stop an app",
+                  "take back access", "delete my key", "remove my key", "forget my key"),
         question="How do I revoke access or disconnect an app?",
         answer=(
+            "Applications: under Connections, Apps, open the application and press Disconnect; it is disconnected and its saved key is "
+            "deleted. A model's address: under Settings, Models (or Your context, Where your words may go), press Revoke; nothing more "
+            "is sent there and its saved key is deleted. A connected agent: under Connections, Agents, press Revoke. You can also "
+            "withdraw the key at the service that issued it."),
+        server=(
             "Disconnect the app in Projects and its token is dropped from the CredentialBroker; "
             "you can also revoke the grant at the provider (e.g. your Google account's app "
             "permissions). Because a Mission only ever holds a reference — not a copy of the "
             "token — revoking it cuts off access immediately, with nothing stranded elsewhere."),
-        source="CredentialBroker (drop on disconnect) · provider-side revocation"),
+        source="Connections, Disconnect · Where your words may go, Revoke · Agents, Revoke · server: CredentialBroker (drop on disconnect) · "
+               "provider-side revocation"),
     KnowledgeEntry(
         id="production-secrets",
         topic="Credentials",
@@ -138,6 +297,9 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "at rest", "encrypt", "encrypted", "where are secrets"),
         question="Where are secrets kept in production?",
         answer=(
+            "This app has no separate secret manager: it keeps the keys you enter encrypted in its own folder on this "
+            "computer, and the key that unlocks them in your system's own key store."),
+        server=(
             "In a real deployment the CredentialBroker is backed by Vault or OpenBao (not a "
             "file), deny-by-default, and a capability that needs a production-grade broker fails "
             "closed if only a development one is wired. Secrets are substituted at egress and "
@@ -150,6 +312,9 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "on prem", "my server", "offline", "runs where"),
         question="If I self-host, what actually leaves my machine?",
         answer=(
+            "This app already runs on your own computer. Nothing leaves it unless you authorize a model address or connect an "
+            "application that runs somewhere else, and then only what that request needs goes directly to it."),
+        server=(
             "For local-strategy operations, nothing — files stay on your machine. For cloud "
             "suites, only the specific API calls you authorized reach that provider. Model calls "
             "follow your policy (local by default; cloud only when allowed). The Projects UI and "
@@ -161,7 +326,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
         keywords=("how much", "cost", "pricing", "price", "free", "open source", "open-source",
                   "license", "licence", "licensing", "agpl", "pay", "subscription", "trial", "commercially", "commercial use", "resell", "commons clause", "free trial", "what do i pay", "do i have to pay", "do i pay"),
         question="What does it cost, and how is it licensed?",
-        answer=(
+        answer="",
+        server=(
             "The core stack is source-available (family licence: AGPL-3.0-or-later with the "
             "Commons Clause), not open source. You can self-host it on your own infrastructure, including "
             "inside a company for its own business, with no licence fee; the Commons Clause removes the "
@@ -171,7 +337,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "commercial support are a separate conversation — reach the team at #agentic-apps on "
             "Slack or info@redevops.io. (No pricing tiers are quoted here so this answer can't go "
             "stale — ask the team for current commercial terms.)"),
-        source="LICENSE.md (family licence) · self-host is free · commercial terms via contact"),
+        source="LICENSE.md (family licence) · self-host is free · commercial terms via contact",
+        lead=STACK),
     KnowledgeEntry(
         id="compliance",
         topic="Governance",
@@ -179,6 +346,10 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "certified", "certification", "audit trail", "regulator", "data residency"),
         question="Is it compliant (SOC 2 / GDPR / HIPAA)? Can I meet my obligations?",
         answer=(
+            "This app keeps what it holds on this computer, sends a model only the kinds of content you allowed for its "
+            "address, and every action that would change something waits for your approval. It makes no certification claim "
+            "on your behalf."),
+        server=(
             "The architecture is built to support your compliance posture rather than to make a "
             "certification claim on your behalf: you can self-host so data stays in your own "
             "residency, credentials are least-privilege and never touch the model, where the AI "
@@ -186,7 +357,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "human-gated and re-observed — an auditable record of what ran and why. Whether that "
             "satisfies a specific framework depends on your deployment and controls; for a formal "
             "attestation or a DPA, contact the team (#agentic-apps on Slack / info@redevops.io)."),
-        source="self-host residency · least-privilege creds · GovernedEnvelope tiers+approval+re-observe"),
+        source="self-host residency · least-privilege creds · GovernedEnvelope tiers+approval+re-observe",
+        lead=STACK),
     KnowledgeEntry(
         id="retention",
         topic="Data handling",
@@ -194,6 +366,10 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "data deleted", "hold my data", "keep my documents", "purge", "erase my"),
         question="What do you retain, and for how long?",
         answer=(
+            "This app keeps what it holds on this computer until you remove it: Settings, Retention lists each kind of thing "
+            "it keeps, its size, and how it is cleared. Disconnecting an application or revoking a model address deletes its "
+            "saved key. Nothing is kept for you anywhere else."),
+        server=(
             "As little as possible, and you hold it. Your account token lives in the "
             "CredentialBroker only while the app is connected — disconnecting drops it. Your "
             "documents aren't copied into the stack: cloud-suite calls act in place on the "
@@ -210,13 +386,18 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "libreoffice", "on my desktop", "desktop app"),
         question="Which apps work locally / offline versus needing the cloud?",
         answer=(
+            "This app itself works without the internet: its screens, your notes, Your context and your registered documents "
+            "are on this computer, and a model server on this computer needs no internet. A connected application or a model "
+            "on the internet is reached only while there is a connection to it."),
+        server=(
             "It splits by app. LibreOffice, desktop Office, Apple iWork and raw file-format edits "
             "(CSV, Markdown, XLSX, DOCX) run entirely on your machine through a local connector — "
             "no internet needed and nothing leaves the box. Google Workspace and Microsoft 365 are "
             "cloud suites: those actions go to the provider's API and need connectivity. Each app "
             "in Projects shows which surface it uses, so you can choose local-only where you want "
             "to stay offline."),
-        source="productivity.PhysicalStrategy (FILE_NATIVE/LOCAL_* vs CLOUD_API) · PRODUCTIVITY_CATALOG"),
+        source="productivity.PhysicalStrategy (FILE_NATIVE/LOCAL_* vs CLOUD_API) · PRODUCTIVITY_CATALOG",
+        lead=STACK),
     KnowledgeEntry(
         id="add-connector",
         topic="Access & scope",
@@ -225,13 +406,17 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "app not here", "connect something else", "isn't supported", "not supported"),
         question="How do I add an app or connector that isn't listed?",
         answer=(
+            "This version connects the applications listed under Connections, Apps; another application cannot be added from "
+            "the app."),
+        server=(
             "Connectors are pluggable. Supported apps come from the connector catalog "
             "(redevops-connectors), and you describe a new integration in plain language through "
             "the Connect wizard, which compiles it into a governed connector — it interprets, you "
             "confirm, the runtime wires it. A connector implements the same AdapterPort surface "
             "(capabilities/connect/execute/observe/health) as the built-ins, so a new app is "
             "governed exactly like the rest. For one that needs building, ask at #agentic-apps."),
-        source="redevops-connectors catalog · Connect Compiler wizard · AdapterPort"),
+        source="redevops-connectors catalog · Connect Compiler wizard · AdapterPort",
+        lead=STACK),
     KnowledgeEntry(
         id="byo-oauth",
         topic="Credentials",
@@ -240,6 +425,9 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "own google app", "own microsoft app"),
         question="Can I use my own OAuth app / bring my own keys?",
         answer=(
+            "This app takes the key or token you paste for each application, and the address and key you enter for a model; "
+            "it has no sign-in of its own with any provider, and no app registration of its own to replace."),
+        server=(
             "Yes. A deployment can register its own OAuth apps — you supply the client id/secret "
             "for Google, Microsoft, Slack, etc. via the connect layer's environment, and Connect "
             "uses them for the consent flow. Those app secrets stay in the connect layer only; "
@@ -256,6 +444,9 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "just the apps i want", "only the apps"),
         question="Do I have to install everything, or can I pick just the apps I want?",
         answer=(
+            "You pick. Connect only the applications you use, under Connections, Apps: each one adds its own dashboards, and "
+            "nothing else changes."),
+        server=(
             "You pick. A deployment offers only the apps you enable — Projects shows just those, "
             "and the rest aren't installed or surfaced. So you can run a Google-only setup, or "
             "Slack+Stripe, without pulling in the whole suite. You can widen the selection later; "
@@ -267,24 +458,32 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
         topic="Getting started",
         keywords=("what is a mission", "what's a mission", "what is a workflow", "what's a workflow",
                   "mission vs workflow", "difference between a mission", "what does it do",
-                  "how does it work", "what can sidekick do", "what can you do"),
+                  "how does it work"),
         question="What's the difference between a Mission and a Workflow?",
-        answer=(
+        answer="",
+        server=(
             "A Mission is a single governed run — you (or Sidekick) describe an outcome across "
             "your connected apps, it's compiled into steps, high-consequence steps park on your "
             "approval, and it executes once with a recorded, verifiable history. A Workflow is a "
             "Mission pattern that recurs — the same governed steps on a schedule or a trigger "
             "(e.g. daily support triage). Sidekick proposes both from plain language; you confirm "
             "before anything runs."),
-        source="Mission Runtime (single governed run) vs Workflow (scheduled/triggered pattern)"),
+        source="Mission Runtime (single governed run) vs Workflow (scheduled/triggered pattern)",
+        lead=STACK),
     KnowledgeEntry(
         id="third-party-sharing",
         topic="Data handling",
         keywords=("share my data", "sell my data", "third party", "third-party", "train on my",
                   "used for training", "send to openai", "send to anthropic", "goes to openai",
-                  "share with", "who gets my data", "shared with"),
-        question="Do you share or sell my data, or train models on it?",
+                  "share with", "who gets my data", "shared with",
+                  "sells my data", "selling my data", "trained on my", "train models", "training data", "who sees my data", "does redevops", "redevops see", "redevops receive", "redevops get", "telemetry"),
+        question="Does ReDevOps receive, share or sell my data, or train models on it?",
         answer=(
+            "ReDevOps receives nothing from this app on its own: it has no telemetry, analytics or crash reporting, and what "
+            "you send to a provider does not pass through ReDevOps servers, so ReDevOps has none of your data to share or "
+            "sell. What you send to a model provider or an application you connected goes directly to it, under that "
+            "provider's own privacy policy, including whether it keeps what it receives or trains on it."),
+        server=(
             "No. The stack doesn't sell your data or send it anywhere you didn't authorize. The "
             "only external calls are the ones you explicitly connected — a cloud suite you linked, "
             "or a cloud model you allowed by policy — and each receives only the specific request "
@@ -292,7 +491,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "model provider at all. Whether a cloud model provider trains on prompts is that "
             "provider's policy; keep sensitive work on a local model to avoid the question "
             "entirely."),
-        source="only authorized egress (connected suites / policy-allowed model) · local inference keeps data in"),
+        source="only authorized egress (connected suites / policy-allowed model) · local inference keeps data in",
+        lead=STACK),
     KnowledgeEntry(
         id="support-contact",
         topic="Getting started",
@@ -302,12 +502,10 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "slack channel", "join slack", "ask a human"),
         question="How do I get help or contact a human?",
         answer=(
-            "Ask in #agentic-apps on the ReDevOps Slack, or email info@redevops.io — those are on "
-            "the contact section and at the end of every deployment guide on redevops.io. For "
-            "how-it-works questions (credentials, data locality, governance) you can also just ask "
-            "me here; for account, commercial, or build-me-a-connector requests, the team is the "
-            "right place."),
-        source="#agentic-apps on Slack · info@redevops.io (redevops.io contact + deploy guides)"),
+            "Ask in #agentic-apps on the ReDevOps Slack, or email info@redevops.io; both are in the contact section of "
+            "redevops.io. For how this app works (setting it up, your keys, your data, approvals) you can also just ask me here; "
+            "for account, commercial, or build-me-a-connector requests, the team is the right place."),
+        source="#agentic-apps on Slack · info@redevops.io (redevops.io contact)"),
     # ── How the core components work (grounded in redevops.io/in-plain-english[-people-can-understand]
     #    and /infrastructure). answer = plain-English overview; detail = the technical tier. ──────────
     KnowledgeEntry(
@@ -318,7 +516,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "operating system", "the layers", "architecture", "how does the platform work",
                   "high level"),
         question="How does the whole stack work?",
-        answer=(
+        answer="",
+        server=(
             "Think of it as an operating system for getting real work done with AI: it decides "
             "what's worth doing, plans it, executes the plan safely under human approval, and gives "
             "each step only the intelligence it needs — every decision explainable, every outcome "
@@ -335,14 +534,16 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "contract), intrinsic security (least authority + just-in-time keys + tamper-evident "
             "audit), and the Governance Plane (cross-agent trajectory). The through-line: most "
             "systems assume; this one decides, measures and routes — and can act safely."),
-        source="redevops.io/in-plain-english (the AI Runtime Stack) · /infrastructure"),
+        source="redevops.io/in-plain-english (the AI Runtime Stack) · /infrastructure",
+        lead=STACK),
     KnowledgeEntry(
         id="context-runtime",
         topic="How it works",
         keywords=("context runtime", "how does context", "prep chef", "supplies the intelligence",
                   "what to retrieve", "context engine", "context plane"),
         question="How does the Context Runtime work?",
-        answer=(
+        answer="",
+        server=(
             "The Context Runtime decides what intelligence each step gets. Given a question and "
             "limits (time, cost, quality) it decides what to retrieve, which representation, how "
             "hard to reason, and which model — then verifies and learns. It works by reference: the "
@@ -359,14 +560,16 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "optional contextual bandit that learns the best choice for a single leaf decision "
             "(never to reshuffle a whole plan). Retrieval is by reference so a pointer can't "
             "silently go stale."),
-        source="redevops.io/in-plain-english (Context Runtime) · /in-plain-english-people-can-understand"),
+        source="redevops.io/in-plain-english (Context Runtime) · /in-plain-english-people-can-understand",
+        lead=STACK),
     KnowledgeEntry(
         id="redevops-rag",
         topic="How it works",
         keywords=("redevops rag", "redevops-rag", "the librarian", "how does retrieval",
                   "how does search", "rag work", "how does the rag", "retrieval engine"),
         question="What is ReDevOps RAG and how does retrieval work?",
-        answer=(
+        answer="",
+        server=(
             "ReDevOps RAG is the retriever — the librarian. It finds the passages that actually "
             "answer a question and hands back pointers to the sources (with where each came from "
             "and why it ranked) instead of pasting in a blob of text — so a pointer to one source "
@@ -380,14 +583,16 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "relevant, e.g. 'my manager's manager'), and time-aware search (temporal — prefer the "
             "version of a fact true at the relevant moment). Measured: routing per-question beats "
             "any single fixed method (~0.883 on a mixed suite). It returns references, not copies."),
-        source="redevops.io/in-plain-english-people-can-understand (ReDevOps RAG — the librarian) · /benchmarks"),
+        source="redevops.io/in-plain-english-people-can-understand (ReDevOps RAG — the librarian) · /benchmarks",
+        lead=STACK),
     KnowledgeEntry(
         id="mission-runtime",
         topic="How it works",
         keywords=("mission runtime", "how does the mission runtime", "execution kernel",
                   "project manager", "how do missions run", "runs the work", "how missions execute"),
         question="How does the Mission Runtime work?",
-        answer=(
+        answer="",
+        server=(
             "The Mission Runtime is the execution kernel — the project manager with a safety net. "
             "It turns a goal into governed steps, runs them, pauses for human sign-off where "
             "needed, records everything, and can replay the whole run and prove the record wasn't "
@@ -404,14 +609,16 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "ones touching the same resource, and log why), a hash-chained ledger (each record "
             "fingerprints the previous, so history can't be edited secretly), and independent "
             "verification. Same behaviour across the Python, Go and Kotlin runtimes."),
-        source="redevops.io/in-plain-english (Mission Runtime) · /in-plain-english-people-can-understand"),
+        source="redevops.io/in-plain-english (Mission Runtime) · /in-plain-english-people-can-understand",
+        lead=STACK),
     KnowledgeEntry(
         id="discovery-runtime",
         topic="How it works",
         keywords=("discovery runtime", "the scout", "finds the work", "notices work",
                   "proposes missions", "how does discovery", "finds work worth"),
         question="How does the Discovery Runtime work?",
-        answer=(
+        answer="",
+        server=(
             "The Discovery Runtime is the scout. It notices work worth doing — 'this investigation "
             "or fix should probably happen' — and proposes it, but never runs it itself. A "
             "machine-proposed job goes through the exact same Mission pipeline as a human-requested "
@@ -423,14 +630,16 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "'fact.' Example: it watches support volume, deploy history and error rates, sees a "
             "spike line up with a release, and proposes a mission with the evidence attached — even "
             "though nobody filed a ticket."),
-        source="redevops.io/in-plain-english (Discovery Runtime) · /in-plain-english-people-can-understand"),
+        source="redevops.io/in-plain-english (Discovery Runtime) · /in-plain-english-people-can-understand",
+        lead=STACK),
     KnowledgeEntry(
         id="execution-planner",
         topic="How it works",
         keywords=("execution planner", "designs the work", "six-axis", "six axis", "plan the work",
                   "how is the plan made", "how does planning work"),
         question="How does the Execution Planner work?",
-        answer=(
+        answer="",
+        server=(
             "The Execution Planner designs the work. It turns a proposal into one explainable plan "
             "across six independent choices: which representations, which retrieval, how hard to "
             "reason, which model, what shape the work takes (topology), and how it's verified. "
@@ -442,14 +651,16 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "This is where measured routing lives: pick the representation/retrieval/model proven "
             "best for that question class rather than one fixed pipeline, and fall back to a safe "
             "default when confidence is low."),
-        source="redevops.io/in-plain-english (Execution Planner — designs the work)"),
+        source="redevops.io/in-plain-english (Execution Planner — designs the work)",
+        lead=STACK),
     KnowledgeEntry(
         id="agent-harness",
         topic="How it works",
         keywords=("agent-harness", "agent harness", "safety cage", "single step safe", "sandbox",
                   "how is each step", "smallest safe unit"),
         question="What is the agent-harness?",
-        answer=(
+        answer="",
+        server=(
             "The agent-harness is the safety cage for a single step. It governs how one model or "
             "tool call runs — approvals, sandboxing, guardrails, evaluation. It's the smallest safe "
             "unit; the runtimes compose many of them, so no single call can go rogue."),
@@ -460,14 +671,16 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "your stay), and the runtime — not the agent — writes down what each step did as it "
             "happens, as tamper-evident fingerprints rather than the sensitive contents (written at "
             "the door, not by the worker)."),
-        source="redevops.io/in-plain-english-people-can-understand (agent-harness) · /in-plain-english (Intrinsic security)"),
+        source="redevops.io/in-plain-english-people-can-understand (agent-harness) · /in-plain-english (Intrinsic security)",
+        lead=STACK),
     KnowledgeEntry(
         id="governance-plane",
         topic="How it works",
         keywords=("governance plane", "the referee", "across agents", "whole team's", "trajectory",
                   "watches the whole", "cross-agent", "many agents", "team of agents"),
         question="How does the Governance Plane work?",
-        answer=(
+        answer="",
+        server=(
             "The Governance Plane is the referee watching the whole game. The safety cage guards "
             "one step; the Governance Plane watches the whole team — the sequence of moves across "
             "agents and missions. A fleet where every agent follows the rules can still cause a "
@@ -482,14 +695,16 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "individually-fine moves adds up to a dangerous shape (read one private record, then "
             "another, then email them out), it boxes the whole thing, and a no-override stop can't "
             "be lifted by the very thing that triggered it."),
-        source="redevops.io/in-plain-english (Governance Plane) · /in-plain-english-people-can-understand"),
+        source="redevops.io/in-plain-english (Governance Plane) · /in-plain-english-people-can-understand",
+        lead=STACK),
     KnowledgeEntry(
         id="projects-sidekick-arch",
         topic="How it works",
         keywords=("control plane", "mission supervisor", "how does sidekick fit",
                   "how does projects fit", "how do projects and sidekick", "where do humans"),
         question="How do Projects and Sidekick fit into the architecture?",
-        answer=(
+        answer="",
+        server=(
             "Projects and Sidekick are where a person operates the stack. Projects is the durable "
             "control plane — the manifest, desired-vs-observed state, history, approvals and audit; "
             "the place you launch, watch and approve missions, and where workflows, discoveries and "
@@ -501,7 +716,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "coordination is emergent (the agents work out the teamwork) rather than a rigid "
             "pre-drawn org chart — which is exactly why the Governance Plane watches the whole "
             "team's trajectory, not just single calls."),
-        source="redevops.io/in-plain-english (Projects + Sidekick) · /in-plain-english-people-can-understand"),
+        source="redevops.io/in-plain-english (Projects + Sidekick) · /in-plain-english-people-can-understand",
+        lead=STACK),
     # ── Proactive intelligence (the "what should happen next" direction). STATUS-HONEST: most of
     #    this is the roadmap, NOT shipped — every answer says so plainly. One kernel ships today
     #    (Growth trend scoring, synthetic-validated) and the Support primitives ship today; those
@@ -514,7 +730,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "tell me what to work on", "3 things need you", "three things need you",
                   "attention layer"),
         question="Can Sidekick tell me what needs my attention — what should I work on next?",
-        answer=(
+        answer="",
+        server=(
             "Yes — the surface itself now ships: ask me 'what needs me?' and I return a live, "
             "prioritised 'what needs you today' list built by the Priority Engine. What's still "
             "growing is the set of detectors that feed it: Growth trend scoring has a "
@@ -535,7 +752,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "calibration), then CRM Next-Best-Action, then Projects Risk Radar, Research, LearnerBot, "
             "and finally the cross-app Sidekick attention layer."),
         source="Shipped: agentic_os/priority_engine.py (the decision spine + 'what needs me?' surface) · "
-               "Growth kernel: trend_intelligence.py · Support: support_autonomy.py · Roadmap: more detectors"),
+               "Growth kernel: trend_intelligence.py · Support: support_autonomy.py · Roadmap: more detectors",
+        lead=STACK),
     KnowledgeEntry(
         id="priority-engine",
         topic="Proactive intelligence (roadmap)",
@@ -544,7 +762,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "how are things ranked", "intervention candidate", "priority score",
                   "how does it decide what's important"),
         question="What is the Priority Engine and how would it rank what matters?",
-        answer=(
+        answer="",
+        server=(
             "The Priority Engine is the shared primitive that ranks what matters, and it now ships "
             "(the decision spine — the detectors that feed it are still growing). Every app uses it "
             "instead of re-inventing its own alerting: rather than emit a raw alert, a detector "
@@ -563,7 +782,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "It's deterministic and tested; it makes no outcome-learning claim yet — OutcomeEvent is "
             "the telemetry contract a future learning loop will consume."),
         source="Shipped: agentic_os/priority_engine.py (contracts + optimiser + what_needs_me) · "
-               "reuses agent_gateway RiskTier/ApprovalPolicy for governance"),
+               "reuses agent_gateway RiskTier/ApprovalPolicy for governance",
+        lead=STACK),
     KnowledgeEntry(
         id="opportunity-vs-intervention",
         topic="Proactive intelligence (roadmap)",
@@ -572,7 +792,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "do nothing", "do-nothing", "counterfactual", "over-act", "overact",
                   "confidence is not", "confidence vs value", "rank by confidence"),
         question="What's the difference between an opportunity and an intervention — and won't a proactive agent over-act?",
-        answer=(
+        answer="",
+        server=(
             "They're kept deliberately separate. An *opportunity* is something discovered ('Acme "
             "looks ready for a technical follow-up'); an *intervention* is something the system could "
             "do about it ('send Acme the deployment proposal'), and one opportunity can spawn several "
@@ -587,7 +808,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "learns two separate things: whether its reading of the world was correct, and whether "
             "the response it picked was effective — because a right diagnosis with the wrong action "
             "is still a failure."),
-        source="Roadmap — opportunity/intervention split + counterfactual (do-nothing first-class) planning"),
+        source="Roadmap — opportunity/intervention split + counterfactual (do-nothing first-class) planning",
+        lead=STACK),
     KnowledgeEntry(
         id="crm-next-best-action",
         topic="Proactive intelligence (roadmap)",
@@ -595,7 +817,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "stalled deal", "neglected lead", "renewal risk", "expansion opportunity",
                   "buying signal", "deal that needs attention", "crm proactive"),
         question="Will the CRM tell me the next best action / which deals need attention (Deal Radar)?",
-        answer=(
+        answer="",
+        server=(
             "The mechanism ships: CRM is a producer for the shared decision/outcome loop. From a deal's "
             "state it proposes several candidate actions (send proposal, schedule a call, nurture, "
             "renewal outreach, or just monitor) with a predicted value and — because they're outbound "
@@ -612,7 +835,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "promotes automatically from a connected signal) no matter what it learns."),
         source="Shipped producer: agentic_os/crm_nba.py → shared loop (priority_engine select_action + "
                "outcome_learning UtilityModel) · conversion/loss connected to live Twenty opportunities "
-               "via agentic_os/crm_outcome_live.py (2026-11-15) · reply/meeting still simulation-only"),
+               "via agentic_os/crm_outcome_live.py (2026-11-15) · reply/meeting still simulation-only",
+        lead=STACK),
     KnowledgeEntry(
         id="support-resolution-intelligence",
         topic="Proactive intelligence (roadmap)",
@@ -621,7 +845,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "duplicate incident", "macro recommendation", "resolution planner",
                   "support proactive"),
         question="Can Support predict the likely resolution before an agent works it out (Resolution Intelligence)?",
-        answer=(
+        answer="",
+        server=(
             "Partly today, more on the roadmap. What ships now are the Support building blocks: "
             "opt-out detection, a follow-up policy that respects thread risk, lead qualification, a "
             "self-improving knowledge base that learns from resolutions, and sentiment-based handoff "
@@ -632,7 +857,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "detection and safe auto-resolution only where policy permits. It would learn from "
             "resolution success, edits, draft-kept rate, FRT/TTR, reopen rate and CSAT."),
         source="Shipped: agentic_os/support_autonomy.py (opt-out/follow-up/lead-scoring/self-improving "
-               "KB/handoff) · Roadmap: resolution-path predictor + escalation prediction"),
+               "KB/handoff) · Roadmap: resolution-path predictor + escalation prediction",
+        lead=STACK),
     KnowledgeEntry(
         id="projects-execution-risk-radar",
         topic="Proactive intelligence (roadmap)",
@@ -640,7 +866,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "milestone slippage", "blocked dependency", "will the project slip",
                   "project risk", "slip window", "execution intelligence", "owner overload"),
         question="Can Projects warn me about execution risk before a milestone slips (Risk Radar)?",
-        answer=(
+        answer="",
+        server=(
             "The scoring kernel for this ships today (validated on a controlled synthetic replay, not "
             "yet on live project data) and already feeds the 'what needs me?' surface — it's the "
             "project-management equivalent of the trend kernel: spot emerging execution failures "
@@ -653,7 +880,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "scoring LOGIC, NOT real-world accuracy; the live-data version is the next step. It's "
             "intelligence layered above your PM tool, not another task manager."),
         source="Shipped kernel: agentic_os/execution_risk.py + execution_risk_backtest.py "
-               "(synthetic-validated) · Roadmap: live project-data validation"),
+               "(synthetic-validated) · Roadmap: live project-data validation",
+        lead=STACK),
     KnowledgeEntry(
         id="growth-trend-intelligence",
         topic="Proactive intelligence (roadmap)",
@@ -661,7 +889,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "growth radar", "emerging topic", "before it's saturated", "before it is saturated",
                   "trend forecast", "spot trends", "emerging-content", "will this trend"),
         question="Can it find emerging trends before they're saturated (Growth Opportunity Radar)?",
-        answer=(
+        answer="",
+        server=(
             "This is the furthest-along piece — but be clear on what exists. The scoring KERNEL ships "
             "today: it measures early emergence across independent sources, calibrates a confidence "
             "against outcomes, and abstains when evidence is weak, rather than asking a model to "
@@ -681,7 +910,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "saturated → declining), proof of early emergence/acceleration/low-competition, "
             "counter-evidence and a recommended opportunity."),
         source="Shipped kernel: agentic_os/trend_intelligence.py + trend_backtest.py "
-               "(synthetic-validated logic) · Roadmap: live-data Growth radar + stored-forecast calibration"),
+               "(synthetic-validated logic) · Roadmap: live-data Growth radar + stored-forecast calibration",
+        lead=STACK),
     KnowledgeEntry(
         id="creator-intelligence",
         topic="Proactive intelligence (roadmap)",
@@ -689,7 +919,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "small-creator outlier", "small creator outlier", "content portfolio",
                   "youtuber", "underserved question", "pre-post analysis", "content ideas"),
         question="Is there a 'Semrush for content creators' — rising topics, outliers, content ideas?",
-        answer=(
+        answer="",
+        server=(
             "It's the planned creator-facing specialisation of the Growth intelligence (not shipped "
             "as a product yet; it shares the trend-scoring kernel that does exist). For YouTubers, "
             "short-form creators, podcasters and newsletter publishers it would surface rising "
@@ -699,7 +930,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "strength, retention weak spots, topic demand, saturation, title/thumbnail fit) and a "
             "portfolio optimiser over topic/format/platform/timing — always without presenting a "
             "forecast as guaranteed performance."),
-        source="Roadmap — Creator Intelligence (a Growth/Social package over the trend kernel; not yet shipped)"),
+        source="Roadmap — Creator Intelligence (a Growth/Social package over the trend kernel; not yet shipped)",
+        lead=STACK),
     KnowledgeEntry(
         id="outreach-intent-radar",
         topic="Proactive intelligence (roadmap)",
@@ -707,7 +939,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "outreach radar", "outreach intelligence", "who should i reach out to",
                   "best time to contact", "do not contact before", "when to reach out"),
         question="Can outreach tell me who's worth contacting now and when (Intent & Timing Radar)?",
-        answer=(
+        answer="",
+        server=(
             "The mechanism ships: like CRM, Outreach is a producer for the shared decision/outcome "
             "loop. It answers 'who is worth contacting now, and why now' — proposing contact now, a "
             "different channel, waiting for a stronger trigger, or just monitoring (an opted-out "
@@ -718,7 +951,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "off and to back off when they don't), NOT a real-world reply-rate claim (that needs live "
             "outcomes); governance is preserved regardless of what it learns."),
         source="Shipped producer: agentic_os/outreach_nba.py → shared loop (select_action + UtilityModel), "
-               "simulation-validated · Roadmap: live outreach outcomes"),
+               "simulation-validated · Roadmap: live outreach outcomes",
+        lead=STACK),
     KnowledgeEntry(
         id="recruiting-fit-engine",
         topic="Proactive intelligence (roadmap)",
@@ -726,7 +960,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "capability graph", "tailor my resume", "job search workflow", "candidate fit",
                   "recruiter mode", "apply to jobs"),
         question="Can it match me to jobs and run the job-search workflow (Opportunity Fit Engine)?",
-        answer=(
+        answer="",
+        server=(
             "That's the planned recruiting capability (not shipped yet), mapping onto the intended "
             "Sidekick-driven job search. In job-seeker mode it would compare a listing against your "
             "resume, projects, portfolio and repos using a capability graph rather than keyword "
@@ -736,7 +971,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "→ update the tracker → watch for a meaningful reply. Employer mode would rank "
             "demonstrated capability the same way. It would learn from responses, screens, "
             "interviews, progression, rejections and offers."),
-        source="Roadmap — Jobs/Recruiting Opportunity Fit Engine (not yet shipped)"),
+        source="Roadmap — Jobs/Recruiting Opportunity Fit Engine (not yet shipped)",
+        lead=STACK),
     KnowledgeEntry(
         id="research-info-gain-planner",
         topic="Proactive intelligence (roadmap)",
@@ -744,7 +980,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "what should i investigate", "research planner", "evidence acquisition",
                   "which investigation", "stopping rule", "belief state", "when to stop researching"),
         question="Does research plan what to investigate next to reduce uncertainty (Information-Gain Planner)?",
-        answer=(
+        answer="",
+        server=(
             "The planner kernel ships today (validated on controlled synthetic tasks, not yet on real "
             "research). Most research agents optimise 'what answers the question'; this one also asks "
             "'what investigation reduces uncertainty the most per unit cost'. From a belief over "
@@ -757,7 +994,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "the planning LOGIC, NOT real-world research skill; the live version feeds the Context "
             "Runtime."),
         source="Shipped kernel: agentic_os/research_planner.py + research_planner_backtest.py "
-               "(synthetic-validated) · Roadmap: real research questions/evidence/outcomes"),
+               "(synthetic-validated) · Roadmap: real research questions/evidence/outcomes",
+        lead=STACK),
     KnowledgeEntry(
         id="knowledge-debt-radar",
         topic="Proactive intelligence (roadmap)",
@@ -765,7 +1003,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "contradiction", "duplicate document", "broken reference", "unanswered topic",
                   "obsolete procedure", "knowledge quality", "out of date docs"),
         question="Can it find stale/contradictory docs and knowledge gaps (Knowledge Debt Radar)?",
-        answer=(
+        answer="",
+        server=(
             "That's the planned Knowledge capability (not shipped yet): automatically detect stale "
             "documents, contradictions, duplicates, unsupported claims, broken references, missing "
             "provenance, frequently-searched-but-unanswered topics, knowledge trapped in "
@@ -774,7 +1013,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "it through approval. For example: 'users asked variants of X 37 times, retrieval "
             "confidence was low in 29, no authoritative doc covers it → draft an article covering "
             "A/B/C.'"),
-        source="Roadmap — Knowledge Debt Radar (not yet shipped)"),
+        source="Roadmap — Knowledge Debt Radar (not yet shipped)",
+        lead=STACK),
     KnowledgeEntry(
         id="knowledge-frontier",
         topic="Proactive intelligence (roadmap)",
@@ -782,7 +1022,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "what to learn next", "next concept", "mastery", "misconception",
                   "learning frontier", "what to teach next", "onboarding path", "skill gap"),
         question="How does the stack decide what to learn or teach next (Knowledge Frontier)?",
-        answer=(
+        answer="",
+        server=(
             "The Knowledge Frontier kernel ships today (validated on controlled synthetic learners, "
             "not yet on real ones) — a DOMAIN-NEUTRAL engine, not a tutoring product. 'Establish the "
             "map before traversing every branch': it models a body of knowledge as a prerequisite "
@@ -800,7 +1041,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "(inspect docs, run a test, query an app, ask a human) where a governed Mission decides HOW "
             "to close the gap. It is unrelated to the separate learnerbot.ai product."),
         source="Shipped kernel: agentic_os/knowledge_frontier.py + knowledge_frontier_backtest.py "
-               "(synthetic-validated) · domain-neutral, distinct from the separate learnerbot.ai product"),
+               "(synthetic-validated) · domain-neutral, distinct from the separate learnerbot.ai product",
+        lead=STACK),
     KnowledgeEntry(
         id="analytics-anomaly-action",
         topic="Proactive intelligence (roadmap)",
@@ -808,7 +1050,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "anomaly explanation", "metric moved", "analytics proactive",
                   "decision infrastructure", "root cause of the change"),
         question="Will analytics explain why a metric changed and what to do (Anomaly → Explanation → Action)?",
-        answer=(
+        answer="",
+        server=(
             "The mechanism ships: Analytics is a producer for the shared decision/outcome loop. Instead "
             "of 'metric changed → alert', it decides whether the change MATTERS (a z-score against the "
             "metric's own baseline — an immaterial wobble offers only 'monitor'), then proposes "
@@ -819,7 +1062,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "SIMULATION (the loop learns to prefer what works and not over-react to noise), NOT a "
             "real-world claim (that needs live metric outcomes); governance is preserved."),
         source="Shipped producer: agentic_os/analytics_anomaly.py → shared loop (select_action + "
-               "UtilityModel), simulation-validated · Roadmap: live metric outcomes"),
+               "UtilityModel), simulation-validated · Roadmap: live metric outcomes",
+        lead=STACK),
     KnowledgeEntry(
         id="wealth-assumption-drift",
         topic="Proactive intelligence (roadmap)",
@@ -828,7 +1072,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "plan's assumptions", "re-evaluate allocation", "reevaluate allocation",
                   "review my allocation"),
         question="Would the wealth manager tell me when my plan's assumptions no longer hold (Drift Monitor)?",
-        answer=(
+        answer="",
+        server=(
             "The mechanism ships as a producer for the shared loop — and it's deliberately NOT constant "
             "trading advice. It watches for when an assumption has materially drifted (drift measured "
             "against a tolerance; within tolerance it only monitors) and its primary move is to FLAG "
@@ -839,7 +1084,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "needless flag counts against it. Honesty caveats: validated IN SIMULATION, NOT a "
             "real-world claim (that needs live plan outcomes); financial actions stay fully governed."),
         source="Shipped producer: agentic_os/wealth_drift.py → shared loop (select_action + "
-               "UtilityModel), simulation-validated · Roadmap: live plan outcomes"),
+               "UtilityModel), simulation-validated · Roadmap: live plan outcomes",
+        lead=STACK),
     KnowledgeEntry(
         id="proactive-governance-learning",
         topic="Proactive intelligence (roadmap)",
@@ -848,7 +1094,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "how is it evaluated", "how do i know it works", "calibration", "100% accuracy",
                   "does it improve over time", "who approves the action", "proactive governance"),
         question="If it acts on its own, how is that governed — and how do I know it actually works?",
-        answer=(
+        answer="",
+        server=(
             "Two firm principles in the design. First, every proactive intervention enters the SAME "
             "governance path as any other action regardless of which app raised it: permissions → "
             "guardrails → risk/approval classification → execute or request-approval or deny → audit. "
@@ -874,7 +1121,8 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "one reward. Learned policies are compared against static ones with controlled cohorts or "
             "replay, and the runtime must explain why a learned strategy changed."),
         source="Governance path shipped: integrations/execution.py GovernedEnvelope (tiers+approval+audit) · "
-               "Roadmap: common outcome telemetry + offline/online evaluation before any self-improvement claim"),
+               "Roadmap: common outcome telemetry + offline/online evaluation before any self-improvement claim",
+        lead=STACK),
     KnowledgeEntry(
         id="vault-sealed",
         topic="Platform secrets",
@@ -883,6 +1131,9 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "why is vault sealed", "how do i unseal", "vault incident", "vault outage", "vault is down"),
         question="Vault is sealed. What happened and how do I recover?",
         answer=(
+            "This app has no separate secret store that can be sealed: it keeps the keys you enter encrypted on this computer, "
+            "with the key that unlocks them in your system's own key store."),
+        server=(
             "A sealed Vault holds its data encrypted and cannot decrypt it: nothing can read or write a secret until "
             "it is unsealed. Vault seals itself on EVERY restart (a host reboot, a pod restart, an upgrade) when it "
             "uses Shamir key shares, so a sealed Vault after a reboot is expected, not a breach. What stops: "
@@ -906,6 +1157,10 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "secrets.env", "where is the approval secret", "platform secrets", "generated secret"),
         question="Where are my platform secrets stored?",
         answer=(
+            "The keys you enter in this app are kept encrypted in its own folder on this computer (Settings, Retention shows "
+            "where); the key that unlocks them is in your system's own key store. The platform secrets below belong to a "
+            "stack you run yourself."),
+        server=(
             "The platform auto-generates the secrets it needs (AGENTIC_OS_APPROVAL_SECRET, TWENTY_APP_SECRET, "
             "OUTREACH_BASIC_AUTH) the first time you start it (or run `agentic-os secrets init`) and never "
             "overwrites a value you set yourself. Linux: ~/.config/redevops/secrets.env (0600), loaded by a "
@@ -924,6 +1179,9 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "secrets get"),
         question="How do I fetch or decode a secret?",
         answer=(
+            "This app never shows a key again once it keeps it. To use a different key, enter it again: connect the "
+            "application again, or revoke the model address and authorize it again with the new key."),
+        server=(
             "Use `agentic-os secrets get NAME` (add `--decode` to base64-decode *_B64 values or to split "
             "OUTREACH_BASIC_AUTH into user and password; `--as-header` prints the Authorization: Basic header). "
             "Raw equivalents: Linux/macOS `grep '^NAME=' ~/.config/redevops/secrets.env`; Vault "
@@ -939,6 +1197,9 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "use my own password", "choose my own secret", "custom secret", "bring my own secret"),
         question="How do I set my own secret value instead of the generated one?",
         answer=(
+            "In this app every key is one you entered; to change one, connect the application again, or revoke the model "
+            "address and authorize it again with the new key."),
+        server=(
             "Either export it before the first start (a secret already in your environment is respected and "
             "never replaced), or edit the NAME=value line in your secrets file (Linux/macOS "
             "~/.config/redevops/secrets.env; Windows %APPDATA%\\redevops\\secrets.env; Vault: "
@@ -954,6 +1215,9 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "change the approval secret", "regenerate the secret", "rotate the password"),
         question="How do I rotate a secret?",
         answer=(
+            "In this app, rotate a key at the service that issued it, then enter the new one here: connect the application "
+            "again, or revoke the model address and authorize it again with the new key."),
+        server=(
             "Run `agentic-os secrets rotate NAME` (it prints the consequences and asks for confirmation, or "
             "pass --yes). Rotating TWENTY_APP_SECRET logs everyone out of Twenty and invalidates its API keys "
             "(recreate TWENTY_API_KEY). AGENTIC_OS_APPROVAL_SECRET must stay identical on the mission runtime "
@@ -969,6 +1233,9 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "approval secret", "approvals are not executing", "approved action did not run"),
         question="Why do approved actions stay pending or staged?",
         answer=(
+            "In this app, Approvals lists what waits for your decision; an AI agent's proposal stays there until you decide "
+            "it."),
+        server=(
             "Over HTTP the runtime proves a human approval with a token signed using "
             "AGENTIC_OS_APPROVAL_SECRET. If the secret is missing on the runtime or any operator, or differs "
             "between them, the operator ignores the token and the action stays staged (the operator logs a "
@@ -983,6 +1250,9 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
                   "send gate", "revenue agent real", "401 on the console", "console real action"),
         question="What do I need to set for the revenue/outreach real send gate?",
         answer=(
+            "This app sends nothing on its own: anything that would send a message or change something in an application "
+            "waits for your approval in Approvals."),
+        server=(
             "Real sends are protected by HTTP Basic auth. OUTREACH_BASIC_AUTH (format operator:password, "
             "password 20+ characters) is generated for you by `agentic-os secrets init` and must be passed to "
             "the revenue-agent and console containers (compose does this with --env-file). Callers send "
@@ -992,86 +1262,35 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
 )
 
 
-# ── the Mac App Store build ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+#: Entries written for screens that are not in this version yet, so they are not served (no answer may describe a feature the app does
+#: not have). Each moves into ``STACK_KNOWLEDGE`` with the change that adds its screen, and its words are checked against that screen then
+#: (docs/EDITIONS.md, "Answers to read again").
+PENDING: Tuple[KnowledgeEntry, ...] = (
+    KnowledgeEntry(
+        id="run-template",
+        topic="Getting started",
+        keywords=("workflow template", "run a template", "run a workflow", "start a workflow", "lead to follow-up",
+                  "overdue invoice recovery", "support escalation", "month-end payment correction", "ready-made workflow"),
+        question="How do I run a workflow template?",
+        answer=(
+            "Open Automations, then Workflows, choose a template (Lead to follow-up, Overdue invoice recovery, Support escalation or "
+            "Month-end payment correction) and press Run. It needs the applications it names to be connected under Connections, Apps. "
+            "It reads from them, drafts what it would do, and waits in Approvals for your decision before it sends or changes "
+            "anything; afterwards it shows what changed in each application."),
+        source="workflow templates (workstream D)"),
+)
+
+
+# ── what an answer may say about THIS app ───────────────────────────────────────────────────────────────────────────────────────────
 #: Words of the server product: its deployment and operator, its secrets backend (Vault, the CredentialBroker), the hosted sign-in
-#: (the connect layer, a provider's consent screen, OAuth apps) and self-hosting. None of them is true of the Mac App Store app: it is one
-#: app on one Mac, the person pastes each key into it, and it keeps the keys itself. No answer the Store build offers or gives uses any of
-#: them, in its question, answer, deeper tier or "where this is enforced" note (tests/test_stack_knowledge_store.py).
+#: (the connect layer, a provider's consent screen, OAuth apps) and self-hosting. None of them is true of this app, in either edition: it
+#: is one app on one computer, the person enters each key into it, and it keeps the keys itself. The part of an answer about this app
+#: (``KnowledgeEntry.here``) never uses them; they appear only after an explicit ``SERVER`` or ``STACK`` lead
+#: (tests/test_stack_knowledge_editions.py).
 SERVER_ONLY_TERMS = re.compile(
     r"deploy(?:ment|ments|ed|ing)?\b|credential ?broker|connect layer|consent (?:screen|flow)|\boperators?\b|\bvault\b|kubernetes|"
     r"kubectl|\bhelm\b|\bclusters?\b|self-?host|\btenants?\b|your infrastructure|oauth app|hosted_oauth",
     re.IGNORECASE)
-
-#: The answers of the Mac App Store build, and its only ones: the questions a person who installed the Store app asks about their keys
-#: and data, written from the Store build's code: agentic_os/desktop_credentials.py (the encrypted store and its Keychain master key), agentic_os/model_egress.py (what may
-#: reach a model, revoking an address), agentic_os/app_connections.py (Connect & verify, Disconnect) and agentic_os/distribution.py (no
-#: built-in endpoint). Same ids as the entries they stand for. The other entries describe the server product, the wider stack, or
-#: capabilities of other applications (some planned, not shipped); a person who installed one app from the Store is not offered them.
-STORE_ANSWERS: Dict[str, KnowledgeEntry] = {e.id: e for e in (
-    KnowledgeEntry(
-        id="credentials",
-        topic="Credentials",
-        keywords=("credential", "credentials", "how are my creds", "my creds", "password", "secret", "secrets", "token", "tokens",
-                  "api key", "api keys", "my key", "my keys", "keys kept", "key kept", "where do my", "stored", "store my"),
-        question="How are my keys kept?",
-        answer=(
-            "You paste each key into the app yourself: a model's API key under Your context, Where your words may go, and an "
-            "application's key under Apps, Connect & verify. The app keeps each one as an encrypted file (AES-256-GCM) in its own "
-            "sandboxed folder on this Mac. The key that unlocks those files is not kept beside them: it is an item in your Mac's "
-            "Keychain that the app created on its first start. A key is never shown back to you, written to a log, or returned to any "
-            "page; the screens say only whether one is kept. It is used only for the address you entered it for, at the moment the "
-            "app calls that address. Nothing of it goes to ReDevOps."),
-        source="Encrypted credential store in the app's container; its master key is a Keychain item of this app"),
-    KnowledgeEntry(
-        id="secrets-to-model",
-        topic="Credentials",
-        keywords=("model see", "llm see", "ai see", "does the model", "does the ai", "does the llm", "sent to the model", "sent to the ai",
-                  "in the prompt", "leak", "exposed to the", "see my token", "see my secret", "see my key", "see my keys"),
-        question="Does the AI model ever see my keys?",
-        answer=(
-            "No. What may reach a model is only what you allowed for its address, by kind: the words you type to Sidekick, entries "
-            "from Your context, passages of documents you registered, and records and figures from your applications. The keys the "
-            "app keeps are not one of those kinds, and the app never adds them to what it sends. A model's own key is used only to "
-            "call that model's address."),
-        source="Where your words may go: an address receives only the kinds of content you allowed for it"),
-    KnowledgeEntry(
-        id="revoke",
-        topic="Credentials",
-        keywords=("revoke", "revoking", "disconnect", "remove access", "cut off", "take back access", "delete my key", "remove my key",
-                  "forget my key"),
-        question="How do I remove a key or disconnect an app?",
-        answer=(
-            "Apps: press Disconnect on the application; it is disconnected and its saved key is deleted. A model's address: under "
-            "Your context, Where your words may go, press Revoke; nothing more is sent there and its saved key is deleted. A "
-            "connected agent: under Agents, press Revoke. You can also withdraw the key at the service that issued it."),
-        source="Apps, Disconnect · Where your words may go, Revoke · Agents, Revoke"),
-    KnowledgeEntry(
-        id="data-locality",
-        topic="Data",
-        keywords=("local or cloud", "locally or", "in the cloud", "on my machine", "on my computer", "on my mac", "leave my", "leaves my",
-                  "where is my data", "where does my data", "data processed", "processed locally", "data stay"),
-        question="Where is my data kept, and what leaves this Mac?",
-        answer=(
-            "What the app keeps (your settings and keys, your notes and reminders, Your context, the records of the applications "
-            "installed here, and what it read from folders you allowed) is stored on this Mac, in the app's own sandboxed folder. "
-            "Nothing goes to ReDevOps. The app contacts a service only when you set it up: when you use a model you authorized or an "
-            "application you connected, what that request needs goes directly from this Mac to that provider (a model receives only "
-            "the kinds of content you allowed for its address), and that provider's own privacy policy applies."),
-        source="The app's sandboxed container · Where your words may go · Apps, Connect & verify · Privacy notice, rAIls Apps"),
-    KnowledgeEntry(
-        id="third-party-sharing",
-        topic="Data",
-        keywords=("share my data", "sell my data", "sells my data", "selling my data", "train on my", "trained on my", "train models",
-                  "training data", "third part", "third-part", "who sees my data", "does redevops", "redevops see", "redevops receive",
-                  "redevops get", "telemetry"),
-        question="Does ReDevOps receive, share or sell my data?",
-        answer=(
-            "ReDevOps receives nothing from this app: it has no telemetry, analytics or crash reporting, and what you send to a "
-            "provider does not pass through ReDevOps servers, so ReDevOps has none of your data to share or sell. What you send to a "
-            "model provider or an application you connected goes directly to it, under that provider's own privacy policy, "
-            "including whether it keeps what it receives or trains on it."),
-        source="Privacy notice, rAIls Apps (desktop application) · App Privacy: Data Not Collected · no built-in endpoint in the Store build"),
-)}
 
 
 def server_only(e: KnowledgeEntry) -> bool:
@@ -1079,20 +1298,16 @@ def server_only(e: KnowledgeEntry) -> bool:
     return any(SERVER_ONLY_TERMS.search(t or "") for t in (e.question, e.answer, e.detail, e.source))
 
 
-_STORE_VIEW: Tuple[KnowledgeEntry, ...] = tuple(STORE_ANSWERS.values())
-
-
 def knowledge() -> Tuple[KnowledgeEntry, ...]:
-    """The curated entries of THIS build, for the answers, the "what can I ask" menu and the model's choice: all of them, except in the
-    Mac App Store build (``distribution.is_mac_app_store``: ``AGENTIC_OS_DISTRIBUTION=mas``, set by the Store sidecar's own PyInstaller
-    runtime hook, packaging/pyi_rth_mas_distribution.py), where they are ``STORE_ANSWERS`` and nothing else."""
-    from agentic_os.distribution import is_mac_app_store
-    return _STORE_VIEW if is_mac_app_store() else STACK_KNOWLEDGE
+    """The curated entries, for the answers, the "what can I ask" menu and the model's choice. The same in every build: the Mac App
+    Store build and the desktop download differ only in deployment mechanics, which the entries themselves describe (docs/EDITIONS.md)."""
+    return STACK_KNOWLEDGE
 
 
 def help_questions() -> Tuple[dict, ...]:
-    """The canonical questions of this build, for an in-UI 'what can I ask Sidekick' menu."""
-    return tuple({"id": e.id, "topic": e.topic, "question": e.question} for e in knowledge())
+    """The canonical questions, for an in-UI 'what can I ask Sidekick' menu: every entry whose question is about something a person of
+    this app can have (a question about the server product, such as a sealed Vault, is still answered when asked, but not offered)."""
+    return tuple({"id": e.id, "topic": e.topic, "question": e.question} for e in knowledge() if not SERVER_ONLY_TERMS.search(e.question))
 
 
 _SHORT_WORD = 5      # a single short word is matched as a word ("pay" is not "payments", "pair" is not "repair", "gate" is not "investigate")
@@ -1190,13 +1405,13 @@ def _word_in(word: str, t: str) -> bool:
 
 def _mentions(keyword: str, t: str) -> bool:
     """Whether the lowercased question ``t`` carries ``keyword``. A phrase, a hyphenated or a longer term is matched as before, as a substring
-    (it is specific enough). A short single word stands for itself and its plain inflections only: a licensing keyword ``pay`` read inside
+    (it is specific enough), starting at a word. A short single word stands for itself and its plain inflections only: a licensing keyword ``pay`` read inside
     "payments" answered a question about failed payments with the licence, and ``pair`` inside "repair" answered one about repairs with where
     the model runs. A term that is also an ordinary word (``_NEEDS``) counts only beside a word that names something this software has."""
     if keyword.isalpha() and len(keyword) <= _SHORT_WORD:
         if not _word_in(keyword, t):
             return False
-    elif keyword not in t:
+    elif re.search(_WORD + re.escape(keyword), t) is None:      # a phrase starts at a word: "connect my crm" is not inside "disconnect my crm"
         return False
     needs = _NEEDS.get(keyword)
     return needs is None or any(_word_in(w, t) for w in needs)

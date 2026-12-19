@@ -9,7 +9,7 @@
 //   mas      APP_COMMANDS + MAS_ONLY_COMMANDS, capability capabilities-mas/mas.json (the Mac App Store build:
 //            no Docker, no compose, nothing that downloads or installs code; docs/release/MAC_APP_STORE.md, section 10)
 
-/// Commands of both flavours.
+/// Commands of both flavours (the connected-client Apps view, the Model view and the connections included).
 const APP_COMMANDS: &[&str] = &[
     "start_native",
     "stop_native",
@@ -22,6 +22,20 @@ const APP_COMMANDS: &[&str] = &[
     "about_info",
     "about_text",
     "flavour",
+    "linked_apps_list",
+    "linked_apps_set_url",
+    "linked_apps_status",
+    "linked_urls_status",
+    "linked_app_open",
+    "linked_url_open",
+    "model_status",
+    "model_detect",
+    "model_list",
+    "model_use_local",
+    "model_set_remote",
+    "model_test",
+    "model_remove",
+    "config_action",
 ];
 
 /// The Docker and apps-compose commands: compiled into the default flavour only.
@@ -35,24 +49,14 @@ const DEFAULT_ONLY_COMMANDS: &[&str] = &[
     "apply_selected_apps",
 ];
 
-/// The connected-client Apps view, the Folders view (folders the user lets the sandboxed app read) and the Store identity the
-/// About view shows (the bundle's own identifier, version and build number), and the Model view (the model that answers Sidekick: a
-/// server on this Mac or an address with a key kept in the app's encrypted credential store): the mas flavour only.
+/// The Folders view (folders the user lets the sandboxed app read) and the Store identity the About view shows (the bundle's own
+/// identifier, version and build number): the mas flavour only. The connected-client Apps view, the Model view and the
+/// connections are in APP_COMMANDS: the same in both flavours.
 const MAS_ONLY_COMMANDS: &[&str] = &[
-    "linked_apps_list",
-    "linked_apps_set_url",
-    "linked_apps_status",
-    "linked_app_open",
     "folders_list",
     "folders_choose",
     "folders_remove",
     "store_identity",
-    "model_status",
-    "model_detect",
-    "model_use_local",
-    "model_set_remote",
-    "model_test",
-    "model_remove",
 ];
 
 fn main() {

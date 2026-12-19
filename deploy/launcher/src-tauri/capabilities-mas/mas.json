@@ -29,6 +29,10 @@
     "allow-model-use-local",
     "allow-model-set-remote",
     "allow-model-test",
-    "allow-model-remove"
+    "allow-model-remove",
+    "allow-linked-urls-status",
+    "allow-linked-url-open",
+    "allow-model-list",
+    "allow-config-action"
   ]
 }
