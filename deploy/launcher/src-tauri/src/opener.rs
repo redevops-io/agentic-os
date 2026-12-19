@@ -279,10 +279,47 @@ pub fn sweep_stale(dir: &Path) {
     }
 }
 
+/// A linked app's address (the Apps view's Open, default flavour): exactly what `linked_apps::parse` normalises to, and
+/// every character inert in an HTML attribute, a JavaScript string literal and a URL (letters, digits and `-._~:/%[]`). It
+/// carries no credential: `parse` refuses a user name, a password, a query and a fragment.
+pub fn link_url_ok(url: &str) -> bool {
+    url.len() <= crate::linked_apps::MAX_URL
+        && url.bytes().all(|c| c.is_ascii_alphanumeric() || b"-._~:/%[]".contains(&c))
+        && crate::linked_apps::parse(url).is_ok_and(|a| a.url() == url)
+}
+
+/// The redirect page for a linked app's address (see `link_url_ok`). The default flavour opens a linked app the way it opens
+/// the UI: the OS opener gets only the path of this private file, never the address itself on a command line.
+pub fn link_redirect_html(url: &str) -> Result<String, &'static str> {
+    if !link_url_ok(url) {
+        return Err("refusing to write a redirect page for an unexpected address");
+    }
+    Ok(format!(
+        "<!doctype html>\n<html><head><meta charset=\"utf-8\">\n\
+         <meta name=\"referrer\" content=\"no-referrer\">\n\
+         <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'\">\n\
+         <title>Opening an app</title>\n\
+         <noscript><meta http-equiv=\"refresh\" content=\"0;url={url}\"></noscript>\n\
+         </head><body><p>Opening&hellip;</p>\n\
+         <script>location.replace(\"{url}\");</script>\n\
+         </body></html>\n"
+    ))
+}
+
+/// Write the redirect page for a linked app's address into `dir` (see `write_redirect`).
+pub fn write_link_redirect(dir: &Path, url: &str) -> std::io::Result<PathBuf> {
+    let html = link_redirect_html(url).map_err(std::io::Error::other)?;
+    write_page(dir, &html)
+}
+
 /// Write the redirect page for `url` into `dir` (created private if needed) and return its path. The
 /// file is created exclusively (never follows a pre-planted name or symlink), mode 0600 on Unix.
 pub fn write_redirect(dir: &Path, url: &str) -> std::io::Result<PathBuf> {
     let html = redirect_html(url).map_err(std::io::Error::other)?;
+    write_page(dir, &html)
+}
+
+fn write_page(dir: &Path, html: &str) -> std::io::Result<PathBuf> {
     ensure_private_dir(dir)?;
     sweep_stale(dir);
     let path = dir.join(random_name()?);
@@ -369,6 +406,32 @@ mod tests {
             "file:///etc/passwd",
         ] {
             assert!(redirect_html(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_linked_app_page_takes_only_a_canonical_address_of_inert_characters() {
+        for good in ["http://127.0.0.1:8080", "https://apps.example.invalid/revenue"] {
+            assert!(link_url_ok(good), "{good}");
+            let h = link_redirect_html(good).unwrap();
+            assert!(h.contains(&format!("location.replace(\"{good}\")")) && h.matches(good).count() == 2);
+            assert!(h.contains("no-referrer") && h.contains("default-src 'none'"));
+        }
+        for bad in [
+            "http://127.0.0.1:8080/",                  // not the form the launcher stores (it would be rebuilt)
+            "http://192.0.2.10:8080",                   // plain http beyond this computer and private networks
+            "https://apps.example.invalid/a\"+alert(1)+\"",
+            "https://apps.example.invalid/a'b",
+            "https://apps.example.invalid/<script>",
+            "https://apps.example.invalid/a;url=x",
+            "https://apps.example.invalid/?q=1",
+            "https://apps.example.invalid/#x",
+            "https://user:pw@apps.example.invalid",
+            "http://apps.example.invalid",              // plain http to the internet
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+        ] {
+            assert!(!link_url_ok(bad) && link_redirect_html(bad).is_err(), "{bad}");
         }
     }
 
@@ -460,24 +523,27 @@ mod tests {
         let dir = tmp_dir("ps");
         let p = write_redirect(&dir, URL).unwrap();
         let (_prog, args) = opener_command(&p);
-        // stand-in for `open <path>`: same argv shape, stays alive 600 ms (like the review's stand-in)
+        // stand-in for `open <path>`: same argv shape; it lives until the poller has seen it (at most 30 s), so a loaded
+        // machine where one `ps` takes long cannot make the poller miss it
         let mut live = std::process::Command::new("sh")
             .arg("-c")
-            .arg("sleep 0.6; true")
+            // short sleeps, so killing `sh` by its handle leaves no `sleep` behind for long (review nit on F10)
+            .arg("i=0; while [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done")
             .arg("stand-in-opener")
             .args(&args)
             .spawn()
             .unwrap();
         let mut seen = String::new();
-        let end = std::time::Instant::now() + Duration::from_millis(500);
+        let end = std::time::Instant::now() + Duration::from_secs(10);
         while std::time::Instant::now() < end {
             let out = std::process::Command::new("ps").args(["-axww", "-o", "args="]).output().unwrap();
             seen.push_str(&String::from_utf8_lossy(&out.stdout));
             if seen.contains("stand-in-opener") {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(50));
         }
+        let _ = live.kill(); // our own child, by its handle
         let _ = live.wait();
         assert!(seen.contains("stand-in-opener"), "the poller did see the stand-in's argv");
         assert!(seen.contains(p.to_str().unwrap()), "...including the file path");

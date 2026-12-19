@@ -38,7 +38,7 @@
         <footer class="foot">
           <button id="open-apps" type="button" class="link" aria-controls="view-apps" hidden>Apps</button>
           <button id="open-folders" type="button" class="link" aria-controls="view-folders" hidden>Folders</button>
-          <button id="open-model" type="button" class="link" aria-controls="view-model" hidden>Model</button>
+          <button id="open-model" type="button" class="link" aria-controls="view-model">Model</button>
           <button id="open-agents" type="button" class="link" aria-controls="view-agents">AI agents</button>
           <button id="open-about" type="button" class="link" aria-controls="view-about">About / Legal</button>
         </footer>
@@ -47,11 +47,46 @@
       <section id="view-apps" aria-labelledby="apps-title" hidden>
         <button id="apps-back" type="button" class="link">← Back</button>
         <h2 id="apps-title" tabindex="-1">Apps</h2>
-        <p class="note" id="apps-private-note">Checked apps run alongside the control plane via Docker. Unchecking stops that app's own container; shared systems another checked app still needs (for example Metabase) are left running.</p>
-        <div id="apps-status" role="status" aria-live="polite"></div>
-        <div id="apps-error" role="alert" hidden></div>
-        <div id="apps-list" role="group" aria-label="Apps"></div>
-        <button id="apps-apply" type="button" class="primary">Apply</button>
+        <!-- Only when Docker is present on this computer: the business apps as local containers. -->
+        <div id="apps-docker" hidden>
+          <p class="note" id="apps-private-note">Checked apps run alongside the control plane via Docker. Unchecking stops that app's own container; shared systems another checked app still needs (for example Metabase) are left running.</p>
+          <div id="apps-status" role="status" aria-live="polite"></div>
+          <div id="apps-error" role="alert" hidden></div>
+          <div id="apps-list" role="group" aria-label="Apps"></div>
+          <button id="apps-apply" type="button" class="primary">Apply</button>
+        </div>
+
+        <!-- Every build: connections, through the sidecar's `config` command. The Mac App Store build shows this block in its
+             connected-client view (the page moves it there). A key typed here is sent once and the field is emptied. -->
+        <section id="conn" aria-labelledby="conn-title">
+          <h3 id="conn-title">Connections</h3>
+          <p class="note" id="conn-note">Connect the business apps this app reads, and the suite services it links to. A key you enter is checked with the app first and kept only if the app accepts it, encrypted on this computer. It is never shown again.</p>
+          <p class="note" id="conn-store" hidden></p>
+          <p class="note" id="conn-unsupported" hidden></p>
+          <div id="conn-status" role="status" aria-live="polite"></div>
+          <div id="conn-error" role="alert" hidden></div>
+          <div id="conn-body">
+            <h4 id="conn-apps-title">Business apps</h4>
+            <div id="conn-list" role="group" aria-labelledby="conn-apps-title"></div>
+            <h4 id="conn-services-title">Suite services</h4>
+            <div id="conn-services" role="group" aria-labelledby="conn-services-title"></div>
+            <div class="conn-form" role="group" aria-label="Link a suite service">
+              <label for="conn-link-id">Service id</label>
+              <input id="conn-link-id" type="text" maxlength="63" autocomplete="off" spellcheck="false" placeholder="for example crm">
+              <label for="conn-link-label">Name</label>
+              <input id="conn-link-label" type="text" maxlength="120" autocomplete="off" spellcheck="false">
+              <label for="conn-link-url">Address</label>
+              <input id="conn-link-url" type="url" maxlength="300" autocomplete="off" spellcheck="false" placeholder="https://crm.example.com">
+              <button id="conn-link" type="button">Link</button>
+            </div>
+            <div class="conn-form" role="group" aria-label="Import suite connections">
+              <p id="conn-manifest-note" class="note">Choose the suite's connection-manifest.json and its keys.env together. Both are in the folder that <code>./suite.sh up</code> printed<span id="conn-manifest-default">, by default deploy/apps/.suite/&lt;compose project&gt;/ in the suite's folder</span>. The keys go only to this app's credential store.</p>
+              <input id="conn-import-files" type="file" multiple accept=".json,.env,application/json,text/plain" hidden aria-hidden="true" tabindex="-1">
+              <button id="conn-import" type="button" aria-describedby="conn-manifest-note">Import suite connections…</button>
+              <pre id="conn-suite-env" class="note" hidden aria-label="Lines for the suite's model.env"></pre>
+            </div>
+          </div>
+        </section>
       </section>
 
       <!-- Mac App Store build only (the page asks the launcher for its flavour): a connected-client view instead of Docker. -->
@@ -77,12 +112,13 @@
         <div id="folders-list" role="group" aria-label="Folders this app can read"></div>
       </section>
 
-      <!-- Mac App Store build only: the model that answers Sidekick. Every action runs the sidecar's `model` command; a key typed
-           here goes to the app's encrypted credential store and is never shown again (the page only learns whether one is kept). -->
+      <!-- Every build: the model that answers Sidekick. Every action runs the sidecar's `model` command; a key typed here goes to the
+           app's encrypted credential store and is never shown again (the page only learns whether one is kept). -->
       <section id="view-model" aria-labelledby="model-title" hidden>
         <button id="model-back" type="button" class="link">← Back</button>
         <h2 id="model-title" tabindex="-1">Model</h2>
-        <p class="note" id="model-note">Sidekick answers with a model you choose: one running on this Mac (for example Ollama or LM Studio) or an OpenAI-compatible server at an address you give. Nothing is sent to a model until you choose it here, and only the kinds of content you tick. A key you enter is kept encrypted on this Mac, with its key in your Keychain, and is never shown again.</p>
+        <p class="note" id="model-note">Sidekick answers with a model you choose: one running on this computer (for example Ollama, LM Studio, llama.cpp or vLLM) or an OpenAI-compatible server at an address you give. Nothing is sent to a model until you choose it here, and only the kinds of content you tick. A key you enter is kept encrypted on this computer and is never shown again.</p>
+        <p class="note" id="model-store" hidden></p>
         <div id="model-status" role="status" aria-live="polite"></div>
         <div id="model-error" role="alert" hidden></div>
         <div id="model-list" role="group" aria-label="Models Sidekick may use"></div>
@@ -93,9 +129,16 @@
           <label><input type="checkbox" id="model-cat-context" value="context"> entries from Your context</label>
           <label><input type="checkbox" id="model-cat-app_state" value="app_state"> records and figures from your applications</label>
         </fieldset>
-        <h3>On this Mac</h3>
-        <button id="model-detect" type="button">Look for a model server on this Mac</button>
-        <div id="model-local" role="group" aria-label="Model servers found on this Mac"></div>
+        <fieldset id="model-roles" class="model-cats">
+          <legend>Use it for (optional; none ticked: everything it may receive)</legend>
+          <label><input type="checkbox" id="model-role-sidekick" value="sidekick"> Sidekick's answers</label>
+          <label><input type="checkbox" id="model-role-apps" value="apps"> the business apps</label>
+          <label><input type="checkbox" id="model-role-planner" value="planner"> planning missions</label>
+        </fieldset>
+        <h3>On this computer</h3>
+        <p class="note" id="model-detect-note">Looks for a model server on the usual ports of this computer (Ollama, LM Studio, llama.cpp, LocalAI, vLLM, Jan and others). A server counts as found only when it lists at least one model.</p>
+        <button id="model-detect" type="button">Look for a model server on this computer</button>
+        <div id="model-local" role="group" aria-label="Model servers found on this computer"></div>
         <h3>At an address</h3>
         <div class="model-form">
           <label for="model-url">Address</label>
@@ -105,8 +148,12 @@
           <label for="model-key">API key</label>
           <input id="model-key" type="password" maxlength="4096" autocomplete="off" spellcheck="false" aria-describedby="model-key-note">
           <p class="note" id="model-key-note">Leave it empty to keep the key already saved for this address and model.</p>
-          <label class="model-outside" id="model-outside-row" hidden><input type="checkbox" id="model-outside"> This address is outside this Mac's network. I understand that what I allow is sent there.</label>
+          <button id="model-list-names" type="button">List models</button>
+          <label for="model-pick" id="model-pick-label" hidden>Models at this address</label>
+          <select id="model-pick" hidden></select>
+          <label class="model-outside" id="model-outside-row" hidden><input type="checkbox" id="model-outside"> This address is outside this computer's network. I understand that what I allow is sent there.</label>
           <button id="model-save" type="button" class="primary">Save</button>
+          <button id="model-save-anyway" type="button" hidden>Save anyway</button>
         </div>
       </section>
 

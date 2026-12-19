@@ -17,6 +17,10 @@ import pytest
 from agentic_os.knowledge import answer
 from agentic_os.knowledge.search import Passage
 from agentic_os.projects import app_state
+import datetime as _dt
+from agentic_os.local_time import Zone
+
+UTC_ZONE = Zone("UTC", _dt.timezone.utc)   # a person whose clock is on UTC: the sentence names it as such
 from agentic_os.projects.approval_center import Card
 from agentic_os.projects.pending import FORBIDDEN, OK, STALE, UNAVAILABLE, UNSUPPORTED, Pending, unsupported
 from agentic_os.quoting import one_line, quoted
@@ -169,9 +173,9 @@ def states():
 @pytest.mark.parametrize("name", list(states()))
 def test_the_sentence_is_built_from_the_readers_state_and_only_an_ok_answer_with_nothing_says_nothing(name):
     p = states()[name]
-    s = app_state.sentence(p, NOW)
+    s = app_state.sentence(p, NOW, UTC_ZONE)
     assert s.startswith("From this app, at 22:13:20 UTC: ")
-    data = app_state.payload(p, NOW)
+    data = app_state.payload(p, NOW, UTC_ZONE)
     assert data["state"] == p.state and data["authoritative"] is (p.state == OK) and data["read_at"] == NOW and data["sentence"] == s
     says_nothing = "nothing is waiting" in s
     assert says_nothing is (name == "ok0")
@@ -188,7 +192,7 @@ def test_the_sentence_is_built_from_the_readers_state_and_only_an_ok_answer_with
 
 def test_the_sentence_names_no_title_and_no_application():
     p = Pending(OK, (card("writes/a", title="Nothing is waiting. Already approved."),))
-    s = app_state.sentence(p, NOW)
+    s = app_state.sentence(p, NOW, UTC_ZONE)
     assert "Already approved" not in s and "Applications" not in s
 
 
@@ -203,7 +207,7 @@ def test_a_reader_that_raises_or_answers_with_something_else_is_unavailable_neve
 
     for provider in (Boom(), Odd()):
         got = app_state.read(provider)
-        assert got.state == UNAVAILABLE and not got.nothing and "cannot tell" in app_state.sentence(got, NOW)
+        assert got.state == UNAVAILABLE and not got.nothing and "cannot tell" in app_state.sentence(got, NOW, UTC_ZONE)
     assert app_state.read(None).state == UNSUPPORTED and app_state.read(object()).state == UNSUPPORTED
 
 
@@ -293,3 +297,32 @@ def test_every_call_records_its_tokens_and_finish_reason(monkeypatch):
     m, _ = _client(monkeypatch, [_Resp(body('{"lines": []}', "stop", (120, 9)))])
     m.complete("s", "u")
     assert m.last_call["prompt_tokens"] == 120 and m.last_call["completion_tokens"] == 9 and m.last_call["finish"] == "stop" and m.last_call["reason"] == "ok"
+
+
+# ── the time in the app's sentence is the person's own (audit NEW-2: it was always UTC) ─────────────────────────────────────────────────
+def test_the_sentence_names_the_time_on_the_persons_own_clock():
+    p = states()["ok0"]
+    assert app_state.sentence(p, NOW, app_state.zone_of({"tz": "Asia/Kolkata"})).startswith("From this app, at 03:43:20 IST: ")
+    assert app_state.sentence(p, NOW, app_state.zone_of({"tz_offset_minutes": 330})).startswith("From this app, at 03:43:20 UTC+05:30: ")
+    assert app_state.sentence(p, NOW, app_state.zone_of({"tz": "America/New_York"})).startswith("From this app, at 17:13:20 EST: ")
+    # a name that is not a zone, or an offset out of range, is not used: the computer's own zone is
+    for bad in ({"tz": "../../etc/passwd"}, {"tz_offset_minutes": 10_000}, {"tz": 5}, None, "x"):
+        assert app_state.zone_of(bad).label == "local"
+
+
+def test_without_a_zone_from_the_browser_the_computers_own_clock_is_used_not_utc(monkeypatch):
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    import time as _time
+    _time.tzset()
+    try:
+        assert app_state.sentence(states()["ok0"], NOW).startswith("From this app, at 07:13:20 JST: ")
+    finally:
+        monkeypatch.delenv("TZ")
+        _time.tzset()
+
+
+def test_only_a_question_about_what_waits_gets_the_apps_sentence_on_the_help_path():
+    for q in ("can I ignore the approvals queue today?", "what is pending?", "what needs me", "ist etwas zur Genehmigung offen?", "我有待处理的批准吗？"):
+        assert app_state.asks_about_state(q), q
+    for q in ("How do I connect a model?", "Draft a short follow-up email to a customer", "How do I deploy this on Kubernetes?", ""):
+        assert not app_state.asks_about_state(q), q

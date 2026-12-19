@@ -52,7 +52,11 @@ def w(tmp_path, monkeypatch):
 def clock(monkeypatch):
     """The app's own sentence carries the time it was read; frozen, two replies can be compared byte for byte."""
     now = [1_700_000_000.0]
-    monkeypatch.setattr(app_state, "time", types.SimpleNamespace(time=lambda: now[0], strftime=time.strftime, gmtime=time.gmtime))
+    monkeypatch.setattr(app_state, "time", types.SimpleNamespace(time=lambda: now[0], strftime=time.strftime, gmtime=time.gmtime, localtime=time.localtime))
+    # and the person's clock is on UTC (the sentence names the time in the person's own zone: tests/test_model_claims_structure.py)
+    import datetime as _dt
+    from agentic_os import local_time
+    monkeypatch.setattr(local_time, "resolve", lambda tz=None, offset_minutes=None: local_time.Zone("UTC", _dt.timezone.utc))
     return now
 
 

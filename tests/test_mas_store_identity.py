@@ -163,6 +163,22 @@ def test_the_store_builds_sign_in_panel_and_notices_name_the_store_window(mas):
     assert src.count(b"rAIls Apps window") == raw.count(b"Agentic Apps R0-prime window") == 4
     assert src.count(b"local rAIls Apps service") == raw.count(b"local Agentic Apps service") == 3
     assert b"var IN_CONTAINER = false;" in src
+    # TF-10: the panel does not offer the developer path ("Running the server yourself?"): the Store app's server is started only by its window
+    assert b"var STORE_BUILD = true;" in src and b"var STORE_BUILD = false;" in raw
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_the_store_builds_sign_in_panel_has_no_developer_wording_and_the_default_one_keeps_it(mas, monkeypatch, tmp_path):
+    from tests import test_local_capability as lc
+    (tmp_path / "agentic_os").mkdir()
+    (tmp_path / "agentic_os" / "local_capability_shim.js").write_bytes(shim_source())
+    monkeypatch.setattr(lc, "ROOT", tmp_path)
+    shown = " ".join(t for s in lc._run_shim(tmp_path, "none")["snaps"] for t in s["texts"])
+    assert "Running the server yourself" not in shown and "serve command" not in shown, shown
+    monkeypatch.delenv("AGENTIC_OS_DISTRIBUTION", raising=False)
+    (tmp_path / "agentic_os" / "local_capability_shim.js").write_bytes(shim_source())
+    shown = " ".join(t for s in lc._run_shim(tmp_path, "none")["snaps"] for t in s["texts"])
+    assert "Running the server yourself" in shown, shown
 
 
 def test_every_other_build_serves_the_shim_byte_for_byte(default_build):

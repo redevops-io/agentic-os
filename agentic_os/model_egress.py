@@ -222,6 +222,8 @@ class ModelEgress:
             out["store"] = str(said.get("store") or "") if available else ""
             if isinstance(said.get("words"), str):
                 out["words"] = said["words"]
+            if said.get("problem") == "key_mismatch" and not available:
+                out["problem"] = "key_mismatch"                     # the screens say why no key can be kept, and the save refuses with it
         return out
 
     # ── the person's authorizations ───────────────────────────────────────────────────────────────────────
@@ -293,9 +295,11 @@ class ModelEgress:
                 # never echoed: the words name the kind of character only (review R6-2)
                 raise ContextError("bad_key", "That key has a quote mark ('), a backslash or a character that is not plain text, which the "
                                               "suite's environment file (model.env) cannot hold; keys never contain one. Check what was pasted.")
-            if not self.credentials_state()["available"]:
-                from agentic_os.desktop_credentials import UNAVAILABLE
-                raise ContextError("credentials_unavailable", UNAVAILABLE)
+            cs = self.credentials_state()
+            if not cs["available"]:
+                from agentic_os.desktop_credentials import KEY_MISMATCH, UNAVAILABLE
+                # a store kept closed because the key differs from the one the saved keys were locked with says so, never "not open"
+                raise ContextError("credentials_unavailable", (cs.get("words") or KEY_MISMATCH) if cs.get("problem") == "key_mismatch" else UNAVAILABLE)
             p = urlparse(u)
             if p.scheme != "https" and not plain_http_allowed(p.hostname or ""):
                 raise ContextError("https_required", "A key is sent only over https:// to an address outside this computer and its private network. "

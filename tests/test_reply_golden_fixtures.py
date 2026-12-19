@@ -73,6 +73,8 @@ def frozen(monkeypatch):
     clock = _Clock()
     for mod in (audit, approval, app_state):
         monkeypatch.setattr(mod, "time", clock)
+    from agentic_os import local_time                                     # the person's clock is on UTC (the app's sentence names the person's zone)
+    monkeypatch.setattr(local_time, "resolve", lambda tz=None, offset_minutes=None: local_time.Zone("UTC", dt.timezone.utc))
 
     class _DT(dt.datetime):
         @classmethod

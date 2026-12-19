@@ -11,6 +11,7 @@ from agentic_os.sidekick_assistant import (
     make_grounded_sidekick,
     sidekick_model_from_env,
 )
+from agentic_os.projects import app_state
 from agentic_os.stack_knowledge import STACK_KNOWLEDGE
 
 
@@ -135,8 +136,18 @@ def test_out_of_kb_question_uses_the_model_to_choose_a_help_entry(monkeypatch):
     r = projects_api.sidekick_reply({}, "hey, is a google-only footprint a thing here?")
     assert r.get("topic") == BY_ID["pick-apps"].topic and r.get("grounded") is False and r.get("model_selected") is True
     assert BY_ID["pick-apps"].answer in r["text"] and r["provenance"]["class"] == "app_help"
-    assert r["app_state"]["state"] == "unsupported" and r["text"].startswith("From this app, at ")   # a deployment with no reader says it cannot tell
+    # not a question about what waits: no sentence about approvals (audit NEW-2), only the help lead and the entry
+    assert "app_state" not in r and r["text"].startswith(app_state.HELP_PICKED) and "From this app," not in r["text"]
     assert m.calls == 1
+
+
+def test_a_question_about_what_waits_still_gets_the_apps_sentence_first_on_the_help_path(monkeypatch):
+    m = _FakeModel('{"topics": ["governance"]}')
+    monkeypatch.setattr(projects_api, "_SIDEKICK", GroundedSidekick(model=m))
+    monkeypatch.setattr(projects_api, "_SIDEKICK_TRIED", True)
+    r = projects_api.sidekick_reply({}, "hey, can the queue of approvals wait till monday?")
+    assert r.get("model_selected") is True and BY_ID["governance"].answer in r["text"]
+    assert r["app_state"]["state"] == "unsupported" and r["text"].startswith("From this app, at ")   # a deployment with no reader says it cannot tell
 
 
 def test_out_of_kb_without_model_keeps_generic_fallback(monkeypatch):
