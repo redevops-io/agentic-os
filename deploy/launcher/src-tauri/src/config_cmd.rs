@@ -14,10 +14,10 @@
 //   import_manifest {manifest, keys?} -> {"ok", "imported": {...}, + status}    (the TEXTS of connection-manifest.json and
 //                                      keys.env the person chose in the system's file chooser; never a path, so it works in the
 //                                      Store build's sandbox, and the sidecar opens no path from that manifest for keys)
-//   suite_env_forget {drop_pending?} -> {"ok", "forgotten": {forgotten, removed, pending, dropped_pending, words}, + status}
-//                                      (stops writing the suite's model.env and deletes the copies it can reach; with
-//                                      drop_pending, only `true`, it also stops tracking the copies it could not reach, which
-//                                      may still hold a key: the page sends it only after the person confirmed that, twice)
+//   suite_env_forget {drop_paths?}  -> {"ok", "forgotten": {forgotten, removed, pending, dropped_pending, not_dropped, words},
+//                                      + status} (stops writing the suite's model.env and deletes the copies it can reach; with
+//                                      drop_paths, the copies out of reach that the page SHOWED the person and the person confirmed
+//                                      twice, it also stops tracking those, and only those: they may still hold a key)
 // Errors: {"ok": false, "error": code, "words": "..."}. An older sidecar without the command answers nothing usable: the page
 // is told `unsupported` and hides the section.
 
@@ -32,6 +32,33 @@ pub const MAX_LABEL: usize = 120;
 /// well under one. With JSON escaping, both fit the sidecar's one request line (256 KiB, agentic_os/desktop_config_cli.py).
 pub const MAX_MANIFEST_TEXT: usize = 96 * 1024;
 pub const MAX_KEYS_TEXT: usize = 16 * 1024;
+/// The most copies one "stop tracking" names (the sidecar keeps at most 16 copies of model.env), and the longest path.
+pub const MAX_DROP_PATHS: usize = 16;
+pub const MAX_DROP_PATH: usize = 4096;
+
+/// `drop_paths`: the copies the page showed, as absolute paths (POSIX `/...`, a Windows drive `C:\...` / `C:/...`, or UNC
+/// `\\server\...`), 1 to MAX_DROP_PATHS of them, no control character. None when absent; an error for anything else.
+fn drop_paths(args: &Value) -> Result<Option<Vec<Value>>, String> {
+    let Some(v) = args.get("drop_paths") else { return Ok(None) };
+    let bad = || "The copies to stop tracking are not a list of absolute paths, so nothing was sent.".to_string();
+    let list = v.as_array().ok_or_else(bad)?;
+    if list.is_empty() || list.len() > MAX_DROP_PATHS {
+        return Err(bad());
+    }
+    let mut out = Vec::new();
+    for p in list {
+        let p = p.as_str().ok_or_else(bad)?;
+        let b = p.as_bytes();
+        let absolute = p.starts_with('/')
+            || p.starts_with("\\\\")
+            || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'));
+        if !absolute || p.len() > MAX_DROP_PATH || p.chars().any(char::is_control) {
+            return Err(bad());
+        }
+        out.push(Value::String(p.to_string()));
+    }
+    Ok(Some(out))
+}
 
 /// A chosen file's text: bounded, and no control character but line breaks and tabs. The words never echo the content.
 fn file_text(args: &Value, name: &str, max: usize, what: &str) -> Result<Option<String>, String> {
@@ -158,9 +185,9 @@ pub fn request(op: &str, args: &Value) -> Result<Map<String, Value>, String> {
             }
         }
         "suite_env_forget" => {
-            // only a JSON `true` drops the copies that could not be removed; anything else is the plain forget
-            if args.get("drop_pending") == Some(&Value::Bool(true)) {
-                obj.insert("drop_pending".to_string(), Value::Bool(true));
+            // only the paths the person was shown are ever dropped (review of #1200, D-1); `drop_pending` is not forwarded
+            if let Some(paths) = drop_paths(args)? {
+                obj.insert("drop_paths".to_string(), Value::Array(paths));
             }
         }
         _ => return Err("Not a configuration action.".to_string()),
@@ -241,18 +268,32 @@ mod tests {
     }
 
     #[test]
-    fn forget_sends_drop_pending_only_when_it_is_true() {
+    fn forget_sends_only_the_paths_shown_and_never_drop_pending() {
         assert_eq!(Value::Object(request("suite_env_forget", &json!({})).unwrap()), json!({"op": "suite_env_forget"}));
-        assert_eq!(
-            Value::Object(request("suite_env_forget", &json!({"drop_pending": true})).unwrap()),
-            json!({"op": "suite_env_forget", "drop_pending": true})
-        );
-        for v in [json!("true"), json!(1), json!(false), json!(null), json!([true]), json!({"x": true})] {
+        for v in [json!(true), json!("true"), json!(1)] {
             assert_eq!(
                 Value::Object(request("suite_env_forget", &json!({"drop_pending": v, "path": "/etc", "delete": false})).unwrap()),
                 json!({"op": "suite_env_forget"}),
-                "{v}"
+                "drop_pending alone drops nothing unseen: {v}"
             );
+        }
+        let shown = json!(["/Volumes/Gone/suite/model.env", "C:\\Users\\me\\suite\\model.env", "D:/suite/model.env", "\\\\nas\\s\\model.env"]);
+        assert_eq!(
+            Value::Object(request("suite_env_forget", &json!({"drop_paths": shown, "drop_pending": true})).unwrap()),
+            json!({"op": "suite_env_forget", "drop_paths": shown})
+        );
+        let many: Vec<String> = (0..=MAX_DROP_PATHS).map(|i| format!("/p{i}/model.env")).collect();
+        for bad in [
+            json!([]),
+            json!("/a/model.env"),
+            json!(["relative/model.env"]),
+            json!(["C:model.env"]),
+            json!(["/a\nb/model.env"]),
+            json!([1]),
+            json!(many),
+            json!([format!("/{}", "a".repeat(MAX_DROP_PATH))]),
+        ] {
+            assert!(request("suite_env_forget", &json!({"drop_paths": bad})).is_err(), "{bad}");
         }
     }
 

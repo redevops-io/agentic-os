@@ -620,17 +620,23 @@
   const KIND_ORDER = ["console", "suite", "core"];
   let serviceRows = [];
   const PROBE_BATCH = 24;                 // the most addresses one linked_urls_status call checks; every row is checked, in batches
+  // Each check has a generation; a re-render or a new check starts the next one. An older check stops between batches and leaves
+  // the rows and "Check again" alone, so it never writes statuses onto rows that were replaced (review of #1200, D-3).
+  let probeGen = 0;
   const probeServices = async () => {
+    const gen = ++probeGen;
     const rows = serviceRows;
     if (!rows.length) return;
     $("suite-recheck").disabled = true;
     for (const r of rows) { r.state.className = "linked-state state-unchecked"; r.state.textContent = "Checking…"; }
     try {
       for (let at = 0; at < rows.length; at += PROBE_BATCH) {
+        if (gen !== probeGen) return;
         const part = rows.slice(at, at + PROBE_BATCH);
         let res = [];
         try { res = arr(JSON.parse(await invoke("linked_urls_status", { urls: part.map((r) => r.url), health: part.map((r) => r.health) }))); }
         catch (e) { res = []; }
+        if (gen !== probeGen) return;
         part.forEach((r, i) => {
           const st = obj(res[i]);
           const s = STATES.includes(st.state) ? st.state : "unchecked";
@@ -638,7 +644,7 @@
           r.state.textContent = str(st.text) || "Not checked.";
         });
       }
-    } finally { $("suite-recheck").disabled = false; }
+    } finally { if (gen === probeGen) $("suite-recheck").disabled = false; }
   };
   $("suite-recheck").onclick = probeServices;
   const renderServices = (linked) => {
@@ -655,6 +661,7 @@
                   rank: KIND_ORDER.includes(kind) ? KIND_ORDER.indexOf(kind) : KIND_ORDER.length });
     }
     rows.sort((a, b) => a.rank - b.rank);
+    probeGen++;                           // a check still running belongs to the rows being replaced: it stops and writes nothing
     serviceRows = rows.slice(0, 64);      // every row the configuration keeps (at most 64): each one has Open and Remove
     for (const r of serviceRows) {
       r.state = el("span", { class: "linked-state state-unchecked", text: "Not checked yet." });
@@ -708,7 +715,8 @@
   // The suite's model.env: the copies this app keeps up to date, and the ones it could not remove (they may still hold a key).
   // Forget (DELETE /api/installation-config/suite-env in the browser; `suite_env_forget` here) needs two deliberate presses, like
   // "Remove container data"; stopping the tracking of copies that could not be removed is a separate control that first says
-  // where a key may remain and sends drop_pending only on its own second press. The answer's words are shown as they are.
+  // where a key may remain and, on its own second press, sends exactly those paths (drop_paths, as shown on the first press). A copy
+  // another client added in between is not dropped; the answer names it. The answer's words are shown as they are.
   const STEP_ARM_MS = 8000, STEP_CONFIRM_DELAY_MS = 800;
   let step = null;
   const disarmStep = (announce) => {
@@ -755,12 +763,12 @@
     else if (ev.repeat && ev.target === step.btn && (ev.key === "Enter" || ev.key === " ")) ev.preventDefault();
   }, true);
   let envPending = [];
-  const forgetEnv = async (dropPending) => {
-    const btn = dropPending ? $("suite-env-drop") : $("suite-env-forget");
+  const forgetEnv = async (dropPaths) => {
+    const btn = dropPaths ? $("suite-env-drop") : $("suite-env-forget");
     btn.disabled = true;
     $("conn-error").hidden = true;
     try {
-      const res = await connCall("suite_env_forget", dropPending ? { drop_pending: true } : {});
+      const res = await connCall("suite_env_forget", dropPaths ? { drop_paths: dropPaths } : {});
       renderConn(res);
       $("suite-env-msg").textContent = str(obj(res.forgotten).words) || "Done.";
     } catch (e) { connFail("Not forgotten: ")(e); }
@@ -770,15 +778,18 @@
     label: "Forget the suite's model.env", confirm: "Press again to confirm: forget the suite's model.env",
     cancelled: "Cancelled. Nothing was changed.",
     explain: "Not done yet. Forgetting stops writing the suite's model.env and deletes the copies this app can reach; the suite then uses its default model.",
-    run: () => forgetEnv(false),
+    run: () => forgetEnv(null),
   }));
-  stepButton($("suite-env-drop"), () => ({
-    label: "Stop tracking the copies not removed", confirm: "Press again to confirm: stop tracking them",
-    cancelled: "Cancelled. The app still tracks them and removes them when it can.",
-    explain: "Not done yet. A copy of model.env holding a key may remain at: " + envPending.join(", ") +
-      ". If you stop tracking these copies (only these), this app no longer tries to remove them; delete them yourself if they still exist.",
-    run: () => forgetEnv(true),
-  }));
+  stepButton($("suite-env-drop"), () => {
+    const shown = envPending.slice();     // captured on the first press: the second press stops tracking these paths and no other
+    return {
+      label: "Stop tracking the copies not removed", confirm: "Press again to confirm: stop tracking them",
+      cancelled: "Cancelled. The app still tracks them and removes them when it can.",
+      explain: "Not done yet. A copy of model.env holding a key may remain at: " + shown.join(", ") +
+        ". If you stop tracking these copies (only these), this app no longer tries to remove them; delete them yourself if they still exist.",
+      run: () => forgetEnv(shown),
+    };
+  });
   const renderSuiteEnv = (env) => {
     const e = obj(env);
     const targets = arr(e.targets).map(str).filter(Boolean);

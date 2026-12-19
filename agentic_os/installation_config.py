@@ -301,7 +301,24 @@ def _health(raw: Any) -> str:
 def _abs_text(raw: Any) -> str:
     """An absolute path, as text to show (never opened here): bounded, no control character."""
     t = raw if isinstance(raw, str) else ""
-    return t if t and len(t) <= 300 and (t.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", t)) and not any(ord(c) < 0x20 or ord(c) == 0x7f for c in t) else ""
+    return t if t and len(t) <= 300 and (t.startswith("/") or _windows_path(t)) and not any(ord(c) < 0x20 or ord(c) == 0x7f for c in t) else ""
+
+
+def _windows_path(t: str) -> bool:
+    """A Windows path by its shape: a drive letter (C:\\ or C:/) or a UNC prefix (\\\\server). A POSIX path may hold a backslash."""
+    return bool(re.match(r"^[A-Za-z]:[\\/]", t)) or t.startswith("\\\\")
+
+
+def _drop_paths(raw: Any) -> List[str]:
+    """The copies the person chose to stop tracking (``drop_paths``): None or a list of at most MAX_SUITE_TARGETS absolute paths, as text.
+    ContextError otherwise; nothing is dropped without the list the person was shown."""
+    if raw is None:
+        return []
+    if (not isinstance(raw, (list, tuple)) or not raw or len(raw) > MAX_SUITE_TARGETS
+            or not all(isinstance(p, str) and os.path.isabs(p) and len(p) <= 4096 and "\x00" not in p for p in raw)):
+        raise ContextError("bad_drop_paths", "Name the copies to stop tracking as the list of their absolute paths (at most "
+                                             f"{MAX_SUITE_TARGETS}), as they were shown.")
+    return list(dict.fromkeys(raw))
 
 
 def _suite_record(doc: Dict[str, Any], now: float) -> Dict[str, Any]:
@@ -311,8 +328,7 @@ def _suite_record(doc: Dict[str, Any], now: float) -> Dict[str, Any]:
     compose = _abs_text(doc.get("compose_file"))
     if compose:
         # the folder that holds compose.yml; the manifest may come from another computer (Windows too): /compose.yml -> /, C:\compose.yml -> C:\
-        windows = bool(re.match(r"^[A-Za-z]:", compose)) or "\\" in compose
-        rec["folder"] = str((PureWindowsPath if windows else PurePosixPath)(compose).parent)
+        rec["folder"] = str((PureWindowsPath if _windows_path(compose) else PurePosixPath)(compose).parent)
     state = _abs_text(doc.get("env_dir"))
     if state:
         rec["state_dir"] = state
@@ -837,13 +853,15 @@ class InstallationConfig:
         """True when no copy of ours remains at ``target`` (see :meth:`_remove_copy`)."""
         return self._remove_copy(target)[0]
 
-    def forget_suite_env(self, *, delete: bool = True, drop_pending: bool = False) -> Dict[str, Any]:
+    def forget_suite_env(self, *, delete: bool = True, drop_paths: Any = None) -> Dict[str, Any]:
         """Stop rewriting the recorded environment files and (by default) delete every copy this app wrote. A copy that cannot be reached
-        now stays recorded as pending removal and is removed as soon as it can be (review R6-1). ``drop_pending``: the person's explicit
-        choice to stop tracking the copies that waited for removal BEFORE this call (for example a folder that is gone for good), the paths
-        the person was shown; the answer names every such path, as a copy of model.env may remain there (review N-5). A live copy is never
-        dropped in the same call: it is deleted as above, or, when it cannot be reached, it becomes pending and is named (review of #1200,
-        F-1)."""
+        now stays recorded as pending removal and is removed as soon as it can be (review R6-1). ``drop_paths``: the person's explicit
+        choice to stop tracking these copies, which wait for removal (for example a folder that is gone for good): the paths the person was
+        shown and confirmed. Only those that still wait are dropped; the answer names every dropped path, as a copy of model.env may remain
+        there (review N-5), and names in ``not_dropped`` any other copy that waits, which stays tracked: one another client added after the
+        person was shown the list is never dropped unseen (review of #1200, D-1). A live copy is never dropped in the same call: it is
+        deleted as above, or, when it cannot be reached, it becomes pending and is named (F-1)."""
+        chosen = _drop_paths(drop_paths)
         with self._lock, self._suite_lock():
             doc = self._read()
             rec0 = doc.get("suite_env") or {}
@@ -858,9 +876,12 @@ class InstallationConfig:
                     if not gone:
                         now_pending.append({"path": t, "why": why, "since": now, **({"dev": devs[t]} if t in devs else {})})
             dropped: List[str] = []
-            if drop_pending and still_waiting:
-                dropped = [p["path"] for p in still_waiting]
-                still_waiting = []
+            not_dropped: List[str] = []
+            if chosen:
+                dropped = [p["path"] for p in still_waiting if p["path"] in chosen]
+                not_dropped = [p["path"] for p in still_waiting if p["path"] not in chosen]
+                still_waiting = [p for p in still_waiting if p["path"] not in chosen]
+            if dropped:
                 try:
                     self.egress.audit("suite_env_pending_dropped", copies=len(dropped))
                 except Exception:                                         # noqa: BLE001
@@ -878,10 +899,13 @@ class InstallationConfig:
         if dropped:
             parts.append("The app no longer tracks these copies, and a copy of model.env holding a key may remain at: " + ", ".join(dropped)[:600]
                          + ". Delete it there if it exists.")
+        if not_dropped:
+            parts.append("Still tracked, because they were not in the list you confirmed: " + ", ".join(not_dropped)[:600]
+                         + ". To stop tracking them too, confirm again with them listed.")
         if not parts:
             parts.append("No suite environment file was recorded.")
         return {"forgotten": bool(known) or bool(waiting), "removed": removed, "pending": pending, "dropped_pending": dropped,
-                "words": " ".join(parts)}
+                "not_dropped": not_dropped, "words": " ".join(parts)}
 
     def retry_pending(self) -> Optional[List[Dict[str, Any]]]:
         """Try once to remove the copies that wait for removal (at start, review N-6). None when there are none, or in the Store build."""

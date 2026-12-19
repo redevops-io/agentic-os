@@ -120,12 +120,14 @@ readable, or its folder is gone: removed, moved, or on a volume that is not moun
 removal (`suite_env.pending`, with the reason: after a suite reset, "nothing is left to remove" and you may forget it; if you moved the suite
 folder, delete `model.env` in its new place) and is removed when the app starts and
 on every later write or change of the models, as soon as it can be reached. Forgetting (`DELETE /api/installation-config/suite-env`, or the
-`config` command's `suite_env_forget`) names the copies still waiting; only with `drop_pending` (the person's explicit choice) does the app stop
-tracking them, and the answer then names every path where a copy holding a key may remain. `drop_pending` drops only the copies that waited
-BEFORE that call: a copy that is still kept up to date is forgotten as usual (deleted, or, when it cannot be reached, it becomes pending and is
-named), never dropped in the same call. In the launcher window (Apps, "The suite's model.env", both builds) Forget needs two deliberate
-presses; the control for the copies still waiting appears only once no copy is kept up to date (so the person forgets first), its first press
-lists exactly the paths it drops, and it sends `drop_pending` only on its own confirmed second press. The answer's words are shown as they are. Either way the failure is recorded
+`config` command's `suite_env_forget`) names the copies still waiting; only for the paths the person confirms (`drop_paths` in the command,
+`?drop_path=<path>` repeated on the route; at most 16 absolute paths) does the app stop tracking them, and the answer then names every path
+where a copy holding a key may remain. A path is dropped only if it was already waiting BEFORE that call: a copy that is still kept up to date
+is forgotten as usual (deleted, or, when it cannot be reached, it becomes pending and is named), never dropped in the same call, and a waiting
+copy that is not in the list (for example one another client added after the person was shown the list) stays tracked and is named in
+`not_dropped`. `drop_pending` without paths is refused (`drop_paths_required`). In the launcher window (Apps, "The suite's model.env", both
+builds) Forget needs two deliberate presses; the control for the copies still waiting appears only once no copy is kept up to date (so the
+person forgets first), its first press lists the paths it would drop, and its own confirmed second press sends exactly those paths. The answer's words are shown as they are. Either way the failure is recorded
 (`suite_env.error`) and audited (`suite_env_failed`, with the number of copies still pending). A copy that cannot be rewritten is named in the answer's
 `dropped`, with whether it was removed. A key or a model name is refused when it is authorized unless it is printable
 text without a space, a quote mark (`'`) or a backslash (`bad_key`, `bad_model`), and an address with a space, a line break, a quote mark

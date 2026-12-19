@@ -5,7 +5,8 @@ services, and the three changes the browser makes besides the model and app scre
     POST   /api/installation-config/linked                {id, url, label?}: link a suite service at an address
     DELETE /api/installation-config/linked/{service_id}   forget it
     POST   /api/installation-config/suite-env             {path?}: write the suite's generated model environment (and remember where)
-    DELETE /api/installation-config/suite-env             stop writing it, and delete the file this app wrote (?drop_pending=true: stop tracking copies out of reach)
+    DELETE /api/installation-config/suite-env             stop writing it, and delete the file this app wrote (?drop_path=<path>, repeated: stop tracking these
+                                                          copies out of reach, as the person was shown them)
     POST   /api/installation-config/import                {path}: import the suite's connection manifest (workstream A's bootstrap); allow_hosts?: outside hosts allowed for its keys
 
 Behind the desktop gate only, like "Your context": every route needs the person's own session (``require_local_person``) and every change is
@@ -13,9 +14,9 @@ Behind the desktop gate only, like "Your context": every route needs the person'
 """
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
-from fastapi import Body, HTTPException, Request
+from fastapi import Body, HTTPException, Query, Request
 
 from agentic_os.app_kit.route_authz import RoutePolicy
 from agentic_os.user_context.model import ContextError
@@ -76,10 +77,16 @@ def mount(app: Any, *, config: Any) -> Dict[str, RoutePolicy]:
         return {"written": written, **config.status()}
 
     @app.delete("/api/installation-config/suite-env")
-    def _suite_env_forget(request: Request, drop_pending: bool = False) -> Dict[str, Any]:
+    def _suite_env_forget(request: Request, drop_pending: bool = False, drop_path: Optional[List[str]] = Query(default=None)) -> Dict[str, Any]:
         require_local_person(request)
-        # drop_pending: the person's explicit choice to stop tracking copies that wait for removal (each path is named in the answer)
-        return {"forgotten": config.forget_suite_env(drop_pending=drop_pending is True), **config.status()}
+        # drop_path: the person's explicit choice to stop tracking these copies that wait for removal, as they were shown (each dropped path
+        # is named in the answer; any other waiting copy stays tracked and is named too). drop_pending alone no longer drops anything unseen.
+        if drop_pending and not drop_path:
+            raise _err(ContextError("drop_paths_required", "Name the copies to stop tracking (drop_path), as they were shown; nothing was changed."))
+        try:
+            return {"forgotten": config.forget_suite_env(drop_paths=drop_path), **config.status()}
+        except ContextError as e:
+            raise _err(e) from None
 
     @app.post("/api/installation-config/import")
     def _import(request: Request, body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
