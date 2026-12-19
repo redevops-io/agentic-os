@@ -7,7 +7,8 @@ Lists every file of every layer of every platform in the layout and fails when:
 
 * any path, in any layer and at any depth, has a component that names an excluded app (scripts/check_suite_public.py
   EXCLUDED_APPS; video-ad, whose engine is not public): `video-ad`, or its module form `video_ad` (a folder, a `.py`
-  file, a `-x.y.dist-info`, a compiled module), including as a whiteout;
+  file, a `-x.y.dist-info`, a compiled module, a name that continues with `_` such as `video_ad_engine`), including as
+  a whiteout;
 * /app/apps holds anything other than the suite's own apps, `_suite-server` and the `SUITE` file. The suite's apps are read
   from agentic_os/suites.py the way scripts/check_suite_public.py reads them (statically, not from the image);
 * the layout holds no image, or no /app/apps/_suite-server: an empty listing is not a pass.
@@ -47,7 +48,8 @@ def _forbidden(excluded) -> re.Pattern:
     names = sorted({n for a in excluded for n in (a.lower(), a.lower().replace("-", "_"))})
     alt = "|".join(re.escape(n) for n in names)
     # the whole component, or the component followed by a suffix (.py, .so, -1.0.dist-info, .cpython-312-x86_64-linux-gnu.so)
-    return re.compile(rf"(?:\.wh\.)?(?:{alt})(?:[.-].*)?")
+    # or by `_` (a module named after it, such as video_ad_engine)
+    return re.compile(rf"(?:\.wh\.)?(?:{alt})(?:[._-].*)?")
 
 
 def layer_paths(data: bytes, media_type: str) -> list[str]:

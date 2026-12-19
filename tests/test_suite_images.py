@@ -825,6 +825,15 @@ def test_n2_only_the_select_stage_takes_apps_and_the_image_only_its_selection(tm
     assert _dockerfile_errors(tmp_path, monkeypatch, extra=extra)
 
 
+@pytest.mark.parametrize("base", ["select", "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"],
+                         ids=["final-from-select", "final-from-base"])
+def test_n2_the_image_is_built_on_the_kernel_stage_only(tmp_path, monkeypatch, base):
+    """A final `FROM select` would carry the select stage's /src/apps (every suite's apps) under a path the image gate
+    does not list as /app/apps; the last stage's base is exactly `kernel`."""
+    assert "\nFROM kernel\n" in (Path(__file__).resolve().parents[1] / "Dockerfile.suite").read_text(encoding="utf-8")
+    assert _dockerfile_errors(tmp_path, monkeypatch, edit=lambda t: t.replace("\nFROM kernel\n", f"\nFROM {base}\n", 1))
+
+
 def test_n2_the_select_stage_copy_is_refused_in_the_kernel_stage(tmp_path, monkeypatch):
     assert _dockerfile_errors(tmp_path, monkeypatch, edit=lambda t: t.replace("COPY deploy/assets ./deploy/assets\n",
                                                                                "COPY deploy/assets ./deploy/assets\nCOPY apps /src/apps\n", 1))

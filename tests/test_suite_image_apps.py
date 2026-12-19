@@ -83,6 +83,7 @@ def test_a_finance_image_with_only_its_apps_passes(tmp_path):
     "usr/local/lib/python3.12/site-packages/video_ad.py",
     "usr/local/lib/python3.12/site-packages/video_ad-0.1.dist-info/METADATA",
     "usr/local/lib/python3.12/site-packages/video_ad.cpython-312-x86_64-linux-gnu.so",
+    "usr/local/lib/python3.12/site-packages/video_ad_engine/__init__.py",   # a module that continues with `_`
     "app/apps/.wh.video-ad",                                                 # even a whiteout: an earlier layer held it
     "src/apps/Video-Ad/x.py",                                                # any case, any depth
     "app/apps/support/core.py",                                              # another suite's app

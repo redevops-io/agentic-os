@@ -478,7 +478,7 @@ def check_dockerfile() -> list[str]:
     instructions, parse_errors = _instructions(text)
     errors += parse_errors
     last_pip = max((n for n, (kw, rest, body) in enumerate(instructions) if kw == "RUN" and re.search(r"\bpip\b", rest)), default=-1)
-    current, last_stage = None, None
+    current, last_stage, last_base = None, None, None
     for n, (kw, rest, body) in enumerate(instructions):
         where = f"Dockerfile.suite: {kw} {rest[:80]}".rstrip()
         if kw not in DOCKERFILE_INSTRUCTIONS:
@@ -512,7 +512,7 @@ def check_dockerfile() -> list[str]:
                 errors.append(f"{where}: FROM is `FROM <base>` or `FROM <base> AS <new stage name>`")
             if current:
                 stages.add(current)
-            last_stage = current
+            last_stage, last_base = current, (words[0] if words else None)
         elif kw == "COPY":
             # exact sources and destinations: a COPY to /etc/pip.conf, ~/.config/pip, site-packages or a .pth file would configure
             # pip or Python without a single ENV
@@ -541,7 +541,8 @@ def check_dockerfile() -> list[str]:
                     errors.append(f"{where}: the health check calls {url}; only 127.0.0.1")
         elif _URL.search(rest):
             errors.append(f"{where}: names a URL or remote repository ({_URL.search(rest).group(0)}); no Dockerfile instruction names one")
-    if last_stage != "":
+    # the image is built on the kernel stage itself: a final `FROM select` would carry /src/apps, every suite's apps
+    if last_stage != "" or last_base != "kernel":
         errors.append("Dockerfile.suite: the last stage (the image) is unnamed, `FROM kernel`, and takes apps only from the select stage")
     return errors
 
