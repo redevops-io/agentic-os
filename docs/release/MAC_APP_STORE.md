@@ -152,3 +152,62 @@ Fetched 2026-11-05 unless stated.
   https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation ,
   https://developer.apple.com/library/archive/documentation/Security/Conceptual/AppSandboxDesignGuide/AppSandboxInDepth/AppSandboxInDepth.html .
   Consequently the following are UNVERIFIED against Apple documentation: the exact semantics of `com.apple.security.inherit` for a child started with posix_spawn, `network.server` being sufficient for a loopback listener, whether `/usr/bin/open` may be executed from the sandbox, the permitted bundle locations for nested helpers, and Apple's position on `disable-library-validation` in MAS apps. They need a sandboxed trial run with a real MAS-profile build before any commitment.
+
+## 10. The `mas` flavour of the launcher (milestones M2 and M3)
+
+Owner decision of 2026-12-16 (scope): the sandboxed Store build runs the control plane (Projects and Sidekick, the sidecar on
+127.0.0.1). It connects over HTTP to the business apps and agents wherever they already run: started from the DMG or from
+Docker on the same Mac, or in a hosted deployment. It starts and stops no container. This section describes what is built. It
+supersedes the "compile out" rows of sections 3 and 6 for the launcher; the sidecar packaging (onedir, B1) and signing (B6, B7) are
+separate milestones.
+
+**Build.** `cargo build --features mas` (macOS only; a `compile_error!` stops it elsewhere), or
+`cargo tauri build --config tauri.mas.conf.json`. The overlay sets `build.features = ["mas"]` and the dedicated bundle identifier
+`io.redevops.agentic-apps.r0prime.mas` (D-MAS-3, as recommended; still an owner decision). It builds only the `.app` bundle target
+and gives a Store-specific `longDescription`. Without the feature nothing changes: the Developer ID DMG, Windows and Linux
+builds compile the same commands, capability and opener as before. The only addition to them is a `flavour` command that
+answers `default`.
+
+**What is compiled out** (`#[cfg(not(feature = "mas"))]` in `deploy/launcher/src-tauri/src/main.rs`): `docker_available`,
+`advanced_docker_up`, `advanced_docker_down`, `advanced_docker_purge`, `list_installable_apps`, `apps_status` and
+`apply_selected_apps`, together with every helper they use (the compose path, the `.env` generator, the registry hint, the
+compose dispatch). With them goes the only code path of the launcher that downloads code (`docker compose up` pulls
+images). The sidecar's installers
+(`agentic_os/mission/pair_real.py`, `libreoffice_app.py`, B3) are excluded at the sidecar build (`excludes=` in the spec,
+milestone M1), not here.
+
+**Command lists and capabilities.** `build.rs` keeps three lists: `APP_COMMANDS` (both flavours), `DEFAULT_ONLY_COMMANDS` and
+`MAS_ONLY_COMMANDS`. It reads `CARGO_FEATURE_MAS` and points tauri-build at `capabilities/` (default) or `capabilities-mas/`
+(mas), so each build compiles exactly one capability: `default.json` or `mas.json`. The handler list in `main.rs` is one
+`generate_handler!` with a `#[cfg]` on each flavour-specific entry. `tests/test_launcher_tauri_config.py` keeps the lists, the
+handler and both capability files in sync. It also checks that no mas command or permission names docker, compose, install
+or purge, and that every item of the Docker and Apps sections of `main.rs` is gated. The Rust test
+`the_flavour_and_its_compiled_capability_agree` reads the capability that tauri-build actually compiled (OUT_DIR), in both
+flavours.
+
+**The connected-client Apps view** (`src/linked_apps.rs`, the `view-linked` section of `ui/index.html` and `ui/app.js`). It
+has one row per app: the operating console and the six domain agents. Each row shows an editable address, a status and
+Save and Open buttons. The default addresses are the ports that `deploy/apps/compose.yml` and its README use: console 8080,
+revenue 8220, intelligence 8221, content 8222, security-compliance 8230, finance 8231, customer-success 8232. The status
+comes from the app's existing public `GET <address>/health` (liveness only, `apps/_route_table.py`). The launcher reads it,
+the page never does. The launcher sends no credential, follows no redirect on plain http, reads at most 16 KiB and allows
+3 s per app. The view shows a fixed sentence: running, running but its system not connected (`connected: false`),
+asks for a sign-in (401/403), an error code, or not reachable. Plain http goes over a socket of the launcher. https goes
+through NSURLSession (ephemeral, system trust store, App Transport Security applies). The launcher stores an address only
+when it is http(s) with no user name or password, no query and no fragment. It keeps the addresses in
+`linked-apps.json` (0600) in the app's configuration directory, which is the container in the sandbox. Open hands the address to
+LaunchServices. The page sends only the app's id, and the launcher opens its own stored address.
+
+Note: `deploy/apps/compose.yml` publishes only the console (8080), Projects (8090) and the OSS cores on the host. The six
+agents listen only on the compose network. Their rows therefore show "not reachable" against a plain compose install until an
+agent's port is published or the row points at a reachable address. The README's "Verify" loop (`curl
+http://localhost:822x/health`) has the same precondition.
+
+**Opening the UI (M3).** In the mas flavour `open_ui` hands `http://127.0.0.1:<port>/#lc=<code>` to `NSWorkspace openURL:`
+on the main thread. It writes no redirect file and spawns no `open`. This is a revision of SR-01; the analysis is in
+`docs/LOCAL_API_SECURITY.md` section 4.3.1. The default flavour's opener is unchanged.
+
+**Left for M4/M5.** Wire `packaging/stores/macos-mas/*.DRAFT.plist` into the signing pipeline: the app entitlements
+`app-sandbox`, `network.client` (the handshake and the probes) and `network.server` (the sidecar), and the helper `inherit`.
+Add the privacy manifest. Answer `ITSAppUsesNonExemptEncryption` (D-MAS-4). Run the ignored LaunchServices test on a desktop
+session. Run a sandboxed run of the signed `.app`: Open, the status probes and App Data prompts.

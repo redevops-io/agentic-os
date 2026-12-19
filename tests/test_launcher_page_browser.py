@@ -8,7 +8,9 @@ webview's initialization script, which is not subject to the page CSP), loads th
   * the About / Legal view works from the keyboard against the fixture build record;
   * inline script, eval, inline handlers, inline style, form posts, base-tag injection, framing and requests to
     any other origin are blocked, and the "other origin" server sees zero requests;
-  * axe-core: 0 violations at 560x640 and at a narrow width, light and dark, main, About, AI agents and Apps views.
+  * axe-core: 0 violations at 560x640 and at a narrow width, light and dark, main, About, AI agents and Apps views;
+  * the Mac App Store flavour (the stub answers `flavour` with "mas"): no Docker control and no Docker command, and the
+    connected-client Apps view (addresses, status as text, save and open through the launcher), axe included.
 
 WHAT THIS PROXY CANNOT SHOW (UNVERIFIED until the native GUI acceptance run): the real WKWebView (macOS) and
 WebView2 (Windows); the `tauri://localhost` / `http://tauri.localhost` origins; the `ipc:` custom-protocol fetch
@@ -17,7 +19,7 @@ script-src, which is simulated by the second header variant below); Tauri's inje
 
 Runs only with RDO_BROWSER_TESTS=1 and when Playwright and a Chromium are available (otherwise skipped).
 axe-core is read from the path in RDO_AXE_JS (axe.min.js); the axe test is skipped without it. Passing versions: 4.10.3 (the version the
-acceptance workflows install) and 4.11.3, 106 passed with each (2026-11-29). The test reads whichever axe.min.js it is given and does not
+acceptance workflows install) and 4.11.3, 106 passed with each (2026-11-29); 4.14.0, 120 passed with the mas-flavour tests (2026-12-16). The test reads whichever axe.min.js it is given and does not
 enforce a version.
 CI DOES NOT RUN THIS MODULE: no workflow sets RDO_BROWSER_TESTS or RDO_AXE_JS, so every test here is skipped in CI. The acceptance
 workflows run a separate Node/Playwright runner (packaging/acceptance/ui_workflow.mjs). Run this module locally before a launcher change.
@@ -128,6 +130,7 @@ STUB = """
       case "open_ui": return Promise.resolve(null);
       case "stop_native": return Promise.resolve("Stopped.");
       case "legacy_service_warning": return Promise.resolve(null);
+      case "flavour": return Promise.resolve(fixture.flavour || "default");
       case "docker_available": return Promise.resolve(true);
       case "advanced_docker_up": return Promise.resolve("containers up");
       case "advanced_docker_down": return Promise.resolve("containers down");
@@ -148,6 +151,16 @@ STUB = """
         fixture.agents = (fixture.agents || []).map((a) => (a.id === args.id ? {...a, active: false} : a));
         return Promise.resolve(JSON.stringify({disconnected: true, id: args.id}));
       }
+      // the Mac App Store flavour's connected-client Apps view (only that build registers these commands)
+      case "linked_apps_list": return Promise.resolve(JSON.stringify(fixture.linked));
+      case "linked_apps_status": return Promise.resolve(JSON.stringify(fixture.linkedStatus));
+      case "linked_apps_set_url": {
+        if (/user@|^ftp:/.test(args.url)) return Promise.reject("The address must not contain a user name or password.");
+        const row = fixture.linked.find((r) => r.id === args.id);
+        row.url = args.url.trim() ? args.url.trim().replace(/\\/+$/, "") : row.default_url;
+        return Promise.resolve(row.url);
+      }
+      case "linked_app_open": return Promise.resolve(null);
       case "about_info":
         if (mode === "missing") return Promise.reject("ABOUT_RECORD_MISSING: The build record (Licenses/about.json) is not part of this build.");
         if (mode === "malformed") return Promise.resolve("{not json");
@@ -163,14 +176,26 @@ STUB = """
 """
 
 
-def _stub(mode: str = "ok", record_override=None) -> str:
+# The connected-client rows the stub returns in the mas flavour (only RFC 5737 / example.invalid addresses), and their status.
+LINKED = [
+    {"id": "console", "label": "Operating console", "url": "http://192.0.2.10:8080", "default_url": "http://192.0.2.10:8080"},
+    {"id": "revenue", "label": "Revenue", "url": "https://apps.example.invalid/revenue", "default_url": "http://192.0.2.10:8220"},
+]
+LINKED_STATUS = {
+    "console": {"state": "up", "text": "Running."},
+    "revenue": {"state": "down", "text": "Not reachable: <b>nothing</b> is listening there."},
+}
+
+
+def _stub(mode: str = "ok", record_override=None, flavour: str = "default") -> str:
     record = (FIXTURE / "about.json").read_text(encoding="utf-8")
     if record_override is not None:
         rec = json.loads(record)
         record_override(rec)
         record = json.dumps(rec)
     texts = {p.name: p.read_text(encoding="utf-8") for p in FIXTURE.iterdir() if p.name != "about.json"}
-    return STUB % {"fixture": json.dumps({"mode": mode, "record": record, "texts": texts})}
+    return STUB % {"fixture": json.dumps({"mode": mode, "record": record, "texts": texts, "flavour": flavour,
+                                          "linked": json.loads(json.dumps(LINKED)), "linkedStatus": LINKED_STATUS})}
 
 
 @pytest.fixture(scope="module")
@@ -537,7 +562,7 @@ def test_about_legal_works_from_the_keyboard_and_shows_the_record_as_text(browse
     assert page.locator("#view-main").is_visible() and page.locator("#view-about").is_hidden()
     assert page.evaluate("document.activeElement.id") == "open-about"
     names = _calls(page)
-    assert names.count("about_info") == 1 and set(names) <= {"docker_available", "legacy_service_warning", "about_info", "about_text"}
+    assert names.count("about_info") == 1 and set(names) <= {"flavour", "docker_available", "legacy_service_warning", "about_info", "about_text"}
     assert _viol(page) == [] and problems == []
     assert all(u.startswith(a.base) or u.startswith("data:") for u in requested), requested
     assert other.hits == []
@@ -802,15 +827,22 @@ def _axe_source() -> str:
 
 @pytest.mark.parametrize("viewport", [(560, 640), (320, 640)], ids=["560x640", "narrow-320"])
 @pytest.mark.parametrize("scheme", ["light", "dark"])
-@pytest.mark.parametrize("state", ["main", "main-armed-waiting", "main-armed", "about", "about-viewer", "about-error", "about-states", "agents", "agents-connected", "apps"])
+@pytest.mark.parametrize("state", ["main", "main-armed-waiting", "main-armed", "about", "about-viewer", "about-error", "about-states", "agents", "agents-connected", "apps", "mas-main", "mas-apps"])
 def test_axe_has_no_violation_in_the_launcher_page(browser, viewport, scheme, state):
     axe_src = _axe_source()
     a = _Server(UI, {"Content-Security-Policy": CSP, "X-Content-Type-Options": NOSNIFF})
     try:
         mode = "missing" if state == "about-error" else "ok"
-        ctx, page, problems, _ = _open(browser, (a, a), _stub(mode, record_override=_all_states if state == "about-states" else None), viewport=viewport, scheme=scheme)
-        _wait(page, "() => !document.getElementById('advanced').hidden")
-        if state in ("main-armed", "main-armed-waiting"):
+        stub = _stub(mode, record_override=_all_states if state == "about-states" else None, flavour="mas" if state.startswith("mas") else "default")
+        ctx, page, problems, _ = _open(browser, (a, a), stub, viewport=viewport, scheme=scheme)
+        if state.startswith("mas"):
+            _wait(page, "() => !document.getElementById('open-apps').hidden")
+        else:
+            _wait(page, "() => !document.getElementById('advanced').hidden")
+        if state == "mas-apps":
+            page.click("#open-apps")
+            _wait(page, "() => document.getElementById('linked-status').textContent === 'Checked.'")
+        elif state in ("main-armed", "main-armed-waiting"):
             page.click("#docker-purge")
             assert page.locator("#docker-purge").inner_text() == WAIT_LABEL
             if state == "main-armed":
@@ -826,7 +858,7 @@ def test_axe_has_no_violation_in_the_launcher_page(browser, viewport, scheme, st
                 page.click("#agent-connect")
                 page.wait_for_selector("#agent-result:not([hidden])")
                 page.wait_for_selector("#agents-list .agent-row")
-        elif state != "main":
+        elif state not in ("main", "mas-main"):
             page.click("#open-about")
             page.wait_for_selector("#about-error:not([hidden])" if state == "about-error" else "#about-body h3")
         if state == "about-viewer":
@@ -874,5 +906,76 @@ def test_the_agents_screen_connects_lists_and_disconnects_without_ever_showing_a
     page.click("#agents-back")
     _wait(page, "() => document.getElementById('view-agents').hidden")
     assert page.evaluate("document.activeElement.id") == "open-agents"
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+# ------------------------------------------------------------------------------- the Mac App Store flavour (cargo feature `mas`)
+def test_the_mas_flavour_shows_no_docker_controls_and_never_calls_a_docker_command(browser, served):
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas"))
+    _wait(page, "() => !document.getElementById('open-apps').hidden")
+    page.wait_for_timeout(200)
+    calls = _calls(page)
+    assert "flavour" in calls
+    assert not [c for c in calls if "docker" in c or c in ("list_installable_apps", "apps_status", "apply_selected_apps")], calls
+    assert page.evaluate("document.getElementById('advanced').hidden") is True
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_default_flavour_still_shows_the_docker_controls_and_not_the_connected_view(browser, served):
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="default"))
+    _wait(page, "() => !document.getElementById('advanced').hidden")
+    page.click("#open-apps")
+    _wait(page, "() => !document.getElementById('view-apps').hidden")
+    assert page.evaluate("document.getElementById('view-linked').hidden") is True
+    assert not [c for c in _calls(page) if c.startswith("linked_")]
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_mas_apps_screen_lists_addresses_and_status_as_text_saves_and_opens_through_the_launcher(browser, served):
+    ctx, page, problems, requested = _open(browser, served, _stub(flavour="mas"))
+    a, other = served
+    _wait(page, "() => !document.getElementById('open-apps').hidden")
+    page.evaluate("window.__calls.length = 0")
+    page.click("#open-apps")
+    _wait(page, "() => !document.getElementById('view-linked').hidden")
+    _wait(page, "() => document.getElementById('linked-status').textContent === 'Checked.'")
+    assert _calls(page) == ["linked_apps_list", "linked_apps_status"]
+    assert page.evaluate("document.activeElement.id") == "linked-title"
+    assert page.input_value("#linked-url-console") == "http://192.0.2.10:8080"
+    assert page.input_value("#linked-url-revenue") == "https://apps.example.invalid/revenue"
+    assert page.inner_text("#linked-state-console") == "Running."
+    assert "state-up" in page.get_attribute("#linked-state-console", "class")
+    # the status sentence is text, never markup, and no address became a link
+    assert page.inner_text("#linked-state-revenue") == "Not reachable: <b>nothing</b> is listening there."
+    assert page.locator("#view-linked b").count() == 0 and page.locator("#view-linked a").count() == 0
+
+    page.evaluate("window.__calls.length = 0")
+    page.fill("#linked-url-revenue", "http://192.0.2.20:8220/")
+    page.click("button[aria-label='Save the address of Revenue']")
+    _wait(page, "() => document.getElementById('linked-status').textContent === 'Checked.'")
+    calls = page.evaluate("window.__calls")
+    assert [c["name"] for c in calls] == ["linked_apps_set_url", "linked_apps_status"]
+    assert calls[0]["args"] == {"id": "revenue", "url": "http://192.0.2.20:8220/"}
+    assert page.input_value("#linked-url-revenue") == "http://192.0.2.20:8220", "the page shows what the launcher saved"
+
+    page.fill("#linked-url-revenue", "http://user@192.0.2.20")
+    page.press("#linked-url-revenue", "Enter")
+    _wait(page, "() => !document.getElementById('linked-error').hidden")
+    assert "user name or password" in page.inner_text("#linked-error")
+
+    page.evaluate("window.__calls.length = 0")
+    page.click("button[aria-label='Open Operating console in the browser']")
+    _wait(page, "() => document.getElementById('linked-status').textContent.startsWith('Opened')")
+    calls = page.evaluate("window.__calls")
+    assert calls == [{"name": "linked_app_open", "args": {"id": "console"}}], "only the id is sent: the launcher opens its own address"
+
+    page.keyboard.press("Escape")
+    _wait(page, "() => document.getElementById('view-linked').hidden")
+    assert page.evaluate("document.activeElement.id") == "open-apps"
+    assert all(u.startswith(a.base) or u.startswith("data:") for u in requested), "the page contacts no app itself"
+    assert other.hits == []
     assert _viol(page) == [] and problems == []
     ctx.close()

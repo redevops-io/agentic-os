@@ -40,5 +40,29 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Threading",
 ] }
 
+# Mac App Store flavour only (feature `mas`): LaunchServices (`NSWorkspace openURL:`) opens the UI and the linked apps,
+# and NSURLSession probes an https:// linked app. All three packages are already in the resolved tree through tauri/tao/wry
+# (objc2-foundation and objc2-app-kit 0.3.x, block2 0.6.x): optional direct edges and feature flags only, no new package in
+# Cargo.lock. Default features are off so that no other framework crate is pulled in.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = { version = "0.6", optional = true }
+objc2-foundation = { version = "0.3", optional = true, default-features = false, features = [
+  "std",
+  "block2",
+  "NSData",
+  "NSDate",
+  "NSError",
+  "NSString",
+  "NSURL",
+  "NSURLRequest",
+  "NSURLResponse",
+  "NSURLSession",
+] }
+objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "NSWorkspace"] }
+
 [features]
 custom-protocol = ["tauri/custom-protocol"]
+# The Mac App Store flavour (macOS only; docs/release/MAC_APP_STORE.md section 10): no Docker or compose command, a
+# connected-client Apps view, and a LaunchServices opener instead of the redirect file. Off by default: the Developer ID
+# DMG, Windows and Linux builds do not change.
+mas = ["dep:block2", "dep:objc2-foundation", "dep:objc2-app-kit"]

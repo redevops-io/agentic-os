@@ -21,6 +21,7 @@
     "allow-agents-connect",
     "allow-agents-disconnect",
     "allow-about-info",
-    "allow-about-text"
+    "allow-about-text",
+    "allow-flavour"
   ]
 }

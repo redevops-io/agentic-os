@@ -12,6 +12,9 @@
 // LOAD subresources from other origins, but navigating away is not restricted); the fragment is part of
 // the target URL and survives. See the stage 3 report for what was observed in headless browsers.
 
+// The mas flavour opens through LaunchServices (launch_services below); the file-redirect opener is not used there.
+#![cfg_attr(feature = "mas", allow(dead_code))]
+
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -32,13 +35,16 @@ fn pending() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
     PENDING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The redirect page for `url`. The URL is built by this program from a port, a validated base path
-/// and a base64url code; it is still refused here unless it only contains characters that are inert in
-/// both an HTML attribute and a JavaScript string literal.
+/// The launch URL is built by this program from a port, a validated base path and a base64url code; it is
+/// still refused unless it is a loopback http URL made only of characters that are inert in an HTML attribute,
+/// a JavaScript string literal and a URL (no `%`, `?`, `&`, quote, space or angle bracket).
+pub fn launch_url_ok(url: &str) -> bool {
+    url.starts_with("http://127.0.0.1:") && url.bytes().all(|c| c.is_ascii_alphanumeric() || b":/._-#=~".contains(&c))
+}
+
+/// The redirect page for `url` (see `launch_url_ok`).
 pub fn redirect_html(url: &str) -> Result<String, &'static str> {
-    if !url.starts_with("http://127.0.0.1:")
-        || !url.bytes().all(|c| c.is_ascii_alphanumeric() || b":/._-#=~".contains(&c))
-    {
+    if !launch_url_ok(url) {
         return Err("refusing to write a redirect page for an unexpected URL");
     }
     Ok(format!(
@@ -62,6 +68,39 @@ pub fn opener_command(path: &Path) -> (&'static str, Vec<OsString>) {
         ("open", vec![p])
     } else {
         ("xdg-open", vec![p])
+    }
+}
+
+/// Mac App Store flavour (cargo feature `mas`, macOS only; docs/LOCAL_API_SECURITY.md section 4.3.1). Inside the App
+/// Sandbox the redirect file above would sit in the app's own container, which the browser (another app) may not read,
+/// and "App Data" privacy protection may block it. So this flavour writes no file and spawns no process: it hands the
+/// URL to LaunchServices (`NSWorkspace openURL:`), which passes it to the user's default browser as an Apple Event, not
+/// on any command line. The one-time code stays in the fragment, which the browser never sends to a server.
+#[cfg(all(feature = "mas", target_os = "macos"))]
+pub mod launch_services {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSString, NSURL};
+
+    /// Open `url` with the user's default handler for its scheme. Only `http://` and `https://` URLs are opened.
+    pub fn open_url(url: &str) -> Result<(), String> {
+        let lower = url.to_ascii_lowercase();
+        if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+            return Err("refusing to open a URL that is not http or https".to_string());
+        }
+        let u = NSURL::URLWithString(&NSString::from_str(url)).ok_or_else(|| "not a valid URL".to_string())?;
+        if NSWorkspace::sharedWorkspace().openURL(&u) {
+            Ok(())
+        } else {
+            Err("the system did not open the browser".to_string())
+        }
+    }
+
+    /// The launch URL of the control plane: refused unless `launch_url_ok` (loopback http, inert characters only).
+    pub fn open_launch_url(url: &str) -> Result<(), String> {
+        if !super::launch_url_ok(url) {
+            return Err("refusing to open an unexpected launch URL".to_string());
+        }
+        open_url(url)
     }
 }
 
@@ -435,5 +474,69 @@ mod tests {
             return; // helper only: needs both variables
         };
         std::fs::write(out, redirect_html(&url).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_launch_url_check_is_the_one_the_redirect_page_uses() {
+        assert!(launch_url_ok(URL));
+        for bad in ["http://127.0.0.1:1/#lc=a%22b", "http://127.0.0.1:1/?lc=a&b=c", "https://127.0.0.1:1/#lc=a", "http://localhost:1/#lc=a", "http://127.0.0.1.example.invalid/#lc=a"] {
+            assert!(!launch_url_ok(bad), "{bad}");
+        }
+    }
+
+    /// M3 (mas flavour), against the REAL LaunchServices: a launch-shaped URL with a dummy code pointing at a throwaway local
+    /// server is handed to `NSWorkspace openURL:` while a poller reads every process's argv. The code must appear in no argv,
+    /// and the browser's request must not carry it (the fragment is not sent). It opens a tab in the default browser, so it is
+    /// ignored; run it by hand: `cargo test --features mas launch_services_ -- --ignored --nocapture`.
+    #[cfg(all(feature = "mas", target_os = "macos"))]
+    #[test]
+    #[ignore]
+    fn launch_services_open_puts_the_code_in_no_argv_and_the_browser_does_not_send_it() {
+        use std::io::Read;
+        let mut r = [0u8; 16];
+        getrandom::fill(&mut r).unwrap();
+        let code: String = r.iter().map(|b| format!("{b:02x}")).collect();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            l.set_nonblocking(true).unwrap();
+            let end = std::time::Instant::now() + Duration::from_secs(15);
+            let mut first = String::new();
+            while std::time::Instant::now() < end && first.is_empty() {
+                if let Ok((mut c, _)) = l.accept() {
+                    c.set_nonblocking(false).unwrap();
+                    c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                    let mut b = [0u8; 4096];
+                    let n = c.read(&mut b).unwrap_or(0);
+                    first = String::from_utf8_lossy(&b[..n]).lines().next().unwrap_or("").to_string();
+                    let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 31\r\nConnection: close\r\n\r\nlaunch test page: close the tab");
+                } else {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            first
+        });
+        let needle = code.clone();
+        let poller = std::thread::spawn(move || {
+            let end = std::time::Instant::now() + Duration::from_secs(8);
+            let mut polls = 0;
+            while std::time::Instant::now() < end {
+                let out = std::process::Command::new("ps").args(["-axww", "-o", "args="]).output().unwrap();
+                polls += 1;
+                if String::from_utf8_lossy(&out.stdout).contains(&needle) {
+                    return Err(polls);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(polls)
+        });
+        let url = format!("http://127.0.0.1:{port}/#lc={code}");
+        launch_services::open_launch_url(&url).expect("LaunchServices opened the URL");
+        let polls = poller.join().unwrap();
+        let first = server.join().unwrap();
+        eprintln!("ps polls: {polls:?}; browser request line: {first:?}");
+        assert!(polls.is_ok(), "the launch code was seen in a process's argv");
+        assert!(first.starts_with("GET / HTTP/1."), "the browser arrived at the URL: {first:?}");
+        assert!(!first.contains(&code), "the fragment is never sent to the server");
     }
 }

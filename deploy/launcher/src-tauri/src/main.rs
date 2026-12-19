@@ -6,13 +6,24 @@
 // (the observability combo + rootless membrane), never required to run.
 //
 // SCAFFOLD — build/test on a machine with the Rust + Tauri toolchain and a GUI (see ../README.md).
+//
+// MAC APP STORE FLAVOUR (cargo feature `mas`, off by default; docs/release/MAC_APP_STORE.md section 10): the sandboxed
+// Store build runs the control plane and CONNECTS to the business apps wherever they already run. Everything that
+// drives Docker or `docker compose` is compiled out (`#[cfg(not(feature = "mas"))]` below), the Apps screen becomes a
+// connected-client view (src/linked_apps.rs), and the UI is opened through LaunchServices instead of a redirect file
+// (opener.rs `launch_services`). build.rs, `generate_handler!` below and capabilities-mas/mas.json list its commands.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+#[cfg(all(feature = "mas", not(target_os = "macos")))]
+compile_error!("the `mas` feature builds the Mac App Store flavour, which is macOS only");
 
 mod about;
 mod capability;
 mod guard;
 mod launch;
 mod lifecycle;
+#[cfg(any(feature = "mas", test))]
+mod linked_apps;
 mod opener;
 mod sidecar_env;
 #[cfg(unix)]
@@ -20,6 +31,7 @@ mod signals;
 
 use launch::Running;
 use lifecycle::StopOutcome;
+#[cfg(not(feature = "mas"))]
 use std::collections::HashSet;
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
@@ -122,7 +134,8 @@ async fn stop_native(server: State<'_, Server>) -> Result<String, String> {
 /// re-proves the sidecar (handshake) and mints a new code (they live 60 s and work once). The code is
 /// never put on a command line: the OS opener is given only the path of a private (0600, in a 0700
 /// per-user directory) redirect page that carries the URL with the code in its fragment, and that file
-/// is deleted after the code's lifetime and on exit (security review SR-01).
+/// is deleted after the code's lifetime and on exit (security review SR-01). The Mac App Store flavour
+/// writes no file and spawns no process: LaunchServices gets the URL (docs/LOCAL_API_SECURITY.md 4.3.1).
 #[tauri::command]
 async fn open_ui(app: tauri::AppHandle, server: State<'_, Server>) -> Result<(), String> {
     let (port, base_path, secret) = {
@@ -149,19 +162,49 @@ async fn open_ui(app: tauri::AppHandle, server: State<'_, Server>) -> Result<(),
         }
         Err(e) => return Err(format!("Could not get a launch code: {e}. Try again, or Stop and Start.")),
     };
-    let dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|e| format!("no per-user cache directory: {e}"))?
-        .join("launch");
-    let file = opener::write_redirect(&dir, &capability::launch_url(port, &base_path, &code))
-        .map_err(|e| format!("could not prepare the private launch page: {}", e.kind()))?;
-    opener::remove_after(file.clone(), opener::FILE_LIFETIME);
-    if let Err(e) = open_in_browser(&file) {
-        opener::remove(&file);
-        return Err(e);
+    // Mac App Store flavour: the browser cannot read a file in the app's container; LaunchServices gets the URL.
+    #[cfg(feature = "mas")]
+    return open_with_launch_services(&app, capability::launch_url(port, &base_path, &code), true);
+    #[cfg(not(feature = "mas"))]
+    {
+        let dir = app
+            .path()
+            .app_cache_dir()
+            .map_err(|e| format!("no per-user cache directory: {e}"))?
+            .join("launch");
+        let file = opener::write_redirect(&dir, &capability::launch_url(port, &base_path, &code))
+            .map_err(|e| format!("could not prepare the private launch page: {}", e.kind()))?;
+        opener::remove_after(file.clone(), opener::FILE_LIFETIME);
+        if let Err(e) = open_in_browser(&file) {
+            opener::remove(&file);
+            return Err(e);
+        }
+        Ok(())
     }
-    Ok(())
+}
+
+/// Mac App Store flavour: hand `url` to LaunchServices on the main thread (AppKit) and wait for its answer. `launch`
+/// selects the strict check of a control-plane launch URL (loopback, inert characters); otherwise any http(s) URL that
+/// src/linked_apps.rs accepted. Called from async commands only (they do not run on the main thread).
+#[cfg(feature = "mas")]
+fn open_with_launch_services(app: &tauri::AppHandle, url: String, launch: bool) -> Result<(), String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let r = if launch { opener::launch_services::open_launch_url(&url) } else { opener::launch_services::open_url(&url) };
+        let _ = tx.send(r);
+    })
+    .map_err(|e| format!("could not open the browser: {e}"))?;
+    rx.recv_timeout(std::time::Duration::from_secs(10))
+        .map_err(|_| "could not open the browser: the system did not answer in time".to_string())?
+}
+
+/// Which build this is: `mas` (the Mac App Store flavour: no Docker, the connected-client Apps view) or `default`.
+/// The page uses it to choose which Apps view to show.
+const FLAVOUR: &str = if cfg!(feature = "mas") { "mas" } else { "default" };
+
+#[tauri::command]
+fn flavour() -> &'static str {
+    FLAVOUR
 }
 
 /// Warn (never act) about a leftover v0.3.2 sidecar that still serves an unauthenticated API on the old
@@ -171,6 +214,7 @@ async fn legacy_service_warning() -> Option<String> {
     launch::legacy_listener_warning(launch::LEGACY_PORT)
 }
 
+#[cfg(not(feature = "mas"))]
 /// Hand the redirect page's PATH to the OS opener. The argv holds a file path only: no URL, no code, no
 /// secret (see opener.rs). Windows only: if the user's default browser is a known Chromium build, spawn
 /// it directly with `--no-first-run` instead of going through `cmd /C start`, so a brand-new Windows
@@ -203,11 +247,14 @@ fn device_report() -> Result<String, String> {
 }
 
 // ── Advanced: Docker capability (opt-in; NOT required to run) ───────────────────────────
+// Everything from here to the end of the Apps section is compiled out of the Mac App Store flavour (`mas`).
 
+#[cfg(not(feature = "mas"))]
 fn bundle_dir() -> String {
     std::env::var("RDO_BUNDLE_DIR").unwrap_or_else(|_| "../sidekick-devops".to_string())
 }
 
+#[cfg(not(feature = "mas"))]
 /// Whether Docker is present — the UI shows the advanced "local containers" option only if so.
 #[tauri::command]
 fn docker_available() -> bool {
@@ -218,17 +265,20 @@ fn docker_available() -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(not(feature = "mas"))]
 /// Advanced: enable the container-backed tiers (observability + rootless membrane).
 #[tauri::command]
 fn advanced_docker_up() -> Result<String, String> {
     run_wait(Command::new("docker").current_dir(bundle_dir()).args(["compose", "up", "-d"]))
 }
 
+#[cfg(not(feature = "mas"))]
 #[tauri::command]
 fn advanced_docker_down() -> Result<String, String> {
     run_wait(Command::new("docker").current_dir(bundle_dir()).args(["compose", "down"]))
 }
 
+#[cfg(not(feature = "mas"))]
 /// Advanced: full wipe of the container tier (KEEPS native data). Destructive; the UI confirms.
 #[tauri::command]
 fn advanced_docker_purge() -> Result<String, String> {
@@ -246,6 +296,7 @@ fn advanced_docker_purge() -> Result<String, String> {
 // `docker_available()` above already gates whether the UI shows this section at all - the same bundled
 // `docker` binary serves both the pre-existing sidekick-devops buttons and this one.
 
+#[cfg(not(feature = "mas"))]
 /// Static listing for the Apps screen's checkboxes. Labels and "tested against" paths are taken from
 /// deploy/apps/compose.yml's own descriptive comments next to each domain agent, not re-derived here.
 #[derive(serde::Serialize)]
@@ -255,6 +306,7 @@ struct InstallableApp {
     tested_against: &'static [&'static str],
 }
 
+#[cfg(not(feature = "mas"))]
 const INSTALLABLE_APPS: &[InstallableApp] = &[
     InstallableApp {
         profile: "revenue",
@@ -288,6 +340,7 @@ const INSTALLABLE_APPS: &[InstallableApp] = &[
     },
 ];
 
+#[cfg(not(feature = "mas"))]
 fn agent_service_name(profile: &str) -> &'static str {
     match profile {
         "revenue" => "revenue-agent",
@@ -344,11 +397,13 @@ fn agents_disconnect(id: String) -> Result<String, String> {
     run_wait(sidecar_env::command(sidecar()).args(["agent", "disconnect", &id]))
 }
 
+#[cfg(not(feature = "mas"))]
 #[tauri::command]
 fn list_installable_apps() -> Result<String, String> {
     serde_json::to_string(INSTALLABLE_APPS).map_err(|e| e.to_string())
 }
 
+#[cfg(not(feature = "mas"))]
 /// Resolves to the compose file staged inside the snap ($SNAP/apps/compose.yml); RDO_APPS_COMPOSE overrides
 /// for local dev. This feature is wired for the snap build only today (the user's own scoping decision) - a
 /// clear error here, not a guess, is the right failure mode for the non-snap builds.
@@ -362,6 +417,7 @@ fn apps_compose_path() -> Result<String, String> {
     Err("the Apps screen needs RDO_APPS_COMPOSE (dev) or SNAP (the packaged snap build) set".to_string())
 }
 
+#[cfg(not(feature = "mas"))]
 /// How the Apps screen fills a required `.env` key that is missing or empty.
 #[derive(Clone, Copy)]
 enum EnvFill {
@@ -374,6 +430,7 @@ enum EnvFill {
     OperatorLogin,
 }
 
+#[cfg(not(feature = "mas"))]
 /// Every key deploy/apps/compose.yml refuses to render without (`${KEY:?...}`), even for a plain `ps`. There is no
 /// terminal here for `./bootstrap-secrets.sh`, so the launcher generates them, once, the way that script does.
 /// `tests/test_apps_compose_profiles.py` checks this list against the compose file.
@@ -388,12 +445,14 @@ const APPS_REQUIRED_ENV: &[(&str, EnvFill)] = &[
     ("OUTREACH_BASIC_AUTH", EnvFill::OperatorLogin),
 ];
 
+#[cfg(not(feature = "mas"))]
 /// The value of a `KEY=` line (unquoted, inline ` #` comment dropped), or None for any other line.
 fn env_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     let v = line.trim_start().strip_prefix(key)?.strip_prefix('=')?;
     Some(v.split(" #").next().unwrap_or("").trim().trim_matches(|c| c == '"' || c == '\''))
 }
 
+#[cfg(not(feature = "mas"))]
 /// `Some(updated .env)` when any required key's effective (last) value is missing or empty, `None` when every one is
 /// set (nothing is written). Empty lines are filled in place, missing keys appended; a value already set is never
 /// changed, so a second call changes nothing. An `.env` written by an earlier launcher had only two of these.
@@ -431,12 +490,14 @@ fn env_with_required(env: &str, secret: &mut dyn FnMut() -> String) -> Option<St
     Some(lines.join("\n") + "\n")
 }
 
+#[cfg(not(feature = "mas"))]
 fn random_hex() -> String {
     let mut b = [0u8; 32];
     getrandom::fill(&mut b).expect("system randomness");
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+#[cfg(not(feature = "mas"))]
 /// Write the Apps `.env` readable by its owner only: it holds the generated secrets.
 fn write_private(path: &std::path::Path, text: &str) -> Result<(), String> {
     std::fs::write(path, text).map_err(|e| e.to_string())?;
@@ -448,6 +509,7 @@ fn write_private(path: &std::path::Path, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(feature = "mas"))]
 /// A failed image pull reads as a bare "denied" / "unauthorized" from the registry. The agent and console images
 /// are private, so say what is needed instead of leaving the user to guess. Inside the snap the bundled Docker client
 /// keeps its own login (under the snap's home), so a `docker login` run outside the snap is never sent with the pull:
@@ -470,6 +532,7 @@ fn with_registry_hint(err: String, in_snap: bool) -> String {
     format!("{err}\nThe agent and console images are private: {how}, with an account that has been granted read access to them, then apply again.")
 }
 
+#[cfg(not(feature = "mas"))]
 /// A writable `.env` for deploy/apps/compose.yml in $SNAP_USER_COMMON (writable, kept across snap revisions). The
 /// staged `.env.example` is the template; every key in `APPS_REQUIRED_ENV` is filled in once (see
 /// `env_with_required`), on first use and again for an `.env` written by an earlier launcher that lacks some.
@@ -494,6 +557,7 @@ fn apps_env_file() -> Result<String, String> {
     Ok(env_path.to_string_lossy().into_owned())
 }
 
+#[cfg(not(feature = "mas"))]
 /// The `docker compose` plugin binary is not discovered as a `docker` subcommand inside the snap's confinement
 /// (the CLI's plugin search paths do not include $SNAP's own - confirmed by reproducing the exact failure in a
 /// real confined run: `docker compose ...` fails with "unknown shorthand flag: 'f' in -f" because `compose`
@@ -507,6 +571,7 @@ fn compose_cli() -> (String, Vec<String>) {
     }
 }
 
+#[cfg(not(feature = "mas"))]
 /// The (program, base-args) every apps-compose invocation starts from: the compose dispatch (see
 /// `compose_cli`), `--env-file` (see `apps_env_file`) and `-f <compose file>`. Every caller appends its own
 /// subcommand after this.
@@ -519,6 +584,7 @@ fn apps_compose_base() -> Result<(String, Vec<String>), String> {
     Ok((prog, args))
 }
 
+#[cfg(not(feature = "mas"))]
 /// Which profiles are currently up, decided by whether each profile's own domain-agent service is running
 /// (not its shared OSS cores, which may be running for a different, still-active profile).
 #[tauri::command]
@@ -535,6 +601,7 @@ fn apps_status() -> Result<String, String> {
     serde_json::to_string(&active).map_err(|e| e.to_string())
 }
 
+#[cfg(not(feature = "mas"))]
 /// Apply the checked set: `docker compose --profile <each selected> up -d` brings up every selected
 /// profile's full dependency set (never a profile that wasn't selected); then, for anything that was
 /// running before and is no longer selected, stop (not remove) just that agent's own container. Shared
@@ -577,6 +644,47 @@ fn apply_selected_apps(profiles: Vec<String>) -> Result<String, String> {
     Ok(format!("{up_out}{stop_out}"))
 }
 
+// ── Apps, Mac App Store flavour: the connected-client view (src/linked_apps.rs) ────────────
+// The Store build starts and stops no app. It lists the apps wherever they already run, reads each one's own
+// `GET /health`, and opens an app's address in the browser. The addresses live in the app's config directory.
+
+#[cfg(feature = "mas")]
+fn linked_apps_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path().app_config_dir().map_err(|e| format!("no per-user configuration directory: {e}"))
+}
+
+#[cfg(feature = "mas")]
+#[tauri::command]
+fn linked_apps_list(app: tauri::AppHandle) -> Result<String, String> {
+    Ok(linked_apps::list_json(&linked_apps_dir(&app)?))
+}
+
+#[cfg(feature = "mas")]
+#[tauri::command]
+fn linked_apps_set_url(app: tauri::AppHandle, id: String, url: String) -> Result<String, String> {
+    linked_apps::set_url(&linked_apps_dir(&app)?, &id, &url)
+}
+
+/// Probe every app at once (each bounded by linked_apps::PROBE_BUDGET); async so the window stays responsive.
+#[cfg(feature = "mas")]
+#[tauri::command]
+async fn linked_apps_status(app: tauri::AppHandle) -> Result<String, String> {
+    let dir = linked_apps_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || linked_apps::status_json(&dir))
+        .await
+        .map_err(|e| format!("the check failed: {e}"))
+}
+
+/// Open the address in effect for `id` in the user's browser (LaunchServices). The address is parsed again here.
+#[cfg(feature = "mas")]
+#[tauri::command]
+async fn linked_app_open(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let entry = linked_apps::find(&id).ok_or_else(|| "Not an app of this list.".to_string())?;
+    let url = linked_apps::effective_url(&linked_apps_dir(&app)?, entry);
+    let url = linked_apps::parse(&url).map_err(str::to_string)?.url();
+    open_with_launch_services(&app, url, false)
+}
+
 /// The compiled Tauri context. A function (not inline in `main`) so the tests can inspect exactly
 /// what the build embedded: the configuration and the injected global API script.
 fn context() -> tauri::Context {
@@ -587,24 +695,42 @@ fn main() {
     let app = tauri::Builder::default()
         .manage(Server(Mutex::new(None)))
         .plugin(guard::plugin())
+        // One list for both flavours: an entry marked `#[cfg(not(feature = "mas"))]` exists in the default flavour only,
+        // one marked `#[cfg(feature = "mas")]` in the Mac App Store flavour only (tests/test_launcher_tauri_config.py).
         .invoke_handler(tauri::generate_handler![
             start_native,
             stop_native,
             open_ui,
             legacy_service_warning,
             device_report,
+            #[cfg(not(feature = "mas"))]
             docker_available,
+            #[cfg(not(feature = "mas"))]
             advanced_docker_up,
+            #[cfg(not(feature = "mas"))]
             advanced_docker_down,
+            #[cfg(not(feature = "mas"))]
             advanced_docker_purge,
+            #[cfg(not(feature = "mas"))]
             list_installable_apps,
+            #[cfg(not(feature = "mas"))]
             apps_status,
+            #[cfg(not(feature = "mas"))]
             apply_selected_apps,
+            #[cfg(feature = "mas")]
+            linked_apps_list,
+            #[cfg(feature = "mas")]
+            linked_apps_set_url,
+            #[cfg(feature = "mas")]
+            linked_apps_status,
+            #[cfg(feature = "mas")]
+            linked_app_open,
             agents_list,
             agents_connect,
             agents_disconnect,
             about::about_info,
-            about::about_text
+            about::about_text,
+            flavour
         ])
         .build(context())
         .expect("error while building the ReDevOps launcher");
@@ -651,6 +777,7 @@ mod tests {
     /// The Apps screen's `.env`: a new file (from .env.example's empty lines) gets every required key; an `.env` from
     /// an earlier launcher (two secrets, no profile, no database passwords) gets the missing ones appended once; a value
     /// already set, the user's or an earlier generated one, is never changed.
+    #[cfg(not(feature = "mas"))]
     #[test]
     fn apps_env_gets_every_required_key_and_keeps_what_is_set() {
         let mut n = 0;
@@ -683,6 +810,7 @@ mod tests {
         assert_eq!(env_value("TWENTY_APP_SECRET_OLD=x", "TWENTY_APP_SECRET"), None, "a longer key is not the key");
     }
 
+    #[cfg(not(feature = "mas"))]
     #[test]
     fn a_refused_pull_says_a_registry_login_is_needed_and_nothing_else_does() {
         for refused in [
@@ -784,6 +912,57 @@ mod tests {
         assert!(!agent_id_ok("--all"));
         assert!(!agent_id_ok("a b"));
         assert!(!agent_id_ok(""));
+    }
+
+    /// The capability tauri-build resolved for THIS build (the copy it leaves in OUT_DIR for `generate_context!`): the
+    /// default flavour compiles capabilities/default.json, the mas flavour capabilities-mas/mas.json, and nothing else.
+    fn compiled_capabilities() -> serde_json::Value {
+        serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/capabilities.json"))).unwrap()
+    }
+
+    /// Every permission tauri-build defined for this build (the app's own and the core's), as compiled.
+    const ACL_MANIFESTS: &str = include_str!(concat!(env!("OUT_DIR"), "/acl-manifests.json"));
+
+    const DOCKER_COMMANDS: &[&str] =
+        &["docker_available", "advanced_docker_up", "advanced_docker_down", "advanced_docker_purge", "list_installable_apps", "apps_status", "apply_selected_apps"];
+    const LINKED_COMMANDS: &[&str] = &["linked_apps_list", "linked_apps_set_url", "linked_apps_status", "linked_app_open"];
+
+    fn permission(command: &str) -> String {
+        format!("allow-{}", command.replace('_', "-"))
+    }
+
+    #[test]
+    fn the_flavour_and_its_compiled_capability_agree() {
+        let caps = compiled_capabilities();
+        let map = caps.as_object().expect("identifier -> capability");
+        let ids: Vec<&String> = map.keys().collect();
+        let perms: Vec<String> = map.values().flat_map(|c| c["permissions"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_string())).collect();
+        assert!(perms.contains(&permission("flavour")));
+        if cfg!(feature = "mas") {
+            assert_eq!(flavour(), "mas");
+            assert_eq!(ids, ["mas"], "the mas flavour compiles only its own capability");
+            for c in DOCKER_COMMANDS {
+                assert!(!perms.contains(&permission(c)), "{c} must not be granted in the mas flavour");
+            }
+            for c in LINKED_COMMANDS {
+                assert!(perms.contains(&permission(c)), "{c}");
+            }
+            assert!(!perms.iter().any(|p| p.contains("docker") || p.contains("compose") || p.contains("install")), "{perms:?}");
+            // not even defined: build.rs removes the other flavour's autogenerated permission files before tauri-build runs
+            for c in DOCKER_COMMANDS {
+                assert!(!ACL_MANIFESTS.contains(&format!("\"{c}\"")), "{c} is defined in the mas ACL");
+            }
+        } else {
+            assert_eq!(flavour(), "default");
+            assert_eq!(ids, ["default"]);
+            for c in DOCKER_COMMANDS {
+                assert!(perms.contains(&permission(c)), "{c}");
+            }
+            for c in LINKED_COMMANDS {
+                assert!(!perms.contains(&permission(c)), "{c} belongs to the mas flavour only");
+                assert!(!ACL_MANIFESTS.contains(&format!("\"{c}\"")), "{c} is defined in the default ACL");
+            }
+        }
     }
 
     /// R0-prime defect c: the UI calls `window.__TAURI__.core.invoke`, which only exists when the

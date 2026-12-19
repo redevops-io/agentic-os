@@ -52,6 +52,17 @@
         <button id="apps-apply" type="button" class="primary">Apply</button>
       </section>
 
+      <!-- Mac App Store build only (the page asks the launcher for its flavour): a connected-client view instead of Docker. -->
+      <section id="view-linked" aria-labelledby="linked-title" hidden>
+        <button id="linked-back" type="button" class="link">← Back</button>
+        <h2 id="linked-title" tabindex="-1">Apps</h2>
+        <p class="note" id="linked-note">This app does not start or stop your business apps. It shows them where they already run, on this Mac (the desktop app or Docker) or in a hosted deployment, and opens them in your browser. Change an address and save it to point a row elsewhere; save an empty address to go back to the default.</p>
+        <div id="linked-status" role="status" aria-live="polite"></div>
+        <div id="linked-error" role="alert" hidden></div>
+        <div id="linked-list" role="group" aria-label="Apps and their addresses"></div>
+        <button id="linked-refresh" type="button" class="primary">Check again</button>
+      </section>
+
       <section id="view-agents" aria-labelledby="agents-title" hidden>
         <button id="agents-back" type="button" class="link">← Back</button>
         <h2 id="agents-title" tabindex="-1">AI agents</h2>
