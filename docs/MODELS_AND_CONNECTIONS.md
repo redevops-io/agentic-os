@@ -117,7 +117,8 @@ link), after its folder and mark are checked again; the temporary file is `model
 removed on the next write, and the folder is synced after the rename. When the environment cannot be rendered at all, every recorded copy is
 removed; when one copy cannot be rewritten, that copy is removed. A copy that cannot even be reached to be removed (its folder is not
 readable, or its folder is gone: removed, moved, or on a volume that is not mounted) is never forgotten: it stays recorded as waiting for
-removal (`suite_env.pending`, with the reason; if you moved the suite folder, delete `model.env` there) and is removed when the app starts and
+removal (`suite_env.pending`, with the reason: after a suite reset, "nothing is left to remove" and you may forget it; if you moved the suite
+folder, delete `model.env` in its new place) and is removed when the app starts and
 on every later write or change of the models, as soon as it can be reached. Forgetting (`DELETE /api/installation-config/suite-env`, or the
 `config` command's `suite_env_forget`) names the copies still waiting; only with `drop_pending` (the person's explicit choice) does the app stop
 tracking them, and the answer then names every path where a copy holding a key may remain. Either way the failure is recorded

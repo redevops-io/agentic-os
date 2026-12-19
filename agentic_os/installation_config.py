@@ -93,7 +93,7 @@ def _pending(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     for p in rec.get("pending") if isinstance(rec.get("pending"), list) else []:
         if isinstance(p, dict) and isinstance(p.get("path"), str) and os.path.isabs(p["path"]) and p["path"] not in [x["path"] for x in out]:
-            row: Dict[str, Any] = {"path": p["path"], "why": str(p.get("why") or "")[:300], "since": p.get("since")}
+            row: Dict[str, Any] = {"path": p["path"], "why": str(p.get("why") or "")[:800], "since": p.get("since")}
             if isinstance(p.get("dev"), int) and not isinstance(p.get("dev"), bool):
                 row["dev"] = p["dev"]
             if p.get("tried_at") is not None:
@@ -747,8 +747,9 @@ class InstallationConfig:
             except FileNotFoundError:
                 # removed, MOVED (then it still holds the key elsewhere), or on a volume that is not mounted: they cannot be told apart, so
                 # the copy waits for removal until the folder is back or the person forgets it explicitly (reviews N-3, N-4, N-5)
-                return False, ("its folder is gone: removed, moved, or on a volume that is not mounted. If you moved the suite folder, delete "
-                               "model.env there; the app removes this copy as soon as its folder is back")
+                return False, (f"The suite folder at {folder[:300]} is gone. If you reset the suite, nothing is left to remove: forget it here "
+                               "(forget, confirming that you want to stop tracking it). If you moved the folder, delete model.env in its new "
+                               "place. If it is on a volume that is not mounted, the app removes this copy when the volume is back.")
             except OSError:
                 return False, unreachable
             if stat.S_ISDIR(fst.st_mode):

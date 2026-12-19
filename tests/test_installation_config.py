@@ -1446,7 +1446,7 @@ def test_review_r6_1_a_copy_out_of_reach_at_a_revoke_waits_for_removal_and_is_re
         assert "SK-UNREACH" not in (b / "model.env").read_text()
         rec = cfg.status()["suite_env"]
         assert rec["removed"] is False and _pending_paths(cfg) == [ra] and ra not in rec["targets"]
-        assert ("cannot be reached" if how == "chmod000" else "its folder is gone") in rec["pending"][0]["why"]
+        assert ("cannot be reached" if how == "chmod000" else "is gone. If you reset the suite, nothing is left to remove") in rec["pending"][0]["why"]
         ev = [x for x in _audit_events(eg) if x["event"] == "suite_env_failed"]
         assert ev and ev[-1]["pending"] == 1 and ev[-1]["removed"] is False
         cfg.refresh_suite_env()                                                      # still out of reach: still pending, never dropped
@@ -1745,7 +1745,9 @@ def test_review_n3_a_moved_suite_folder_keeps_its_copy_pending_and_says_to_delet
     eg.revoke(c.id)
     rec = cfg.status()["suite_env"]
     assert _pending_paths(cfg) == [os.path.realpath(a / "model.env")] and rec["removed"] is False
-    assert "If you moved the suite folder, delete model.env there" in rec["pending"][0]["why"]
+    why = rec["pending"][0]["why"]
+    assert why.startswith(f"The suite folder at {os.path.realpath(tmp_path / 'suite-a')} is gone. If you reset the suite, nothing is left to remove")
+    assert "forget it here" in why and "If you moved the folder, delete model.env in its new place" in why
     assert "SK-MOVED" in (tmp_path / "suite-a-moved" / "model.env").read_text()       # what the words are for
 
 
