@@ -28,6 +28,13 @@ desktop config command's `import_manifest {path}`). These take the manifest's ab
   0600, and not too large. Otherwise nothing is read, and the import names the reason (`secrets_not_beside_manifest`,
   `secrets_not_suite_state`, `secrets_unsafe`). So import by path only the manifest that `suite.sh` wrote, from the
   state folder it printed.
+- On Windows there are no mode bits or uids, so the checks differ. The manifest is checked only as a regular file that
+  is not too large; its owner and who may write it are not checked. The `.rails-suite-state` marker is checked only
+  as a regular file; its owner is not checked. `keys.env` is checked from its owner and DACL instead of mode 0600. It
+  must be a regular file (not a link or reparse point) under your user profile folder. It must be owned by you (or the
+  system or administrators), and its DACL must grant access to no one but you, the system and the administrators. If
+  its security descriptor cannot be read, it is not used. So on Windows, path import relies on the state folder's
+  ACLs to stop someone else from replacing the manifest or creating the marker.
 - It opens no other path the manifest names for reading. `env_dir` is opened to write `model.env` (next section).
 
 In both imports, a key that a reference resolves goes only to the service its entry describes. The address is the
