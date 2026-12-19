@@ -46,11 +46,16 @@ FLOOR_CANDIDATE = {"native-check", "dashboards", "data-seed", "data-kept", "stat
 FLOOR_MANUAL = {"independent-blackbox", "realmodel-public", "realmodel-pack", "realmodel-pack2", "realmodel-pack3", "model-pending-real", "mcp-installed", "native-approval-rehearsal",
                 "native-approval-person", "macos-launcher-window-person", "gate-s-automatic", "gate-s-s6-person", "published-artifacts-acceptance", "privacy-scan",
                 "appimage-window-close-person-amd64", "appimage-window-close-person-arm64",
-                "windows-signed-qualification", "windows-signing-link", "windows-signed-uninstaller", "windows-signed-acceptance", "windows-nsis-script-person"}
+                "windows-signed-qualification", "windows-signing-link", "windows-signed-uninstaller", "windows-signed-acceptance", "windows-nsis-script-person",
+                "integrated-journey-macos-dmg", "integrated-journey-macos-store", "integrated-journey-linux-deb", "integrated-journey-linux-snap",
+                "integrated-journey-team-template4"}
 
 
 ARTIFACTS = {v: hashlib.sha256(("unsigned " + v).encode()).hexdigest() for v in MANIFEST["variants"]}       # the frozen unsigned candidate's installers
 SIGNED = {v: hashlib.sha256(("signed " + v).encode()).hexdigest() for v in MANIFEST["variants"]}
+#: the candidate installers a hand-run gate binds that are not candidate variants (the integrated journey's snap)
+JOURNEY_ARTIFACTS = {g["variant"]: hashlib.sha256(("journey " + g["variant"]).encode()).hexdigest()
+                     for g in MANIFEST["manual_gates"] if g.get("binds") == "journey-installer"}
 
 
 def concrete(gate, cid):
@@ -129,7 +134,10 @@ def passing_doc(gate, variant):
                 node = node.setdefault(part, {})
             node[leaf] = minimum
         for key in gate.get("require_keys", []):
-            doc[key] = ["recorded"]
+            nested = any(k.startswith(key + ".") for k in gate.get("require_equals", {}))
+            doc[key] = {"recorded": True} if nested else ["recorded"]
+        if gate.get("bind_sha256"):                                      # the result names the bytes tested.json names
+            doc[gate["bind_sha256"]] = "0" * 64
         if gate["id"] == "ui-identity":
             doc.setdefault("ui", {})["fingerprint"] = "f" * 64
         if gate.get("model_run"):
@@ -226,7 +234,7 @@ def make_evidence(root: Path):
             continue
         d_ = passing_doc(g, g["variant"])
         write(manual / g["dir"] / "tested.json", {"artifact": "installer", "sha256": "0" * 64,
-                                                  "installer_sha256": (SIGNED if g.get("binds") == "signed-installer" else ARTIFACTS).get(g["variant"], "0" * 64)})
+                                                  "installer_sha256": {"signed-installer": SIGNED, "journey-installer": JOURNEY_ARTIFACTS}.get(g.get("binds"), ARTIFACTS).get(g["variant"], "0" * 64)})
         if g.get("require_replay"):
             _, calls_, replies_ = realmodel_parts(g, d_)
             write_replay_folder(manual / g["dir"], g, d_, calls_, replies_)
@@ -266,9 +274,10 @@ def tree(tmp_path):
     return make_evidence(tmp_path)
 
 
-def run(ev, manual=None, scope="ci", exceptions=(), artifacts=ARTIFACTS, signed=SIGNED, authentic=True):
+def run(ev, manual=None, scope="ci", exceptions=(), artifacts=ARTIFACTS, signed=SIGNED, authentic=True, journey_artifacts=JOURNEY_ARTIFACTS):
     rec = RECORDS.get(str(manual))
-    return gr.evaluate(MANIFEST, scope, ev, manual, list(exceptions), artifacts, signed, nsf.COMMIT, None, record_sha(rec) if rec else None, rec, authentic if rec else None)
+    return gr.evaluate(MANIFEST, scope, ev, manual, list(exceptions), artifacts, signed, nsf.COMMIT, None, record_sha(rec) if rec else None, rec, authentic if rec else None,
+                       journey_artifacts)
 
 
 def gate(gid, key="candidate_gates"):
@@ -703,6 +712,42 @@ def test_hand_run_gates_that_started_different_sidecar_binaries_are_not_one_cand
     g = gate("mcp-installed", "manual_gates")
     write(manual / g["dir"] / "tested.json", {"artifact": "sidecar", "sha256": "a" * 64, "sidecar_sha256": "a" * 64})
     assert not [f for f in run(ev, manual, "qualification")["blocking"] if f["gate"] == "one sidecar"]
+
+
+def test_the_integrated_journey_gates_can_be_met_honestly_with_one_sidecar_per_platform(tree):
+    """Each platform's journey ran its own platform's sidecar (Mach-O, ELF, the Store copy's re-signed one): different bytes by nature.
+    The qualification scope requires one sidecar PER PLATFORM, never one across platforms; a second binary within a platform blocks."""
+    ev, manual = tree
+    journeys = [g for g in MANIFEST["manual_gates"] if g["id"].startswith("integrated-journey-")]
+    assert {g["variant"] for g in journeys} >= {"macos-arm64 (dmg)", "macos-arm64 (Mac App Store)", "linux-arm64 (deb)", "linux-arm64 (snap)"}
+    side = {"macos-arm64 (dmg)": "a" * 64}                         # the dmg's other hand-run gates (the real-model replays) started "a"*64
+    for i, g in enumerate(journeys):
+        if g["id"] == "integrated-journey-team-template4":         # a team deployment names the Projects image it ran, not a sidecar
+            write(manual / g["dir"] / "tested.json", {"artifact": "ghcr.io/redevops-io/redevops-projects", "sha256": "0" * 64})
+            continue
+        sha = side.setdefault(g["variant"], f"{i + 1:x}" * 64)
+        write(manual / g["dir"] / "tested.json", {"artifact": "installer", "sha256": "0" * 64,
+                                                  "installer_sha256": {**ARTIFACTS, **JOURNEY_ARTIFACTS}.get(g["variant"], "0" * 64), "sidecar_sha256": sha})
+    r = run(ev, manual, "qualification")
+    assert not [f for f in r["blocking"] if f["gate"].startswith("integrated-journey-") or f["gate"] == "one sidecar"], r["blocking"]
+    assert {g["id"] for g in journeys} <= {s_["gate"] for s_ in r["satisfied_gates"]}
+    g = gate("integrated-journey-macos-dmg", "manual_gates")       # within one platform: one binary
+    write(manual / g["dir"] / "tested.json", {"artifact": "installer", "sha256": "0" * 64, "installer_sha256": ARTIFACTS[g["variant"]], "sidecar_sha256": "e" * 64})
+    assert {(f["gate"], f["variant"]) for f in run(ev, manual, "qualification")["blocking"]} >= {("one sidecar", "macos-arm64 (dmg)")}
+
+
+def test_an_integrated_journey_that_is_not_a_qualifying_run_or_names_other_bytes_is_refused(tree):
+    ev, manual = tree
+    g = gate("integrated-journey-linux-deb", "manual_gates")
+    path = manual / g["dir"] / g["file"]
+    for change, check in ((lambda d: d["suite"].update(given_manifest=True), "suite.given_manifest"),
+                          (lambda d: d.update(qualifying=False), "qualifying"),
+                          (lambda d: d.update(installer_sha256="1" * 64), "installer_sha256")):
+        doc = json.loads(path.read_text())
+        edit_json(path, change)
+        found = [f for f in run(ev, manual, "qualification")["blocking"] if f["gate"] == g["id"]]
+        assert any(f["check"] == check for f in found), (check, found)
+        write(path, doc)
 
 
 # ── injected defects: each must be caught by the gate meant to catch it (coverage counts, per-call records, exact case counts, evidence class) ─────────────────
@@ -1529,3 +1574,17 @@ def test_a_deleted_ledger_row_that_did_not_pass_blocks_every_variant(tree, case)
         edit_json(path, lambda d: next(x for x in d["results"] if x["check"] == want).__setitem__("status", "fail"))
         assert ("damaged-approval-store", variant, "fail") in blocking(run(ev)), variant
         edit_json(path, lambda d: next(x for x in d["results"] if x["check"] == want).__setitem__("status", "pass"))
+
+
+def test_the_snap_journey_is_bound_to_the_candidate_snap_it_names(tree):
+    """Delta review D7: the snap is not a candidate variant, so its integrated-journey gate had no binding: a run on any snap qualified.
+    At presign and release it must have run on the .snap given with --journey-artifacts."""
+    ev, manual = tree
+    g = gate("integrated-journey-linux-snap", "manual_gates")
+    assert g["binds"] == "journey-installer" and g["variant"] not in MANIFEST["variants"]
+    snap = (g["id"], g["variant"], "fail")
+    for scope in ("presign", "release"):
+        assert snap not in blocking(run(ev, manual, scope))
+        assert snap in blocking(run(ev, manual, scope, journey_artifacts={})), scope                         # no candidate snap named
+        assert snap in blocking(run(ev, manual, scope, journey_artifacts={g["variant"]: "1" * 64})), scope   # another snap
+    assert snap not in blocking(run(ev, manual, "qualification", journey_artifacts={}))

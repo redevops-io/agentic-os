@@ -1086,7 +1086,9 @@ def post_sign_record_rows(manifest: Dict[str, Any], record: Optional[Dict[str, A
 def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], manual: Optional[Path], exceptions: List[Dict[str, str]],
              artifacts: Optional[Dict[str, str]] = None, signed: Optional[Dict[str, str]] = None, candidate_commit: Optional[str] = None,
              only_variants: Optional[List[str]] = None, post_sign_record_sha256: Optional[str] = None, post_sign_record: Optional[Dict[str, Any]] = None,
-             post_sign_authentic: Optional[bool] = None) -> Dict[str, Any]:
+             post_sign_authentic: Optional[bool] = None, journey_artifacts: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """``journey_artifacts``: {variant: sha256} of the installers a hand-run gate binds that are not candidate variants (the snap the
+    integrated journey runs): a gate with ``binds: journey-installer`` must have run on the one named here, at presign and release."""
     if only_variants:                      # a run on some variants only (the signed Windows installers): the others are neither required nor looked at
         unknown = [v for v in only_variants if v not in manifest["variants"]]
         if unknown:
@@ -1175,7 +1177,9 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
         add("one candidate", "-", [{"status": "fail", "check": "", "detail": f"the variants tested installers of different builds: {sorted(run_ids)}"}])
 
     wanted_manual = [g for g in manifest["manual_gates"] if scope != "ci" and RANK[g["scope"]] <= RANK[scope]]
-    sidecars: Dict[str, List[str]] = {}
+    # One sidecar PER PLATFORM: every hand-run gate of a variant (its installer, or the Store build, or the team image) started the same
+    # binary. The variants' binaries differ by nature (Mach-O, ELF, the Store copy's re-signed one), and each is bound to its own variant's bytes.
+    sidecars: Dict[str, Dict[str, List[str]]] = {}
     for gate in wanted_manual:
         directory = manual / gate["dir"] if manual else None
         variant = gate["variant"]
@@ -1190,7 +1194,12 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
                 tested = json.loads((directory / "tested.json").read_text(encoding="utf-8"))
                 assert tested.get("artifact") and re.fullmatch(r"[0-9a-f]{64}", str(tested.get("sha256", "")))
                 bind = gate.get("binds")
-                if bind and (scope == "release" or (scope == "presign" and bind != "signed-installer")):
+                if bind == "journey-installer":
+                    if scope in ("presign", "release"):
+                        want = (journey_artifacts or {}).get(variant)
+                        if not want or tested.get("installer_sha256") != want:
+                            rows = rows + [{"status": "fail", "check": "installer_sha256", "detail": f"this ran on installer {str(tested.get('installer_sha256'))[:12]}; the candidate {variant} given with --journey-artifacts is {str(want)[:12]}"}]
+                elif bind and (scope == "release" or (scope == "presign" and bind != "signed-installer")):
                     want = ((signed if bind == "signed-installer" else artifacts) or {}).get(variant)
                     if tested.get("installer_sha256") != want or not want:
                         rows = rows + [{"status": "fail", "check": "installer_sha256", "detail": f"this ran on installer {str(tested.get('installer_sha256'))[:12]}; the {'signed' if bind == 'signed-installer' else 'frozen unsigned'} candidate is {str(want)[:12]}"}]
@@ -1221,7 +1230,7 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
                     if not all(wanted.values()) or {v: ran_on.get(v) for v in gate["bound_variants"]} != wanted or set(ran_on) != set(gate["bound_variants"]):
                         rows = rows + [{"status": "fail", "check": "candidate_artifacts", "detail": f"the report ran on {sorted((v, str(h)[:12]) for v, h in ran_on.items())}; the signed installers are {sorted((v, str(h)[:12]) for v, h in wanted.items())}"}]
                 if tested.get("sidecar_sha256"):               # the binary a hand-run harness started, as the harness itself hashed it
-                    sidecars.setdefault(str(tested["sidecar_sha256"]), []).append(gate["id"])
+                    sidecars.setdefault(variant, {}).setdefault(str(tested["sidecar_sha256"]), []).append(gate["id"])
                 bound = gate.get("bind_sha256")
                 if bound:                                       # the result itself must name the same bytes as tested.json
                     result = json.loads((directory / gate["file"]).read_text(encoding="utf-8"))
@@ -1230,8 +1239,9 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
             except (OSError, ValueError, AssertionError, AttributeError):
                 rows = rows + [{"status": "fail", "check": "tested.json", "detail": "the bytes this ran on are not named (artifact, sha256)"}]
         add(gate["id"], variant, rows)
-    if len(sidecars) > 1:
-        add("one sidecar", "-", [{"status": "fail", "check": "", "detail": f"the hand-run gates started different sidecar binaries: { {k[:12]: v for k, v in sidecars.items()} }"}])
+    for variant_, seen in sorted(sidecars.items()):
+        if len(seen) > 1:
+            add("one sidecar", variant_, [{"status": "fail", "check": "", "detail": f"the hand-run gates of {variant_} started different sidecar binaries: { {k[:12]: v for k, v in seen.items()} }"}])
     if manual and scope != "ci" and manual.is_dir():
         known_dirs = {g["dir"] for g in manifest["manual_gates"]} | set(manifest.get("manual_inputs", []))
         extra = sorted(e.name for e in manual.iterdir() if e.name not in known_dirs)
@@ -1325,6 +1335,8 @@ def main(argv=None) -> int:
     ap.add_argument("--only-variants", help="comma-separated variants: judge only these (the acceptance of the signed Windows installers); no manual gate is required then")
     ap.add_argument("--print-blackbox-package", action="store_true", help="print the input package for the independent party (from --artifacts) and exit")
     ap.add_argument("--signed-artifacts", help="JSON {variant: sha256} of the signed installers (required for release)")
+    ap.add_argument("--journey-artifacts", help="JSON {variant: sha256} of the candidate installers a hand-run gate binds that are not candidate "
+                                                "variants (the integrated journey's snap; required for presign and release)")
     ap.add_argument("--out")
     a = ap.parse_args(argv)
     if a.print_blackbox_package:
@@ -1355,7 +1367,8 @@ def main(argv=None) -> int:
         report = evaluate(manifest, a.scope, Path(a.evidence), Path(a.manual) if a.manual else None, exceptions, load(a.artifacts), load(a.signed_artifacts), a.candidate_commit,
                           [v.strip() for v in a.only_variants.split(",")] if a.only_variants else None,
                           hashlib.sha256(Path(a.post_sign_record).read_bytes()).hexdigest() if a.post_sign_record else None,
-                          json.loads(Path(a.post_sign_record).read_text(encoding="utf-8")) if a.post_sign_record else None, authentic)
+                          json.loads(Path(a.post_sign_record).read_text(encoding="utf-8")) if a.post_sign_record else None, authentic,
+                          load(a.journey_artifacts))
     except (Misconfigured, OSError, ValueError, KeyError) as e:
         print(f"gate retention is misconfigured: {type(e).__name__}: {e}", file=sys.stderr)
         return 2

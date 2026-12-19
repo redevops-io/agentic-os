@@ -122,6 +122,78 @@ After publishing, run the check of the published release and wait for it:
 gh workflow run published-artifacts-acceptance.yml --ref main -f release_tag=r0prime-vX.Y.Z
 ```
 
+**The integrated journey is a required gate.** A desktop candidate is not qualified until the integrated journey has passed on the
+frozen candidate. The Store build is not submitted until the journey has passed on the assembled app that is uploaded. That is the
+`.app` from `build-mas.sh --assemble-only` whose tree digest is in its `APP-DIGEST.txt`, the digest `owner-sign-upload-mas.sh` checks
+before it signs and uploads. The journey runs a sandboxed copy of that app under a scratch bundle id. Every file of the copy is
+compared with the assembled app, and the copy may differ only in these ways:
+
+- the main executable is the sandbox check host that run compiled, so the launcher window itself is not driven on the Store build;
+- `Info.plist` has the scratch bundle id, and no other key differs;
+- the MCP helper is the given helper with only its embedded bundle id set to the scratch id;
+- the code signatures are ad hoc: `CodeResources` only in the signature folders codesign writes. Every other Mach-O file is the
+  same once its signature is taken out, with nothing after it.
+
+The Mach-O comparisons are made with the code signature taken out. Every file keeps its mode, and no file may be setuid or setgid.
+
+The journey goes from the installer to cross-app work:
+
+- installed from the installer;
+- the community suite started by the public bootstrap, with one synthetic tenant;
+- a real model connected in the UI;
+- the five apps and an MCP agent connected;
+- the three one-person workflow templates run, approved and read back from the real applications, with a refused run and a repeated
+  launch that change nothing;
+- the fourth template, the month-end payment correction, shown as needing a second approver and available on team deployments, with
+  no way to run it on the desktop (no Run button, and the server refuses its preview and its launch with its own team-only reason);
+- a restart;
+- the removal.
+
+It runs on four platforms:
+
+| Gate | Platform | Command |
+|---|---|---|
+| `integrated-journey-macos-dmg` | macOS, DMG | `journey.py --platform macos-dmg` |
+| `integrated-journey-macos-store` | macOS, the Store build as assembled for upload | `journey.py --platform macos-store` |
+| `integrated-journey-linux-deb` | Linux, deb | `run_linux_lima.sh --deb` |
+| `integrated-journey-linux-snap` | Linux, strict snap | `run_linux_lima.sh --snap` |
+
+The month-end payment correction needs a second approver, so it is offered on team deployments only. It has its own required gate,
+run on a team deployment: the public Projects image with the public suite, and two distinct, verified people. The people come from the
+deployment's credential-to-person mapping (`AGENTIC_OS_PEOPLE`), never from credential names.
+
+| Gate | Deployment | Command |
+|---|---|---|
+| `integrated-journey-team-template4` | the public suite's Projects service, configured as a team runs it | `team_journey.py --out <new dir>` |
+
+It checks that:
+
+- the person who launched the correction cannot approve it, with that credential or with another one he holds. Each refusal must be
+  the server's separation-of-duties refusal, never a failed sign-in or a wrong digest;
+- a credential the mapping names for nobody cannot approve it (fail closed);
+- the second person approves it, and the cancelled original and its amendment are read back from ERPNext;
+- a refused run and a repeated launch change nothing.
+
+`gate_retention.py --scope qualification` (and every later scope) requires each run's `journey.json`, with every step passed and
+the verdict `PASS`, and its `tested.json`. A run is `PASS` only when it qualifies:
+
+- the suite was started by that run through `deploy/apps/suite.sh up`;
+- the model server answered as a language model;
+- the checkout was its commit, and so was the harness's own checkout (no changed tracked file, no untracked file);
+- for the team run, the Projects image was the one `deploy/apps/compose.yml` pins by digest.
+
+Run each qualifying journey from a clean worktree of the candidate commit (`git worktree add --detach <dir> <sha>`, then run
+from it). An untracked file or a harness from another checkout makes the run a development run. A run on a given suite or on the
+builtin model is a development run too: verdict `REHEARSAL`, exit 4, which is not `gate_retention.py`'s
+exit 3 ("qualified only with the listed exceptions"). `--keep-suite` fails the run's cleanup. Each run's `tested.json` names the
+bytes it ran: the installer, or the Projects image for the team run. At presign and release, the snap run must name the candidate
+`.snap`, given to `gate_retention.py` as `--journey-artifacts FILE`, a JSON file `{"linux-arm64 (snap)": "<sha256>"}`, the same way the deb run
+must name the frozen deb. Every hand-run gate of one platform
+must have started the same sidecar. Each run goes in the manual evidence folder named after its gate. The Windows run on the signing
+VM follows the runbook in [`packaging/acceptance/integrated_journey/README.md`](../packaging/acceptance/integrated_journey/README.md);
+it does not block a release. The `integrated-journey` workflow runs the Linux journey nightly in CI. That run is a progress signal;
+the hand-run evidence is what qualifies a candidate.
+
 **Version identities.** The desktop app's version and its release tag are different numbers: app 0.1.4 is published under
 the tag `r0prime-v0.1.5` (app 0.1.1 under `v0.6.1`). Neither can be derived from the other. `deploy/compat/releases.json` is
 the machine-readable pairing: for each desktop release its app version, release tag, build commit, signed-manifest hash,

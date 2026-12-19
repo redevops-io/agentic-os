@@ -2,6 +2,7 @@
 signed setup, the frozen unsigned setup and the candidate commit, backed by capture files, and attested by a listed person's signature. Every way of failing is a test."""
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import shutil
@@ -17,6 +18,8 @@ import nsis_manual_fixture as nsf  # noqa: E402
 import test_gate_retention as T  # noqa: E402
 
 gr = T.gr
+#: the evidence of the fixture names the integrated journey's candidate snap (it is not a candidate variant): given as an owner gives it
+_evaluate = functools.partial(gr.evaluate, journey_artifacts=T.JOURNEY_ARTIFACTS)
 GATE = "windows-nsis-script-person"
 SIGNED_NSIS = T.SIGNED["windows-x64 (nsis exe)"]
 UNSIGNED_NSIS = T.ARTIFACTS["windows-x64 (nsis exe)"]
@@ -33,7 +36,7 @@ def judge(world, commit=nsf.COMMIT, post_sign="record", authentic=True, exceptio
     ev, manual, _ = world
     rec = T.RECORDS[str(manual)]
     sha, doc = (T.record_sha(rec), rec) if post_sign == "record" else (post_sign, rec if post_sign else None)
-    report = gr.evaluate(T.MANIFEST, "release", ev, manual, list(exceptions), T.ARTIFACTS, signed or T.SIGNED, commit, None, sha, doc, authentic if doc else None)
+    report = _evaluate(T.MANIFEST, "release", ev, manual, list(exceptions), T.ARTIFACTS, signed or T.SIGNED, commit, None, sha, doc, authentic if doc else None)
     return [f for f in report["blocking"] if f["gate"] == GATE]
 
 
@@ -233,7 +236,7 @@ def rec_of(world):
 def findings(world, **kw):
     ev, manual, _ = world
     rec = kw.pop("rec", rec_of(world))
-    report = gr.evaluate(T.MANIFEST, "release", ev, manual, kw.pop("exceptions", []), T.ARTIFACTS, kw.pop("signed", T.SIGNED), nsf.COMMIT, None, kw.pop("sha", T.record_sha(rec_of(world))),
+    report = _evaluate(T.MANIFEST, "release", ev, manual, kw.pop("exceptions", []), T.ARTIFACTS, kw.pop("signed", T.SIGNED), nsf.COMMIT, None, kw.pop("sha", T.record_sha(rec_of(world))),
                          rec, kw.pop("authentic", True))
     return report["blocking"]
 
@@ -245,7 +248,7 @@ def test_g1_without_the_post_sign_record_the_nsis_gate_is_refused_at_release_sco
 
 def test_g1_a_record_hash_without_the_record_itself_is_refused_by_the_gate_flag(world):
     ev, manual, _ = world
-    report = gr.evaluate(T.MANIFEST, "release", ev, manual, [], T.ARTIFACTS, T.SIGNED, nsf.COMMIT, None, T.record_sha(rec_of(world)), None, None)
+    report = _evaluate(T.MANIFEST, "release", ev, manual, [], T.ARTIFACTS, T.SIGNED, nsf.COMMIT, None, T.record_sha(rec_of(world)), None, None)
     assert any(f["gate"] == GATE and f["check"] == "post_sign_record_sha256" for f in report["blocking"])
 
 
@@ -274,7 +277,7 @@ def test_g2_an_unauthenticated_post_sign_record_refuses_the_release_scope(world)
 
 def test_g2_no_post_sign_record_at_all_refuses_the_release_scope(world):
     ev, manual, _ = world
-    report = gr.evaluate(T.MANIFEST, "release", ev, manual, [], T.ARTIFACTS, T.SIGNED, nsf.COMMIT)
+    report = _evaluate(T.MANIFEST, "release", ev, manual, [], T.ARTIFACTS, T.SIGNED, nsf.COMMIT)
     assert any(f["gate"] == "post-sign record" for f in report["blocking"])
 
 
@@ -286,7 +289,7 @@ def test_g2_signed_artifacts_that_are_not_the_ones_the_record_links_are_refused(
 
 def test_g2_unsigned_artifacts_that_are_not_the_ones_the_record_links_are_refused(world):
     ev, manual, _ = world
-    report = gr.evaluate(T.MANIFEST, "release", ev, manual, [], {**T.ARTIFACTS, "windows-x64 (msi)": "8" * 64}, T.SIGNED, nsf.COMMIT, None, T.record_sha(rec_of(world)), rec_of(world), True)
+    report = _evaluate(T.MANIFEST, "release", ev, manual, [], {**T.ARTIFACTS, "windows-x64 (msi)": "8" * 64}, T.SIGNED, nsf.COMMIT, None, T.record_sha(rec_of(world)), rec_of(world), True)
     assert any(x["gate"] == "post-sign record" and "--artifacts" in x["detail"] for x in report["blocking"])
 
 
@@ -316,14 +319,14 @@ class Cli:
         nsf.sign_file(self.record, T.NSIS_KEYS["release_key"], nsf.PRESIGN_NAMESPACE)
         nsf.write_manual(self.manual / GATE, T.NSIS_KEYS, SIGNED_NSIS, UNSIGNED_NSIS, post_sign=hashlib.sha256(self.record.read_bytes()).hexdigest())
         self.files = {}
-        for name, doc in (("manifest", T.MANIFEST), ("artifacts", T.ARTIFACTS), ("signed", T.SIGNED)):
+        for name, doc in (("manifest", T.MANIFEST), ("artifacts", T.ARTIFACTS), ("signed", T.SIGNED), ("journey", T.JOURNEY_ARTIFACTS)):
             self.files[name] = tmp_path / f"{name}.json"
             self.files[name].write_text(json.dumps(doc))
         self.out = tmp_path / "report.json"
 
     def args(self, *extra):
         return ["--scope", "release", "--evidence", str(self.ev), "--manual", str(self.manual), "--manifest", str(self.files["manifest"]), "--artifacts", str(self.files["artifacts"]),
-                "--signed-artifacts", str(self.files["signed"]), "--candidate-commit", nsf.COMMIT, "--post-sign-record", str(self.record), "--release-pubkey", str(T.NSIS_KEYS["release_pub"]),
+                "--signed-artifacts", str(self.files["signed"]), "--journey-artifacts", str(self.files["journey"]), "--candidate-commit", nsf.COMMIT, "--post-sign-record", str(self.record), "--release-pubkey", str(T.NSIS_KEYS["release_pub"]),
                 "--out", str(self.out), *extra]
 
     def run(self, *extra):
@@ -591,13 +594,13 @@ def test_g3_the_exception_rows_above_ci_without_binding_never_apply(tree):
     shutil.rmtree(manual / GATE)
     rec = T.RECORDS[str(manual)]
     row = {**T.exc(GATE, NSIS, "missing"), "_approver": "release key X"}
-    r = gr.evaluate(T.MANIFEST, "release", ev, manual, [row], T.ARTIFACTS, T.SIGNED, nsf.COMMIT, None, T.record_sha(rec), rec, True)
+    r = _evaluate(T.MANIFEST, "release", ev, manual, [row], T.ARTIFACTS, T.SIGNED, nsf.COMMIT, None, T.record_sha(rec), rec, True)
     assert r["verdict"] == "NOT QUALIFIED" and r["unused_exceptions"][0]["refused"]
     bound = {**row, "candidate_commit": nsf.COMMIT, "installer_sha256": SIGNED_NSIS}
-    r = gr.evaluate(T.MANIFEST, "release", ev, manual, [bound], T.ARTIFACTS, T.SIGNED, nsf.COMMIT, None, T.record_sha(rec), rec, True)
+    r = _evaluate(T.MANIFEST, "release", ev, manual, [bound], T.ARTIFACTS, T.SIGNED, nsf.COMMIT, None, T.record_sha(rec), rec, True)
     assert r["verdict"] == "QUALIFIED WITH LISTED EXCEPTIONS"
     unapproved = {k: v for k, v in bound.items() if k != "_approver"}
-    r = gr.evaluate(T.MANIFEST, "release", ev, manual, [unapproved], T.ARTIFACTS, T.SIGNED, nsf.COMMIT, None, T.record_sha(rec), rec, True)
+    r = _evaluate(T.MANIFEST, "release", ev, manual, [unapproved], T.ARTIFACTS, T.SIGNED, nsf.COMMIT, None, T.record_sha(rec), rec, True)
     assert r["verdict"] == "NOT QUALIFIED"
 
 
