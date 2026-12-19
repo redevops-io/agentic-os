@@ -3,15 +3,17 @@
 
 Checks, statically (no network, no Docker), that:
 
-* every domain suite (agentic_os/suites.py) composes only apps that live in this repository's apps/ and are not excluded
-  from the community suite (EXCLUDED_APPS: an app whose engine is not public);
+* every domain suite (agentic_os/suites.py, literal declarations only) composes only apps that live in this repository's
+  apps/ and are not excluded from the community suite (EXCLUDED_APPS: an app whose engine is not public); a suite app holds
+  no symbolic link and no compiled module;
 * every module the suite image imports from those apps (their non-test, non-seed Python files) is the standard library,
   an app of this repository, or a distribution on PUBLIC_MODULES;
 * the kernel dependencies the image installs (pyproject.toml `dependencies`) fetch code only from PUBLIC_GIT_REPOS;
 * Dockerfile.suite holds only printable ASCII, space and newline, and is read instruction by instruction the way Docker
   reads it (lines split on \n only, continuations joined with nothing inserted, a heredoc only on the one RUN that is
-  exactly `python - <<'TAG'`). It uses only the instructions it needs; its base is exactly the pinned base of Dockerfile;
-  COPY --from names only its own stages; every RUN is a chain of allowlisted commands (_RUN_SEGMENTS, and pip installing
+  exactly `--network=none python - <<'TAG'`). It uses only the instructions it needs; its base is exactly the pinned base of
+  Dockerfile; every RUN but the install RUN carries --network=none; COPY is stage-aware (only `select` takes apps/, the
+  image only select's /out/apps); every RUN is a chain of allowlisted commands (_RUN_SEGMENTS, and pip installing
   only the checkout, without extras, and PIP_EXTRA_PACKAGES); the heredoc body is one of HEREDOC_SHA256; every COPY is on
   DOCKERFILE_COPY and WORKDIR is /app; ENV sets only DOCKERFILE_ENV's exact values, after the last pip install, and ARG
   only DOCKERFILE_ARGS (never PIP_* or UV_*); nothing names a URL or a download. Runtime commands (CMD, ENTRYPOINT, the
@@ -25,6 +27,14 @@ Checks, statically (no network, no Docker), that:
 
 It is an allowlist: anything not named here fails, so a new dependency is a reviewed change to this file. It is a static
 check of the files as written; it does not replace review, and the release workflow also scans the built layers.
+
+What it cannot promise: the hash pin fixes the heredoc's TEXT, not what it runs. The build executes code from this checkout
+that this check does not read: the kernel package the heredoc imports (agentic_os), and hatch_build.py and the build backend
+that `pip install .` runs. That code is trusted at the reviewed commit; the check cannot promise it fetches nothing. The
+protection is review of the tagged commit, --network=none on every RUN but the install RUN, and the publish job's gates
+(scripts/release/image_gate.py, scripts/release/suite_image_apps.py). An excluded app is kept out three ways: suites.py is
+literal declarations only (check_suites_module), Dockerfile.suite.dockerignore keeps it out of the build context
+(check_dockerignore), and suite_image_apps.py lists the built image's files before anything is pushed.
 Run: python3 scripts/check_suite_public.py [--suite NAME] [--deploy]
 """
 from __future__ import annotations
@@ -32,6 +42,7 @@ from __future__ import annotations
 import argparse
 import ast
 import hashlib
+import os
 import re
 import sys
 from pathlib import Path
@@ -79,6 +90,7 @@ PUBLIC_IMAGE_PREFIXES = (
 #: placeholders the deploy documentation may write instead of one suite's image name
 IMAGE_NAME_PLACEHOLDERS = {"rails-suite-<suite>", "rails-suite-*"}
 
+_BINARY_SUFFIXES = {".so", ".pyd", ".dylib", ".dll", ".exe"}
 _SKIP_FILE = re.compile(r"^(test_.*|conftest|seed|seed_.*)\.py$")
 
 
@@ -99,6 +111,85 @@ def _suites() -> dict:
     if not out:
         raise SystemExit("no Suite(...) declarations found in agentic_os/suites.py")
     return out
+
+
+#: what agentic_os/suites.py may import (the Suite type and the enterprise marker; nothing that runs code at import)
+_SUITES_IMPORTS = {"__future__", "agentic_os.app_kit.manifest", "agentic_os.app_kit.suite"}
+_SUITE_KWARGS = {"name", "description", "apps", "mission_templates", "enterprise"}
+
+
+def check_suites_module() -> list[str]:
+    """agentic_os/suites.py must be the declarations _suites() reads and nothing else, so what this check reads is what the build's
+    `from agentic_os.suites import DOMAIN_SUITES` gets: each suite one literal `NAME = Suite(name=..., apps=(...), ...)`, bound once;
+    DOMAIN_SUITES one tuple of those names; `__all__` a literal list; functions without decorators, defaults or `global`. Refused:
+    any other statement (a dataclasses.replace, an append, a call, a loop), so an excluded app cannot be added at import time."""
+    rel = "agentic_os/suites.py"
+    tree = ast.parse((ROOT / "agentic_os" / "suites.py").read_text(encoding="utf-8"))
+    errors, bound, suites = [], set(), set()
+
+    def literal(node) -> bool:
+        try:
+            ast.literal_eval(node)
+            return True
+        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+            return isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "EnterpriseRequirement"
+
+    for i, node in enumerate(tree.body):
+        where = f"{rel}:{node.lineno}"
+        if i == 0 and isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            continue
+        if isinstance(node, ast.ImportFrom) and not node.level and node.module in _SUITES_IMPORTS:
+            continue
+        if isinstance(node, ast.FunctionDef):
+            bad = (node.decorator_list or node.args.defaults or any(d is not None for d in node.args.kw_defaults)
+                   or any(isinstance(n, (ast.Global, ast.Nonlocal)) for n in ast.walk(node)))
+            if bad:
+                errors.append(f"{where}: function {node.name} has a decorator, a default or a global statement; not allowed here")
+            continue
+        target = node.targets[0].id if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) else None
+        if target is None:
+            errors.append(f"{where}: only literal suite declarations are allowed in {rel} (found {type(node).__name__})")
+            continue
+        if target in bound:
+            errors.append(f"{where}: {target} is bound twice; each name is declared once")
+        bound.add(target)
+        v = node.value
+        if isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and v.func.id == "Suite":
+            kw = {k.arg: k.value for k in v.keywords}
+            if v.args or None in kw or set(kw) - _SUITE_KWARGS or not {"name", "apps"} <= set(kw) or not all(literal(x) for x in kw.values()):
+                errors.append(f"{where}: {target} = Suite(...) takes only literal keyword arguments {sorted(_SUITE_KWARGS)}")
+            elif not (isinstance(kw["apps"], ast.Tuple) and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in kw["apps"].elts)):
+                errors.append(f"{where}: {target}.apps is a literal tuple of app names")
+            suites.add(target)
+        elif target == "DOMAIN_SUITES":
+            if not (isinstance(v, ast.Tuple) and all(isinstance(e, ast.Name) and e.id in suites for e in v.elts)):
+                errors.append(f"{where}: DOMAIN_SUITES is a tuple of the suite names declared above it")
+        elif target == "__all__":
+            if not (isinstance(v, (ast.List, ast.Tuple)) and literal(v)):
+                errors.append(f"{where}: __all__ is a literal list")
+        else:
+            errors.append(f"{where}: {target} = ... is not a suite declaration")
+    if "DOMAIN_SUITES" not in bound:
+        errors.append(f"{rel}: DOMAIN_SUITES is not declared")
+    return errors
+
+
+def check_dockerignore() -> list[str]:
+    """Dockerfile.suite.dockerignore (BuildKit reads it instead of .dockerignore for Dockerfile.suite) is .dockerignore, line for line,
+    plus exactly `apps/<app>` and the kernel's `capability_manifests/<app>.json` for every app of EXCLUDED_APPS: an excluded app is not
+    in the suite build's context at all."""
+    name = "Dockerfile.suite.dockerignore"
+    p = ROOT / name
+    if not p.is_file() or p.is_symlink():
+        return [f"{name}: missing; it keeps {sorted(EXCLUDED_APPS)} out of the suite build's context"]
+
+    def rules(path: Path) -> list[str]:
+        return [ln.strip() for ln in _raw_text(path).split("\n") if ln.strip() and not ln.strip().startswith("#")]
+    root = rules(ROOT / ".dockerignore") if (ROOT / ".dockerignore").is_file() else []
+    extra = [line for a in sorted(EXCLUDED_APPS) for line in (f"apps/{a}", f"agentic_os/app_kit/capability_manifests/{a}.json")]
+    if rules(p) != root + extra:
+        return [f"{name}: must be the rules of .dockerignore followed by exactly {extra}"]
+    return []
 
 
 def first_party_image_names() -> set[str]:
@@ -134,6 +225,15 @@ def check_suite(name: str, suite) -> list[str]:
             errors.append(f"suite {name}: composes {app}, which is not an app of this repository")
     allowed = set(sys.stdlib_module_names) | PUBLIC_MODULES | {a.replace("-", "_") for a in local} | local
     for app in (*suite.apps, "_suite-server"):
+        # the image build copies each app with shutil.copytree, which follows links: a linked folder or file would be copied but
+        # (a folder) never scanned here, so links are refused; a compiled module is code this check cannot read, so it is refused too
+        for dirpath, dirnames, filenames in os.walk(APPS / app):
+            for n in (*dirnames, *filenames):
+                p = Path(dirpath) / n
+                if p.is_symlink():
+                    errors.append(f"{p.relative_to(ROOT)}: a symbolic link inside a suite app (the image would copy its target unscanned)")
+                elif p.suffix.lower() in _BINARY_SUFFIXES and "__pycache__" not in p.parts:
+                    errors.append(f"{p.relative_to(ROOT)}: a compiled module or binary inside a suite app (this check reads source only)")
         for py in sorted((APPS / app).rglob("*.py")):
             if _SKIP_FILE.match(py.name) or "__pycache__" in py.parts:
                 continue
@@ -198,8 +298,8 @@ def _characters(text: str, name: str = "Dockerfile.suite") -> list[str]:
     return errors
 
 
-#: the one heredoc form Dockerfile.suite may use: a RUN that is exactly `python - <<'TAG'` (quoted: no expansion in the body)
-_HEREDOC_RUN = re.compile(r"python - <<'([A-Z][A-Z0-9_]*)'")
+#: the one heredoc form Dockerfile.suite may use: a RUN that is exactly `--network=none python - <<'TAG'` (quoted: no expansion)
+_HEREDOC_RUN = re.compile(r"--network=none python - <<'([A-Z][A-Z0-9_]*)'")
 _CONTINUATION = re.compile(r"\\[ ]*$")
 
 
@@ -315,14 +415,16 @@ def _heredoc_errors(where: str, body: str) -> list[str]:
 DOCKERFILE_ENV = {"AGENTIC_OS_PACKAGED": "1", "AGENTIC_OS_REQUIRE_PERMISSIONS_SETTING": "1", "AGENTIC_OS_CONTAINER": "1",
                   "PYTHONPATH": "/app/apps", "PORT": "8300", "HOST": "0.0.0.0", "SUITE": "${SUITE}", "HOME": "/home/app"}
 DOCKERFILE_ARGS = {"SOURCE_DATE_EPOCH", "SUITE"}
-#: the exact COPY instructions, destination -> (the --from stage or None, the sources allowed there)
+#: the exact COPY instructions, (stage, destination) -> (the --from stage or None, the sources allowed there). The stage is the
+#: name after `AS`; "" is the final, unnamed stage (the image). apps/ enters only the throwaway `select` stage; the image gets only
+#: what `select` wrote to /out/apps (the chosen suite's apps), so no other app can reach a suite image through a COPY.
 DOCKERFILE_COPY = {
-    "./": (None, {"pyproject.toml", "README.md", "modules.yaml", "hatch_build.py", "LICENSE", "LICENSE-COMMONS-CLAUSE", "LICENSE.md",
-                  "LICENSING.md"}),
-    "./agentic_os": (None, {"agentic_os"}),
-    "./deploy/assets": (None, {"deploy/assets"}),
-    "/src/apps": (None, {"apps"}),
-    "/app/apps": ("select", {"/out/apps"}),
+    ("kernel", "./"): (None, {"pyproject.toml", "README.md", "modules.yaml", "hatch_build.py", "LICENSE", "LICENSE-COMMONS-CLAUSE",
+                              "LICENSE.md", "LICENSING.md"}),
+    ("kernel", "./agentic_os"): (None, {"agentic_os"}),
+    ("kernel", "./deploy/assets"): (None, {"deploy/assets"}),
+    ("select", "/src/apps"): (None, {"apps"}),
+    ("", "/app/apps"): ("select", {"/out/apps"}),
 }
 
 
@@ -376,6 +478,7 @@ def check_dockerfile() -> list[str]:
     instructions, parse_errors = _instructions(text)
     errors += parse_errors
     last_pip = max((n for n, (kw, rest, body) in enumerate(instructions) if kw == "RUN" and re.search(r"\bpip\b", rest)), default=-1)
+    current, last_stage = None, None
     for n, (kw, rest, body) in enumerate(instructions):
         where = f"Dockerfile.suite: {kw} {rest[:80]}".rstrip()
         if kw not in DOCKERFILE_INSTRUCTIONS:
@@ -404,20 +507,30 @@ def check_dockerfile() -> list[str]:
                 errors.append(f"{where}: FROM takes no flags here")
             if words and words[0] not in stages and (not pinned or words[0] != pinned.group(1)):
                 errors.append(f"{where}: base image {words[0]} is not a stage of this file nor the pinned public base of Dockerfile")
-            if len(words) == 3 and words[1].upper() == "AS":
-                stages.add(words[2])
+            current = words[2] if len(words) == 3 and words[1].upper() == "AS" else ""
+            if len(words) not in (1, 3) or (current and current in stages):
+                errors.append(f"{where}: FROM is `FROM <base>` or `FROM <base> AS <new stage name>`")
+            if current:
+                stages.add(current)
+            last_stage = current
         elif kw == "COPY":
             # exact sources and destinations: a COPY to /etc/pip.conf, ~/.config/pip, site-packages or a .pth file would configure
             # pip or Python without a single ENV
             words = args.split()
             stage = flags[0].split("=", 1)[1] if len(flags) == 1 and flags[0].startswith("--from=") else None
-            allowed = DOCKERFILE_COPY.get(words[-1]) if len(words) >= 2 else None
+            allowed = DOCKERFILE_COPY.get((current, words[-1])) if len(words) >= 2 and current is not None else None
             if (len(flags) > (stage is not None) or not allowed or allowed[0] != stage or not set(words[:-1]) <= allowed[1]
                     or (stage is not None and stage not in stages)):
                 errors.append(f"{where}: not on the COPY allowlist (exact sources and destinations: DOCKERFILE_COPY)")
         elif kw == "RUN":
+            # only the install RUN (apt-get + pip, which fetch the pinned public dependencies) has the network; every other RUN
+            # carries --network=none, the heredoc that imports the checkout's kernel included
+            install = body is None and bool(re.search(r"\b(pip|apt-get)\b", args))
             for f in flags:
-                errors.append(f"{where}: the flag {f} is not allowed (RUN takes no mount, network or security flag here)")
+                if f != "--network=none" or install:
+                    errors.append(f"{where}: the flag {f} is not allowed (only --network=none, and not on the install RUN)")
+            if not install and "--network=none" not in flags:
+                errors.append(f"{where}: every RUN other than the install RUN carries --network=none")
             if _FETCH.search(rest):
                 errors.append(f"{where}: downloads ({_FETCH.search(rest).group(0)}); the image is built from the checkout and pyproject.toml only")
             if body is None:
@@ -427,7 +540,9 @@ def check_dockerfile() -> list[str]:
                 if not url.startswith("http://127.0.0.1"):
                     errors.append(f"{where}: the health check calls {url}; only 127.0.0.1")
         elif _URL.search(rest):
-            errors.append(f"{where}: names a URL or remote repository ({_URL.search(rest).group(0)}); nothing is fetched by the image build")
+            errors.append(f"{where}: names a URL or remote repository ({_URL.search(rest).group(0)}); no Dockerfile instruction names one")
+    if last_stage != "":
+        errors.append("Dockerfile.suite: the last stage (the image) is unnamed, `FROM kernel`, and takes apps only from the select stage")
     return errors
 
 
@@ -638,7 +753,7 @@ def main(argv=None) -> int:
     errors: list[str] = []
     for name in ([a.suite] if a.suite else sorted(suites)):
         errors += check_suite(name, suites[name])
-    errors += check_kernel_dependencies() + check_dockerfile()
+    errors += check_suites_module() + check_dockerignore() + check_kernel_dependencies() + check_dockerfile()
     if a.deploy:
         errors += check_deploy()
     for e in errors:

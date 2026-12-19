@@ -20,11 +20,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends git \
  && apt-get purge -y git && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache
 
-# Select the suite's apps in a throwaway stage, so the final image never carries another suite's app (or apps/video-ad, which is in no suite).
+# Select the suite's apps in a throwaway stage, so the final image never carries another suite's app. apps/video-ad is in no suite and is
+# not even in the build context (Dockerfile.suite.dockerignore). --network=none: this step imports the checkout's kernel and reaches nothing.
 FROM kernel AS select
 ARG SUITE=revenue
 COPY apps /src/apps
-RUN python - <<'PY'
+RUN --network=none python - <<'PY'
 import os, shutil, sys
 from pathlib import Path
 from agentic_os.suites import DOMAIN_SUITES
@@ -45,7 +46,7 @@ FROM kernel
 ARG SUITE=revenue
 COPY --from=select /out/apps /app/apps
 # Run unprivileged; state lives under /data (a named volume in deploy/apps/compose.yml).
-RUN groupadd --system --gid 10001 app \
+RUN --network=none groupadd --system --gid 10001 app \
  && useradd --system --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin app \
  && mkdir -p /data && chown app:app /data
 # A shipped image is a packaged deployment: it refuses to start until AGENTIC_OS_PROFILE is set (agentic_os/mission/profile.py), and the app

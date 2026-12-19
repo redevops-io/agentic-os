@@ -21,11 +21,15 @@ The desktop app has two ways to import the manifest. They differ in what the app
 
 **Path import** (the full desktop app's Projects API, `POST /api/installation-config/import` with `{path}`, and the
 desktop config command's `import_manifest {path}`). These take the manifest's absolute path.
-- The app opens the manifest only if it is a regular file, owned by you, and not writable by group or others.
+- The app opens the manifest only if it is a regular file, not too large. On macOS and Linux it must also be owned by
+  you and not writable by group or others. On Windows this owner and write check is not made.
 - If the manifest uses references, the app opens the keys file that `secrets.path` names. It reads it only if
-  `secrets.path` is absolute and the file is a regular file (not a symbolic link), owned by you, with no group or
-  other permission bits (0600), and not too large.
-- It opens no other path the manifest names.
+  `secrets.path` is absolute and the file is a regular file (not a symbolic link), private to you, and not too large.
+  On macOS and Linux, private means owned by you with no group or other permission bits (0600, or 0400). On Windows
+  it means private to your user profile.
+- It opens no other path the manifest names for reading. `env_dir` is opened only to write `model.env` (below).
+- In path mode the manifest chooses which of your private files is read as its keys file. Import by path only a
+  manifest that `suite.sh` wrote. For any other manifest, use the chooser import.
 
 Neither import deletes or changes the manifest or the keys file.
 
@@ -38,7 +42,7 @@ these checks pass:
   resolves the real path and checks and writes there.
 - It is a folder, not the root of a file system and not your home folder.
 - It is owned by you and not writable by group or others.
-- It holds the `.rails-suite-state` marker, a regular file (not a link) owned by you.
+- It holds the `.rails-suite-state` marker, a regular file (not a link), owned by you on macOS and Linux.
 - An existing `model.env` there is a regular file (not a link) that the app wrote itself; its first line is the
   app's header. Any other file of that name is never replaced.
 
@@ -64,7 +68,8 @@ these are never written as refs. `auth` does name the same login identities by `
 **The reference format.**
 - A reference is a JSON object `{"ref": "NAME"}` inside `connection.fields`. Inside `auth`, it is one of the fields
   `ref`, `key_ref`, `secret_ref` or `user_ref`, and its value is a `NAME`.
-- `NAME` matches `[A-Z][A-Z0-9_]*`. It resolves to the value of the last `NAME=` line of the keys file the person chose.
+- `suite.sh` writes every `NAME` to match `[A-Z][A-Z0-9_]*`. The desktop reader is wider: it also accepts lower case
+  and a leading `_`. A `NAME` resolves to the value of the last `NAME=` line of the keys file.
 - `secrets` is `{"store": "file", "format": "dotenv", "mode": "0600", "path": <absolute path>}`. It says what kind of
   file the references resolve from and where `up` wrote it. The chooser import never opens `path`. The path import
   opens it only under the checks above. A reader refuses any other `store` or `format`.
@@ -78,11 +83,11 @@ A reference names a line of the keys file and never holds a value:
 - in `connection.fields`, a secret field is the object `{"ref": "NAME"}`
 - in `auth`, the fields `key_ref`, `secret_ref`, `user_ref` and `ref` hold the bare `NAME`
 
-`NAME` matches `[A-Z][A-Z0-9_]*`. To resolve a reference, a reader does the following:
+`suite.sh` writes every `NAME` to match `[A-Z][A-Z0-9_]*`. To resolve a reference, a reader does the following:
 1. It accepts only `secrets.store == "file"` and `secrets.format == "dotenv"`.
 2. In the chooser import, it reads the keys file the person chose, as contents. In the path import, it opens
    `secrets.path` only if that path is absolute and names a regular file, not a symbolic link, owned by the reading
-   user and with mode 0600.
+   user and with no group or other permission bits.
 3. It takes the value of the last `NAME=` line. The value is the rest of the line, with no quoting and no expansion.
 
 Every reference in a manifest that `suite.sh` writes resolves to a non-empty value. When a line is still empty (for

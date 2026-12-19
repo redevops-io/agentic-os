@@ -110,7 +110,7 @@ def test_the_public_check_passes_on_this_tree():
     for s in DOMAIN_SUITES:
         assert suites[s.name].apps == s.apps
     errors = [e for name in suites for e in chk.check_suite(name, suites[name])]
-    assert errors + chk.check_kernel_dependencies() + chk.check_dockerfile() == []
+    assert errors + chk.check_suites_module() + chk.check_dockerignore() + chk.check_kernel_dependencies() + chk.check_dockerfile() == []
 
 
 def test_video_ad_is_in_no_suite():
@@ -479,9 +479,9 @@ def test_r3_a_heredoc_marker_outside_the_one_heredoc_run_is_refused(tmp_path, mo
 
 def test_r3_a_heredoc_ends_only_at_its_exact_marker_line(tmp_path, monkeypatch):
     # an indented " PY" does not end the heredoc for Docker, so the import below it is part of the Python, and is checked
-    errs = _dockerfile_errors(tmp_path, monkeypatch, extra="RUN python - <<'PY'\nprint(1)\n PY\nimport socket\nPY")
+    errs = _dockerfile_errors(tmp_path, monkeypatch, extra="RUN --network=none python - <<'PY'\nprint(1)\n PY\nimport socket\nPY")
     assert errs
-    errs = _dockerfile_errors(tmp_path, monkeypatch, extra="RUN python - <<'PY'\nprint(1)")
+    errs = _dockerfile_errors(tmp_path, monkeypatch, extra="RUN --network=none python - <<'PY'\nprint(1)")
     assert any("no end line" in e for e in errs), errs
 
 
@@ -523,7 +523,7 @@ def test_r4_a_run_outside_the_allowlist_is_refused(tmp_path, monkeypatch, extra)
     "from . import x",
 ])
 def test_r4_the_heredoc_python_is_held_to_its_allowlist(tmp_path, monkeypatch, code):
-    errs = _dockerfile_errors(tmp_path, monkeypatch, extra=f"RUN python - <<'PY'\n{code}\nPY")
+    errs = _dockerfile_errors(tmp_path, monkeypatch, extra=f"RUN --network=none python - <<'PY'\n{code}\nPY")
     assert errs
 
 
@@ -686,7 +686,7 @@ def test_s1_any_other_heredoc_body_is_refused(tmp_path, monkeypatch, code):
 
 
 def test_s8_a_coding_cookie_changes_the_body_and_is_refused(tmp_path, monkeypatch):
-    errs = _dockerfile_errors(tmp_path, monkeypatch, edit=lambda t: t.replace("RUN python - <<'PY'\n", "RUN python - <<'PY'\n# coding: utf-7\n", 1))
+    errs = _dockerfile_errors(tmp_path, monkeypatch, edit=lambda t: t.replace("RUN --network=none python - <<'PY'\n", "RUN --network=none python - <<'PY'\n# coding: utf-7\n", 1))
     assert any("HEREDOC_SHA256" in e for e in errs), errs
 
 
@@ -746,3 +746,136 @@ def test_s9_only_the_state_folder_at_the_top_of_deploy_apps_is_skipped(tmp_path,
     state.mkdir(parents=True)
     (state / "notes.yml").write_text("services:\n  x:\n    image: registry.example.invalid/y:1\n")
     assert not any("registry.example.invalid/y:1" in e for e in chk.check_deploy())
+
+
+# ---- follow-ups of the delta review of #1196 (N-1..N-5): video-ad never reaches a suite image -------------------------------
+def _suites_errors(tmp_path, monkeypatch, edit):
+    chk = _checker()
+    (tmp_path / "agentic_os").mkdir(exist_ok=True)
+    text = (ROOT / "agentic_os" / "suites.py").read_text(encoding="utf-8")
+    changed = edit(text)
+    assert changed != text
+    (tmp_path / "agentic_os" / "suites.py").write_text(changed)
+    monkeypatch.setattr(chk, "ROOT", tmp_path)
+    return chk.check_suites_module()
+
+
+def test_n2_suites_py_as_written_is_accepted():
+    assert _checker().check_suites_module() == []
+
+
+def test_n2_the_static_suites_match_what_the_build_imports():
+    """What the checker reads is what `from agentic_os.suites import DOMAIN_SUITES` gives the build."""
+    suites = _checker()._suites()
+    assert [s.name for s in DOMAIN_SUITES] == list(suites)
+    for s in DOMAIN_SUITES:
+        assert tuple(s.apps) == suites[s.name].apps and not set(s.apps) & _checker().EXCLUDED_APPS
+
+
+@pytest.mark.parametrize("tail", [
+    "import dataclasses\nREVENUE = dataclasses.replace(REVENUE, apps=REVENUE.apps + ('video-ad',))\n",   # the review's proof
+    "DOMAIN_SUITES = (REVENUE,) + DOMAIN_SUITES[1:]\n",
+    "REVENUE.apps += ('video-ad',)\n",
+    "object.__setattr__(REVENUE, 'apps', REVENUE.apps + ('video-ad',))\n",
+    "for _s in DOMAIN_SUITES:\n    pass\n",
+    "if True:\n    DOMAIN_SUITES = ()\n",
+    "def f():\n    global DOMAIN_SUITES\n    DOMAIN_SUITES = ()\n",
+    "def f(x=print('import time')):\n    return x\n",
+    "@print\ndef f():\n    return 1\n",
+    "from agentic_os import fleet\n",
+    "EXTRA = Suite(name='extra', apps=tuple(['video-ad']))\n",
+    "EXTRA = Suite('extra', apps=('billing',))\n",
+])
+def test_n2_suites_py_cannot_change_a_suite_at_import_time(tmp_path, monkeypatch, tail):
+    assert _suites_errors(tmp_path, monkeypatch, lambda t: t + "\n" + tail)
+
+
+def test_n2_a_literal_suite_with_an_excluded_app_is_refused():
+    chk = _checker()
+    assert any("excluded" in e for e in chk.check_suite("revenue", chk._Suite("revenue", ("agentic-crm", "video-ad"))))
+
+
+def test_n2_the_suite_dockerignore_keeps_excluded_apps_out_of_the_build_context(tmp_path, monkeypatch):
+    chk = _checker()
+    assert chk.check_dockerignore() == []
+    for name in (".dockerignore", "Dockerfile.suite.dockerignore"):
+        (tmp_path / name).write_text((ROOT / name).read_text(encoding="utf-8"))
+    monkeypatch.setattr(chk, "ROOT", tmp_path)
+    assert chk.check_dockerignore() == []
+    p = tmp_path / "Dockerfile.suite.dockerignore"
+    good = p.read_text(encoding="utf-8")
+    for bad in (good.replace("apps/video-ad\n", ""), good + "!apps/video-ad\n", good.replace("**/.env\n", "", 1),
+                good.replace("agentic_os/app_kit/capability_manifests/video-ad.json\n", "")):
+        p.write_text(bad)
+        assert chk.check_dockerignore(), bad[-120:]
+    p.unlink()
+    assert chk.check_dockerignore()
+    p.symlink_to(tmp_path / ".dockerignore")
+    assert chk.check_dockerignore()
+
+
+@pytest.mark.parametrize("extra", [
+    "COPY apps /src/apps",                                   # the final stage: every app of every suite
+    "COPY apps /app/apps",
+    "COPY apps/video-ad /app/apps/video-ad",
+    "COPY --from=select /src/apps /app/apps",                # the select stage's full copy, not its selection
+    "FROM kernel AS extra\nCOPY apps /src/apps",             # a stage after the image: the image must be the last, unnamed stage
+], ids=["final-src-apps", "final-app-apps", "final-video-ad", "from-select-src", "named-last-stage"])
+def test_n2_only_the_select_stage_takes_apps_and_the_image_only_its_selection(tmp_path, monkeypatch, extra):
+    assert _dockerfile_errors(tmp_path, monkeypatch, extra=extra)
+
+
+def test_n2_the_select_stage_copy_is_refused_in_the_kernel_stage(tmp_path, monkeypatch):
+    assert _dockerfile_errors(tmp_path, monkeypatch, edit=lambda t: t.replace("COPY deploy/assets ./deploy/assets\n",
+                                                                               "COPY deploy/assets ./deploy/assets\nCOPY apps /src/apps\n", 1))
+
+
+@pytest.mark.parametrize("edit", [
+    lambda t: t.replace("RUN --network=none python - <<'PY'", "RUN python - <<'PY'"),        # the heredoc imports the kernel: offline
+    lambda t: t.replace("RUN --network=none groupadd", "RUN groupadd"),
+    lambda t: t.replace("RUN --network=none groupadd", "RUN --network=host groupadd"),
+    lambda t: t.replace("RUN apt-get update", "RUN --network=none apt-get update"),           # the install RUN takes no flag
+], ids=["heredoc-online", "user-online", "user-host", "install-flag"])
+def test_n1_every_run_but_the_install_run_is_offline(tmp_path, monkeypatch, edit):
+    assert _dockerfile_errors(tmp_path, monkeypatch, edit=edit)
+
+
+def _apps_tree(tmp_path, monkeypatch):
+    chk = _checker()
+    apps = tmp_path / "apps"
+    for name in ("_suite-server", "good"):
+        (apps / name).mkdir(parents=True)
+        (apps / name / "core.py").write_text("import json\n")
+    monkeypatch.setattr(chk, "APPS", apps)
+    monkeypatch.setattr(chk, "ROOT", tmp_path)
+    assert chk.check_suite("s", chk._Suite("s", ("good",))) == []
+    return chk, apps
+
+
+def test_n3_a_symbolic_link_inside_a_suite_app_is_refused(tmp_path, monkeypatch):
+    chk, apps = _apps_tree(tmp_path, monkeypatch)
+    hidden = tmp_path / "zz-unscanned"
+    hidden.mkdir()
+    (hidden / "x.py").write_text("import private_engine\n")
+    try:
+        (apps / "good" / "vendor").symlink_to(hidden, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks not permitted here")
+    assert any("symbolic link" in e for e in chk.check_suite("s", chk._Suite("s", ("good",))))
+    (apps / "good" / "vendor").unlink()
+    (apps / "good" / "x.py").symlink_to(hidden / "x.py")
+    assert any("symbolic link" in e for e in chk.check_suite("s", chk._Suite("s", ("good",))))
+
+
+@pytest.mark.parametrize("name", ["engine.cpython-312-x86_64-linux-gnu.so", "engine.pyd", "lib/engine.dylib"])
+def test_n5_a_compiled_module_inside_a_suite_app_is_refused(tmp_path, monkeypatch, name):
+    chk, apps = _apps_tree(tmp_path, monkeypatch)
+    p = apps / "good" / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"\x7fELF")
+    assert any("compiled module" in e for e in chk.check_suite("s", chk._Suite("s", ("good",))))
+
+
+def test_n4_the_egress_base_is_pinned_to_the_reviewed_digest():
+    text = (ROOT / "deploy" / "egress" / "Dockerfile").read_text(encoding="utf-8")
+    assert re.search(r"^FROM python:3\.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7$", text, re.M)
