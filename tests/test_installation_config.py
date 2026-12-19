@@ -1801,3 +1801,60 @@ def test_review_n6_copies_waiting_for_removal_are_retried_when_the_app_starts(de
     assert "SK-RESTART" in (a / "model.env").read_text()
     again = ic.for_desktop(egress=ModelEgress(tmp_path / "context", credentials=creds))   # the app starts again: no change of the models needed
     assert not (a / "model.env").exists() and _pending_paths(again) == []
+
+
+def test_b_m4_a_manifest_import_keeps_each_service_health_path_and_the_suite_folder_and_replaces_the_previous_suite(desk, tmp_path):
+    """B-M4: the launcher's Apps view reads the suite from the imported manifest (no second list of ports): each service's health path, and
+    where the suite's folder is and how it was started, as text. A later manifest replaces the services an earlier one linked; the services
+    the person linked stay."""
+    eg, _ = desk
+    cfg = ic.for_desktop(egress=eg, connections=StubConnections())
+    suite = private_dir(tmp_path / "suite")
+    cfg.link("crm", "http://127.0.0.1:3999", label="My CRM")
+    first = write_manifest(suite / "connection-manifest.json", {"schema": ic.MANIFEST_SCHEMA, "services": [
+        {"id": "suite-revenue", "label": "Revenue suite", "url": "http://127.0.0.1:8220", "kind": "suite", "health": "/health"},
+        {"id": "suite-content", "label": "Content suite", "url": "http://127.0.0.1:8222", "kind": "suite", "health": "/health"}]})
+    cfg.import_manifest(str(first))
+    second = write_manifest(suite / "connection-manifest.json", {
+        "schema": ic.MANIFEST_SCHEMA, "compose_file": "/srv/agentic-os/deploy/apps/compose.yml", "compose_project": "rails-suite",
+        "env_dir": "/srv/agentic-os/deploy/apps/.suite/rails-suite", "profiles": ["workflows", "Bad Profile"], "generated_at": "2026-12-18T12:00:00Z",
+        "services": [
+            {"id": "suite-revenue", "label": "Revenue suite", "url": "http://127.0.0.1:8301", "kind": "suite", "health": "/health"},
+            {"id": "projects", "label": "Projects", "url": "http://127.0.0.1:8090", "kind": "console", "health": "/healthz"},
+            {"id": "metabase", "label": "Metabase", "url": "http://127.0.0.1:3001", "kind": "core", "health": "/api/../x"},
+            {"id": "umami", "label": "Umami", "url": "http://127.0.0.1:3002", "kind": "core", "health": "http://198.51.100.1/h"}]})
+    cfg.import_manifest(str(second))
+    st = cfg.status()
+    rows = {r["id"]: r for r in st["linked_services"]}
+    assert set(rows) == {"crm", "suite-revenue", "projects", "metabase", "umami"}, "the earlier manifest's content suite is gone; the person's link stays"
+    assert rows["suite-revenue"]["url"] == "http://127.0.0.1:8301" and rows["suite-revenue"]["health"] == "/health"
+    assert rows["projects"]["health"] == "/healthz" and rows["projects"]["kind"] == "console"
+    assert "health" not in rows["metabase"] and "health" not in rows["umami"], "a health path is a plain path, never .. or another address"
+    assert "health" not in rows["crm"] and rows["crm"]["source"] == "person"
+    s = st["suite"]
+    assert s["folder"] == "/srv/agentic-os/deploy/apps" and s["state_dir"] == "/srv/agentic-os/deploy/apps/.suite/rails-suite"
+    assert s["compose_project"] == "rails-suite" and s["profiles"] == ["workflows"] and s["generated_at"] == "2026-12-18T12:00:00Z"
+    assert isinstance(s["imported_at"], (int, float))
+    # a model.env change keeps the suite record (every writer of the file carries it)
+    cfg.unlink("crm")
+    assert cfg.status()["suite"]["folder"] == "/srv/agentic-os/deploy/apps"
+    # the config command answers the same
+    out = ccli.handle({"op": "status"}, config=cfg)
+    assert out["suite"]["compose_project"] == "rails-suite" and {r["id"] for r in out["linked_services"]} == {"suite-revenue", "projects", "metabase", "umami"}
+
+
+def test_b_m4_a_suite_record_is_text_only_and_bounded(desk, tmp_path):
+    eg, _ = desk
+    cfg = ic.for_desktop(egress=eg, connections=StubConnections())
+    suite = private_dir(tmp_path / "suite")
+    m = write_manifest(suite / "connection-manifest.json", {
+        "schema": ic.MANIFEST_SCHEMA, "compose_file": "relative/compose.yml", "env_dir": "/x\n/y", "compose_project": "../etc",
+        "generated_at": "now; rm -rf", "services": [{"id": "projects", "url": "http://127.0.0.1:8090", "kind": "console"}]})
+    cfg.import_manifest(str(m))
+    s = cfg.status()["suite"]
+    assert set(s) == {"imported_at"}, s
+    m = write_manifest(suite / "connection-manifest.json", {
+        "schema": ic.MANIFEST_SCHEMA, "compose_file": "C:\\Users\\me\\agentic-os\\deploy\\apps\\compose.yml",
+        "services": [{"id": "projects", "url": "http://127.0.0.1:8090", "kind": "console"}]})
+    cfg.import_manifest(str(m))
+    assert cfg.status()["suite"]["folder"] == "C:\\Users\\me\\agentic-os\\deploy\\apps"

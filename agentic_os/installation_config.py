@@ -285,6 +285,61 @@ def _resolve_fields(fields: Dict[str, Any], keys: Optional[Dict[str, str]]) -> D
 _ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,62}$")
 _SAFE_VALUE = re.compile(r"^[A-Za-z0-9._:/@%+=,~-]*$")
 _SOURCES = ("person", "launcher", "manifest")
+#: A service's health path, as a suite manifest gives it (``/health``, ``/healthz``, ``/api/health``): the launcher reads ``<url><health>``.
+_HEALTH = re.compile(r"^/[A-Za-z0-9._~/-]{0,63}$")
+#: A compose project name, and a compose profile.
+_PROJECT = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+_PROFILE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+
+
+def _health(raw: Any) -> str:
+    h = raw if isinstance(raw, str) else ""
+    return h if _HEALTH.match(h) and ".." not in h and "//" not in h else ""
+
+
+def _abs_text(raw: Any) -> str:
+    """An absolute path, as text to show (never opened here): bounded, no control character."""
+    t = raw if isinstance(raw, str) else ""
+    return t if t and len(t) <= 300 and (t.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", t)) and not any(ord(c) < 0x20 or ord(c) == 0x7f for c in t) else ""
+
+
+def _suite_record(doc: Dict[str, Any], now: float) -> Dict[str, Any]:
+    """What the Apps view says about the imported suite: where its folder is and how it was started, as the manifest says (text only:
+    nothing here is opened, run or trusted for keys). The folder is the one that holds compose.yml and suite.sh."""
+    rec: Dict[str, Any] = {"imported_at": now}
+    folder = _abs_text(doc.get("compose_file"))
+    if folder:
+        cut = max(folder.rfind("/"), folder.rfind("\\"))                    # the manifest may come from another computer (Windows too)
+        rec["folder"] = folder[:cut] if cut > 0 else folder
+    state = _abs_text(doc.get("env_dir"))
+    if state:
+        rec["state_dir"] = state
+    if isinstance(doc.get("compose_project"), str) and _PROJECT.match(doc["compose_project"]):
+        rec["compose_project"] = doc["compose_project"]
+    profiles = [p for p in doc.get("profiles") or [] if isinstance(p, str) and _PROFILE.match(p)] if isinstance(doc.get("profiles"), list) else []
+    if profiles:
+        rec["profiles"] = profiles[:16]
+    if isinstance(doc.get("generated_at"), str) and re.match(r"^[0-9T:.+Z-]{10,40}$", doc["generated_at"]):
+        rec["generated_at"] = doc["generated_at"]
+    return rec
+
+
+def _kept_suite(raw: Any) -> Dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {}
+    out: Dict[str, Any] = {}
+    for k in ("folder", "state_dir"):
+        if _abs_text(raw.get(k)):
+            out[k] = raw[k]
+    if isinstance(raw.get("compose_project"), str) and _PROJECT.match(raw["compose_project"]):
+        out["compose_project"] = raw["compose_project"]
+    if isinstance(raw.get("profiles"), list):
+        out["profiles"] = [p for p in raw["profiles"] if isinstance(p, str) and _PROFILE.match(p)][:16]
+    if isinstance(raw.get("generated_at"), str) and re.match(r"^[0-9T:.+Z-]{10,40}$", raw["generated_at"]):
+        out["generated_at"] = raw["generated_at"]
+    if isinstance(raw.get("imported_at"), (int, float)) and not isinstance(raw.get("imported_at"), bool):
+        out["imported_at"] = raw["imported_at"]
+    return out
 #: The connection fields of a manifest that are not secrets (an address, an account name); any other field with a value is a key.
 #: When the app has no setup card for a provider: the field names that are never keys (identifiers, addresses, user names).
 _NON_SECRET_FIELDS = frozenset({"base_url", "url", "address", "account", "account_id", "api_user", "user", "username", "site", "workspace",
@@ -361,7 +416,7 @@ class InstallationConfig:
 
     # ── linked services ───────────────────────────────────────────────────────────────────────────────────────────
     def _read(self) -> Dict[str, Any]:
-        empty: Dict[str, Any] = {"schema": LINKED_SCHEMA, "services": [], "suite_env": {}}
+        empty: Dict[str, Any] = {"schema": LINKED_SCHEMA, "services": [], "suite_env": {}, "suite": {}}
         try:
             doc = json.loads(files.read_regular(self._path).decode("utf-8"))
         except FileNotFoundError:
@@ -373,8 +428,11 @@ class InstallationConfig:
         services = []
         for s in doc.get("services") or []:
             if isinstance(s, dict) and isinstance(s.get("id"), str) and _ID.match(s["id"]) and isinstance(s.get("url"), str):
-                services.append({"id": s["id"], "label": str(s.get("label") or s["id"])[:120], "url": s["url"][:300],
-                                 "source": s.get("source") if s.get("source") in _SOURCES else "person", "kind": str(s.get("kind") or "")[:40]})
+                row = {"id": s["id"], "label": str(s.get("label") or s["id"])[:120], "url": s["url"][:300],
+                       "source": s.get("source") if s.get("source") in _SOURCES else "person", "kind": str(s.get("kind") or "")[:40]}
+                if _health(s.get("health")):
+                    row["health"] = s["health"]
+                services.append(row)
         env = doc.get("suite_env") if isinstance(doc.get("suite_env"), dict) else {}
         kept = {"path": str(env.get("path") or ""), "written_at": env.get("written_at"), "targets": _targets(env)}
         for k in ("models_dir", "error", "removed", "failed_at"):
@@ -386,7 +444,7 @@ class InstallationConfig:
         if pending:
             kept["pending"] = pending
         return {"schema": LINKED_SCHEMA, "services": services[:MAX_LINKED],
-                "suite_env": kept if (kept["targets"] or kept.get("error") or pending) else {}}
+                "suite_env": kept if (kept["targets"] or kept.get("error") or pending) else {}, "suite": _kept_suite(doc.get("suite"))}
 
     def _write(self, doc: Dict[str, Any]) -> None:
         files.ensure_private_dir(self.state_dir)
@@ -395,7 +453,7 @@ class InstallationConfig:
     def linked_services(self) -> List[Dict[str, Any]]:
         return self._read()["services"]
 
-    def link(self, service_id: Any, url: Any, *, label: Any = "", source: str = "person", kind: str = "") -> Dict[str, Any]:
+    def link(self, service_id: Any, url: Any, *, label: Any = "", source: str = "person", kind: str = "", health: Any = "") -> Dict[str, Any]:
         sid = str(service_id or "")
         if not _ID.match(sid):
             raise ContextError("bad_id", "A service id is lower-case letters, digits, '.', '_' and '-' (at most 63).")
@@ -409,7 +467,9 @@ class InstallationConfig:
                 raise ContextError("too_many", f"At most {MAX_LINKED} linked services.")
             row = {"id": sid, "label": str(label or sid).strip()[:120] or sid, "url": clean, "source": source if source in _SOURCES else "person",
                    "kind": str(kind or "")[:40]}
-            self._write({"schema": LINKED_SCHEMA, "services": rows + [row], "suite_env": doc["suite_env"]})
+            if _health(health):
+                row["health"] = health
+            self._write({"schema": LINKED_SCHEMA, "services": rows + [row], "suite_env": doc["suite_env"], "suite": doc["suite"]})
         return row
 
     def unlink(self, service_id: Any) -> bool:
@@ -418,7 +478,7 @@ class InstallationConfig:
             rows = [s for s in doc["services"] if s["id"] != service_id]
             if doc.get("unreadable") or len(rows) == len(doc["services"]):
                 return False
-            self._write({"schema": LINKED_SCHEMA, "services": rows, "suite_env": doc["suite_env"]})
+            self._write({"schema": LINKED_SCHEMA, "services": rows, "suite_env": doc["suite_env"], "suite": doc["suite"]})
         return True
 
     # ── the model each role uses ──────────────────────────────────────────────────────────────────────────────────
@@ -646,7 +706,7 @@ class InstallationConfig:
 
     def _record(self, rec: Dict[str, Any], doc: Dict[str, Any]) -> None:
         if not doc.get("unreadable"):
-            self._write({"schema": LINKED_SCHEMA, "services": doc["services"], "suite_env": rec})
+            self._write({"schema": LINKED_SCHEMA, "services": doc["services"], "suite_env": rec, "suite": doc.get("suite") or {}})
 
     def _audit_failure(self, removed: bool, copies: int, pending: int = 0) -> None:
         try:
@@ -884,12 +944,20 @@ class InstallationConfig:
                         and any(_is_ref(v) for v in s["connection"]["fields"].values()) for s in doc["services"][:MAX_LINKED])
         keys = (_chosen_keys(doc, keys_text) if chosen else _keys_file(doc, p)) if uses_refs else None
         allowed = {str(h).strip().lower() for h in (allow_hosts if isinstance(allow_hosts, (list, tuple, set)) else ()) if isinstance(h, str)}
+        # the suite as this manifest describes it replaces the one an earlier manifest described: its services that this manifest no longer
+        # lists (a profile turned off, an old port) are unlinked; the services the person linked are kept
+        ids = {str(s.get("id") or "") for s in doc["services"][:MAX_LINKED] if isinstance(s, dict)}
+        with self._lock:
+            cur = self._read()
+            if not cur.get("unreadable"):
+                self._write({"schema": LINKED_SCHEMA, "services": [r for r in cur["services"] if r.get("source") != "manifest" or r["id"] in ids],
+                             "suite_env": cur["suite_env"], "suite": _suite_record(doc, self._clock())})
         for s in doc["services"][:MAX_LINKED]:
             if not isinstance(s, dict):
                 continue
             sid, label = str(s.get("id") or ""), str(s.get("label") or s.get("id") or "")
             try:
-                self.link(sid, s.get("url"), label=label, source="manifest", kind=str(s.get("kind") or ""))
+                self.link(sid, s.get("url"), label=label, source="manifest", kind=str(s.get("kind") or ""), health=s.get("health"))
                 linked.append(sid)
             except ContextError as e:
                 refused.append({"id": sid[:63], "words": e.message})
@@ -1021,7 +1089,7 @@ class InstallationConfig:
         return {"ok": True, "schema": SCHEMA, "credentials": eg.credentials_state(),
                 "models": {"state": eg.state(), "endpoints": endpoints, "serving": serving, "roles": roles, "role_models": role_models,
                            "problems": problems},
-                "connections": conns, "linked_services": doc["services"], "suite_env": doc.get("suite_env") or {},
+                "connections": conns, "linked_services": doc["services"], "suite_env": doc.get("suite_env") or {}, "suite": doc.get("suite") or {},
                 # a model address configured in this process's environment (the name only): it sends nothing unless authorized above
                 "environment": [n for n in (llm_env.BASE_URL,) if (os.environ.get(n) or "").strip()]}
 

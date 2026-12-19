@@ -88,10 +88,10 @@
     } catch (e) { return ""; }
   };
   legacyNote().then((n) => { if (n) say(out.textContent + n); });
-  // The flavour decides the Apps screen. The Mac App Store build ("mas") has no Docker and no Docker commands: its Apps
-  // screen is the connected-client view (status and links of apps that run elsewhere). Any other answer, or none, is the
-  // default build, where the Docker controls appear only when Docker is actually present. Both show the connections
-  // (business apps and suite services, through the sidecar's `config` command) and the Model view.
+  // The Apps screen is the same in every build: the suite's services as its imported manifest lists them (status and links),
+  // the command that starts the suite, its model.env, and the connections (through the sidecar's `config` command). Only the
+  // mechanics differ: the Mac App Store build ("mas") has no Docker commands and says the suite runs outside the app; the
+  // default build shows its Docker controls only when Docker is actually present.
   let isMas = false, hasDocker = false;
   // The Mac App Store build names itself as its App Store record does ("rAIls Apps", App Review Guideline 2.3.8) and shows
   // no candidate or Docker wording (2.2). The launcher sets the window title the same way (main.rs, STORE_WINDOW_TITLE).
@@ -109,7 +109,6 @@
   const flavourKnown = (async () => {
     try { isMas = (await invoke("flavour")) === "mas"; } catch (e) { isMas = false; }
     $("conn-manifest-default").hidden = isMas;           // the suite's default state folder is named in the full desktop build only
-    if (isMas) $("view-linked").append($("conn"));     // the one connections block lives in the view this build shows
     $("open-apps").hidden = false;                       // shown once the flavour (and so the Apps screen) is known
     if (!isMas) return;
     applyStoreText(); $("open-folders").hidden = false;
@@ -167,7 +166,6 @@
   };
 
   const showApps = () => {
-    if (isMas) { showLinked(); return; }
     disarmPurge(false);
     $("view-main").hidden = true;
     $("view-apps").hidden = false;
@@ -176,6 +174,7 @@
     loadConn();
   };
   const hideApps = () => {
+    disarmStep(false);
     clearConnFields();
     $("view-apps").hidden = true;
     $("view-main").hidden = false;
@@ -184,90 +183,8 @@
   $("open-apps").onclick = showApps;
   $("apps-back").onclick = hideApps;
 
-  // ── Apps, Mac App Store build: the connected-client view ───────────────────────────────
-  // linked_apps_list (ids, labels, addresses), linked_apps_status (each app's own GET /health, read by the launcher) and
-  // linked_app_open (the launcher opens the address in the browser) are the launcher's Rust commands. The page never
-  // contacts an app itself and never turns an address into a link; status texts are fixed sentences from the launcher.
+  // Status words of a suite service, from the launcher's probe (linked_urls_status): fixed sentences, shown as text.
   const STATES = ["up", "partial", "signin", "other", "error", "down", "unchecked"];
-  const linkedSetStatus = (t) => { $("linked-status").textContent = t; };
-  const linkedShowError = (message) => {
-    const box = $("linked-error");
-    box.textContent = message;
-    box.hidden = false;
-    linkedSetStatus("");
-  };
-  const linkedState = (id, st) => {
-    const span = $("linked-state-" + id);
-    if (!span) return;
-    const s = obj(st);
-    const state = STATES.includes(s.state) ? s.state : "unchecked";
-    span.className = "linked-state state-" + state;
-    span.textContent = str(s.text) || "Not checked.";
-  };
-  const checkLinked = async () => {
-    linkedSetStatus("Checking…");
-    $("linked-refresh").disabled = true;
-    try {
-      const res = obj(JSON.parse(await invoke("linked_apps_status")));
-      for (const id of Object.keys(res)) linkedState(id, res[id]);
-      linkedSetStatus("Checked.");
-    } catch (e) { linkedShowError("Could not check the apps: " + e); }
-    finally { $("linked-refresh").disabled = false; }
-  };
-  const loadLinked = async () => {
-    $("linked-error").hidden = true;
-    $("linked-list").replaceChildren();
-    linkedSetStatus("Loading apps…");
-    let rows;
-    try { rows = arr(JSON.parse(await invoke("linked_apps_list"))); }
-    catch (e) { linkedShowError("Could not load the apps list: " + e); return; }
-    for (const r of rows) {
-      const a = obj(r), id = str(a.id), label = str(a.label);
-      if (!/^[a-z-]{1,40}$/.test(id)) continue;
-      const input = el("input", { type: "url", id: "linked-url-" + id, maxlength: "300", autocomplete: "off", spellcheck: "false" });
-      input.value = str(a.url);
-      const save = el("button", { type: "button", text: "Save", "aria-label": "Save the address of " + label });
-      const open = el("button", { type: "button", text: "Open", "aria-label": "Open " + label + " in the browser" });
-      save.onclick = async () => {
-        $("linked-error").hidden = true;
-        save.disabled = true;
-        try {
-          input.value = await invoke("linked_apps_set_url", { id, url: input.value });
-          linkedSetStatus("Saved the address of " + label + ".");
-          await checkLinked();
-        } catch (e) { linkedShowError("Could not save the address: " + e); }
-        finally { save.disabled = false; }
-      };
-      input.onkeydown = (ev) => { if (ev.key === "Enter") save.onclick(); };
-      open.onclick = async () => {
-        $("linked-error").hidden = true;
-        try { await invoke("linked_app_open", { id }); linkedSetStatus("Opened " + label + " in your browser."); }
-        catch (e) { linkedShowError("Could not open it: " + e); }
-      };
-      $("linked-list").append(el("div", { class: "linked-row", role: "group", "aria-label": label },
-        el("label", { for: "linked-url-" + id, class: "linked-label", text: label }),
-        input,
-        el("span", { id: "linked-state-" + id, class: "linked-state state-unchecked", text: "Not checked yet." }),
-        save,
-        open));
-    }
-    linkedSetStatus("");
-    await checkLinked();
-  };
-  const showLinked = () => {
-    $("view-main").hidden = true;
-    $("view-linked").hidden = false;
-    $("linked-title").focus();
-    loadLinked().then(loadConn);
-  };
-  const hideLinked = () => {
-    clearConnFields();
-    $("view-linked").hidden = true;
-    $("view-main").hidden = false;
-    $("open-apps").focus();
-  };
-  $("linked-back").onclick = hideLinked;
-  $("linked-refresh").onclick = checkLinked;
 
   // ── Folders, Mac App Store build: the folders this sandboxed app may read ───────────────────
   // folders_choose shows the system's folder panel (the launcher keeps a bookmark and holds the access), folders_list returns
@@ -697,9 +614,30 @@
       ...buttons, result, form);
   };
 
-  // Suite services: the ones the configuration links (removable here), and in the default build also the launcher's own list of
-  // apps (linked_apps_list, fixed rows). Their status comes from the launcher (linked_urls_status), never from the page.
-  const renderServices = async (linked) => {
+  // Suite services: the ones the configuration lists, from the imported suite manifest (console, suites, cores) or linked by the
+  // person, the same in every build. There is no second list of apps or ports in the launcher. Each row's status comes from the
+  // launcher (linked_urls_status, at the health path the manifest names), never from the page; Open goes through the launcher.
+  const KIND_ORDER = ["console", "suite", "core"];
+  let serviceRows = [];
+  const probeServices = async () => {
+    const rows = serviceRows;
+    if (!rows.length) return;
+    $("suite-recheck").disabled = true;
+    for (const r of rows) { r.state.className = "linked-state state-unchecked"; r.state.textContent = "Checking…"; }
+    try {
+      const res = arr(JSON.parse(await invoke("linked_urls_status", { urls: rows.map((r) => r.url), health: rows.map((r) => r.health) })));
+      res.map(obj).forEach((st, i) => {
+        if (!rows[i]) return;
+        const s = STATES.includes(st.state) ? st.state : "unchecked";
+        rows[i].state.className = "linked-state state-" + s;
+        rows[i].state.textContent = str(st.text) || "Not checked.";
+      });
+    } catch (e) {
+      for (const r of rows) { r.state.className = "linked-state state-unchecked"; r.state.textContent = "Not checked."; }
+    } finally { $("suite-recheck").disabled = false; }
+  };
+  $("suite-recheck").onclick = probeServices;
+  const renderServices = (linked) => {
     const list = $("conn-services");
     list.replaceChildren();
     const rows = [];
@@ -708,56 +646,149 @@
       const id = str(l.id), url = str(l.url);
       if (!SERVICE_ID.test(id) || !url || seen.has(id)) continue;
       seen.add(id);
-      rows.push({ id, label: str(l.label) || id, url, own: true });
+      const kind = str(l.kind);
+      rows.push({ id, label: str(l.label) || id, url, health: /^\/[A-Za-z0-9._~\/-]{0,63}$/.test(str(l.health)) ? str(l.health) : "",
+                  rank: KIND_ORDER.includes(kind) ? KIND_ORDER.indexOf(kind) : KIND_ORDER.length });
     }
-    if (!isMas) {
-      try {
-        for (const a of arr(JSON.parse(await invoke("linked_apps_list"))).map(obj)) {
-          const id = str(a.id), url = str(a.url);
-          if (!/^[a-z-]{1,40}$/.test(id) || !url || seen.has(id)) continue;
-          seen.add(id);
-          rows.push({ id, label: str(a.label) || id, url, own: false });
-        }
-      } catch (e) { /* the fixed list is optional here */ }
-    }
-    const states = [];
-    for (const r of rows.slice(0, 24)) {
-      const state = el("span", { class: "linked-state state-unchecked", text: "Not checked yet." });
-      states.push(state);
+    rows.sort((a, b) => a.rank - b.rank);
+    serviceRows = rows.slice(0, 24);
+    for (const r of serviceRows) {
+      r.state = el("span", { class: "linked-state state-unchecked", text: "Not checked yet." });
       const open = el("button", { type: "button", text: "Open", "aria-label": "Open " + r.label + " in the browser" });
       open.onclick = async () => {
         $("conn-error").hidden = true;
         try {
-          await (r.own ? invoke("linked_url_open", { url: r.url }) : invoke("linked_app_open", { id: r.id }));
+          await invoke("linked_url_open", { url: r.url });
           connSetStatus("Opened " + r.label + " in your browser.");
         } catch (e) { connShowError("Could not open it: " + e); }
       };
-      const kids = [el("span", { class: "conn-name", text: r.label }), el("span", { class: "conn-url mono", text: r.url }), state, open];
-      if (r.own) {
-        const unlink = el("button", { type: "button", text: "Remove", "aria-label": "Remove the link to " + r.label });
-        unlink.onclick = async () => {
-          $("conn-error").hidden = true;
-          unlink.disabled = true;
-          try {
-            renderConn(await connCall("unlink", { id: r.id }));
-            connSetStatus("Removed the link to " + r.label + ".");
-            $("conn-link-id").focus();
-          } catch (e) { connFail("Could not remove it: ")(e); unlink.disabled = false; }
-        };
-        kids.push(unlink);
-      }
-      list.append(el("div", { class: "conn-row", role: "group", "aria-label": r.label }, ...kids));
+      const unlink = el("button", { type: "button", text: "Remove", "aria-label": "Remove the link to " + r.label });
+      unlink.onclick = async () => {
+        $("conn-error").hidden = true;
+        unlink.disabled = true;
+        try {
+          renderConn(await connCall("unlink", { id: r.id }));
+          connSetStatus("Removed the link to " + r.label + ".");
+          $("conn-link-id").focus();
+        } catch (e) { connFail("Could not remove it: ")(e); unlink.disabled = false; }
+      };
+      list.append(el("div", { class: "conn-row", role: "group", "aria-label": r.label },
+        el("span", { class: "conn-name", text: r.label }), el("span", { class: "conn-url mono", text: r.url }), r.state, open, unlink));
     }
-    if (!rows.length) { list.append(el("p", { class: "note", text: "No suite service is linked yet. Link one below, or import a suite manifest." })); return; }
+    $("suite-recheck").hidden = !serviceRows.length;
+    if (!serviceRows.length) { list.append(el("p", { class: "note", text: "No suite service is listed yet. Import the suite's connections below, or link a service." })); return; }
+    probeServices();
+  };
+
+  // How the suite is started: the same words in every build, with the command; this app never runs it (it is long, needs Docker
+  // and a terminal, and writes the suite's keys). The folder is the one the imported manifest names, shown as text.
+  const shellQuote = (p) => "'" + p.replace(/'/g, "'\\''") + "'";
+  const renderSuite = (suite) => {
+    const s = obj(suite);
+    const folder = str(s.folder);
+    const project = str(s.compose_project);
+    const where = isMas
+      ? "The suite runs outside this app, on this Mac or another computer, and is started there. "
+      : "This app does not start or stop the suite: you start it in Terminal, in the suite's folder. ";
+    $("suite-how").textContent = folder
+      ? where + "Its manifest" + (project ? " (" + project + ")" : "") + " says it was started in " + folder +
+        ". There, ./suite.sh up starts it or applies a change, ./suite.sh status shows each service, ./suite.sh down stops it. " +
+        "After an up that changes the services, import its connections again."
+      : where + "No suite is imported yet. In the deploy/apps folder of the agentic-os source, ./suite.sh up starts the community suite " +
+        "and prints the folder of its connection manifest; then import its connections below.";
+    $("suite-cmd").textContent = (folder ? "cd " + shellQuote(folder) : "cd deploy/apps") + "\n./suite.sh up\n./suite.sh status";
+  };
+
+  // The suite's model.env: the copies this app keeps up to date, and the ones it could not remove (they may still hold a key).
+  // Forget (DELETE /api/installation-config/suite-env in the browser; `suite_env_forget` here) needs two deliberate presses, like
+  // "Remove container data"; stopping the tracking of copies that could not be removed is a separate control that first says
+  // where a key may remain and sends drop_pending only on its own second press. The answer's words are shown as they are.
+  const STEP_ARM_MS = 8000, STEP_CONFIRM_DELAY_MS = 800;
+  let step = null;
+  const disarmStep = (announce) => {
+    if (!step) return;
+    const st = step;
+    step = null;
+    clearTimeout(st.timer);
+    clearTimeout(st.readyTimer);
+    st.btn.textContent = st.label;
+    st.btn.classList.remove("armed");
+    st.btn.removeAttribute("aria-disabled");
+    if (announce) $("suite-env-msg").textContent = st.cancelled;
+  };
+  const armStep = (btn, cfg) => {
+    disarmStep(false);
+    const st = { btn, label: cfg.label, cancelled: cfg.cancelled, ready: false, run: cfg.run };
+    step = st;
+    btn.textContent = "Armed: confirm available in a moment";
+    btn.classList.add("armed");
+    btn.setAttribute("aria-disabled", "true");
+    $("suite-env-msg").textContent = cfg.explain + " Confirm becomes available in a moment. It cancels itself 8 seconds after the first press.";
+    st.readyTimer = setTimeout(() => {
+      st.ready = true;
+      btn.textContent = cfg.confirm;
+      btn.removeAttribute("aria-disabled");
+      $("suite-env-msg").textContent = cfg.explain + " Press the button again to confirm. It cancels itself 8 seconds after the first press.";
+    }, STEP_CONFIRM_DELAY_MS);
+    st.timer = setTimeout(() => disarmStep(true), STEP_ARM_MS);
+  };
+  const stepButton = (btn, cfg) => {
+    btn.onclick = async () => {
+      if (!step || step.btn !== btn) { armStep(btn, cfg()); return; }
+      if (!step.ready) return;             // inside the delay: the early activation is ignored and the button stays armed
+      const go = step.run;
+      disarmStep(false);
+      await go();
+    };
+    btn.onblur = () => { if (step && step.btn === btn) disarmStep(true); };
+  };
+  document.addEventListener("click", (ev) => { if (step && ev.target !== step.btn) disarmStep(true); }, true);
+  document.addEventListener("keydown", (ev) => {
+    if (!step) return;
+    if (ev.key === "Escape") { disarmStep(true); ev.stopPropagation(); }      // Escape cancels the armed control; a second one leaves the view
+    else if (ev.repeat && ev.target === step.btn && (ev.key === "Enter" || ev.key === " ")) ev.preventDefault();
+  }, true);
+  let envPending = [];
+  const forgetEnv = async (dropPending) => {
+    const btn = dropPending ? $("suite-env-drop") : $("suite-env-forget");
+    btn.disabled = true;
+    $("conn-error").hidden = true;
     try {
-      const res = arr(JSON.parse(await invoke("linked_urls_status", { urls: rows.slice(0, 24).map((r) => r.url) })));
-      res.map(obj).forEach((st, i) => {
-        if (!states[i]) return;
-        const s = STATES.includes(st.state) ? st.state : "unchecked";
-        states[i].className = "linked-state state-" + s;
-        states[i].textContent = str(st.text) || "Not checked.";
-      });
-    } catch (e) { /* the rows stay "Not checked yet." */ }
+      const res = await connCall("suite_env_forget", dropPending ? { drop_pending: true } : {});
+      renderConn(res);
+      $("suite-env-msg").textContent = str(obj(res.forgotten).words) || "Done.";
+    } catch (e) { connFail("Not forgotten: ")(e); }
+    finally { btn.disabled = false; }
+  };
+  stepButton($("suite-env-forget"), () => ({
+    label: "Forget the suite's model.env", confirm: "Press again to confirm: forget the suite's model.env",
+    cancelled: "Cancelled. Nothing was changed.",
+    explain: "Not done yet. Forgetting stops writing the suite's model.env and deletes the copies this app can reach; the suite then uses its default model.",
+    run: () => forgetEnv(false),
+  }));
+  stepButton($("suite-env-drop"), () => ({
+    label: "Stop tracking the copies not removed", confirm: "Press again to confirm: stop tracking them",
+    cancelled: "Cancelled. The app still tracks them and removes them when it can.",
+    explain: "Not done yet. A copy of model.env holding a key may remain at: " + envPending.join(", ") +
+      ". If you stop tracking these copies, this app no longer tries to remove them; delete them yourself if they still exist.",
+    run: () => forgetEnv(true),
+  }));
+  const renderSuiteEnv = (env) => {
+    const e = obj(env);
+    const targets = arr(e.targets).map(str).filter(Boolean);
+    const pending = arr(e.pending).map(obj).filter((p) => str(p.path));
+    envPending = pending.map((p) => str(p.path));
+    const err = str(e.error);
+    disarmStep(false);
+    $("suite-env").hidden = !targets.length && !pending.length && !err;
+    $("suite-env-text").textContent = (targets.length
+      ? "This app keeps the suite's model.env up to date at: " + targets.join(", ") + "."
+      : "This app no longer writes the suite's model.env.") + (err ? " " + err : "");
+    const list = $("suite-env-list");
+    list.replaceChildren();
+    for (const p of pending) list.append(el("li", { text: str(p.path) + ": " + str(p.why) }));
+    $("suite-env-forget").hidden = !targets.length;
+    $("suite-env-drop").hidden = !pending.length;
   };
 
   const renderConn = (res) => {
@@ -770,7 +801,9 @@
       .filter((r) => PROVIDER.test(str(r.provider)));
     for (const r of rows) list.append(connAppRow(r));
     if (!rows.length) list.append(el("p", { class: "note", text: "No business app can be connected from this window in this version." }));
+    renderSuite(res.suite);
     renderServices(res.linked_services);
+    renderSuiteEnv(res.suite_env);
   };
   const loadConn = async () => {
     $("conn-error").hidden = true;
@@ -1282,7 +1315,6 @@
     if (!$("viewer").hidden) closeViewer();
     else if (!$("view-about").hidden) hideAbout();
     else if (!$("view-apps").hidden) hideApps();
-    else if (!$("view-linked").hidden) hideLinked();
     else if (!$("view-folders").hidden) hideFolders();
     else if (!$("view-model").hidden) hideModel();
     else if (!$("view-agents").hidden) hideAgents();

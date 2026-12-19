@@ -158,8 +158,14 @@ mode 0700.
 
 Notes on the fields:
 
-- `id`, `label`, `url`, `kind` and `connection` are what the importer uses. `id` matches `^[a-z0-9][a-z0-9._-]{0,62}$`.
-  `kind` is `core`, `suite` or `console`.
+- `id`, `label`, `url`, `kind`, `health` and `connection` are what the importer uses. `id` matches `^[a-z0-9][a-z0-9._-]{0,62}$`.
+  `kind` is `core`, `suite` or `console`. `health` is kept only when it is a plain path (letters, digits, `/-._~`, no `..` or
+  `//`); the launcher's Apps view reads each service's status at `<url><health>`, `/health` when there is none.
+- The launcher's Apps view lists the services of the last imported manifest, so it has no list of ports of its own. A new
+  import replaces the services an earlier manifest linked (a profile turned off, a changed port); services you linked by
+  hand stay. `compose_file`'s folder, `env_dir`, `compose_project`, `profiles` and `generated_at` are kept as text, so the
+  view can show where the suite was started and its command (`./suite.sh up`, `./suite.sh status`). The app never opens,
+  runs or trusts them.
 - `url` is the address on the host. Ports are published on 127.0.0.1 unless `AOS_BIND_ADDR` says otherwise.
   `internal_url` is the address on the compose network, for a container of the same project.
 - `connection.provider` is a provider of the desktop app's connections: `twenty`, `erpnext`, `chatwoot`, `lago`,

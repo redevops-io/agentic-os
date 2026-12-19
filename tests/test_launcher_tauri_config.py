@@ -58,7 +58,8 @@ def test_every_command_the_ui_invokes_is_registered_in_the_rust_handler():
     html = "\n".join(p.read_text(encoding="utf-8") for p in _ui_sources())
     used = set(re.findall(r'(?:invoke|run)\(\s*"([a-z_]+)"', html))
     assert {"device_report", "start_native", "stop_native", "docker_available", "about_info", "about_text", "flavour"} <= used
-    assert {"linked_apps_list", "linked_apps_set_url", "linked_apps_status", "linked_app_open"} <= used
+    # B-M4: the Apps view has no fixed list of apps or ports of its own; its rows are the configuration's (the imported manifest)
+    assert not used & {"linked_apps_list", "linked_apps_set_url", "linked_apps_status", "linked_app_open"}
     assert {"folders_list", "folders_choose", "folders_remove"} <= used
     assert {"model_status", "model_detect", "model_list", "model_use_local", "model_set_remote", "model_test", "model_remove"} <= used
     assert {"config_action", "linked_urls_status", "linked_url_open"} <= used
@@ -255,8 +256,7 @@ def test_every_item_that_drives_docker_or_compose_is_compiled_out_of_the_mas_fla
     for name in ("open_with_launch_services", "folders_list", "folders_choose", "folders_remove", "notify_sidecar_of_folders", "store_identity"):
         assert re.search(rf'#\[cfg\(feature = "mas"\)\]\n(?:#\[tauri::command\]\n)?(?:async )?fn {name}\b', rs), name
     # ... and the views a person configures the installation with are the same in both flavours: never gated
-    for name in ("linked_apps_list", "linked_apps_set_url", "linked_apps_status", "linked_urls_status", "linked_app_open", "linked_url_open",
-                 "linked_apps_dir", "credentials_master_key", "run_sidecar_command", "sidecar_action", "model_action", "model_status",
+    for name in ("linked_urls_status", "linked_url_open", "credentials_master_key", "run_sidecar_command", "sidecar_action", "model_action", "model_status",
                  "model_detect", "model_list", "model_use_local", "model_set_remote", "model_test", "model_remove", "config_action"):
         m = re.search(rf'\n((?:#\[[^\n]*\]\n)*)(?:async )?fn {name}\b', rs)
         assert m and "feature" not in m.group(1), name

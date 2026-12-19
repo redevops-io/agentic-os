@@ -1,66 +1,30 @@
-// The connected-client part of the Apps view, in every build.
+// The Apps view's status and links, in every build: the services of the suite the person imported (its connection manifest,
+// deploy/apps/MANIFEST.md) or linked by hand, as the per-installation configuration lists them (src/config_cmd.rs, the
+// sidecar's `config` command). There is no second list of apps or ports here: the suite's manifest is the source, written
+// by ./suite.sh from deploy/apps/compose.yml. Neither build starts or stops the suite; the view shows its command.
 //
-// The sandboxed Store build cannot run Docker, so it never starts or stops the business apps; the default build starts
-// them with Docker when Docker is there, and connects to them wherever they run otherwise. Both show the apps
-// wherever they already run (started from the DMG build or Docker on this Mac, or a hosted deployment): one row per
-// app, with an address the user can change, a status read from the app's own `GET <address>/health` and a button that
-// opens the address in the browser.
-//
-// `/health` is the existing liveness endpoint of every agent (apps/_route_table.py: PUBLIC, "liveness only: {status,
-// a connectivity boolean per backend}, no business data"; app_kit/suite_server.py; deploy/apps/README.md "Verify"), and
-// the console answers it too. Nothing new is added to any app. The probe sends no credential and no cookie, follows no
-// redirect (plain http or https), answers no authentication challenge other than the server's certificate, reads at
-// most MAX_BODY bytes, and shows only a fixed sentence (never text from the answer). Host name resolution is inside the
-// per-app budget.
+// Each row's status is read from the service's own health path as its manifest names it (`/health` for a domain suite,
+// `/healthz` for the Projects console, the core's own for a core; `/health` when none is named). The probe sends no
+// credential and no cookie, follows no redirect (plain http or https), answers no authentication challenge other than the
+// server's certificate, reads at most MAX_BODY bytes, and shows only a fixed sentence (never text from the answer). Host
+// name resolution is inside the per-row budget.
 //
 // Plain http is accepted only for this Mac and for private network addresses (`plain_http_allowed`); anything else must
-// use https. A row that still has its default (loopback) address is not confirmed to be the app: any local process can
-// listen on that port. Its answer is shown as "not confirmed" until the user saves an address for the row (Save, also on
-// the default), and never as a plain "Running." (security review of #1146, L-2).
-//
-// The default addresses are the ports deploy/apps/compose.yml and its README use (console 8080, agents 8220-8232). The
-// compose file publishes only the console's port on the host; an agent row answers once its port is published or the
-// row points at where the agent is reachable (README "Verify" loop).
+// use https.
 //
 // Compiled in both flavours. The https probe uses NSURLSession on macOS (both flavours); elsewhere an https address is shown
 // as not checked.
 
-use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
-use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// One app of the view: a stable id, a label, and the address used until the user sets another.
-#[derive(serde::Serialize)]
-pub struct LinkedApp {
-    pub id: &'static str,
-    pub label: &'static str,
-    pub default_url: &'static str,
-}
-
-pub const LINKED_APPS: &[LinkedApp] = &[
-    LinkedApp { id: "console", label: "Operating console — a tile per business system", default_url: "http://127.0.0.1:8080" },
-    LinkedApp { id: "revenue", label: "Revenue — prospecting + next-best-action over Twenty CRM", default_url: "http://127.0.0.1:8220" },
-    LinkedApp { id: "intelligence", label: "Intelligence — growth + BI + market-radar over Metabase", default_url: "http://127.0.0.1:8221" },
-    LinkedApp { id: "content", label: "Content — content engine over Postiz", default_url: "http://127.0.0.1:8222" },
-    LinkedApp { id: "finance", label: "Finance — billing + books financial-ops loop", default_url: "http://127.0.0.1:8231" },
-    LinkedApp { id: "customer-success", label: "Customer Success — support + guide + lifecycle missions", default_url: "http://127.0.0.1:8232" },
-    LinkedApp { id: "security-compliance", label: "Security & Compliance — multi-representation KYC + controls", default_url: "http://127.0.0.1:8230" },
-];
-
-/// The file in the app's config directory (inside the container in the sandbox) that keeps the user's addresses.
-pub const CONFIG_FILE: &str = "linked-apps.json";
 /// Longest address accepted.
 pub const MAX_URL: usize = 300;
-/// Per-app budget of one status probe (connect + request + answer).
+/// Per-row budget of one status probe (connect + request + answer).
 pub const PROBE_BUDGET: Duration = Duration::from_secs(3);
 /// The most of an answer that is read.
 const MAX_BODY: usize = 16 * 1024;
-
-pub fn find(id: &str) -> Option<&'static LinkedApp> {
-    LINKED_APPS.iter().find(|a| a.id == id)
-}
 
 /// A parsed address: scheme, host (IPv6 without brackets), port, path without a trailing slash.
 #[derive(Debug, PartialEq, Eq)]
@@ -175,100 +139,6 @@ pub fn parse(input: &str) -> Result<Address, &'static str> {
     Ok(Address { https, host, port, path })
 }
 
-/// The user's addresses, by app id. A missing or unreadable file means "all defaults"; unknown ids and addresses that no
-/// longer parse are dropped.
-pub fn load(dir: &Path) -> BTreeMap<String, String> {
-    let Ok(text) = std::fs::read_to_string(dir.join(CONFIG_FILE)) else { return BTreeMap::new() };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return BTreeMap::new() };
-    let mut out = BTreeMap::new();
-    if let Some(urls) = v.get("urls").and_then(|u| u.as_object()) {
-        for (id, url) in urls {
-            if let (Some(app), Some(url)) = (find(id), url.as_str()) {
-                if let Ok(a) = parse(url) {
-                    out.insert(app.id.to_string(), a.url());
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Create `path`, which must not exist yet (O_CREAT|O_EXCL: a file or a symlink already there is refused, never
-/// followed), mode 0600 from the start on Unix; write `bytes` and flush them to disk. On a failure after the create, the
-/// new file is removed.
-fn write_new_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    let mut f = opts.open(path)?;
-    let written = f.write_all(bytes).and_then(|()| f.sync_all());
-    if written.is_err() {
-        drop(f);
-        let _ = std::fs::remove_file(path);
-    }
-    written
-}
-
-/// Write the addresses: a new private file under a random name in the same directory (`write_new_private`), then an
-/// atomic rename over CONFIG_FILE.
-fn save(dir: &Path, urls: &BTreeMap<String, String>) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let text = serde_json::to_string_pretty(&serde_json::json!({ "v": 1, "urls": urls })).map_err(std::io::Error::other)?;
-    let mut r = [0u8; 12];
-    getrandom::fill(&mut r).map_err(|_| std::io::Error::other("no system randomness"))?;
-    let unique: String = r.iter().map(|b| format!("{b:02x}")).collect();
-    let tmp = dir.join(format!(".{CONFIG_FILE}.{unique}.tmp"));
-    write_new_private(&tmp, (text + "\n").as_bytes())?;
-    let renamed = std::fs::rename(&tmp, dir.join(CONFIG_FILE));
-    if renamed.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    renamed
-}
-
-/// The address in effect for `app`: the user's, or the default.
-pub fn effective_url(dir: &Path, app: &LinkedApp) -> String {
-    load(dir).remove(app.id).unwrap_or_else(|| app.default_url.to_string())
-}
-
-/// What the view lists: id, label, the address in effect and the default.
-pub fn list_json(dir: &Path) -> String {
-    let saved = load(dir);
-    let rows: Vec<serde_json::Value> = LINKED_APPS
-        .iter()
-        .map(|a| {
-            serde_json::json!({
-                "id": a.id,
-                "label": a.label,
-                "url": saved.get(a.id).cloned().unwrap_or_else(|| a.default_url.to_string()),
-                "default_url": a.default_url,
-            })
-        })
-        .collect();
-    serde_json::Value::Array(rows).to_string()
-}
-
-/// Set (or, with an empty address, reset to the default) the address of `id`. Returns the address now in effect. A saved
-/// address, the default included, is one the user has confirmed for the row (see `row_status`); an empty one removes it.
-pub fn set_url(dir: &Path, id: &str, url: &str) -> Result<String, String> {
-    let app = find(id).ok_or_else(|| "Not an app of this list.".to_string())?;
-    let mut urls = load(dir);
-    let effective = if url.trim().is_empty() {
-        urls.remove(app.id);
-        app.default_url.to_string()
-    } else {
-        let a = parse(url).map_err(str::to_string)?.url();
-        urls.insert(app.id.to_string(), a.clone());
-        a
-    };
-    save(dir, &urls).map_err(|e| format!("Could not save the address ({}).", e.kind()))?;
-    Ok(effective)
-}
-
 // ---- status -----------------------------------------------------------------------------------------------------
 
 /// The result of one probe, as the view shows it: a fixed state word and a fixed sentence.
@@ -282,7 +152,7 @@ fn status(state: &'static str, text: impl Into<String>) -> Status {
     Status { state, text: text.into() }
 }
 
-/// Classify an answer of `GET <address>/health`. Only the status code and three well-known JSON fields are read
+/// Classify an answer of `GET <address><health path>`. Only the status code and three well-known JSON fields are read
 /// (`connected`, `ok`, `status`); nothing of the answer is shown verbatim.
 pub fn classify(code: u16, body: &[u8]) -> Status {
     match code {
@@ -301,19 +171,6 @@ pub fn classify(code: u16, body: &[u8]) -> Status {
         401 | 403 => status("signin", format!("Answers, and asks for a sign-in (HTTP {code}). Open it to sign in.")),
         300..=399 => status("other", format!("Redirects elsewhere (HTTP {code}); the check does not follow it. Open it to see where it leads.")),
         _ => status("error", format!("Answers with an error (HTTP {code}).")),
-    }
-}
-
-/// The status of a row whose address is still the default, which the user has not confirmed: any local process can listen
-/// on a default loopback port, so an answer there is not shown as this app running, and a sign-in there is not
-/// encouraged (security review of #1146, L-2). Errors and "not reachable" are shown as they are.
-pub fn unconfirmed_default(s: Status) -> Status {
-    const CONFIRM: &str = "Press Save to confirm the address.";
-    match s.state {
-        "up" | "partial" => status("partial", format!("Something answers at the default address, but it is not confirmed to be this app. {CONFIRM}")),
-        "signin" => status("signin", format!("Something at the default address asks for a sign-in, but it is not confirmed to be this app. {CONFIRM}")),
-        "other" => status("other", format!("Something at the default address redirects elsewhere; it is not confirmed to be this app. {CONFIRM}")),
-        _ => s,
     }
 }
 
@@ -437,14 +294,22 @@ pub fn http_get(addr: &Address, path: &str, budget: Duration) -> Result<(u16, Ve
     Ok((code, if chunked { dechunk(body) } else { body.to_vec() }))
 }
 
-/// Probe `<address>/health`. Plain http goes over a socket of this process; https goes through the system's URL loading
+/// The health path a row is probed at: the one its manifest names, if it is a plain path (`/` and letters, digits, `-._~`,
+/// at most 64 characters, no `..` or `//`), else `/health`.
+pub fn health_path(h: &str) -> &str {
+    let ok = h.starts_with('/') && h.len() <= 64 && !h.contains("..") && !h.contains("//") && h.chars().all(|c| c.is_ascii_alphanumeric() || "-._~/".contains(c));
+    if ok { h } else { "/health" }
+}
+
+/// Probe `<address><health>`. Plain http goes over a socket of this process; https goes through the system's URL loading
 /// (NSURLSession, ephemeral: no cookie, no cache) on macOS, in both flavours. Without it an https address is not checked.
-pub fn probe(url: &str, budget: Duration) -> Status {
+pub fn probe(url: &str, health: &str, budget: Duration) -> Status {
     let addr = match parse(url) {
         Ok(a) => a,
         Err(_) => return status("error", "The address is not valid."),
     };
-    let path = format!("{}/health", addr.path);
+    let health = health_path(health);
+    let path = format!("{}{health}", addr.path);
     if !addr.https {
         return match http_get(&addr, &path, budget) {
             Ok((code, body)) => classify(code, &body),
@@ -454,7 +319,7 @@ pub fn probe(url: &str, budget: Duration) -> Status {
     }
     #[cfg(target_os = "macos")]
     {
-        match macos::https_get(&format!("{}/health", addr.url()), budget) {
+        match macos::https_get(&format!("{}{health}", addr.url()), budget) {
             Ok((code, body)) => classify(code, &body),
             Err(s) => s,
         }
@@ -465,52 +330,25 @@ pub fn probe(url: &str, budget: Duration) -> Status {
     }
 }
 
-/// The status of one row: the probe of `url`, shown as not confirmed (`unconfirmed_default`) unless the user saved the
-/// row's address.
-pub fn row_status(url: &str, confirmed: bool, budget: Duration) -> Status {
-    let s = probe(url, budget);
-    if confirmed { s } else { unconfirmed_default(s) }
-}
-
-/// Probe every app of the list at once (each bounded by PROBE_BUDGET). JSON: `{ "<id>": {"state", "text"}, ... }`.
-pub fn status_json(dir: &Path) -> String {
-    let saved = load(dir);
-    let rows: Vec<(&'static str, String, bool)> = LINKED_APPS
-        .iter()
-        .map(|a| match saved.get(a.id) {
-            Some(url) => (a.id, url.clone(), true),
-            None => (a.id, a.default_url.to_string(), false),
-        })
-        .collect();
-    let results: Vec<(&'static str, Status)> = std::thread::scope(|sc| {
-        let handles: Vec<_> =
-            rows.iter().map(|(id, url, confirmed)| (*id, sc.spawn(move || row_status(url, *confirmed, PROBE_BUDGET)))).collect();
-        handles
-            .into_iter()
-            .map(|(id, h)| (id, h.join().unwrap_or_else(|_| status("error", "The check failed."))))
-            .collect()
-    });
-    let map: serde_json::Map<String, serde_json::Value> =
-        results.into_iter().map(|(id, s)| (id.to_string(), serde_json::to_value(s).unwrap_or_default())).collect();
-    serde_json::Value::Object(map).to_string()
-}
-
 /// The most addresses one `urls_status_json` call probes (the linked suite services the sidecar's configuration reports).
 pub const MAX_PROBED_URLS: usize = 24;
 
-/// Probe the addresses the page passes: the linked suite services of the per-installation configuration (named by the person
-/// or by the suite's own manifest, so each is shown as confirmed). Each address is parsed again here; an invalid one is
-/// reported as such and never contacted. JSON: `[{"url", "state", "text"}, ...]` in the given order.
-pub fn urls_status_json(urls: &[String]) -> Result<String, String> {
-    if urls.len() > MAX_PROBED_URLS {
+/// Probe the addresses the page passes: the linked suite services of the per-installation configuration (named by the
+/// suite's own manifest or by the person), each at its health path (`health[i]`, see `health_path`; `/health` when absent).
+/// Each address is parsed again here; an invalid one is reported as such and never contacted. JSON:
+/// `[{"url", "state", "text"}, ...]` in the given order.
+pub fn urls_status_json(urls: &[String], health: &[String]) -> Result<String, String> {
+    if urls.len() > MAX_PROBED_URLS || health.len() > MAX_PROBED_URLS {
         return Err("Too many addresses to check at once.".to_string());
     }
     let results: Vec<Status> = std::thread::scope(|sc| {
         let handles: Vec<_> = urls
             .iter()
-            .map(|u| {
+            .enumerate()
+            .map(|(i, u)| {
+                let h = health.get(i).map(String::as_str).unwrap_or("/health");
                 sc.spawn(move || match parse(u) {
-                    Ok(a) => row_status(&a.url(), true, PROBE_BUDGET),
+                    Ok(a) => probe(&a.url(), h, PROBE_BUDGET),
                     Err(_) => status("error", "The address is not valid."),
                 })
             })
@@ -809,24 +647,6 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
 
-    fn tmp_dir(tag: &str) -> std::path::PathBuf {
-        let mut r = [0u8; 6];
-        getrandom::fill(&mut r).unwrap();
-        let n: String = r.iter().map(|b| format!("{b:02x}")).collect();
-        std::env::temp_dir().join(format!("rdo-linked-test-{tag}-{n}"))
-    }
-
-    #[test]
-    fn the_list_is_the_console_and_the_six_domain_agents_on_their_documented_ports() {
-        let ids: Vec<&str> = LINKED_APPS.iter().map(|a| a.id).collect();
-        assert_eq!(ids, ["console", "revenue", "intelligence", "content", "finance", "customer-success", "security-compliance"]);
-        let ports: Vec<u16> = LINKED_APPS.iter().map(|a| parse(a.default_url).unwrap().port).collect();
-        assert_eq!(ports, [8080, 8220, 8221, 8222, 8231, 8232, 8230]);
-        for a in LINKED_APPS {
-            assert_eq!(parse(a.default_url).unwrap().url(), a.default_url, "defaults are already normalised");
-        }
-    }
-
     #[test]
     fn addresses_are_normalised_and_anything_else_is_refused() {
         let a = parse("  HTTPS://Apps.Example.Invalid/Revenue/ ").unwrap();
@@ -859,36 +679,6 @@ mod tests {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
         assert!(parse(&format!("http://example.invalid/{}", "a".repeat(300))).is_err(), "too long");
-    }
-
-    #[test]
-    fn addresses_are_saved_privately_reset_by_an_empty_value_and_bad_entries_are_ignored() {
-        let dir = tmp_dir("cfg");
-        assert!(load(&dir).is_empty(), "no file: all defaults");
-        assert_eq!(set_url(&dir, "revenue", "https://apps.example.invalid/revenue/").unwrap(), "https://apps.example.invalid/revenue");
-        assert_eq!(effective_url(&dir, find("revenue").unwrap()), "https://apps.example.invalid/revenue");
-        assert_eq!(effective_url(&dir, find("finance").unwrap()), "http://127.0.0.1:8231");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(dir.join(CONFIG_FILE)).unwrap().permissions().mode() & 0o777, 0o600);
-        }
-        assert!(set_url(&dir, "revenue", "http://user:pw@192.0.2.1").is_err());
-        assert!(set_url(&dir, "not-an-app", "http://192.0.2.1").is_err());
-        let rows: serde_json::Value = serde_json::from_str(&list_json(&dir)).unwrap();
-        assert_eq!(rows[1]["url"], "https://apps.example.invalid/revenue");
-        assert_eq!(rows[1]["default_url"], "http://127.0.0.1:8220");
-        assert_eq!(set_url(&dir, "revenue", "  ").unwrap(), "http://127.0.0.1:8220", "empty resets");
-        assert!(load(&dir).is_empty());
-
-        // a hand-edited file with an unknown id and an address that does not parse: both dropped
-        std::fs::write(dir.join(CONFIG_FILE), r#"{"v":1,"urls":{"evil":"http://192.0.2.1","content":"javascript:x","finance":"https://192.0.2.7:9"}}"#).unwrap();
-        let m = load(&dir);
-        assert_eq!(m.len(), 1);
-        assert_eq!(m["finance"], "https://192.0.2.7:9");
-        std::fs::write(dir.join(CONFIG_FILE), "not json").unwrap();
-        assert!(load(&dir).is_empty());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -929,7 +719,7 @@ mod tests {
     #[test]
     fn the_probe_gets_health_under_the_base_path_without_any_credential() {
         let (port, h) = serve_once("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 39\r\n\r\n{\"status\":\"ok\",\"connected\":false,\"x\":1}");
-        let s = probe(&format!("http://127.0.0.1:{port}/sub/"), Duration::from_secs(3));
+        let s = probe(&format!("http://127.0.0.1:{port}/sub/"), "", Duration::from_secs(3));
         let req = h.join().unwrap();
         assert!(req.starts_with("GET /sub/health HTTP/1.1\r\n"), "{req}");
         assert!(req.contains(&format!("\r\nHost: 127.0.0.1:{port}\r\n")), "{req}");
@@ -941,10 +731,10 @@ mod tests {
     #[test]
     fn a_chunked_answer_is_decoded_and_a_non_http_peer_is_named() {
         let (port, h) = serve_once("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nb\r\n{\"ok\":false\r\n1\r\n}\r\n0\r\n\r\n");
-        assert_eq!(probe(&format!("http://127.0.0.1:{port}"), Duration::from_secs(3)).state, "partial");
+        assert_eq!(probe(&format!("http://127.0.0.1:{port}"), "/health", Duration::from_secs(3)).state, "partial");
         h.join().unwrap();
         let (port, h) = serve_once("SSH-2.0-OpenSSH_9.9\r\n\r\n");
-        let s = probe(&format!("http://127.0.0.1:{port}"), Duration::from_secs(3));
+        let s = probe(&format!("http://127.0.0.1:{port}"), "/health", Duration::from_secs(3));
         h.join().unwrap();
         assert_eq!((s.state, s.text.as_str()), ("error", "Something answers there, but not over HTTP."));
     }
@@ -952,7 +742,7 @@ mod tests {
     #[test]
     fn nothing_listening_and_a_silent_peer_are_reported_as_not_reachable_within_the_budget() {
         let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(); // bound then dropped: refused
-        let s = probe(&format!("http://127.0.0.1:{free}"), Duration::from_secs(3));
+        let s = probe(&format!("http://127.0.0.1:{free}"), "/health", Duration::from_secs(3));
         assert_eq!(s.state, "down", "{s:?}");
         // Windows retries a refused loopback connect for about 2 s before it reports it; the budget may end first there
         assert!(s.text.contains("nothing is listening") || (cfg!(windows) && s.text.contains("no answer in time")), "{s:?}");
@@ -960,7 +750,7 @@ mod tests {
         let silent = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = silent.local_addr().unwrap().port();
         let t0 = Instant::now();
-        let s = probe(&format!("http://127.0.0.1:{port}"), Duration::from_millis(400));
+        let s = probe(&format!("http://127.0.0.1:{port}"), "/health", Duration::from_millis(400));
         assert!(t0.elapsed() < Duration::from_secs(2), "bounded by the budget");
         assert_eq!(s.state, "down", "{s:?}");
         drop(silent);
@@ -981,26 +771,11 @@ mod tests {
             b[..n].to_vec()
         });
         let t0 = Instant::now();
-        let s = probe(&format!("https://127.0.0.1:{port}"), Duration::from_secs(3));
+        let s = probe(&format!("https://127.0.0.1:{port}"), "/health", Duration::from_secs(3));
         assert!(t0.elapsed() < Duration::from_secs(5), "bounded");
         assert_eq!(s.state, "down", "{s:?}");
         let first = h.join().unwrap();
         assert_eq!(first.first(), Some(&0x16), "the peer received a TLS ClientHello, not plain HTTP");
-    }
-
-    #[test]
-    fn status_json_has_one_entry_per_app() {
-        let dir = tmp_dir("status");
-        // point every app at a closed local port so that nothing outside this test is contacted
-        let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        for a in LINKED_APPS {
-            set_url(&dir, a.id, &format!("http://127.0.0.1:{free}/{}", a.id)).unwrap();
-        }
-        let v: serde_json::Value = serde_json::from_str(&status_json(&dir)).unwrap();
-        for a in LINKED_APPS {
-            assert_eq!(v[a.id]["state"], "down", "{}", a.id);
-        }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     // ---- security review of #1146 ----------------------------------------------------------------------------------
@@ -1033,84 +808,6 @@ mod tests {
             let e = parse(bad).unwrap_err();
             assert!(e.contains("Use https://"), "{bad}: {e}");
         }
-        let dir = tmp_dir("http-policy");
-        assert!(set_url(&dir, "revenue", "http://apps.example.invalid").unwrap_err().contains("https://"));
-        assert!(!dir.join(CONFIG_FILE).exists(), "nothing saved");
-        // an earlier saved plain-http public address no longer loads: the row is back on its default
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(CONFIG_FILE), r#"{"v":1,"urls":{"revenue":"http://192.0.2.7:8220"}}"#).unwrap();
-        assert_eq!(effective_url(&dir, find("revenue").unwrap()), "http://127.0.0.1:8220");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// I-2: the address file is written through a new 0600 file under a random name (O_CREAT|O_EXCL, never through a
-    /// symlink), fsynced, then renamed; no temporary file is left behind.
-    #[cfg(unix)]
-    #[test]
-    fn the_address_file_is_created_private_exclusive_and_renamed_into_place() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tmp_dir("save");
-        set_url(&dir, "revenue", "https://apps.example.invalid").unwrap();
-        set_url(&dir, "finance", "https://192.0.2.7").unwrap();
-        let names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-        assert_eq!(names, [CONFIG_FILE], "only the address file, no temporary file left");
-        assert_eq!(std::fs::metadata(dir.join(CONFIG_FILE)).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(load(&dir).len(), 2);
-
-        // write_new_private: a new file is 0600; an existing file and a symlink are refused and left as they are
-        let fresh = dir.join("fresh");
-        write_new_private(&fresh, b"x").unwrap();
-        assert_eq!(std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777, 0o600);
-        assert!(write_new_private(&fresh, b"y").is_err(), "an existing file is not overwritten");
-        assert_eq!(std::fs::read(&fresh).unwrap(), b"x");
-        let target = dir.join("target");
-        std::fs::write(&target, b"keep").unwrap();
-        let link = dir.join("link");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        assert!(write_new_private(&link, b"evil").is_err(), "a symlink is not followed");
-        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
-        let dangling = dir.join("dangling");
-        std::os::unix::fs::symlink(dir.join("nowhere"), &dangling).unwrap();
-        assert!(write_new_private(&dangling, b"evil").is_err(), "a dangling symlink is not followed either");
-        assert!(!dir.join("nowhere").exists());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// L-2: an answer at a default (unsaved) address is never shown as "Running."; saving the address, the default
-    /// included, confirms the row.
-    #[test]
-    fn an_answer_at_an_unconfirmed_default_address_is_not_shown_as_this_app_running() {
-        let up = unconfirmed_default(classify(200, br#"{"status":"ok","connected":true}"#));
-        assert_eq!(up.state, "partial");
-        assert!(up.text.contains("not confirmed") && up.text.contains("Save") && !up.text.contains("Running"), "{up:?}");
-        assert_eq!(unconfirmed_default(classify(200, br#"{"connected":false}"#)).state, "partial");
-        let signin = unconfirmed_default(classify(401, b""));
-        assert_eq!(signin.state, "signin");
-        assert!(signin.text.contains("not confirmed") && !signin.text.contains("Open it to sign in"), "{signin:?}");
-        let redirect = unconfirmed_default(classify(302, b""));
-        assert_eq!(redirect.state, "other");
-        assert!(redirect.text.contains("not confirmed"), "{redirect:?}");
-        assert_eq!(unconfirmed_default(classify(503, b"")), classify(503, b""), "errors are shown as they are");
-        assert_eq!(unconfirmed_default(status("down", "Not reachable: x.")), status("down", "Not reachable: x."));
-
-        // through a real probe: the same answer, unconfirmed and confirmed
-        let reply = "HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n{\"status\":\"ok\"}";
-        let (port, h) = serve_once(reply);
-        let s = row_status(&format!("http://127.0.0.1:{port}"), false, Duration::from_secs(3));
-        h.join().unwrap();
-        assert_eq!(s.state, "partial", "{s:?}");
-        let (port, h) = serve_once(reply);
-        let s = row_status(&format!("http://127.0.0.1:{port}"), true, Duration::from_secs(3));
-        h.join().unwrap();
-        assert_eq!((s.state, s.text.as_str()), ("up", "Running."));
-
-        // saving the default address keeps it (confirmed); an empty value forgets it (unconfirmed again)
-        let dir = tmp_dir("confirm");
-        assert_eq!(set_url(&dir, "finance", "http://127.0.0.1:8231/").unwrap(), "http://127.0.0.1:8231");
-        assert_eq!(load(&dir).get("finance").map(String::as_str), Some("http://127.0.0.1:8231"));
-        set_url(&dir, "finance", "").unwrap();
-        assert!(!load(&dir).contains_key("finance"));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// L-5: name resolution is inside the budget; an IP literal needs no lookup.
@@ -1196,9 +893,36 @@ mod tests {
         assert_eq!(p.take_outcome().unwrap().unwrap_err().state, "down");
     }
 
+    /// B-M4: each row is probed at the health path its manifest names (the console's `/healthz`), under the base path;
+    /// anything that is not a plain path falls back to `/health`, so a manifest cannot point the probe elsewhere.
+    #[test]
+    fn a_row_is_probed_at_its_manifest_health_path_and_nothing_else() {
+        assert_eq!(health_path("/healthz"), "/healthz");
+        assert_eq!(health_path("/api/method/ping"), "/api/method/ping");
+        assert_eq!(health_path("/"), "/");
+        for bad in ["", "healthz", "/../admin", "//198.51.100.7/x", "/a?b=1", "/a#b", "/a b", "/%2e%2e/x", "http://198.51.100.7/h"] {
+            assert_eq!(health_path(bad), "/health", "{bad:?}");
+        }
+        assert_eq!(health_path(&format!("/{}", "a".repeat(64))), "/health", "too long");
+        let (port, h) = serve_once("HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n{\"status\":\"ok\"}");
+        let out: serde_json::Value = serde_json::from_str(
+            &urls_status_json(&[format!("http://127.0.0.1:{port}/sub")], &["/healthz".to_string()]).unwrap(),
+        )
+        .unwrap();
+        let req = h.join().unwrap();
+        assert!(req.starts_with("GET /sub/healthz HTTP/1.1\r\n"), "{req}");
+        assert_eq!(out[0]["state"], "up", "{out}");
+        let (port, h) = serve_once("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+        let out: serde_json::Value =
+            serde_json::from_str(&urls_status_json(&[format!("http://127.0.0.1:{port}")], &["/../x".to_string()]).unwrap()).unwrap();
+        let req = h.join().unwrap();
+        assert!(req.starts_with("GET /health HTTP/1.1\r\n"), "{req}");
+        assert_eq!(out[0]["state"], "signin", "{out}");
+    }
+
     #[test]
     fn extra_addresses_are_parsed_again_and_bounded() {
-        let out: serde_json::Value = serde_json::from_str(&urls_status_json(&["ftp://x".to_string(), "http://198.51.100.7:80".to_string()]).unwrap()).unwrap();
+        let out: serde_json::Value = serde_json::from_str(&urls_status_json(&["ftp://x".to_string(), "http://198.51.100.7:80".to_string()], &[]).unwrap()).unwrap();
         let rows = out.as_array().unwrap();
         assert_eq!(rows.len(), 2);
         for r in rows {
@@ -1206,7 +930,7 @@ mod tests {
         }
         assert_eq!(rows[0]["url"], "ftp://x");
         let many: Vec<String> = (0..=MAX_PROBED_URLS).map(|i| format!("http://127.0.0.1:{}", 1000 + i)).collect();
-        assert!(urls_status_json(&many).is_err());
-        assert_eq!(urls_status_json(&[]).unwrap(), "[]");
+        assert!(urls_status_json(&many, &[]).is_err());
+        assert_eq!(urls_status_json(&[], &[]).unwrap(), "[]");
     }
 }

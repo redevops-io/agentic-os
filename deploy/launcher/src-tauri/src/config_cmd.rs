@@ -14,12 +14,16 @@
 //   import_manifest {manifest, keys?} -> {"ok", "imported": {...}, + status}    (the TEXTS of connection-manifest.json and
 //                                      keys.env the person chose in the system's file chooser; never a path, so it works in the
 //                                      Store build's sandbox, and the sidecar opens no path from that manifest for keys)
+//   suite_env_forget {drop_pending?} -> {"ok", "forgotten": {forgotten, removed, pending, dropped_pending, words}, + status}
+//                                      (stops writing the suite's model.env and deletes the copies it can reach; with
+//                                      drop_pending, only `true`, it also stops tracking the copies it could not reach, which
+//                                      may still hold a key: the page sends it only after the person confirmed that, twice)
 // Errors: {"ok": false, "error": code, "words": "..."}. An older sidecar without the command answers nothing usable: the page
 // is told `unsupported` and hides the section.
 
 use serde_json::{json, Map, Value};
 
-pub const OPS: &[&str] = &["status", "link", "unlink", "connect", "disconnect", "check", "import_manifest"];
+pub const OPS: &[&str] = &["status", "link", "unlink", "connect", "disconnect", "check", "import_manifest", "suite_env_forget"];
 /// The most fields an app's connect form has, and their bounds.
 pub const MAX_FIELDS: usize = 16;
 pub const MAX_FIELD_VALUE: usize = 4096;
@@ -153,6 +157,12 @@ pub fn request(op: &str, args: &Value) -> Result<Map<String, Value>, String> {
                 obj.insert("keys".to_string(), Value::String(keys));
             }
         }
+        "suite_env_forget" => {
+            // only a JSON `true` drops the copies that could not be removed; anything else is the plain forget
+            if args.get("drop_pending") == Some(&Value::Bool(true)) {
+                obj.insert("drop_pending".to_string(), Value::Bool(true));
+            }
+        }
         _ => return Err("Not a configuration action.".to_string()),
     }
     Ok(obj)
@@ -227,6 +237,22 @@ mod tests {
         }
         for bad in ["model", "delete_everything", ""] {
             assert!(request(bad, &json!({})).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn forget_sends_drop_pending_only_when_it_is_true() {
+        assert_eq!(Value::Object(request("suite_env_forget", &json!({})).unwrap()), json!({"op": "suite_env_forget"}));
+        assert_eq!(
+            Value::Object(request("suite_env_forget", &json!({"drop_pending": true})).unwrap()),
+            json!({"op": "suite_env_forget", "drop_pending": true})
+        );
+        for v in [json!("true"), json!(1), json!(false), json!(null), json!([true]), json!({"x": true})] {
+            assert_eq!(
+                Value::Object(request("suite_env_forget", &json!({"drop_pending": v, "path": "/etc", "delete": false})).unwrap()),
+                json!({"op": "suite_env_forget"}),
+                "{v}"
+            );
         }
     }
 

@@ -759,49 +759,19 @@ fn apply_selected_apps(profiles: Vec<String>) -> Result<String, String> {
     Ok(format!("{up_out}{stop_out}"))
 }
 
-// ── Apps, every flavour: the connected-client view (src/linked_apps.rs) ────────────
-// The apps wherever they already run (started here with Docker, on this computer or in a hosted deployment): each one's
-// own `GET /health` is read and an app's address opens in the browser. The addresses live in the app's config directory.
-
-fn linked_apps_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
-    app.path().app_config_dir().map_err(|e| format!("no per-user configuration directory: {e}"))
-}
-
-#[tauri::command]
-fn linked_apps_list(app: tauri::AppHandle) -> Result<String, String> {
-    Ok(linked_apps::list_json(&linked_apps_dir(&app)?))
-}
-
-#[tauri::command]
-fn linked_apps_set_url(app: tauri::AppHandle, id: String, url: String) -> Result<String, String> {
-    linked_apps::set_url(&linked_apps_dir(&app)?, &id, &url)
-}
-
-/// Probe every app at once (each bounded by linked_apps::PROBE_BUDGET); async so the window stays responsive.
-#[tauri::command]
-async fn linked_apps_status(app: tauri::AppHandle) -> Result<String, String> {
-    let dir = linked_apps_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || linked_apps::status_json(&dir))
-        .await
-        .map_err(|e| format!("the check failed: {e}"))
-}
+// ── Apps, every flavour: status and links of the suite's services (src/linked_apps.rs) ────────────
+// The services the per-installation configuration lists (the imported suite manifest, or linked by hand; the page gets them
+// through `config_action`): each one's own health path is read here, and an address opens in the browser. Neither flavour
+// starts or stops the suite.
 
 /// Probe the linked suite services the sidecar's configuration reports (at most linked_apps::MAX_PROBED_URLS; each address
-/// is parsed again).
+/// is parsed again), each at the health path its manifest names (`health`, in the same order; checked in linked_apps).
 #[tauri::command]
-async fn linked_urls_status(urls: Vec<String>) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || linked_apps::urls_status_json(&urls))
+async fn linked_urls_status(urls: Vec<String>, health: Option<Vec<String>>) -> Result<String, String> {
+    let health = health.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || linked_apps::urls_status_json(&urls, &health))
         .await
         .map_err(|e| format!("the check failed: {e}"))?
-}
-
-/// Open the address in effect for `id` in the user's browser. The address is parsed again here.
-#[tauri::command]
-async fn linked_app_open(app: tauri::AppHandle, id: String) -> Result<(), String> {
-    let entry = linked_apps::find(&id).ok_or_else(|| "Not an app of this list.".to_string())?;
-    let url = linked_apps::effective_url(&linked_apps_dir(&app)?, entry);
-    let url = linked_apps::parse(&url).map_err(str::to_string)?.url();
-    open_link(&app, url)
 }
 
 /// Open a linked suite service's address (from the sidecar's configuration) in the user's browser, parsed again here.
@@ -1102,11 +1072,7 @@ fn main() {
             apps_status,
             #[cfg(not(feature = "mas"))]
             apply_selected_apps,
-            linked_apps_list,
-            linked_apps_set_url,
-            linked_apps_status,
             linked_urls_status,
-            linked_app_open,
             linked_url_open,
             #[cfg(feature = "mas")]
             folders_list,
@@ -1423,11 +1389,7 @@ mod tests {
         &["docker_available", "advanced_docker_up", "advanced_docker_down", "advanced_docker_purge", "list_installable_apps", "apps_status", "apply_selected_apps"];
     /// The Apps view's connected-client part, the Model view and the connections: the same in both flavours.
     const SHARED_VIEW_COMMANDS: &[&str] = &[
-        "linked_apps_list",
-        "linked_apps_set_url",
-        "linked_apps_status",
         "linked_urls_status",
-        "linked_app_open",
         "linked_url_open",
         "model_status",
         "model_detect",
