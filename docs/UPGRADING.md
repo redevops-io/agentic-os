@@ -1,6 +1,6 @@
 # Upgrading
 
-This page covers moving to `v0.8.0` (and `v0.8.1`, `v0.8.2`, `v0.8.3`, `v0.8.4`, `v0.8.5`) from:
+This page covers moving to `v0.8.0` (and `v0.8.1`, `v0.8.2`, `v0.8.3`, `v0.8.4`, `v0.8.5`, `v0.8.6`) from:
 
 | You run | Called below |
 |---|---|
@@ -10,6 +10,53 @@ This page covers moving to `v0.8.0` (and `v0.8.1`, `v0.8.2`, `v0.8.3`, `v0.8.4`,
 | desktop `r0prime-v0.1.8` | **desktop** |
 
 The desktop app keeps its own version number.
+
+## From 0.8.5 to 0.8.6
+
+The community application suite, one model and app configuration, workflow templates and the same functions in every desktop build (the v0.8.6 entry in [CHANGELOG.md](../CHANGELOG.md) lists every change). Before you replace the code or the image:
+
+**Hosted Projects deployments**
+
+- Workflow routes (`/api/workflows/...`) are mounted wherever the governed writes are mounted (they need `AGENTIC_OS_WRITES_DIR`), unless `AGENTIC_OS_WORKFLOWS=off`. Set `AGENTIC_OS_WORKFLOWS` to `on` (the default), `no-messages` (nothing is sent to a customer) or `off`. Any other value counts as `off`. Every workflow route, reads included, is `human_only` with `writes:decide`; a requester credential gets 403 and another tenant's approver gets 404. The templates for invoices, payment corrections and support escalations also need the tenant's `egress:financial` grant.
+- A run needs `AGENTIC_OS_AUTHORITY_DB` (otherwise `unavailable`) and `AGENTIC_OS_APPROVAL_SECRET` (otherwise nothing is planned). The business keys a run writes into the applications are keyed from the approval secret: after a rotation, keys written before it are no longer recognised.
+- A hosted deployment serves workflows to one tenant, `PROJECTS_TENANT` (default `default`). Run one deployment per tenant.
+- To offer the month-end payment correction, set `AGENTIC_OS_PEOPLE` to a JSON object `{"<person>": ["<credential>", ...]}` with at least two people. Credentials are `local-owner`, `operator`, `admin`, `approver:<tenant>`, `requester:<tenant>` or a declared single owner. Without it, `local-owner`, `operator` and `admin` are one person and every other credential belongs to nobody, so the correction cannot be launched. Invalid JSON, a credential listed twice or a person named twice names nobody. The correction still needs `AGENTIC_OS_PAYMENT_CORRECTIONS=1` and the bank's statement export. On the installed desktop and Store app it is refused (403). See [WORKFLOW_TEMPLATES.md](WORKFLOW_TEMPLATES.md#separation-of-duties-people-not-credentials).
+- Agent ids that start with `workflow-` are reserved. An entry with such an id in the agents file is now ignored when the file is loaded, with a warning ("the id is reserved"), and no such id can be issued or given authority. Rename any such agent before you upgrade.
+- Approvals have a new final state, `withdrawn` (a workflow run was cancelled; nothing was changed). Accept it if you read approval states.
+- The governed-writes database adds the columns `proposer` and `proposer_people` to its `requests` table the first time it is opened. The change is additive. Back up `AGENTIC_OS_WRITES_DIR` first, as for any upgrade.
+- A Chatwoot connection made in Connections needs its numeric account id. One saved without it is reported as needing it, for reads and writes, and is never replaced by account 1 or by the deployment's own Chatwoot. Connect it again with the account id. `CHATWOOT_ACCOUNT_ID` for an environment-configured Chatwoot is unchanged.
+- A Twenty connected in Connections writes for real unless `TWENTY_WRITE_SHADOW_MODE` is `1`, `true` or `yes`. The environment-configured Twenty keeps its shadow default.
+
+**Model settings (hosted and desktop)**
+
+- The trust-boundary check no longer uses Python's `is_private`. Inside is exactly: loopback, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, fe80::/10, fc00::/7 and their IPv4-mapped forms, `localhost`, names ending `.local`, `.internal`, `.svc` or `.cluster.local`, and the hosts in `REDEVOPS_LLM_IN_BOUNDARY_HOSTS`. Everything else is outside, including 100.64.0.0/10 and the documentation, benchmarking and reserved ranges. If your model server is in such a range, name it in `REDEVOPS_LLM_IN_BOUNDARY_HOSTS`, or use https and authorize it as outside.
+- The governed apps read the key `REDEVOPS_LLM_API_KEY` first, then `OPENAI_API_KEY`, and only for `REDEVOPS_LLM_BASE_URL`. If both are set, check that `REDEVOPS_LLM_API_KEY` is the one you mean. `REDEVOPS_LLM_BASE_URL` is the API base with `/v1`.
+- `REDEVOPS_LLM_MAX_CLASSIFICATION`, when set, is the most sensitive data class a governed app sends to that endpoint. A value that is not a data class allows only public data. Unset, nothing changes.
+- `SIDEKICK_MODEL_*`, `RDO_LLM_*` and `MISSION_PLANNER_*` are read only by their own readers, as before.
+- Saving a model endpoint (`POST /api/model-egress`, the `model` command's `authorize`) now tests it first. A failing endpoint is refused with `test_failed` unless the request carries `save_anyway: true`. A key or model name with a space, quote mark, backslash or non-ASCII character is refused (`bad_key`, `bad_model`), and so is an address with a space, line break, tab, quote mark or backslash (`bad_url`). Listing the models of an outside address (`POST /api/model-egress/models`) needs `allow_external: true` (otherwise 422 `external_not_allowed`).
+- An endpoint can name roles (`sidekick`, `apps`, `planner`). One that names roles is used only for them. Only an endpoint that names `apps` reaches the governed apps of the desktop app and the suite's `model.env`.
+
+**Desktop builds**
+
+- Every desktop build keeps model and app keys in the encrypted credential store. The launcher creates a master key in the OS secret store on first start: the login Keychain on macOS, Credential Manager on Windows, the Secret Service on Linux, and a 0600 key file in the app data folder only where no Secret Service answers (for example the strict snap). Do not delete `credentials-key.where` in the app data folder or `key-check` in the credentials folder. If the OS item is lost, the app keeps the store closed and its words say what to do; nothing is saved under a second key.
+- Every desktop build listens for agents on the first free port of 47615, 47616 and 47617. Set `AGENTIC_OS_AGENT_PORTS` to other ports, or to `off`. Copy an agent's settings again from Connections > Agents to use the bundled `rails-mcp` helper, which needs no Node.js. The Node.js bridge is still offered as the last alternative.
+- To connect the suite, open Apps > Import suite connections and choose the suite's `connection-manifest.json` and its `keys.env`. The launcher does not run `./suite.sh`; it shows the command and each service's status.
+- Only one copy of the launcher runs. A second copy shows the first one's window and exits.
+
+**The community suite (`deploy/apps`)**
+
+- `deploy/apps` is a new stack. The earlier one ran a private console and six private agent images under the compose project `apps`; stop it with `docker compose -p apps down`. Its volumes stay until you remove them. The new stack uses the compose project `rails-suite` by default, its own volumes and a new keys file. `Caddyfile` is removed and `.env.example` is rewritten.
+- Start it with `./suite.sh up [profiles]` ([deploy/apps/README.md](../deploy/apps/README.md)). Ports are on `127.0.0.1`: Projects 8090, the suites 8301 to 8306. To reach the stack from another machine, put TLS and your own authentication in front of it, then set `AOS_BIND_ADDR`.
+- `SUITE_VERSION` defaults to `0.8.6`. Until the `rails-suite-*` images of v0.8.6 are published and public, `up` builds them from the checkout and says so.
+- The suites read the model from `.suite/<project>/model.env` with the canonical names (`REDEVOPS_LLM_BASE_URL`, `REDEVOPS_LLM_MODEL`, `REDEVOPS_LLM_API_KEY`, `REDEVOPS_LLM_ALLOW_EXTERNAL`, `REDEVOPS_LLM_MAX_CLASSIFICATION`). The full desktop app writes it after an import; otherwise write it yourself, mode 0600. For a model server on the Docker host, use `http://host.docker.internal:<port>/v1`.
+- The suite's Projects service is still the `redevops-projects` 0.8.5 image, pinned by digest. It has no workflow routes. The workflow templates need a Projects server from this release.
+
+**Publishing images**
+
+- `oci-release.yml` and the new `oci-suite-release.yml` stop before pushing unless GHCR answers 404 for both tags (`X.Y.Z` and `X.Y.Z-<commit12>`). For a package's first publish, GHCR must answer 404 to the job's token; a 401 or 403 stops the run. `oci-suite-release.yml` then requires that a client with no credential can pull the pushed digest: make the six packages public before you pin their digests.
+- A desktop candidate needs the integrated-journey gates in `packaging/acceptance/required_gates.json` ([RELEASING.md](RELEASING.md)). The macOS and Windows signing procedures at this tag sign and verify `rails-mcp`.
+
+Nothing in the logs or ledgers is migrated. The installation configuration (`linked-services.json`), the workflow runs and the people mapping are new, so no earlier record needs converting.
 
 ## From 0.8.4 to 0.8.5
 
