@@ -22,10 +22,29 @@ The desktop app has two ways to import the manifest. They differ in what the app
 **Path import** (the full desktop app's Projects API, `POST /api/installation-config/import` with `{path}`, and the
 desktop config command's `import_manifest {path}`). These take the manifest's absolute path.
 - The app opens the manifest only if it is a regular file, owned by you, and not writable by group or others.
-- If the manifest uses references, the app opens the keys file that `secrets.path` names. It reads it only if
-  `secrets.path` is absolute and the file is a regular file (not a symbolic link), owned by you, with no group or
-  other permission bits (0600), and not too large.
-- It opens no other path the manifest names.
+- If the manifest uses references, the app reads only the `keys.env` beside the manifest. `secrets.path` must be the
+  absolute path of a file named `keys.env` in the manifest's own folder (the same real folder). That folder must hold
+  the `.rails-suite-state` marker, and the file must be a regular file (not a symbolic link), owned by you, with mode
+  0600, and not too large. Otherwise nothing is read, and the import names the reason (`secrets_not_beside_manifest`,
+  `secrets_not_suite_state`, `secrets_unsafe`). So import by path only the manifest that `suite.sh` wrote, from the
+  state folder it printed.
+- On Windows there are no mode bits or uids, so the checks differ. The manifest is checked only as a regular file that
+  is not too large; its owner and who may write it are not checked. The `.rails-suite-state` marker is checked only
+  as a regular file; its owner is not checked. `keys.env` is checked from its owner and DACL instead of mode 0600. It
+  must be a regular file (not a link or reparse point) under your user profile folder. It must be owned by you (or the
+  system or administrators), and its DACL must grant access to no one but you, the system and the administrators. If
+  its security descriptor cannot be read, it is not used. So on Windows, path import relies on the state folder's
+  ACLs to stop someone else from replacing the manifest or creating the marker.
+- It opens no other path the manifest names for reading. `env_dir` is opened to write `model.env` (next section).
+
+In both imports, a key that a reference resolves goes only to the service its entry describes. The address is the
+field the provider's setup card uses (`base_url` for the suite's systems). It must be written as plain text: a
+reference in an address field (`url`, `base_url`, `host`, `endpoint` and the like) is refused (`ref_in_address`).
+It must have the same scheme, host and port as the entry's `url`, and be on this computer or your private network,
+the same rule as for model endpoints. A key for any other host is sent only if you allow that host explicitly for
+this import (`allow_hosts`). Otherwise nothing is sent to that service, and the import names the reason
+(`secret_wrong_destination`, `external_not_allowed`, or `secret_destination_unknown` when the card has no address
+field, the entry gives none, or the app has no card for that provider).
 
 Neither import deletes or changes the manifest or the keys file.
 

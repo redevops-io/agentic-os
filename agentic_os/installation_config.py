@@ -82,11 +82,85 @@ def _targets(rec: Dict[str, Any]) -> List[str]:
     return list(dict.fromkeys(out))[-MAX_SUITE_TARGETS:]
 
 
-def _store_build() -> bool:
-    """The Mac App Store build: the process is in the App Sandbox (asked of the kernel), so nothing is written outside its container."""
+def _devs(rec: Dict[str, Any]) -> Dict[str, int]:
+    """The device each recorded copy's folder was on when it was written: tells a removed folder from a volume that is not mounted."""
+    raw = rec.get("devs") if isinstance(rec.get("devs"), dict) else {}
+    return {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)}
+
+
+def _pending(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The copies that wait to be removed (they may still hold a key): never dropped until they are gone (review R6-1)."""
+    out: List[Dict[str, Any]] = []
+    for p in rec.get("pending") if isinstance(rec.get("pending"), list) else []:
+        if isinstance(p, dict) and isinstance(p.get("path"), str) and os.path.isabs(p["path"]) and p["path"] not in [x["path"] for x in out]:
+            row: Dict[str, Any] = {"path": p["path"], "why": str(p.get("why") or "")[:800], "since": p.get("since")}
+            if isinstance(p.get("dev"), int) and not isinstance(p.get("dev"), bool):
+                row["dev"] = p["dev"]
+            if p.get("tried_at") is not None:
+                row["tried_at"] = p.get("tried_at")
+            out.append(row)
+    return out
+
+
+def _pending_words(pending: List[Dict[str, Any]]) -> str:
+    if not pending:
+        return ""
+    return (f"{'A copy' if len(pending) == 1 else str(len(pending)) + ' copies'} of model.env could not be reached to be removed "
+            f"({', '.join(p['path'] for p in pending)[:300]}); the app removes {'it' if len(pending) == 1 else 'them'} as soon as it can, "
+            "on every later change of the models.")
+
+
+#: A temporary file an interrupted write left in a suite folder (``model.env.<hex>.tmp``; ``.model.env.<hex>.tmp`` from earlier versions):
+#: it may hold a key (review R6-4).
+_TEMP_NAME = re.compile(r"^\.?model\.env\.[0-9a-f]{12}\.tmp$")
+#: A temporary file younger than this may belong to a write in progress in another copy of the app; it is left alone.
+_TEMP_GRACE_S = 60.0
+
+
+def _sweep_temps(folder: str, dfd: Optional[int], *, older_than: float) -> int:
+    """Remove the temporary files of interrupted writes from ``folder`` (through ``dfd`` when given): regular files of this user named like
+    ours, older than ``older_than`` seconds. Returns how many were removed; never raises."""
+    removed = 0
     try:
-        from agentic_os.projects.local_settings import _process_sandboxed
-        return bool(_process_sandboxed())
+        names = os.listdir(dfd if dfd is not None else folder)
+    except OSError:
+        return 0
+    now = time.time()
+    for name in names:
+        if not _TEMP_NAME.match(name):
+            continue
+        try:
+            st = os.stat(name, dir_fd=dfd, follow_symlinks=False) if dfd is not None else os.lstat(os.path.join(folder, name))
+            if not stat.S_ISREG(st.st_mode) or (hasattr(os, "getuid") and st.st_uid != os.getuid()) or now - st.st_mtime < older_than:
+                continue
+            if dfd is not None:
+                os.unlink(name, dir_fd=dfd)
+            else:
+                os.unlink(os.path.join(folder, name))
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def _first_line(path: str) -> str:
+    """The first line of the regular file at ``path``, opened without following a link and without waiting (a pipe there never blocks the
+    caller, who holds the suite's locks; review R6-6). OSError when it is not a regular file."""
+    if os.name == "nt":
+        return files.read_regular(path).split(b"\n", 1)[0].decode("utf-8", "replace")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise OSError(0, "not a regular file", path)
+        return fh.read(len(SUITE_ENV_HEADER) + 1).split(b"\n", 1)[0].decode("utf-8", "replace")
+
+
+def _store_build() -> bool:
+    """The Mac App Store build, decided as the pages decide it (``app.store`` of /api/desktop, review R6-7): the Store distribution, or a
+    process in the App Sandbox (asked of the kernel). Either way nothing is written outside the app's own folder."""
+    try:
+        from agentic_os.projects.local_settings import store_build
+        return bool(store_build())
     except Exception:                                                 # noqa: BLE001
         return False
 
@@ -95,27 +169,47 @@ def _is_ref(v: Any) -> bool:
     return isinstance(v, dict) and set(v) == {"ref"}
 
 
-def _keys_file(doc: Dict[str, Any]) -> Dict[str, str]:
+#: Field names that hold an address (besides the ones a provider's card uses): always plain text in a manifest, never a reference (review N-1).
+ADDRESS_FIELD_NAMES = ("url", "base_url", "search_base", "host", "endpoint", "address", "server", "site", "api_url", "server_url")
+#: The suite's keys file: the only file a manifest imported by path may name for its keys, beside the manifest (review M-1).
+SUITE_KEYS_FILE = "keys.env"
+
+
+def _keys_file(doc: Dict[str, Any], manifest_path: str) -> Dict[str, str]:
     """The ``NAME=value`` lines of the keys file the manifest names (dotenv: no quotes, no ``export``; blank lines and ``#`` comments are
-    skipped). It must be a regular file of this user that nobody else can read or write (0600). Raises ContextError with a named code; the
-    error never holds a value."""
+    skipped). A manifest never chooses which of the person's files is read (review M-1): it must be ``keys.env`` in the manifest's own folder
+    (the same real folder), that folder must carry ./suite.sh's ``.rails-suite-state`` mark, and the file must be a regular file (not a
+    link) of this user with mode 0600. Raises ContextError with a named code; the error never holds a value."""
     sec = doc.get("secrets")
     if not isinstance(sec, dict):
         raise ContextError("secrets_missing", "The manifest names keys by reference but does not say where they are (its secrets field).")
     if sec.get("store") != "file" or sec.get("format", "dotenv") != "dotenv":
         raise ContextError("secrets_store_unknown", "The manifest keeps its keys in a kind of store this app does not know, so nothing was read.")
     path = sec.get("path")
-    if not isinstance(path, str) or not os.path.isabs(path):
+    if not isinstance(path, str) or not os.path.isabs(path) or "\x00" in path:
         raise ContextError("secrets_missing", "The manifest's keys file is not given as an absolute path.")
+    folder = os.path.realpath(os.path.dirname(manifest_path))
+    if os.path.basename(path) != SUITE_KEYS_FILE or os.path.realpath(os.path.dirname(path)) != folder:
+        raise ContextError("secrets_not_beside_manifest", f"A manifest imported by path may name only the {SUITE_KEYS_FILE} beside it, in the same "
+                                                          "folder, so nothing else was read. Import the manifest ./suite.sh up wrote, from its folder.")
+    try:
+        mark = os.lstat(os.path.join(folder, SUITE_STATE_MARKER))
+    except OSError:
+        mark = None
+    if mark is None or not stat.S_ISREG(mark.st_mode) or (files.HAS_POSIX_MODES and mark.st_uid != os.getuid()):
+        raise ContextError("secrets_not_suite_state", f"The manifest's folder is not a suite state folder (it has no {SUITE_STATE_MARKER} made by "
+                                                      "./suite.sh), so its keys file was not read.")
+    path = os.path.join(folder, SUITE_KEYS_FILE)
     try:
         st = os.lstat(path)
     except OSError:
         raise ContextError("secrets_missing", "The keys file the manifest names does not exist.") from None
     if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_KEYS_FILE:
-        raise ContextError("secrets_unsafe", "The keys file the manifest names is not a regular file, or is too large.")
+        raise ContextError("secrets_unsafe", "The keys file the manifest names is not a regular file (a link is not used), or is too large.")
     if files.HAS_POSIX_MODES:
-        if st.st_mode & (stat.S_IRWXG | stat.S_IRWXO) or st.st_uid != os.getuid():
-            raise ContextError("secrets_unsafe", "The keys file can be read or changed by someone else, so it is not used. Make it private to your user (chmod 600).")
+        if stat.S_IMODE(st.st_mode) != 0o600 or st.st_uid != os.getuid():
+            raise ContextError("secrets_unsafe", "The keys file is not yours with mode 0600 (only you can read and write it), so it is not used. "
+                                                 "Make it private to your user (chmod 600).")
     else:
         why = files.private_file_problem(path)
         if why:
@@ -125,6 +219,18 @@ def _keys_file(doc: Dict[str, Any]) -> Dict[str, str]:
     except (OSError, UnicodeDecodeError):
         raise ContextError("secrets_unsafe", "The keys file cannot be read as text.") from None
     return _dotenv(text)
+
+
+def _origin(url: Any) -> Optional[Tuple[str, str, int]]:
+    """``(scheme, host, port)`` of an http(s) address, or None."""
+    try:
+        u = urlparse(str(url or "").strip())
+        port = u.port or (443 if u.scheme == "https" else 80)
+    except ValueError:
+        return None
+    if u.scheme not in ("http", "https") or not u.hostname:
+        return None
+    return u.scheme, u.hostname.lower(), port
 
 
 def _chosen_keys(doc: Dict[str, Any], text: Any) -> Dict[str, str]:
@@ -237,8 +343,10 @@ def _env_line(name: str, value: str) -> str:
         raise ContextError("bad_value", f"{name} cannot be written to an environment file (it has a line break).")
     if _SAFE_VALUE.match(value):
         return f"{name}={value}"
-    if "'" in value:
-        raise ContextError("bad_value", f"{name} cannot be written to an environment file (it has a quote).")
+    if "'" in value or "\\" in value or any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in value):
+        # inside single quotes compose reads a backslash before the closing quote as an escape, then refuses the file and prints the value,
+        # key included (review R6-2): such a value is never written, and the copies are removed instead (R5-1)
+        raise ContextError("bad_value", f"{name} cannot be written to an environment file (it has a quote mark, a backslash or a control character).")
     return f"{name}='{value}'"
 
 
@@ -272,7 +380,13 @@ class InstallationConfig:
         for k in ("models_dir", "error", "removed", "failed_at"):
             if k in env:
                 kept[k] = env[k]
-        return {"schema": LINKED_SCHEMA, "services": services[:MAX_LINKED], "suite_env": kept if (kept["targets"] or kept.get("error")) else {}}
+        devs, pending = _devs(env), _pending(env)
+        if devs:
+            kept["devs"] = devs
+        if pending:
+            kept["pending"] = pending
+        return {"schema": LINKED_SCHEMA, "services": services[:MAX_LINKED],
+                "suite_env": kept if (kept["targets"] or kept.get("error") or pending) else {}}
 
     def _write(self, doc: Dict[str, Any]) -> None:
         files.ensure_private_dir(self.state_dir)
@@ -401,9 +515,9 @@ class InstallationConfig:
             raise ContextError("bad_path", "The environment file is a link; remove it first.")
         if os.path.exists(real):
             try:
-                first = files.read_regular(real).split(b"\n", 1)[0].decode("utf-8", "replace")
+                first = _first_line(real)
             except OSError:
-                raise ContextError("bad_path", "There is a file at that path that cannot be read; it is not replaced.") from None
+                raise ContextError("bad_path", "There is a file at that path that cannot be read, or it is not a regular file; it is not replaced.") from None
             if first != SUITE_ENV_HEADER:
                 raise ContextError("bad_path", f"There is a {SUITE_ENV_FILE} at that path that this app did not write; it is not replaced.")
         return real
@@ -428,8 +542,10 @@ class InstallationConfig:
     def write_suite_env(self, path: Any = None) -> Dict[str, Any]:
         """Write the generated environment to ``path`` (a ``model.env`` in a suite state folder, see :meth:`_check_suite_target`) and to every
         copy recorded before, and record ``path``. With no ``path``, rewrite the recorded copies. Every copy gets the same content; a copy that
-        cannot be rewritten is REMOVED (a revoked key never stays in it), and the failure is recorded and audited. ContextError when the
-        requested copy was not written, or when no copy could be (then every copy is removed)."""
+        cannot be rewritten is REMOVED (a revoked key never stays in it), and the failure is recorded and audited. A copy that cannot even be
+        reached to be removed (its folder unreadable, its volume not mounted) stays recorded as PENDING REMOVAL and is tried again on every
+        later write or refresh (review R6-1). ContextError when the requested copy was not written, or when no copy could be (then every
+        copy is removed or pending removal)."""
         if _store_build():
             return self.suite_env_guidance()
         with self._lock, self._suite_lock():
@@ -437,15 +553,25 @@ class InstallationConfig:
 
     def _write_suite_env_locked(self, path: str) -> Dict[str, Any]:
         doc = self._read()
-        known = _targets(doc.get("suite_env") or {})
+        rec0 = doc.get("suite_env") or {}
+        known, devs = _targets(rec0), _devs(rec0)
+        pending = [p for p in _pending(rec0) if p["path"] not in known]
         target = self._check_suite_target(path) if path else ""
-        if not target and not known:
+        if not target and not known and not pending:
             raise ContextError("no_path", f"Say where the suite's environment file goes (an absolute path to a file named {SUITE_ENV_FILE}).")
-        if target and target not in known and len(known) >= MAX_SUITE_TARGETS:
-            # never forget a copy that may still hold a key (review R5-2): the person removes one first
-            raise ContextError("too_many_copies", f"model.env is already kept up to date in {MAX_SUITE_TARGETS} suite folders. Stop writing it "
-                                                  "in one of them first (Settings › Models, or reset that suite).")
+        if target:
+            pending = [p for p in pending if p["path"] != target]       # asked for again: it is written, so it no longer waits for removal
+        if target and target not in known and len(known) + len(pending) >= MAX_SUITE_TARGETS:
+            # never forget a copy that may still hold a key (reviews R5-2, R6-1): the person removes one first
+            raise ContextError("too_many_copies", f"model.env is already kept up to date, or waits to be removed, in {MAX_SUITE_TARGETS} suite "
+                                                  "folders. Stop writing it in one of them first (Settings › Models, or reset that suite).")
         now = round(self._clock(), 3)
+        models_dir = os.path.abspath(str(self.egress.dir))
+        pending = self._retry_pending(pending, devs, now)
+        order = [t for t in known if t != target] + ([target] if target else [])
+        if not order:                                                    # nothing to keep up to date: only copies that wait to be removed
+            self._record(self._env_rec("", [], {}, pending, now, models_dir), doc)
+            return {"path": "", "written_at": None, "model": False, "copies": 0, "pending": pending, "words": _pending_words(pending)}
         try:
             values = self.suite_environment()                            # derived now, under the lock: the last writer writes the latest state
             lines = [SUITE_ENV_HEADER, "# it is rewritten when that choice changes. Restart the suite's services to use a change."]
@@ -453,65 +579,96 @@ class InstallationConfig:
             body = ("\n".join(lines) + "\n").encode("utf-8")
         except Exception as e:                                           # noqa: BLE001 - nothing can be written: no copy may keep an old key (R5-1)
             words = getattr(e, "message", "") or type(e).__name__
-            removed = all([self._remove_generated(t) for t in known]) if known else True
-            left = [t for t in known if os.path.lexists(t)]
-            self._record({"path": left[-1] if left else "", "targets": left, "written_at": None,
-                          "models_dir": os.path.abspath(str(self.egress.dir)), "error": f"not written: {words}"[:300], "removed": removed,
-                          "failed_at": now}, doc)
-            self._audit_failure(removed, len(known))
+            for t in known:
+                gone, why = self._remove_copy(t, devs.get(t))
+                if not gone:
+                    pending.append({"path": t, "why": why, "since": now, **({"dev": devs[t]} if t in devs else {})})
+            rec = self._env_rec("", [], {}, pending, now, models_dir)
+            rec.update({"written_at": None, "error": f"not written: {words}"[:300], "removed": not pending, "failed_at": now})
+            self._record(rec, doc)
+            self._audit_failure(not pending, len(known), len(pending))
             raise ContextError("suite_env_failed", f"The suite's environment file could not be written ({words}); "
-                               + ("every copy was removed." if removed else "a copy could not be removed.")) from None
-        order = [t for t in known if t != target] + ([target] if target else [])
-        kept, failed = [], []
+                               + ("every copy was removed." if not pending else
+                                  "a copy could not be reached; it is removed as soon as it can be.")) from None
+        kept, failed, kept_devs = [], [], {}
         for t in order:
             try:
-                self._write_copy(t, body)
+                kept_devs[t] = self._write_copy(t, body)
                 kept.append(t)
             except Exception as e:                                        # noqa: BLE001 - every failure: remove this copy, record, report
-                removed = self._remove_generated(t)
-                failed.append((t, getattr(e, "message", "") or type(e).__name__, removed))
-                if not removed:
-                    kept.append(t)                                    # still holds a generated file: keep trying it
-        rec: Dict[str, Any] = {"path": target or (kept[-1] if kept else ""), "targets": list(dict.fromkeys(kept)), "written_at": now,
-                               "models_dir": os.path.abspath(str(self.egress.dir))}
+                gone, why = self._remove_copy(t, devs.get(t))
+                failed.append((t, getattr(e, "message", "") or type(e).__name__, gone))
+                if not gone:                                          # may still hold a key: never forgotten (R6-1)
+                    pending.append({"path": t, "why": why, "since": now, **({"dev": devs[t]} if t in devs else {})})
+        rec = self._env_rec(target or (kept[-1] if kept else ""), kept, kept_devs, pending, now, models_dir)
         if failed:
             rec.update({"error": "; ".join(f"{t}: {w}" for t, w, _ in failed)[:300], "removed": all(r for _, _, r in failed), "failed_at": now})
-        self._record(rec if (kept or failed) else {}, doc)
+        self._record(rec if (kept or failed or pending) else {}, doc)
         if failed:
-            self._audit_failure(all(r for _, _, r in failed), len(failed))
+            self._audit_failure(all(r for _, _, r in failed), len(failed), len(pending))
         mine = [f for f in failed if f[0] == target]
         if mine or (failed and not target):
             # the copy asked for was not written, or a rewrite after a change lost a copy: said, so the caller audits it
             raise ContextError("suite_env_failed", mine[-1][1] if mine else ("A copy of the suite's environment file could not be rewritten" + (
-                "; it was removed." if all(r for _, _, r in failed) else ", and it could not be removed.")))
+                "; it was removed." if all(r for _, _, r in failed) else "; it could not be reached, and it is removed as soon as it can be.")))
         configured = bool(values.get(llm_env.BASE_URL))
-        out = {"path": target or (kept[-1] if kept else ""), "written_at": now, "model": configured, "copies": len(kept),
-               "words": ("The suite's services will use the model you allowed for your apps after they restart." if configured else
-                         "No model is allowed for your apps yet, so the suite's services run without one. Allow one in Settings > Models "
-                         "for \"your apps and the suite services\" (tick records and figures from your applications).")}
+        out: Dict[str, Any] = {"path": target or (kept[-1] if kept else ""), "written_at": now, "model": configured, "copies": len(kept),
+                               "words": ("The suite's services will use the model you allowed for your apps after they restart." if configured else
+                                         "No model is allowed for your apps yet, so the suite's services run without one. Allow one in "
+                                         "Settings > Models for \"your apps and the suite services\" (tick records and figures from your applications).")}
         if failed:                                                       # written where asked; an older copy was dropped (review R5-5)
             out["dropped"] = [{"path": t, "words": w, "removed": r} for t, w, r in failed]
+        if pending:
+            out["pending"] = pending
+        return out
+
+    @staticmethod
+    def _env_rec(path: str, kept: List[str], kept_devs: Dict[str, int], pending: List[Dict[str, Any]], now: float, models_dir: str) -> Dict[str, Any]:
+        rec: Dict[str, Any] = {"path": path, "targets": list(dict.fromkeys(kept)), "written_at": now, "models_dir": models_dir,
+                               "devs": {t: d for t, d in kept_devs.items() if t in kept and isinstance(d, int)}}
+        if pending:
+            rec["pending"] = pending
+        return rec
+
+    def _retry_pending(self, pending: List[Dict[str, Any]], devs: Dict[str, int], now: float) -> List[Dict[str, Any]]:
+        """Try again to remove every copy that waits for removal; the ones still out of reach stay, with the latest reason."""
+        out = []
+        for p in pending:
+            gone, why = self._remove_copy(p["path"], p.get("dev") if isinstance(p.get("dev"), int) else devs.get(p["path"]))
+            if not gone:
+                out.append({**p, "why": why, "tried_at": now})
+        if len(out) < len(pending):
+            try:
+                self.egress.audit("suite_env_pending_removed", copies=len(pending) - len(out), pending=len(out))
+            except Exception:                                            # noqa: BLE001
+                pass
         return out
 
     def _record(self, rec: Dict[str, Any], doc: Dict[str, Any]) -> None:
         if not doc.get("unreadable"):
             self._write({"schema": LINKED_SCHEMA, "services": doc["services"], "suite_env": rec})
 
-    def _audit_failure(self, removed: bool, copies: int) -> None:
+    def _audit_failure(self, removed: bool, copies: int, pending: int = 0) -> None:
         try:
-            self.egress.audit("suite_env_failed", removed=removed, error="rewrite", copies=copies)
+            self.egress.audit("suite_env_failed", removed=removed, error="rewrite", copies=copies, pending=pending)
         except Exception:                                                # noqa: BLE001
             pass
 
-    def _write_copy(self, target: str, body: bytes) -> None:
-        """Write ``body`` as ``target`` (a recorded or requested copy), checked again now. Where the platform allows it, the folder is opened once
-        (no link followed) and everything is checked and written RELATIVE to that open folder, so swapping the folder after the check cannot
-        send the key elsewhere (review R5-4)."""
+    def _write_copy(self, target: str, body: bytes) -> Optional[int]:
+        """Write ``body`` as ``target`` (a recorded or requested copy), checked again now; return the device of its folder. Where the platform
+        allows it, the folder is opened once (no link followed) and everything is checked and written RELATIVE to that open folder, so
+        swapping the folder after the check cannot send the key elsewhere (review R5-4). The temporary file is ``model.env.<hex>.tmp``
+        (``./suite.sh reset`` removes ``*.tmp``); one an interrupted write left behind is removed first (review R6-4), and the folder is
+        synced after the rename (R6-5)."""
         real = self._check_suite_target(target)
         folder = os.path.dirname(real)
         if os.name == "nt" or os.open not in os.supports_dir_fd or os.rename not in os.supports_dir_fd:
+            _sweep_temps(folder, None, older_than=_TEMP_GRACE_S)
             files.atomic_write(real, body)
-            return
+            try:
+                return os.stat(folder).st_dev
+            except OSError:
+                return None
         dfd = os.open(folder, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
         try:
             st = os.fstat(dfd)
@@ -530,12 +687,16 @@ class InstallationConfig:
             if cur is not None:
                 if not stat.S_ISREG(cur.st_mode):
                     raise ContextError("bad_path", "The environment file is a link or not a file; it is not replaced.")
-                rfd = os.open(SUITE_ENV_FILE, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), dir_fd=dfd)
+                # O_NONBLOCK: a file swapped for a pipe after the check never holds both locks waiting (review R6-6)
+                rfd = os.open(SUITE_ENV_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0), dir_fd=dfd)
                 with os.fdopen(rfd, "rb") as fh:
+                    if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                        raise ContextError("bad_path", "The environment file is not a regular file; it is not replaced.")
                     first = fh.read(len(SUITE_ENV_HEADER) + 1).split(b"\n", 1)[0].decode("utf-8", "replace")
                 if first != SUITE_ENV_HEADER:
                     raise ContextError("bad_path", f"There is a {SUITE_ENV_FILE} at that path that this app did not write; it is not replaced.")
-            tmp = f".{SUITE_ENV_FILE}.{os.urandom(6).hex()}.tmp"
+            _sweep_temps(folder, dfd, older_than=_TEMP_GRACE_S)
+            tmp = f"{SUITE_ENV_FILE}.{os.urandom(6).hex()}.tmp"
             wfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o600, dir_fd=dfd)
             try:
                 with os.fdopen(wfd, "wb") as fh:
@@ -549,54 +710,144 @@ class InstallationConfig:
                 except OSError:
                     pass
                 raise
+            try:
+                os.fsync(dfd)                                            # the rename survives a power loss (review R6-5)
+            except OSError:
+                pass
+            return st.st_dev
         finally:
             os.close(dfd)
 
     def refresh_suite_env(self, *, models_dir: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        """Rewrite every recorded copy of the environment file (after a change of the models), if any is recorded. Decided under the same locks
-        as a write, so a change made while the first copy is being written still reaches it (review R5-3). A copy that cannot be rewritten is
-        REMOVED, so that a revoked endpoint's key never stays in it, and the failure is recorded and audited. Raises ContextError."""
+        """Rewrite every recorded copy of the environment file (after a change of the models), if any is recorded, and try again to remove
+        the copies that wait for removal. Decided under the same locks as a write, so a change made while the first copy is being written
+        still reaches it (review R5-3). A copy that cannot be rewritten is REMOVED (or, out of reach, kept as pending removal), so that a
+        revoked endpoint's key never stays in it, and the failure is recorded and audited. Raises ContextError."""
         if _store_build():
             return None
         with self._lock, self._suite_lock():
             rec = self._read().get("suite_env") or {}
-            if not _targets(rec) or (models_dir and rec.get("models_dir") and rec["models_dir"] != models_dir):
+            if not (_targets(rec) or _pending(rec)) or (models_dir and rec.get("models_dir") and rec["models_dir"] != models_dir):
                 return None
             return self._write_suite_env_locked("")
 
     @staticmethod
-    def _remove_generated(target: str) -> bool:
-        """Delete ``target`` if it is a regular file this app generated (its header). True when no such file remains."""
+    def _remove_copy(target: str, dev: Optional[int] = None) -> Tuple[bool, str]:
+        """Delete ``target`` if it is a file this app generated (its header), with any temporary file a write left in its folder. Returns
+        ``(gone, why)``. ``gone`` is True only when no copy of ours remains there: deleted now, or absent from a folder that can be read. A
+        copy whose folder cannot be read, or is gone (removed, moved, or on a volume that is not mounted), is NOT gone: it may still hold a
+        key (reviews R6-1, N-3, N-4). ``dev`` is kept for the record only."""
+        folder = os.path.dirname(target)
+        unreachable = "its folder cannot be reached now (not readable, or on a volume that is not mounted); it is removed as soon as it can be"
         try:
-            if os.path.islink(target) or not os.path.exists(target):
-                return not os.path.lexists(target)
-            if files.read_regular(target).split(b"\n", 1)[0].decode("utf-8", "replace") != SUITE_ENV_HEADER:
-                return False
-            os.unlink(target)
-            return True
+            st = os.lstat(target)
+        except FileNotFoundError:
+            try:
+                fst = os.lstat(folder)
+            except FileNotFoundError:
+                # removed, MOVED (then it still holds the key elsewhere), or on a volume that is not mounted: they cannot be told apart, so
+                # the copy waits for removal until the folder is back or the person forgets it explicitly (reviews N-3, N-4, N-5)
+                return False, (f"The suite folder at {folder[:300]} is gone. If you reset the suite, nothing is left to remove: forget it here "
+                               "(forget, confirming that you want to stop tracking it). If you moved the folder, delete model.env in its new "
+                               "place. If it is on a volume that is not mounted, the app removes this copy when the volume is back.")
+            except OSError:
+                return False, unreachable
+            if stat.S_ISDIR(fst.st_mode):
+                _sweep_temps(folder, None, older_than=0)
+            return True, "it is no longer there"
         except OSError:
-            return False
+            return False, unreachable
+        if not stat.S_ISREG(st.st_mode):
+            return True, "something else is there now (left alone)"     # a link or a folder: not a copy of ours, it holds no key of ours
+        try:
+            first = _first_line(target)
+            if first != SUITE_ENV_HEADER:
+                return True, "a file this app did not write is there now (left alone)"
+            os.unlink(target)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            return False, f"it could not be removed ({e.strerror or type(e).__name__}); it is removed as soon as it can be"
+        _sweep_temps(folder, None, older_than=0)
+        return True, "removed"
 
-    def forget_suite_env(self, *, delete: bool = True) -> Dict[str, Any]:
-        """Stop rewriting the recorded environment files and (by default) delete every copy this app wrote."""
+    def _remove_generated(self, target: str) -> bool:
+        """True when no copy of ours remains at ``target`` (see :meth:`_remove_copy`)."""
+        return self._remove_copy(target)[0]
+
+    def forget_suite_env(self, *, delete: bool = True, drop_pending: bool = False) -> Dict[str, Any]:
+        """Stop rewriting the recorded environment files and (by default) delete every copy this app wrote. A copy that cannot be reached
+        now stays recorded as pending removal and is removed as soon as it can be (review R6-1). ``drop_pending``: the person's explicit
+        choice to stop tracking the copies that still wait for removal (for example a folder that is gone for good); the answer names every
+        such path, as a copy of model.env may remain there (review N-5)."""
         with self._lock, self._suite_lock():
             doc = self._read()
-            known = _targets(doc.get("suite_env") or {})
-            removed = all([self._remove_generated(t) for t in known]) if (known and delete) else False
-            if not doc.get("unreadable"):
-                self._write({"schema": LINKED_SCHEMA, "services": doc["services"], "suite_env": {}})
-        return {"forgotten": bool(known), "removed": removed,
-                "words": ("The suite's environment file is no longer written" + (" and was deleted." if removed else ".")) if known else
-                         "No suite environment file was recorded."}
+            rec0 = doc.get("suite_env") or {}
+            known, devs = _targets(rec0), _devs(rec0)
+            now = round(self._clock(), 3)
+            waiting = [p for p in _pending(rec0) if p["path"] not in known]
+            pending = self._retry_pending(waiting, devs, now)
+            if known and delete:
+                for t in known:
+                    gone, why = self._remove_copy(t, devs.get(t))
+                    if not gone:
+                        pending.append({"path": t, "why": why, "since": now, **({"dev": devs[t]} if t in devs else {})})
+            dropped: List[str] = []
+            if drop_pending and pending:
+                dropped = [p["path"] for p in pending]
+                pending = []
+                try:
+                    self.egress.audit("suite_env_pending_dropped", copies=len(dropped))
+                except Exception:                                         # noqa: BLE001
+                    pass
+            self._record({"targets": [], "path": "", "written_at": None, "pending": pending} if pending else {}, doc)
+        removed = bool(known) and delete and not pending and not dropped
+        parts: List[str] = []
+        if known:
+            parts.append("The suite's environment file is no longer written" + (" and was deleted." if removed else "."))
+        elif waiting and not pending and not dropped:
+            parts.append("The copies of model.env that waited for removal were removed.")
+        if pending:
+            parts.append(_pending_words(pending) + " To stop tracking them, forget again and confirm that a copy may remain there.")
+        if dropped:
+            parts.append("The app no longer tracks these copies, and a copy of model.env holding a key may remain at: " + ", ".join(dropped)[:600]
+                         + ". Delete it there if it exists.")
+        if not parts:
+            parts.append("No suite environment file was recorded.")
+        return {"forgotten": bool(known) or bool(waiting), "removed": removed, "pending": pending, "dropped_pending": dropped,
+                "words": " ".join(parts)}
+
+    def retry_pending(self) -> Optional[List[Dict[str, Any]]]:
+        """Try once to remove the copies that wait for removal (at start, review N-6). None when there are none, or in the Store build."""
+        if _store_build():
+            return None
+        with self._lock, self._suite_lock():
+            doc = self._read()
+            rec0 = doc.get("suite_env") or {}
+            waiting = _pending(rec0)
+            if not waiting:
+                return None
+            pending = self._retry_pending([p for p in waiting if p["path"] not in _targets(rec0)], _devs(rec0), round(self._clock(), 3))
+            rec = dict(rec0)
+            if pending:
+                rec["pending"] = pending
+            else:
+                rec.pop("pending", None)
+            self._record(rec if (rec.get("targets") or rec.get("error") or pending) else {}, doc)
+            return pending
 
     # ── the suite's connection manifest (workstream A) ────────────────────────────────────────────────────────────
-    def import_manifest(self, path: Any = None, *, text: Any = None, keys_text: Any = None) -> Dict[str, Any]:
+    def import_manifest(self, path: Any = None, *, text: Any = None, keys_text: Any = None, allow_hosts: Any = ()) -> Dict[str, Any]:
         """Link every service of a suite connection manifest and connect the ones that carry credentials (checked with the app; kept only if
         it accepted them).
 
         Either ``path``: a regular file of this user that nobody else can write; its key references are read from the keys file its
         ``secrets.path`` names (a private file of this user). Or ``text`` (and ``keys_text``): the manifest and keys files the person chose in
-        the launcher's file chooser, sent as their contents; no path in that manifest is opened for keys, and nothing is deleted."""
+        the launcher's file chooser, sent as their contents; no path in that manifest is opened for keys, and nothing is deleted.
+
+        A key read from the keys file goes only to the service its manifest entry describes (the connection's address is the entry's
+        address), and only when that address is inside the trust boundary (this computer, the private network, the suite), as for model
+        endpoints. ``allow_hosts``: the outside hosts the person explicitly allowed for this import (review M-1)."""
         chosen = text is not None
         p = ""
         if chosen:
@@ -631,7 +882,8 @@ class InstallationConfig:
         # connection check; nothing read there is logged, echoed or written anywhere else
         uses_refs = any(isinstance(s, dict) and isinstance(s.get("connection"), dict) and isinstance(s["connection"].get("fields"), dict)
                         and any(_is_ref(v) for v in s["connection"]["fields"].values()) for s in doc["services"][:MAX_LINKED])
-        keys = (_chosen_keys(doc, keys_text) if chosen else _keys_file(doc)) if uses_refs else None
+        keys = (_chosen_keys(doc, keys_text) if chosen else _keys_file(doc, p)) if uses_refs else None
+        allowed = {str(h).strip().lower() for h in (allow_hosts if isinstance(allow_hosts, (list, tuple, set)) else ()) if isinstance(h, str)}
         for s in doc["services"][:MAX_LINKED]:
             if not isinstance(s, dict):
                 continue
@@ -650,6 +902,8 @@ class InstallationConfig:
             if isinstance(conn, dict) and self.connections is not None:
                 provider, fields = str(conn.get("provider") or ""), conn.get("fields")
                 try:
+                    if isinstance(fields, dict) and any(_is_ref(v) for v in fields.values()):
+                        self._check_key_destination(provider, s.get("url"), fields, allowed)
                     fields = _resolve_fields(fields, keys) if isinstance(fields, dict) else {}
                 except ContextError as e:                           # fail closed for this app: nothing is sent to it, the reason is named
                     refused.append({"id": sid[:63], "error": e.code, "words": e.message})
@@ -675,6 +929,53 @@ class InstallationConfig:
             out["words"] = ("Imported. The manifest holds a key written as text (not a reference to keys.env). The app keeps its own copy only "
                             "in its credential store; delete the manifest, or replace the key with a reference, once you are done.")
         return out
+
+    def _card_address_fields(self, provider: str) -> Optional[List[str]]:
+        """The address fields the provider's own setup card declares (the connections in use, else the app's built-in cards); None when no card
+        is available in this build."""
+        from agentic_os.app_connections import _ADDRESS_FIELDS
+        spec = None
+        conns = self.connections
+        if conns is not None and callable(getattr(conns, "spec", None)):
+            try:
+                spec = conns.spec(provider)
+            except Exception:                                         # noqa: BLE001
+                spec = None
+        if spec is None:
+            try:
+                from agentic_os.app_connections import business_specs
+                spec = next((c for c in business_specs() if c.provider == provider), None)
+            except Exception:                                         # noqa: BLE001
+                spec = None
+        if spec is None or getattr(spec, "fields", None) is None:
+            return None
+        return [f.name for f in spec.fields if f.name in _ADDRESS_FIELDS or f.name in ADDRESS_FIELD_NAMES]
+
+    def _check_key_destination(self, provider: str, entry_url: Any, fields: Dict[str, Any], allowed: set) -> None:
+        """A key from the keys file goes only to the service the manifest entry describes, inside the trust boundary unless the person allowed
+        that host for this import (review M-1). The address is the one the provider's card uses (N-2), written as plain text: a reference
+        there is refused, so the address checked is the address used (N-1). ContextError, naming the address (never a value), otherwise."""
+        card = self._card_address_fields(provider)
+        named = set(ADDRESS_FIELD_NAMES) | set(card or ())
+        if any(_is_ref(v) for k, v in fields.items() if k in named):
+            raise ContextError("ref_in_address", "The manifest gives the address of a service as a reference to keys.env. An address must be "
+                                                 "written as plain text, so nothing was sent.")
+        if card is None:
+            raise ContextError("secret_destination_unknown", f"This version of the app has no setup card for {provider[:64]}, so a key from "
+                                                             "keys.env is not sent to it.")
+        dests = [fields[k] for k in card if isinstance(fields.get(k), str) and fields[k].strip()]
+        if not dests:
+            raise ContextError("secret_destination_unknown", "The manifest sends a key from keys.env without the address of the suite service it "
+                                                             "is for (the app's card has none, or it is not given), so nothing was sent.")
+        origin = _origin(entry_url)
+        for d in dests:
+            if origin is None or _origin(d) != origin:
+                raise ContextError("secret_wrong_destination", f"The manifest sends a key from keys.env to {str(d)[:200]}, which is not the address "
+                                                               "of the service it describes, so nothing was sent.")
+            host = (urlparse(d).hostname or "").lower()
+            if not self.egress._in_boundary(d) and host not in allowed:                    # noqa: SLF001 - the model endpoints' rule
+                raise ContextError("external_not_allowed", f"{host} is outside your network: a key from keys.env is sent there only if you "
+                                                           "allow that host explicitly for this import.")
 
     def _declared_secret(self, provider: str, field_name: str) -> bool:
         """Whether ``field_name`` is a KEY for ``provider``: what its setup card declares (an id, an address or a user name is not), from the
@@ -760,7 +1061,12 @@ def for_desktop(*, connections: Any = None, egress: Optional[ModelEgress] = None
     if egress is None:
         from agentic_os.user_context import store as _ucs
         egress = ModelEgress(_ucs.from_env().dir)
-    return InstallationConfig(egress=egress, state_dir=default_state_dir(), connections=connections)
+    cfg = InstallationConfig(egress=egress, state_dir=default_state_dir(), connections=connections)
+    try:
+        cfg.retry_pending()                                              # a copy that came back while the app was closed (review N-6)
+    except Exception:                                                     # noqa: BLE001 - never stops the app from starting; said in the status
+        _log.warning("suite environment: copies waiting for removal could not be retried at start")
+    return cfg
 
 
 # Weakly held: a config lives as long as the server that mounted it (its routes keep it); a registry entry alone never keeps a server's

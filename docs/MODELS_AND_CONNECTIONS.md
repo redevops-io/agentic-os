@@ -109,14 +109,24 @@ a folder whose ACL gives no one else access). Neither a manifest nor a request c
 mode 0600. It holds the canonical names that have a value, from the endpoint that names the `apps` role: no older alias and no empty value, so it
 never blanks a key another `env_file` provides. A service that reads an older name maps it in its own compose file.
 
-Every path written is recorded, at most 16: a 17th folder is refused (`too_many_copies`) until one is forgotten, so no copy that holds a key
-is ever dropped from the record. Every authorization or revocation rewrites every recorded copy, also when the change is made by another process
-of the app (the `model` command, the browser UI); writes and rewrites take one lock, so a revocation made while a copy is being written is
-applied to it. Each copy is written through its opened folder (not followed through a link), after its folder and mark are checked again.
-When the environment cannot be rendered at all, every recorded copy is removed; when one copy cannot be rewritten, that copy is removed. Either
-way no copy is left with a revoked endpoint, and the failure is recorded (`suite_env.error`) and audited (`suite_env_failed`). A copy whose
-folder is gone or no longer marked is dropped from the record and named in the answer's `dropped`. A key, address or model name with a quote mark
-or a line break cannot be held by the file and is refused when it is authorized (`bad_key`, `bad_model`). When no endpoint names the `apps` role, the file holds only its header and the
+Every path written is recorded, at most 16 (copies waiting to be removed count too): a 17th folder is refused (`too_many_copies`) until
+one is forgotten, so no copy that may hold a key is ever dropped from the record. Every authorization or revocation rewrites every recorded
+copy, also when the change is made by another process of the app (the `model` command, the browser UI); writes and rewrites take one lock, so
+a revocation made while a copy is being written is applied to it. Each copy is written through its opened folder (not followed through a
+link), after its folder and mark are checked again; the temporary file is `model.env.<hex>.tmp`, one left by an interrupted write is
+removed on the next write, and the folder is synced after the rename. When the environment cannot be rendered at all, every recorded copy is
+removed; when one copy cannot be rewritten, that copy is removed. A copy that cannot even be reached to be removed (its folder is not
+readable, or its folder is gone: removed, moved, or on a volume that is not mounted) is never forgotten: it stays recorded as waiting for
+removal (`suite_env.pending`, with the reason: after a suite reset, "nothing is left to remove" and you may forget it; if you moved the suite
+folder, delete `model.env` in its new place) and is removed when the app starts and
+on every later write or change of the models, as soon as it can be reached. Forgetting (`DELETE /api/installation-config/suite-env`, or the
+`config` command's `suite_env_forget`) names the copies still waiting; only with `drop_pending` (the person's explicit choice) does the app stop
+tracking them, and the answer then names every path where a copy holding a key may remain. Either way the failure is recorded
+(`suite_env.error`) and audited (`suite_env_failed`, with the number of copies still pending). A copy that cannot be rewritten is named in the answer's
+`dropped`, with whether it was removed. A key or a model name is refused when it is authorized unless it is printable
+text without a space, a quote mark (`'`) or a backslash (`bad_key`, `bad_model`), and an address with a space, a line break, a quote mark
+or a backslash is refused (`bad_url`): the file could not hold them, and compose would print a value that ends in a backslash.
+When no endpoint names the `apps` role, the file holds only its header and the
 services run without a model. `DELETE /api/installation-config/suite-env`, or the `config` command's `suite_env_forget` op, stops the rewrites and
 deletes the file. Compose reads it with:
 
@@ -139,14 +149,20 @@ Mac App Store build's sandbox too; a path written in that manifest is then never
 (`secrets_not_chosen` when the manifest names keys and no keys file was chosen). Every service becomes a
 linked service. A service that carries credentials is connected through "Connect & verify": checked with the app, kept only if it accepted them.
 A secret field is normally a reference, `{"ref": "NAME"}`: the `NAME=value` line of the keys file the manifest names in
-`secrets` (`{"store": "file", "path": "/abs/keys.env", "format": "dotenv"}`). That file must be a regular file of your user that nobody else can
-read or write (0600). A reference is resolved at import, and its value goes only to the app's credential store; it is never logged or shown. A
+`secrets` (`{"store": "file", "path": "/abs/keys.env", "format": "dotenv"}`). Imported by path, that must be the `keys.env` beside the manifest,
+in the same real folder, which carries the `.rails-suite-state` mark; a regular file (not a link) of your user with mode 0600
+(`secrets_not_beside_manifest`, `secrets_not_suite_state`, `secrets_unsafe`). A resolved key goes only to the service its entry describes: the
+address field the provider's setup card uses must be written as plain text (a reference there is refused, `ref_in_address`) and have the
+entry's scheme, host and port, on this computer or your private network, unless you allow that host for this import (`allow_hosts`).
+Otherwise (`secret_wrong_destination`, `external_not_allowed`, or `secret_destination_unknown` when the card has no address field or no card
+is available in this build) nothing is sent. A reference is resolved at import, and its value goes only to the app's credential store; it is never logged or shown. A
 reference that is not in the file (`secret_ref_missing`) or is empty there (`secret_ref_empty`) connects nothing for that app, and the answer
 names the reference. A keys file of an unknown kind of store is refused (`secrets_store_unknown`). A hand-written manifest may also hold a key as
 plain text.
 `env_dir` in the manifest is the suite's own state folder. The app writes the generated environment there only when that folder passes every
 rule above (most importantly, it carries `./suite.sh`'s `.rails-suite-state` mark); when it does not, nothing is written, and the answer's
-`refused` names `env_dir` and says why. The Mac App Store build ignores `env_dir` and writes nothing outside its container: its answer
+`refused` names `env_dir` and says why. The Mac App Store build (the Store distribution, or a process in the App Sandbox: the same test decides the pages' `app.store`) ignores
+`env_dir` and writes nothing outside its container: its answer
 (`suite_env.store_build`) lists the lines to put in the suite's `model.env`, with the key's place named, never the key, and the launcher shows them. A manifest given by path must be a regular file of
 your user that nobody else can write. The app never deletes or changes a manifest, by either way of importing (`manifest_deleted` is always
 false). A field counts as a key only when the app's setup card for that provider declares it secret (Chatwoot's `account_id`, Umami's

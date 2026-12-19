@@ -16,10 +16,10 @@ Request (one line, at most :data:`MAX_REQUEST` bytes)::
     connect          {provider, fields: {...}}   -> status + {"outcome": {provider, state, connected, verified, account_ref, detail}}
     disconnect       {provider}                  -> status + {"outcome": ...}
     check            {provider}                  -> status + {"outcome": ...}
-    import_manifest  {path} | {manifest, keys?}  -> status + {"imported": {linked, connections, refused, suite_env}}
+    import_manifest  {path} | {manifest, keys?}, allow_hosts?  -> status + {"imported": {linked, connections, refused, suite_env}}
                      (manifest/keys: the texts of connection-manifest.json and keys.env the person chose in the launcher)
     suite_env        {path?}                     -> status + {"written": {path, written_at, model, words}}
-    suite_env_forget {}                          -> status + {"forgotten": {forgotten, removed, words}}  (stops the rewrites, deletes the file)
+    suite_env_forget {drop_pending?}             -> status + {"forgotten": {forgotten, removed, pending, dropped_pending, words}}  (stops the rewrites, deletes the file)
 
 A refusal is ``{"ok": false, "error": code, "words": "..."}``. Every rule is the one the browser goes through (agentic_os/app_connections.py,
 agentic_os/installation_config.py): a connection is checked with the app itself and kept only if it accepted it. No key is ever printed.
@@ -84,15 +84,15 @@ def handle(req: Dict[str, Any], *, config: Any = None, credentials: Optional[des
             return {**cfg.status(), "outcome": outcome}
         if op == "import_manifest":
             if "manifest" in req:                                   # the files the person chose in the launcher (their contents)
-                imported = cfg.import_manifest(text=req.get("manifest"), keys_text=req.get("keys"))
+                imported = cfg.import_manifest(text=req.get("manifest"), keys_text=req.get("keys"), allow_hosts=req.get("allow_hosts") or ())
             else:
-                imported = cfg.import_manifest(req.get("path"))
+                imported = cfg.import_manifest(req.get("path"), allow_hosts=req.get("allow_hosts") or ())
             return {**cfg.status(), "imported": imported}
         if op == "suite_env":
             written = cfg.write_suite_env(req.get("path") or None)
             return {**cfg.status(), "written": written}
         if op == "suite_env_forget":
-            forgotten = cfg.forget_suite_env()
+            forgotten = cfg.forget_suite_env(drop_pending=req.get("drop_pending") is True)
             return {**cfg.status(), "forgotten": forgotten}
     except ContextError as e:
         return {"ok": False, "error": e.code, "words": e.message}

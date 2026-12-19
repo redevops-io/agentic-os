@@ -173,8 +173,18 @@ def normalize_base(url: str) -> str:
     return u
 
 
+#: What the suite's environment file (model.env) carries safely, as compose reads it: printable ASCII without a space, a quote mark (') or a
+#: backslash (a trailing one turns the closing quote into an escaped quote, and compose then prints the whole value, key included). A key,
+#: a model name and an address are checked against it when they are authorized (reviews R5-1, R6-2, R6-3).
+ENV_SAFE_TEXT = re.compile(r"^[\x21-\x26\x28-\x5b\x5d-\x7e]*$")
+
+
 def _clean_url(raw: Any) -> str:
     u = str(raw or "").strip()
+    if not ENV_SAFE_TEXT.match(u):
+        # urlparse drops tabs and line breaks before parsing, so they would otherwise be stored with the address (review R6-3)
+        raise ContextError("bad_url", "The address has a space, a line break, a quote mark (') or a backslash, or a character that is not plain "
+                                      "text. Give the endpoint's base address, like http://127.0.0.1:8000.")
     p = urlparse(u)
     if p.scheme not in ("http", "https") or not p.hostname or p.username or p.password or p.query or p.fragment or len(u) > 300 or "\x00" in u:
         raise ContextError("bad_url", "Give the endpoint's base address, like http://127.0.0.1:8000 (no password, query or fragment in it).")
@@ -262,10 +272,10 @@ class ModelEgress:
         if isinstance(roles, str) or not all(isinstance(r, str) for r in (roles or ())) or set(roles or ()) - set(ROLES):
             raise ContextError("bad_roles", f"A role is one of: {', '.join(ROLES)}.")
         role_list = tuple(r for r in ROLES if r in set(roles or ()))
-        if "'" in u or any(ch in model for ch in "'\r\n\x00"):
-            # the suite's environment file (model.env) cannot hold a quote mark or a line break: refused here, not when it is written (review R5-1)
-            raise ContextError("bad_model", "The address or the model name has a quote mark (') or a line break, which the suite's environment file "
-                                            "cannot hold.")
+        if not ENV_SAFE_TEXT.match(model) or len(model) > 200:
+            # the suite's environment file (model.env) carries only these characters: refused here, not when it is written (reviews R5-1, R6-2)
+            raise ContextError("bad_model", "The model name has a space, a quote mark ('), a backslash or a character that is not plain text, "
+                                            "which the suite's environment file cannot hold, or is too long.")
         for r in role_list:
             missing = [c for c in ROLE_CATEGORIES[r] if c not in cats]
             if missing:
@@ -281,9 +291,10 @@ class ModelEgress:
                 raise ContextError("bad_key", "Give either the key or the name of the variable that holds it, not both.")
             if len(key) > MAX_KEY or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7f for ch in key):
                 raise ContextError("bad_key", "That does not look like a key: it has spaces, line breaks or control characters, or is too long.")
-            if "'" in key:
-                raise ContextError("bad_key", "That key has a quote mark ('), which the suite's environment file (model.env) cannot hold; "
-                                              "keys never contain one. Check what was pasted.")
+            if not ENV_SAFE_TEXT.match(key):
+                # never echoed: the words name the kind of character only (review R6-2)
+                raise ContextError("bad_key", "That key has a quote mark ('), a backslash or a character that is not plain text, which the "
+                                              "suite's environment file (model.env) cannot hold; keys never contain one. Check what was pasted.")
             cs = self.credentials_state()
             if not cs["available"]:
                 from agentic_os.desktop_credentials import KEY_MISMATCH, UNAVAILABLE
