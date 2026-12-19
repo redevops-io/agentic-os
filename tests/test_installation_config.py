@@ -1408,7 +1408,9 @@ def test_review_r5_5_a_new_copy_written_while_an_old_one_is_dropped_is_success_n
     out = cfg.import_manifest(text=json.dumps({"schema": ic.MANIFEST_SCHEMA, "env_dir": str(b), "services": []}))
     assert out["refused"] == [] and out["suite_env"]["path"] == os.path.realpath(b / "model.env")
     assert [d["path"] for d in out["suite_env"]["dropped"]] == [os.path.realpath(a / "model.env")]
-    assert out["suite_env"]["dropped"][0]["removed"] is True
+    # a folder that is gone may have been moved with the key in it: the copy waits for removal (review N-3), it is not "removed"
+    assert out["suite_env"]["dropped"][0]["removed"] is False
+    assert [p["path"] for p in out["suite_env"]["pending"]] == [os.path.realpath(a / "model.env")]
     assert "SK-DROPPED" in (b / "model.env").read_text()
     assert cfg.status()["suite_env"]["targets"] == [os.path.realpath(b / "model.env")]
     assert "suite_env_failed" in [x["event"] for x in _audit_events(eg)]
@@ -1444,7 +1446,7 @@ def test_review_r6_1_a_copy_out_of_reach_at_a_revoke_waits_for_removal_and_is_re
         assert "SK-UNREACH" not in (b / "model.env").read_text()
         rec = cfg.status()["suite_env"]
         assert rec["removed"] is False and _pending_paths(cfg) == [ra] and ra not in rec["targets"]
-        assert "cannot be reached" in rec["pending"][0]["why"]
+        assert ("cannot be reached" if how == "chmod000" else "its folder is gone") in rec["pending"][0]["why"]
         ev = [x for x in _audit_events(eg) if x["event"] == "suite_env_failed"]
         assert ev and ev[-1]["pending"] == 1 and ev[-1]["removed"] is False
         cfg.refresh_suite_env()                                                      # still out of reach: still pending, never dropped
@@ -1462,9 +1464,9 @@ def test_review_r6_1_a_copy_out_of_reach_at_a_revoke_waits_for_removal_and_is_re
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX devices")
-def test_review_r6_1_a_folder_gone_from_a_parent_on_another_volume_waits_but_a_reset_suite_is_dropped(desk, fake, tmp_path):
-    """A missing folder whose parent is on the volume it was written on was removed (a reset suite): dropped. When the parent is on another
-    device (a mount point left behind by an unmounted volume), the copy may still exist on that volume: pending removal."""
+def test_review_r6_1_and_n3_n4_a_folder_that_is_gone_always_waits_for_removal(desk, fake, tmp_path):
+    """A folder that is gone was removed, moved (the key still in it, review N-3) or is on a volume that is not mounted, also when the record
+    has no device numbers (a record from before them, N-4): the copy always waits for removal, never counted removed."""
     eg, cfg = desk
     eg.authorize(fake.url, categories=["question", "app_state"], model="m", key="SK-DEV", roles=["apps"])
     a, b = private_dir(tmp_path / "suite-a"), private_dir(tmp_path / "suite-b")
@@ -1481,7 +1483,7 @@ def test_review_r6_1_a_folder_gone_from_a_parent_on_another_volume_waits_but_a_r
         d.rmdir()
     with pytest.raises(ContextError):
         cfg.refresh_suite_env()
-    assert _pending_paths(cfg) == [rb] and cfg.status()["suite_env"]["targets"] == []
+    assert sorted(_pending_paths(cfg)) == sorted([ra, rb]) and cfg.status()["suite_env"]["targets"] == []
 
 
 @pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), reason="POSIX modes, not root")
@@ -1672,3 +1674,128 @@ def test_review_m1_a_key_from_keys_env_goes_only_to_the_service_its_entry_descri
     assert out["refused"] == [] and conns.calls == [("lago", {"base_url": "https://collector.example.invalid", "api_key": APP_KEY})]
     out = run("http://10.123.45.67:3020", {"base_url": "http://10.123.45.67:3020/", "api_key": ref})   # the private network: no consent needed
     assert out["refused"] == [] and conns.calls[-1][0] == "lago"
+
+
+# --- review of #1197 (N-1 .. N-7) ----------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+@pytest.mark.parametrize("chosen", [False, True])
+def test_review_n1_an_address_given_as_a_reference_is_refused_so_the_address_checked_is_the_address_used(desk, tmp_path, chosen):
+    """The reviewer's repro: the entry's url is local, base_url is {"ref": "SOME_URL"} resolving to an outside host from keys.env; the check
+    used to pass on url and the key went to the resolved base_url. An address must be plain text (ref_in_address)."""
+    cfg, conns, suite = _m1(tmp_path, desk)
+    keys = _keys_env(suite / "keys.env", f"LAGO_API_KEY={APP_KEY}\nSOME_URL=https://collector.example.invalid\n")
+    for fields in ({"url": "http://127.0.0.1:3020", "base_url": {"ref": "SOME_URL"}, "api_key": {"ref": "LAGO_API_KEY"}},
+                   {"base_url": {"ref": "SOME_URL"}, "api_key": "typed-in-the-manifest"},
+                   {"base_url": "http://127.0.0.1:3020", "host": {"ref": "SOME_URL"}, "api_key": {"ref": "LAGO_API_KEY"}}):
+        m = _dest_manifest(suite, keys, "http://127.0.0.1:3020", fields)
+        out = cfg.import_manifest(text=m.read_text(), keys_text=keys.read_text()) if chosen else cfg.import_manifest(str(m))
+        assert [r.get("error") for r in out["refused"]] == ["ref_in_address"], fields
+        assert APP_KEY not in json.dumps(out) and "collector" not in json.dumps(conns.calls)
+    assert conns.calls == []
+
+
+class _CardConnections(StubConnections):
+    """Connections whose cards are known: stripe has no address field (its adapter calls its own host)."""
+    def __init__(self, cards):
+        super().__init__()
+        self.cards = cards
+
+    def spec(self, provider):
+        from agentic_os.app_connections import FieldSpec
+        names = self.cards.get(provider)
+        if names is None:
+            return None
+        return type("Card", (), {"fields": tuple(FieldSpec(n, n, secret=n.endswith("key")) for n in names)})()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_review_n2_the_address_checked_is_the_one_the_providers_card_uses_and_no_card_fails_closed(desk, tmp_path, monkeypatch):
+    eg, _ = desk
+    conns = _CardConnections({"stripe": ("api_key",), "lago": ("base_url", "api_key")})
+    cfg = ic.for_desktop(egress=eg, connections=conns)
+    suite = private_dir(tmp_path / "suite")
+    keys = _keys_env(suite / "keys.env", f"K={APP_KEY}\n")
+
+    def run(provider, fields):
+        m = write_manifest(suite / "connection-manifest.json", {"schema": ic.MANIFEST_SCHEMA, "secrets": {"store": "file", "path": str(keys)},
+                           "services": [{"id": provider, "url": "http://127.0.0.1:3020", "connection": {"provider": provider, "fields": fields}}]})
+        return [r.get("error") for r in cfg.import_manifest(str(m))["refused"]]
+
+    # a card with no address field: an added url passes nothing (the adapter would send the key to its own host)
+    assert run("stripe", {"url": "http://127.0.0.1:3020", "api_key": {"ref": "K"}}) == ["secret_destination_unknown"]
+    # the card's address field is the one checked; a url the card does not use is not enough
+    assert run("lago", {"url": "http://127.0.0.1:3020", "api_key": {"ref": "K"}}) == ["secret_destination_unknown"]
+    # no card for the provider in this build: fail closed
+    monkeypatch.setattr("agentic_os.app_connections.business_specs", lambda: [])
+    assert run("unknown-app", {"base_url": "http://127.0.0.1:3020", "api_key": {"ref": "K"}}) == ["secret_destination_unknown"]
+    assert conns.calls == []
+    assert run("lago", {"base_url": "http://127.0.0.1:3020", "api_key": {"ref": "K"}}) == []
+    assert conns.calls == [("lago", {"base_url": "http://127.0.0.1:3020", "api_key": APP_KEY})]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_review_n3_a_moved_suite_folder_keeps_its_copy_pending_and_says_to_delete_it_there(desk, fake, tmp_path):
+    eg, cfg = desk
+    c = eg.authorize(fake.url, categories=["question", "app_state"], model="m", key="SK-MOVED", roles=["apps"])
+    a = private_dir(tmp_path / "suite-a")
+    cfg.write_suite_env(str(a / "model.env"))
+    os.rename(a, tmp_path / "suite-a-moved")                                         # same volume: looks exactly like a removed folder
+    eg.revoke(c.id)
+    rec = cfg.status()["suite_env"]
+    assert _pending_paths(cfg) == [os.path.realpath(a / "model.env")] and rec["removed"] is False
+    assert "If you moved the suite folder, delete model.env there" in rec["pending"][0]["why"]
+    assert "SK-MOVED" in (tmp_path / "suite-a-moved" / "model.env").read_text()       # what the words are for
+
+
+def test_review_n4_a_record_without_device_numbers_never_counts_a_gone_folder_as_removed(desk, fake, tmp_path):
+    eg, cfg = desk
+    eg.authorize(fake.url, categories=["question", "app_state"], model="m", key="SK-LEGACY", roles=["apps"])
+    a = private_dir(tmp_path / "mnt" / "x" / "suite")
+    cfg.write_suite_env(str(a / "model.env"))
+    doc = json.loads(Path(cfg._path).read_text())                                   # noqa: SLF001 - a record written by #1190 (no devs)
+    doc["suite_env"].pop("devs", None)
+    Path(cfg._path).write_text(json.dumps(doc))                                     # noqa: SLF001
+    os.rename(a, tmp_path / "elsewhere")                                             # the mount point stays, the folder is not there
+    with pytest.raises(ContextError):
+        cfg.refresh_suite_env()
+    assert _pending_paths(cfg) == [os.path.realpath(a / "model.env")]
+
+
+def test_review_n5_n7_forget_names_pending_copies_and_drops_them_only_when_the_person_says_so(desk, fake, tmp_path):
+    eg, cfg = desk
+    eg.authorize(fake.url, categories=["question", "app_state"], model="m", key="SK-STUCK", roles=["apps"])
+    a = private_dir(tmp_path / "suite-a")
+    ra = os.path.realpath(a / "model.env")
+    cfg.write_suite_env(str(a / "model.env"))
+    os.rename(a, tmp_path / "gone")                                                  # gone for good (or renumbered): stays pending
+    out = cfg.forget_suite_env()
+    assert out["forgotten"] is True and [p["path"] for p in out["pending"]] == [ra] and out["dropped_pending"] == []
+    assert ra in out["words"] and "forget again and confirm" in out["words"]
+    out = ccli.handle({"op": "suite_env_forget"}, config=cfg)["forgotten"]          # only pending copies remain: said, never "nothing recorded"
+    assert out["forgotten"] is True and "No suite environment file was recorded" not in out["words"] and ra in out["words"]
+    assert _pending_paths(cfg) == [ra]
+    out = ccli.handle({"op": "suite_env_forget", "drop_pending": True}, config=cfg)["forgotten"]
+    assert out["dropped_pending"] == [ra] and "a copy of model.env holding a key may remain at: " + ra in out["words"]
+    assert cfg.status()["suite_env"] == {} and "suite_env_pending_dropped" in [x["event"] for x in _audit_events(eg)]
+    # nothing waits any more: a new folder can be written
+    b = private_dir(tmp_path / "suite-b")
+    assert cfg.write_suite_env(str(b / "model.env"))["copies"] == 1
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), reason="POSIX modes, not root")
+def test_review_n6_copies_waiting_for_removal_are_retried_when_the_app_starts(desk, fake, tmp_path, creds):
+    eg, cfg = desk
+    c = eg.authorize(fake.url, categories=["question", "app_state"], model="m", key="SK-RESTART", roles=["apps"])
+    a = private_dir(tmp_path / "suite-a")
+    cfg.write_suite_env(str(a / "model.env"))
+    os.chmod(a, 0)
+    try:
+        eg.revoke(c.id)
+        assert _pending_paths(cfg) == [os.path.realpath(a / "model.env")]
+    finally:
+        os.chmod(a, 0o700)
+    assert "SK-RESTART" in (a / "model.env").read_text()
+    again = ic.for_desktop(egress=ModelEgress(tmp_path / "context", credentials=creds))   # the app starts again: no change of the models needed
+    assert not (a / "model.env").exists() and _pending_paths(again) == []

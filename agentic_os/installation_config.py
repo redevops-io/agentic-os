@@ -169,6 +169,8 @@ def _is_ref(v: Any) -> bool:
     return isinstance(v, dict) and set(v) == {"ref"}
 
 
+#: Field names that hold an address (besides the ones a provider's card uses): always plain text in a manifest, never a reference (review N-1).
+ADDRESS_FIELD_NAMES = ("url", "base_url", "search_base", "host", "endpoint", "address", "server", "site", "api_url", "server_url")
 #: The suite's keys file: the only file a manifest imported by path may name for its keys, beside the manifest (review M-1).
 SUITE_KEYS_FILE = "keys.env"
 
@@ -732,9 +734,9 @@ class InstallationConfig:
     @staticmethod
     def _remove_copy(target: str, dev: Optional[int] = None) -> Tuple[bool, str]:
         """Delete ``target`` if it is a file this app generated (its header), with any temporary file a write left in its folder. Returns
-        ``(gone, why)``. ``gone`` is True only when no copy of ours remains there: deleted now, or absent from a folder that can be read, or
-        the folder itself was removed from a parent on the same volume (``dev``: the folder's device when it was written). A copy whose
-        folder cannot be read, or whose volume seems not to be mounted, is NOT gone: it may still hold a key (review R6-1)."""
+        ``(gone, why)``. ``gone`` is True only when no copy of ours remains there: deleted now, or absent from a folder that can be read. A
+        copy whose folder cannot be read, or is gone (removed, moved, or on a volume that is not mounted), is NOT gone: it may still hold a
+        key (reviews R6-1, N-3, N-4). ``dev`` is kept for the record only."""
         folder = os.path.dirname(target)
         unreachable = "its folder cannot be reached now (not readable, or on a volume that is not mounted); it is removed as soon as it can be"
         try:
@@ -743,13 +745,10 @@ class InstallationConfig:
             try:
                 fst = os.lstat(folder)
             except FileNotFoundError:
-                try:
-                    pst = os.stat(os.path.dirname(folder))
-                except OSError:
-                    return False, unreachable
-                if dev is not None and pst.st_dev != dev:
-                    return False, unreachable                            # the parent is on another volume: the folder's volume is not mounted
-                return True, "its folder was removed"
+                # removed, MOVED (then it still holds the key elsewhere), or on a volume that is not mounted: they cannot be told apart, so
+                # the copy waits for removal until the folder is back or the person forgets it explicitly (reviews N-3, N-4, N-5)
+                return False, ("its folder is gone: removed, moved, or on a volume that is not mounted. If you moved the suite folder, delete "
+                               "model.env there; the app removes this copy as soon as its folder is back")
             except OSError:
                 return False, unreachable
             if stat.S_ISDIR(fst.st_mode):
@@ -775,26 +774,66 @@ class InstallationConfig:
         """True when no copy of ours remains at ``target`` (see :meth:`_remove_copy`)."""
         return self._remove_copy(target)[0]
 
-    def forget_suite_env(self, *, delete: bool = True) -> Dict[str, Any]:
+    def forget_suite_env(self, *, delete: bool = True, drop_pending: bool = False) -> Dict[str, Any]:
         """Stop rewriting the recorded environment files and (by default) delete every copy this app wrote. A copy that cannot be reached
-        now stays recorded as pending removal and is removed as soon as it can be (review R6-1)."""
+        now stays recorded as pending removal and is removed as soon as it can be (review R6-1). ``drop_pending``: the person's explicit
+        choice to stop tracking the copies that still wait for removal (for example a folder that is gone for good); the answer names every
+        such path, as a copy of model.env may remain there (review N-5)."""
         with self._lock, self._suite_lock():
             doc = self._read()
             rec0 = doc.get("suite_env") or {}
             known, devs = _targets(rec0), _devs(rec0)
             now = round(self._clock(), 3)
-            pending = self._retry_pending([p for p in _pending(rec0) if p["path"] not in known], devs, now)
+            waiting = [p for p in _pending(rec0) if p["path"] not in known]
+            pending = self._retry_pending(waiting, devs, now)
             if known and delete:
                 for t in known:
                     gone, why = self._remove_copy(t, devs.get(t))
                     if not gone:
                         pending.append({"path": t, "why": why, "since": now, **({"dev": devs[t]} if t in devs else {})})
+            dropped: List[str] = []
+            if drop_pending and pending:
+                dropped = [p["path"] for p in pending]
+                pending = []
+                try:
+                    self.egress.audit("suite_env_pending_dropped", copies=len(dropped))
+                except Exception:                                         # noqa: BLE001
+                    pass
             self._record({"targets": [], "path": "", "written_at": None, "pending": pending} if pending else {}, doc)
-        removed = bool(known) and delete and not pending
-        words = ("No suite environment file was recorded." if not known else
-                 "The suite's environment file is no longer written" + (" and was deleted." if removed else
-                                                                        ". " + _pending_words(pending) if pending else "."))
-        return {"forgotten": bool(known), "removed": removed, "pending": pending, "words": words}
+        removed = bool(known) and delete and not pending and not dropped
+        parts: List[str] = []
+        if known:
+            parts.append("The suite's environment file is no longer written" + (" and was deleted." if removed else "."))
+        elif waiting and not pending and not dropped:
+            parts.append("The copies of model.env that waited for removal were removed.")
+        if pending:
+            parts.append(_pending_words(pending) + " To stop tracking them, forget again and confirm that a copy may remain there.")
+        if dropped:
+            parts.append("The app no longer tracks these copies, and a copy of model.env holding a key may remain at: " + ", ".join(dropped)[:600]
+                         + ". Delete it there if it exists.")
+        if not parts:
+            parts.append("No suite environment file was recorded.")
+        return {"forgotten": bool(known) or bool(waiting), "removed": removed, "pending": pending, "dropped_pending": dropped,
+                "words": " ".join(parts)}
+
+    def retry_pending(self) -> Optional[List[Dict[str, Any]]]:
+        """Try once to remove the copies that wait for removal (at start, review N-6). None when there are none, or in the Store build."""
+        if _store_build():
+            return None
+        with self._lock, self._suite_lock():
+            doc = self._read()
+            rec0 = doc.get("suite_env") or {}
+            waiting = _pending(rec0)
+            if not waiting:
+                return None
+            pending = self._retry_pending([p for p in waiting if p["path"] not in _targets(rec0)], _devs(rec0), round(self._clock(), 3))
+            rec = dict(rec0)
+            if pending:
+                rec["pending"] = pending
+            else:
+                rec.pop("pending", None)
+            self._record(rec if (rec.get("targets") or rec.get("error") or pending) else {}, doc)
+            return pending
 
     # ── the suite's connection manifest (workstream A) ────────────────────────────────────────────────────────────
     def import_manifest(self, path: Any = None, *, text: Any = None, keys_text: Any = None, allow_hosts: Any = ()) -> Dict[str, Any]:
@@ -863,7 +902,7 @@ class InstallationConfig:
                 provider, fields = str(conn.get("provider") or ""), conn.get("fields")
                 try:
                     if isinstance(fields, dict) and any(_is_ref(v) for v in fields.values()):
-                        self._check_key_destination(s.get("url"), fields, allowed)
+                        self._check_key_destination(provider, s.get("url"), fields, allowed)
                     fields = _resolve_fields(fields, keys) if isinstance(fields, dict) else {}
                 except ContextError as e:                           # fail closed for this app: nothing is sent to it, the reason is named
                     refused.append({"id": sid[:63], "error": e.code, "words": e.message})
@@ -890,14 +929,43 @@ class InstallationConfig:
                             "in its credential store; delete the manifest, or replace the key with a reference, once you are done.")
         return out
 
-    def _check_key_destination(self, entry_url: Any, fields: Dict[str, Any], allowed: set) -> None:
-        """A key from the keys file goes only to the service the manifest entry describes, inside the trust boundary unless the person allowed
-        that host for this import (review M-1). ContextError, naming the address (never a value), otherwise."""
+    def _card_address_fields(self, provider: str) -> Optional[List[str]]:
+        """The address fields the provider's own setup card declares (the connections in use, else the app's built-in cards); None when no card
+        is available in this build."""
         from agentic_os.app_connections import _ADDRESS_FIELDS
-        dests = [fields[k] for k in _ADDRESS_FIELDS if isinstance(fields.get(k), str) and fields[k].strip()]
+        spec = None
+        conns = self.connections
+        if conns is not None and callable(getattr(conns, "spec", None)):
+            try:
+                spec = conns.spec(provider)
+            except Exception:                                         # noqa: BLE001
+                spec = None
+        if spec is None:
+            try:
+                from agentic_os.app_connections import business_specs
+                spec = next((c for c in business_specs() if c.provider == provider), None)
+            except Exception:                                         # noqa: BLE001
+                spec = None
+        if spec is None or getattr(spec, "fields", None) is None:
+            return None
+        return [f.name for f in spec.fields if f.name in _ADDRESS_FIELDS or f.name in ADDRESS_FIELD_NAMES]
+
+    def _check_key_destination(self, provider: str, entry_url: Any, fields: Dict[str, Any], allowed: set) -> None:
+        """A key from the keys file goes only to the service the manifest entry describes, inside the trust boundary unless the person allowed
+        that host for this import (review M-1). The address is the one the provider's card uses (N-2), written as plain text: a reference
+        there is refused, so the address checked is the address used (N-1). ContextError, naming the address (never a value), otherwise."""
+        card = self._card_address_fields(provider)
+        named = set(ADDRESS_FIELD_NAMES) | set(card or ())
+        if any(_is_ref(v) for k, v in fields.items() if k in named):
+            raise ContextError("ref_in_address", "The manifest gives the address of a service as a reference to keys.env. An address must be "
+                                                 "written as plain text, so nothing was sent.")
+        if card is None:
+            raise ContextError("secret_destination_unknown", f"This version of the app has no setup card for {provider[:64]}, so a key from "
+                                                             "keys.env is not sent to it.")
+        dests = [fields[k] for k in card if isinstance(fields.get(k), str) and fields[k].strip()]
         if not dests:
             raise ContextError("secret_destination_unknown", "The manifest sends a key from keys.env without the address of the suite service it "
-                                                             "is for, so nothing was sent.")
+                                                             "is for (the app's card has none, or it is not given), so nothing was sent.")
         origin = _origin(entry_url)
         for d in dests:
             if origin is None or _origin(d) != origin:
@@ -992,7 +1060,12 @@ def for_desktop(*, connections: Any = None, egress: Optional[ModelEgress] = None
     if egress is None:
         from agentic_os.user_context import store as _ucs
         egress = ModelEgress(_ucs.from_env().dir)
-    return InstallationConfig(egress=egress, state_dir=default_state_dir(), connections=connections)
+    cfg = InstallationConfig(egress=egress, state_dir=default_state_dir(), connections=connections)
+    try:
+        cfg.retry_pending()                                              # a copy that came back while the app was closed (review N-6)
+    except Exception:                                                     # noqa: BLE001 - never stops the app from starting; said in the status
+        _log.warning("suite environment: copies waiting for removal could not be retried at start")
+    return cfg
 
 
 # Weakly held: a config lives as long as the server that mounted it (its routes keep it); a registry entry alone never keeps a server's

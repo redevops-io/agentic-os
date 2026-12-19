@@ -5,7 +5,7 @@ services, and the three changes the browser makes besides the model and app scre
     POST   /api/installation-config/linked                {id, url, label?}: link a suite service at an address
     DELETE /api/installation-config/linked/{service_id}   forget it
     POST   /api/installation-config/suite-env             {path?}: write the suite's generated model environment (and remember where)
-    DELETE /api/installation-config/suite-env             stop writing it, and delete the file this app wrote
+    DELETE /api/installation-config/suite-env             stop writing it, and delete the file this app wrote (?drop_pending=true: stop tracking copies out of reach)
     POST   /api/installation-config/import                {path}: import the suite's connection manifest (workstream A's bootstrap); allow_hosts?: outside hosts allowed for its keys
 
 Behind the desktop gate only, like "Your context": every route needs the person's own session (``require_local_person``) and every change is
@@ -76,9 +76,10 @@ def mount(app: Any, *, config: Any) -> Dict[str, RoutePolicy]:
         return {"written": written, **config.status()}
 
     @app.delete("/api/installation-config/suite-env")
-    def _suite_env_forget(request: Request) -> Dict[str, Any]:
+    def _suite_env_forget(request: Request, drop_pending: bool = False) -> Dict[str, Any]:
         require_local_person(request)
-        return {"forgotten": config.forget_suite_env(), **config.status()}
+        # drop_pending: the person's explicit choice to stop tracking copies that wait for removal (each path is named in the answer)
+        return {"forgotten": config.forget_suite_env(drop_pending=drop_pending is True), **config.status()}
 
     @app.post("/api/installation-config/import")
     def _import(request: Request, body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:

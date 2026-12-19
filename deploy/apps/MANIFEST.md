@@ -30,12 +30,14 @@ desktop config command's `import_manifest {path}`). These take the manifest's ab
   state folder it printed.
 - It opens no other path the manifest names for reading. `env_dir` is opened to write `model.env` (next section).
 
-In both imports, a key that a reference resolves goes only to the service its entry describes: the connection's
-address (`base_url`) must have the same scheme, host and port as the entry's `url`. That address must be on this
-computer or your private network, the same rule as for model endpoints. A key for any other host is sent only if
-you allow that host explicitly for this import (`allow_hosts`). Otherwise nothing is sent to that service, and the
-import names the reason (`secret_wrong_destination`, `external_not_allowed`, or `secret_destination_unknown` when
-the entry gives no address).
+In both imports, a key that a reference resolves goes only to the service its entry describes. The address is the
+field the provider's setup card uses (`base_url` for the suite's systems). It must be written as plain text: a
+reference in an address field (`url`, `base_url`, `host`, `endpoint` and the like) is refused (`ref_in_address`).
+It must have the same scheme, host and port as the entry's `url`, and be on this computer or your private network,
+the same rule as for model endpoints. A key for any other host is sent only if you allow that host explicitly for
+this import (`allow_hosts`). Otherwise nothing is sent to that service, and the import names the reason
+(`secret_wrong_destination`, `external_not_allowed`, or `secret_destination_unknown` when the card has no address
+field, the entry gives none, or the app has no card for that provider).
 
 Neither import deletes or changes the manifest or the keys file.
 

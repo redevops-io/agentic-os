@@ -19,7 +19,7 @@ Request (one line, at most :data:`MAX_REQUEST` bytes)::
     import_manifest  {path} | {manifest, keys?}, allow_hosts?  -> status + {"imported": {linked, connections, refused, suite_env}}
                      (manifest/keys: the texts of connection-manifest.json and keys.env the person chose in the launcher)
     suite_env        {path?}                     -> status + {"written": {path, written_at, model, words}}
-    suite_env_forget {}                          -> status + {"forgotten": {forgotten, removed, words}}  (stops the rewrites, deletes the file)
+    suite_env_forget {drop_pending?}             -> status + {"forgotten": {forgotten, removed, pending, dropped_pending, words}}  (stops the rewrites, deletes the file)
 
 A refusal is ``{"ok": false, "error": code, "words": "..."}``. Every rule is the one the browser goes through (agentic_os/app_connections.py,
 agentic_os/installation_config.py): a connection is checked with the app itself and kept only if it accepted it. No key is ever printed.
@@ -92,7 +92,7 @@ def handle(req: Dict[str, Any], *, config: Any = None, credentials: Optional[des
             written = cfg.write_suite_env(req.get("path") or None)
             return {**cfg.status(), "written": written}
         if op == "suite_env_forget":
-            forgotten = cfg.forget_suite_env()
+            forgotten = cfg.forget_suite_env(drop_pending=req.get("drop_pending") is True)
             return {**cfg.status(), "forgotten": forgotten}
     except ContextError as e:
         return {"ok": False, "error": e.code, "words": e.message}

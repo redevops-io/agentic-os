@@ -116,10 +116,13 @@ a revocation made while a copy is being written is applied to it. Each copy is w
 link), after its folder and mark are checked again; the temporary file is `model.env.<hex>.tmp`, one left by an interrupted write is
 removed on the next write, and the folder is synced after the rename. When the environment cannot be rendered at all, every recorded copy is
 removed; when one copy cannot be rewritten, that copy is removed. A copy that cannot even be reached to be removed (its folder is not
-readable, or its volume is not mounted) is never forgotten: it stays recorded as waiting for removal (`suite_env.pending`, with the reason)
-and is removed on every later write or change of the models as soon as it can be reached. Either way the failure is recorded
-(`suite_env.error`) and audited (`suite_env_failed`, with the number of copies still pending). A copy whose folder was removed (a reset suite)
-is dropped from the record and named in the answer's `dropped`. A key or a model name is refused when it is authorized unless it is printable
+readable, or its folder is gone: removed, moved, or on a volume that is not mounted) is never forgotten: it stays recorded as waiting for
+removal (`suite_env.pending`, with the reason; if you moved the suite folder, delete `model.env` there) and is removed when the app starts and
+on every later write or change of the models, as soon as it can be reached. Forgetting (`DELETE /api/installation-config/suite-env`, or the
+`config` command's `suite_env_forget`) names the copies still waiting; only with `drop_pending` (the person's explicit choice) does the app stop
+tracking them, and the answer then names every path where a copy holding a key may remain. Either way the failure is recorded
+(`suite_env.error`) and audited (`suite_env_failed`, with the number of copies still pending). A copy that cannot be rewritten is named in the answer's
+`dropped`, with whether it was removed. A key or a model name is refused when it is authorized unless it is printable
 text without a space, a quote mark (`'`) or a backslash (`bad_key`, `bad_model`), and an address with a space, a line break, a quote mark
 or a backslash is refused (`bad_url`): the file could not hold them, and compose would print a value that ends in a backslash.
 When no endpoint names the `apps` role, the file holds only its header and the
@@ -147,9 +150,11 @@ linked service. A service that carries credentials is connected through "Connect
 A secret field is normally a reference, `{"ref": "NAME"}`: the `NAME=value` line of the keys file the manifest names in
 `secrets` (`{"store": "file", "path": "/abs/keys.env", "format": "dotenv"}`). Imported by path, that must be the `keys.env` beside the manifest,
 in the same real folder, which carries the `.rails-suite-state` mark; a regular file (not a link) of your user with mode 0600
-(`secrets_not_beside_manifest`, `secrets_not_suite_state`, `secrets_unsafe`). A resolved key goes only to the service its entry describes (the
-connection's address has the entry's scheme, host and port), on this computer or your private network, unless you allow that host for this
-import (`allow_hosts`; otherwise `secret_wrong_destination`, `external_not_allowed`, `secret_destination_unknown`, and nothing is sent). A reference is resolved at import, and its value goes only to the app's credential store; it is never logged or shown. A
+(`secrets_not_beside_manifest`, `secrets_not_suite_state`, `secrets_unsafe`). A resolved key goes only to the service its entry describes: the
+address field the provider's setup card uses must be written as plain text (a reference there is refused, `ref_in_address`) and have the
+entry's scheme, host and port, on this computer or your private network, unless you allow that host for this import (`allow_hosts`).
+Otherwise (`secret_wrong_destination`, `external_not_allowed`, or `secret_destination_unknown` when the card has no address field or no card
+is available in this build) nothing is sent. A reference is resolved at import, and its value goes only to the app's credential store; it is never logged or shown. A
 reference that is not in the file (`secret_ref_missing`) or is empty there (`secret_ref_empty`) connects nothing for that app, and the answer
 names the reference. A keys file of an unknown kind of store is refused (`secrets_store_unknown`). A hand-written manifest may also hold a key as
 plain text.
