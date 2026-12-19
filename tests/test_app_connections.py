@@ -260,13 +260,13 @@ def test_the_store_build_keeps_app_keys_in_its_own_credential_store(tmp_path, fa
     svc = service()
     assert svc.connect("slack", {"access_token": GOOD})["connected"] is True
     assert creds.names() == ["apps/slack"]
-    kept = _files(tmp_path / "credentials")
+    kept = [p for p in _files(tmp_path / "credentials") if p.suffix == ".enc"]          # beside it: the store's key check value
     assert len(kept) == 1 and GOOD.encode() not in kept[0].read_bytes()
     again = service()                                               # a restart with the same Keychain key
     assert again.has("slack") and again.fields("slack") == {"access_token": GOOD}
     assert again.check("slack")["verified"] is True
     assert again.disconnect("slack")["connected"] is False
-    assert creds.names() == [] and _files(tmp_path / "credentials") == []
+    assert creds.names() == [] and [p.name for p in _files(tmp_path / "credentials")] == ["key-check"]      # no key, only the check value
 
 
 def test_a_development_store_is_never_used_for_app_credentials(monkeypatch):
