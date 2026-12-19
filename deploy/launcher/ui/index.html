@@ -47,6 +47,8 @@
       <section id="view-apps" aria-labelledby="apps-title" hidden>
         <button id="apps-back" type="button" class="link">← Back</button>
         <h2 id="apps-title" tabindex="-1">Apps</h2>
+        <!-- Every build: the same view. The suite's services come from its imported connection manifest (or links you add); this
+             app shows their status and opens them, and shows the command that starts the suite. Neither build runs that command. -->
         <!-- Only when Docker is present on this computer: the business apps as local containers. -->
         <div id="apps-docker" hidden>
           <p class="note" id="apps-private-note">Checked apps run alongside the control plane via Docker. Unchecking stops that app's own container; shared systems another checked app still needs (for example Metabase) are left running.</p>
@@ -56,8 +58,7 @@
           <button id="apps-apply" type="button" class="primary">Apply</button>
         </div>
 
-        <!-- Every build: connections, through the sidecar's `config` command. The Mac App Store build shows this block in its
-             connected-client view (the page moves it there). A key typed here is sent once and the field is emptied. -->
+        <!-- Every build: connections, through the sidecar's `config` command. A key typed here is sent once and the field is emptied. -->
         <section id="conn" aria-labelledby="conn-title">
           <h3 id="conn-title">Connections</h3>
           <p class="note" id="conn-note">Connect the business apps this app reads, and the suite services it links to. A key you enter is checked with the app first and kept only if the app accepts it, encrypted on this computer. It is never shown again.</p>
@@ -69,7 +70,18 @@
             <h4 id="conn-apps-title">Business apps</h4>
             <div id="conn-list" role="group" aria-labelledby="conn-apps-title"></div>
             <h4 id="conn-services-title">Suite services</h4>
+            <p id="suite-how" class="note"></p>
+            <pre id="suite-cmd" class="mono" aria-label="The commands that start the suite and show its state"></pre>
             <div id="conn-services" role="group" aria-labelledby="conn-services-title"></div>
+            <button id="suite-recheck" type="button">Check again</button>
+            <div id="suite-env" role="group" aria-labelledby="suite-env-title" hidden>
+              <h4 id="suite-env-title">The suite's model.env</h4>
+              <p id="suite-env-text" class="note"></p>
+              <ul id="suite-env-list"></ul>
+              <button id="suite-env-forget" type="button" class="danger" hidden>Forget the suite's model.env</button>
+              <button id="suite-env-drop" type="button" class="danger" hidden>Stop tracking the copies not removed</button>
+            </div>
+            <p id="suite-env-msg" class="note" role="status" aria-live="polite"></p>
             <div class="conn-form" role="group" aria-label="Link a suite service">
               <label for="conn-link-id">Service id</label>
               <input id="conn-link-id" type="text" maxlength="63" autocomplete="off" spellcheck="false" placeholder="for example crm">
@@ -87,17 +99,6 @@
             </div>
           </div>
         </section>
-      </section>
-
-      <!-- Mac App Store build only (the page asks the launcher for its flavour): a connected-client view instead of Docker. -->
-      <section id="view-linked" aria-labelledby="linked-title" hidden>
-        <button id="linked-back" type="button" class="link">← Back</button>
-        <h2 id="linked-title" tabindex="-1">Apps</h2>
-        <p class="note" id="linked-note">This app does not start or stop your business apps. It shows them where they already run, on this Mac (the desktop app or Docker) or in a hosted deployment, and opens them in your browser. Change an address and save it to point a row elsewhere; save an empty address to go back to the default.</p>
-        <div id="linked-status" role="status" aria-live="polite"></div>
-        <div id="linked-error" role="alert" hidden></div>
-        <div id="linked-list" role="group" aria-label="Apps and their addresses"></div>
-        <button id="linked-refresh" type="button" class="primary">Check again</button>
       </section>
 
       <!-- Mac App Store build only: the folders this sandboxed app may read. The launcher shows the system's folder panel, keeps

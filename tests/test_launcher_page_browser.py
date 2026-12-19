@@ -9,10 +9,12 @@ webview's initialization script, which is not subject to the page CSP), loads th
   * inline script, eval, inline handlers, inline style, form posts, base-tag injection, framing and requests to
     any other origin are blocked, and the "other origin" server sees zero requests;
   * axe-core: 0 violations at 560x640 and at a narrow width, light and dark, main, About, AI agents and Apps views;
-  * the Mac App Store flavour (the stub answers `flavour` with "mas"): no Docker control and no Docker command, and the
-    connected-client Apps view (addresses, status as text, save and open through the launcher), and the Folders view (paths as
-    text, add through the launcher's panel, remove by id), axe included; it shows the Store name "rAIls Apps" and no candidate
-    or Docker wording;
+  * the Mac App Store flavour (the stub answers `flavour` with "mas"): no Docker control and no Docker command, and the Folders
+    view (paths as text, add through the launcher's panel, remove by id), axe included; it shows the Store name "rAIls Apps" and no
+    candidate or Docker wording;
+  * the Apps view, the same in every build: the suite's services from the configuration (the imported manifest), probed at their
+    health paths, status as text, open through the launcher; the command that starts the suite (never run); the suite's model.env
+    with Forget and, for copies not removed, a separate two-press control that first says where a key may remain;
   * in every build: the Model view (list models, roles, the credential store's words) and the connections in the Apps view
     (`config_action`: secret fields are password inputs, emptied after they are sent; the section is replaced by a note when the
     sidecar has no `config` command).
@@ -176,16 +178,6 @@ STUB = """
         fixture.agents = (fixture.agents || []).map((a) => (a.id === args.id ? {...a, active: false} : a));
         return Promise.resolve(JSON.stringify({disconnected: true, id: args.id}));
       }
-      // the Mac App Store flavour's connected-client Apps view (only that build registers these commands)
-      case "linked_apps_list": return Promise.resolve(JSON.stringify(fixture.linked));
-      case "linked_apps_status": return Promise.resolve(JSON.stringify(fixture.linkedStatus));
-      case "linked_apps_set_url": {
-        if (/user@|^ftp:/.test(args.url)) return Promise.reject("The address must not contain a user name or password.");
-        const row = fixture.linked.find((r) => r.id === args.id);
-        row.url = args.url.trim() ? args.url.trim().replace(/\\/+$/, "") : row.default_url;
-        return Promise.resolve(row.url);
-      }
-      case "linked_app_open": return Promise.resolve(null);
       // the Mac App Store flavour's Folders view (only that build registers these commands)
       case "folders_list": return Promise.resolve(JSON.stringify(fixture.folders));
       case "folders_choose": {
@@ -232,7 +224,7 @@ STUB = """
         if (fixture.configMode === "unsupported") return Promise.resolve(JSON.stringify({ok: false, error: "unsupported", words: "no config command"}));
         const view = () => ({ok: true, schema: "aos.installation-config/v1", credentials: {available: true, store: "key-file",
           words: "Keys are kept encrypted in a file next to the app's data; anyone who can read your files can read them."},
-          connections: fixture.connections, linked_services: fixture.linkedServices});
+          connections: fixture.connections, linked_services: fixture.linkedServices, suite: fixture.suite, suite_env: fixture.suiteEnv});
         const row = (p) => fixture.connections.find((r) => r.provider === p);
         switch (args.op) {
           case "status": return Promise.resolve(JSON.stringify(view()));
@@ -266,10 +258,21 @@ STUB = """
               suite_env: {store_build: true, written: false, path: "", lines: ["REDEVOPS_LLM_BASE_URL=http://127.0.0.1:8000/v1", "REDEVOPS_LLM_API_KEY=<the key you entered for this model in Settings \u203a Models>"],
                           words: "This version of the app (from the Mac App Store) cannot write outside its own folder. Put these lines in model.env."}}}));
           }
+          case "suite_env_forget": {
+            const a = args.args || {};
+            const env = fixture.suiteEnv || {};
+            const drop = a.drop_pending === true;
+            const pending = drop ? [] : (env.pending || []);
+            fixture.suiteEnv = pending.length ? {path: "", targets: [], pending} : {};
+            const words = drop ? "The app no longer tracks these copies, and a copy of model.env holding a key may remain at: <b>/Volumes/Gone/suite/model.env</b>."
+                               : "Forgotten: model.env was deleted. 1 copy could not be reached to be removed.";
+            return Promise.resolve(JSON.stringify({...view(), forgotten: {forgotten: true, removed: (env.targets || []).length, pending: pending.length,
+              dropped_pending: drop ? (env.pending || []).length : 0, words}}));
+          }
           default: return Promise.resolve(JSON.stringify({ok: false, error: "bad_request", words: "Unknown."}));
         }
       }
-      case "linked_urls_status": return Promise.resolve(JSON.stringify(args.urls.map((u) => ({url: u, state: "up", text: "Running."}))));
+      case "linked_urls_status": return Promise.resolve(JSON.stringify(args.urls.map((u) => ({url: u, ...((fixture.urlStatus || {})[u] || {state: "up", text: "Running."})}))));
       case "linked_url_open": return Promise.resolve(null);
       case "model_list": {
         if (/^https:/.test(args.url) && args.url.indexOf("outside-list") >= 0 && !args.allowExternal) return Promise.resolve(JSON.stringify({ok: false,
@@ -292,23 +295,12 @@ STUB = """
 """
 
 
-# The connected-client rows the stub returns in the mas flavour (only RFC 5737 / example.invalid addresses), and their status.
-LINKED = [
-    {"id": "console", "label": "Operating console", "url": "http://192.0.2.10:8080", "default_url": "http://192.0.2.10:8080"},
-    {"id": "revenue", "label": "Revenue", "url": "https://apps.example.invalid/revenue", "default_url": "http://192.0.2.10:8220"},
-]
 # The folders the stub lists in the mas flavour: one readable, one whose bookmark no longer resolves, one with markup in its name.
 FOLDERS = [
     {"id": "0123456789ab", "path": "/Users/example/Documents/Policies", "state": "ok"},
     {"id": "abcdef012345", "path": "/Volumes/Archive/2025", "state": "unavailable"},
     {"id": "fedcba987654", "path": "/Users/example/<img src=x onerror=window.__pwn=1>", "state": "ok"},
 ]
-LINKED_STATUS = {
-    "console": {"state": "up", "text": "Running."},
-    "revenue": {"state": "down", "text": "Not reachable: <b>nothing</b> is listening there."},
-}
-
-
 # The Model view's starting state in the stub: one allowed address whose name carries markup (it must be shown as text), and one
 # model server found on this Mac.
 MODEL_ENDPOINTS = [{"id": "me_0123456789", "url": "http://127.0.0.1:8000/<img src=x onerror=window.__pwn=2>", "model": "m1", "boundary": "inside",
@@ -320,14 +312,29 @@ CONNECTIONS = [{"provider": "example_crm", "display_name": "Example CRM", "used_
                 "health": "mut", "verified": "", "credential_fields": [
                     {"name": "base_url", "label": "Address", "secret": False, "optional": False, "example": "https://crm.example.invalid"},
                     {"name": "api_key", "label": "API key", "secret": True, "optional": False, "example": ""}]}]
-LINKED_SERVICES = [{"id": "suite-crm", "label": "Suite CRM", "url": "https://crm.example.invalid"}]
+# The suite services: one the person linked, and the console and a domain suite from the imported manifest (with their health paths);
+# the stub answers the suite's status as "not reachable", with markup that must be shown as text.
+LINKED_SERVICES = [{"id": "suite-crm", "label": "Suite CRM", "url": "https://crm.example.invalid", "source": "person"},
+                   {"id": "projects", "label": "Projects", "url": "http://192.0.2.10:8090", "kind": "console", "health": "/healthz", "source": "manifest"},
+                   {"id": "suite-revenue", "label": "Revenue suite", "url": "http://192.0.2.10:8301", "kind": "suite", "health": "/health",
+                    "source": "manifest"}]
+URL_STATUS = {"http://192.0.2.10:8301": {"state": "down", "text": "Not reachable: <b>nothing</b> is listening there."}}
+# The imported suite, as the configuration reports it (text only), and its model.env: one copy kept up to date, one that could not be removed.
+SUITE = {"folder": "/Users/example/agentic-os/deploy/apps", "state_dir": "/Users/example/agentic-os/deploy/apps/.suite/rails-suite",
+         "compose_project": "rails-suite", "profiles": ["workflows"], "generated_at": "2026-12-18T12:00:00Z", "imported_at": 1.8e9}
+SUITE_ENV = {"path": "/Users/example/agentic-os/deploy/apps/.suite/rails-suite/model.env",
+             "targets": ["/Users/example/agentic-os/deploy/apps/.suite/rails-suite/model.env"],
+             "pending": [{"path": "/Volumes/Gone/suite/model.env", "since": 1.8e9,
+                          "why": "The suite folder at /Volumes/Gone/suite is gone. If you reset the suite, nothing is left to remove: forget it here <b>(forget)</b>."}]}
+# After a forget: no copy kept up to date, one still waiting for removal.
+SUITE_ENV_WAITING = {"path": "", "targets": [], "pending": SUITE_ENV["pending"]}
 
 # What the Store build's launcher answers to `store_identity` (its own Info.plist), in the stub.
 STORE_IDENTITY = {"bundle_identifier": "io.redevops.agentic-apps.r0prime.mas", "version": "1.0", "build": "3"}
 
 
 def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choose_fails: bool = False, store_identity=None,
-          agent_port_held: bool = True, config_mode: str = "ok") -> str:
+          agent_port_held: bool = True, config_mode: str = "ok", suite=None, suite_env=None) -> str:
     record = (FIXTURE / "about.json").read_text(encoding="utf-8")
     if record_override is not None:
         rec = json.loads(record)
@@ -335,7 +342,8 @@ def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choo
         record = json.dumps(rec)
     texts = {p.name: p.read_text(encoding="utf-8") for p in FIXTURE.iterdir() if p.name != "about.json"}
     return STUB % {"fixture": json.dumps({"mode": mode, "record": record, "texts": texts, "flavour": flavour,
-                                          "linked": json.loads(json.dumps(LINKED)), "linkedStatus": LINKED_STATUS,
+                                          "suite": SUITE if suite is None else suite, "suiteEnv": {} if suite_env is None else suite_env,
+                                          "urlStatus": URL_STATUS,
                                           "folders": json.loads(json.dumps(FOLDERS)), "chooseFails": choose_fails,
                                           "modelEndpoints": json.loads(json.dumps(MODEL_ENDPOINTS)), "modelFound": json.loads(json.dumps(MODEL_FOUND)),
                                           "storeIdentity": STORE_IDENTITY if store_identity is None else store_identity,
@@ -468,8 +476,8 @@ def test_the_apps_screen_lists_apps_and_applies_the_checked_ones(browser, served
     assert "Agentic Apps R0-prime does not have a ticket" not in page.content()  # sanity: real page, not a blank one
     _wait(page, "() => document.querySelectorAll('#apps-list .app-row').length === 2")   # the 2 apps the stub returns
     _wait(page, "() => document.querySelectorAll('#conn-services .conn-row').length === 3")
-    # the Docker part, then the connections (config status, the launcher's fixed list, the status of every service)
-    assert _calls(page) == ["list_installable_apps", "config_action", "apps_status", "linked_apps_list", "linked_urls_status"]
+    # the Docker part, then the connections (config status, then the status of every service it lists; no fixed list of the launcher's)
+    assert _calls(page) == ["list_installable_apps", "config_action", "apps_status", "linked_urls_status"]
     assert page.locator("#apps-list").inner_text().count("Tested against") == 2
 
     page.check("#app-revenue")
@@ -976,13 +984,14 @@ def _axe_source() -> str:
 
 @pytest.mark.parametrize("viewport", [(560, 640), (320, 640)], ids=["560x640", "narrow-320"])
 @pytest.mark.parametrize("scheme", ["light", "dark"])
-@pytest.mark.parametrize("state", ["main", "main-armed-waiting", "main-armed", "about", "about-viewer", "about-error", "about-states", "agents", "agents-connected", "apps", "apps-connect", "model", "mas-main", "mas-apps", "mas-folders", "mas-model"])
+@pytest.mark.parametrize("state", ["main", "main-armed-waiting", "main-armed", "about", "about-viewer", "about-error", "about-states", "agents", "agents-connected", "apps", "apps-connect", "apps-env-armed", "model", "mas-main", "mas-apps", "mas-folders", "mas-model"])
 def test_axe_has_no_violation_in_the_launcher_page(browser, viewport, scheme, state):
     axe_src = _axe_source()
     a = _Server(UI, {"Content-Security-Policy": CSP, "X-Content-Type-Options": NOSNIFF})
     try:
         mode = "missing" if state == "about-error" else "ok"
-        stub = _stub(mode, record_override=_all_states if state == "about-states" else None, flavour="mas" if state.startswith("mas") else "default")
+        stub = _stub(mode, record_override=_all_states if state == "about-states" else None, flavour="mas" if state.startswith("mas") else "default",
+                     suite_env=SUITE_ENV_WAITING if state == "apps-env-armed" else SUITE_ENV if state == "mas-apps" else None)
         ctx, page, problems, _ = _open(browser, (a, a), stub, viewport=viewport, scheme=scheme)
         if state.startswith("mas"):
             _wait(page, "() => !document.getElementById('open-apps').hidden")
@@ -990,8 +999,8 @@ def test_axe_has_no_violation_in_the_launcher_page(browser, viewport, scheme, st
             _wait(page, "() => !document.getElementById('advanced').hidden")
         if state == "mas-apps":
             page.click("#open-apps")
-            _wait(page, "() => document.getElementById('linked-status').textContent === 'Checked.'")
-            _wait(page, "() => document.querySelectorAll('#conn-services .conn-row').length === 1")
+            _wait(page, "() => document.querySelectorAll('#conn-services .conn-row').length === 3")
+            _wait(page, "() => !document.getElementById('suite-env').hidden && !document.getElementById('suite-recheck').disabled")
         elif state in ("model", "mas-model"):
             page.click("#open-model")
             _wait(page, "() => document.querySelectorAll('#model-list .model-row').length === 1")
@@ -1006,6 +1015,11 @@ def test_axe_has_no_violation_in_the_launcher_page(browser, viewport, scheme, st
             assert page.locator("#docker-purge").inner_text() == WAIT_LABEL
             if state == "main-armed":
                 _purge_ready(page)
+        elif state == "apps-env-armed":
+            page.click("#open-apps")
+            _wait(page, "() => !document.getElementById('suite-env').hidden")
+            page.click("#suite-env-drop")
+            _wait(page, "() => document.getElementById('suite-env-drop').textContent.startsWith('Press again')", timeout=3.0)
         elif state in ("apps", "apps-connect"):
             page.click("#open-apps")
             page.wait_for_selector("#apps-list .app-row")
@@ -1222,64 +1236,163 @@ def test_the_default_flavour_still_shows_the_docker_controls_and_not_the_connect
     _wait(page, "() => !document.getElementById('advanced').hidden")
     page.click("#open-apps")
     _wait(page, "() => !document.getElementById('view-apps').hidden")
-    assert page.evaluate("document.getElementById('view-linked').hidden") is True
     assert page.evaluate("document.getElementById('open-folders').hidden") is True, "no Folders view outside the Mac App Store build"
     assert page.evaluate("document.getElementById('apps-docker').hidden") is False
     page.wait_for_selector("#apps-list .app-row")
     _wait(page, "() => document.querySelectorAll('#conn-services .conn-row').length === 3")
     assert page.evaluate("document.getElementById('view-apps').contains(document.getElementById('conn'))")
-    # the default build has no connected-client view and no Folders: it reads the launcher's fixed list only to show the services
-    assert not [c for c in _calls(page) if c in ("linked_apps_set_url", "linked_apps_status") or c.startswith("folders_")]
+    # the default build has no Folders view
+    assert not [c for c in _calls(page) if c.startswith("folders_")]
     assert _viol(page) == [] and problems == []
     ctx.close()
 
 
-def test_the_mas_apps_screen_lists_addresses_and_status_as_text_saves_and_opens_through_the_launcher(browser, served):
-    ctx, page, problems, requested = _open(browser, served, _stub(flavour="mas"))
+@pytest.mark.parametrize("flavour", ["default", "mas"])
+def test_the_apps_screen_is_the_same_in_both_builds_the_suite_from_its_manifest_its_status_and_its_command(browser, served, flavour):
+    """B-M4: the rows are the configuration's (the imported manifest's console, suites and cores, then what the person linked), in that
+    order; each is probed at the health path its manifest names; the status is text; Open sends the address to the launcher. The page
+    shows the command that starts the suite in the folder the manifest names, and never runs it. Only the words about where the suite
+    runs differ between the builds."""
+    ctx, page, problems, requested = _open(browser, served, _stub(flavour=flavour))
     a, other = served
     _wait(page, "() => !document.getElementById('open-apps').hidden")
+    if flavour == "default":
+        _wait(page, "() => !document.getElementById('advanced').hidden")
     page.evaluate("window.__calls.length = 0")
     page.click("#open-apps")
-    _wait(page, "() => !document.getElementById('view-linked').hidden")
-    _wait(page, "() => document.getElementById('linked-status').textContent === 'Checked.'")
-    _wait(page, "() => document.querySelectorAll('#conn-services .conn-row').length === 1")
-    assert _calls(page)[:2] == ["linked_apps_list", "linked_apps_status"]
-    assert page.evaluate("document.getElementById('view-linked').contains(document.getElementById('conn'))")
-    page.wait_for_timeout(100)
-    assert page.evaluate("document.activeElement.id") == "linked-title"
-    assert page.input_value("#linked-url-console") == "http://192.0.2.10:8080"
-    assert page.input_value("#linked-url-revenue") == "https://apps.example.invalid/revenue"
-    assert page.inner_text("#linked-state-console") == "Running."
-    assert "state-up" in page.get_attribute("#linked-state-console", "class")
-    # the status sentence is text, never markup, and no address became a link
-    assert page.inner_text("#linked-state-revenue") == "Not reachable: <b>nothing</b> is listening there."
-    assert page.locator("#view-linked b").count() == 0 and page.locator("#view-linked a").count() == 0
-
+    _wait(page, "() => !document.getElementById('view-apps').hidden")
+    _wait(page, "() => document.querySelectorAll('#conn-services .conn-row').length === 3")
+    _wait(page, "() => !document.getElementById('suite-recheck').disabled")
+    assert page.evaluate("document.getElementById('view-apps').contains(document.getElementById('conn'))")
+    assert page.evaluate("document.getElementById('view-linked')") is None, "one Apps view in every build"
+    names = page.evaluate("Array.from(document.querySelectorAll('#conn-services .conn-name')).map((e) => e.textContent)")
+    assert names == ["Projects", "Revenue suite", "Suite CRM"], "console, suites, then the person's links"
+    probe = [c["args"] for c in page.evaluate("window.__calls") if c["name"] == "linked_urls_status"]
+    assert probe == [{"urls": ["http://192.0.2.10:8090", "http://192.0.2.10:8301", "https://crm.example.invalid"], "health": ["/healthz", "/health", ""]}]
+    states = page.evaluate("Array.from(document.querySelectorAll('#conn-services .linked-state')).map((e) => [e.textContent, e.className])")
+    assert states[0] == ["Running.", "linked-state state-up"]
+    assert states[1] == ["Not reachable: <b>nothing</b> is listening there.", "linked-state state-down"], "the status is text, never markup"
+    assert page.locator("#conn-services b").count() == 0 and page.locator("#view-apps a").count() == 0
+    # how the suite is started: the folder from the manifest, the command, never run here
+    how = page.inner_text("#suite-how")
+    assert "/Users/example/agentic-os/deploy/apps" in how and "./suite.sh up" in how and "./suite.sh status" in how and "rails-suite" in how
+    if flavour == "mas":
+        assert how.startswith("The suite runs outside this app") and "Docker" not in how and "Apply" not in how
+    else:
+        # the default build's Apply (Docker profiles) is on the same screen: the words do not contradict it (review of #1200, F-5)
+        assert how.startswith("This app does not run ./suite.sh") and "does not start or stop" not in how
+        assert "Apply, above, only starts or stops the checked domain suites' containers" in how
+    assert page.inner_text("#suite-cmd") == "cd '/Users/example/agentic-os/deploy/apps'\n./suite.sh up\n./suite.sh status"
+    assert not [c for c in _calls(page) if c.startswith("linked_apps") or c in ("linked_app_open", "apply_selected_apps")]
+    # check again: the same probe
     page.evaluate("window.__calls.length = 0")
-    page.fill("#linked-url-revenue", "http://192.0.2.20:8220/")
-    page.click("button[aria-label='Save the address of Revenue']")
-    _wait(page, "() => document.getElementById('linked-status').textContent === 'Checked.'")
-    calls = page.evaluate("window.__calls")
-    assert [c["name"] for c in calls] == ["linked_apps_set_url", "linked_apps_status"]
-    assert calls[0]["args"] == {"id": "revenue", "url": "http://192.0.2.20:8220/"}
-    assert page.input_value("#linked-url-revenue") == "http://192.0.2.20:8220", "the page shows what the launcher saved"
-
-    page.fill("#linked-url-revenue", "http://user@192.0.2.20")
-    page.press("#linked-url-revenue", "Enter")
-    _wait(page, "() => !document.getElementById('linked-error').hidden")
-    assert "user name or password" in page.inner_text("#linked-error")
-
+    page.click("#suite-recheck")
+    _wait(page, "() => !document.getElementById('suite-recheck').disabled && document.querySelectorAll('.linked-state.state-up').length === 2")
+    assert _calls(page) == ["linked_urls_status"]
     page.evaluate("window.__calls.length = 0")
-    page.click("button[aria-label='Open Operating console in the browser']")
-    _wait(page, "() => document.getElementById('linked-status').textContent.startsWith('Opened')")
-    calls = page.evaluate("window.__calls")
-    assert calls == [{"name": "linked_app_open", "args": {"id": "console"}}], "only the id is sent: the launcher opens its own address"
-
+    page.click("button[aria-label='Open Projects in the browser']")
+    _wait(page, "() => document.getElementById('conn-status').textContent.startsWith('Opened')")
+    assert page.evaluate("window.__calls") == [{"name": "linked_url_open", "args": {"url": "http://192.0.2.10:8090"}}]
     page.keyboard.press("Escape")
-    _wait(page, "() => document.getElementById('view-linked').hidden")
+    _wait(page, "() => document.getElementById('view-apps').hidden")
     assert page.evaluate("document.activeElement.id") == "open-apps"
     assert all(u.startswith(a.base) or u.startswith("data:") for u in requested), "the page contacts no app itself"
     assert other.hits == []
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+@pytest.mark.parametrize("flavour", ["default", "mas"])
+def test_without_an_imported_suite_the_apps_screen_says_how_to_start_one(browser, served, flavour):
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour=flavour, suite={}))
+    _wait(page, "() => !document.getElementById('open-apps').hidden")
+    page.click("#open-apps")
+    _wait(page, "() => document.getElementById('suite-how').textContent.length > 0")
+    how = page.inner_text("#suite-how")
+    assert "No suite is imported yet" in how and "./suite.sh up" in how and "deploy/apps" in how
+    assert page.inner_text("#suite-cmd") == "cd deploy/apps\n./suite.sh up\n./suite.sh status"
+    assert page.evaluate("document.getElementById('suite-env').hidden") is True, "no model.env copy: no Forget control"
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_forget_needs_two_presses_and_stopping_the_tracking_of_copies_not_removed_explains_first_and_needs_its_own_two(browser, served):
+    """The "forget it here" advice has a control: Forget (two deliberate presses, like Remove container data) sends suite_env_forget
+    without drop_pending; while copies could not be removed, a separate control first says that a copy holding a key may remain at the
+    named paths, and sends drop_pending only on its own confirmed second press. The answer's words are shown as they are, as text."""
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="default", suite_env=json.loads(json.dumps(SUITE_ENV))), viewport=(640, 1100))
+    _wait(page, "() => !document.getElementById('advanced').hidden")
+    page.click("#open-apps")
+    _wait(page, "() => !document.getElementById('suite-env').hidden")
+    assert "keeps the suite's model.env up to date at: /Users/example/agentic-os/deploy/apps/.suite/rails-suite/model.env" in page.inner_text("#suite-env-text")
+    items = page.evaluate("Array.from(document.querySelectorAll('#suite-env-list li')).map((e) => e.textContent)")
+    assert items == ["/Volumes/Gone/suite/model.env: The suite folder at /Volumes/Gone/suite is gone. If you reset the suite, nothing is left to remove: "
+                     "forget it here <b>(forget)</b>."]
+    assert page.locator("#suite-env b").count() == 0
+    # while a copy is kept up to date, only Forget is offered: stopping the tracking comes after it (review of #1200, F-1)
+    assert page.is_visible("#suite-env-forget") and not page.is_visible("#suite-env-drop")
+    forgets = lambda: [c["args"]["args"] for c in page.evaluate("window.__calls") if c["name"] == "config_action" and c["args"]["op"] == "suite_env_forget"]
+
+    # one press arms; a quick second press inside the delay does nothing
+    page.evaluate("document.getElementById('suite-env-forget').click(); document.getElementById('suite-env-forget').click();")
+    page.wait_for_timeout(100)
+    assert forgets() == [] and page.inner_text("#suite-env-forget") == "Armed: confirm available in a moment"
+    assert "Not done yet." in page.inner_text("#suite-env-msg")
+    _wait(page, "() => document.getElementById('suite-env-forget').textContent.startsWith('Press again')", timeout=3.0)
+    page.click("#suite-env-forget")
+    _wait(page, "() => document.getElementById('suite-env-msg').textContent.startsWith('Forgotten')")
+    assert forgets() == [{}], "the plain forget never drops the copies that could not be removed"
+    assert page.inner_text("#suite-env-msg") == "Forgotten: model.env was deleted. 1 copy could not be reached to be removed."
+    assert not page.is_visible("#suite-env-forget") and page.is_visible("#suite-env-drop")
+
+    # stop tracking: the first press explains where a key may remain; Escape cancels and nothing is sent
+    page.click("#suite-env-drop")
+    msg = page.inner_text("#suite-env-msg")
+    assert "A copy of model.env holding a key may remain at: /Volumes/Gone/suite/model.env. If you stop" in msg and "delete them yourself" in msg
+    page.keyboard.press("Escape")
+    _wait(page, "() => document.getElementById('suite-env-msg').textContent.startsWith('Cancelled')")
+    assert forgets() == [{}] and page.inner_text("#suite-env-drop") == "Stop tracking the copies not removed"
+    assert page.evaluate("document.getElementById('view-apps').hidden") is False, "Escape disarms first; the view stays"
+    # armed, then another click elsewhere disarms
+    page.click("#suite-env-drop")
+    page.click("#suite-env-text")
+    _wait(page, "() => document.getElementById('suite-env-msg').textContent.startsWith('Cancelled')")
+    assert forgets() == [{}]
+    # armed, ready, confirmed: drop_pending is sent, and the answer's words are shown verbatim, as text
+    page.click("#suite-env-drop")
+    _wait(page, "() => document.getElementById('suite-env-drop').textContent.startsWith('Press again')", timeout=3.0)
+    page.click("#suite-env-drop")
+    _wait(page, "() => document.getElementById('suite-env').hidden")
+    assert forgets() == [{}, {"drop_pending": True}]
+    assert page.inner_text("#suite-env-msg") == ("The app no longer tracks these copies, and a copy of model.env holding a key may remain at: "
+                                                 "<b>/Volumes/Gone/suite/model.env</b>.")
+    assert page.locator("#suite-env-msg b").count() == 0
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_every_row_the_configuration_keeps_is_shown_with_open_and_remove_and_checked_in_batches(browser, served):
+    """Review of #1200, F-4: with more rows than one probe takes (24), every row is still shown with Open and Remove (the configuration
+    keeps at most 64), the person's links included, and every row is checked, in batches."""
+    many = json.loads(json.dumps(LINKED_SERVICES)) + [{"id": f"own-{i:02d}", "label": f"Own {i:02d}", "url": f"https://own{i:02d}.example.invalid",
+                                                        "source": "person"} for i in range(30)]
+    stub = _stub(flavour="default").replace(json.dumps(LINKED_SERVICES), json.dumps(many))
+    assert json.dumps(many) in stub
+    ctx, page, problems, _ = _open(browser, served, stub, viewport=(640, 1100))
+    _wait(page, "() => !document.getElementById('advanced').hidden")
+    page.evaluate("window.__calls.length = 0")
+    page.click("#open-apps")
+    _wait(page, "() => document.querySelectorAll('#conn-services .conn-row').length === 33")
+    _wait(page, "() => !document.getElementById('suite-recheck').disabled && !Array.from(document.querySelectorAll('#conn-services .linked-state'))"
+                ".some((e) => e.textContent === 'Checking…' || e.textContent === 'Not checked yet.')")
+    probes = [c["args"]["urls"] for c in page.evaluate("window.__calls") if c["name"] == "linked_urls_status"]
+    assert [len(p) for p in probes] == [24, 9] and sum(probes, []) == [r["url"] for r in many[1:3]] + [many[0]["url"]] + [r["url"] for r in many[3:]]
+    page.evaluate("window.__calls.length = 0")
+    page.click("button[aria-label='Open Own 29 in the browser']")
+    _wait(page, "() => document.getElementById('conn-status').textContent.startsWith('Opened')")
+    assert page.evaluate("window.__calls") == [{"name": "linked_url_open", "args": {"url": "https://own29.example.invalid"}}]
+    page.click("button[aria-label='Remove the link to Own 29']")
+    _wait(page, "() => document.querySelectorAll('#conn-services .conn-row').length === 32")
     assert _viol(page) == [] and problems == []
     ctx.close()
 

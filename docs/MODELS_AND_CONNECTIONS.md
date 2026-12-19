@@ -11,7 +11,7 @@ by an environment variable instead.
 |---|---|---|---|
 | Model endpoints a person authorized (address, model, what may be sent, roles, whether a key is kept) | `<context dir>/model-egress.json` | `aos.model-egress/v1` | Settings › Models, the launcher window's Model view |
 | Connected apps (when, which account, the address, the last check) | `<state dir>/app-connections.json` | `aos.app-connections/v1` | Connections › Apps, the launcher window's Apps view |
-| Linked suite services (id, label, address) and where the suite's model environment is written | `<state dir>/linked-services.json` | `aos.linked-services/v1` | the launcher window's Apps view, the suite manifest import, `POST /api/installation-config/*` |
+| Linked suite services (id, label, address, kind, health path), the imported suite (its folder, state folder, compose project and profiles, as text) and where the suite's model environment is written | `<state dir>/linked-services.json` | `aos.linked-services/v1` | the launcher window's Apps view, the suite manifest import, `POST /api/installation-config/*` |
 | Keys (a model's API key, an app's token) | `<app state>/credentials/` (AES-GCM files) | — | the same screens; never shown again |
 
 `<context dir>` is `~/Library/Application Support/io.redevops.agentic-apps/context` on macOS, `%LOCALAPPDATA%\io.redevops.agentic-apps\context` on
@@ -121,7 +121,11 @@ removal (`suite_env.pending`, with the reason: after a suite reset, "nothing is 
 folder, delete `model.env` in its new place) and is removed when the app starts and
 on every later write or change of the models, as soon as it can be reached. Forgetting (`DELETE /api/installation-config/suite-env`, or the
 `config` command's `suite_env_forget`) names the copies still waiting; only with `drop_pending` (the person's explicit choice) does the app stop
-tracking them, and the answer then names every path where a copy holding a key may remain. Either way the failure is recorded
+tracking them, and the answer then names every path where a copy holding a key may remain. `drop_pending` drops only the copies that waited
+BEFORE that call: a copy that is still kept up to date is forgotten as usual (deleted, or, when it cannot be reached, it becomes pending and is
+named), never dropped in the same call. In the launcher window (Apps, "The suite's model.env", both builds) Forget needs two deliberate
+presses; the control for the copies still waiting appears only once no copy is kept up to date (so the person forgets first), its first press
+lists exactly the paths it drops, and it sends `drop_pending` only on its own confirmed second press. The answer's words are shown as they are. Either way the failure is recorded
 (`suite_env.error`) and audited (`suite_env_failed`, with the number of copies still pending). A copy that cannot be rewritten is named in the answer's
 `dropped`, with whether it was removed. A key or a model name is refused when it is authorized unless it is printable
 text without a space, a quote mark (`'`) or a backslash (`bad_key`, `bad_model`), and an address with a space, a line break, a quote mark

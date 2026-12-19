@@ -126,11 +126,11 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "This app runs on your computer. The Mac App Store version and the desktop download (macOS, Windows, Linux) are the same "
             "app with the same screens and answers; they differ only in how they are installed and in what macOS lets a Mac App Store "
             "app do. The business applications it connects to (the community suite: Twenty CRM, ERPNext, Chatwoot, Lago, Umami, "
-            "Listmonk and others) run separately, in Docker on this computer or on a server. In the desktop download the app's own "
-            "window can start the suite for you (it needs Docker). macOS does not let a Mac App Store app start Docker, so there you "
-            "start the suite yourself with its one command in Terminal, which the app's own window shows. Either way, you then "
-            "connect each application under Connections, Apps. The Mac App Store version also reads only the folders you allowed in "
-            "the app's own window, under Folders."),
+            "Listmonk and others) run separately, in Docker on this computer or on a server. In both editions you start the suite "
+            "yourself with its one command in Terminal, ./suite.sh up in the suite's folder (it needs Docker); the app's own window "
+            "shows that command under Apps and does not run it for you. Then import the suite's connections under Connections, Apps "
+            "(Import suite connections): the window shows each service's status and opens it. The Mac App Store version also reads "
+            "only the folders you allowed in the app's own window, under Folders."),
         server=(
             "The whole stack (the control plane, the agents and the applications) runs as containers: with Docker Compose on one "
             "machine, or on Kubernetes. The guides on redevops.io describe each."),

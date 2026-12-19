@@ -261,38 +261,30 @@ or purge, and that every item of the Docker and Apps sections of `main.rs` is ga
 `the_flavour_and_its_compiled_capability_agree` reads the capability that tauri-build actually compiled (OUT_DIR), in both
 flavours.
 
-**The connected-client Apps view** (`src/linked_apps.rs`, the `view-linked` section of `ui/index.html` and `ui/app.js`). It
-has one row per app: the operating console and the six domain agents. Each row shows an editable address, a status and
-Save and Open buttons. The default addresses are the ports that `deploy/apps/compose.yml` and its README use: console 8080,
-revenue 8220, intelligence 8221, content 8222, security-compliance 8230, finance 8231, customer-success 8232. The status
-comes from the app's existing public `GET <address>/health` (liveness only, `apps/_route_table.py`). The launcher reads it,
-the page never does. The launcher sends no credential, follows no redirect, reads at most 16 KiB and allows 3 s per app,
-host name resolution included (it runs on a helper thread inside the budget; an IP literal needs none). The view shows a fixed
-sentence: running, running but its system not connected (`connected: false`), asks for a sign-in (401/403), redirects
-elsewhere (3xx), an error code, or not reachable.
-- **Unconfirmed defaults.** Any local process can listen on a default loopback port. While a row still has its default address
-  and the user has not saved one, an answer there is shown as "not confirmed to be this app", never as "Running.". Save, also
-  on the default address, confirms the row. The apps' `/health` carries no field that identifies the app, so no identity
-  check is made.
+**The Apps view** (`src/linked_apps.rs`, `view-apps` in `ui/index.html` and `ui/app.js`), the same in both flavours since B-M4.
+It lists the services of the suite the person imported (its connection manifest, `deploy/apps/MANIFEST.md`: the Projects
+console, the domain suites and the cores of its profiles, at the ports `./suite.sh` published) and the services linked by
+hand. The launcher keeps no list of apps or ports of its own. Each row shows the address, a status and Open; the view also
+shows the command that starts the suite in the folder the manifest names (`./suite.sh up`, `./suite.sh status`). The Store
+build says that the suite runs outside the app, on this Mac or another computer. Neither build runs the command. The status
+comes from each service's own health path as its manifest names it (`/health` for a suite, `/healthz` for the console,
+`/health` when none is named). The launcher reads it, the page never does. The launcher sends no credential, follows no
+redirect, reads at most 16 KiB and allows 3 s per service, host name resolution included (it runs on a helper thread inside
+the budget; an IP literal needs none). The view shows a fixed sentence: running, running but its system not connected
+(`connected: false`), asks for a sign-in (401/403), redirects elsewhere (3xx), an error code, or not reachable.
 - **Transport.** Plain `http://` is accepted only for this Mac and private network hosts: loopback, RFC 1918, link-local,
   fc00::/7 (and their IPv4-mapped forms) and `.local` names. Any other host must use `https://`, so Open never sends the user,
   or what they type, over cleartext to the internet. Plain http goes over a socket of the launcher. https goes through
   NSURLSession (ephemeral, system trust store, App Transport Security with its defaults) with a delegate: a redirect is not
   followed, every authentication challenge except server trust is cancelled (no Kerberos or enterprise single sign-on
   credential is offered), and the read stops at 16 KiB.
-- **Storage.** The launcher stores an address only when it is http(s) under the rule above, with no user name or password, no
-  query and no fragment. It keeps the addresses in `linked-apps.json` (0600, written through a new file under a random name,
-  fsynced, then renamed) in the app's configuration directory, which is the container in the sandbox.
-- **Open** hands the stored address to LaunchServices. The page sends only the app's id, and the launcher opens its own stored
-  address.
+- **Addresses** come from the per-installation configuration (the sidecar's `config` command), which accepts an address only
+  when it is http(s) under the rule above, with no user name or password, no query and no fragment. The launcher parses each
+  one again before it probes or opens it. The earlier per-row addresses (`linked-apps.json`) are no longer read.
+- **Open** hands the address to LaunchServices, parsed again by the launcher.
 - **Local Network prompt.** A row that points at a private network address or a `.local` name makes macOS 15 and later ask the
   user for Local Network access on the first status check. The Store Info.plist carries `NSLocalNetworkUsageDescription`
   (section 13). Rows on this Mac (127.0.0.1) do not trigger it.
-
-Note: `deploy/apps/compose.yml` publishes only the console (8080), Projects (8090) and the OSS cores on the host. The six
-agents listen only on the compose network. Their rows therefore show "not reachable" against a plain compose install until an
-agent's port is published or the row points at a reachable address. The README's "Verify" loop (`curl
-http://localhost:822x/health`) has the same precondition.
 
 **Store name and wording.** The mas launcher sets its window title to `rAIls Apps`, the name of the App Store record and of
 the bundle (Guideline 2.3.8). The overlay may not touch `app.*`, so `main.rs` sets the title at start (`STORE_WINDOW_TITLE`).

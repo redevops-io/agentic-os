@@ -140,8 +140,10 @@ Checks: `cargo test sidecar_env` (canary variables planted in the parent, and a 
   (generated from `APP_COMMANDS` and `DEFAULT_ONLY_COMMANDS` in `build.rs`); no `core:*`, shell, fs, http, opener or other plugin permission.
   The Mac App Store flavour (`cargo build --features mas`, or `cargo tauri build --config tauri.mas.conf.json`) compiles
   `capabilities-mas/mas.json` instead: no Docker or compose command, the Folders view and the Store identity, and
-  LaunchServices to open the browser (`docs/release/MAC_APP_STORE.md` section 11). Both flavours have the Model view, the
-  connected-client rows and the connections (`config_action`, the sidecar's `config` command), and both hand the sidecar the
+  LaunchServices to open the browser (`docs/release/MAC_APP_STORE.md` section 11). Both flavours have the Model view and the
+  same Apps view: the imported suite's services with their status and Open (`linked_urls_status`, `linked_url_open`), the
+  command that starts the suite (shown, never run: the launcher does not run `suite.sh`), the suite's model.env with Forget,
+  and the connections (`config_action`, the sidecar's `config` command); both hand the sidecar the
   credential store's key on its stdin (`src/credentials_key.rs`: Keychain, Credential Manager or Secret Service; section 14 there).
   Apps › "Import suite connections" opens the system's file chooser: the person picks `connection-manifest.json` and its
   `keys.env` in the folder `./suite.sh up` printed. The page sends their texts (bounded by the launcher), never a path, so the

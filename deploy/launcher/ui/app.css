@@ -104,16 +104,6 @@ button.danger.armed[aria-disabled="true"] { cursor: progress; }
 .agent-advanced { margin-top: 14px; }
 .agent-advanced summary { cursor: pointer; }
 
-/* Apps view, Mac App Store build: the connected-client rows (address, status, save, open) */
-.linked-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
-.linked-row .linked-label { flex: 1 1 100%; }
-.linked-row input[type="url"] { font: inherit; flex: 1 1 16em; min-width: 0; padding: 6px 8px; }
-.linked-row button { margin: 0; }
-.linked-row .linked-state { flex: 1 1 100%; font-size: 13px; color: var(--muted); }
-.linked-row .linked-state.state-up { color: var(--ok); }
-.linked-row .linked-state.state-down, .linked-row .linked-state.state-error { color: var(--danger); }
-#linked-error { border: 2px solid var(--danger); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
-
 /* Folders view, Mac App Store build: the folders the sandboxed app may read (path as selectable text, state, remove) */
 .folder-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .folder-row input[type="text"] { flex: 1 1 16em; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
@@ -154,3 +144,8 @@ button.danger.armed[aria-disabled="true"] { cursor: progress; }
 .conn-fields input, .conn-form input { font: inherit; min-width: 0; padding: 6px 8px; }
 .conn-fields button, .conn-form button { grid-column: 1 / -1; justify-self: start; margin: 0; }
 .conn-form .note { grid-column: 1 / -1; margin: 0; }
+/* The suite (Apps view, every build): how it is started, its model.env and the Forget controls */
+#suite-cmd { margin: 6px 0 10px; }
+#suite-env { border: 1px solid var(--line); border-radius: 8px; margin: 12px 0; padding: 4px 12px 10px; }
+#suite-env-list { margin: 4px 0 8px; padding-left: 18px; overflow-wrap: anywhere; font-size: 13px; }
+#suite-env-text { overflow-wrap: anywhere; }

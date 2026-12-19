@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import PurePosixPath, PureWindowsPath
 import re
 import stat
 import threading
@@ -285,6 +286,62 @@ def _resolve_fields(fields: Dict[str, Any], keys: Optional[Dict[str, str]]) -> D
 _ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,62}$")
 _SAFE_VALUE = re.compile(r"^[A-Za-z0-9._:/@%+=,~-]*$")
 _SOURCES = ("person", "launcher", "manifest")
+#: A service's health path, as a suite manifest gives it (``/health``, ``/healthz``, ``/api/health``): the launcher reads ``<url><health>``.
+_HEALTH = re.compile(r"^/[A-Za-z0-9._~/-]{0,63}$")
+#: A compose project name, and a compose profile.
+_PROJECT = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+_PROFILE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+
+
+def _health(raw: Any) -> str:
+    h = raw if isinstance(raw, str) else ""
+    return h if _HEALTH.match(h) and ".." not in h and "//" not in h else ""
+
+
+def _abs_text(raw: Any) -> str:
+    """An absolute path, as text to show (never opened here): bounded, no control character."""
+    t = raw if isinstance(raw, str) else ""
+    return t if t and len(t) <= 300 and (t.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", t)) and not any(ord(c) < 0x20 or ord(c) == 0x7f for c in t) else ""
+
+
+def _suite_record(doc: Dict[str, Any], now: float) -> Dict[str, Any]:
+    """What the Apps view says about the imported suite: where its folder is and how it was started, as the manifest says (text only:
+    nothing here is opened, run or trusted for keys). The folder is the one that holds compose.yml and suite.sh."""
+    rec: Dict[str, Any] = {"imported_at": now}
+    compose = _abs_text(doc.get("compose_file"))
+    if compose:
+        # the folder that holds compose.yml; the manifest may come from another computer (Windows too): /compose.yml -> /, C:\compose.yml -> C:\
+        windows = bool(re.match(r"^[A-Za-z]:", compose)) or "\\" in compose
+        rec["folder"] = str((PureWindowsPath if windows else PurePosixPath)(compose).parent)
+    state = _abs_text(doc.get("env_dir"))
+    if state:
+        rec["state_dir"] = state
+    if isinstance(doc.get("compose_project"), str) and _PROJECT.match(doc["compose_project"]):
+        rec["compose_project"] = doc["compose_project"]
+    profiles = [p for p in doc.get("profiles") or [] if isinstance(p, str) and _PROFILE.match(p)] if isinstance(doc.get("profiles"), list) else []
+    if profiles:
+        rec["profiles"] = profiles[:16]
+    if isinstance(doc.get("generated_at"), str) and re.match(r"^[0-9T:.+Z-]{10,40}$", doc["generated_at"]):
+        rec["generated_at"] = doc["generated_at"]
+    return rec
+
+
+def _kept_suite(raw: Any) -> Dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {}
+    out: Dict[str, Any] = {}
+    for k in ("folder", "state_dir"):
+        if _abs_text(raw.get(k)):
+            out[k] = raw[k]
+    if isinstance(raw.get("compose_project"), str) and _PROJECT.match(raw["compose_project"]):
+        out["compose_project"] = raw["compose_project"]
+    if isinstance(raw.get("profiles"), list):
+        out["profiles"] = [p for p in raw["profiles"] if isinstance(p, str) and _PROFILE.match(p)][:16]
+    if isinstance(raw.get("generated_at"), str) and re.match(r"^[0-9T:.+Z-]{10,40}$", raw["generated_at"]):
+        out["generated_at"] = raw["generated_at"]
+    if isinstance(raw.get("imported_at"), (int, float)) and not isinstance(raw.get("imported_at"), bool):
+        out["imported_at"] = raw["imported_at"]
+    return out
 #: The connection fields of a manifest that are not secrets (an address, an account name); any other field with a value is a key.
 #: When the app has no setup card for a provider: the field names that are never keys (identifiers, addresses, user names).
 _NON_SECRET_FIELDS = frozenset({"base_url", "url", "address", "account", "account_id", "api_user", "user", "username", "site", "workspace",
@@ -361,7 +418,7 @@ class InstallationConfig:
 
     # ── linked services ───────────────────────────────────────────────────────────────────────────────────────────
     def _read(self) -> Dict[str, Any]:
-        empty: Dict[str, Any] = {"schema": LINKED_SCHEMA, "services": [], "suite_env": {}}
+        empty: Dict[str, Any] = {"schema": LINKED_SCHEMA, "services": [], "suite_env": {}, "suite": {}}
         try:
             doc = json.loads(files.read_regular(self._path).decode("utf-8"))
         except FileNotFoundError:
@@ -373,8 +430,11 @@ class InstallationConfig:
         services = []
         for s in doc.get("services") or []:
             if isinstance(s, dict) and isinstance(s.get("id"), str) and _ID.match(s["id"]) and isinstance(s.get("url"), str):
-                services.append({"id": s["id"], "label": str(s.get("label") or s["id"])[:120], "url": s["url"][:300],
-                                 "source": s.get("source") if s.get("source") in _SOURCES else "person", "kind": str(s.get("kind") or "")[:40]})
+                row = {"id": s["id"], "label": str(s.get("label") or s["id"])[:120], "url": s["url"][:300],
+                       "source": s.get("source") if s.get("source") in _SOURCES else "person", "kind": str(s.get("kind") or "")[:40]}
+                if _health(s.get("health")):
+                    row["health"] = s["health"]
+                services.append(row)
         env = doc.get("suite_env") if isinstance(doc.get("suite_env"), dict) else {}
         kept = {"path": str(env.get("path") or ""), "written_at": env.get("written_at"), "targets": _targets(env)}
         for k in ("models_dir", "error", "removed", "failed_at"):
@@ -386,7 +446,7 @@ class InstallationConfig:
         if pending:
             kept["pending"] = pending
         return {"schema": LINKED_SCHEMA, "services": services[:MAX_LINKED],
-                "suite_env": kept if (kept["targets"] or kept.get("error") or pending) else {}}
+                "suite_env": kept if (kept["targets"] or kept.get("error") or pending) else {}, "suite": _kept_suite(doc.get("suite"))}
 
     def _write(self, doc: Dict[str, Any]) -> None:
         files.ensure_private_dir(self.state_dir)
@@ -395,7 +455,7 @@ class InstallationConfig:
     def linked_services(self) -> List[Dict[str, Any]]:
         return self._read()["services"]
 
-    def link(self, service_id: Any, url: Any, *, label: Any = "", source: str = "person", kind: str = "") -> Dict[str, Any]:
+    def link(self, service_id: Any, url: Any, *, label: Any = "", source: str = "person", kind: str = "", health: Any = "") -> Dict[str, Any]:
         sid = str(service_id or "")
         if not _ID.match(sid):
             raise ContextError("bad_id", "A service id is lower-case letters, digits, '.', '_' and '-' (at most 63).")
@@ -409,7 +469,9 @@ class InstallationConfig:
                 raise ContextError("too_many", f"At most {MAX_LINKED} linked services.")
             row = {"id": sid, "label": str(label or sid).strip()[:120] or sid, "url": clean, "source": source if source in _SOURCES else "person",
                    "kind": str(kind or "")[:40]}
-            self._write({"schema": LINKED_SCHEMA, "services": rows + [row], "suite_env": doc["suite_env"]})
+            if _health(health):
+                row["health"] = health
+            self._write({"schema": LINKED_SCHEMA, "services": rows + [row], "suite_env": doc["suite_env"], "suite": doc["suite"]})
         return row
 
     def unlink(self, service_id: Any) -> bool:
@@ -418,7 +480,7 @@ class InstallationConfig:
             rows = [s for s in doc["services"] if s["id"] != service_id]
             if doc.get("unreadable") or len(rows) == len(doc["services"]):
                 return False
-            self._write({"schema": LINKED_SCHEMA, "services": rows, "suite_env": doc["suite_env"]})
+            self._write({"schema": LINKED_SCHEMA, "services": rows, "suite_env": doc["suite_env"], "suite": doc["suite"]})
         return True
 
     # ── the model each role uses ──────────────────────────────────────────────────────────────────────────────────
@@ -646,7 +708,7 @@ class InstallationConfig:
 
     def _record(self, rec: Dict[str, Any], doc: Dict[str, Any]) -> None:
         if not doc.get("unreadable"):
-            self._write({"schema": LINKED_SCHEMA, "services": doc["services"], "suite_env": rec})
+            self._write({"schema": LINKED_SCHEMA, "services": doc["services"], "suite_env": rec, "suite": doc.get("suite") or {}})
 
     def _audit_failure(self, removed: bool, copies: int, pending: int = 0) -> None:
         try:
@@ -778,28 +840,32 @@ class InstallationConfig:
     def forget_suite_env(self, *, delete: bool = True, drop_pending: bool = False) -> Dict[str, Any]:
         """Stop rewriting the recorded environment files and (by default) delete every copy this app wrote. A copy that cannot be reached
         now stays recorded as pending removal and is removed as soon as it can be (review R6-1). ``drop_pending``: the person's explicit
-        choice to stop tracking the copies that still wait for removal (for example a folder that is gone for good); the answer names every
-        such path, as a copy of model.env may remain there (review N-5)."""
+        choice to stop tracking the copies that waited for removal BEFORE this call (for example a folder that is gone for good), the paths
+        the person was shown; the answer names every such path, as a copy of model.env may remain there (review N-5). A live copy is never
+        dropped in the same call: it is deleted as above, or, when it cannot be reached, it becomes pending and is named (review of #1200,
+        F-1)."""
         with self._lock, self._suite_lock():
             doc = self._read()
             rec0 = doc.get("suite_env") or {}
             known, devs = _targets(rec0), _devs(rec0)
             now = round(self._clock(), 3)
             waiting = [p for p in _pending(rec0) if p["path"] not in known]
-            pending = self._retry_pending(waiting, devs, now)
+            still_waiting = self._retry_pending(waiting, devs, now)      # what waited before this call and is still not removed
+            now_pending: List[Dict[str, Any]] = []                        # live copies this call could not remove: never dropped here
             if known and delete:
                 for t in known:
                     gone, why = self._remove_copy(t, devs.get(t))
                     if not gone:
-                        pending.append({"path": t, "why": why, "since": now, **({"dev": devs[t]} if t in devs else {})})
+                        now_pending.append({"path": t, "why": why, "since": now, **({"dev": devs[t]} if t in devs else {})})
             dropped: List[str] = []
-            if drop_pending and pending:
-                dropped = [p["path"] for p in pending]
-                pending = []
+            if drop_pending and still_waiting:
+                dropped = [p["path"] for p in still_waiting]
+                still_waiting = []
                 try:
                     self.egress.audit("suite_env_pending_dropped", copies=len(dropped))
                 except Exception:                                         # noqa: BLE001
                     pass
+            pending = still_waiting + now_pending
             self._record({"targets": [], "path": "", "written_at": None, "pending": pending} if pending else {}, doc)
         removed = bool(known) and delete and not pending and not dropped
         parts: List[str] = []
@@ -884,12 +950,36 @@ class InstallationConfig:
                         and any(_is_ref(v) for v in s["connection"]["fields"].values()) for s in doc["services"][:MAX_LINKED])
         keys = (_chosen_keys(doc, keys_text) if chosen else _keys_file(doc, p)) if uses_refs else None
         allowed = {str(h).strip().lower() for h in (allow_hosts if isinstance(allow_hosts, (list, tuple, set)) else ()) if isinstance(h, str)}
+        # the suite as this manifest describes it replaces the one an earlier manifest described: its services that this manifest no longer
+        # lists usably (a profile turned off, an old port, an entry whose new address is refused) are unlinked, so an old address never
+        # stays in effect as if this manifest gave it (review of #1200, F-3); the services the person linked are kept
+        def _usable(e: Any) -> bool:
+            if not isinstance(e, dict) or not _ID.match(str(e.get("id") or "")):
+                return False
+            try:
+                _clean_service_url(e.get("url"))
+            except ContextError:
+                return False
+            return True
+        ids = {str(s["id"]) for s in doc["services"][:MAX_LINKED] if _usable(s)}
+        with self._lock:
+            cur = self._read()
+            own = {r["id"] for r in cur["services"] if r.get("source") != "manifest"}
+            if not cur.get("unreadable"):
+                self._write({"schema": LINKED_SCHEMA, "services": [r for r in cur["services"] if r.get("source") != "manifest" or r["id"] in ids],
+                             "suite_env": cur["suite_env"], "suite": _suite_record(doc, self._clock())})
         for s in doc["services"][:MAX_LINKED]:
             if not isinstance(s, dict):
                 continue
             sid, label = str(s.get("id") or ""), str(s.get("label") or s.get("id") or "")
+            if sid in own:
+                # a link the person made keeps its id: the manifest neither overwrites nor adopts it (so a later import cannot prune it),
+                # and nothing of this entry is used (review of #1200, F-2)
+                refused.append({"id": sid[:63], "error": "shadowed", "words": f"You linked a service named {sid[:63]} yourself; your link is "
+                                "kept and this manifest's entry for it is not used. Remove your link and import again to use the suite's."})
+                continue
             try:
-                self.link(sid, s.get("url"), label=label, source="manifest", kind=str(s.get("kind") or ""))
+                self.link(sid, s.get("url"), label=label, source="manifest", kind=str(s.get("kind") or ""), health=s.get("health"))
                 linked.append(sid)
             except ContextError as e:
                 refused.append({"id": sid[:63], "words": e.message})
@@ -1021,7 +1111,7 @@ class InstallationConfig:
         return {"ok": True, "schema": SCHEMA, "credentials": eg.credentials_state(),
                 "models": {"state": eg.state(), "endpoints": endpoints, "serving": serving, "roles": roles, "role_models": role_models,
                            "problems": problems},
-                "connections": conns, "linked_services": doc["services"], "suite_env": doc.get("suite_env") or {},
+                "connections": conns, "linked_services": doc["services"], "suite_env": doc.get("suite_env") or {}, "suite": doc.get("suite") or {},
                 # a model address configured in this process's environment (the name only): it sends nothing unless authorized above
                 "environment": [n for n in (llm_env.BASE_URL,) if (os.environ.get(n) or "").strip()]}
 
