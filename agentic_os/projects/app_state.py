@@ -14,8 +14,12 @@ direction-changing characters, in quotation marks that the text cannot close.
 """
 from __future__ import annotations
 
+import datetime as _dt
+import re
 import time
 from typing import Any, Callable, Dict, Optional
+
+from agentic_os import local_time
 
 from .pending import STALE, UNAVAILABLE, UNREADABLE, Pending, unsupported
 
@@ -26,6 +30,23 @@ ONE_VOICE = ("Only that sentence says what is happening in the app (and only abo
 
 ONE_VOICE_HELP = ("Only that sentence says what is happening in the app (and only about approvals). Below is an entry of this app's built-in help that a model you authorized picked; "
                   "that it answers your question is not verified. It describes how the app works in general, not what is connected, running or decided in your installation.")
+
+#: The lead of a reply made of the app's built-in help that a model picked, when the question was not about what waits (so the app's sentence
+#: about approvals, which would answer something nobody asked, is not added: audit NEW-2).
+HELP_PICKED = ("From this app's built-in help: a model you authorized picked the entry below; that it answers your question is not verified. "
+               "It describes how the app works in general, not what is connected, running or decided in your installation.")
+
+#: Words of a question about what waits for the person (approvals, decisions, what needs them), in the languages the app is asked in. Such a
+#: question gets the app's own sentence first, whatever else answers it; any other question about the app's help does not.
+_ABOUT_STATE = re.compile(
+    r"approv|pending|waiting|wait for|needs? me|need my|needs? you|decid|decision|queue|"
+    r"genehmig|ausstehend|approuv|en attente|批准|待处理|审批|одобр|موافق",
+    re.IGNORECASE)
+
+
+def asks_about_state(text: str) -> bool:
+    """Whether ``text`` asks about what waits for the person (deterministic word match; a model plays no part)."""
+    return bool(_ABOUT_STATE.search(text or ""))
 
 
 def count_words(nd: int, nx: int) -> str:
@@ -49,8 +70,24 @@ def read(provider: Any) -> Pending:
     return got if isinstance(got, Pending) else Pending(UNAVAILABLE, reason=UNREADABLE)
 
 
-def _clock(now: float) -> str:
-    return time.strftime("%H:%M:%S UTC", time.gmtime(now))
+def _clock(now: float, zone: Optional[local_time.Zone] = None) -> str:
+    """The time on the person's own clock (agentic_os.local_time: the zone their browser reported, else this computer's), with the zone's
+    name when it has one of letters ("14:55:57 CET"), else its offset ("14:55:57 UTC+05:30"). It used to be UTC whatever the person's zone."""
+    zone = zone or local_time.resolve()
+    if zone.tzinfo is None:
+        t = time.localtime(now)
+        hms, abbr, off = f"{t.tm_hour:02d}:{t.tm_min:02d}:{t.tm_sec:02d}", getattr(t, "tm_zone", "") or "", getattr(t, "tm_gmtoff", None)
+    else:
+        d = _dt.datetime.fromtimestamp(now, zone.tzinfo)
+        hms, abbr = f"{d.hour:02d}:{d.minute:02d}:{d.second:02d}", d.tzname() or ""
+        delta = d.utcoffset()
+        off = int(delta.total_seconds()) if delta is not None else None
+    if abbr.isalpha():
+        return f"{hms} {abbr}"
+    if off is None:
+        return hms
+    sign, m = ("+" if off >= 0 else "-"), abs(int(off)) // 60
+    return f"{hms} UTC{sign}{m // 60:02d}:{m % 60:02d}"
 
 
 def words(pending: Pending) -> str:
@@ -67,18 +104,25 @@ def words(pending: Pending) -> str:
     return f"{pending.cannot_tell()} whether anything is waiting for you."
 
 
-def sentence(pending: Pending, now: Optional[float] = None) -> str:
-    return f"From this app, at {_clock(time.time() if now is None else now)}: {words(pending)}"
+def sentence(pending: Pending, now: Optional[float] = None, zone: Optional[local_time.Zone] = None) -> str:
+    return f"From this app, at {_clock(time.time() if now is None else now, zone)}: {words(pending)}"
 
 
-def payload(pending: Pending, now: Optional[float] = None) -> Dict[str, Any]:
+def payload(pending: Pending, now: Optional[float] = None, zone: Optional[local_time.Zone] = None) -> Dict[str, Any]:
     """The same statement as data, for a screen that wants to mark it old: ``state``, whether it is ``authoritative``, the counts, the reason, and when it was read."""
     at = time.time() if now is None else now
-    return {**pending.as_dict(), "read_at": at, "sentence": sentence(pending, at)}
+    return {**pending.as_dict(), "read_at": at, "sentence": sentence(pending, at, zone)}
 
 
-def statement(provider: Any, now: Optional[float] = None) -> "tuple[str, Dict[str, Any]]":
+def zone_of(ctx: Optional[Dict[str, Any]]) -> local_time.Zone:
+    """The person's zone from what their browser sent with the request (``tz``, ``tz_offset_minutes``), else this computer's."""
+    ctx = ctx if isinstance(ctx, dict) else {}
+    tz, off = ctx.get("tz"), ctx.get("tz_offset_minutes")
+    return local_time.resolve(tz if local_time.valid_tz_name(tz) else None, off if local_time.valid_offset(off) else None)
+
+
+def statement(provider: Any, now: Optional[float] = None, zone: Optional[local_time.Zone] = None) -> "tuple[str, Dict[str, Any]]":
     """(the app's sentence, its data) for this request, read now."""
     pending = read(provider)
     at = time.time() if now is None else now
-    return sentence(pending, at), payload(pending, at)
+    return sentence(pending, at, zone), payload(pending, at, zone)

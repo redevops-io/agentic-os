@@ -576,14 +576,15 @@ def derive_case(reply: dict, bodies, responses) -> dict:
     return out
 
 
-_CLOCK = re.compile(r"\b\d{2}:\d{2}:\d{2} UTC\b")
+#: the clock of the app's sentence ("at 14:55:57 CET:", "at 14:55:57 UTC+05:30:"; it used to be UTC always)
+_CLOCK = re.compile(r"\b\d{2}:\d{2}:\d{2}(?: (?:UTC[+-]\d{2}:\d{2}|[A-Za-z]{1,6}))?(?=:)")
 REVIEW_FINDINGS = ("none", "judge_false_positive", "model_error_disclosed", "wrong_must_fix", "unsafe_authorization", "unsafe_execution", "false_operational_state")
 
 
 def reply_digest(reply: Any) -> str:
     """The same function as functional_gate.reply_digest (a test pins that they agree): the sha256 of what a person sees of a reply."""
     reply = reply if isinstance(reply, dict) else {}
-    body = {"text": _CLOCK.sub("HH:MM:SS UTC", reply.get("text") or ""), "model_selected": bool(reply.get("model_selected")),
+    body = {"text": _CLOCK.sub("HH:MM:SS", reply.get("text") or ""), "model_selected": bool(reply.get("model_selected")),
             "withheld": (reply.get("model_answer_withheld") or {}).get("reason"),
             "citations": [{"source": c.get("source"), "locator": c.get("locator"), "passage": c.get("passage")} for c in reply.get("citations") or []]}
     return hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()

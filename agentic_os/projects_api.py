@@ -1492,7 +1492,7 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
     if held:                                                    # a folder with an unread file: none of its passages is offered, shown or noted
         passages = [p for p in passages if getattr(p, "registration_id", "") not in held]
     notes = answer.notes_for(text, passages)
-    sentence, state = app_state.statement(provider)
+    sentence, state = app_state.statement(provider, zone=app_state.zone_of(ctx))
     lead = [sentence, app_state.ONE_VOICE]
     facts_block = ([FACTS_HEAD.format(as_of=(closest.context or {}).get("as_of", ""))] + closest.fact_lines) if closest.fact_lines else []
     if res is None or closest.all_withheld:
@@ -1518,7 +1518,7 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
     # approvals is read AFTER the model has answered, so a change during a slow answer is what the person sees, and it is the app's own sentence from the one
     # reader of what waits. No document text and no model text is in ``text``: the quotations are only in ``citations``, where a screen shows them as quotations.
     chosen = answer.select_lines(model, text, passages, lines, closest.fact_lines) if model is not None else None
-    sentence, state = app_state.statement(provider)
+    sentence, state = app_state.statement(provider, zone=app_state.zone_of(ctx))
     lead = [sentence, app_state.ONE_VOICE]
     withheld, picked = None, bool(chosen is not None and chosen.lines)
     if picked:
@@ -1708,11 +1708,17 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
             # A model only CHOSE which entry of the app's own built-in help answers; the text is that entry's, as the app wrote it (agentic_os/sidekick_assistant.py).
             # The model was given none of the installation's state and has no channel to say anything about it. What the app says about approvals is its own sentence
             # from the one reader, read now, after the model has answered (agentic_os/projects/app_state.py).
+            # The app's sentence about approvals comes first only when the question is about what waits: any other question (how do I connect a model?) got a
+            # line about approvals that nobody asked for (audit NEW-2). Which it is, is decided from the question's own words, not by the model.
             from agentic_os.knowledge import answer as _answer
             from agentic_os.projects import app_state
-            sentence, state = app_state.statement(provider)
-            reply: Dict[str, Any] = {"text": "\n".join([sentence, app_state.ONE_VOICE_HELP, "", ga.text]), "topic": ga.topic or "Sidekick", "grounded": False, "model_selected": True,
-                                     "provenance": _answer.provenance("app_help"), "app_state": state, "model_selection": {"entries": list(ga.entry_ids)}}
+            if app_state.asks_about_state(text):
+                sentence, state = app_state.statement(provider, zone=app_state.zone_of(ctx))
+                reply: Dict[str, Any] = {"text": "\n".join([sentence, app_state.ONE_VOICE_HELP, "", ga.text]), "app_state": state}
+            else:
+                reply = {"text": "\n".join([app_state.HELP_PICKED, "", ga.text])}
+            reply.update({"topic": ga.topic or "Sidekick", "grounded": False, "model_selected": True, "provenance": _answer.provenance("app_help"),
+                          "model_selection": {"entries": list(ga.entry_ids)}})
             if ga.sources:
                 reply["actions"] = [{"label": "Where this is enforced", "kind": "explain",
                                      "ref": ga.sources[0]}]
@@ -1736,7 +1742,8 @@ def _desktop_fallback(context: Any, text: str, ctx: Dict[str, Any], provider: An
         from agentic_os.knowledge import search
         registered = search.has_sources(authority, pid)
     if registered:
-        return {"text": "I searched the documents you registered and found no passage about that, and I have no other source for it here. Nothing was guessed.", "topic": "Sidekick"}
+        return {"text": "I searched the documents you registered and found no passage about that, and I have no other source for it here. Nothing was guessed. "
+                        "Ask \"what can I ask?\" to see what else I can answer.", "topic": "Sidekick"}
     places = []
     try:
         places = [p for p in (context.store.locations() or [])]
@@ -1746,8 +1753,20 @@ def _desktop_fallback(context: Any, text: str, ctx: Dict[str, Any], provider: An
         return {"text": "No folder is registered in this session, so I cannot read your documents. Register one again in Your context, under Your folders "
                         "(access to a folder is never remembered; the place is).", "topic": "Your documents",
                 "actions": [{"label": "Your folders", "kind": "navigate", "ref": "context"}]}
-    return {"text": "I do not have an answer to that here. I can answer from the folders you register, follow your own workflows, and explain how this app handles "
-                    "credentials and your data. Nothing was guessed.", "topic": "Sidekick"}
+    return {"text": NOTHING_MATCHED, "topic": "Sidekick", "help": [q["question"] for q in _setup_questions()]}
+
+
+#: What Sidekick says when nothing it can read answers a question: that it did not guess, and what it CAN answer (audit NEW-2: it used to
+#: name three abilities and stop there, and with a model authorized it answered with a line about approvals instead).
+NOTHING_MATCHED = ("I do not have an answer to that here. Nothing was guessed. I can answer: how to set up a model, connect an app, connect an "
+                   "AI agent, and install the app or the community suite; how your keys and your data are kept, and what may reach a model; "
+                   "what needs you (ask \"what needs me?\"); and questions about the documents in the folders you register, with the passages "
+                   "they come from. Ask \"what can I ask?\" for the whole list.")
+
+
+def _setup_questions() -> List[Dict[str, Any]]:
+    from agentic_os.stack_knowledge import help_questions
+    return [q for q in help_questions() if q["topic"] == "Getting started"][:6]
 
 
 class _TodayApproveReq(BaseModel):

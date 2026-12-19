@@ -92,8 +92,8 @@ def test_a_question_about_what_waits_is_answered_from_what_waits_not_from_notes(
 
 
 def test_every_curated_question_is_routed_exactly_as_it_was_before_the_matcher_changed():
-    # the canonical question of each entry; five were never routed to their own entry (a sibling shares their words), and still are not
-    sibling = {"secrets-to-model": "credentials", "self-host": "data-locality", "offline-local-apps": "self-host", "add-connector": None, "secrets-where": "credentials"}
+    # the canonical question of each entry; four are not routed to their own entry (a sibling shares their words); secrets-to-model is, since its words name keys and the model
+    sibling = {"self-host": "data-locality", "offline-local-apps": "self-host", "add-connector": None, "secrets-where": "credentials"}
     for e in sk.STACK_KNOWLEDGE:
         got = sk.answer_stack_question(e.question)
         assert (got.id if got else None) == sibling.get(e.id, e.id), e.question
