@@ -22,10 +22,20 @@ The desktop app has two ways to import the manifest. They differ in what the app
 **Path import** (the full desktop app's Projects API, `POST /api/installation-config/import` with `{path}`, and the
 desktop config command's `import_manifest {path}`). These take the manifest's absolute path.
 - The app opens the manifest only if it is a regular file, owned by you, and not writable by group or others.
-- If the manifest uses references, the app opens the keys file that `secrets.path` names. It reads it only if
-  `secrets.path` is absolute and the file is a regular file (not a symbolic link), owned by you, with no group or
-  other permission bits (0600), and not too large.
-- It opens no other path the manifest names.
+- If the manifest uses references, the app reads only the `keys.env` beside the manifest. `secrets.path` must be the
+  absolute path of a file named `keys.env` in the manifest's own folder (the same real folder). That folder must hold
+  the `.rails-suite-state` marker, and the file must be a regular file (not a symbolic link), owned by you, with mode
+  0600, and not too large. Otherwise nothing is read, and the import names the reason (`secrets_not_beside_manifest`,
+  `secrets_not_suite_state`, `secrets_unsafe`). So import by path only the manifest that `suite.sh` wrote, from the
+  state folder it printed.
+- It opens no other path the manifest names for reading. `env_dir` is opened to write `model.env` (next section).
+
+In both imports, a key that a reference resolves goes only to the service its entry describes: the connection's
+address (`base_url`) must have the same scheme, host and port as the entry's `url`. That address must be on this
+computer or your private network, the same rule as for model endpoints. A key for any other host is sent only if
+you allow that host explicitly for this import (`allow_hosts`). Otherwise nothing is sent to that service, and the
+import names the reason (`secret_wrong_destination`, `external_not_allowed`, or `secret_destination_unknown` when
+the entry gives no address).
 
 Neither import deletes or changes the manifest or the keys file.
 

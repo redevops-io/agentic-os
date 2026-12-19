@@ -145,8 +145,11 @@ Mac App Store build's sandbox too; a path written in that manifest is then never
 (`secrets_not_chosen` when the manifest names keys and no keys file was chosen). Every service becomes a
 linked service. A service that carries credentials is connected through "Connect & verify": checked with the app, kept only if it accepted them.
 A secret field is normally a reference, `{"ref": "NAME"}`: the `NAME=value` line of the keys file the manifest names in
-`secrets` (`{"store": "file", "path": "/abs/keys.env", "format": "dotenv"}`). That file must be a regular file of your user that nobody else can
-read or write (0600). A reference is resolved at import, and its value goes only to the app's credential store; it is never logged or shown. A
+`secrets` (`{"store": "file", "path": "/abs/keys.env", "format": "dotenv"}`). Imported by path, that must be the `keys.env` beside the manifest,
+in the same real folder, which carries the `.rails-suite-state` mark; a regular file (not a link) of your user with mode 0600
+(`secrets_not_beside_manifest`, `secrets_not_suite_state`, `secrets_unsafe`). A resolved key goes only to the service its entry describes (the
+connection's address has the entry's scheme, host and port), on this computer or your private network, unless you allow that host for this
+import (`allow_hosts`; otherwise `secret_wrong_destination`, `external_not_allowed`, `secret_destination_unknown`, and nothing is sent). A reference is resolved at import, and its value goes only to the app's credential store; it is never logged or shown. A
 reference that is not in the file (`secret_ref_missing`) or is empty there (`secret_ref_empty`) connects nothing for that app, and the answer
 names the reference. A keys file of an unknown kind of store is refused (`secrets_store_unknown`). A hand-written manifest may also hold a key as
 plain text.
