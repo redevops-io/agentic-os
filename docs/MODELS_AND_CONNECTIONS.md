@@ -121,9 +121,11 @@ removal (`suite_env.pending`, with the reason: after a suite reset, "nothing is 
 folder, delete `model.env` in its new place) and is removed when the app starts and
 on every later write or change of the models, as soon as it can be reached. Forgetting (`DELETE /api/installation-config/suite-env`, or the
 `config` command's `suite_env_forget`) names the copies still waiting; only with `drop_pending` (the person's explicit choice) does the app stop
-tracking them, and the answer then names every path where a copy holding a key may remain. In the launcher window (Apps, "The suite's
-model.env", both builds) Forget needs two deliberate presses; a separate control for the copies still waiting first says where a copy
-holding a key may remain, and sends `drop_pending` only on its own confirmed second press. The answer's words are shown as they are. Either way the failure is recorded
+tracking them, and the answer then names every path where a copy holding a key may remain. `drop_pending` drops only the copies that waited
+BEFORE that call: a copy that is still kept up to date is forgotten as usual (deleted, or, when it cannot be reached, it becomes pending and is
+named), never dropped in the same call. In the launcher window (Apps, "The suite's model.env", both builds) Forget needs two deliberate
+presses; the control for the copies still waiting appears only once no copy is kept up to date (so the person forgets first), its first press
+lists exactly the paths it drops, and it sends `drop_pending` only on its own confirmed second press. The answer's words are shown as they are. Either way the failure is recorded
 (`suite_env.error`) and audited (`suite_env_failed`, with the number of copies still pending). A copy that cannot be rewritten is named in the answer's
 `dropped`, with whether it was removed. A key or a model name is refused when it is authorized unless it is printable
 text without a space, a quote mark (`'`) or a backslash (`bad_key`, `bad_model`), and an address with a space, a line break, a quote mark

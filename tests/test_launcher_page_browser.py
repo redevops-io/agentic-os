@@ -326,6 +326,8 @@ SUITE_ENV = {"path": "/Users/example/agentic-os/deploy/apps/.suite/rails-suite/m
              "targets": ["/Users/example/agentic-os/deploy/apps/.suite/rails-suite/model.env"],
              "pending": [{"path": "/Volumes/Gone/suite/model.env", "since": 1.8e9,
                           "why": "The suite folder at /Volumes/Gone/suite is gone. If you reset the suite, nothing is left to remove: forget it here <b>(forget)</b>."}]}
+# After a forget: no copy kept up to date, one still waiting for removal.
+SUITE_ENV_WAITING = {"path": "", "targets": [], "pending": SUITE_ENV["pending"]}
 
 # What the Store build's launcher answers to `store_identity` (its own Info.plist), in the stub.
 STORE_IDENTITY = {"bundle_identifier": "io.redevops.agentic-apps.r0prime.mas", "version": "1.0", "build": "3"}
@@ -989,7 +991,7 @@ def test_axe_has_no_violation_in_the_launcher_page(browser, viewport, scheme, st
     try:
         mode = "missing" if state == "about-error" else "ok"
         stub = _stub(mode, record_override=_all_states if state == "about-states" else None, flavour="mas" if state.startswith("mas") else "default",
-                     suite_env=SUITE_ENV if state in ("apps-env-armed", "mas-apps") else None)
+                     suite_env=SUITE_ENV_WAITING if state == "apps-env-armed" else SUITE_ENV if state == "mas-apps" else None)
         ctx, page, problems, _ = _open(browser, (a, a), stub, viewport=viewport, scheme=scheme)
         if state.startswith("mas"):
             _wait(page, "() => !document.getElementById('open-apps').hidden")
@@ -1275,9 +1277,11 @@ def test_the_apps_screen_is_the_same_in_both_builds_the_suite_from_its_manifest_
     how = page.inner_text("#suite-how")
     assert "/Users/example/agentic-os/deploy/apps" in how and "./suite.sh up" in how and "./suite.sh status" in how and "rails-suite" in how
     if flavour == "mas":
-        assert how.startswith("The suite runs outside this app") and "Docker" not in how
+        assert how.startswith("The suite runs outside this app") and "Docker" not in how and "Apply" not in how
     else:
-        assert how.startswith("This app does not start or stop the suite")
+        # the default build's Apply (Docker profiles) is on the same screen: the words do not contradict it (review of #1200, F-5)
+        assert how.startswith("This app does not run ./suite.sh") and "does not start or stop" not in how
+        assert "Apply, above, only starts or stops the checked domain suites' containers" in how
     assert page.inner_text("#suite-cmd") == "cd '/Users/example/agentic-os/deploy/apps'\n./suite.sh up\n./suite.sh status"
     assert not [c for c in _calls(page) if c.startswith("linked_apps") or c in ("linked_app_open", "apply_selected_apps")]
     # check again: the same probe
@@ -1325,7 +1329,8 @@ def test_forget_needs_two_presses_and_stopping_the_tracking_of_copies_not_remove
     assert items == ["/Volumes/Gone/suite/model.env: The suite folder at /Volumes/Gone/suite is gone. If you reset the suite, nothing is left to remove: "
                      "forget it here <b>(forget)</b>."]
     assert page.locator("#suite-env b").count() == 0
-    assert page.is_visible("#suite-env-forget") and page.is_visible("#suite-env-drop")
+    # while a copy is kept up to date, only Forget is offered: stopping the tracking comes after it (review of #1200, F-1)
+    assert page.is_visible("#suite-env-forget") and not page.is_visible("#suite-env-drop")
     forgets = lambda: [c["args"]["args"] for c in page.evaluate("window.__calls") if c["name"] == "config_action" and c["args"]["op"] == "suite_env_forget"]
 
     # one press arms; a quick second press inside the delay does nothing
@@ -1343,7 +1348,7 @@ def test_forget_needs_two_presses_and_stopping_the_tracking_of_copies_not_remove
     # stop tracking: the first press explains where a key may remain; Escape cancels and nothing is sent
     page.click("#suite-env-drop")
     msg = page.inner_text("#suite-env-msg")
-    assert "A copy of model.env holding a key may remain at: /Volumes/Gone/suite/model.env" in msg and "delete them yourself" in msg
+    assert "A copy of model.env holding a key may remain at: /Volumes/Gone/suite/model.env. If you stop" in msg and "delete them yourself" in msg
     page.keyboard.press("Escape")
     _wait(page, "() => document.getElementById('suite-env-msg').textContent.startsWith('Cancelled')")
     assert forgets() == [{}] and page.inner_text("#suite-env-drop") == "Stop tracking the copies not removed"
@@ -1362,6 +1367,32 @@ def test_forget_needs_two_presses_and_stopping_the_tracking_of_copies_not_remove
     assert page.inner_text("#suite-env-msg") == ("The app no longer tracks these copies, and a copy of model.env holding a key may remain at: "
                                                  "<b>/Volumes/Gone/suite/model.env</b>.")
     assert page.locator("#suite-env-msg b").count() == 0
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_every_row_the_configuration_keeps_is_shown_with_open_and_remove_and_checked_in_batches(browser, served):
+    """Review of #1200, F-4: with more rows than one probe takes (24), every row is still shown with Open and Remove (the configuration
+    keeps at most 64), the person's links included, and every row is checked, in batches."""
+    many = json.loads(json.dumps(LINKED_SERVICES)) + [{"id": f"own-{i:02d}", "label": f"Own {i:02d}", "url": f"https://own{i:02d}.example.invalid",
+                                                        "source": "person"} for i in range(30)]
+    stub = _stub(flavour="default").replace(json.dumps(LINKED_SERVICES), json.dumps(many))
+    assert json.dumps(many) in stub
+    ctx, page, problems, _ = _open(browser, served, stub, viewport=(640, 1100))
+    _wait(page, "() => !document.getElementById('advanced').hidden")
+    page.evaluate("window.__calls.length = 0")
+    page.click("#open-apps")
+    _wait(page, "() => document.querySelectorAll('#conn-services .conn-row').length === 33")
+    _wait(page, "() => !document.getElementById('suite-recheck').disabled && !Array.from(document.querySelectorAll('#conn-services .linked-state'))"
+                ".some((e) => e.textContent === 'Checking…' || e.textContent === 'Not checked yet.')")
+    probes = [c["args"]["urls"] for c in page.evaluate("window.__calls") if c["name"] == "linked_urls_status"]
+    assert [len(p) for p in probes] == [24, 9] and sum(probes, []) == [r["url"] for r in many[1:3]] + [many[0]["url"]] + [r["url"] for r in many[3:]]
+    page.evaluate("window.__calls.length = 0")
+    page.click("button[aria-label='Open Own 29 in the browser']")
+    _wait(page, "() => document.getElementById('conn-status').textContent.startsWith('Opened')")
+    assert page.evaluate("window.__calls") == [{"name": "linked_url_open", "args": {"url": "https://own29.example.invalid"}}]
+    page.click("button[aria-label='Remove the link to Own 29']")
+    _wait(page, "() => document.querySelectorAll('#conn-services .conn-row').length === 32")
     assert _viol(page) == [] and problems == []
     ctx.close()
 

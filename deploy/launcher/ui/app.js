@@ -619,21 +619,25 @@
   // launcher (linked_urls_status, at the health path the manifest names), never from the page; Open goes through the launcher.
   const KIND_ORDER = ["console", "suite", "core"];
   let serviceRows = [];
+  const PROBE_BATCH = 24;                 // the most addresses one linked_urls_status call checks; every row is checked, in batches
   const probeServices = async () => {
     const rows = serviceRows;
     if (!rows.length) return;
     $("suite-recheck").disabled = true;
     for (const r of rows) { r.state.className = "linked-state state-unchecked"; r.state.textContent = "Checking…"; }
     try {
-      const res = arr(JSON.parse(await invoke("linked_urls_status", { urls: rows.map((r) => r.url), health: rows.map((r) => r.health) })));
-      res.map(obj).forEach((st, i) => {
-        if (!rows[i]) return;
-        const s = STATES.includes(st.state) ? st.state : "unchecked";
-        rows[i].state.className = "linked-state state-" + s;
-        rows[i].state.textContent = str(st.text) || "Not checked.";
-      });
-    } catch (e) {
-      for (const r of rows) { r.state.className = "linked-state state-unchecked"; r.state.textContent = "Not checked."; }
+      for (let at = 0; at < rows.length; at += PROBE_BATCH) {
+        const part = rows.slice(at, at + PROBE_BATCH);
+        let res = [];
+        try { res = arr(JSON.parse(await invoke("linked_urls_status", { urls: part.map((r) => r.url), health: part.map((r) => r.health) }))); }
+        catch (e) { res = []; }
+        part.forEach((r, i) => {
+          const st = obj(res[i]);
+          const s = STATES.includes(st.state) ? st.state : "unchecked";
+          r.state.className = "linked-state state-" + s;
+          r.state.textContent = str(st.text) || "Not checked.";
+        });
+      }
     } finally { $("suite-recheck").disabled = false; }
   };
   $("suite-recheck").onclick = probeServices;
@@ -651,7 +655,7 @@
                   rank: KIND_ORDER.includes(kind) ? KIND_ORDER.indexOf(kind) : KIND_ORDER.length });
     }
     rows.sort((a, b) => a.rank - b.rank);
-    serviceRows = rows.slice(0, 24);
+    serviceRows = rows.slice(0, 64);      // every row the configuration keeps (at most 64): each one has Open and Remove
     for (const r of serviceRows) {
       r.state = el("span", { class: "linked-state state-unchecked", text: "Not checked yet." });
       const open = el("button", { type: "button", text: "Open", "aria-label": "Open " + r.label + " in the browser" });
@@ -689,7 +693,9 @@
     const project = str(s.compose_project);
     const where = isMas
       ? "The suite runs outside this app, on this Mac or another computer, and is started there. "
-      : "This app does not start or stop the suite: you start it in Terminal, in the suite's folder. ";
+      : "This app does not run ./suite.sh: you start the suite in Terminal, in the suite's folder. " +
+        (hasDocker ? "(Apply, above, only starts or stops the checked domain suites' containers with Docker Compose where this build can; " +
+                     "it does not run ./suite.sh or import the connections.) " : "");
     $("suite-how").textContent = folder
       ? where + "Its manifest" + (project ? " (" + project + ")" : "") + " says it was started in " + folder +
         ". There, ./suite.sh up starts it or applies a change, ./suite.sh status shows each service, ./suite.sh down stops it. " +
@@ -770,7 +776,7 @@
     label: "Stop tracking the copies not removed", confirm: "Press again to confirm: stop tracking them",
     cancelled: "Cancelled. The app still tracks them and removes them when it can.",
     explain: "Not done yet. A copy of model.env holding a key may remain at: " + envPending.join(", ") +
-      ". If you stop tracking these copies, this app no longer tries to remove them; delete them yourself if they still exist.",
+      ". If you stop tracking these copies (only these), this app no longer tries to remove them; delete them yourself if they still exist.",
     run: () => forgetEnv(true),
   }));
   const renderSuiteEnv = (env) => {
@@ -788,7 +794,9 @@
     list.replaceChildren();
     for (const p of pending) list.append(el("li", { text: str(p.path) + ": " + str(p.why) }));
     $("suite-env-forget").hidden = !targets.length;
-    $("suite-env-drop").hidden = !pending.length;
+    // only once no copy is kept up to date: Forget runs first (a copy it cannot remove becomes pending and is listed), so the drop
+    // control's first press lists exactly the copies it stops tracking (review of #1200, F-1)
+    $("suite-env-drop").hidden = !pending.length || targets.length > 0;
   };
 
   const renderConn = (res) => {

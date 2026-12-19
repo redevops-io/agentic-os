@@ -1858,3 +1858,67 @@ def test_b_m4_a_suite_record_is_text_only_and_bounded(desk, tmp_path):
         "services": [{"id": "projects", "url": "http://127.0.0.1:8090", "kind": "console"}]})
     cfg.import_manifest(str(m))
     assert cfg.status()["suite"]["folder"] == "C:\\Users\\me\\agentic-os\\deploy\\apps"
+
+
+def test_review_1200_f1_drop_pending_drops_only_what_waited_before_and_a_live_copy_that_fails_becomes_pending(desk, fake, tmp_path):
+    """The reviewer's repro of #1200 F-1: live copies B and C, copy A waiting for removal, then C's folder moves. drop_pending drops only A
+    (what waited before this call, the paths the person was shown); B is deleted as in a plain forget, and C, which cannot be removed now,
+    becomes pending and is named, never dropped in the same call."""
+    eg, cfg = desk
+    eg.authorize(fake.url, categories=["question", "app_state"], model="m", key="SK-F1", roles=["apps"])
+    a, b, c = (private_dir(tmp_path / n) for n in ("suite-a", "suite-b", "suite-c"))
+    ra, rb, rc = (os.path.realpath(d / "model.env") for d in (a, b, c))
+    cfg.write_suite_env(str(a / "model.env"))
+    os.rename(a, tmp_path / "a-gone")
+    cfg.forget_suite_env()
+    assert _pending_paths(cfg) == [ra]
+    cfg.write_suite_env(str(b / "model.env"))
+    cfg.write_suite_env(str(c / "model.env"))
+    before = cfg.status()["suite_env"]
+    assert sorted(before["targets"]) == sorted([rb, rc]) and _pending_paths(cfg) == [ra]
+    os.rename(c, tmp_path / "c-moved")
+    out = ccli.handle({"op": "suite_env_forget", "drop_pending": True}, config=cfg)["forgotten"]
+    assert out["dropped_pending"] == [ra], "only the copy that waited before, which the person was shown"
+    assert [p["path"] for p in out["pending"]] == [rc] and rc in out["words"] and "forget again and confirm" in out["words"]
+    assert not (b / "model.env").exists(), "the live copy it can reach is deleted, as in a plain forget"
+    assert _pending_paths(cfg) == [rc] and cfg.status()["suite_env"]["targets"] == []
+    assert "suite_env_pending_dropped" in [x["event"] for x in _audit_events(eg)]
+    # now only C waits: the next drop drops C, and names it
+    out = ccli.handle({"op": "suite_env_forget", "drop_pending": True}, config=cfg)["forgotten"]
+    assert out["dropped_pending"] == [rc] and rc in out["words"] and cfg.status()["suite_env"] == {}
+
+
+def test_review_1200_f2_f3_a_hand_link_is_never_adopted_and_a_refused_new_address_unlinks_the_old_one(desk, tmp_path):
+    eg, _ = desk
+    cfg = ic.for_desktop(egress=eg, connections=StubConnections())
+    suite = private_dir(tmp_path / "suite")
+    cfg.link("lago", "http://127.0.0.1:4000", label="My Lago")
+    m = write_manifest(suite / "connection-manifest.json", {"schema": ic.MANIFEST_SCHEMA, "services": [
+        {"id": "lago", "label": "Lago", "url": "http://127.0.0.1:3020", "kind": "core", "health": "/health"},
+        {"id": "twenty", "label": "Twenty", "url": "http://127.0.0.1:3010", "kind": "core", "health": "/healthz"}]})
+    out = cfg.import_manifest(str(m))
+    assert out["linked"] == ["twenty"] and [(r["id"], r.get("error")) for r in out["refused"]] == [("lago", "shadowed")]
+    assert "your link is kept" in out["refused"][0]["words"]
+    rows = {r["id"]: r for r in cfg.status()["linked_services"]}
+    assert rows["lago"]["url"] == "http://127.0.0.1:4000" and rows["lago"]["source"] == "person" and "health" not in rows["lago"]
+    # F-3: the next manifest gives twenty an address that is refused, and no longer lists lago: the old twenty row is unlinked (its old
+    # address never stays in effect), and the person's lago stays
+    m = write_manifest(suite / "connection-manifest.json", {"schema": ic.MANIFEST_SCHEMA, "services": [
+        {"id": "twenty", "label": "Twenty", "url": "ftp://127.0.0.1:3011", "kind": "core"}]})
+    out = cfg.import_manifest(str(m))
+    assert out["linked"] == [] and [r["id"] for r in out["refused"]] == ["twenty"]
+    rows = {r["id"]: r for r in cfg.status()["linked_services"]}
+    assert set(rows) == {"lago"} and rows["lago"]["url"] == "http://127.0.0.1:4000"
+
+
+@pytest.mark.parametrize("compose,folder", [
+    ("/compose.yml", "/"), ("/srv/suite/deploy/apps/compose.yml", "/srv/suite/deploy/apps"),
+    ("C:\\compose.yml", "C:\\"), ("C:\\Users\\me\\deploy\\apps\\compose.yml", "C:\\Users\\me\\deploy\\apps")])
+def test_review_1200_f7_the_suite_folder_is_the_parent_of_compose_file(desk, tmp_path, compose, folder):
+    eg, _ = desk
+    cfg = ic.for_desktop(egress=eg, connections=StubConnections())
+    suite = private_dir(tmp_path / "suite")
+    m = write_manifest(suite / "connection-manifest.json", {"schema": ic.MANIFEST_SCHEMA, "compose_file": compose,
+                                                            "services": [{"id": "projects", "url": "http://127.0.0.1:8090", "kind": "console"}]})
+    cfg.import_manifest(str(m))
+    assert cfg.status()["suite"]["folder"] == folder

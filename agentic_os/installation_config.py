@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import PurePosixPath, PureWindowsPath
 import re
 import stat
 import threading
@@ -307,10 +308,11 @@ def _suite_record(doc: Dict[str, Any], now: float) -> Dict[str, Any]:
     """What the Apps view says about the imported suite: where its folder is and how it was started, as the manifest says (text only:
     nothing here is opened, run or trusted for keys). The folder is the one that holds compose.yml and suite.sh."""
     rec: Dict[str, Any] = {"imported_at": now}
-    folder = _abs_text(doc.get("compose_file"))
-    if folder:
-        cut = max(folder.rfind("/"), folder.rfind("\\"))                    # the manifest may come from another computer (Windows too)
-        rec["folder"] = folder[:cut] if cut > 0 else folder
+    compose = _abs_text(doc.get("compose_file"))
+    if compose:
+        # the folder that holds compose.yml; the manifest may come from another computer (Windows too): /compose.yml -> /, C:\compose.yml -> C:\
+        windows = bool(re.match(r"^[A-Za-z]:", compose)) or "\\" in compose
+        rec["folder"] = str((PureWindowsPath if windows else PurePosixPath)(compose).parent)
     state = _abs_text(doc.get("env_dir"))
     if state:
         rec["state_dir"] = state
@@ -838,28 +840,32 @@ class InstallationConfig:
     def forget_suite_env(self, *, delete: bool = True, drop_pending: bool = False) -> Dict[str, Any]:
         """Stop rewriting the recorded environment files and (by default) delete every copy this app wrote. A copy that cannot be reached
         now stays recorded as pending removal and is removed as soon as it can be (review R6-1). ``drop_pending``: the person's explicit
-        choice to stop tracking the copies that still wait for removal (for example a folder that is gone for good); the answer names every
-        such path, as a copy of model.env may remain there (review N-5)."""
+        choice to stop tracking the copies that waited for removal BEFORE this call (for example a folder that is gone for good), the paths
+        the person was shown; the answer names every such path, as a copy of model.env may remain there (review N-5). A live copy is never
+        dropped in the same call: it is deleted as above, or, when it cannot be reached, it becomes pending and is named (review of #1200,
+        F-1)."""
         with self._lock, self._suite_lock():
             doc = self._read()
             rec0 = doc.get("suite_env") or {}
             known, devs = _targets(rec0), _devs(rec0)
             now = round(self._clock(), 3)
             waiting = [p for p in _pending(rec0) if p["path"] not in known]
-            pending = self._retry_pending(waiting, devs, now)
+            still_waiting = self._retry_pending(waiting, devs, now)      # what waited before this call and is still not removed
+            now_pending: List[Dict[str, Any]] = []                        # live copies this call could not remove: never dropped here
             if known and delete:
                 for t in known:
                     gone, why = self._remove_copy(t, devs.get(t))
                     if not gone:
-                        pending.append({"path": t, "why": why, "since": now, **({"dev": devs[t]} if t in devs else {})})
+                        now_pending.append({"path": t, "why": why, "since": now, **({"dev": devs[t]} if t in devs else {})})
             dropped: List[str] = []
-            if drop_pending and pending:
-                dropped = [p["path"] for p in pending]
-                pending = []
+            if drop_pending and still_waiting:
+                dropped = [p["path"] for p in still_waiting]
+                still_waiting = []
                 try:
                     self.egress.audit("suite_env_pending_dropped", copies=len(dropped))
                 except Exception:                                         # noqa: BLE001
                     pass
+            pending = still_waiting + now_pending
             self._record({"targets": [], "path": "", "written_at": None, "pending": pending} if pending else {}, doc)
         removed = bool(known) and delete and not pending and not dropped
         parts: List[str] = []
@@ -945,10 +951,20 @@ class InstallationConfig:
         keys = (_chosen_keys(doc, keys_text) if chosen else _keys_file(doc, p)) if uses_refs else None
         allowed = {str(h).strip().lower() for h in (allow_hosts if isinstance(allow_hosts, (list, tuple, set)) else ()) if isinstance(h, str)}
         # the suite as this manifest describes it replaces the one an earlier manifest described: its services that this manifest no longer
-        # lists (a profile turned off, an old port) are unlinked; the services the person linked are kept
-        ids = {str(s.get("id") or "") for s in doc["services"][:MAX_LINKED] if isinstance(s, dict)}
+        # lists usably (a profile turned off, an old port, an entry whose new address is refused) are unlinked, so an old address never
+        # stays in effect as if this manifest gave it (review of #1200, F-3); the services the person linked are kept
+        def _usable(e: Any) -> bool:
+            if not isinstance(e, dict) or not _ID.match(str(e.get("id") or "")):
+                return False
+            try:
+                _clean_service_url(e.get("url"))
+            except ContextError:
+                return False
+            return True
+        ids = {str(s["id"]) for s in doc["services"][:MAX_LINKED] if _usable(s)}
         with self._lock:
             cur = self._read()
+            own = {r["id"] for r in cur["services"] if r.get("source") != "manifest"}
             if not cur.get("unreadable"):
                 self._write({"schema": LINKED_SCHEMA, "services": [r for r in cur["services"] if r.get("source") != "manifest" or r["id"] in ids],
                              "suite_env": cur["suite_env"], "suite": _suite_record(doc, self._clock())})
@@ -956,6 +972,12 @@ class InstallationConfig:
             if not isinstance(s, dict):
                 continue
             sid, label = str(s.get("id") or ""), str(s.get("label") or s.get("id") or "")
+            if sid in own:
+                # a link the person made keeps its id: the manifest neither overwrites nor adopts it (so a later import cannot prune it),
+                # and nothing of this entry is used (review of #1200, F-2)
+                refused.append({"id": sid[:63], "error": "shadowed", "words": f"You linked a service named {sid[:63]} yourself; your link is "
+                                "kept and this manifest's entry for it is not used. Remove your link and import again to use the suite's."})
+                continue
             try:
                 self.link(sid, s.get("url"), label=label, source="manifest", kind=str(s.get("kind") or ""), health=s.get("health"))
                 linked.append(sid)
