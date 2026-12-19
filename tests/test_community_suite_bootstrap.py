@@ -347,3 +347,27 @@ def test_reset_refuses_a_file_whose_name_starts_with_two_dots(suite_run):
     r = suite_run("reset", "--yes")
     assert r.returncode != 0 and "nothing removed" in r.stderr and (state / "..notes").read_text() == "keep me"
     assert (state / "keys.env").exists()
+
+
+@pytest.mark.parametrize("name", [".model.env.4f2a9c.tmp", "model.env.4f2a9c1d.tmp"])
+def test_reset_removes_the_desktop_apps_model_env_temp_file_old_and_new_name(suite_run, name):
+    """The desktop app writes model.env through a temp file: `.model.env.<x>.tmp` before, `model.env.<hex>.tmp` now.
+    A leftover one is known to reset, and removed by name, so the folder is empty for rmdir."""
+    assert suite_run("up", "security-compliance").returncode == 0
+    state = suite_run.tmp / "state"
+    (state / name).write_text("MODEL=x\n")
+    r = suite_run("reset", "--yes")
+    assert r.returncode == 0, r.stderr
+    assert not state.exists()
+
+
+@pytest.mark.parametrize("name", [".notes.tmp", ".model.env", ".keys.env.tmp.1"])
+def test_reset_refuses_any_other_dot_file_and_removes_nothing(suite_run, name):
+    """reset removes dot files only by name (the marker, .model.env.*.tmp); any other one would be left behind after the
+    volumes are gone, so it is refused before anything is removed."""
+    assert suite_run("up", "security-compliance").returncode == 0
+    state = suite_run.tmp / "state"
+    (state / name).write_text("keep me")
+    r = suite_run("reset", "--yes")
+    assert r.returncode != 0 and "nothing removed" in r.stderr and (state / name).read_text() == "keep me"
+    assert (state / "keys.env").exists() and "down --volumes" not in suite_run.log.read_text()

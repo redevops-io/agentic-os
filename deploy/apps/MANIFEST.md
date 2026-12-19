@@ -21,15 +21,11 @@ The desktop app has two ways to import the manifest. They differ in what the app
 
 **Path import** (the full desktop app's Projects API, `POST /api/installation-config/import` with `{path}`, and the
 desktop config command's `import_manifest {path}`). These take the manifest's absolute path.
-- The app opens the manifest only if it is a regular file, not too large. On macOS and Linux it must also be owned by
-  you and not writable by group or others. On Windows this owner and write check is not made.
+- The app opens the manifest only if it is a regular file, owned by you, and not writable by group or others.
 - If the manifest uses references, the app opens the keys file that `secrets.path` names. It reads it only if
-  `secrets.path` is absolute and the file is a regular file (not a symbolic link), private to you, and not too large.
-  On macOS and Linux, private means owned by you with no group or other permission bits (0600, or 0400). On Windows
-  it means private to your user profile.
-- It opens no other path the manifest names for reading. `env_dir` is opened only to write `model.env` (below).
-- In path mode the manifest chooses which of your private files is read as its keys file. Import by path only a
-  manifest that `suite.sh` wrote. For any other manifest, use the chooser import.
+  `secrets.path` is absolute and the file is a regular file (not a symbolic link), owned by you, with no group or
+  other permission bits (0600), and not too large.
+- It opens no other path the manifest names.
 
 Neither import deletes or changes the manifest or the keys file.
 
@@ -87,7 +83,7 @@ A reference names a line of the keys file and never holds a value:
 1. It accepts only `secrets.store == "file"` and `secrets.format == "dotenv"`.
 2. In the chooser import, it reads the keys file the person chose, as contents. In the path import, it opens
    `secrets.path` only if that path is absolute and names a regular file, not a symbolic link, owned by the reading
-   user and with no group or other permission bits.
+   user and with mode 0600.
 3. It takes the value of the last `NAME=` line. The value is the rest of the line, with no quoting and no expansion.
 
 Every reference in a manifest that `suite.sh` writes resolves to a non-empty value. When a line is still empty (for
