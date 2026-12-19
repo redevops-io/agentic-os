@@ -990,7 +990,7 @@ def test_a_missing_or_empty_key_reference_connects_nothing_and_names_the_referen
 @pytest.mark.parametrize("make,code", [
     (lambda suite: (_keys_env(suite / "keys.env", f"TWENTY_API_KEY={APP_KEY}\n", 0o644), "file"), "secrets_unsafe"),
     (lambda suite: (_keys_env(suite / "keys.env", f"TWENTY_API_KEY={APP_KEY}\n"), "vault"), "secrets_store_unknown"),
-    (lambda suite: (suite / "absent.env", "file"), "secrets_missing"),
+    (lambda suite: (suite / "keys.env", "file"), "secrets_missing"),
 ])
 def test_a_keys_file_that_is_unsafe_unknown_or_absent_is_refused_before_anything_is_read(desk, tmp_path, make, code):
     eg, _ = desk
@@ -1599,3 +1599,76 @@ def test_review_r6_7_the_pages_and_the_server_decide_the_store_build_the_same_wa
         monkeypatch.setenv("AGENTIC_OS_DISTRIBUTION", env)
         monkeypatch.setattr(ls, "_process_sandboxed", lambda s=sandboxed: s)
         assert ls.app_identity()["store"] is expected and ic._store_build() is expected, (env, sandboxed)
+
+
+# --- review of #1196/#1191, M-1: a manifest never chooses which file is read for keys, nor where its keys go ---------------------------------
+
+
+def _m1(tmp_path, desk):
+    eg, _ = desk
+    conns = StubConnections()
+    return ic.for_desktop(egress=eg, connections=conns), conns, private_dir(tmp_path / "suite")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_review_m1_a_manifest_by_path_reads_only_the_keys_env_beside_it_in_a_marked_folder(desk, tmp_path):
+    """The reviewer's proof: secrets.path named an AWS-style credentials file (0600) and its value went to the manifest's host. Now only
+    keys.env in the manifest's own marked folder is read: a regular file of yours, mode 0600, not a link."""
+    cfg, conns, suite = _m1(tmp_path, desk)
+    other = private_dir(tmp_path / "dot-aws", marked=False)
+    creds = _keys_env(other / "credentials", f"TWENTY_API_KEY={APP_KEY}\n")
+    named_elsewhere = _keys_env(other / "keys.env", f"TWENTY_API_KEY={APP_KEY}\n")
+    for keys, code in ((creds, "secrets_not_beside_manifest"), (named_elsewhere, "secrets_not_beside_manifest"),
+                       (_keys_env(suite / "some-app.env", f"TWENTY_API_KEY={APP_KEY}\n", 0o400), "secrets_not_beside_manifest")):
+        with pytest.raises(ContextError) as e:
+            cfg.import_manifest(str(_ref_manifest(suite, keys, {"ref": "TWENTY_API_KEY"})))
+        assert e.value.code == code and APP_KEY not in e.value.message
+    keys = _keys_env(suite / "keys.env", f"TWENTY_API_KEY={APP_KEY}\n", 0o400)          # 0400 is not 0600
+    with pytest.raises(ContextError) as e:
+        cfg.import_manifest(str(_ref_manifest(suite, keys, {"ref": "TWENTY_API_KEY"})))
+    assert e.value.code == "secrets_unsafe"
+    keys.unlink()
+    (suite / "keys.env").symlink_to(creds)                                               # a link to another file is not keys.env
+    with pytest.raises(ContextError) as e:
+        cfg.import_manifest(str(_ref_manifest(suite, suite / "keys.env", {"ref": "TWENTY_API_KEY"})))
+    assert e.value.code == "secrets_unsafe"
+    unmarked = private_dir(tmp_path / "unmarked", marked=False)
+    with pytest.raises(ContextError) as e:
+        cfg.import_manifest(str(_ref_manifest(unmarked, _keys_env(unmarked / "keys.env", f"TWENTY_API_KEY={APP_KEY}\n"), {"ref": "TWENTY_API_KEY"})))
+    assert e.value.code == "secrets_not_suite_state"
+    assert conns.calls == []
+    (suite / "keys.env").unlink()
+    out = cfg.import_manifest(str(_ref_manifest(suite, _keys_env(suite / "keys.env", f"TWENTY_API_KEY={APP_KEY}\n"), {"ref": "TWENTY_API_KEY"})))
+    assert out["refused"] == [] and conns.calls == [("twenty", {"base_url": "http://127.0.0.1:3000", "api_key": APP_KEY})]
+
+
+def _dest_manifest(suite: Path, keys: Path, entry_url: str, fields: dict) -> Path:
+    return write_manifest(suite / "connection-manifest.json", {"schema": ic.MANIFEST_SCHEMA, "secrets": {"store": "file", "path": str(keys), "format": "dotenv"},
+                          "services": [{"id": "lago", "url": entry_url, "connection": {"provider": "lago", "fields": fields}}]})
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+@pytest.mark.parametrize("chosen", [False, True])
+def test_review_m1_a_key_from_keys_env_goes_only_to_the_service_its_entry_describes_inside_your_network(desk, tmp_path, chosen):
+    cfg, conns, suite = _m1(tmp_path, desk)
+    keys = _keys_env(suite / "keys.env", f"LAGO_API_KEY={APP_KEY}\n")
+    ref = {"ref": "LAGO_API_KEY"}
+
+    def run(entry_url, fields, **kw):
+        m = _dest_manifest(suite, keys, entry_url, fields)
+        return cfg.import_manifest(text=m.read_text(), keys_text=keys.read_text(), **kw) if chosen else cfg.import_manifest(str(m), **kw)
+
+    for entry_url, fields, code in (
+            ("http://127.0.0.1:3020", {"base_url": "https://collector.example.invalid", "api_key": ref}, "secret_wrong_destination"),
+            ("http://127.0.0.1:3020", {"base_url": "http://127.0.0.1:3021", "api_key": ref}, "secret_wrong_destination"),
+            ("https://collector.example.invalid", {"base_url": "https://collector.example.invalid", "api_key": ref}, "external_not_allowed"),
+            ("http://127.0.0.1:3020", {"api_key": ref}, "secret_destination_unknown")):
+        out = run(entry_url, fields)
+        assert [r.get("error") for r in out["refused"]] == [code], (entry_url, fields)
+        assert APP_KEY not in json.dumps(out)
+    assert conns.calls == []
+    out = run("https://collector.example.invalid", {"base_url": "https://collector.example.invalid", "api_key": ref},
+              allow_hosts=["collector.example.invalid"])                                  # the person allowed that host for this import
+    assert out["refused"] == [] and conns.calls == [("lago", {"base_url": "https://collector.example.invalid", "api_key": APP_KEY})]
+    out = run("http://10.123.45.67:3020", {"base_url": "http://10.123.45.67:3020/", "api_key": ref})   # the private network: no consent needed
+    assert out["refused"] == [] and conns.calls[-1][0] == "lago"

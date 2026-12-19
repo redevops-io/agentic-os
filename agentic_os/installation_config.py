@@ -169,27 +169,45 @@ def _is_ref(v: Any) -> bool:
     return isinstance(v, dict) and set(v) == {"ref"}
 
 
-def _keys_file(doc: Dict[str, Any]) -> Dict[str, str]:
+#: The suite's keys file: the only file a manifest imported by path may name for its keys, beside the manifest (review M-1).
+SUITE_KEYS_FILE = "keys.env"
+
+
+def _keys_file(doc: Dict[str, Any], manifest_path: str) -> Dict[str, str]:
     """The ``NAME=value`` lines of the keys file the manifest names (dotenv: no quotes, no ``export``; blank lines and ``#`` comments are
-    skipped). It must be a regular file of this user that nobody else can read or write (0600). Raises ContextError with a named code; the
-    error never holds a value."""
+    skipped). A manifest never chooses which of the person's files is read (review M-1): it must be ``keys.env`` in the manifest's own folder
+    (the same real folder), that folder must carry ./suite.sh's ``.rails-suite-state`` mark, and the file must be a regular file (not a
+    link) of this user with mode 0600. Raises ContextError with a named code; the error never holds a value."""
     sec = doc.get("secrets")
     if not isinstance(sec, dict):
         raise ContextError("secrets_missing", "The manifest names keys by reference but does not say where they are (its secrets field).")
     if sec.get("store") != "file" or sec.get("format", "dotenv") != "dotenv":
         raise ContextError("secrets_store_unknown", "The manifest keeps its keys in a kind of store this app does not know, so nothing was read.")
     path = sec.get("path")
-    if not isinstance(path, str) or not os.path.isabs(path):
+    if not isinstance(path, str) or not os.path.isabs(path) or "\x00" in path:
         raise ContextError("secrets_missing", "The manifest's keys file is not given as an absolute path.")
+    folder = os.path.realpath(os.path.dirname(manifest_path))
+    if os.path.basename(path) != SUITE_KEYS_FILE or os.path.realpath(os.path.dirname(path)) != folder:
+        raise ContextError("secrets_not_beside_manifest", f"A manifest imported by path may name only the {SUITE_KEYS_FILE} beside it, in the same "
+                                                          "folder, so nothing else was read. Import the manifest ./suite.sh up wrote, from its folder.")
+    try:
+        mark = os.lstat(os.path.join(folder, SUITE_STATE_MARKER))
+    except OSError:
+        mark = None
+    if mark is None or not stat.S_ISREG(mark.st_mode) or (files.HAS_POSIX_MODES and mark.st_uid != os.getuid()):
+        raise ContextError("secrets_not_suite_state", f"The manifest's folder is not a suite state folder (it has no {SUITE_STATE_MARKER} made by "
+                                                      "./suite.sh), so its keys file was not read.")
+    path = os.path.join(folder, SUITE_KEYS_FILE)
     try:
         st = os.lstat(path)
     except OSError:
         raise ContextError("secrets_missing", "The keys file the manifest names does not exist.") from None
     if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_KEYS_FILE:
-        raise ContextError("secrets_unsafe", "The keys file the manifest names is not a regular file, or is too large.")
+        raise ContextError("secrets_unsafe", "The keys file the manifest names is not a regular file (a link is not used), or is too large.")
     if files.HAS_POSIX_MODES:
-        if st.st_mode & (stat.S_IRWXG | stat.S_IRWXO) or st.st_uid != os.getuid():
-            raise ContextError("secrets_unsafe", "The keys file can be read or changed by someone else, so it is not used. Make it private to your user (chmod 600).")
+        if stat.S_IMODE(st.st_mode) != 0o600 or st.st_uid != os.getuid():
+            raise ContextError("secrets_unsafe", "The keys file is not yours with mode 0600 (only you can read and write it), so it is not used. "
+                                                 "Make it private to your user (chmod 600).")
     else:
         why = files.private_file_problem(path)
         if why:
@@ -199,6 +217,18 @@ def _keys_file(doc: Dict[str, Any]) -> Dict[str, str]:
     except (OSError, UnicodeDecodeError):
         raise ContextError("secrets_unsafe", "The keys file cannot be read as text.") from None
     return _dotenv(text)
+
+
+def _origin(url: Any) -> Optional[Tuple[str, str, int]]:
+    """``(scheme, host, port)`` of an http(s) address, or None."""
+    try:
+        u = urlparse(str(url or "").strip())
+        port = u.port or (443 if u.scheme == "https" else 80)
+    except ValueError:
+        return None
+    if u.scheme not in ("http", "https") or not u.hostname:
+        return None
+    return u.scheme, u.hostname.lower(), port
 
 
 def _chosen_keys(doc: Dict[str, Any], text: Any) -> Dict[str, str]:
@@ -767,13 +797,17 @@ class InstallationConfig:
         return {"forgotten": bool(known), "removed": removed, "pending": pending, "words": words}
 
     # ── the suite's connection manifest (workstream A) ────────────────────────────────────────────────────────────
-    def import_manifest(self, path: Any = None, *, text: Any = None, keys_text: Any = None) -> Dict[str, Any]:
+    def import_manifest(self, path: Any = None, *, text: Any = None, keys_text: Any = None, allow_hosts: Any = ()) -> Dict[str, Any]:
         """Link every service of a suite connection manifest and connect the ones that carry credentials (checked with the app; kept only if
         it accepted them).
 
         Either ``path``: a regular file of this user that nobody else can write; its key references are read from the keys file its
         ``secrets.path`` names (a private file of this user). Or ``text`` (and ``keys_text``): the manifest and keys files the person chose in
-        the launcher's file chooser, sent as their contents; no path in that manifest is opened for keys, and nothing is deleted."""
+        the launcher's file chooser, sent as their contents; no path in that manifest is opened for keys, and nothing is deleted.
+
+        A key read from the keys file goes only to the service its manifest entry describes (the connection's address is the entry's
+        address), and only when that address is inside the trust boundary (this computer, the private network, the suite), as for model
+        endpoints. ``allow_hosts``: the outside hosts the person explicitly allowed for this import (review M-1)."""
         chosen = text is not None
         p = ""
         if chosen:
@@ -808,7 +842,8 @@ class InstallationConfig:
         # connection check; nothing read there is logged, echoed or written anywhere else
         uses_refs = any(isinstance(s, dict) and isinstance(s.get("connection"), dict) and isinstance(s["connection"].get("fields"), dict)
                         and any(_is_ref(v) for v in s["connection"]["fields"].values()) for s in doc["services"][:MAX_LINKED])
-        keys = (_chosen_keys(doc, keys_text) if chosen else _keys_file(doc)) if uses_refs else None
+        keys = (_chosen_keys(doc, keys_text) if chosen else _keys_file(doc, p)) if uses_refs else None
+        allowed = {str(h).strip().lower() for h in (allow_hosts if isinstance(allow_hosts, (list, tuple, set)) else ()) if isinstance(h, str)}
         for s in doc["services"][:MAX_LINKED]:
             if not isinstance(s, dict):
                 continue
@@ -827,6 +862,8 @@ class InstallationConfig:
             if isinstance(conn, dict) and self.connections is not None:
                 provider, fields = str(conn.get("provider") or ""), conn.get("fields")
                 try:
+                    if isinstance(fields, dict) and any(_is_ref(v) for v in fields.values()):
+                        self._check_key_destination(s.get("url"), fields, allowed)
                     fields = _resolve_fields(fields, keys) if isinstance(fields, dict) else {}
                 except ContextError as e:                           # fail closed for this app: nothing is sent to it, the reason is named
                     refused.append({"id": sid[:63], "error": e.code, "words": e.message})
@@ -852,6 +889,24 @@ class InstallationConfig:
             out["words"] = ("Imported. The manifest holds a key written as text (not a reference to keys.env). The app keeps its own copy only "
                             "in its credential store; delete the manifest, or replace the key with a reference, once you are done.")
         return out
+
+    def _check_key_destination(self, entry_url: Any, fields: Dict[str, Any], allowed: set) -> None:
+        """A key from the keys file goes only to the service the manifest entry describes, inside the trust boundary unless the person allowed
+        that host for this import (review M-1). ContextError, naming the address (never a value), otherwise."""
+        from agentic_os.app_connections import _ADDRESS_FIELDS
+        dests = [fields[k] for k in _ADDRESS_FIELDS if isinstance(fields.get(k), str) and fields[k].strip()]
+        if not dests:
+            raise ContextError("secret_destination_unknown", "The manifest sends a key from keys.env without the address of the suite service it "
+                                                             "is for, so nothing was sent.")
+        origin = _origin(entry_url)
+        for d in dests:
+            if origin is None or _origin(d) != origin:
+                raise ContextError("secret_wrong_destination", f"The manifest sends a key from keys.env to {str(d)[:200]}, which is not the address "
+                                                               "of the service it describes, so nothing was sent.")
+            host = (urlparse(d).hostname or "").lower()
+            if not self.egress._in_boundary(d) and host not in allowed:                    # noqa: SLF001 - the model endpoints' rule
+                raise ContextError("external_not_allowed", f"{host} is outside your network: a key from keys.env is sent there only if you "
+                                                           "allow that host explicitly for this import.")
 
     def _declared_secret(self, provider: str, field_name: str) -> bool:
         """Whether ``field_name`` is a KEY for ``provider``: what its setup card declares (an id, an address or a user name is not), from the

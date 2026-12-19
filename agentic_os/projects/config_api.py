@@ -6,7 +6,7 @@ services, and the three changes the browser makes besides the model and app scre
     DELETE /api/installation-config/linked/{service_id}   forget it
     POST   /api/installation-config/suite-env             {path?}: write the suite's generated model environment (and remember where)
     DELETE /api/installation-config/suite-env             stop writing it, and delete the file this app wrote
-    POST   /api/installation-config/import                {path}: import the suite's connection manifest (workstream A's bootstrap)
+    POST   /api/installation-config/import                {path}: import the suite's connection manifest (workstream A's bootstrap); allow_hosts?: outside hosts allowed for its keys
 
 Behind the desktop gate only, like "Your context": every route needs the person's own session (``require_local_person``) and every change is
 ``human_only``. An agent never changes the configuration through these routes.
@@ -84,7 +84,7 @@ def mount(app: Any, *, config: Any) -> Dict[str, RoutePolicy]:
     def _import(request: Request, body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         require_local_person(request)
         try:
-            imported = config.import_manifest(body.get("path"))
+            imported = config.import_manifest(body.get("path"), allow_hosts=body.get("allow_hosts") or ())
         except ContextError as e:
             raise _err(e) from None
         return {"imported": imported, **config.status()}
