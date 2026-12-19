@@ -1,6 +1,6 @@
 {
   "schema": "redevops.identity/1",
-  "_comment": "Single source of truth for the identity of the R0-prime line, and the recorded identity of the frozen v0.3.2 line it must never collide with. tauri.conf.json, Cargo.toml and the build/acceptance tooling are checked against this file by tests/test_r0prime_identity.py; docs/R0_PRIME_IDENTITY.md explains every field. Artifact file names are DERIVED (packaging/tools/identity.py), not stored.",
+  "_comment": "Single source of truth for the identity of the R0-prime line, and the recorded identity of the frozen v0.3.2 line it must never collide with. tauri.conf.json, Cargo.toml and the build/acceptance tooling are checked against this file by tests/test_r0prime_identity.py; docs/R0_PRIME_IDENTITY.md explains every field. helper_* (the agent MCP helper rails-mcp, a Tauri externalBin since the helper ships in every build) exists for the R0-prime line only: the frozen line never had it. Artifact file names are DERIVED (packaging/tools/identity.py), not stored.",
   "release_line": "r0-prime",
   "r0prime": {
     "product_name": "Agentic Apps R0-prime",
@@ -10,6 +10,8 @@
     "sidecar_signing_identifier": "io.redevops.agentic-apps.r0prime.sidecar",
     "main_binary_name": "agentic-r0prime",
     "sidecar_binary_name": "redevops-sidecar",
+    "helper_signing_identifier": "io.redevops.agentic-apps.r0prime.rails-mcp",
+    "helper_binary_name": "rails-mcp",
     "wix_upgrade_code": "f13fc625-f77d-5c30-b308-a3c3ec1045fc"
   },
   "frozen": {

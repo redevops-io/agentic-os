@@ -218,6 +218,11 @@ def serve(env: Optional[Dict[str, str]] = None) -> None:
                 installed_bridge(agents_dir)          # an upgraded app refreshes the bridge that connected agents already point at
             except Exception:  # noqa: BLE001 — the bridge is refreshed again the next time an agent is connected
                 pass
+            try:
+                from .local_agents import refresh_helper_copy
+                refresh_helper_copy(agents_dir, env)  # and the private copy of the helper (AppImage, a disk image): review F3
+            except Exception:  # noqa: BLE001 — the copy is refreshed again the next time an agent is connected
+                pass
         except OSError as e:
             _err(f"the local agent gateway could not be published ({e}); connected agents will not find this instance")
             publish = False

@@ -3,6 +3,7 @@
  "_comment": "The footprint of a good install of Agentic Apps R0-prime by its NSIS setup: what the setup may add, change or remove; everything else a diff shows is FLAGGED (nsis_state_diff.py). Paths and keys are lower-cased or as the capture wrote them; patterns are regular expressions searched in the entry's key, case-insensitive, optionally limited to kinds of change by 'added::', 'removed,changed::' and so on. First calibrated on the observed install of the unsigned and the test-signed setups on one Windows Server 2022 runner (the real keys and files below are what it wrote); the person's run on a clean Windows 11 machine decides what else is needed, and a change to this file is a reviewed change of the repository, never made during a run.",
  "signed_payload_names": [
   "agentic-r0prime.exe",
+  "rails-mcp.exe",
   "redevops-sidecar.exe",
   "uninstall.exe"
  ],

@@ -47,6 +47,7 @@ def derived(line: dict) -> dict:
         "nsis_x64": f"{p}_{v}_x64-setup.exe",
         "launcher_exe_windows": f"{line['main_binary_name']}.exe",
         "sidecar_exe_windows": f"{line['sidecar_binary_name']}.exe",
+        **({"helper_exe_windows": f"{line['helper_binary_name']}.exe"} if line.get("helper_binary_name") else {}),
         "dmg_volume_name": p,
         "nsis_uninstall_key": rf"HKCU or HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{p}",
         "install_dir_registry_key": rf"HKCU\Software\{line['bundle_identifier'].split('.')[1]}\{p}",

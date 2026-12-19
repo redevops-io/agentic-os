@@ -416,13 +416,16 @@ class Mac:
         self._conf = vals
         (self.stubs / "stub.conf").write_text("".join(f"{k}={shlex.quote(v)}\n" for k, v in vals.items()))
 
-    def build_fixture(self, product_dir_name=None, bundle_id=None, extra=None):
+    def build_fixture(self, product_dir_name=None, bundle_id=None, extra=None, without=()):
         fx = self.fixture
         app = fx / (product_dir_name or APP_NAME)
         (app / "Contents" / "MacOS").mkdir(parents=True)
         (app / "Contents" / "Resources" / "Licenses").mkdir(parents=True)
         write_exec(app / "Contents" / "MacOS" / R0["main_binary_name"], "#!stub-launcher\n")
         write_exec(app / "Contents" / "MacOS" / R0["sidecar_binary_name"], "#!stub-sidecar\n")
+        write_exec(app / "Contents" / "MacOS" / R0["helper_binary_name"], "#!stub-helper\n")
+        for n in without:
+            (app / "Contents" / "MacOS" / n).unlink()
         info = {"CFBundleExecutable": R0["main_binary_name"], "CFBundleIdentifier": bundle_id or R0["bundle_identifier"],
                 "CFBundleShortVersionString": R0["version"], "CFBundleVersion": R0["bundle_version"], "LSMinimumSystemVersion": "11.0",
                 "RedevopsReleaseLine": IDENT["release_line"], "CFBundleName": R0["product_name"]}
@@ -531,7 +534,7 @@ def test_dry_run_is_the_default_and_touches_nothing(mac):
     # the plan shows the real sequence, in order
     seq = [l for l in r.stdout.splitlines() if l.startswith("+ ")]
     joined = "\n".join(seq)
-    order = [joined.index(x) for x in ("--identifier " + R0["sidecar_signing_identifier"], "agentic-r0prime", "hdiutil create", "notarytool submit", "stapler staple")]
+    order = [joined.index(x) for x in ("--identifier " + R0["sidecar_signing_identifier"], "--identifier " + R0["helper_signing_identifier"], "agentic-r0prime", "hdiutil create", "notarytool submit", "stapler staple")]
     assert order == sorted(order)
     assert "<identity from R0P_CODESIGN_IDENTITY>" in joined and "--timestamp " in joined and "--options runtime" in joined
     assert "--deep" not in r.stdout
@@ -601,16 +604,18 @@ def test_adhoc_sequence_and_outputs_with_stubs(mac):
     assert r.returncode == 0, (r.stdout, r.stderr)
     cs = mac.calls("codesign")
     signs = [c for c in cs if " -s " in c]
-    # inside-out order: sidecar (identifier + entitlements + runtime), launcher, bundle, dmg
-    assert len(signs) == 4
+    # inside-out order: sidecar (identifier + entitlements + runtime), agent helper (own identifier + runtime, no entitlements), launcher, bundle, dmg
+    assert len(signs) == 5
     assert f"--identifier {R0['sidecar_signing_identifier']}" in signs[0] and "--entitlements" in signs[0] and "--options runtime" in signs[0] and signs[0].endswith(R0["sidecar_binary_name"])
-    assert signs[1].endswith(R0["main_binary_name"]) and "--entitlements" not in signs[1] and "--options runtime" in signs[1]
-    assert signs[2].endswith(APP_NAME) and "--entitlements" not in signs[2] and "--options runtime" in signs[2]
-    assert signs[3].endswith(".dmg") and "--options" not in signs[3]
+    assert f"--identifier {R0['helper_signing_identifier']}" in signs[1] and "--entitlements" not in signs[1] and "--options runtime" in signs[1] and signs[1].endswith("/" + R0["helper_binary_name"])
+    assert signs[2].endswith(R0["main_binary_name"]) and "--entitlements" not in signs[2] and "--options runtime" in signs[2]
+    assert signs[3].endswith(APP_NAME) and "--entitlements" not in signs[3] and "--options runtime" in signs[3]
+    assert signs[4].endswith(".dmg") and "--options" not in signs[4]
     assert all(" -s - " in c and "--timestamp=none" in c for c in signs) and not any("--deep" in c for c in cs)
     assert mac.calls("xcrun") == [], "no notarytool / stapler in an ad-hoc test"
     # verification per binary and for the bundle, without --deep
     assert any(c.startswith("codesign --verify --strict") and c.endswith(R0["sidecar_binary_name"]) for c in cs)
+    assert any(c.startswith("codesign --verify --strict") and c.endswith("/" + R0["helper_binary_name"]) for c in cs)
     assert any(c.startswith("codesign --verify --strict") and c.endswith(APP_NAME) for c in cs)
     # outputs
     out = mac.out
@@ -619,6 +624,10 @@ def test_adhoc_sequence_and_outputs_with_stubs(mac):
     ev = (out / "EVIDENCE.txt").read_text()
     assert "AD-HOC TEST" in ev and "NOTHING (adhoc test)" in ev and "entitlements = {\"com.apple.security.cs.disable-library-validation\":true}" in ev
     assert "launcher: hardened runtime PRESENT" in ev and "entitlements = {} " in ev
+    assert f"helper: hardened runtime PRESENT; identifier={R0['helper_signing_identifier']}; entitlements = {{}} " in ev
+    signed = (out / "codesign" / "SIGNED-BINARIES.sha256").read_text().splitlines()
+    assert [l.split("  ", 1)[1] for l in signed] == [f"Contents/MacOS/{R0['main_binary_name']}", f"Contents/MacOS/{R0['sidecar_binary_name']}",
+                                                     f"Contents/MacOS/{R0['helper_binary_name']}", "Contents/Info.plist"]
     # output hash recorded, transcript hash recorded and correct
     outsum = (out / "OUTPUT.sha256").read_text().rstrip("\n").split("  ", 1)
     assert outsum[0] == sha_file(out / f"ADHOC-TEST-ONLY_{DMG_NAME}") and outsum[1] == f"ADHOC-TEST-ONLY_{DMG_NAME}"
@@ -641,6 +650,9 @@ def test_adhoc_sequence_and_outputs_with_stubs(mac):
     ("frozen-named app", {}, dict(product_dir_name="Agentic Apps.app"), "not found in the input dmg"),
     ("extra item at the dmg root", {}, dict(extra={"Licenses.txt": "x"}), "dmg would drop"),
     ("extra executable in the bundle", {}, dict(extra={f"{APP_NAME}/Contents/Resources/helper.sh": "#!/bin/sh\n"}), "unexpected executable"),
+    ("entitlement unreadable on the agent helper", dict(SABOTAGE_ENT=R0["helper_binary_name"]), None, "cannot read the entitlements"),
+    ("agent helper missing", {}, dict(without=(R0["helper_binary_name"],)), "expected executables missing in the bundle"),
+    ("a fourth file in Contents/MacOS", {}, dict(extra={f"{APP_NAME}/Contents/MacOS/extra-tool.sh": "#!/bin/sh\n"}), "expected exactly the launcher, the sidecar and the agent helper"),
 ])
 def test_layout_and_verification_failures_fail_closed(mac, what, conf, fix, msg):
     if conf:
@@ -745,9 +757,9 @@ def test_real_mode_full_sequence_with_stubs(mac):
     assert r.returncode == 0, (r.stdout, r.stderr)
     cs = mac.calls("codesign")
     signs = [c for c in cs if " -s " in c]
-    assert len(signs) == 4 and all(f" -s {TEST_IDENTITY} " in c for c in signs)
+    assert len(signs) == 5 and all(f" -s {TEST_IDENTITY} " in c for c in signs)        # sidecar, agent helper, launcher, bundle, dmg
     assert all("--timestamp" in c and "--timestamp=none" not in c for c in signs)
-    assert "--options runtime" in signs[0] and "--options runtime" in signs[1] and "--options runtime" in signs[2]
+    assert all("--options runtime" in signs[i] for i in range(4)) and f"--identifier {R0['helper_signing_identifier']}" in signs[1]
     xc = mac.calls("xcrun")
     sub = [c for c in xc if "notarytool submit" in c]
     assert len(sub) == 1, "exactly one submission, never a retry"
@@ -822,7 +834,7 @@ def test_adhoc_sequence_with_the_real_tools_on_a_tiny_arm64_app(tmp_path):
     app = tmp_path / "srcapp" / APP_NAME
     (app / "Contents" / "MacOS").mkdir(parents=True)
     (app / "Contents" / "Resources" / "Licenses").mkdir(parents=True)
-    for n, code in ((R0["main_binary_name"], 0), (R0["sidecar_binary_name"], 7)):
+    for n, code in ((R0["main_binary_name"], 0), (R0["sidecar_binary_name"], 7), (R0["helper_binary_name"], 3)):
         src = tmp_path / f"{n}.c"
         src.write_text(f"int main(void){{return {code};}}\n")
         r = subprocess.run([cc, "-arch", "arm64", "-mmacosx-version-min=11.0", "-o", str(app / "Contents" / "MacOS" / n), str(src)], capture_output=True, text=True)
@@ -845,11 +857,13 @@ def test_adhoc_sequence_with_the_real_tools_on_a_tiny_arm64_app(tmp_path):
     r = run(["/bin/bash", MAC, "--adhoc-test", "--input-dmg", dmg, "--expected-sha256", sha_file(dmg), "--out-dir", out], clean_env(home), timeout=600)
     assert r.returncode == 0, (r.stdout[-3000:], r.stderr)
     ev = (out / "EVIDENCE.txt").read_text()
-    assert "sidecar: hardened runtime PRESENT" in ev and "launcher: hardened runtime PRESENT" in ev
+    assert "sidecar: hardened runtime PRESENT" in ev and "launcher: hardened runtime PRESENT" in ev and "helper: hardened runtime PRESENT" in ev
+    assert (out / "codesign" / "helper.entitlements.plist").stat().st_size == 0, "the agent helper carries no entitlements"
+    assert f"Identifier={R0['helper_signing_identifier']}" in (out / "codesign" / "helper.dvvv.txt").read_text()
     side = (out / "codesign" / "sidecar.entitlements.plist").read_bytes()
     assert plistlib.loads(side) == {"com.apple.security.cs.disable-library-validation": True}
     assert (out / "codesign" / "launcher.entitlements.plist").stat().st_size == 0, "the launcher carries no entitlements"
-    for part in ("sidecar", "launcher", "bundle"):
+    for part in ("sidecar", "helper", "launcher", "bundle"):
         t = (out / "codesign" / f"{part}.dvvv.txt").read_text()
         assert "runtime" in t and "Signature=adhoc" in t
     assert f"Identifier={R0['sidecar_signing_identifier']}" in (out / "codesign" / "sidecar.dvvv.txt").read_text()
@@ -1359,6 +1373,8 @@ def test_handoff_helper_collect_and_apply(tmp_path):
     launcher.write_bytes(b"MZ unsigned launcher")
     sidecar = bins / "redevops-sidecar-x86_64-pc-windows-msvc.exe"
     sidecar.write_bytes(b"MZ unsigned sidecar")
+    helper = bins / "rails-mcp.exe"
+    helper.write_bytes(b"MZ unsigned agent helper")
     unins = bins / "uninstall.exe"
     unins.write_bytes(b"MZ unsigned uninstaller")
     dll = bins / "nsis_tauri_utils.dll"
@@ -1368,21 +1384,21 @@ def test_handoff_helper_collect_and_apply(tmp_path):
     msi = bins / MSI_NAME
     msi.write_bytes(b"msi unsigned")
     before = {p.name: sha_file(p) for p in bins.iterdir()}
-    for f in (launcher, sidecar, unins, dll, other, msi):
+    for f in (launcher, sidecar, helper, unins, dll, other, msi):
         r = helper_run(tmp_path, "collect", f, d)
         assert r.returncode == 0, (f, r.stderr)
     assert {p.name: sha_file(p) for p in bins.iterdir()} == before, "collect never modifies a file"
     names = sorted(p.name for p in (d / "requests-inner").iterdir())
-    assert names == sorted([f"launcher-{before[launcher.name]}.exe", f"sidecar-{before[sidecar.name]}.exe", f"uninstaller-{before[unins.name]}.exe",
-                            f"unknown-{before[other.name]}.exe"]), "an unknown exe is recorded as 'unknown' (the signing script refuses that name); the dll is not requested"
+    assert names == sorted([f"launcher-{before[launcher.name]}.exe", f"sidecar-{before[sidecar.name]}.exe", f"helper-{before[helper.name]}.exe",
+                            f"uninstaller-{before[unins.name]}.exe", f"unknown-{before[other.name]}.exe"]), "an unknown exe is recorded as 'unknown' (the signing script refuses that name); the dll is not requested"
     # the build host's own record of what it asked for
     reqs = (d / "REQUESTS.sha256").read_text().splitlines()
-    assert f"{before[launcher.name]}  launcher-{before[launcher.name]}.exe" in reqs and len(reqs) == 4
+    assert f"{before[launcher.name]}  launcher-{before[launcher.name]}.exe" in reqs and len(reqs) == 5
     assert (d / "requests-container" / MSI_NAME).is_file()
     log = (d / "signcommand.log").read_text()
     assert "skipped (third-party" in log and "role=unknown" in log
     assert helper_run(tmp_path, "collect", launcher, d).returncode == 0
-    assert len((d / "REQUESTS.sha256").read_text().splitlines()) == 4, "idempotent"
+    assert len((d / "REQUESTS.sha256").read_text().splitlines()) == 5, "idempotent"
     msi.write_bytes(b"msi unsigned CHANGED")
     r = helper_run(tmp_path, "collect", msi, d)
     assert r.returncode == 1 and "different bytes" in r.stderr
@@ -1391,13 +1407,13 @@ def test_handoff_helper_collect_and_apply(tmp_path):
     d2 = tmp_path / "round2"
     (d2 / "signed-inner").mkdir(parents=True)
     sums = []
-    for src in (launcher, sidecar, unins):
-        req = f"{'launcher' if src is launcher else 'sidecar' if src is sidecar else 'uninstaller'}-{before[src.name]}.exe"
+    for src in (launcher, sidecar, helper, unins):
+        req = f"{'launcher' if src is launcher else 'sidecar' if src is sidecar else 'helper' if src is helper else 'uninstaller'}-{before[src.name]}.exe"
         signed = d2 / "signed-inner" / req
         signed.write_bytes(src.read_bytes() + b"\nSIGNED")
         sums.append(f"{sha_file(signed)}  {req}\n")
     (d2 / "signed-inner" / "SHA256SUMS").write_text("".join(sums))
-    for src in (launcher, sidecar, unins):
+    for src in (launcher, sidecar, helper, unins):
         r = helper_run(tmp_path, "apply", src, d2, requests=requests, stubs=ps)
         assert r.returncode == 0 and "replaced" in r.stdout, r.stderr
         assert src.read_bytes().endswith(b"\nSIGNED")
@@ -1687,6 +1703,13 @@ def test_windows_name_and_stage_policy(win):
     assert "--stage must be" in win.run("both", [(lau, hl)]).stderr
     nsis, hn = win.container(NSIS_NAME, b"nsis")
     assert win.run("container", [(msi, hm), (nsis, hn)]).returncode == 0
+    # the agent helper rails-mcp has its own role, an inner file signed like the launcher and the sidecar; an 'unknown' one is still refused
+    hp, hh = win.inner("helper", b"MZ unsigned agent helper")
+    r = win.run("inner", [(lau, hl), (hp, hh)])
+    assert r.returncode == 0, r.stderr
+    assert "does not belong to stage" in win.run("container", [(hp, hh)]).stderr
+    unk, hu = win.inner("unknown", b"MZ mystery")
+    assert "file name not allowed" in win.run("inner", [(unk, hu)]).stderr
     assert win.log.read_text() == ""
 
 

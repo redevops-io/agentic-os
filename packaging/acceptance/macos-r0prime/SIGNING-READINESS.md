@@ -52,7 +52,7 @@ A signed candidate must therefore not be described as "hardened" without that ca
 ## 3. Evidence to produce (and keep, in this order)
 
 1. `verify_dmg.sh --expect unsigned` transcript of the input dmg, with the expected-hash file.
-2. The signing script's `EVIDENCE.txt`, `codesign/*.txt` (`-dvvv` of sidecar, launcher, bundle, dmg; the entitlement plists as read), `notary/submit.json`, `notary/log.json` (and its sha256), `staple.txt`, `staple-validate.txt`, `verify/*.txt`, and `FAILED.txt` if a run failed (a failed run is never reused).
+2. The signing script's `EVIDENCE.txt`, `codesign/*.txt` (`-dvvv` of sidecar, agent helper, launcher, bundle, dmg; the entitlement plists as read), `notary/submit.json`, `notary/log.json` (and its sha256), `staple.txt`, `staple-validate.txt`, `verify/*.txt`, and `FAILED.txt` if a run failed (a failed run is never reused).
 3. `verify_dmg.sh --expect signed --team-id <Team ID> ...` transcript of the **output** dmg, run from a different account than the signing account where possible (hash, authority chain, hardened-runtime flags, timestamps, one Team ID,
    exactly the one sidecar entitlement, sealed resources covering `Licenses/`, `spctl` = Notarized Developer ID, `stapler validate` on the dmg, no `get-task-allow`).
 4. Content equality of input and output (the review's method): signature-stripped copies of both executables equal; `Info.plist`, icon and every `Licenses/` file byte-identical; cdhashes of dmg, launcher/bundle and sidecar present in the notary log's `ticketContents`.

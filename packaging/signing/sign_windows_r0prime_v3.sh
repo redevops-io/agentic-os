@@ -12,9 +12,9 @@
 # token, no `az` is made in any test. Signing for real needs the owner's separate, explicit authorization.
 #
 # TWO STAGES (the installer containers must be rebuilt after the inner executables are signed, on the Windows build host)
-#   --stage inner      files the bundler packs INTO the installers (launcher, sidecar, NSIS uninstaller), named by the hand-off helper
+#   --stage inner      files the bundler packs INTO the installers (launcher, sidecar, agent helper rails-mcp, NSIS uninstaller), named by the hand-off helper
 #                      packaging/signing/r0prime_win_signcommand.sh as <role>-<sha256 of the unsigned file>.exe, role in
-#                      launcher | sidecar | uninstaller. Third-party DLLs (NSIS plugins, WiX extensions) are NEVER signed with this identity.
+#                      launcher | sidecar | helper | uninstaller. Third-party DLLs (NSIS plugins, WiX extensions) are NEVER signed with this identity.
 #   --stage container  the two installers, named exactly as derived from packaging/identity.json (MSI and NSIS setup exe), signed LAST,
 #                      after they were rebuilt from the signed inner files.
 #
@@ -111,7 +111,7 @@ set +x
 set -euo pipefail
 umask 077
 
-SCRIPT_VERSION="r0prime-win-3.1"
+SCRIPT_VERSION="r0prime-win-3.2"
 FAILED_MAGIC="FAILED-ATTEMPT sign_windows_r0prime_v3"
 
 
@@ -132,10 +132,10 @@ IDJSON="$SELF_DIR/../identity.json"
 [ -f "$IDJSON" ] || die "packaging/identity.json not found next to the script"
 idj() { plutil -extract "$1" raw -o - "$IDJSON" 2>/dev/null; }
 PRODUCT="$(idj r0prime.product_name)"; VERSION="$(idj r0prime.version)"
-MAIN_NAME="$(idj r0prime.main_binary_name)"; SIDECAR_NAME="$(idj r0prime.sidecar_binary_name)"
+MAIN_NAME="$(idj r0prime.main_binary_name)"; SIDECAR_NAME="$(idj r0prime.sidecar_binary_name)"; HELPER_NAME="$(idj r0prime.helper_binary_name)"
 FROZEN_PRODUCT="$(idj frozen.product_name)"; FROZEN_MAIN="$(idj frozen.main_binary_name)"
 [[ "$PRODUCT" =~ ^[A-Za-z0-9][A-Za-z0-9\ ._-]{0,63}$ ]] && [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || die "identity.json: unexpected product_name/version"
-[[ "$MAIN_NAME" =~ ^[A-Za-z0-9._-]{1,40}$ ]] && [[ "$SIDECAR_NAME" =~ ^[A-Za-z0-9._-]{1,40}$ ]] || die "identity.json: unexpected binary names"
+[[ "$MAIN_NAME" =~ ^[A-Za-z0-9._-]{1,40}$ ]] && [[ "$SIDECAR_NAME" =~ ^[A-Za-z0-9._-]{1,40}$ ]] && [[ "$HELPER_NAME" =~ ^[A-Za-z0-9._-]{1,40}$ ]] || die "identity.json: unexpected binary names"
 [ "$PRODUCT" != "$FROZEN_PRODUCT" ] && [ "$MAIN_NAME" != "$FROZEN_MAIN" ] || die "identity.json does not describe a line distinct from the frozen v0.3.2 line"
 MSI_NAME="${PRODUCT}_${VERSION}_x64_en-US.msi"
 NSIS_NAME="${PRODUCT}_${VERSION}_x64-setup.exe"
@@ -250,7 +250,7 @@ role_of() { # basename -> prints role, or returns 1
   local b="$1"
   if [ "$b" = "$MSI_NAME" ] || [ "$b" = "$MSI_NAME_ARM64" ]; then echo msi; return 0; fi
   if [ "$b" = "$NSIS_NAME" ] || [ "$b" = "$NSIS_NAME_ARM64" ]; then echo nsis; return 0; fi
-  if [[ "$b" =~ ^(launcher|sidecar|uninstaller)-([0-9a-f]{64})\.exe$ ]]; then echo "${BASH_REMATCH[1]}"; return 0; fi
+  if [[ "$b" =~ ^(launcher|sidecar|helper|uninstaller)-([0-9a-f]{64})\.exe$ ]]; then echo "${BASH_REMATCH[1]}"; return 0; fi
   return 1
 }
 i=0; ROLES=()
@@ -259,14 +259,14 @@ while [ $i -lt ${#INPUTS[@]} ]; do
   [[ "$want" =~ ^[0-9a-f]{64}$ ]] || die "--sha256 must be 64 hex chars"
   [ -f "$f" ] && [ ! -L "$f" ] || die "input not found or a symlink: $f"
   if [ "$b" = "$FROZEN_MSI" ] || [ "$b" = "$FROZEN_NSIS" ]; then die "$b is a FROZEN v0.3.2 artifact name; this script signs only R0-prime files"; fi
-  role="$(role_of "$b")" || die "file name not allowed: $b (stage inner: <launcher|sidecar|uninstaller>-<sha256>.exe from r0prime_win_signcommand.sh; stage container: exactly $MSI_NAME, $NSIS_NAME, $MSI_NAME_ARM64 or $NSIS_NAME_ARM64)"
+  role="$(role_of "$b")" || die "file name not allowed: $b (stage inner: <launcher|sidecar|helper|uninstaller>-<sha256>.exe from r0prime_win_signcommand.sh; stage container: exactly $MSI_NAME, $NSIS_NAME, $MSI_NAME_ARM64 or $NSIS_NAME_ARM64)"
   case "$STAGE:$role" in
-    inner:launcher|inner:sidecar|inner:uninstaller|container:msi|container:nsis) ;;
+    inner:launcher|inner:sidecar|inner:helper|inner:uninstaller|container:msi|container:nsis) ;;
     *) die "role '$role' ($b) does not belong to stage '$STAGE': inner files are signed first, containers last";;
   esac
   got="$(sha "$f")"
   [ "$got" = "$want" ] || die "sha256 mismatch for $b: expected $want, got $got"
-  case "$role" in launcher|sidecar|uninstaller)
+  case "$role" in launcher|sidecar|helper|uninstaller)
     [[ "$b" == *"-$got.exe" ]] || die "$b: the sha256 in the file name is not the file's sha256 (the hand-off looks files up by it)";; esac
   j=0
   while [ $j -lt $i ]; do
@@ -426,7 +426,7 @@ JSIGN_NAME_ARGS=(--name "$APPNAME"); [ -n "$APPURL" ] && JSIGN_NAME_ARGS+=(--url
 TIMEOUT_S="${R0P_SIGN_TIMEOUT_SECONDS:-900}"
 [[ "$TIMEOUT_S" =~ ^[0-9]{1,5}$ ]] || die "R0P_SIGN_TIMEOUT_SECONDS must be a number of seconds"
 log "$SCRIPT_VERSION  mode: $MODE  stage: $STAGE  files: ${#INPUTS[@]}"
-log "line: product=$PRODUCT version=$VERSION; containers: $MSI_NAME / $NSIS_NAME / $MSI_NAME_ARM64 / $NSIS_NAME_ARM64; launcher=$MAIN_NAME.exe sidecar=$SIDECAR_NAME.exe"
+log "line: product=$PRODUCT version=$VERSION; containers: $MSI_NAME / $NSIS_NAME / $MSI_NAME_ARM64 / $NSIS_NAME_ARM64; launcher=$MAIN_NAME.exe sidecar=$SIDECAR_NAME.exe helper=$HELPER_NAME.exe"
 log "script sha256=$SELF_SHA verifier sha256=$VERIFY_SHA"
 if [ "$MODE" = real ]; then log "timestamp authority: $TSA_PROD (RFC 3161); Azure sign-API calls this run: expected $(( ${#INPUTS[@]} + 1 )) (1 chain-fetch + 1 per file; from Jsign's source, not observed)"; fi
 if [ "$PLAN" = 1 ]; then

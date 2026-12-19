@@ -62,13 +62,18 @@ def http(url, *, token=None, method="GET", body=None, headers=None):
             return e.code, {"raw": raw[:200].decode(errors="replace")}
 
 
+#: Windows: without SYSTEMROOT a child process cannot load Winsock (WinError 10106), so it cannot open a socket
+_WINDOWS = {k: os.environ[k] for k in ("SYSTEMROOT", "SystemRoot", "WINDIR") if os.name == "nt" and k in os.environ}
+
+
 @contextlib.contextmanager
-def _running_app(home, agent_port):
-    """A Store-flavoured sidecar started the way the launcher starts it, its agent port list being ``agent_port`` only."""
+def _running_app(home, agent_port, store=True):
+    """A sidecar started the way the launcher starts it (Store-flavoured unless ``store`` is False), its agent port list being ``agent_port`` only."""
+    home.mkdir(parents=True, exist_ok=True)
     port = _free_port()
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(home), "USERPROFILE": str(home), "XDG_STATE_HOME": str(home / "state"),
            "LOCALAPPDATA": str(home / "state"), "PYTHONPATH": str(REPO), "PROJECTS_PORT": str(port), "PROJECTS_HOST": "127.0.0.1",
-           "AGENTIC_OS_DISTRIBUTION": "mas", "AGENTIC_OS_AGENT_PORTS": str(agent_port)}
+           "AGENTIC_OS_AGENT_PORTS": str(agent_port), **({"AGENTIC_OS_DISTRIBUTION": "mas"} if store else {}), **_WINDOWS}
     probe = dict(env, AGENTIC_OS_PACKAGED="1")
     desktop_profile.apply(probe, home=str(home))
     agents_dir = Path(probe["AGENTIC_OS_LOCAL_AGENTS_DIR"])
@@ -120,18 +125,20 @@ def test_connecting_in_the_store_build_shows_the_token_once_with_settings_per_cl
     assert token.startswith("rla_") and out["token_shown_once"] is True and out["token_file"] == ""
     assert not (store_app["dir"] / "tokens" / f"{out['agent']['id']}.token").exists()                # nothing another app would have to read
     assert token not in (store_app["dir"] / "agents.json").read_text()                              # only its hash is kept
-    assert out["mcp_server"] == {"command": "/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp", "args": [], "env": {"RAILS_TOKEN": token}}
+    assert out["mcp_server"] == {"command": str(Path("/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp")), "args": [], "env": {"RAILS_TOKEN": token, "RAILS_TOKEN_FILE": ""}}
     assert out["mcp_http"] == {"url": store_app["mcp"], "headers": {"Authorization": f"Bearer {token}"}}
     clients = [s["client"] for s in out["setup"]]
     assert clients == ["claude-desktop", "claude-code", "cursor", "gemini-cli", "generic", "http"]       # the web address last
     assert [s["advanced"] for s in out["setup"]] == [False] * 5 + [True]
     assert "node" not in json.dumps(out["setup"]) and "Containers" not in json.dumps(out["setup"])
-    helper = "/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp"
+    helper = str(Path("/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp"))
     code = next(s for s in out["setup"] if s["client"] == "claude-code")
-    assert code["text"] == f"claude mcp add --transport stdio --env RAILS_TOKEN={token} rails -- '{helper}'"
+    quoted = f'"{helper}"' if os.name == "nt" else f"'{helper}'"                                   # quoted for the shell of the system it runs on
+    tok = f'"{token}"' if os.name == "nt" else token                                              # shlex leaves a token unquoted
+    assert code["text"] == f"claude mcp add --transport stdio --env RAILS_TOKEN={tok} --env RAILS_TOKEN_FILE= rails -- {quoted}"
     for c in ("claude-desktop", "cursor", "gemini-cli", "generic"):
         entry = json.loads(next(s for s in out["setup"] if s["client"] == c)["text"])
-        assert entry == {"mcpServers": {"rails": {"command": helper, "args": [], "env": {"RAILS_TOKEN": token}}}}, c
+        assert entry == {"mcpServers": {"rails": {"command": helper, "args": [], "env": {"RAILS_TOKEN": token, "RAILS_TOKEN_FILE": ""}}}}, c
     web = out["setup"][-1]
     assert web["title"].startswith("Advanced") and "any program on this Mac that takes the port first receives the token" in web["where"]
     assert json.loads(web["text"]) == {"mcpServers": {"rails": out["mcp_http"]}} and out["setup_notes"] == []
@@ -218,16 +225,17 @@ def test_settings_authority_reads_the_real_envelopes(store_app, connect):
     assert L.authority_view({})["available"] is False                                                  # nothing configured: said, not guessed
 
 
-def test_agent_ports_are_the_store_builds_unless_named_or_turned_off(monkeypatch):
+def test_agent_ports_are_the_same_in_every_build_unless_named_or_turned_off(monkeypatch):
     monkeypatch.delenv("AGENTIC_OS_DISTRIBUTION", raising=False)
-    assert L.agent_ports({}) == ()                                                                     # other builds keep their discovery file
+    assert L.agent_ports({}) == (47615, 47616, 47617)                                                   # the helper reaches every build
     monkeypatch.setenv("AGENTIC_OS_DISTRIBUTION", "mas")
     assert L.agent_ports({}) == (47615, 47616, 47617)
     assert L.agent_ports({"AGENTIC_OS_AGENT_PORTS": "off"}) == ()
     assert L.agent_ports({"AGENTIC_OS_AGENT_PORTS": "50001, 80, x, 50001, 50002"}) == (50001, 50002)
 
 
-def test_the_default_build_keeps_its_token_file_and_never_returns_a_token(tmp_path, monkeypatch):
+def test_a_source_checkout_keeps_its_token_file_and_never_returns_a_token(tmp_path, monkeypatch):
+    # not frozen, so no bundled helper: the Node.js bridge settings, as before (tests/test_agent_helper_every_build.py: installed builds)
     monkeypatch.delenv("AGENTIC_OS_DISTRIBUTION", raising=False)
     env = {"AGENTIC_OS_LOCAL_AGENTS_DIR": str(tmp_path / "agents"), "AGENTIC_OS_AUTHORITY_DB": str(tmp_path / "authority.sqlite")}
     out = L.connect_agent("default build", grants=["projects.read"], env=env)
@@ -298,7 +306,7 @@ class _Squatter:
 
 def _run_helper(helper, env, msgs):
     r = subprocess.run([str(helper)], input="".join(json.dumps(m) + "\n" for m in msgs), capture_output=True, text=True, timeout=120,
-                       env={"PATH": "/usr/bin:/bin", **env})
+                       env={"PATH": "/usr/bin:/bin", **_WINDOWS, **env})
     return [json.loads(line) for line in r.stdout.splitlines() if line.strip()], r.stderr
 
 
@@ -443,7 +451,13 @@ def test_review_f5_a_deep_body_of_another_type_is_refused_before_the_parser(stor
     deep = b"[" * 300000
     before = len(store_app["log"].read_bytes())
     for ctype, want in (("application/octet-stream", {415}), ("image/png", {415}), ("text/plain", {400, 415}), ("application/json", {400})):
-        status, body = http(store_app["mcp"], token=out["token"], method="POST", body=deep, headers={"content-type": ctype})
+        try:
+            status, body = http(store_app["mcp"], token=out["token"], method="POST", body=deep, headers={"content-type": ctype})
+        except ConnectionResetError:
+            # Windows resets a connection whose unread request body is still arriving when the server answers and closes: the body was
+            # refused unread all the same (the log check below proves nothing reached the parser). Other systems deliver the answer.
+            assert os.name == "nt", ctype
+            continue
         assert status in want, (ctype, status, body)
     assert http(store_app["mcp"], token=out["token"], method="POST", body=INIT)[0] == 200          # still answering
     time.sleep(0.3)
@@ -457,3 +471,40 @@ def test_review_f5_a_deep_body_of_another_type_is_refused_before_the_parser(stor
             return object()
     status, answer = StreamableMcp(None, _Verifier()).handle("rla_x", deep)
     assert status == 400 and answer["error"]["code"] == -32700
+
+
+def test_review_f9_a_line_that_is_not_utf8_gets_a_parse_error_and_the_session_goes_on(helper, tmp_path):
+    # no token: the helper answers initialize itself, so this needs no running app
+    data = b"\xff\xfe not text\n" + (json.dumps(INIT) + "\n").encode()
+    r = subprocess.run([str(helper)], input=data, capture_output=True, timeout=60, env={"PATH": "/usr/bin:/bin", **_WINDOWS, "HOME": str(tmp_path)})
+    replies = [json.loads(line) for line in r.stdout.decode().splitlines() if line.strip()]
+    assert replies[0] == {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error: the request is not UTF-8 text"}}
+    assert replies[1]["id"] == 1 and "result" in replies[1], replies
+
+
+def test_review_r_f4_the_store_settings_empty_an_inherited_token_file(helper, tmp_path, monkeypatch):
+    # the Store settings carry RAILS_TOKEN and RAILS_TOKEN_FILE="" (store_client_setup); a client lays them over its own environment,
+    # so a RAILS_TOKEN_FILE the client inherited is emptied, and the token the Store settings carry is the one the helper uses
+    monkeypatch.setattr(L, "helper_path", lambda: Path(helper))
+    inherited = tmp_path / "inherited.token"
+    inherited.write_text("not-an-app-token\n")
+    token = "rla_" + "s" * 43
+    settings = L.store_client_setup(token, {"running": False}, env={})
+    assert settings["mcp_server"]["env"] == {"RAILS_TOKEN": token, "RAILS_TOKEN_FILE": ""}
+    free = _free_port()
+    msgs = [INIT, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}]
+    client_env = {"RAILS_TOKEN_FILE": str(inherited), "RAILS_AGENT_PORTS": str(free)}
+    replies, err = _run_helper(helper, {**client_env, **settings["mcp_server"]["env"]}, msgs)
+    assert replies[1]["error"]["code"] == -32002 and "not running" in replies[1]["error"]["message"], (replies, err)   # the settings' token
+    # without the empty RAILS_TOKEN_FILE in the settings, the inherited file would have won over the Store's token
+    replies, err = _run_helper(helper, {**client_env, "RAILS_TOKEN": token}, msgs)
+    assert "not a token the app issued" in err and replies[1]["error"]["code"] == -32002
+
+
+def test_review_f4_the_token_file_wins_over_an_inherited_rails_token(helper, tmp_path):
+    # a RAILS_TOKEN from the client's own environment must not replace the agent the app configured through RAILS_TOKEN_FILE
+    tok = tmp_path / "agent.token"
+    tok.write_text("not-an-app-token\n")
+    msgs = [INIT, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}]
+    replies, err = _run_helper(helper, {"RAILS_TOKEN": "rla_" + "x" * 40, "RAILS_TOKEN_FILE": str(tok), "RAILS_AGENT_PORTS": "1"}, msgs)
+    assert "not a token the app issued" in err and replies[1]["error"]["code"] == -32002          # the file's value was used, not the env's

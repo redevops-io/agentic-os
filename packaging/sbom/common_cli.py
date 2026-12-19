@@ -30,6 +30,11 @@ def add_input_args(ap: argparse.ArgumentParser) -> None:
     g.add_argument("--cargo-metadata-json", help="saved `cargo metadata` output (instead of running cargo)")
     g.add_argument("--launcher-bin", help="the built launcher binary (hash + crate-path cross-check)")
     g.add_argument("--tauri-conf", help="deploy/launcher/src-tauri/tauri.conf.json")
+    g = ap.add_argument_group("agent helper (Rust: rails-mcp, a Tauri externalBin shipped next to the launcher)")
+    g.add_argument("--helper-cargo-manifest", help="deploy/mcp-helper/Cargo.toml")
+    g.add_argument("--helper-cargo-lock", help="deploy/mcp-helper/Cargo.lock")
+    g.add_argument("--helper-cargo-metadata-json", help="saved `cargo metadata` output of the helper crate (instead of running cargo)")
+    g.add_argument("--helper-bin", help="the built helper binary (hash + crate-path cross-check)")
 
 
 def load_archive(a) -> Archive:

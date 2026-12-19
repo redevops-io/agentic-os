@@ -54,6 +54,14 @@ venv_py()  { local b; b="$(venv_bin "$1")"; if [ -f "$b/python.exe" ]; then echo
 # and bash's $(...) strips only the "\n", so a captured version string or path would end in "\r" and compare unequal / name a
 # directory that does not exist. Pipe every captured native-program output that is compared or used as a path through strip_cr.
 strip_cr() { tr -d '\r'; }
+# The target triple the Rust build produces on this machine: rustc's host (build-launcher.sh and stage-sidecar.sh build and name with
+# it). The notices and the SBOM resolve the crate graph for it and find the staged helper by it, so an arm64 Linux or arm64 Windows
+# build is described as what it is (review H-1), never as a fixed per-OS triple. Fails when rustc gives none.
+host_triple() {
+  local t; t="$(rustc -Vv | sed -n 's/^host: //p' | strip_cr)"
+  [ -n "$t" ] || { echo "ERROR: rustc -Vv names no host triple" >&2; return 1; }
+  echo "$t"
+}
 # Windows (git-bash): some scripts under packaging/ call a bare `python3` (packaging/notices/build-licenses.sh). A Windows
 # CPython installation provides `python`, and `python3` may be missing or be the Microsoft Store alias stub. When no working
 # python3 exists, put a one-line wrapper named python3 in front of PATH (inherited by every child script).

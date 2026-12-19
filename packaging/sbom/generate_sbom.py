@@ -5,7 +5,9 @@
       --wheelhouse packaging/wheelhouse --inventory-env <freeze-venv python> \
       --build-manifest packaging/dist/build-manifest.json --git-pins packaging/git-pins.json \
       --cargo-manifest deploy/launcher/src-tauri/Cargo.toml --cargo-lock deploy/launcher/src-tauri/Cargo.lock \
-      --launcher-bin <launcher binary> --tauri-conf deploy/launcher/src-tauri/tauri.conf.json --out packaging/dist/sbom
+      --launcher-bin <launcher binary> --tauri-conf deploy/launcher/src-tauri/tauri.conf.json \
+      --helper-cargo-manifest deploy/mcp-helper/Cargo.toml --helper-cargo-lock deploy/mcp-helper/Cargo.lock --helper-bin <rails-mcp binary> \
+      --out packaging/dist/sbom
 
 Run it with the freeze venv's python (PyInstaller importable) when reading an executable.
 Writes: sbom.cdx.json, archive-attribution.json (every PKG entry / PYZ module -> component, with sha256),
@@ -94,6 +96,67 @@ def rust_components(a, comps: list[Comp], launcher: Comp | None) -> tuple[list[C
     return out, notes
 
 
+def helper_components(a, comps: list[Comp]) -> Comp | None:
+    """The agent MCP helper rails-mcp (deploy/mcp-helper), shipped next to the launcher in every build, listed the way the launcher is:
+    one application component (hash of the built binary, sha256 of its Cargo.lock) and every crate cargo resolves for it on the target.
+    A crate the launcher also links is the same component, shipped in both."""
+    if not (a.helper_cargo_manifest or a.helper_cargo_metadata_json or a.helper_bin):
+        return None
+    meta = None
+    if a.helper_cargo_metadata_json:
+        meta = json.loads(Path(a.helper_cargo_metadata_json).read_text(encoding="utf-8"))
+    elif a.helper_cargo_manifest:
+        meta = rustsbom.cargo_metadata(a.helper_cargo_manifest, a.cargo_target)
+    root = rustsbom.launcher_crate(meta) if meta else {"name": "rails-mcp", "version": None, "licence": None}
+    ver = root["version"]
+    helper = Comp(key="helper", name=f"{root['name']} (agent MCP helper)", version=ver, kind="application",
+                  purl=f"pkg:generic/{root['name']}@{ver}" if ver else None)
+    helper.shipped_in.add("helper")
+    helper.evidence.append("deploy/mcp-helper/Cargo.toml of the helper crate (a Tauri externalBin: Contents/MacOS, the install folder, the AppImage/deb/snap)")
+    if root.get("licence"):
+        helper.licence = {"expression": root["licence"], "source": "Cargo.toml license of rails-mcp"}
+    if a.helper_cargo_lock:
+        helper.props["redevops:cargo-lock-sha256"] = hashlib.sha256(Path(a.helper_cargo_lock).read_bytes()).hexdigest()
+    if a.helper_bin and Path(a.helper_bin).is_file():
+        data = Path(a.helper_bin).read_bytes()
+        helper.hashes["SHA-256"] = hashlib.sha256(data).hexdigest()
+        paths = rustsbom.crate_paths_in_binary(data)
+        helper.props["redevops:crate-path-strings-in-binary"] = str(len(paths))
+        helper.evidence.append(f"built binary {Path(a.helper_bin).name} hashed; {len(paths)} crate source-path strings found in it (lower bound of linked crates)")
+    by_key = {c.key: c for c in comps}
+    n_required = 0
+    if meta:
+        sums = rustsbom.lock_checksums(a.helper_cargo_lock) if a.helper_cargo_lock else {}
+        for cr in rustsbom.crates(meta, sums):
+            key = f"cargo:{cr['name']}@{cr['version']}"
+            where = "helper" if cr["scope"] == "required" else "build-time-only"
+            n_required += cr["scope"] == "required"
+            if key in by_key:
+                by_key[key].shipped_in.add(where)
+                if cr["scope"] == "required":
+                    by_key[key].scope = "required"
+                continue
+            c = Comp(key=key, name=cr["name"], version=cr["version"], purl=f"pkg:cargo/{cr['name']}@{cr['version']}", scope=cr["scope"],
+                     licence=({"expression": cr["licence"], "source": "Cargo.toml license of the crate (crates.io metadata)"} if cr["licence"] else None),
+                     evidence=[f"cargo metadata --locked --filter-platform {a.cargo_target} on the helper's Cargo.lock"])
+            if cr["checksum"]:
+                c.hashes["SHA-256"] = cr["checksum"]
+                c.props["redevops:hash-of"] = "the .crate archive on crates.io (Cargo.lock checksum)"
+            if cr["registry"]:
+                c.refs["distribution"] = f"https://crates.io/api/v1/crates/{cr['name']}/{cr['version']}/download"
+            if cr["repository"]:
+                c.refs["vcs"] = cr["repository"]
+            c.props["redevops:cargo-source"] = cr["source"] or "path"
+            c.shipped_in.add(where)
+            comps.append(c)
+            by_key[key] = c
+    helper.props["redevops:third-party-crates"] = str(n_required)
+    if meta and not n_required:
+        helper.evidence.append("standard library only: cargo resolves no third-party crate for it (its Cargo.lock holds the package alone)")
+    comps.append(helper)
+    return helper
+
+
 def platform_notes(triple: str) -> list[Comp]:
     out = []
     if "apple-darwin" in triple:
@@ -143,6 +206,7 @@ def main(argv: list[str] | None = None) -> int:
         comps.append(launcher)
     crates, notes = rust_components(a, comps, launcher)
     comps += crates
+    helper = helper_components(a, comps)
     if launcher or crates:
         comps += platform_notes(a.cargo_target)
 
@@ -155,6 +219,9 @@ def main(argv: list[str] | None = None) -> int:
     if a.cargo_manifest or a.cargo_metadata_json:
         limitations["L-LAUNCHER-CRATES"] = ("Crates are those cargo resolves for the build target from Cargo.lock; crates.io checksums are of the .crate archives. "
                                             "The binary is cross-checked by crate source-path strings (a lower bound), see verify_sbom.py.")
+    if helper:
+        limitations["L-HELPER-CRATES"] = ("The agent helper's crates are those cargo resolves for the build target from deploy/mcp-helper/Cargo.lock; "
+                                          "the binary is cross-checked by crate source-path strings (a lower bound), see verify_sbom.py.")
 
     src = manifest.get("source", {})
     ts = a.timestamp or (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(os.environ.get("SOURCE_DATE_EPOCH") or src.get("commit_time_epoch") or time.time()))))
@@ -170,7 +237,9 @@ def main(argv: list[str] | None = None) -> int:
     launcher_refs = [cyclonedx.bom_ref(c.key) for c in comps if "launcher" in c.shipped_in and c.key != "launcher"]
     if launcher:
         deps["rdo:launcher"] = launcher_refs
-    deps["rdo:product"] = [r for r in ("rdo:sidecar", "rdo:launcher" if launcher else None) if r]
+    if helper:
+        deps["rdo:helper"] = [cyclonedx.bom_ref(c.key) for c in comps if "helper" in c.shipped_in and c.key != "helper"]
+    deps["rdo:product"] = [r for r in ("rdo:sidecar", "rdo:launcher" if launcher else None, "rdo:helper" if helper else None) if r]
     notes["archive-entries"] = f"PKG {len(arc.pkg)}, PYZ {len(arc.pyz)}"
     notes["generation-method"] = ("Derived from the BUILT archive (PyInstaller CArchive/PYZ), the installed wheels, the build venv's metadata and the launcher's "
                                   "Cargo.lock graph; not from a lock file alone. It is incomplete by construction: see the limitation entries.")
@@ -187,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
     (out / "archive-attribution.json").write_text(json.dumps({"archive": arc.source, "archive_sha256": arc.source_sha256,
                                                               "unattributed": res.unattributed, "entries": attrib}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     inputs = {"archive": arc.source, "archive_sha256": arc.source_sha256, "wheelhouse": [v["wheel_sha256"] for v in inv.values() if v.get("wheel_sha256")],
-              "facts": a.facts, "has_bytes": arc.has_bytes, "cargo_lock": a.cargo_lock}
+              "facts": a.facts, "has_bytes": arc.has_bytes, "cargo_lock": a.cargo_lock, "helper_cargo_lock": a.helper_cargo_lock}
     (out / "sbom-inputs.json").write_text(json.dumps(inputs, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     n_un = len(res.unattributed)
     print(f"SBOM: {len(bom['components'])} components -> {out / 'sbom.cdx.json'}; attribution of {len(attrib)} archive entries; unattributed: {n_un}")

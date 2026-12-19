@@ -91,6 +91,10 @@
    "not_third_party": "first-party: the Agentic Apps launcher; its licence is the product licence (LICENSING.md). Its third-party crates are listed individually.",
    "decision": ""
   },
+  "key:helper": {
+   "not_third_party": "first-party: the agent MCP helper rails-mcp (deploy/mcp-helper), shipped next to the launcher; its licence is the product licence (LICENSING.md). It uses the Rust standard library only; any third-party crate it links is listed individually.",
+   "decision": ""
+  },
   "key:sidecar": {
    "not_third_party": "first-party: the frozen sidecar executable; its contents are listed component by component.",
    "decision": ""

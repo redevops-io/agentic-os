@@ -50,7 +50,7 @@ To regenerate the raw diffs: `diff -u <frozen script> packaging/signing/<new scr
 
 ### A.5 Verification changes
 * v2 verified the bundle with `codesign --verify --strict --deep`. v3 does NOT use `--deep` anywhere: it verifies each binary and the bundle with `--verify --strict` (OBSERVED on an ad-hoc copy: strict verification of the bundle validates the nested sidecar and fails with "a sealed resource is missing or invalid" when a `Licenses/` file is changed).
-* The identifier of the sidecar, launcher and bundle is checked against identity.json (v2 did not check identifiers).
+* The identifier of the sidecar, the agent helper (`rails-mcp`, script r0prime-3.2), launcher and bundle is checked against identity.json (v2 did not check identifiers).
 * The dmg's authority, timestamp and Team ID are checked in `--real` (v2 recorded them only).
 
 ### A.6 Notarization changes
@@ -66,7 +66,7 @@ Private sha256-verified copy of the input attached read-only; inside-out signing
 
 | Topic | v2 | v3 |
 |---|---|---|
-| Names | any `.exe`/`.msi` | by role: stage `inner` = `<launcher|sidecar|uninstaller>-<sha256>.exe` (the sha256 in the name must be the file's); stage `container` = exactly the derived MSI / NSIS names; frozen names refused; `--stage` is mandatory |
+| Names | any `.exe`/`.msi` | by role: stage `inner` = `<launcher|sidecar|helper|uninstaller>-<sha256>.exe` (`helper` = the agent helper `rails-mcp.exe`, script r0prime-win-3.2) (the sha256 in the name must be the file's); stage `container` = exactly the derived MSI / NSIS names; frozen names refused; `--stage` is mandatory |
 | Modes | `--dry-run` = throwaway-key signing; `--confirm-production` | `--dry-run` DEFAULT = plan only (validates, prints, creates nothing); `--throwaway-test` = v2's dry run; `--real` + authorization replaces `--confirm-production` |
 | Authorization | `--confirm-production` | `--i-have-owner-authorization <sha256>` + `--scope-file` (window, script sha256, verifier sha256, stage, sorted input hashes, endpoint, account, profile, expected CN) |
 | Service coordinates | defaults in the script (`redevops`, `redevops-public`, `eus` endpoint, `CN=ReDevOps.io LLC`) and flags `--endpoint/--account/--profile/--expected-subject` | no defaults and no flags: `R0P_AZ_ENDPOINT`, `R0P_AZ_ACCOUNT`, `R0P_AZ_PROFILE`, `R0P_AZ_EXPECTED_CN` supplied by the owner; the same F3 regexes run first in every mode; the expected CN is mandatory in `--real` |

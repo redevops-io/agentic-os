@@ -24,7 +24,7 @@ def _sealed_dmg(tmp_path: Path, extra_seal_file: bool = False, seal: bool = True
     app = tmp_path / "srcapp" / APP_NAME
     (app / "Contents" / "MacOS").mkdir(parents=True)
     (app / "Contents" / "Resources" / "Licenses").mkdir(parents=True)
-    for n, code in ((R0["main_binary_name"], 0), (R0["sidecar_binary_name"], 7)):
+    for n, code in ((R0["main_binary_name"], 0), (R0["sidecar_binary_name"], 7), (R0["helper_binary_name"], 3)):
         src = tmp_path / f"{n}.c"
         src.write_text(f"int main(void){{return {code};}}\n")
         r = subprocess.run([cc, "-arch", "arm64", "-mmacosx-version-min=11.0", "-o", str(app / "Contents" / "MacOS" / n), str(src)], capture_output=True, text=True)
@@ -38,7 +38,7 @@ def _sealed_dmg(tmp_path: Path, extra_seal_file: bool = False, seal: bool = True
     for n in ("LICENSE", "LICENSING.md", "THIRD_PARTY_NOTICES.txt"):
         (app / "Contents" / "Resources" / "Licenses" / n).write_text(n + "\n")
     if seal:  # what the build does: sidecar and launcher, then the bundle, identity "-"
-        for part in (app / "Contents/MacOS" / R0["sidecar_binary_name"], app / "Contents/MacOS" / R0["main_binary_name"], app):
+        for part in (app / "Contents/MacOS" / R0["sidecar_binary_name"], app / "Contents/MacOS" / R0["helper_binary_name"], app / "Contents/MacOS" / R0["main_binary_name"], app):
             subprocess.run(["codesign", "--force", "--sign", "-", str(part)], check=True, capture_output=True)
         assert (app / "Contents/_CodeSignature/CodeResources").is_file()
     if extra_seal_file:
