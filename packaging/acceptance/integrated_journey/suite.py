@@ -68,15 +68,41 @@ def project_resources(project: str, env: Dict[str, str]) -> Dict[str, List[str]]
     return out
 
 
+def local_engine(host: str) -> str:
+    """The socket path of a local Docker engine endpoint; SuiteError for anything else. The suite (dozens of containers and their
+    pulls) only ever goes to an engine on this machine, through its unix socket (a named pipe on Windows), never to a remote one
+    (ssh://, tcp://)."""
+    import stat  # noqa: PLC0415
+    if os.name == "nt" and host.startswith("npipe://"):
+        return host
+    if not host.startswith("unix://"):
+        raise SuiteError(f"the Docker engine is {host.split('://', 1)[0] or host!r}://..., not a local unix:// socket: refusing to start the suite there")
+    path = host[len("unix://"):]
+    try:
+        ok = stat.S_ISSOCK(os.stat(path).st_mode)
+    except OSError:
+        ok = False
+    if not ok:
+        raise SuiteError(f"the Docker engine's socket {path} is not a socket on this machine")
+    return path
+
+
 def scratch_docker_env(env: Dict[str, str], where: Path) -> Dict[str, str]:
     """The environment for docker and compose with a scratch DOCKER_CONFIG: no credential helper and no saved registry login (every image
     of the suite is public), the engine the person's own configuration points at named by DOCKER_HOST, and the CLI plugins (compose)
     linked from where the person's docker finds them. Raises SuiteError when docker compose does not work with it."""
-    out = dict(env)
-    host = out.get("DOCKER_HOST", "")
+    out = {k: v for k, v in env.items() if k != "DOCKER_CONTEXT"}   # a context lives in the person's config, which this one is not
+    host = env.get("DOCKER_HOST", "")
     if not host:
-        r = subprocess.run(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], capture_output=True, text=True, env=env, timeout=60)
-        host = r.stdout.strip() if r.returncode == 0 else ""
+        try:
+            r = subprocess.run(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], capture_output=True, text=True,
+                               env=env, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise SuiteError(f"docker context inspect could not run ({type(e).__name__}): the engine to use is not known") from None
+        if r.returncode != 0 or not r.stdout.strip():
+            raise SuiteError(f"docker context inspect named no engine (exit {r.returncode}): refusing to guess one")
+        host = r.stdout.strip()
+    local_engine(host)
     plugins: List[str] = []
     r = subprocess.run(["docker", "info", "--format", "{{range .ClientInfo.Plugins}}{{.Path}}\n{{end}}"], capture_output=True, text=True, env=env, timeout=60)
     if r.returncode == 0:
@@ -91,8 +117,7 @@ def scratch_docker_env(env: Dict[str, str], where: Path) -> Dict[str, str]:
         if src.is_file() and not dst.exists():
             dst.symlink_to(src)
     out["DOCKER_CONFIG"] = str(cfg)
-    if host:
-        out["DOCKER_HOST"] = host
+    out["DOCKER_HOST"] = host
     r = subprocess.run(["docker", "compose", "version"], capture_output=True, text=True, env=out, timeout=60)
     if r.returncode != 0:
         raise SuiteError("docker compose does not run with a scratch DOCKER_CONFIG (no registry login, no credential helper): "

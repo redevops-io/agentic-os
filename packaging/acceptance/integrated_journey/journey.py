@@ -32,7 +32,7 @@ What it does, in order (each a step with its own pass/fail, duration and evidenc
 A step that cannot run because one it needs failed is recorded as failed with ``blocked_by``; nothing is ever recorded as passed
 without having run. The verdict is PASS only when every step passed AND the run can qualify: a run on a suite it did not start itself
 through the public bootstrap (--suite-manifest, --suite-cmd), on the builtin model server, or from a checkout whose tracked files differ
-from its commit is a development run, verdict REHEARSAL (exit 3), never PASS. The process exits 0 only on PASS. Evidence is under <out>:
+from its commit is a development run, verdict REHEARSAL (exit 4), never PASS. The process exits 0 only on PASS. Evidence is under <out>:
 journey.json (the summary, with the sha256 of every other evidence file), tested.json (the installer and sidecar hashes, for
 gate_retention.py), screens/, model/calls.jsonl, logs. Nothing secret is ever under <out>: the suite's keys, the agent's token and the
 app's scratch home are in a private folder outside it that cleanup removes.
@@ -51,7 +51,7 @@ import sys
 import time
 import traceback
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -68,6 +68,22 @@ TEMPLATES = json.loads((HERE / "templates.json").read_text(encoding="utf-8"))["t
 EFFECT_WAIT_S = 240
 SYSTEM_PATH = {"darwin": "/usr/bin:/bin:/usr/sbin:/sbin", "linux": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
 SETTLE_S = 15
+#: REHEARSAL's exit code: distinct from every exit code of gate_retention.py (0 qualified, 1 not, 2 misconfigured, 3 qualified only with
+#: listed exceptions), so a wrapper cannot take a development run for a qualified or conditionally qualified one
+REHEARSAL_EXIT = 4
+#: how the server refuses a template that needs a second approver where there is one person (the installed app): agentic_os.workflows
+#: runner._runnable raises WorkflowError("refused", f"{TEAM_ONLY_TITLE}. {TEAM_ONLY_WHY}") in preview and in launch, and the routes
+#: answer "refused" with 403. A test keeps these the server's own.
+TEAM_ONLY_STATUS, TEAM_ONLY_CODE = 403, "refused"
+TEAM_ONLY_TITLE = "Needs a second approver \u2014 available on team deployments"
+
+
+def team_only_refusal(r: Dict[str, Any]) -> bool:
+    """Whether an API answer ({"status", "json"}) is the server's own team-only refusal, and not a refusal for another cause."""
+    j = r.get("json") if isinstance(r, dict) else None
+    d = j.get("detail") if isinstance(j, dict) else None
+    return (isinstance(r, dict) and r.get("status") == TEAM_ONLY_STATUS and isinstance(d, dict) and d.get("error") == TEAM_ONLY_CODE
+            and str(d.get("detail") or "").startswith(TEAM_ONLY_TITLE))
 
 
 def step_table() -> List[Dict[str, Any]]:
@@ -88,7 +104,7 @@ def step_table() -> List[Dict[str, Any]]:
         tid = t["id"]
         if t.get("scope") == "team":                      # owner decision 2026-12-18: team deployments only (team_journey.py qualifies it)
             rows.append({"id": f"{tid}-team-only", "proves": f"{t['title']}: shown as needing a second approver, available on team deployments, "
-                         "and cannot be run here (no Run button; the API refuses a launch)", "needs": ["first-start"], "template": tid})
+                         "and cannot be run here (no Run button; the server refuses its preview and launch as team-only)", "needs": ["first-start"], "template": tid})
             continue
         rows += [
             {"id": f"{tid}-launch", "proves": f"{t['title']}: launched from the UI for its seeded record, an approval waits, no effect yet in the real apps", "needs": ["apps-connect"], "template": tid},
@@ -126,7 +142,7 @@ class Journey:
         self._private: Optional[Path] = None
         self.doc: Dict[str, Any] = {
             "schema": SCHEMA, "platform": a.platform, "variant": platforms.variant_of(a.platform), "host": f"{_platform.system()} {_platform.machine()}",
-            **repo_identity(self.repo), "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "installer": {}, "model_server": {},
+            **checkout_identity(self.repo, self.out), "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "installer": {}, "model_server": {},
             "suite": {}, "notes": [], "qualifying": True, "non_qualifying": []}
         self._judge_checkout()
 
@@ -148,7 +164,14 @@ class Journey:
         if not re.fullmatch(r"[0-9a-f]{40}", str(self.doc.get("repo_commit") or "")):
             self.non_qualifying("the commit of the checkout that ran is not known")
         elif self.doc.get("repo_dirty") is not False:
-            self.non_qualifying("the checkout that ran has tracked changes not in its commit (or they cannot be checked)")
+            self.non_qualifying("the checkout that ran has changes or untracked files not in its commit (or they cannot be checked)")
+        h = str(self.doc.get("harness_commit") or "")
+        if not re.fullmatch(r"[0-9a-f]{40}", h):
+            self.non_qualifying("the commit of the harness's own checkout is not known")
+        elif self.doc.get("harness_dirty") is not False:
+            self.non_qualifying("the harness's own checkout has changes or untracked files not in its commit (or they cannot be checked)")
+        elif h != self.doc.get("repo_commit"):
+            self.non_qualifying(f"the harness ran from commit {h[:12]}, the repository it ran on is {str(self.doc.get('repo_commit'))[:12]}")
 
     # ── bookkeeping ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
     def rel(self, p: Any) -> Any:
@@ -517,7 +540,7 @@ class Journey:
 
     def s_tpl_team_only(self, tpl):
         """A desktop is one person: a template that needs a second approver is shown as such and cannot be run (owner decision
-        2026-12-18). The card says so and offers no Run button, and the API refuses a launch for the seeded record."""
+        2026-12-18). The card says so and offers no Run button, and the server refuses its preview and its launch with its own team-only reason."""
         ui = self.ctx["ui"]
         kid = tpl.get("kernel_id") or tpl["id"]
         offered = ui.api("GET", "/api/workflows/templates")
@@ -547,19 +570,33 @@ class Journey:
             ev["card"] = None                                         # not offered at all here is also "cannot be run"; the words are on the card
             bad.append("the Workflows page has no card for it saying it needs a second approver on team deployments")
         ev["shot"] = ui.shot(f"team only {tpl['id']}")
-        subject = cores.dig(self.ctx.get("manifest") or {}, tpl["subject"][1:]) if tpl.get("subject") else None
-        pv = ui.api("POST", f"/api/workflows/templates/{kid}/preview", {"subject_id": str(subject or "none")})
-        digest = (pv["json"] or {}).get("digest") if isinstance(pv["json"], dict) else None
-        ln = ui.api("POST", "/api/workflows/runs", {"template_id": kid, "subject_id": str(subject or "none"), "digest": digest or "0" * 64, "sample": False})
-        ev["preview"] = {"status": pv["status"], "can_launch": (pv["json"] or {}).get("can_launch") if isinstance(pv["json"], dict) else None}
-        ev["launch"] = {"status": ln["status"], "said": str((ln["json"] or {}).get("detail") if isinstance(ln["json"], dict) else "")[:300]}
-        if ln["status"] < 400:
-            bad.append(f"the API accepted a launch ({ln['status']})")
-        if ev["preview"]["can_launch"]:
-            bad.append("the preview says it can be launched")
+        subject = str(cores.dig(self.ctx.get("manifest") or {}, tpl["subject"][1:]) or "none") if tpl.get("subject") else "none"
+        pv = ui.api("POST", f"/api/workflows/templates/{kid}/preview", {"subject_id": subject})
+        pj = pv["json"] if isinstance(pv["json"], dict) else {}
+        ev["preview"] = {"status": pv["status"], "can_launch": pj.get("can_launch"), "team_only_refusal": team_only_refusal(pv),
+                         "said": str(pj.get("detail"))[:300]}
+        if pv["status"] == 200:
+            digest = pj.get("digest")
+            bad.append("the preview shows a plan for it (200), where the server refuses a team-only template")
+            if not (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)):
+                raise StepFailed("; ".join(bad + ["and the preview gave no digest to launch with"]), ev)
+        elif ev["preview"]["team_only_refusal"]:
+            # The server refuses a team-only template before it plans anything (runner._runnable, in preview and in launch, before the
+            # digest is compared), so no digest exists to show; the launch must be refused for that same reason, which a digest that is
+            # not the plan's cannot give (that is a 409 conflict).
+            digest = "0" * 64
+        else:
+            raise StepFailed(f"the preview did not refuse it as team-only ({pv['status']}: {ev['preview']['said'][:160]})", ev)
+        ln = ui.api("POST", "/api/workflows/runs", {"template_id": kid, "subject_id": subject, "digest": digest, "sample": False})
+        lj = ln["json"] if isinstance(ln["json"], dict) else {}
+        ev["launch"] = {"status": ln["status"], "team_only_refusal": team_only_refusal(ln), "said": str(lj.get("detail"))[:300],
+                        "digest_from_preview": pv["status"] == 200}
+        if not ev["launch"]["team_only_refusal"]:
+            bad.append(f"the API did not refuse the launch as team-only ({ln['status']}: {ev['launch']['said'][:160]})")
         if bad:
             raise StepFailed("; ".join(bad), ev)
-        return f"shown as needing a second approver on team deployments, no Run button, and the API refused a launch ({ln['status']}: {ev['launch']['said'][:120]})", ev
+        return ("shown as needing a second approver on team deployments, no Run button, and the server refused the preview and the launch "
+                f"as team-only ({TEAM_ONLY_STATUS} {TEAM_ONLY_CODE}: {TEAM_ONLY_TITLE})"), ev
 
     def s_tpl_launch(self, tpl):
         before = self._snap(tpl)
@@ -1007,8 +1044,9 @@ class Journey:
 
 
 def exit_code(verdict: str) -> int:
-    """0 only for PASS; 3 for a development run whose steps all passed (REHEARSAL: never a qualifying result); 1 otherwise."""
-    return {"PASS": 0, "REHEARSAL": 3}.get(verdict, 1)
+    """0 only for PASS; 4 for a development run whose steps all passed (REHEARSAL: never a qualifying result, and not gate_retention.py's
+    3, "qualified only with listed exceptions"); 1 otherwise."""
+    return {"PASS": 0, "REHEARSAL": REHEARSAL_EXIT}.get(verdict, 1)
 
 
 def evidence_hashes(out: Path) -> Dict[str, str]:
@@ -1031,15 +1069,26 @@ def _strings(v: Any) -> List[str]:
     return []
 
 
-def repo_identity(repo: Path) -> Dict[str, Any]:
-    """The commit of the checkout that runs, and whether its tracked files differ from it (uv.lock aside, as the release build does).
-    A copy that is not a git checkout (the Linux VM gets an archive) is told them by run_linux_lima.sh: JOURNEY_REPO_COMMIT and
-    JOURNEY_REPO_DIRTY (0 or 1), computed on the checkout the archive was made from."""
+HARNESS_ROOT = HERE.parents[2]
+
+
+def repo_identity(repo: Path, exclude: Sequence[Path] = ()) -> Dict[str, Any]:
+    """The commit of the checkout that runs, and whether its files differ from it: a tracked file changed, or any untracked file that
+    is not ignored (uv.lock aside, as the release build does; ``exclude``: this run's own evidence folder when it is inside the
+    checkout). A copy that is not a git checkout (the Linux VM gets an archive) is told them by run_linux_lima.sh: JOURNEY_REPO_COMMIT
+    and JOURNEY_REPO_DIRTY (0 or 1), computed on the checkout the archive was made from."""
     commit = _git(repo, "rev-parse", "HEAD")
     if re.fullmatch(r"[0-9a-f]{40}", commit):
         import subprocess  # noqa: PLC0415
+        top = _git(repo, "rev-parse", "--show-toplevel")
+        skip = [":!uv.lock"]
+        for e in exclude:
+            try:
+                skip.append(":(top,exclude)" + Path(e).resolve().relative_to(Path(top).resolve()).as_posix())
+            except (ValueError, OSError):
+                pass
         try:
-            r = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=no", "--", ".", ":!uv.lock"],
+            r = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all", "--", ".", *skip],
                                capture_output=True, text=True, timeout=60)
             dirty: Optional[bool] = bool(r.stdout.strip()) if r.returncode == 0 else None
         except (OSError, subprocess.TimeoutExpired):
@@ -1072,6 +1121,18 @@ def _seed_keys(tpl: Dict[str, Any]) -> List[str]:
     for e in tpl["effects"]:
         walk(e)
     return keys
+
+
+def checkout_identity(repo: Path, out: Path) -> Dict[str, Any]:
+    """repo_identity of the repository the journey runs on and of the harness's own checkout (this file's): a harness changed, or from
+    another commit than the repository, cannot qualify a run."""
+    rid = repo_identity(repo, (out,))
+    if HARNESS_ROOT.resolve() == Path(repo).resolve():
+        hid = {"harness_commit": rid["repo_commit"], "harness_dirty": rid["repo_dirty"], "harness_checkout": "the repository's own"}
+    else:
+        h = repo_identity(HARNESS_ROOT, (out,))
+        hid = {"harness_commit": h["repo_commit"], "harness_dirty": h["repo_dirty"], "harness_checkout": "another checkout"}
+    return {**rid, **hid}
 
 
 def _git(repo: Path, *args: str) -> str:

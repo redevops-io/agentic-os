@@ -45,28 +45,40 @@ The Store build is given as `build-mas.sh --assemble-only` wrote it: `<out>/unsi
 tree digest must be the one in that file, which is the digest `owner-sign-upload-mas.sh` checks before it signs and uploads. It runs
 sandboxed as a copy under a scratch bundle id of this run only (`io.redevops.sandboxspike.isuitef<8 random hex digits>`), so two runs
 never share a container. The container is found under the account's real home folder, whatever `HOME` the harness has. The run stops
-if that container already exists, and `uninstall` fails if it is still there afterwards. The real app's container is never touched.
+if that container already exists, and `uninstall` fails if it (or the MCP helper's, `<id>.rails-mcp`) is still there afterwards. One
+Store journey runs at a time per account (a lock file in the temporary folder). At its start, it removes the scratch containers an
+earlier run left when it stopped before `uninstall`: only folders named `io.redevops.sandboxspike.isuitef<8 hex>` or
+`io.redevops.sandboxspike.isuitef<8 hex>.rails-mcp`. The real app's container is never touched.
 
 Every file of the copy that runs is compared with the given app (`install/store-files.json`). Each file is identical, or changed for
 one of these reasons, checked where it can be:
 
-- the main executable is the sandbox check host, which starts the sidecar as the launcher does (no WebDriver exists for WKWebView, so
-  the launcher window itself is not driven);
-- `Contents/Info.plist` differs only in `CFBundleIdentifier`;
-- `Contents/MacOS/rails-mcp`, the MCP helper, embeds the scratch bundle id and is re-signed;
-- code signature files (`_CodeSignature/`) are ad hoc;
-- any other Mach-O file is identical once its code signature is taken out.
+- the main executable is the sandbox check host this run compiled (`work/store/sandbox-check-host`), the same bytes once the code
+  signature is taken out. It starts the sidecar as the launcher does (no WebDriver exists for WKWebView, so the launcher window itself
+  is not driven);
+- `Contents/Info.plist` differs only in `CFBundleIdentifier`, which is the scratch id;
+- `Contents/MacOS/rails-mcp`, the MCP helper, is the given helper with `mas_bundle.set_helper_bundle_id` applied for the scratch id,
+  the same bytes once the code signature is taken out;
+- `CodeResources` in a signature folder codesign writes (`Contents/_CodeSignature/` of the app and of each nested bundle the given app
+  has), or a file the given app itself has there;
+- any other Mach-O file is identical once its code signature is taken out, with nothing after the signature.
 
-Any other difference fails `install`.
+Every file keeps the given file's mode, and no file may be setuid, setgid or sticky. Any other difference fails `install`.
 
 ### Development runs and the verdict
 
-The verdict is `PASS` only for a qualifying run. Any of these makes a run a development run. Its verdict is then `REHEARSAL` (exit 3)
+The verdict is `PASS` only for a qualifying run. Any of these makes a run a development run. Its verdict is then `REHEARSAL` (exit 4)
 even when every step passed, and the gates refuse it:
 
 - `--suite-manifest` (a suite someone else started) or `--suite-cmd` (another bootstrap command);
 - the builtin model server, or any server that does not answer the language check (see below);
-- a checkout whose tracked files differ from its commit (`uv.lock` aside), or whose commit is not known.
+- a checkout that is not its commit: a tracked file changed or an untracked file that is not ignored (`uv.lock` aside; the run's own
+  `--out` folder aside when it is inside the checkout), or a commit that is not known. This holds for the repository the journey runs
+  on and for the harness's own checkout, and the two must be the same commit;
+- on the team journey, a Projects image other than the one `deploy/apps/compose.yml` pins by digest.
+
+`status.py` shows a passed step of such a run as `rehearsal pass`, never `PASS`, and marks its column `REHEARSAL`. Exit 4 is not
+`gate_retention.py`'s 3 ("qualified only with the listed exceptions"): a development run is never a qualified one.
 
 `--keep-suite` leaves the suite running and makes `cleanup` fail.
 
@@ -81,7 +93,9 @@ Nothing secret is ever under `--out`. These live in a private `0700` folder in t
 
 The one-time launch code is redacted from the sidecar's logs and from failure evidence. The screen that shows an agent's token once is
 never captured. Docker runs with a scratch `DOCKER_CONFIG` that has no registry login and no credential helper, because every image
-of the suite is public. The engine the person's own configuration points at is passed as `DOCKER_HOST`.
+of the suite is public. The engine the person's own configuration points at (`DOCKER_HOST`, or the current context's endpoint) is
+passed as `DOCKER_HOST`, and it must be a socket on this machine (`unix://`): a remote engine (`ssh://`, `tcp://`) is refused, and so
+is a context that cannot be read. `DOCKER_CONTEXT` is not passed on.
 
 ### The model
 
@@ -157,8 +171,12 @@ Template notes (from the templates' own real-service run):
   so the probes are the original's cancellation and one submitted amendment (`amended_from`).
 - The correction needs a second approver, so it is offered on team deployments only (owner decision, 2026-12-18). On the desktop,
   `month-end-payment-correction-team-only` checks that its card says it needs a second approver and is available on team
-  deployments. The card must have no enabled Run button, the preview must not allow a launch, and `POST /api/workflows/runs` must be
-  refused. Where the API lists the template's `availability`, it must be `team_only`.
+  deployments. The card must have no enabled Run button. The preview and `POST /api/workflows/runs` must both be refused with the
+  server's own team-only reason: 403, `refused`, and the words "Needs a second approver — available on team deployments". A refusal
+  for any other cause fails the step. The server refuses the template before it plans anything, in the preview and in the launch, so
+  there is no plan digest to send. A digest that is not the plan's would be a 409 `conflict`, which fails. If the preview does show a
+  plan, the step fails, and the launch is sent with that plan's real digest. Where the API lists the template's `availability`, it
+  must be `team_only`.
 
 The apps are connected the way the launcher connects them. Every build whose `serve` takes `--credentials-key-on-stdin` receives a
 credential-store key record first on the tether. The launcher takes that key from the OS secret store. The harness never opens one: it
@@ -234,7 +252,9 @@ project of its own. It then restarts the suite's Projects service as a team runs
   admin token (`AGENTIC_OS_CONTROL_TOKEN`);
 - `AGENTIC_OS_PEOPLE` says which person holds each credential.
 
-`--projects-image` runs another public Projects image, one that contains the templates, until the suite pins it.
+`--projects-image` runs another Projects image. The run qualifies only if that image is the one `deploy/apps/compose.yml` pins, by
+digest: one of the image's repository digests must equal the pin (`projects_image.is_compose_pin`, which the gate requires). Any other
+image makes the run a `REHEARSAL`.
 
 Separation of duties compares people, never credential names. The mapping is
 `{"robin": ["operator", "admin"], "sam": ["approver:<tenant>"]}`:
@@ -282,7 +302,9 @@ cleanup deletes them.
 The file also holds:
 
 - `installer_sha256` (the same as `tested.json`'s), the installer and sidecar sha256;
-- `repo_commit` and `repo_dirty`. The Linux VM gets an archive of the commit, so `run_linux_lima.sh` passes them in;
+- `repo_commit`, `repo_dirty`, `harness_commit` and `harness_dirty`. The Linux VM gets an archive of the commit, so
+  `run_linux_lima.sh` passes them in. It copies the working tree's files into the VM only when the checkout is not its commit, and then
+  only tracked files (`checkout_state.sh overlay`): never an ignored or untracked file such as `deploy/apps/.suite/` or a keys file;
 - the model server facts, including its language check;
 - the suite facts: `bootstrap`, `given_manifest`, `given_command`, the images and the manifest's sha256;
 - `qualifying` and `non_qualifying` (why a run is a development run);

@@ -44,18 +44,27 @@ SCRATCH_PREFIX = "io.redevops.sandboxspike."
 #: the Store copy's bundle id is this plus 8 random hex digits, new for every run: two runs never share (or delete) one container
 STORE_BUNDLE_PREFIX = SCRATCH_PREFIX + "isuitef"
 _STORE_ID_RE = re.compile(re.escape(STORE_BUNDLE_PREFIX) + r"[0-9a-f]{8}")
+#: the containers a scratch Store copy of this harness leaves (the app's, and its MCP helper's under its own identifier): the only ones the
+#: harness ever removes; the real app's (io.redevops.agentic-apps...) can never match
+_SCRATCH_CONTAINER_RE = re.compile(re.escape(STORE_BUNDLE_PREFIX) + r"[0-9a-f]{8}(\.rails-mcp)?")
 LAUNCH_RE = re.compile(r"(https?://127\.0\.0\.1:\d+)/#lc=([A-Za-z0-9_-]+)")
 #: the one-time launch code never reaches a log or the evidence
 _LC_RE = re.compile(rb"#lc=[A-Za-z0-9_-]+")
 #: how the Store copy that runs may differ from the assembled app it was made from, and why (everything else must be byte-identical)
 STORE_COPY_CHANGES = {
-    "main-executable": "the launcher (Contents/MacOS/<CFBundleExecutable>) is replaced by the sandbox check host: no WebDriver exists for "
-                       "WKWebView, so the window is not driven; the host starts the sidecar as the launcher does",
+    "main-executable": "the launcher (Contents/MacOS/<CFBundleExecutable>) is replaced by the sandbox check host this run compiled "
+                       "(work/store/sandbox-check-host), the same bytes without its code signature: no WebDriver exists for WKWebView, so "
+                       "the window is not driven; the host starts the sidecar as the launcher does",
     "info-plist": "Contents/Info.plist: CFBundleIdentifier is the scratch id; every other key is unchanged",
-    "mcp-helper": "Contents/MacOS/rails-mcp: its embedded Info.plist names the scratch id (its sandbox needs it), and it is re-signed",
-    "signature": "a code signature file (_CodeSignature/, embedded.provisionprofile): ad hoc instead of the Store identity",
-    "re-signed": "a Mach-O file whose bytes, without its code signature, are identical: it was only re-signed ad hoc",
+    "mcp-helper": "Contents/MacOS/rails-mcp: the given helper with mas_bundle.set_helper_bundle_id applied for the scratch id (its sandbox "
+                  "needs it), the same bytes without its code signature",
+    "signature": "Contents/_CodeSignature/CodeResources of the app and of each nested bundle the given app has (or a file the given app "
+                 "has in such a folder): ad hoc instead of the Store identity",
+    "re-signed": "a Mach-O file whose bytes, without its code signature, are identical (nothing after the signature): it was only re-signed "
+                 "ad hoc",
 }
+#: no file of the copy that runs may carry these mode bits, and every other file keeps the given file's mode
+_SPECIAL_MODE_BITS = 0o7000
 
 
 class PlatformError(RuntimeError):
@@ -101,6 +110,41 @@ def store_container(bundle_id: str) -> Path:
     if not _STORE_ID_RE.fullmatch(bundle_id):
         raise PlatformError(f"refusing bundle id {bundle_id!r}: only this harness's scratch ids ({STORE_BUNDLE_PREFIX}<8 hex>)")
     return account_home() / "Library" / "Containers" / bundle_id
+
+
+_STORE_LOCK: List[Any] = []
+
+
+def store_run_lock() -> None:
+    """One Store journey at a time for this account (held until the process exits): the next one's start removes the scratch
+    containers an earlier, aborted run left, which must never be a running one's."""
+    if _STORE_LOCK:
+        return
+    import fcntl  # noqa: PLC0415 - POSIX only; the Store build is macOS only
+    import tempfile  # noqa: PLC0415
+    f = open(Path(tempfile.gettempdir()) / f"{STORE_BUNDLE_PREFIX}-{os.getuid()}.lock", "a+b")  # noqa: SIM115 - held for the process
+    try:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        raise PlatformError("another Store journey runs under this account: one at a time") from None
+    _STORE_LOCK.append(f)
+
+
+def sweep_scratch_containers() -> Dict[str, List[str]]:
+    """Remove the scratch containers an earlier Store run of this harness left (it stopped before its uninstall): only folders named
+    io.redevops.sandboxspike.isuitef<8 hex>[.rails-mcp], never anything else under ~/Library/Containers. Call with store_run_lock()
+    held."""
+    root = account_home() / "Library" / "Containers"
+    removed: List[str] = []
+    left: List[str] = []
+    if root.is_dir():
+        for d in sorted(root.iterdir()):
+            if not _SCRATCH_CONTAINER_RE.fullmatch(d.name) or d.is_symlink() or not d.is_dir():
+                continue
+            shutil.rmtree(d, ignore_errors=True)
+            (left if d.exists() else removed).append(d.name)
+    return {"removed": removed, "left": left}
 
 
 def linux_arch() -> str:
@@ -231,16 +275,19 @@ def install(platform_: str, installer: Path, work: Path, repo: Path) -> Installe
         if sw.exists():
             raise PlatformError(f"{sw} exists: use a new --out")
         sw.mkdir(parents=True)
+        store_run_lock()
+        facts["earlier_scratch_containers"] = sweep_scratch_containers()
         bundle_id = new_store_bundle_id()
         container = store_container(bundle_id)
         if container.exists():
             raise PlatformError(f"the scratch container {container} already exists: refusing (it is not this run's)")
         exe = Path(chk.prepare(installer.resolve(), sw, bundle_id))
         signed = exe.parents[2]
-        listing = compare_store_copy(installer, signed)
+        listing = compare_store_copy(installer, signed, bundle_id=bundle_id, host=sw / "sandbox-check-host",
+                                     set_helper_id=getattr(mb, "set_helper_bundle_id", None))
         (work / "store-files.json").write_text(json.dumps(listing, indent=1, sort_keys=True) + "\n", encoding="utf-8")
         facts.update({"bundle_id": bundle_id, "container": str(container), "signed_copy": str(signed), "version": _plist_version(signed),
-                      "copy_vs_given": {k: listing[k] for k in ("files", "identical", "changed", "unexplained", "missing", "extra")},
+                      "copy_vs_given": {k: listing[k] for k in ("files", "identical", "changed", "unexplained", "missing", "extra", "modes")},
                       "store_files_sha256": sha256_file(work / "store-files.json")})
         if listing["unexplained"] or listing["missing"] or listing["extra"]:
             raise PlatformError("the Store copy that would run is not the given app with only the listed changes: "
@@ -325,6 +372,8 @@ def _thin_without_signature(b: bytes) -> bytes:
             dataoff, datasize = struct.unpack_from("<II", b, off + 8)
             if dataoff + datasize > len(b) or dataoff < 32 + sizeofcmds:
                 raise ValueError("the code signature is outside the image")
+            if b[dataoff + datasize:].strip(b"\0"):
+                raise ValueError("bytes after the code signature")
             end = dataoff
             out[off:off + size] = bytes(size)
         elif cmd == _LC_SEGMENT_64 and b[off + 8:off + 24].rstrip(b"\0") == b"__LINKEDIT":
@@ -349,6 +398,8 @@ def macho_digest_without_signature_bytes(b: bytes) -> str:
             raise ValueError("not a universal Mach-O file")
         h = hashlib.sha256(b"fat\0")
         off = 8
+        covered = bytearray(len(b))                        # the header and the slices; anything else must be zero padding
+        covered[:8 + n * (32 if wide else 20)] = b"\1" * min(len(b), 8 + n * (32 if wide else 20))
         for _ in range(n):
             if wide:
                 cpu, sub, o, size = struct.unpack_from(">iiQQ", b, off)
@@ -358,7 +409,10 @@ def macho_digest_without_signature_bytes(b: bytes) -> str:
                 off += 20
             if o + size > len(b):
                 raise ValueError("a slice runs past the end")
+            covered[o:o + size] = b"\1" * size
             h.update(f"{cpu}/{sub & 0xFFFFFF}\0".encode() + hashlib.sha256(_thin_without_signature(b[o:o + size])).digest())
+        if any(x for x, c in zip(b, covered) if not c):
+            raise ValueError("bytes outside the slices of a universal file")
         return h.hexdigest()
     return hashlib.sha256(_thin_without_signature(b)).hexdigest()
 
@@ -374,15 +428,76 @@ def _files(app: Path) -> Dict[str, str]:
     return out
 
 
-def _signature_file(rel: str) -> bool:
-    return "/_CodeSignature/" in "/" + rel or rel.endswith("/CodeResources") or rel == "Contents/embedded.provisionprofile"
+def _modes(app: Path) -> Dict[str, int]:
+    return {p.relative_to(app).as_posix(): p.lstat().st_mode & 0o7777 for p in app.rglob("*") if p.is_file() and not p.is_symlink()}
 
 
-def compare_store_copy(given: Path, ran: Path) -> Dict[str, Any]:
+_BUNDLE_SUFFIXES = (".app", ".appex", ".xpc", ".bundle", ".plugin")
+
+
+def signature_folders(app: Path) -> List[str]:
+    """Where codesign writes a signature folder: the app's Contents/_CodeSignature, and the one of each nested bundle the app has
+    (<x>.app/Contents/, <x>.framework/Versions/<v>/ or a shallow <x>.framework/)."""
+    out = {"Contents/_CodeSignature"}
+    for d in app.rglob("*"):
+        if d.is_symlink() or not d.is_dir():
+            continue
+        rel = d.relative_to(app).as_posix()
+        if d.suffix in _BUNDLE_SUFFIXES and (d / "Contents").is_dir():
+            out.add(f"{rel}/Contents/_CodeSignature")
+        elif d.suffix == ".framework":
+            versions = d / "Versions"
+            if versions.is_dir() and not versions.is_symlink():
+                out.update(f"{rel}/Versions/{v.name}/_CodeSignature" for v in versions.iterdir()
+                           if v.is_dir() and not v.is_symlink() and v.name != "Current")
+            else:
+                out.add(f"{rel}/_CodeSignature")
+    return sorted(out)
+
+
+def _signature_file(rel: str, folders: List[str], given_files: Dict[str, str]) -> bool:
+    """A signature file codesign writes (CodeResources in an expected signature folder), or a file the given app itself has in one."""
+    folder = rel.rsplit("/", 1)[0] if "/" in rel else ""
+    if folder not in folders:
+        return False
+    return rel.endswith("/CodeResources") or rel in given_files
+
+
+def _same_code(x: Path, y: Path) -> bool:
+    try:
+        return macho_digest_without_signature(x) == macho_digest_without_signature(y)
+    except (OSError, ValueError):
+        return False
+
+
+def _expected_helper(given_helper: Path, bundle_id: str, set_helper_id: Any) -> Optional[Path]:
+    """The given helper with set_helper_bundle_id applied for the scratch id, in a temporary file (None when it cannot be made)."""
+    if not (bundle_id and callable(set_helper_id)):
+        return None
+    import tempfile  # noqa: PLC0415
+    fd, name = tempfile.mkstemp(prefix="expected-helper-")
+    os.close(fd)
+    tmp = Path(name)
+    try:
+        shutil.copyfile(given_helper, tmp)
+        set_helper_id(tmp, bundle_id)
+    except (OSError, ValueError, SystemExit):
+        tmp.unlink(missing_ok=True)
+        return None
+    return tmp
+
+
+def compare_store_copy(given: Path, ran: Path, *, bundle_id: str = "", host: Optional[Path] = None, set_helper_id: Any = None) -> Dict[str, Any]:
     """Every file of the copy that runs (``ran``) against the assembled app (``given``): identical, or changed for one of the reasons
-    of STORE_COPY_CHANGES, which is checked where it can be (Info.plist key by key, a Mach-O file without its signature)."""
+    of STORE_COPY_CHANGES, each checked against what it must be: Info.plist key by key; the main executable is ``host`` (the sandbox
+    check host) and the MCP helper is the given one with ``set_helper_id`` applied for ``bundle_id``, both without their code signature;
+    any other Mach-O file is the given one without its code signature, with nothing after it; signature files only where codesign writes
+    them. Without ``host`` or ``set_helper_id`` a change to that file is unexplained. File modes must be the given file's, and no file may
+    be setuid, setgid or sticky."""
     import plistlib  # noqa: PLC0415
     a, b = _files(given), _files(ran)
+    ma, mb_ = _modes(given), _modes(ran)
+    folders = signature_folders(given)
     try:
         info_a = plistlib.loads((given / "Contents" / "Info.plist").read_bytes())
         info_b = plistlib.loads((ran / "Contents" / "Info.plist").read_bytes())
@@ -397,29 +512,43 @@ def compare_store_copy(given: Path, ran: Path) -> Dict[str, Any]:
             identical += 1
             continue
         why = ""
-        if rel == main and info_a.get("CFBundleExecutable"):
-            why = "main-executable"
+        links = a[rel].startswith("link:") or b[rel].startswith("link:")
+        if links:
+            why = ""
+        elif rel == main and info_a.get("CFBundleExecutable"):
+            why = "main-executable" if host is not None and _same_code(host, ran / rel) else ""
         elif rel == "Contents/Info.plist":
             rest = lambda d: {k: v for k, v in d.items() if k != "CFBundleIdentifier"}  # noqa: E731
-            why = "info-plist" if rest(info_a) == rest(info_b) else ""
+            why = "info-plist" if rest(info_a) == rest(info_b) and info_b.get("CFBundleIdentifier") == (bundle_id or info_b.get("CFBundleIdentifier")) else ""
         elif rel == "Contents/MacOS/rails-mcp":
-            why = "mcp-helper"
-        elif _signature_file(rel):
-            why = "signature"
-        elif not (a[rel].startswith("link:") or b[rel].startswith("link:")):
+            exp = _expected_helper(given / rel, bundle_id, set_helper_id)
             try:
-                why = "re-signed" if macho_digest_without_signature(given / rel) == macho_digest_without_signature(ran / rel) else ""
-            except (OSError, ValueError):
-                why = ""
+                why = "mcp-helper" if exp is not None and _same_code(exp, ran / rel) else ""
+            finally:
+                if exp is not None:
+                    exp.unlink(missing_ok=True)
+        elif _signature_file(rel, folders, a):
+            why = "signature"
+        else:
+            why = "re-signed" if _same_code(given / rel, ran / rel) else ""
         if why:
             changed[rel] = why
         else:
             unexplained.append(rel)
+    for rel in sorted(set(a) & set(b)):                    # the mode of every file the given app has, whatever its bytes
+        if rel in ma and rel in mb_ and ma[rel] != mb_[rel] and rel not in unexplained:
+            unexplained.append(rel)
+    for rel, m in sorted(mb_.items()):                     # never setuid, setgid or sticky
+        if m & _SPECIAL_MODE_BITS and rel not in unexplained:
+            unexplained.append(rel)
+    new = set(b) - set(a)
     missing = sorted(r for r in set(a) - set(b))
-    extra = sorted(r for r in set(b) - set(a) if not _signature_file(r))
-    changed.update({r: "signature" for r in set(b) - set(a) if _signature_file(r)})
-    return {"files": len(a), "identical": identical, "changed": dict(sorted(changed.items())), "unexplained": unexplained, "missing": missing,
-            "extra": extra, "reasons": STORE_COPY_CHANGES, "given": a, "ran": b}
+    extra = sorted(r for r in new if not _signature_file(r, folders, a))
+    changed.update({r: "signature" for r in new if _signature_file(r, folders, a)})
+    modes = {r: {"given": oct(ma.get(r, 0)), "ran": oct(m)} for r, m in mb_.items() if m != ma.get(r, m) or m & _SPECIAL_MODE_BITS}
+    return {"files": len(a), "identical": identical, "changed": dict(sorted(changed.items())), "unexplained": sorted(unexplained),
+            "missing": missing, "extra": extra, "modes": modes, "signature_folders": folders, "reasons": STORE_COPY_CHANGES,
+            "given": a, "ran": b}
 
 
 def _plist_version(app: Path) -> str:
@@ -574,8 +703,10 @@ def uninstall(inst: Installed, work: Path) -> Dict[str, Any]:
             for d in (work / "store",):
                 shutil.rmtree(d, ignore_errors=True)
             c = store_container(str(inst.facts.get("bundle_id", "")))    # this run's scratch id, or it refuses
-            shutil.rmtree(c, ignore_errors=True)
-            out["scratch_container_left"] = c.exists()
+            helper = c.with_name(c.name + ".rails-mcp")                  # the helper's own container, when its sandbox made one
+            for d in (c, helper):
+                shutil.rmtree(d, ignore_errors=True)
+            out["scratch_container_left"] = c.exists() or helper.exists()
         out["app_left"] = bool(inst.app_dir and inst.app_dir.exists())
     elif inst.platform == "linux-deb":
         r = _run(["sudo", "-n", "apt-get", "remove", "-y", inst.facts.get("package", "")], log, env={**os.environ, "DEBIAN_FRONTEND": "noninteractive"})

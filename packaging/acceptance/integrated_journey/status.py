@@ -4,6 +4,8 @@
     python3 status.py <journey.json | evidence dir> [...]
 
 Each cell is PASS, FAIL, or BLOCKED (failed because a step it needs failed: it did not run); a footnote per first failure says why.
+In a run that is not a qualifying one (verdict REHEARSAL), a passed step reads "rehearsal pass", never PASS, and its column header
+says REHEARSAL, so no cell of a development run can be read as a qualifying result.
 """
 from __future__ import annotations
 
@@ -19,9 +21,13 @@ def load(p: str) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def cell(s: dict) -> str:
+def qualifying(d: dict) -> bool:
+    return d.get("verdict") != "REHEARSAL" and d.get("qualifying") is not False
+
+
+def cell(s: dict, qualifying_run: bool = True) -> str:
     if s["status"] == "pass":
-        return "PASS"
+        return "PASS" if qualifying_run else "rehearsal pass"
     if s.get("blocked_by"):
         return "BLOCKED"
     return "FAIL" if s["status"] == "fail" else s["status"].upper()
@@ -29,7 +35,7 @@ def cell(s: dict) -> str:
 
 def table(docs: list) -> str:
     order = [s["id"] for s in docs[0]["steps"]]
-    head = "| step | " + " | ".join(d["platform"] for d in docs) + " |"
+    head = "| step | " + " | ".join(d["platform"] + ("" if qualifying(d) else " (REHEARSAL, not qualifying)") for d in docs) + " |"
     rows = [head, "|" + "---|" * (1 + len(docs))]
     notes = []
     for sid in order:
@@ -39,7 +45,7 @@ def table(docs: list) -> str:
             if s is None:
                 cells.append("-")
                 continue
-            c = cell(s)
+            c = cell(s, qualifying(d))
             if c == "FAIL":
                 notes.append(f"- {d['platform']} `{sid}`: {str(s.get('detail', ''))[:300]}")
                 c = f"FAIL[{len(notes)}]"

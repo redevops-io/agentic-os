@@ -4,6 +4,7 @@ in a throwaway git repository, and signed with a throwaway key."""
 from __future__ import annotations
 
 import copy
+import functools
 import hashlib
 import importlib.util
 import json
@@ -30,6 +31,8 @@ def load(name, path):
 T = load("test_gate_retention_for_presign", REPO / "tests" / "test_gate_retention.py")
 PR = load("presign_record", REPO / "packaging" / "signing" / "presign_record.py")
 gr = T.gr
+#: the evidence of the fixture names the integrated journey's candidate snap (it is not a candidate variant): given as an owner gives it
+_evaluate = functools.partial(gr.evaluate, journey_artifacts=T.JOURNEY_ARTIFACTS)
 MAC = T.MAC
 
 
@@ -59,7 +62,7 @@ def world(tmp_path):
             d["candidate_head_sha"] = commit
             vj.write_text(json.dumps(d))
     manifest = json.loads((repo / "packaging" / "acceptance" / "required_gates.json").read_text())
-    report = gr.evaluate(manifest, "presign", ev, manual, [], T.ARTIFACTS, T.SIGNED)
+    report = _evaluate(manifest, "presign", ev, manual, [], T.ARTIFACTS, T.SIGNED)
     assert report["verdict"] == "QUALIFIED", report["blocking"][:5]
     record = gr.build_record(report, manifest, T.ARTIFACTS, str(repo), commit, tree, {"redevops-sidecar.exe": "a" * 64, "agentic-r0prime.exe": "b" * 64})
     key = tmp_path / "key"
@@ -103,11 +106,11 @@ def test_a_genuine_record_for_the_exact_bytes_is_accepted(world, capsys):
 def test_a_record_is_only_made_from_a_qualified_presign_report(world):
     manifest = world.manifest
     for scope, verdict in (("release", "QUALIFIED"), ("presign", "NOT QUALIFIED")):
-        report = dict(gr.evaluate(manifest, "presign", world.ev, world.manual, [], T.ARTIFACTS, T.SIGNED), scope=scope, verdict=verdict)
+        report = dict(_evaluate(manifest, "presign", world.ev, world.manual, [], T.ARTIFACTS, T.SIGNED), scope=scope, verdict=verdict)
         with pytest.raises(gr.Misconfigured):
             gr.build_record(report, manifest, T.ARTIFACTS, str(world.repo), world.commit, world.tree)
     with pytest.raises(gr.Misconfigured):
-        gr.build_record(gr.evaluate(manifest, "presign", world.ev, world.manual, [], T.ARTIFACTS, T.SIGNED), manifest, T.ARTIFACTS, str(world.repo), world.commit, "0" * 40)
+        gr.build_record(_evaluate(manifest, "presign", world.ev, world.manual, [], T.ARTIFACTS, T.SIGNED), manifest, T.ARTIFACTS, str(world.repo), world.commit, "0" * 40)
 
 
 def test_a_record_made_from_the_windows_prebuild_manifest_names_its_payloads_as_the_qualified_inner_files(world, tmp_path):
@@ -117,7 +120,7 @@ def test_a_record_made_from_the_windows_prebuild_manifest_names_its_payloads_as_
                 {"role": "sidecar", "name": "sidecar-" + "3" * 64 + ".exe", "sha256": "3" * 64}, {"role": "nsis-uninstaller", "name": "uninstaller-" + "4" * 64 + ".exe", "sha256": "4" * 64}]
     wm = {"arch": "x64", "source": {"commit": world.commit, "tree": world.tree}, "workflow": {"run_id": "123"}, "payloads": payloads,
           "installers": {"msi": {"sha256": T.ARTIFACTS["windows-x64 (msi)"]}, "nsis": {"sha256": T.ARTIFACTS["windows-x64 (nsis exe)"]}}}
-    report = gr.evaluate(world.manifest, "presign", world.ev, world.manual, [], T.ARTIFACTS, T.SIGNED)
+    report = _evaluate(world.manifest, "presign", world.ev, world.manual, [], T.ARTIFACTS, T.SIGNED)
     rec = gr.build_record(report, world.manifest, T.ARTIFACTS, str(world.repo), world.commit, world.tree, windows_manifest=wm, windows_manifest_sha256="5" * 64)
     assert rec["windows_inner"] == {p["name"]: p["sha256"] for p in payloads}
     assert rec["windows_payloads"] == [{"role": p["role"], "sha256": p["sha256"]} for p in payloads]
@@ -271,9 +274,11 @@ def test_the_command_line_of_gate_retention_writes_the_record_only_when_qualifie
     frozen.write_text(json.dumps(T.ARTIFACTS))
     signed = world.tmp / "signed.json"
     signed.write_text(json.dumps(T.SIGNED))
+    snap = world.tmp / "journey.json"
+    snap.write_text(json.dumps(T.JOURNEY_ARTIFACTS))
     out = world.tmp / "made.json"
     base = ["--scope", "presign", "--evidence", str(world.ev), "--manual", str(world.manual), "--manifest", str(world.repo / "packaging/acceptance/required_gates.json"),
-            "--artifacts", str(frozen), "--record-out", str(out), "--repo", str(world.repo), "--candidate-commit", world.commit, "--candidate-tree", world.tree]
+            "--artifacts", str(frozen), "--journey-artifacts", str(snap), "--record-out", str(out), "--repo", str(world.repo), "--candidate-commit", world.commit, "--candidate-tree", world.tree]
     assert gr.main(base) == 0 and json.loads(out.read_text())["candidate"]["commit"] == world.commit
     out.unlink()
     (world.manual / "independent-blackbox" / "result.json").unlink()

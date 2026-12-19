@@ -5,7 +5,7 @@
 # Long (the suite's images and its bootstrap), so it is not run on every pull request: nightly on main, and by hand. It is the CI half of
 # the release gate; the required evidence for a candidate is the hand-run journey on macOS (DMG and the Store build) and Linux (deb and
 # snap), registered in packaging/acceptance/required_gates.json (integrated-journey-*). This run's result is not one of them. A run on the
-# builtin server (model: builtin) is a smoke run: its verdict is REHEARSAL (exit 3), never PASS, and the summary says so.
+# builtin server (model: builtin) is a smoke run: its verdict is REHEARSAL (exit 4), never PASS, and the summary says so.
 name: integrated-journey
 
 on:
@@ -128,9 +128,9 @@ jobs:
           RC: ${{ steps.journey.outputs.rc }}
           MODEL: ${{ inputs.model }}
         run: |
-          # 0 is PASS. A smoke run on the builtin server can at best be REHEARSAL (3): accepted as a smoke result, and said to be one.
+          # 0 is PASS. A smoke run on the builtin server can at best be REHEARSAL (4): accepted as a smoke result, and said to be one.
           if [ "$RC" = 0 ]; then exit 0; fi
-          if [ "$RC" = 3 ] && [ "$MODEL" = builtin ]; then
+          if [ "$RC" = 4 ] && [ "$MODEL" = builtin ]; then
             echo "REHEARSAL: every step passed on the builtin server; this is a smoke run, not a qualifying result" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi

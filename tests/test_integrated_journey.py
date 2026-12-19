@@ -77,7 +77,8 @@ def test_the_month_end_correction_is_a_team_template_one_desktop_step_and_its_ow
     assert {"team-people", "correction-launcher-refused", "correction-same-person-refused", "correction-unmapped-refused",
             "correction-refuse", "correction-approve", "correction-repeat"} <= set(ids)
     assert g["require_equals"] == {"schema": journey.SCHEMA, "platform": team_journey.PLATFORM, "verdict": "PASS", "qualifying": True,
-                                   "suite.bootstrap": "deploy/apps/suite.sh up", "suite.given_manifest": False, "suite.given_command": False}
+                                   "suite.bootstrap": "deploy/apps/suite.sh up", "suite.given_manifest": False, "suite.given_command": False,
+                                   "projects_image.is_compose_pin": True}
     assert g["scope"] == "qualification" and g["class"] == "real-service" and g["file"] == "journey.json" and "binds" not in g
     assert g["bind_sha256"] == "projects_image_sha256" and "projects_image" in g["require_keys"]
     assert team_journey.TEMPLATE["id"] == "month-end-payment-correction"
@@ -293,6 +294,23 @@ def _team(tmp_path, **kw):
     t = team_journey.TeamJourney(a)
     t.out.mkdir(parents=True)
     return t
+
+
+_SOCKETS: list = []
+
+
+def _socket_path() -> str:
+    """A listening unix socket on this machine, under a short path (a socket path is limited to about 100 bytes)."""
+    import socket as _s
+    import tempfile
+    import atexit
+    d = tempfile.mkdtemp(prefix="isj", dir="/tmp")
+    atexit.register(shutil.rmtree, d, True)
+    path = os.path.join(d, "e.sock")
+    srv = _s.socket(_s.AF_UNIX, _s.SOCK_STREAM)
+    srv.bind(path)
+    _SOCKETS.append((srv, d))
+    return path
 
 
 def _fake_bin(tmp_path, body: str) -> Path:
@@ -533,7 +551,7 @@ def test_a_run_on_a_suite_it_did_not_start_through_the_public_bootstrap_is_never
         s["status"] = "pass"
     j.write()
     doc = json.loads((j.out / "journey.json").read_text())
-    assert doc["verdict"] == "REHEARSAL" and doc["qualifying"] is False and journey.exit_code(doc["verdict"]) == 3
+    assert doc["verdict"] == "REHEARSAL" and doc["qualifying"] is False and journey.exit_code(doc["verdict"]) == 4
     gate = GATES["integrated-journey-macos-dmg"]
     rows = gr.judge_gate(gate, j.out / "journey.json", gate["variant"])
     assert {"verdict", "qualifying", "suite.given_manifest", "suite.bootstrap"} <= {r["check"] for r in rows}
@@ -552,6 +570,7 @@ def test_a_checkout_that_is_not_its_commit_cannot_qualify(tmp_path, monkeypatch)
     monkeypatch.setenv("JOURNEY_REPO_COMMIT", "a" * 40)
     monkeypatch.setenv("JOURNEY_REPO_DIRTY", "0")
     assert journey.repo_identity(tmp_path) == {"repo_commit": "a" * 40, "repo_dirty": False, "repo_commit_from": "JOURNEY_REPO_COMMIT (an archive of that commit)"}
+    monkeypatch.setattr(journey, "HARNESS_ROOT", tmp_path)       # the harness runs from the same copy (as in the Linux VM)
     j = _journey(tmp_path / "j", repo=tmp_path)
     assert j.doc["qualifying"] is True
     monkeypatch.setenv("JOURNEY_REPO_DIRTY", "1")
@@ -663,20 +682,23 @@ def test_the_store_copy_that_runs_is_the_given_app_with_only_the_listed_changes(
     a = _macho(code, b"S" * 32, 48)
     assert platforms.macho_digest_without_signature_bytes(a) == platforms.macho_digest_without_signature_bytes(_macho(code, b"T" * 80, 96))
     assert platforms.macho_digest_without_signature_bytes(a) != platforms.macho_digest_without_signature_bytes(_macho(b"\x91" + code[1:], b"S" * 32, 48))
+    host = tmp_path / "sandbox-check-host"
+    host.write_bytes(_macho(b"\x77" * 32, b"H" * 16, 16))                                       # the host this run compiled
+    bid = platforms.new_store_bundle_id()
     given = _app(tmp_path / "given", "io.redevops.agentic-apps.r0prime.mas", b"launcher", a)
-    ran = _app(tmp_path / "ran", platforms.new_store_bundle_id(), b"sandbox check host", _macho(code, b"T" * 80, 96))
+    ran = _app(tmp_path / "ran", bid, _macho(b"\x77" * 32, b"I" * 40, 40), _macho(code, b"T" * 80, 96))
     (ran / "Contents" / "_CodeSignature").mkdir()
     (ran / "Contents" / "_CodeSignature" / "CodeResources").write_text("adhoc")
-    r = platforms.compare_store_copy(given, ran)
+    r = platforms.compare_store_copy(given, ran, bundle_id=bid, host=host)
     assert not (r["unexplained"] or r["missing"] or r["extra"]), r
     assert r["changed"] == {"Contents/Info.plist": "info-plist", "Contents/MacOS/rails-apps": "main-executable",
                             "Contents/MacOS/redevops-sidecar": "re-signed", "Contents/_CodeSignature/CodeResources": "signature"}
     (ran / "Contents" / "Resources" / "notes.txt").write_text("changed")                         # any other change is unexplained
     (ran / "Contents" / "MacOS" / "redevops-sidecar").write_bytes(_macho(b"\x91" + code[1:], b"T" * 80, 96))
-    r = platforms.compare_store_copy(given, ran)
+    r = platforms.compare_store_copy(given, ran, bundle_id=bid, host=host)
     assert r["unexplained"] == ["Contents/MacOS/redevops-sidecar", "Contents/Resources/notes.txt"]
-    other = _app(tmp_path / "other", platforms.new_store_bundle_id(), b"sandbox check host", a, extra={"LSMinimumSystemVersion": "99"})
-    assert "Contents/Info.plist" in platforms.compare_store_copy(given, other)["unexplained"]  # a plist key other than the bundle id
+    other = _app(tmp_path / "other", bid, b"sandbox check host", a, extra={"LSMinimumSystemVersion": "99"})
+    assert "Contents/Info.plist" in platforms.compare_store_copy(given, other, bundle_id=bid, host=host)["unexplained"]  # another key
 
 
 def test_the_store_build_is_the_one_its_app_digest_file_names(tmp_path):
@@ -824,15 +846,16 @@ def test_the_suite_runs_docker_with_a_scratch_config_and_no_credential_helper(tm
     plugin.parent.mkdir()
     plugin.write_text("#!/bin/sh\n")
     plugin.chmod(0o755)
+    sock = _socket_path()
     bin_ = _fake_bin(tmp_path, f'''case "$1" in
-  context) echo unix:///tmp/example-engine.sock ;;
+  context) echo unix://{sock} ;;
   info) echo {plugin} ;;
-  compose) [ -n "$DOCKER_CONFIG" ] && [ -L "$DOCKER_CONFIG/cli-plugins/docker-compose" ] && [ "$DOCKER_HOST" = unix:///tmp/example-engine.sock ] || exit 1 ;;
+  compose) [ -n "$DOCKER_CONFIG" ] && [ -L "$DOCKER_CONFIG/cli-plugins/docker-compose" ] && [ "$DOCKER_HOST" = unix://{sock} ] || exit 1 ;;
 esac
 ''')
     env = suite.scratch_docker_env({"PATH": f"{bin_}:/usr/bin:/bin", "HOME": str(tmp_path)}, tmp_path / "private")
     cfg = json.loads((Path(env["DOCKER_CONFIG"]) / "config.json").read_text())
-    assert cfg == {"auths": {}} and "credsStore" not in cfg and env["DOCKER_HOST"] == "unix:///tmp/example-engine.sock"
+    assert cfg == {"auths": {}} and "credsStore" not in cfg and env["DOCKER_HOST"] == f"unix://{sock}"
     assert Path(env["DOCKER_CONFIG"]).parent == tmp_path / "private"
     with pytest.raises(suite.SuiteError):                       # compose that does not run with it is a failure, not a quiet fallback
         suite.scratch_docker_env({"PATH": f"{_fake_bin(tmp_path / 'z', 'exit 1')}:/usr/bin:/bin"}, tmp_path / "private2")
@@ -852,3 +875,326 @@ def test_the_suites_keys_are_kept_outside_the_evidence(tmp_path):
     (priv / "agent-connect.json").write_text("{}")
     assert not str(priv.resolve()).startswith(str(j.out.resolve()))
     assert j.run_step("cleanup", j.s_cleanup) and not priv.exists()
+
+
+
+# ── the delta review of e5753f83 (D1-D11) ─────────────────────────────────────────────────────────────────────────────────────────
+
+def _mas_bundle():
+    spec = importlib.util.spec_from_file_location("mas_bundle_ij", REPO / "packaging" / "macos" / "mas_bundle.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _helper(plist: bytes, code: bytes, signature: bytes) -> bytes:
+    """A 64-bit Mach-O helper: __TEXT with an __info_plist section (the embedded Info.plist), __LINKEDIT, LC_CODE_SIGNATURE."""
+    n = 152 + 72 + 16
+    sect = 32 + n + len(code)
+    sig = sect + len(plist)
+    text = (struct.pack("<II16sQQQQiiII", 0x19, 152, b"__TEXT", 0, 0, 0, 0, 5, 5, 1, 0)
+            + struct.pack("<16s16sQQIIIIIIII", b"__info_plist", b"__TEXT", 0, len(plist), sect, 0, 0, 0, 0, 0, 0, 0))
+    le = struct.pack("<II16sQQQQiiII", 0x19, 72, b"__LINKEDIT", 0, len(signature), sig, len(signature), 1, 1, 0, 0)
+    cs = struct.pack("<IIII", 0x1D, 16, sig, len(signature))
+    return struct.pack("<IiiIIIII", 0xFEEDFACF, 0x100000C, 0, 2, 3, n, 0, 0) + text + le + cs + code + plist + signature
+
+
+def _store_pair(tmp_path, bid):
+    """A given Store app (with its MCP helper) and a correct copy of it under ``bid``, with the host this run compiled."""
+    mb = _mas_bundle()
+    code = b"\x90" * 64
+    host = tmp_path / "sandbox-check-host"
+    host.write_bytes(_macho(b"\x77" * 32, b"H" * 16, 16))
+    given = _app(tmp_path / "given", "io.redevops.agentic-apps.r0prime.mas", b"launcher", _macho(code, b"S" * 32, 32))
+    (given / "Contents" / "MacOS" / "rails-mcp").write_bytes(_helper(mb.helper_info_plist("io.redevops.agentic-apps.r0prime.mas"), b"\x92" * 48, b"S" * 16))
+    ran = _app(tmp_path / "ran", bid, _macho(b"\x77" * 32, b"I" * 40, 40), _macho(code, b"T" * 80, 80))
+    (ran / "Contents" / "MacOS" / "rails-mcp").write_bytes(_helper(mb.helper_info_plist(bid), b"\x92" * 48, b"T" * 40))
+    (ran / "Contents" / "_CodeSignature").mkdir()
+    (ran / "Contents" / "_CodeSignature" / "CodeResources").write_text("adhoc")
+    return mb, host, given, ran
+
+
+def _cmp(given, ran, bid, host, mb):
+    return platforms.compare_store_copy(given, ran, bundle_id=bid, host=host, set_helper_id=mb.set_helper_bundle_id)
+
+
+def test_delta_d1_the_mcp_helper_may_differ_only_by_its_embedded_bundle_id(tmp_path):
+    """Probe N2c: the helper's code replaced wholesale was explained as "mcp-helper"; agent-mcp runs exactly that binary."""
+    bid = platforms.new_store_bundle_id()
+    mb, host, given, ran = _store_pair(tmp_path, bid)
+    r = _cmp(given, ran, bid, host, mb)
+    assert not (r["unexplained"] or r["missing"] or r["extra"]), r
+    assert r["changed"]["Contents/MacOS/rails-mcp"] == "mcp-helper"
+    helper = ran / "Contents" / "MacOS" / "rails-mcp"
+    helper.write_bytes(_helper(mb.helper_info_plist(bid), b"\xcc" * 48, b"T" * 40))                 # other code, same embedded id
+    assert "Contents/MacOS/rails-mcp" in _cmp(given, ran, bid, host, mb)["unexplained"]
+    helper.write_bytes(_helper(mb.helper_info_plist(platforms.new_store_bundle_id()), b"\x92" * 48, b"T" * 40))  # another id
+    assert "Contents/MacOS/rails-mcp" in _cmp(given, ran, bid, host, mb)["unexplained"]
+    helper.write_bytes(_helper(mb.helper_info_plist(bid), b"\x92" * 48, b"T" * 40))
+    assert "Contents/MacOS/rails-mcp" in platforms.compare_store_copy(given, ran, bundle_id=bid, host=host)["unexplained"]  # no way to rebuild it
+
+
+def test_delta_d2_signature_files_only_where_codesign_writes_them(tmp_path):
+    """Probe N2e: any file under any _CodeSignature/ folder was accepted."""
+    bid = platforms.new_store_bundle_id()
+    mb, host, given, ran = _store_pair(tmp_path, bid)
+    (ran / "Contents" / "Resources" / "_CodeSignature").mkdir()
+    (ran / "Contents" / "Resources" / "_CodeSignature" / "evil.py").write_text("import os\n")
+    (ran / "Contents" / "_CodeSignature" / "evil.py").write_text("import os\n")
+    r = _cmp(given, ran, bid, host, mb)
+    assert {"Contents/Resources/_CodeSignature/evil.py", "Contents/_CodeSignature/evil.py"} <= set(r["extra"]), r["extra"]
+    fw = "Contents/Frameworks/Example.framework/Versions/A"
+    (given / fw / "Resources").mkdir(parents=True)
+    (given / fw / "Resources" / "Info.plist").write_text("x")
+    (ran / fw / "Resources").mkdir(parents=True)
+    (ran / fw / "Resources" / "Info.plist").write_text("x")
+    (ran / fw / "_CodeSignature").mkdir()
+    (ran / fw / "_CodeSignature" / "CodeResources").write_text("adhoc")                       # a nested bundle the given app has
+    r = _cmp(given, ran, bid, host, mb)
+    assert r["changed"][f"{fw}/_CodeSignature/CodeResources"] == "signature" and f"{fw}/_CodeSignature/CodeResources" not in r["extra"]
+
+
+def test_delta_d3_the_main_executable_is_the_host_this_run_compiled(tmp_path):
+    """Probe N2g: the main executable could be any bytes."""
+    bid = platforms.new_store_bundle_id()
+    mb, host, given, ran = _store_pair(tmp_path, bid)
+    main = ran / "Contents" / "MacOS" / "rails-apps"
+    main.write_bytes(b"anything at all")
+    assert "Contents/MacOS/rails-apps" in _cmp(given, ran, bid, host, mb)["unexplained"]
+    main.write_bytes(_macho(b"\x78" * 32, b"I" * 40, 40))                                        # another program, re-signed
+    assert "Contents/MacOS/rails-apps" in _cmp(given, ran, bid, host, mb)["unexplained"]
+    main.write_bytes(_macho(b"\x77" * 32, b"I" * 40, 40))
+    assert "Contents/MacOS/rails-apps" not in _cmp(given, ran, bid, host, mb)["unexplained"]
+    assert "Contents/MacOS/rails-apps" in platforms.compare_store_copy(given, ran, bundle_id=bid, set_helper_id=mb.set_helper_bundle_id)["unexplained"]
+
+
+def test_delta_d4_nothing_after_the_signature_and_no_mode_change(tmp_path):
+    """Probes N2f and N2h: bytes appended after the code signature, and a setuid bit, were accepted."""
+    bid = platforms.new_store_bundle_id()
+    mb, host, given, ran = _store_pair(tmp_path, bid)
+    side = ran / "Contents" / "MacOS" / "redevops-sidecar"
+    good = side.read_bytes()
+    side.write_bytes(good + b"\xcc" * 64)
+    assert "Contents/MacOS/redevops-sidecar" in _cmp(given, ran, bid, host, mb)["unexplained"]
+    side.write_bytes(good + b"\0" * 64)                                                         # zero padding is what codesign leaves
+    assert "Contents/MacOS/redevops-sidecar" not in _cmp(given, ran, bid, host, mb)["unexplained"]
+    notes = ran / "Contents" / "Resources" / "notes.txt"
+    os.chmod(notes, 0o4755)
+    assert "Contents/Resources/notes.txt" in _cmp(given, ran, bid, host, mb)["unexplained"]
+    os.chmod(notes, 0o600)
+    os.chmod(given / "Contents" / "Resources" / "notes.txt", 0o644)
+    r = _cmp(given, ran, bid, host, mb)
+    assert "Contents/Resources/notes.txt" in r["unexplained"] and r["modes"]["Contents/Resources/notes.txt"] == {"given": "0o644", "ran": "0o600"}
+
+
+class _TeamOnlyUI:
+    """The UI of a desktop build on which the team-only template has a card without a Run button; the API answers are set per test."""
+
+    def __init__(self, preview, launch):
+        self.answers, self.sent = {"preview": preview, "runs": launch}, []
+        ui = self
+
+        class _Runs:
+            def count(self):
+                return 0
+
+        class _Card:
+            first = None
+
+            def inner_text(self):
+                return "Needs a second approver \u2014 available on team deployments"
+
+            def get_by_role(self, *a, **k):
+                return _Runs()
+
+        _Card.first = _Card()
+
+        class _Page:
+            def locator(self, sel):
+                return _Card()
+
+        self.page = _Page()
+        self._ui = ui
+
+    def api(self, method, route, body=None):
+        if route == "/api/workflows/templates":
+            return {"status": 200, "json": {"templates": [{"id": "month-end-payment-correction", "availability": "team_only"}]}}
+        if route.endswith("/preview"):
+            return self.answers["preview"]
+        if route == "/api/workflows/runs":
+            self.sent.append(body)
+            return self.answers["runs"]
+        return {"status": 404, "json": None}
+
+    def go(self, where):
+        pass
+
+    def _visible(self, loc, ms):
+        return True
+
+    def shot(self, name):
+        return "screens/team-only.png"
+
+
+def _refusal(status, code, words):
+    return {"status": status, "json": {"detail": {"error": code, "detail": words}}}
+
+
+def test_delta_d5_the_team_only_step_needs_the_servers_own_team_only_refusal(tmp_path):
+    """The desktop team-only step took any refusal of 400 or more of a launch sent with an all-zero digest: a digest mismatch, a 404
+    or a 400 counted as "the API refuses a launch"."""
+    from agentic_os.workflows import routes as wf_routes, runner as wf_runner
+    assert journey.TEAM_ONLY_TITLE == wf_runner.TEAM_ONLY_TITLE and wf_routes._STATUS[journey.TEAM_ONLY_CODE] == journey.TEAM_ONLY_STATUS
+    tpl = next(t for t in journey.TEMPLATES if t.get("scope") == "team")
+    team_only = _refusal(403, "refused", f"{wf_runner.TEAM_ONLY_TITLE}. {wf_runner.TEAM_ONLY_WHY}")
+    conflict = _refusal(409, "conflict", "what this workflow would do changed since it was shown: preview it again")
+    cases = [
+        ("team-only preview, digest-mismatch launch", team_only, conflict, False),
+        ("not-found preview and launch", {"status": 404, "json": None}, {"status": 422, "json": None}, False),
+        ("another refusal", _refusal(403, "refused", "deciding needs an approver credential"), _refusal(403, "refused", "no"), False),
+        ("a preview with a plan", {"status": 200, "json": {"digest": "d" * 64, "can_launch": False}}, team_only, False),
+        ("a preview with a plan and no digest", {"status": 200, "json": {"can_launch": False}}, team_only, False),
+        ("the server's own team-only refusal of both", team_only, team_only, True),
+    ]
+    for name, pv, ln, ok in cases:
+        j = _journey(tmp_path / name.replace(" ", "-"))
+        ui = _TeamOnlyUI(pv, ln)
+        j.ctx.update(ui=ui, manifest=SEED)
+        j.steps["first-start"]["status"] = "pass"
+        assert j.run_step(f"{tpl['id']}-team-only", lambda: j.s_tpl_team_only(tpl)) is ok, (name, j.steps[f"{tpl['id']}-team-only"]["detail"])
+        if name == "a preview with a plan":
+            assert ui.sent and ui.sent[0]["digest"] == "d" * 64, j.steps[f"{tpl['id']}-team-only"]   # a plan's real digest, never a made-up one
+
+
+def test_delta_d6_the_team_run_qualifies_only_on_the_projects_image_compose_pins(tmp_path):
+    pin = team_journey.compose_pin(REPO)
+    assert re.fullmatch(r"ghcr\.io/redevops-io/redevops-projects@sha256:[0-9a-f]{64}", pin)
+    for name, digests, pinned in (("pinned", [pin], True), ("other", ["ghcr.io/redevops-io/redevops-projects@sha256:" + "e" * 64], False),
+                                  ("local", [], False)):
+        bin_ = _fake_bin(tmp_path / name, f"""case "$1 $2" in
+  "ps -q") echo c0ffee ;;
+  "inspect --format") printf 'sha256:{"ab" * 32}\\tlocal/projects:dev\\n' ;;
+  "image inspect") echo '{json.dumps(digests)}' ;;
+esac
+""")
+        t = _team(tmp_path / name, projects_image="local/projects:dev")
+        t.ctx["suite"] = argparse.Namespace(project="isuite-ft-0badc0de", env={"PATH": f"{bin_}:/usr/bin:/bin"})
+        t._bind_image()
+        img = t.doc["projects_image"]
+        assert img["compose_pin"] == pin and img["is_compose_pin"] is pinned, (name, img)
+        assert any("compose.yml pins" in w for w in t.doc["non_qualifying"]) is (not pinned), t.doc["non_qualifying"]
+
+
+def test_delta_d8_the_suite_goes_only_to_a_local_engine(tmp_path):
+    for host in ("ssh://user@example.invalid", "tcp://192.0.2.10:2375", "unix:///nonexistent/docker.sock"):
+        with pytest.raises(suite.SuiteError):
+            suite.scratch_docker_env({"PATH": "/usr/bin:/bin", "DOCKER_HOST": host}, tmp_path / "p")
+    bin_ = _fake_bin(tmp_path / "ctx", 'case "$1" in context) exit 1 ;; esac\n')     # a context that cannot be read is no default
+    with pytest.raises(suite.SuiteError):
+        suite.scratch_docker_env({"PATH": f"{bin_}:/usr/bin:/bin"}, tmp_path / "p2")
+    remote = _fake_bin(tmp_path / "remote", 'case "$1" in context) echo ssh://build@example.invalid ;; esac\n')
+    with pytest.raises(suite.SuiteError):
+        suite.scratch_docker_env({"PATH": f"{remote}:/usr/bin:/bin", "DOCKER_CONTEXT": "remote"}, tmp_path / "p3")
+    sock = _socket_path()
+    ok = _fake_bin(tmp_path / "ok", f'case "$1" in context) echo unix://{sock} ;; compose) [ -z "$DOCKER_CONTEXT" ] || exit 1 ;; esac\n')
+    env = suite.scratch_docker_env({"PATH": f"{ok}:/usr/bin:/bin", "DOCKER_CONTEXT": "desktop-linux"}, tmp_path / "p4")
+    assert env["DOCKER_HOST"] == f"unix://{sock}" and "DOCKER_CONTEXT" not in env
+
+
+def _git_repo(root: Path, files: dict) -> Path:
+    import subprocess
+    root.mkdir(parents=True)
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    g = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+    subprocess.run(g[:3] + ["init", "-q"], check=True)
+    subprocess.run(g + ["add", "-A"], check=True)
+    subprocess.run(g + ["commit", "-q", "-m", "x"], check=True)
+    return root
+
+
+def test_delta_d9_untracked_files_and_the_harness_checkout_count(tmp_path, monkeypatch):
+    monkeypatch.delenv("JOURNEY_REPO_COMMIT", raising=False)
+    repo = _git_repo(tmp_path / "repo", {"a.txt": "a", ".gitignore": "ignored/\n"})
+    monkeypatch.setattr(journey, "HARNESS_ROOT", repo)
+    assert _journey(tmp_path / "j1", repo=repo).doc["qualifying"] is True
+    (repo / "ignored").mkdir()
+    (repo / "ignored" / "keys.env").write_text("x")                                           # ignored: not part of the checkout
+    assert _journey(tmp_path / "j2", repo=repo).doc["qualifying"] is True
+    (repo / "shadow.py").write_text("x")                                                      # untracked: the checkout is not its commit
+    assert journey.repo_identity(repo)["repo_dirty"] is True
+    assert _journey(tmp_path / "j3", repo=repo).doc["qualifying"] is False
+    (repo / "shadow.py").unlink()
+    j = _journey(repo / "out-inside", repo=repo)                                               # the run's own --out inside the checkout
+    assert j.doc["qualifying"] is True, j.doc["non_qualifying"]
+    harness = _git_repo(tmp_path / "harness", {"b.txt": "b"})
+    monkeypatch.setattr(journey, "HARNESS_ROOT", harness)                                     # a harness from another commit
+    assert any("harness ran from commit" in w for w in _journey(tmp_path / "j4", repo=repo).doc["non_qualifying"])
+    (harness / "b.txt").write_text("changed")                                                 # a changed harness
+    assert any("harness's own checkout" in w for w in _journey(tmp_path / "j5", repo=repo).doc["non_qualifying"])
+
+
+def test_delta_d9_the_lima_overlay_copies_only_tracked_files(tmp_path):
+    import subprocess
+    repo = _git_repo(tmp_path / "repo", {"packaging/acceptance/integrated_journey/journey.py": "x", "deploy/apps/compose.yml": "x",
+                                         ".gitignore": "deploy/apps/.suite/\n", "README": "x"})
+    (repo / "deploy" / "apps" / ".suite").mkdir()
+    (repo / "deploy" / "apps" / ".suite" / "keys.env").write_text("SECRET=example\n")
+    (repo / "deploy" / "apps" / "untracked.txt").write_text("x")
+    (repo / "packaging" / "acceptance" / "integrated_journey" / "journey.py").write_text("changed")
+    script = IJ / "checkout_state.sh"
+    run = lambda *a: subprocess.run(["bash", str(script), *a], capture_output=True, timeout=60)  # noqa: E731
+    listed = run("overlay", str(repo))
+    assert listed.returncode == 0
+    assert sorted(listed.stdout.decode().split("\0")[:-1]) == ["deploy/apps/compose.yml", "packaging/acceptance/integrated_journey/journey.py"]
+    assert run("dirty", str(repo)).stdout.strip() == b"1"
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "--", "."], check=True)
+    assert run("dirty", str(repo)).stdout.strip() == b"1"                                     # the untracked file still counts
+    (repo / "deploy" / "apps" / "untracked.txt").unlink()
+    assert run("dirty", str(repo)).stdout.strip() == b"0"                                     # the ignored keys file does not
+    (repo / "deploy" / "apps" / "keys.env").write_text("x")
+    subprocess.run(["git", "-C", str(repo), "add", "deploy/apps/keys.env"], check=True)
+    assert run("overlay", str(repo)).returncode != 0                                          # a tracked keys file is refused outright
+    lima = (IJ / "run_linux_lima.sh").read_text()
+    assert "checkout_state.sh\" overlay" in lima and "-cf \"$STAGE/overlay.tar\" packaging/acceptance/integrated_journey deploy/apps" not in lima
+
+
+def test_delta_d10_an_earlier_runs_scratch_containers_are_removed_and_nothing_else(tmp_path, monkeypatch):
+    import subprocess
+    import tempfile
+    monkeypatch.setattr(platforms, "account_home", lambda: tmp_path)
+    root = tmp_path / "Library" / "Containers"
+    names = [platforms.STORE_BUNDLE_PREFIX + "0badc0de", platforms.STORE_BUNDLE_PREFIX + "0badc0de.rails-mcp",
+             "io.redevops.agentic-apps.r0prime.mas", "io.redevops.agentic-apps", platforms.STORE_BUNDLE_PREFIX + "xyz",
+             "io.redevops.sandboxspike.uicheck", platforms.STORE_BUNDLE_PREFIX + "0badc0de0"]
+    for n in names:
+        (root / n / "Data").mkdir(parents=True)
+    assert platforms.sweep_scratch_containers() == {"removed": sorted(names[:2]), "left": []}
+    assert sorted(p.name for p in root.iterdir()) == sorted(names[2:])
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(platforms, "_STORE_LOCK", [])
+    platforms.store_run_lock()
+    try:
+        other = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import platforms\n"
+                                "try:\n    platforms.store_run_lock()\nexcept platforms.PlatformError:\n    sys.exit(7)", str(IJ)],
+                               env={"PATH": "/usr/bin:/bin", "TMPDIR": str(tmp_path)}, timeout=60)
+        assert other.returncode == 7                                                           # a second Store run waits its turn
+    finally:
+        for f in platforms._STORE_LOCK:
+            f.close()
+
+
+def test_delta_d11_a_rehearsal_has_its_own_exit_code_and_never_reads_as_pass(tmp_path):
+    status = _load("status")
+    assert journey.exit_code("REHEARSAL") == 4 and journey.exit_code("PASS") == 0 and journey.exit_code("FAIL") == 1
+    assert "3: qualified only with the listed exceptions" in gr.__doc__ and journey.exit_code("REHEARSAL") not in (0, 1, 2, 3)
+    j = _journey(tmp_path)
+    j.non_qualifying("a development run")
+    for st in j.steps.values():
+        st["status"] = "pass"
+    j.write()
+    doc = json.loads((j.out / "journey.json").read_text())
+    table = status.table([doc])
+    assert doc["verdict"] == "REHEARSAL" and "rehearsal pass" in table and "REHEARSAL, not qualifying" in table
+    assert not re.search(r"\| PASS( \||$)", table), table

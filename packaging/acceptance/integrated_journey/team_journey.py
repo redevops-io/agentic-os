@@ -103,6 +103,18 @@ def step_table() -> List[Dict[str, Any]]:
     ]
 
 
+def compose_pin(repo: Path) -> str:
+    """The Projects image deploy/apps/compose.yml pins (<repository>@sha256:<64 hex>), or "" when it pins none by digest."""
+    try:
+        text = (repo / "deploy" / "apps" / "compose.yml").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    m = re.search(r"^  projects:[ \t]*\n((?:(?:    .*|[ \t]*|#.*)\n)*)", text, re.M)
+    im = re.search(r"^    image:[ \t]*(\S+)", m.group(1), re.M) if m else None
+    ref = im.group(1) if im else ""
+    return ref if re.fullmatch(r"[a-z0-9./_-]+@sha256:[0-9a-f]{64}", ref) else ""
+
+
 class TeamJourney(journey.Journey):
     def __init__(self, a: argparse.Namespace):  # noqa: D107 - the bookkeeping of journey.Journey, with this gate's steps
         self.a = a
@@ -114,7 +126,7 @@ class TeamJourney(journey.Journey):
         self.t0 = time.time()
         self._private: Optional[Path] = None
         self.doc = {"schema": journey.SCHEMA, "platform": PLATFORM, "variant": "team (Projects image + suite)",
-                    "host": f"{os.uname().sysname} {os.uname().machine}", **journey.repo_identity(self.repo),
+                    "host": f"{os.uname().sysname} {os.uname().machine}", **journey.checkout_identity(self.repo, self.out),
                     "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "template": KID, "suite": {}, "notes": [],
                     "qualifying": True, "non_qualifying": []}
         self._judge_checkout()
@@ -283,7 +295,11 @@ class TeamJourney(journey.Journey):
             digests = sorted(json.loads(d.stdout or "null") or []) if d.returncode == 0 else []
         except ValueError:
             digests = []
-        img = {"ref": ref, "id": image_id, "repo_digests": digests}
+        pin = compose_pin(self.repo)
+        img = {"ref": ref, "id": image_id, "repo_digests": digests, "compose_pin": pin, "is_compose_pin": bool(pin) and pin in digests}
+        if not img["is_compose_pin"]:
+            self.non_qualifying(f"the Projects image that ran ({ref or image_id[:19]}) is not the one deploy/apps/compose.yml pins by digest "
+                                f"({pin or 'no pin found'})")
         known = self.doc.get("projects_image")
         if known and known.get("id") != image_id:
             raise StepFailed(f"Projects restarted on another image ({image_id[:19]}) than the one this run named ({known['id'][:19]})")
@@ -529,7 +545,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--repo", type=Path, default=None, help="the checkout whose deploy/apps is the suite (default: this one)")
     ap.add_argument("--suite-build", action="store_true", help="build the suite images from the checkout (until they are published)")
     ap.add_argument("--suite-timeout", type=int, default=3600)
-    ap.add_argument("--projects-image", default="", help="the Projects image to run (default: the one the suite's compose pins)")
+    X
     ap.add_argument("--keep-suite", action="store_true", help="development only: leave the suite project (and the private folder with its keys); cleanup then fails")
     a = ap.parse_args(argv)
     a.only = []

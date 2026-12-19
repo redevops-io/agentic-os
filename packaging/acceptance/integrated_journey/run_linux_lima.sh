@@ -5,9 +5,10 @@
 #                                                             [--model host-mlx|builtin] [--keep-vm] [-- <journey.py args>]
 #
 # What it does: starts the VM (an existing one by --vm, default "isuite-f", created from Lima's ubuntu-24.04 template when missing),
-# copies THIS checkout (git archive of HEAD plus the working tree's packaging/acceptance/integrated_journey and deploy/apps) and the
-# installer into it, with the commit and whether the checkout's tracked files differ from it (JOURNEY_REPO_COMMIT, JOURNEY_REPO_DIRTY:
-# the archive is not a git checkout, and a run from changed files cannot qualify), prepares Docker, Python and Playwright's Chromium there, and runs journey.py --platform linux-deb (or linux-snap)
+# copies THIS checkout (git archive of HEAD; only when the checkout is not its commit, also the working tree's TRACKED files under
+# packaging/acceptance/integrated_journey and deploy/apps, never an ignored or untracked one: checkout_state.sh) and the installer
+# into it, with the commit and whether the checkout differs from it, a tracked change or an untracked file (JOURNEY_REPO_COMMIT,
+# JOURNEY_REPO_DIRTY: the archive is not a git checkout, and a run from changed files cannot qualify), prepares Docker, Python and Playwright's Chromium there, and runs journey.py --platform linux-deb (or linux-snap)
 # inside the VM. The model: by default (host-mlx) the small model already on this Mac is served by model_server.py on the Mac's
 # loopback and forwarded into the VM's loopback over the VM's own ssh (-R), so the app in the VM talks to 127.0.0.1 only; --model
 # builtin uses the minimal server inside the VM instead (journey.json says which). The evidence is copied back to --out.
@@ -46,9 +47,14 @@ STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"; [ -n "${MPID:-}" ] && kill "$MPID" 2>/dev/null; [ -n "${TPID:-}" ] && kill "$TPID" 2>/dev/null; [ "$KEEP" = 1 ] || limactl stop "$VM" >/dev/null 2>&1 || true' EXIT
 git -C "$REPO" archive --format=tar HEAD > "$STAGE/repo.tar"
 COMMIT="$(git -C "$REPO" rev-parse HEAD)"
-if [ -n "$(git -C "$REPO" status --porcelain --untracked-files=no -- . ':!uv.lock')" ]; then DIRTY=1; else DIRTY=0; fi
-COPYFILE_DISABLE=1 tar --no-xattrs -C "$REPO" -cf "$STAGE/overlay.tar" packaging/acceptance/integrated_journey deploy/apps 2>/dev/null \
-  || COPYFILE_DISABLE=1 tar -C "$REPO" -cf "$STAGE/overlay.tar" packaging/acceptance/integrated_journey deploy/apps
+DIRTY="$(bash "$HERE/checkout_state.sh" dirty "$REPO")"
+bash "$HERE/checkout_state.sh" overlay "$REPO" > "$STAGE/overlay.list"     # fails (and so does this script) on a state folder or keys file
+if [ "$DIRTY" = 1 ]; then                                  # a clean checkout is exactly the archive: nothing else goes into the VM
+  COPYFILE_DISABLE=1 tar --no-xattrs -C "$REPO" --null -T "$STAGE/overlay.list" -cf "$STAGE/overlay.tar" 2>/dev/null \
+    || COPYFILE_DISABLE=1 tar -C "$REPO" --null -T "$STAGE/overlay.list" -cf "$STAGE/overlay.tar"
+else
+  tar -cf "$STAGE/overlay.tar" -T /dev/null
+fi
 SH bash -c 'rm -rf ~/isj && mkdir -p ~/isj/repo ~/isj/pkg'
 limactl copy "$STAGE/repo.tar" "$VM:isj/repo.tar"
 limactl copy "$STAGE/overlay.tar" "$VM:isj/overlay.tar"

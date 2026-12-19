@@ -39,7 +39,7 @@ Options considered:
 
 ## The owner's commands
 
-1. Make the record (anyone; it only reads evidence): `python3 -I packaging/acceptance/gate_retention.py --scope presign --evidence EVIDENCE --manual MANUAL --artifacts frozen.json --repo . --candidate-commit COMMIT --candidate-tree TREE [--windows-inner inner.json] --record-out presign-record.json`. It refuses unless the report is plain QUALIFIED.
+1. Make the record (anyone; it only reads evidence): `python3 -I packaging/acceptance/gate_retention.py --scope presign --evidence EVIDENCE --manual MANUAL --artifacts frozen.json --journey-artifacts journey-snap.json --repo . --candidate-commit COMMIT --candidate-tree TREE [--windows-inner inner.json] --record-out presign-record.json`. It refuses unless the report is plain QUALIFIED. `journey-snap.json` is `{"linux-arm64 (snap)": "<sha256>"}`, the candidate snap the integrated journey ran on (it is not one of the candidate variants).
 2. Review it, then sign it (this is the owner's step; the release key stays in the owner's ssh-agent):
    `ssh-add <release private key>` (the passphrase is asked there), then `packaging/signing/presign/sign_presign_record.sh --record presign-record.json`.
    The script prints what the record says (commit, tree, verdict, the seven installer hashes, the gates and classes, the black-box digests), asks the owner to TYPE the record's sha256, checks that the agent holds the release key, signs once in namespace `redevops-presign@v1`, and verifies the signature exactly as a signing step will. It signs nothing else and commits nothing.

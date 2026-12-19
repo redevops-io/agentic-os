@@ -128,10 +128,13 @@ frozen candidate. The Store build is not submitted until the journey has passed 
 before it signs and uploads. The journey runs a sandboxed copy of that app under a scratch bundle id. Every file of the copy is
 compared with the assembled app, and the copy may differ only in these ways:
 
-- the main executable is replaced by the sandbox check host, so the launcher window itself is not driven on the Store build;
-- `Info.plist` has the scratch bundle id;
-- the MCP helper embeds the scratch bundle id;
-- the code signatures are ad hoc.
+- the main executable is the sandbox check host that run compiled, so the launcher window itself is not driven on the Store build;
+- `Info.plist` has the scratch bundle id, and no other key differs;
+- the MCP helper is the given helper with only its embedded bundle id set to the scratch id;
+- the code signatures are ad hoc: `CodeResources` only in the signature folders codesign writes. Every other Mach-O file is the
+  same once its signature is taken out, with nothing after it.
+
+The Mach-O comparisons are made with the code signature taken out. Every file keeps its mode, and no file may be setuid or setgid.
 
 The journey goes from the installer to cross-app work:
 
@@ -142,7 +145,7 @@ The journey goes from the installer to cross-app work:
 - the three one-person workflow templates run, approved and read back from the real applications, with a refused run and a repeated
   launch that change nothing;
 - the fourth template, the month-end payment correction, shown as needing a second approver and available on team deployments, with
-  no way to run it on the desktop (no Run button, and the API refuses a launch);
+  no way to run it on the desktop (no Run button, and the server refuses its preview and its launch with its own team-only reason);
 - a restart;
 - the removal.
 
@@ -176,10 +179,14 @@ the verdict `PASS`, and its `tested.json`. A run is `PASS` only when it qualifie
 
 - the suite was started by that run through `deploy/apps/suite.sh up`;
 - the model server answered as a language model;
-- the checkout was its commit.
+- the checkout was its commit, and so was the harness's own checkout (no changed tracked file, no untracked file);
+- for the team run, the Projects image was the one `deploy/apps/compose.yml` pins by digest.
 
-A run on a given suite, on the builtin model, or with `--keep-suite` is a development run and does not qualify. Each run's
-`tested.json` names the bytes it ran: the installer, or the Projects image for the team run. Every hand-run gate of one platform
+A run on a given suite or on the builtin model is a development run: verdict `REHEARSAL`, exit 4, which is not `gate_retention.py`'s
+exit 3 ("qualified only with the listed exceptions"). `--keep-suite` fails the run's cleanup. Each run's `tested.json` names the
+bytes it ran: the installer, or the Projects image for the team run. At presign and release, the snap run must name the candidate
+`.snap`, given to `gate_retention.py` as `--journey-artifacts FILE`, a JSON file `{"linux-arm64 (snap)": "<sha256>"}`, the same way the deb run
+must name the frozen deb. Every hand-run gate of one platform
 must have started the same sidecar. Each run goes in the manual evidence folder named after its gate. The Windows run on the signing
 VM follows the runbook in [`packaging/acceptance/integrated_journey/README.md`](../packaging/acceptance/integrated_journey/README.md);
 it does not block a release. The `integrated-journey` workflow runs the Linux journey nightly in CI. That run is a progress signal;
