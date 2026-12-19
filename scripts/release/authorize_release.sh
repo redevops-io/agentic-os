@@ -147,8 +147,13 @@ DATE="$(date -u +%F)"
 "${PY[@]}" apply --doc "$DOC" --pubkey "$PUB" --decided-by "$NAME (owner), $KIND $DIGEST" --date "$DATE"
 cp "$DOC.sig" "$ROOT/$DOCREL.sig"
 if ! "${PY[@]}" check; then
-  git checkout -- packaging/distribution-gate.json packaging/legal-allowed-signers 2>/dev/null || true
-  rm -f "$DOCREL" "$DOCREL.sig"
+  # each path separately: what HEAD has is restored, what HEAD does not have (a first record, or a re-issue whose old signature was
+  # already removed) is deleted; then say exactly what, if anything, still differs from HEAD
+  for f in packaging/distribution-gate.json packaging/legal-allowed-signers "$DOCREL" "$DOCREL.sig"; do
+    if git cat-file -e "HEAD:$f" 2>/dev/null; then git checkout -- "$f" 2>/dev/null || true; else rm -f "$f"; fi
+  done
+  LEFT="$(git status --porcelain -- packaging/distribution-gate.json packaging/legal-allowed-signers "$DOCREL" "$DOCREL.sig")"
+  [ -z "$LEFT" ] || fail "the gate does not accept the signature; the rollback is INCOMPLETE, these paths still differ from HEAD: $LEFT"
   fail "the gate does not accept the signature; everything was rolled back"
 fi
 git add "${ADD[@]}"

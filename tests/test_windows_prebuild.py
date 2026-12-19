@@ -123,7 +123,8 @@ def world(tmp_path):
     payloads, installers, state = tmp_path / "payloads", tmp_path / "installers", tmp_path / "state"
     for d in (payloads, installers, state):
         d.mkdir()
-    files = {"agentic-r0prime.exe": make_pe(b"launcher"), "redevops-sidecar.exe": make_pe(b"sidecar", overlay=b"ARCHIVE" * 9), "uninstaller-1.exe": make_pe(b"uninstall")}
+    files = {"agentic-r0prime.exe": make_pe(b"launcher"), "redevops-sidecar.exe": make_pe(b"sidecar", overlay=b"ARCHIVE" * 9), "uninstaller-1.exe": make_pe(b"uninstall"),
+             "rails-mcp.exe": make_pe(b"helper")}
     requests = []
     for name, data in files.items():
         (payloads / name).write_bytes(data)
@@ -153,7 +154,7 @@ def verify_args(w, **kw):
 
 def test_the_manifest_names_every_signable_payload_with_both_hashes_and_the_pins(world):
     m = world.manifest
-    assert m["schema"] == wpm.SCHEMA and {p["role"] for p in m["payloads"]} == {"launcher", "sidecar", "nsis-uninstaller"}
+    assert m["schema"] == wpm.SCHEMA and {p["role"] for p in m["payloads"]} == {"launcher", "sidecar", "helper", "nsis-uninstaller"}
     assert all(len(p["sha256"]) == 64 and len(p["authenticode_digest"]) == 64 for p in m["payloads"]) and set(m["pins"]) == set(wpm.LOCKS)
     assert m["source"] == {"commit": world.commit, "tree": world.tree} and m["workflow"]["run_id"] == "123" and m["state_tree_sha256"] and m["requests_sha256"]
     assert wpm.verify(verify_args(world)) == []
@@ -220,7 +221,7 @@ def extracts(world, tmp_path):
     (s / "app" / "readme.txt").write_text("hello")
     (u / "app" / "lib.dll").write_bytes(make_pe(b"a dll that is not signed by us"))
     (s / "app" / "lib.dll").write_bytes(make_pe(b"a dll that is not signed by us"))
-    for name in ("agentic-r0prime.exe", "redevops-sidecar.exe"):
+    for name in ("agentic-r0prime.exe", "redevops-sidecar.exe", "rails-mcp.exe"):
         (u / "app" / name).write_bytes(world.files[name])
         (s / "app" / name).write_bytes(sign(world.files[name]))
     return u, s
@@ -232,7 +233,7 @@ def compare(world, extracts, **kw):
 
 def test_the_expected_signature_modifications_are_the_only_ones_accepted(world, extracts):
     r = compare(world, extracts)
-    assert r["ok"] and {p["role"] for p in r["payload_pairs"]} == {"launcher", "sidecar"} and r["problems"] == []
+    assert r["ok"] and {p["role"] for p in r["payload_pairs"]} == {"launcher", "sidecar", "helper"} and r["problems"] == []
 
 
 @pytest.mark.parametrize("name,change,text", [
@@ -342,7 +343,7 @@ def signed_world(world, tmp_path):
     for root in (ue, se):
         (root / "app").mkdir(parents=True)
         (root / "app" / "readme.txt").write_text("hello")
-    for name in ("agentic-r0prime.exe", "redevops-sidecar.exe"):
+    for name in ("agentic-r0prime.exe", "redevops-sidecar.exe", "rails-mcp.exe"):
         (ue / "app" / name).write_bytes(world.files[name])
         (se / "app" / name).write_bytes(sign(world.files[name]))
     ns = argparse.Namespace(arch="x64", manifest=str(world.mpath), unsigned=str(world.installers), signed=str(sdir), signed_payloads=str(sinner), verifier="unused",
@@ -357,7 +358,7 @@ def test_a_complete_signed_build_is_qualified_and_linked(signed_world):
     assert r["ok"], r["problems"]
     link = json.loads((Path(ns.out) / "signing-link.json").read_text())
     assert link["schema"] == "redevops.windows-signing-link/1" and link["prebuild_manifest_sha256"] == wpm.sha256_file(world.mpath) and link["signing_run_id"] == "777"
-    assert {p["role"] for p in link["payloads"]} == {"launcher", "sidecar", "nsis-uninstaller"} and all(p["unsigned_sha256"] != p["signed_sha256"] for p in link["payloads"])
+    assert {p["role"] for p in link["payloads"]} == {"launcher", "sidecar", "helper", "nsis-uninstaller"} and all(p["unsigned_sha256"] != p["signed_sha256"] for p in link["payloads"])
     assert link["installers"]["msi"]["unsigned_sha256"] == world.manifest["installers"]["msi"]["sha256"] and link["installers"]["msi"]["signed_sha256"] == wpm.sha256_file(Path(ns.signed) / "Agentic.Apps_0.1.9_x64_en-US.msi")
     assert [r["status"] for r in json.loads((Path(ns.out) / "post-sign-results.json").read_text())["results"]] == ["PASS"] * 6
 
@@ -411,12 +412,39 @@ def test_the_installed_uninstaller_command_accepts_only_the_qualified_one_signed
     assert wpc.main(args) == 1
 
 
+@pytest.mark.parametrize("arch", ["x64", "arm64"])
+@pytest.mark.parametrize("left_out, text", [("rails-mcp.exe", "no helper"), ("redevops-sidecar.exe", "no sidecar"), ("agentic-r0prime.exe", "no launcher")])
+def test_review_s1_a_prebuild_without_the_helper_sidecar_or_launcher_is_refused(world, tmp_path, arch, left_out, text, capsys):
+    # every Windows build ships rails-mcp.exe (a Tauri externalBin): an x64 manifest without it let the installer carry it unsigned
+    payloads = tmp_path / "short-payloads"
+    payloads.mkdir()
+    requests = []
+    for name, data in world.files.items():
+        if name != left_out:
+            (payloads / name).write_bytes(data)
+            requests.append(f"{wpm.sha256_file(payloads / name)} {name}")
+    (tmp_path / "SHORT.sha256").write_text("\n".join(requests) + "\n")
+    ns = type("A", (), {})()
+    ns.arch, ns.repo, ns.commit, ns.tree, ns.run_id, ns.run_attempt, ns.workflow_sha = arch, str(world.repo), world.commit, world.tree, "123", "1", "f" * 40
+    ns.installers, ns.payloads, ns.requests, ns.state = str(world.installers), str(payloads), str(tmp_path / "SHORT.sha256"), str(world.state)
+    with pytest.raises(wpm.Refuse, match=text):
+        wpm.build(ns)
+    # and a manifest made without the check (or edited afterwards) fails verify
+    m = json.loads(world.mpath.read_text())
+    m["arch"] = arch
+    m["payloads"] = [p for p in m["payloads"] if p["name"] != left_out]
+    edited = tmp_path / "short-manifest.json"
+    edited.write_text(json.dumps(m, sort_keys=True))
+    problems = wpm.verify(verify_args(world, manifest=str(edited), payloads=None, arch=arch))
+    assert any(f"names {text} payload" in p for p in problems), problems
+
+
 def test_the_names_a_real_build_produces_two_launchers_get_their_own_roles(world, tmp_path):
     """Found on a Windows runner: the MSI build and the NSIS build each make a launcher, so the payloads are two launchers, a sidecar and an uninstaller."""
     payloads = tmp_path / "real-payloads"
     payloads.mkdir()
     requests = []
-    for kind, code in (("launcher", b"launcher msi"), ("launcher", b"launcher nsis"), ("sidecar", b"sidecar"), ("uninstaller", b"uninstall")):
+    for kind, code in (("launcher", b"launcher msi"), ("launcher", b"launcher nsis"), ("sidecar", b"sidecar"), ("helper", b"agent helper"), ("uninstaller", b"uninstall")):
         data = make_pe(code, overlay=b"ARCHIVE" * 4)
         digest = hashlib.sha256(data).hexdigest()
         name = f"{kind}-{digest}.exe"
@@ -427,8 +455,8 @@ def test_the_names_a_real_build_produces_two_launchers_get_their_own_roles(world
     ns.arch, ns.repo, ns.commit, ns.tree, ns.run_id, ns.run_attempt, ns.workflow_sha = "x64", str(world.repo), world.commit, world.tree, "9", "1", "f" * 40
     ns.installers, ns.payloads, ns.requests, ns.state = str(world.installers), str(payloads), str(tmp_path / "REQ.sha256"), str(world.state)
     m = wpm.build(ns)
-    assert sorted(p["role"] for p in m["payloads"]) == ["launcher-1", "launcher-2", "nsis-uninstaller", "sidecar"]
-    assert len({p["sha256"] for p in m["payloads"]}) == 4
+    assert sorted(p["role"] for p in m["payloads"]) == ["helper", "launcher-1", "launcher-2", "nsis-uninstaller", "sidecar"]
+    assert len({p["sha256"] for p in m["payloads"]}) == 5
     again = wpm.build(ns)                                  # the same files give the same roles
     assert {p["sha256"]: p["role"] for p in again["payloads"]} == {p["sha256"]: p["role"] for p in m["payloads"]}
 

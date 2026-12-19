@@ -1,0 +1,38 @@
+.git
+**/__pycache__
+*.pyc
+.venv
+.pytest_cache
+dist
+build
+*.egg-info
+.ruff_cache
+# key material and local state: never in a build context, never in an image layer (SC-03)
+**/permissions.env
+**/*.permissions.env
+**/.permissions.key
+**/*.key
+**/.env
+.local
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.p12
+**/*.pfx
+**/id_rsa*
+**/id_ed25519*
+# repository-host metadata is not part of the product: CODEOWNERS and the other files under .github name reviewers and maintainers, and an
+# image that copies the whole context (COPY . /app) would carry them in a layer. The privacy gate refuses such an image.
+# Not .gitignore / .gitattributes: they name no one and the wheel build may read them.
+.github
+**/CODEOWNERS*
+.mailmap
+**/AUTHORS
+**/CONTRIBUTORS
+**/MAINTAINERS
+# ---- Dockerfile.suite only (BuildKit reads <Dockerfile>.dockerignore INSTEAD of .dockerignore, so the lines above repeat it exactly) ----
+# apps excluded from the community suite (scripts/check_suite_public.py EXCLUDED_APPS): not in the build context at all, so no stage of
+# the suite build can copy them, whatever agentic_os/suites.py says at build time; nor the kernel's capability manifest of each (it only
+# names the app). The checker keeps these lines equal to EXCLUDED_APPS; scripts/release/suite_image_apps.py checks the built image.
+apps/video-ad
+agentic_os/app_kit/capability_manifests/video-ad.json

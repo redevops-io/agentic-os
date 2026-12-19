@@ -36,11 +36,17 @@ MAX_WALK = 20_000
 DEFAULT_NAME = "Agentic Apps"
 
 
+def store_build() -> bool:
+    """The one answer to "is this the Mac App Store build?" for the pages (``app.store``) and the server's own choices (the suite's model.env
+    lines instead of a written file, installation_config): the Store distribution, or a process the kernel keeps in the App Sandbox."""
+    from agentic_os.distribution import is_mac_app_store
+    return is_mac_app_store() or _process_sandboxed()
+
+
 def app_identity() -> Dict[str, Any]:
     """How the pages name this app: the Mac App Store record's name in that build, the product's name elsewhere."""
     from agentic_os.distribution import STORE_NAME, is_mac_app_store
-    store = is_mac_app_store()
-    return {"name": STORE_NAME if store else DEFAULT_NAME, "store": store}
+    return {"name": STORE_NAME if is_mac_app_store() else DEFAULT_NAME, "store": store_build()}
 
 
 def _size(path: str) -> Dict[str, Any]:

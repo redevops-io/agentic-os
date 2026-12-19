@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (c) 2025-2026 RedevOps.
+# Copyright (c) 2025-2026 ReDevOps.io.
 # Licensed under the GNU Affero General Public License v3.0 or later, as modified by the Commons Clause License
 # Condition v1.0 (source-available; see LICENSE, LICENSE.md and LICENSE-COMMONS-CLAUSE).
 # SPDX-License-Identifier: LicenseRef-AGPL-3.0-or-later-with-Commons-Clause

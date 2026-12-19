@@ -20,7 +20,7 @@ while any applicable blocker is OPEN. Nothing here authorizes a push, tag, publi
 
 | Id | Subject | Decides | Platform | Blocks | Status | Facts resolved by lic2 | Left open |
 |---|---|---|---|---|---|---|---|
-| D-LIC-1 | Product licence wording | owner + counsel | all | yes | OPEN | exact texts compiled | wording; who "RedevOps" is |
+| D-LIC-1 | Product licence wording | owner + counsel | all | yes | OPEN | exact texts compiled | wording |
 | D-LIC-2 | Inferred licences of connectors / knowledge-frontier | owner | all | yes | OPEN | tags, trees, commit messages, cost of exclusion (14 -> 6 cards) | the owner's written licence statement and the new tags |
 | D-LIC-3 | Commons Clause with other licences in one binary | counsel | all | yes | OPEN | AGPL 7 / 10 and Commons Clause wording, licences present | counsel's opinion |
 | D-LIC-4 | MPL-2.0: certifi and five crates | counsel | all | yes | OPEN | MPL 3.2 wording, certifi source location and hashes, the five crates | counsel's wording |
@@ -49,12 +49,12 @@ Items that block nothing but need the owner: D-LIC-7, D-LIC-14, D-LIC-17. Total 
 <a id="d-lic-1"></a>
 ## D-LIC-1 Product licence wording, copyright line, installer acceptance
 
-**Question.** Is “source-available (family licence: AGPL-3.0-or-later with the Commons Clause)”, SPDX `LicenseRef-AGPL-3.0-or-later-with-Commons-Clause` and the copyright line “Copyright (c) 2025-2026 RedevOps.” the statement the distributed packages carry, and is RedevOps the right legal person for the copyright line and as the Commons Clause "Licensor"?
+**Question.** Is “source-available (family licence: AGPL-3.0-or-later with the Commons Clause)”, SPDX `LicenseRef-AGPL-3.0-or-later-with-Commons-Clause` and the copyright line “Copyright (c) 2025-2026 ReDevOps.io.” the statement the distributed packages carry, and is ReDevOps.io the right legal person for the copyright line and as the Commons Clause "Licensor"?
 
 **Evidence.**
 * `LICENSING.md` section 1 holds the statement; `check_licence_statements.py` fails if `pyproject.toml`, the launcher `Cargo.toml`, `tauri.conf.json`, `README.md`, `modules.yaml` or `stack_knowledge.py` disagree (STATIC, tested). The R0 build carried four disagreeing statements (register D-LIC-1).
-* The Commons Clause file names “Software:  agentic-os” and “Licensor:  RedevOps” (EXACT_TEXTS `commons-clause`). `LICENSE.md` says the repository relicensed on 2026-08-08 and that releases up to `v0.1.0` “were distributed under **AGPL-3.0-or-later alone**” (EXACT_TEXTS `licence-md-effective`).
-* `LICENSE.md` on contribution history: “All authoring commits in this repository are by RedevOps (Alex Mats, under two git identities).” (EXACT_TEXTS `licence-md-contrib`). Whether "RedevOps" is a legal person, and which, is not stated in any file of the repository (UNVERIFIED; the owner knows).
+* The Commons Clause file names “Software:  agentic-os” and “Licensor:  ReDevOps.io” (EXACT_TEXTS `commons-clause`). `LICENSE.md` says the repository relicensed on 2026-08-08 and that releases up to `v0.1.0` “were distributed under **AGPL-3.0-or-later alone**” (EXACT_TEXTS `licence-md-effective`).
+* `LICENSE.md` on contribution history: “All authoring commits in this repository are by ReDevOps.io (Alex Mats, under two git identities).” (EXACT_TEXTS `licence-md-contrib`). The owner stated on 2026-12-18 that the holder and Licensor are named "ReDevOps.io" in every such text; the signing identities name "ReDevOps.io LLC".
 * The packages are named “Agentic Apps”; the Commons Clause names only “agentic-os” as the Software. Whether the Tauri launcher crate and the installers are part of the "Software" so named is a counsel question (Q1).
 
 **Options.** (a) Keep the short statement and the line as written. Consequence: nothing changes; counsel may still ask for more. (b) A longer statement and/or a different holder line drafted by counsel. Consequence: five package fields and one test fixture change; the notices are regenerated. (c) Change the licence the packages carry. Consequence: the whole family arrangement (D-LIC-3) is re-opened.

@@ -1,40 +1,56 @@
-"""The credentials a person enters in the Mac App Store build (a model's API key, an app's token), kept encrypted in the app's container.
+"""The credentials a person enters in the desktop app (a model's API key, an app's token), kept encrypted on this computer.
 
-Why: the sandboxed Store app is started by LaunchServices. It has no user shell environment, and the launcher starts the sidecar from an
-allowlisted environment. A key named by an environment variable can therefore never reach it. The Store build keeps each credential
-as an AES-GCM encrypted file instead (:class:`agentic_os.secrets.stores.EncryptedFileSecretStore`) in its own container, behind a
-:class:`agentic_os.secrets.factory.ProductionCredentialBroker`. The store's 32-byte master key is not beside the files: it is a
-generic-password Keychain item that the launcher creates on the first start and reads with the Security framework
-(``deploy/launcher/src-tauri/src/credentials_key.rs``).
+A desktop build has this store when its launcher keeps the key and hands it over (the launcher of each build: macOS Developer ID and Mac App Store, Windows, Linux deb and snap). Why the key arrives from the
+launcher: the sidecar is started from an allowlisted environment (the sandboxed Store app by LaunchServices, with no user shell at all), so a
+key named by an environment variable often cannot reach it. Each credential is an AES-GCM encrypted file instead
+(:class:`agentic_os.secrets.stores.EncryptedFileSecretStore`) under the app's per-user state directory, behind a
+:class:`agentic_os.secrets.factory.ProductionCredentialBroker`. The store's 32-byte master key is not beside the files: the launcher
+keeps it in the operating system's secret store and reads it at start (``deploy/launcher/src-tauri/src/credentials_key.rs``):
+
+    macos-keychain               a generic-password item in the person's login Keychain (both macOS builds)
+    windows-credential-manager   a generic credential in Windows Credential Manager (protected by DPAPI for the user)
+    secret-service               an item in the desktop keyring over the Secret Service API (GNOME Keyring, KWallet)
+    key-file                     only where no secret service answers (for example the strict snap): a file only the user can read
 
 How the key arrives: the launcher writes one JSON line on the sidecar's stdin, the tether pipe that only it holds, before the
-folder-grants record: ``{"credentials_key": "<base64url of 32 bytes>"}``. The sidecar reads it only when started with
-``serve --exit-on-stdin-eof --credentials-key-on-stdin``, which only the Mac App Store launcher passes. A ``model`` command that the
-launcher starts receives the same value inside the one JSON request it reads on stdin. The key is never on a command line, in the
-environment, in a file or in a log. The first key received is kept for the life of the process: a later, different one is refused.
+folder-grants record: ``{"credentials_key": "<base64url of 32 bytes>", "credentials_store": "<one of the four above>"}``
+(``credentials_store`` may be absent: a launcher that does not say). The sidecar reads it only when started with
+``serve --exit-on-stdin-eof --credentials-key-on-stdin``, which a desktop launcher that keeps the key passes. A ``model`` or ``config`` command that
+the launcher starts receives the same values inside the one JSON request it reads on stdin. The key is never on a command line, in
+the environment, in a file the sidecar writes or in a log. The first key received is kept for the life of the process: a later,
+different one is refused.
 
 The internal API (this module's :data:`CREDENTIALS`):
 
-    CREDENTIALS.available            True once the launcher has handed over the key (the Store build)
+    CREDENTIALS.available            True once the launcher has handed over the key
     CREDENTIALS.put(name, value)     keep ``value`` (str) under ``name``; replaces an earlier value
     CREDENTIALS.get(name)            the value, or None (none kept, or it cannot be decrypted with this key)
     CREDENTIALS.has(name)            whether a value is kept under ``name`` (nothing is decrypted)
     CREDENTIALS.delete(name)         forget it; True when something was removed
     CREDENTIALS.names()              the names kept, sorted (never the values)
     CREDENTIALS.broker()             the ProductionCredentialBroker over the same store, for capability code
+    CREDENTIALS.state()              {"available", "store", "words"}: what a screen may say (never a path, a name or a value)
 
 A name is one to four ``/``-separated parts of lower-case letters, digits, ``.``, ``_`` and ``-`` (each 1 to 63 characters, not
 starting with ``.``, ``_`` or ``-``), for example ``model/me_0123456789`` or ``apps/slack``. Every method raises
 :class:`CredentialsUnavailable` (with words a person can read) while no key has arrived, and :class:`ValueError` for a bad name.
 A value is never logged, never put in an exception and never returned by any HTTP route: routes say only whether one is kept.
 
-In the default desktop build no key arrives, :attr:`DesktopCredentials.available` stays False, and the existing secret handling (a
-key named by an environment variable) is unchanged.
+**Which key the saved credentials were locked with.** Beside the records, ``key-check`` holds a key check value: an HMAC-SHA256 of a fixed
+label under the master key (``v1:<hex>``), which tells whether a key is the right one without revealing it. It is written once, create-only,
+when the store is first opened with a key that the saved records (if any) accept. Every later open compares it: a different key keeps the store
+closed (``state()["problem"] == "key_mismatch"``), so nothing is saved under the wrong key, also when no record exists yet. A ``key-check``
+that is not a private regular file, or not a check value, keeps the store closed the same way.
+
+A sidecar started without a launcher (a source checkout, a server) receives no key: :attr:`DesktopCredentials.available` stays False,
+and the existing secret handling (a key named by an environment variable, ``REDEVOPS_SECRET_BACKEND``) is unchanged.
 """
 from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -43,6 +59,17 @@ import threading
 from typing import List, Optional
 
 RECORD_KEY = "credentials_key"
+#: The optional second field of a key record: which secret store of the operating system holds the master key.
+STORE_FIELD = "credentials_store"
+#: What a screen says for each store the launcher may name (the words are shown under a key field).
+STORE_WORDS = {
+    "macos-keychain": "Keys you enter are kept encrypted on this computer. The key that unlocks them is in your macOS Keychain.",
+    "windows-credential-manager": "Keys you enter are kept encrypted on this computer. The key that unlocks them is in Windows Credential Manager.",
+    "secret-service": "Keys you enter are kept encrypted on this computer. The key that unlocks them is in your desktop's keyring (Secret Service).",
+    "key-file": ("Keys you enter are kept encrypted on this computer, but this computer has no keyring service, so the key that unlocks them is in "
+                 "a file that only your user account can read. Anyone who can read your files can read these keys."),
+}
+STORE_KINDS = tuple(STORE_WORDS)
 KEY_LEN = 32
 #: One record line is small; anything longer is not a key record.
 MAX_LINE = 1024
@@ -54,12 +81,32 @@ _PART = r"[a-z0-9][a-z0-9._-]{0,62}"
 _NAME = re.compile(rf"^{_PART}(?:/{_PART}){{0,3}}$")
 _B64URL = re.compile(r"^[A-Za-z0-9_-]{43}$")          # 32 bytes, base64url without padding
 
-UNAVAILABLE = ("This app's credential store is not open, so a key cannot be kept here. Quit the app and open it again; if this stays, "
-               "the Mac's Keychain did not give the app its key.")
+UNAVAILABLE = ("This app's credential store is not open, so a key cannot be kept here. Open the app from its launcher window (Start & open); "
+               "if this stays, the computer's keychain did not give the app its key.")
+#: The launcher handed over a key, and none of the saved credentials opens with it: they were saved under another key (the keychain item was
+#: replaced or a second key was made). The store is NOT opened, so nothing is saved over them and nothing is shown as empty.
+KEY_MISMATCH = ("The keys saved in this app were locked with a different key than the one your computer's keychain gave the app now, so they "
+                "cannot be opened. Nothing was changed. If the keychain item was replaced or removed, restore it and start the app again.")
+#: The key check value beside the records: which key they were locked with, without revealing it.
+CHECK_FILE = "key-check"
+_CHECK_LABEL = b"aos.desktop-credentials.key-check/v1"
+_CHECK_MAX = 256
+#: The launcher handed over a key, no saved credential is left, but the store was first opened with another key (its key check value is
+#: another key's): for example the app's data was restored on a new computer, or the keychain item was deleted. That key cannot come
+#: back, and nothing is lost by starting again, so the words say how (review N1).
+KEY_LOST_NOTHING_SAVED = ("The key your computer's keychain gave the app is not the one its credential store was set up with, and no saved key "
+                          "is left in that store, so nothing is lost by starting it again. Quit the app, move the folder {root} away (or "
+                          "delete the file key-check in it), then start the app again: a new store is set up with your keychain's key.")
+#: Saved credentials exist, but not one of them is a private regular file, so none can be tried with the key (review N2).
+RECORDS_NOT_PRIVATE = ("The keys saved in this app are in files that other users of this computer can read (or that are not regular files), "
+                       "so the app does not open them. Nothing was changed. Make the folder {root} private to your user (for example "
+                       "chmod -R go-rwx on it), then start the app again.")
+#: How many saved credentials are tried when the store is opened (one that opens is enough).
+_PROBE = 16
 
 
 class CredentialsUnavailable(RuntimeError):
-    """No key has arrived from the launcher (the default build, or the Keychain could not be read)."""
+    """No key has arrived from the launcher (no launcher, or the operating system's secret store could not be read)."""
 
 
 def decode_key(value: object) -> Optional[bytes]:
@@ -86,9 +133,26 @@ def parse_record(line: bytes) -> Optional[bytes]:
         obj = json.loads(bytes(line).decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         return None
-    if not isinstance(obj, dict) or set(obj) != {RECORD_KEY}:
+    if not isinstance(obj, dict) or RECORD_KEY not in obj or set(obj) - {RECORD_KEY, STORE_FIELD}:
+        return None
+    if STORE_FIELD in obj and obj[STORE_FIELD] not in STORE_KINDS:
         return None
     return decode_key(obj[RECORD_KEY])
+
+
+def store_kind(value: object) -> str:
+    """The store a launcher named (one of :data:`STORE_KINDS`), or ``""`` for anything else."""
+    return value if isinstance(value, str) and value in STORE_KINDS else ""
+
+
+def parse_store(line: bytes) -> str:
+    """The ``credentials_store`` of one valid record line, or ``""``."""
+    if parse_record(line) is None:
+        return ""
+    try:
+        return store_kind(json.loads(bytes(line).decode("utf-8")).get(STORE_FIELD))
+    except (UnicodeDecodeError, ValueError, AttributeError):
+        return ""
 
 
 def default_root(env=None, home: Optional[str] = None, platform: Optional[str] = None) -> str:
@@ -120,6 +184,9 @@ class DesktopCredentials:
         self._store = None
         self._broker = None
         self._refused = 0
+        self._kind = ""
+        self._mismatch = False
+        self._words = ""                                     # why the store stays closed, when it is not the plain mismatch
 
     @property
     def available(self) -> bool:
@@ -129,9 +196,9 @@ class DesktopCredentials:
     def root(self) -> str:
         return self._root or default_root()
 
-    def open(self, key: bytes) -> bool:
+    def open(self, key: bytes, store: str = "") -> bool:
         """Open the store with ``key``. True when it is open with this key; False for a bad key or a key other than the one already in use
-        (the first key stays)."""
+        (the first key stays). ``store``: which secret store of the operating system the launcher read the key from (kept with the first key)."""
         if not isinstance(key, (bytes, bytearray)) or len(key) != KEY_LEN or not any(key):
             return False
         from .secrets.factory import ProductionCredentialBroker
@@ -148,14 +215,39 @@ class DesktopCredentials:
                 os.chmod(root, 0o700)
             except OSError:
                 pass
-            store = EncryptedFileSecretStore(root, key=bytes(key))
-            self._store, self._broker = store, ProductionCredentialBroker(store)
+            opened = EncryptedFileSecretStore(root, key=bytes(key))
+            check = _key_check(root, bytes(key))
+            probe = None
+            if check in ("absent", "empty"):
+                probe = _probe(opened)
+                if probe == "unsafe":
+                    # saved credentials exist but none could be tried: never take this key as the store's (N2)
+                    return self._closed(RECORDS_NOT_PRIVATE.format(root=root))
+                if probe == "mismatch":
+                    # saved credentials exist and this key opens none of them: never start as if the store were empty
+                    return self._closed(KEY_MISMATCH)
+                if check == "empty":
+                    _remove_empty_check(root)                   # an interrupted write: set up again (nothing saved, or this key opens them)
+                    check = "absent"
+                if check == "absent":
+                    check = _write_key_check(root, bytes(key))  # create-only: a second process that wrote first decides
+            if check != "ok":
+                # another key's check value, or one that cannot be trusted
+                if check == "mismatch" and (probe or _probe(opened)) == "none":
+                    return self._closed(KEY_LOST_NOTHING_SAVED.format(root=root))
+                return self._closed(KEY_MISMATCH)
+            self._mismatch, self._words = False, ""
+            self._store, self._broker, self._kind = opened, ProductionCredentialBroker(opened), store_kind(store)
         return True
+
+    def _closed(self, words: str) -> bool:
+        self._mismatch, self._words = True, words
+        return False
 
     def _require(self):
         store = self._store
         if store is None:
-            raise CredentialsUnavailable(UNAVAILABLE)
+            raise CredentialsUnavailable((self._words or KEY_MISMATCH) if self._mismatch else UNAVAILABLE)
         return store
 
     def _ref(self, name: str):
@@ -221,8 +313,140 @@ class DesktopCredentials:
         return self._broker
 
     def state(self) -> dict:
-        """What a screen may say about the store: whether it is open. Never a path, a name or a value."""
-        return {"available": self.available}
+        """What a screen may say about the store: whether it is open, which secret store of the operating system holds its key, and that in
+        words. Never a saved credential's name or value. The words of a key that no longer opens the store name the credentials folder
+        (review N1: the way out is to move it away), and reach only the person's own screens (/api/model-egress, /api/installation-config)."""
+        if not self.available:
+            if self._mismatch:
+                return {"available": False, "store": "", "words": self._words or KEY_MISMATCH, "problem": "key_mismatch"}
+            return {"available": False, "store": "", "words": UNAVAILABLE}
+        kind = self._kind
+        return {"available": True, "store": kind,
+                "words": STORE_WORDS.get(kind, "Keys you enter are kept encrypted on this computer, with the key that unlocks them outside the app's files.")}
+
+
+def _check_value(key: bytes) -> bytes:
+    return b"v1:" + hmac.new(bytes(key), _CHECK_LABEL, hashlib.sha256).hexdigest().encode("ascii")
+
+
+def _key_check(root: str, key: bytes) -> str:
+    """``ok`` (the check value is this key's), ``absent`` (none written yet) or ``mismatch`` (another key's, or a file that cannot be trusted:
+    a link, not a regular file, readable by others, too long, not a check value)."""
+    path = os.path.join(root, CHECK_FILE)
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    except FileNotFoundError:
+        return "absent" if not os.path.lexists(path) else "mismatch"
+    except OSError:
+        return "mismatch"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return "mismatch"
+        from ._platform import files as _files
+        if _files.HAS_POSIX_MODES:
+            if st.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+                return "mismatch"
+        elif _files.private_file_problem(path):
+            return "mismatch"
+        raw = os.read(fd, _CHECK_MAX + 1)
+    except OSError:
+        return "mismatch"
+    finally:
+        os.close(fd)
+    if len(raw) > _CHECK_MAX:
+        return "mismatch"
+    if not raw.strip():
+        return "empty"                                          # an interrupted first write (no hard links: written in place)
+    return "ok" if hmac.compare_digest(raw.strip(), _check_value(key)) else "mismatch"
+
+
+def _write_key_check(root: str, key: bytes) -> str:
+    """Write this key's check value if none exists (a private temporary file hard-linked into place, so an existing one is never
+    replaced), then read it back: the answer of :func:`_key_check`."""
+    from ._platform import files as _files
+    path = os.path.join(root, CHECK_FILE)
+    tmp = os.path.join(root, f".{CHECK_FILE}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0), 0o600)
+    except OSError:
+        return _key_check(root, key)
+    try:
+        try:
+            os.write(fd, _check_value(key) + b"\n")
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        if not _files.HAS_POSIX_MODES:
+            _files.make_private(tmp)
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            pass                                                # another process wrote first: its value decides
+        except OSError:
+            # a file system without hard links (N3): create the final name exclusively and write it in place; an interrupted write
+            # leaves an empty file, which the next open sets up again while nothing is saved
+            try:
+                fd2 = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0), 0o600)
+            except FileExistsError:
+                return _key_check(root, key)
+            try:
+                os.write(fd2, _check_value(key) + b"\n")
+                os.fsync(fd2)
+            finally:
+                os.close(fd2)
+            if not _files.HAS_POSIX_MODES:
+                _files.make_private(path)
+    except OSError:
+        return "mismatch"
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    return _key_check(root, key)
+
+
+def _remove_empty_check(root: str) -> None:
+    path = os.path.join(root, CHECK_FILE)
+    try:
+        st = os.lstat(path)
+        if stat.S_ISREG(st.st_mode) and st.st_size == 0:
+            os.unlink(path)
+    except OSError:
+        pass
+
+
+def _probe(store) -> str:
+    """What the saved credentials say about ``store``'s key: ``none`` (no saved credential), ``opens`` (one of them decrypts with it),
+    ``mismatch`` (none of the first :data:`_PROBE` does) or ``unsafe`` (some exist, but not one could be tried: not private, not a
+    regular file). Nothing is decrypted beyond what is needed."""
+    from runtime_contracts.secrets_local.store import SecretAccessError
+    base = os.path.join(store.root, NAMESPACE)
+    tried = skipped = 0
+    for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if not os.path.islink(os.path.join(dirpath, d)))
+        for f in sorted(filenames):
+            if not f.endswith(".enc"):
+                continue
+            full = os.path.join(dirpath, f)
+            try:
+                store._check_safe(full)                               # noqa: SLF001 - the store's own file checks
+                with open(full, "rb") as fh:
+                    blob = fh.read(MAX_VALUE + 4096)
+            except (SecretAccessError, OSError):
+                skipped += 1
+                continue
+            try:
+                store._open(blob)                                     # noqa: SLF001 - decrypt only; the value is dropped at once
+                return "opens"
+            except SecretAccessError:
+                tried += 1
+            if tried >= _PROBE:
+                return "mismatch"
+    if tried:
+        return "mismatch"
+    return "unsafe" if skipped else "none"
 
 
 #: The process's one store, opened by the launcher's key record on stdin (``packaging/sidecar_main.py``) or by a ``model`` request.
@@ -243,9 +467,9 @@ def feed(line: bytes, credentials: Optional[DesktopCredentials] = None) -> bool:
         return False
     key = parse_record(raw)
     if key is not None:
-        (CREDENTIALS if credentials is None else credentials).open(key)
+        (CREDENTIALS if credentials is None else credentials).open(key, parse_store(raw))
     return True
 
 
-__all__ = ["CREDENTIALS", "CredentialsUnavailable", "DesktopCredentials", "RECORD_KEY", "UNAVAILABLE", "decode_key", "default_root",
-           "feed", "is_record", "parse_record", "valid_name"]
+__all__ = ["CREDENTIALS", "CredentialsUnavailable", "DesktopCredentials", "KEY_MISMATCH", "RECORD_KEY", "STORE_FIELD", "STORE_KINDS", "STORE_WORDS", "UNAVAILABLE",
+           "decode_key", "default_root", "feed", "is_record", "parse_record", "parse_store", "store_kind", "valid_name"]

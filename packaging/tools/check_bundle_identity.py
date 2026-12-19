@@ -47,6 +47,8 @@ def check(app: Path, dmg: Path | None, frozen: bool) -> list[tuple[str, str, str
     row(exe == want["main_binary_name"], "CFBundleExecutable", f"{exe!r}, expected {want['main_binary_name']!r}")
     row(bool(exe) and (app / "Contents" / "MacOS" / exe).is_file(), "launcher executable present", f"Contents/MacOS/{exe}")
     row((app / "Contents" / "MacOS" / want["sidecar_binary_name"]).is_file(), "sidecar executable present", f"Contents/MacOS/{want['sidecar_binary_name']}")
+    if want.get("helper_binary_name"):      # the agent MCP helper (R0-prime line only: the frozen line never had it)
+        row((app / "Contents" / "MacOS" / want["helper_binary_name"]).is_file(), "agent helper executable present", f"Contents/MacOS/{want['helper_binary_name']}")
     if not frozen:
         row(info.get("RedevopsReleaseLine") == ident.load()["release_line"], "RedevopsReleaseLine", repr(info.get("RedevopsReleaseLine")))
     if dmg is not None:

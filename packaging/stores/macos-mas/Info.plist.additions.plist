@@ -28,7 +28,7 @@
 
 	<!-- Byte-equal to tauri.conf.json bundle.copyright. -->
 	<key>NSHumanReadableCopyright</key>
-	<string>Copyright (c) 2025-2026 RedevOps.</string>
+	<string>Copyright (c) 2025-2026 ReDevOps.io.</string>
 
 	<!-- macOS 15 and later ask the user before an app reaches devices on the local network. 127.0.0.1 is not the local network,
 	     but a row of the Apps view may point at a private network address or a .local name (src/linked_apps.rs accepts plain

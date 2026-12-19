@@ -52,7 +52,11 @@ def w(tmp_path, monkeypatch):
 def clock(monkeypatch):
     """The app's own sentence carries the time it was read; frozen, two replies can be compared byte for byte."""
     now = [1_700_000_000.0]
-    monkeypatch.setattr(app_state, "time", types.SimpleNamespace(time=lambda: now[0], strftime=time.strftime, gmtime=time.gmtime))
+    monkeypatch.setattr(app_state, "time", types.SimpleNamespace(time=lambda: now[0], strftime=time.strftime, gmtime=time.gmtime, localtime=time.localtime))
+    # and the person's clock is on UTC (the sentence names the time in the person's own zone: tests/test_model_claims_structure.py)
+    import datetime as _dt
+    from agentic_os import local_time
+    monkeypatch.setattr(local_time, "resolve", lambda tz=None, offset_minutes=None: local_time.Zone("UTC", _dt.timezone.utc))
     return now
 
 
@@ -372,7 +376,7 @@ def test_a_model_that_cannot_be_reached_leaves_the_closest_passages_and_says_so(
     dead = ModelServer("x")
     url = dead.url
     dead.close()
-    r0 = w.post("/api/model-egress", {"url": url, "categories": ["question", "knowledge"]})
+    r0 = w.post("/api/model-egress", {"url": url, "categories": ["question", "knowledge"], "save_anyway": True})   # kept although it failed the test
     assert r0.status_code == 200
     r = ask(w, "was the Field survey application approved?")
     assert r["model_selected"] is False and "could not be reached" in r["text"] and r["model_answer_withheld"]["reason"] == "model_failed" and r["citations"]

@@ -312,6 +312,10 @@ class SampleProjectionProvider:
     #: Set by ``create_app`` behind the desktop gate: ``view(project_id)`` returns the registrations of the REQUEST'S OWN session, judged at the
     #: moment of the call (agentic_os/desktop_sources.py). The sources a desktop session registers live there, never in ``session_sources``.
     session_source_view: Optional[Callable[[str], List[dict]]] = field(default=None, repr=False, compare=False)
+    # The installed desktop app's own models and connections (agentic_os/installation_config.py), set behind the desktop gate only: what
+    # Summary and "Your stack" report (audit TF-1). None elsewhere.
+    model_view: Optional[Callable[[], List[dict]]] = field(default=None, repr=False, compare=False)
+    connections_view: Optional[Callable[[], List[dict]]] = field(default=None, repr=False, compare=False)
     #: Set by ``create_app`` behind the desktop gate: the ONE reader of what waits in Approvals (agentic_os/projects/pending.py), as seen by the
     #: caller of THIS request. The live provider's 'what needs me?', Today and Attention read it, as the Approvals screen does, so they agree.
     pending_decisions: Optional[Callable[[], Any]] = field(default=None, repr=False, compare=False)
@@ -1488,7 +1492,7 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
     if held:                                                    # a folder with an unread file: none of its passages is offered, shown or noted
         passages = [p for p in passages if getattr(p, "registration_id", "") not in held]
     notes = answer.notes_for(text, passages)
-    sentence, state = app_state.statement(provider)
+    sentence, state = app_state.statement(provider, zone=app_state.zone_of(ctx))
     lead = [sentence, app_state.ONE_VOICE]
     facts_block = ([FACTS_HEAD.format(as_of=(closest.context or {}).get("as_of", ""))] + closest.fact_lines) if closest.fact_lines else []
     if res is None or closest.all_withheld:
@@ -1514,7 +1518,7 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
     # approvals is read AFTER the model has answered, so a change during a slow answer is what the person sees, and it is the app's own sentence from the one
     # reader of what waits. No document text and no model text is in ``text``: the quotations are only in ``citations``, where a screen shows them as quotations.
     chosen = answer.select_lines(model, text, passages, lines, closest.fact_lines) if model is not None else None
-    sentence, state = app_state.statement(provider)
+    sentence, state = app_state.statement(provider, zone=app_state.zone_of(ctx))
     lead = [sentence, app_state.ONE_VOICE]
     withheld, picked = None, bool(chosen is not None and chosen.lines)
     if picked:
@@ -1704,11 +1708,17 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
             # A model only CHOSE which entry of the app's own built-in help answers; the text is that entry's, as the app wrote it (agentic_os/sidekick_assistant.py).
             # The model was given none of the installation's state and has no channel to say anything about it. What the app says about approvals is its own sentence
             # from the one reader, read now, after the model has answered (agentic_os/projects/app_state.py).
+            # The app's sentence about approvals comes first only when the question is about what waits: any other question (how do I connect a model?) got a
+            # line about approvals that nobody asked for (audit NEW-2). Which it is, is decided from the question's own words, not by the model.
             from agentic_os.knowledge import answer as _answer
             from agentic_os.projects import app_state
-            sentence, state = app_state.statement(provider)
-            reply: Dict[str, Any] = {"text": "\n".join([sentence, app_state.ONE_VOICE_HELP, "", ga.text]), "topic": ga.topic or "Sidekick", "grounded": False, "model_selected": True,
-                                     "provenance": _answer.provenance("app_help"), "app_state": state, "model_selection": {"entries": list(ga.entry_ids)}}
+            if app_state.asks_about_state(text):
+                sentence, state = app_state.statement(provider, zone=app_state.zone_of(ctx))
+                reply: Dict[str, Any] = {"text": "\n".join([sentence, app_state.ONE_VOICE_HELP, "", ga.text]), "app_state": state}
+            else:
+                reply = {"text": "\n".join([app_state.HELP_PICKED, "", ga.text])}
+            reply.update({"topic": ga.topic or "Sidekick", "grounded": False, "model_selected": True, "provenance": _answer.provenance("app_help"),
+                          "model_selection": {"entries": list(ga.entry_ids)}})
             if ga.sources:
                 reply["actions"] = [{"label": "Where this is enforced", "kind": "explain",
                                      "ref": ga.sources[0]}]
@@ -1732,7 +1742,8 @@ def _desktop_fallback(context: Any, text: str, ctx: Dict[str, Any], provider: An
         from agentic_os.knowledge import search
         registered = search.has_sources(authority, pid)
     if registered:
-        return {"text": "I searched the documents you registered and found no passage about that, and I have no other source for it here. Nothing was guessed.", "topic": "Sidekick"}
+        return {"text": "I searched the documents you registered and found no passage about that, and I have no other source for it here. Nothing was guessed. "
+                        "Ask \"what can I ask?\" to see what else I can answer.", "topic": "Sidekick"}
     places = []
     try:
         places = [p for p in (context.store.locations() or [])]
@@ -1742,8 +1753,20 @@ def _desktop_fallback(context: Any, text: str, ctx: Dict[str, Any], provider: An
         return {"text": "No folder is registered in this session, so I cannot read your documents. Register one again in Your context, under Your folders "
                         "(access to a folder is never remembered; the place is).", "topic": "Your documents",
                 "actions": [{"label": "Your folders", "kind": "navigate", "ref": "context"}]}
-    return {"text": "I do not have an answer to that here. I can answer from the folders you register, follow your own workflows, and explain how this app handles "
-                    "credentials and your data. Nothing was guessed.", "topic": "Sidekick"}
+    return {"text": NOTHING_MATCHED, "topic": "Sidekick", "help": [q["question"] for q in _setup_questions()]}
+
+
+#: What Sidekick says when nothing it can read answers a question: that it did not guess, and what it CAN answer (audit NEW-2: it used to
+#: name three abilities and stop there, and with a model authorized it answered with a line about approvals instead).
+NOTHING_MATCHED = ("I do not have an answer to that here. Nothing was guessed. I can answer: how to set up a model, connect an app, connect an "
+                   "AI agent, and install the app or the community suite; how your keys and your data are kept, and what may reach a model; "
+                   "what needs you (ask \"what needs me?\"); and questions about the documents in the folders you register, with the passages "
+                   "they come from. Ask \"what can I ask?\" for the whole list.")
+
+
+def _setup_questions() -> List[Dict[str, Any]]:
+    from agentic_os.stack_knowledge import help_questions
+    return [q for q in help_questions() if q["topic"] == "Getting started"][:6]
 
 
 class _TodayApproveReq(BaseModel):
@@ -2092,7 +2115,7 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
 
     class _Projections:
         def projects(self): return prov.projects()
-        def overview(self, pid): return prov.overview(pid or default_pid)
+        def overview(self, pid): return _agent_overview(prov.overview(pid or default_pid))
 
     class _Missions:
         def list(self): return prov.missions(default_pid)
@@ -2290,7 +2313,8 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
             _app_gate.install_gate(_WRITES_APP)
             app.add_middleware(_app_gate.RequestContext)
         writes_dir = os.environ.get("AGENTIC_OS_WRITES_DIR", "").strip()
-        if writes_dir and app_writers:
+        if writes_dir and (app_writers or desktop_ui):        # the installed app: also the apps the person connects there
+            from agentic_os.governed_writes.apps import ConnectedWriters
             from agentic_os.governed_writes.routes import WRITE_ROUTE_POLICIES, make_router
             from agentic_os.governed_writes.service import GovernedWrites
             from agentic_os.products.principal import current_identification, current_principal
@@ -2299,7 +2323,8 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
                     return True                                  # the person at the installed app decides its changes
                 hub_ = getattr(prov, "products_hub", None)
                 return bool(hub_ is not None and hub_.registry.single_owner)
-            app_writes = GovernedWrites(writes_dir, app_writers, single_owner=_single_owner, authority_key_of=_writer_authority_key,
+            app_writes = GovernedWrites(writes_dir, ConnectedWriters(app_writers, lambda: getattr(app.state, "app_connections", None)),
+                                        single_owner=_single_owner, authority_key_of=_writer_authority_key,
                                         retention_s=float(os.environ.get("AGENTIC_OS_WRITES_RETENTION_S", "") or 7 * 86400),
                                         ttl_s=max(60.0, float(os.environ.get("AGENTIC_OS_WRITES_TTL_S", "") or 86400)))
 
@@ -2315,6 +2340,17 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
                 return current_identification(hub_.registry.single_owner if hub_ is not None else "")
             app.include_router(make_router(app_writes, _person, _identified_by))
             app.state.governed_writes = app_writes
+            # Workflows (agentic_os/workflows): cross-application templates whose every change is one of these governed writes
+            from agentic_os.workflows import routes as _workflow_routes
+            if desktop_ui:
+                from agentic_os.projects.desktop_api import require_local_person
+                from agentic_os.projects.owner_apps import OWNER as _OWNER
+                _wf_person, _wf_tenant = (lambda request: require_local_person(request).principal), _OWNER
+            else:
+                from agentic_os.projects.owner_apps import deployment_tenant as _deployment_tenant
+                _wf_person, _wf_tenant = (lambda request: _person()), _deployment_tenant()
+            app.state.workflow_policies = _workflow_routes.install(app, app_writes, desktop=desktop_ui, person=_wf_person, tenant=_wf_tenant,
+                                                                   approvals_link=writes_link)
         app_record_capabilities.register(registry, app_writers, app_writes,
                                          approval_url=writes_link if app_writes is not None else None)
         if "vibexgen" in app_writers or "postiz" in app_writers:
@@ -2529,6 +2565,7 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
                 "POST /api/agent-gateway/mcp-http": query, "DELETE /api/agent-gateway/mcp-http": query}
     if app_writes is not None:
         policies.update(WRITE_ROUTE_POLICIES)
+        policies.update(getattr(app.state, "workflow_policies", None) or {})
     if getattr(app.state, "agent_gateway_mcp_server", False):
         for method in ("POST", "DELETE"):                  # DELETE ends the client's own MCP session
             policies[f"{method} /api/agent-gateway/mcp-server/{{rest:path}}"] = query
@@ -2900,7 +2937,9 @@ class LiveProjectionProvider(RegisteredProducersProvider):
         return list(view(_pid)) if view is not None else []
 
     def apps(self, _pid: str) -> List[dict]:
-        return []
+        # The installed desktop app: the apps the person connected here, each checked with the app itself (agentic_os/app_connections.py).
+        view = self.connections_view
+        return list(view()) if view is not None else []
 
     def connect_app(self, provider: str) -> dict:
         return {"provider": provider, "state": "NOT_CONNECTED", "connected": False,
@@ -3034,16 +3073,41 @@ class LiveProjectionProvider(RegisteredProducersProvider):
         if self._plane() is not None:
             _, err = self._plane_missions()
             units.append({"name": "Mission Plane", "state": "bad" if err else "ok", "detail": f"not answering ({err})" if err else "answering"})
-        name = _os.environ.get("SIDEKICK_MODEL_NAME", "").strip()
-        if name and _os.environ.get("SIDEKICK_MODEL_BASE_URL", "").strip():
-            models.append({"name": name, "role": "primary", "state": "mut"})
+        if self.model_view is not None:
+            # the installed desktop app: the endpoints the person authorized, the one answering questions "In use" (agentic_os/model_egress.py)
+            models = list(self.model_view())
+        else:
+            # a hosted deployment, as before: the hosted Sidekick's own names (configured by the operator, not probed)
+            name = _os.environ.get("SIDEKICK_MODEL_NAME", "").strip()
+            if name and _os.environ.get("SIDEKICK_MODEL_BASE_URL", "").strip():
+                models.append({"name": name, "role": "primary", "state": "mut"})
         for r in self._host_status():
             units.append({"name": r["name"], "state": r["state"], "detail": r["detail"]})
-        return {"runtimes": units, "models": models, "security": {}, "apps": [], "sources": [], **_prov("project", "runtime:health")}
+        apps = [{"name": a.get("display_name") or a.get("provider", ""), "state": a.get("health") if a.get("health") in ("ok", "warn", "bad") else "ok"}
+                for a in self.apps(_pid)]
+        sources = [{"name": s.get("name", ""), "state": "ok" if (s.get("health") or {}).get("state", "healthy") == "healthy" else "warn"}
+                   for s in self.sources(_pid)]
+        return {"runtimes": units, "models": models, "security": {}, "apps": apps, "sources": sources, **_prov("project", "runtime:health")}
 
     def overview(self, project_id: str) -> dict:
         return {"project": self.projects()[0], "attention": self.attention(project_id), "missions": self.missions(project_id),
                 "workflows": [], "discovery": [], "apps": self.apps(project_id), "sources": self.sources(project_id), "runtime": self.runtime(project_id)}
+
+
+def _agent_overview(ov: Any) -> Any:
+    """What a connected agent sees of the overview (``projects.get_status``): the installation's models and connected apps by state only. Their
+    addresses, boundaries and roles, and the apps' accounts and fields, stay with the person (GET /api/model-egress, /api/installation-config)."""
+    if not isinstance(ov, dict):
+        return ov
+    out = dict(ov)
+    rt = out.get("runtime")
+    if isinstance(rt, dict):
+        out["runtime"] = {**rt, "models": [{"state": m.get("state", "")} for m in rt.get("models") or [] if isinstance(m, dict)],
+                          "apps": [{"name": a.get("name", ""), "state": a.get("state", "")} for a in rt.get("apps") or [] if isinstance(a, dict)]}
+    if isinstance(out.get("apps"), list):
+        out["apps"] = [{"name": a.get("display_name") or a.get("name") or a.get("provider", ""), "state": a.get("state", "")}
+                       for a in out["apps"] if isinstance(a, dict)]
+    return out
 
 
 def select_provider(*, persist_path: Optional[str] = None) -> ProjectionProvider:
@@ -3783,6 +3847,17 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         if LocalAgentStore.from_env() is not None:                  # an installed desktop (its per-user directory is set), as for the agent routes above
             _approval_policies = {**_approval_policies, **context_api.mount(
                 app, store=_ucs.from_env(), app_store=getattr(app.state, "app_store", None), registry=_caps)}
+            # one view of the installation's models, connected apps and linked suite services (agentic_os/installation_config.py), and what Summary
+            # and "Your stack" report from it (audit TF-1)
+            from agentic_os import installation_config as _ic
+            from agentic_os.projects import config_api
+            _egress = app.state.user_context.egress
+            _cfg = _ic.for_desktop(connections=connections, egress=_egress)
+            _ic.watch(_cfg)
+            _approval_policies = {**_approval_policies, **config_api.mount(app, config=_cfg)}
+            if hasattr(prov, "model_view"):
+                prov.model_view = lambda: _ic.runtime_models(_egress)
+                prov.connections_view = lambda: _ic.connected_apps(connections)
         # a person confirms or rejects a model-proposed contract figure (owner decision D-A7); off with document answers, and offered only
         # where a confirmation backend exists (agentic_os/knowledge/confirmations.py, TODO(P5))
         from agentic_os.knowledge import confirmations as _confirmations

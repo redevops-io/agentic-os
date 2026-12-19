@@ -8,8 +8,8 @@ Commands (fail closed: anything else prints the usage on stderr and exits 2 WITH
                keeps the write end of that pipe open for as long as it lives)
                `--folder-grants-on-stdin` (Mac App Store launcher only): the lines on that pipe report the folders the user
                granted in the launcher (agentic_os/desktop_folder_grants.py)
-               `--credentials-key-on-stdin` (Mac App Store launcher only): one line on that pipe carries the master key of the
-               app's encrypted credential store, from the app's Keychain item (agentic_os/desktop_credentials.py)
+               `--credentials-key-on-stdin` (a desktop launcher that keeps the key): one line on that pipe carries the master key of the app's
+               encrypted credential store, from the operating system's secret store (agentic_os/desktop_credentials.py)
     bootstrap  device-readiness / one-click install brain (posture + LLM + install)
     records adopt-checkpoint [--confirm SHA256 --by NAME]
                operator recovery for an approval ledger that has no checkpoint (docs/APPROVAL_STORE_RECOVERY.md): shows what would
@@ -97,8 +97,10 @@ commands:
   agent connect|list|disconnect|status
                                 connect an external agent (Claude Desktop, Gemini CLI, a local model) to this installation with
                                 its own scoped, expiring credential; list or revoke them (agent --help for the options)
-  model                         the Store app's Model view: one JSON request line on standard input (never arguments), one JSON
+  model                         the desktop app's Model view: one JSON request line on standard input (never arguments), one JSON
                                 answer on standard output; sets up the model that answers Sidekick (starts no server)
+  config                        the desktop app's Apps view: one JSON request line on standard input (never arguments), one JSON
+                                answer on standard output; connected apps, linked suite services and the suite's model settings
   records adopt-checkpoint [--confirm SHA256 --by NAME]
                                 recovery for an approval ledger that has no checkpoint: shows what would be trusted and changes
                                 nothing until --confirm (records adopt-checkpoint --help)
@@ -114,7 +116,7 @@ SERVE_FLAGS = ("--exit-on-stdin-eof", "--folder-grants-on-stdin", "--credentials
 
 
 def parse_args(argv):
-    """Pure parser. Returns (action, flags): action is one of "serve", "bootstrap", "agent", "model", "records", "extract-text", "help" (usage on stdout, exit 0) or
+    """Pure parser. Returns (action, flags): action is one of "serve", "bootstrap", "agent", "model", "config", "records", "extract-text", "help" (usage on stdout, exit 0) or
     "error" (usage on stderr, exit 2). Nothing here touches the filesystem, a socket or any stream."""
     if not argv:
         return "error", ()
@@ -134,6 +136,11 @@ def parse_args(argv):
         if any(a in HELP_FLAGS for a in rest[:1]):
             return "help", ()
         return ("model", ()) if not rest else ("error", ())
+    elif cmd == "config":
+        # the launcher's Apps view (agentic_os/desktop_config_cli.py): its request, which may carry an app's key, comes on stdin, never as an argument
+        if any(a in HELP_FLAGS for a in rest[:1]):
+            return "help", ()
+        return ("config", ()) if not rest else ("error", ())
     elif cmd == "records":
         # one operator action on the saved records; its options are parsed by agentic_os/approval_stores.py. It starts no server.
         if rest[:1] != ["adopt-checkpoint"]:
@@ -191,6 +198,9 @@ def main(argv=None) -> int:
     if action == "model":
         from agentic_os.desktop_model_cli import cli as _model_cli
         return _model_cli(list(flags))
+    if action == "config":
+        from agentic_os.desktop_config_cli import cli as _config_cli
+        return _config_cli(list(flags))
     if action == "records":
         from agentic_os import approval_stores
         return approval_stores.adopt_cli(list(flags))

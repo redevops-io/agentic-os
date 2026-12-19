@@ -160,6 +160,79 @@ def test_render_refuses_when_a_decision_is_already_recorded(repo, tmp_path, key)
     assert r.returncode != 0 and "recorded once" in (r.stderr + r.stdout)
 
 
+def _commit(repo, msg):
+    for a in (["add", "-A"], ["-c", "commit.gpgsign=false", "commit", "-qm", msg]):
+        assert run(["git", *a], repo).returncode == 0
+
+
+def test_a_reissue_restates_the_same_decisions_over_a_corrected_text(repo, tmp_path, key):
+    first_approval(repo, tmp_path, key)
+    out = tmp_path / "early.md"
+    r = run([*PY, "scripts/release/waiver_approval.py", "render", "--reissue", "--commit", "HEAD", "--out", str(out)], repo)
+    assert r.returncode != 0 and "nothing to re-issue" in (r.stderr + r.stdout)          # nothing recorded yet: a re-issue has nothing to restate
+    old = sign_waiver(repo, tmp_path, key)
+    line = repo / "docs/legal/approved/copyright-line.en.txt"
+    line.write_text("Copyright (c) 2025-2026 Example Holder.\n")                           # the corrected text
+    _commit(repo, "corrected copyright line")
+    g = run([*PY, "packaging/check-distribution-gate.py", "--platform", "macos", "--distribution", "--about-slots"], repo)
+    assert g.returncode != 0                                                               # until the owner re-signs, a distribution build is refused
+    r = run([*PY, "scripts/release/waiver_approval.py", "render", "--commit", "HEAD", "--out", str(tmp_path / "plain.md")], repo)
+    assert r.returncode != 0 and "recorded once" in (r.stderr + r.stdout)                  # without --reissue the rule stands
+    doc = tmp_path / "reissue.md"
+    r = run([*PY, "scripts/release/waiver_approval.py", "render", "--reissue", "--commit", "HEAD", "--out", str(doc)], repo)
+    assert r.returncode == 0, r.stderr
+    text = doc.read_text()
+    assert "**Re-issue.**" in text and old in text and "Example Holder" in text
+    assert run([*PY, "scripts/release/waiver_approval.py", "verify", "--doc", str(doc)], repo).returncode == 0
+    bad = tmp_path / "bad.md"
+    bad.write_text(text.replace("**Re-issue.**", "**Reissue.**", 1))
+    assert run([*PY, "scripts/release/waiver_approval.py", "verify", "--doc", str(bad)], repo).returncode == 1
+    new = sign_waiver(repo, tmp_path, key, doc=doc)
+    assert new != old
+    gs = gate_state(repo)
+    for i in GATE.COUNSEL_NAMED:
+        assert gs[i]["decision_sha256"] == new and gs[i]["counsel_reference"] == "owner-waiver:" + new, i
+    assert gs["D-LIC-1"]["slot_texts"]["LEGAL.COPYRIGHT_LINE"]["sha256"] == hashlib.sha256(line.read_bytes()).hexdigest()
+    assert run([*PY, "scripts/release/waiver_approval.py", "check"], repo).returncode == 0
+    g = run([*PY, "packaging/check-distribution-gate.py", "--platform", "macos", "--distribution", "--about-slots"], repo)
+    assert g.returncode == 0, g.stderr
+
+
+def test_a_reissue_cannot_change_an_option(repo, tmp_path, key):
+    first_approval(repo, tmp_path, key)
+    sign_waiver(repo, tmp_path, key)
+    man_path = repo / "packaging/release/decision-manifest-0.6.0.json"
+    man = json.loads(man_path.read_text())
+    gate = {d["id"]: d for d in json.loads((repo / "packaging/distribution-gate.json").read_text())["decisions"]}
+    other = next(o["key"] for o in gate["D-LIC-3"]["options"] if o["key"] != man["counsel_waiver"]["decisions"]["D-LIC-3"]["option"])
+    man["counsel_waiver"]["decisions"]["D-LIC-3"]["option"] = other
+    man_path.write_text(json.dumps(man, indent=2, ensure_ascii=False) + "\n")
+    _commit(repo, "another option")
+    r = run([*PY, "scripts/release/waiver_approval.py", "render", "--reissue", "--commit", "HEAD", "--out", str(tmp_path / "x.md")], repo)
+    assert r.returncode != 0 and "nothing to re-issue" in (r.stderr + r.stdout)
+    # review F1: the option changed in the manifest AND the gate together still differs from the SIGNED record, so it is refused
+    gate_path = repo / "packaging/distribution-gate.json"
+    g = json.loads(gate_path.read_text())
+    for d in g["decisions"]:
+        if d["id"] == "D-LIC-3":
+            d["chosen_option"] = other
+    gate_path.write_text(json.dumps(g, indent=1, ensure_ascii=False) + "\n")
+    _commit(repo, "another option in the gate too")
+    r = run([*PY, "scripts/release/waiver_approval.py", "render", "--reissue", "--commit", "HEAD", "--out", str(tmp_path / "y.md")], repo)
+    out = r.stderr + r.stdout
+    assert r.returncode != 0 and "differ from the signed record" in out and "D-LIC-3" in out, out
+
+
+def test_a_reissue_must_replace_the_record_the_gate_names(repo, tmp_path, key):
+    first_approval(repo, tmp_path, key)
+    sign_waiver(repo, tmp_path, key)
+    doc = repo / "docs/legal/approved/OWNER_DECISION_WITHOUT_COUNSEL_0.6.0.md"
+    doc.write_text(doc.read_text() + "\nan edit after signing\n")                         # the committed record is no longer the one the gate names
+    _commit(repo, "edited record")
+    r = run([*PY, "scripts/release/waiver_approval.py", "render", "--reissue", "--commit", "HEAD", "--out", str(tmp_path / "z.md")], repo)
+    assert r.returncode != 0 and "is not the record the gate names" in (r.stderr + r.stdout)
+
+
 def test_the_chain_two_signatures_two_commits_and_the_gate_allows_a_distribution_build(repo, tmp_path, key):
     first_approval(repo, tmp_path, key)
     r1 = run(["git", "rev-parse", "HEAD"], repo).stdout.strip()

@@ -50,6 +50,7 @@ jobs:
           mkdir -p binaries
           ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
           printf 'stub' > "binaries/redevops-sidecar-${triple}${ext}"
+          printf 'stub' > "binaries/rails-mcp-${triple}${ext}"
 
       - name: "Unit and local-socket tests"
         run: cargo test --locked

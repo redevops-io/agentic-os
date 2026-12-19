@@ -166,9 +166,22 @@ def role_of(name: str) -> str:
         return "nsis-uninstaller"
     if "sidecar" in low:
         return "sidecar"
+    if low.startswith(("helper-", "rails-mcp")):        # the agent MCP helper (r0prime_win_signcommand.sh role 'helper'), a Tauri externalBin in every build
+        return "helper"
     if "agentic-r0prime" in low or "launcher" in low:
         return "launcher"
-    raise Refuse(f"cannot tell what the signable payload {name!r} is (not the launcher, the sidecar or the NSIS uninstaller)")
+    raise Refuse(f"cannot tell what the signable payload {name!r} is (not the launcher, the sidecar, the agent helper or the NSIS uninstaller)")
+
+
+def missing_roles(roles) -> List[str]:
+    """The payloads every Windows build must sign and the manifest lacks: the sidecar, the agent helper (rails-mcp, a Tauri externalBin
+    in every build) and at least one launcher, on x64 as on arm64 (windows_arm64_store_track.py pe_ok). Without this an x64 manifest
+    with no helper entry passed, and the installer shipped an unsigned rails-mcp.exe (review S-1)."""
+    roles = set(roles)
+    out = [r for r in ("sidecar", "helper") if r not in roles]
+    if not any(r == "launcher" or r.startswith("launcher-") for r in roles):
+        out.append("launcher")
+    return out
 
 
 def read_requests(path: str) -> Dict[str, str]:
@@ -231,6 +244,10 @@ def build(a: argparse.Namespace) -> dict:
             p["role"] = f"{p['role']}-{seen_kind[p['role']]}"
     if len({p["role"] for p in payloads}) != len(payloads):
         raise Refuse("two payloads have the same role")
+    lacking = missing_roles(p["role"] for p in payloads)
+    if lacking:
+        raise Refuse(f"REQUESTS.sha256 names no {', no '.join(lacking)} payload: every Windows build signs the sidecar, the agent helper "
+                     "(rails-mcp.exe) and the launcher")
     installers = {}
     for kind, suffix in (("msi", ".msi"), ("nsis", "-setup.exe")):
         found = [f for f in os.listdir(a.installers) if f.endswith(suffix)]
@@ -281,6 +298,8 @@ def verify(a: argparse.Namespace) -> List[str]:
         need((m.get("workflow") or {}).get("run_id") == str(a.run_id), f"the manifest was made by run {(m.get('workflow') or {}).get('run_id')}, not {a.run_id}")
     names = [p.get("name") for p in m.get("payloads", [])]
     need(len(names) >= 2 and len(set(names)) == len(names) and len({p.get("role") for p in m.get("payloads", [])}) == len(names), "the payload list is empty, repeated or has a role twice")
+    lacking = missing_roles(p.get("role", "") for p in m.get("payloads", []))
+    need(not lacking, f"the manifest names no {', no '.join(lacking)} payload (every Windows build signs the sidecar, the agent helper and the launcher)")
     if a.payloads:
         folder = Path(a.payloads)
         present = {f.name for f in folder.iterdir() if f.is_file() and f.name != "REQUESTS.sha256"}

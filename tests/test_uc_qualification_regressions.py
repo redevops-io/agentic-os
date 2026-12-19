@@ -142,7 +142,7 @@ def test_a_model_that_spends_its_budget_thinking_is_reported_as_such(monkeypatch
             pass
     body = json.dumps({"choices": [{"finish_reason": "length", "message": {"content": None, "reasoning": "thinking..."}}],
                        "usage": {"prompt_tokens": 900, "completion_tokens": 1024}}).encode()
-    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: R(body))
+    monkeypatch.setattr("agentic_os.sidekick_assistant._urlopen", lambda *a, **k: R(body))
     from agentic_os import sidekick_assistant as sa
     sa._NO_THINKING.clear()
     m = OpenAICompatModel("http://h:1", "m")

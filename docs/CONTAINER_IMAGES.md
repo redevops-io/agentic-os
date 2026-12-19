@@ -1,6 +1,6 @@
 # Running the published container images
 
-Two images are published for each release, for `linux/amd64` and `linux/arm64`:
+Two images are published for each release, for `linux/amd64` and `linux/arm64` (the community suite images are below):
 
 | Image | What it runs | Port in the container |
 |---|---|---|
@@ -163,3 +163,102 @@ docker logs projects        # the one-time sign-in link, valid for 300 s
   `AGENT_GATEWAY_AUDIT_PATH=/state/gateway-audit.jsonl`. With these the server started under `production`.
 * Behind your own authentication instead of the one-time link: `AGENTIC_OS_LOCAL_CAPABILITY=off`, as described in
   [UPGRADING.md](UPGRADING.md#self-hosted-projects-server-agentic-os-projects-from-04).
+
+## The community suite images (`rails-suite-<suite>`)
+
+One image per domain suite of `agentic_os/suites.py`, built by `Dockerfile.suite` from this repository and its public dependencies
+only (the kernel from the checkout, then only the chosen suite's apps), published for `linux/amd64` and `linux/arm64` by
+`.github/workflows/oci-suite-release.yml` from a release tag, signed keyless and attested like the two images above:
+
+| Image | Suite apps | Cores they act through |
+|---|---|---|
+| `ghcr.io/redevops-io/rails-suite-revenue` | agentic-crm, outreach-engine, market-radar, growth-assistant | ERPNext, Twenty, changedetection, Listmonk, Postiz |
+| `ghcr.io/redevops-io/rails-suite-intelligence` | control-tower, growth-engine, market-radar | Metabase, Umami, changedetection |
+| `ghcr.io/redevops-io/rails-suite-finance` | billing, books | Lago, ERPNext |
+| `ghcr.io/redevops-io/rails-suite-customer-success` | support, guide, lifecycle | Chatwoot, Listmonk |
+| `ghcr.io/redevops-io/rails-suite-content` | social-autopilot, growth-assistant | Postiz, ERPNext, Listmonk |
+| `ghcr.io/redevops-io/rails-suite-security-compliance` | compliance, agentic-privacy, edge-sentinel | none required (CrowdSec, OpenSCAP optional) |
+
+Each serves its apps on port 8300 (`/health`, `/suite`, `/m/<app>/capabilities`, `/m/<app>/invoke`). It exits at start unless
+`AGENTIC_OS_PROFILE` and `AGENTIC_OS_PERMISSIONS` (`1` after `agentic-os permissions init`, or `off`) are set, and `/invoke` answers 503
+until `AGENTIC_OS_CONTROL_TOKEN` is set (send it as `Authorization: Bearer <token>`). The cores' addresses and keys are the apps' own
+settings (`TWENTY_URL`, `TWENTY_API_KEY`, `LAGO_API_URL`, `LAGO_API_KEY`, ...); `deploy/apps` runs every suite next to its cores.
+
+```sh
+docker build -f Dockerfile.suite --build-arg SUITE=finance -t rails-suite-finance .      # or pull the published image
+docker run --rm -p 127.0.0.1:8303:8300 -e AGENTIC_OS_PROFILE=development -e AGENTIC_OS_PERMISSIONS=off \
+  -e AGENTIC_OS_CONTROL_TOKEN="$(openssl rand -hex 24)" rails-suite-finance
+```
+
+`apps/video-ad` is in no suite: it needs a video engine that is not public. Three things keep it out of every suite image:
+1. `agentic_os/suites.py` may hold only literal suite declarations. No statement there can add an app at import time,
+   and no suite may list an excluded app.
+2. `Dockerfile.suite.dockerignore` keeps `apps/video-ad`, and the kernel's capability manifest that names it, out of the
+   suite build's context. Whatever code runs during the build, it cannot copy what is not there.
+3. Before anything is pushed, the publish workflow lists every file of every layer of both platforms
+   (`scripts/release/suite_image_apps.py`). The run fails if any path names `video-ad` or `video_ad`, or if `/app/apps`
+   holds anything but the suite's own apps.
+
+Before every build, `scripts/check_suite_public.py` checks statically that each suite composes only public code. It
+reads `Dockerfile.suite` the way Docker reads it:
+- the file holds only printable ASCII, space and newline (no tab, carriage return, form feed, vertical tab or Unicode
+  space, any of which could make the check and Docker split the file differently)
+- lines are split on newline only; a continuation is joined with nothing inserted; a blank or comment line inside a
+  continuation is refused
+- `<<` appears only in the one heredoc RUN, which is exactly `--network=none python - <<'TAG'`. Its body must match, byte for byte, a
+  body listed by sha256 in the checker (`HEREDOC_SHA256`, with a comment on what it does). Changing that Python means
+  changing the checker, in a reviewed pull request
+- the base is the pinned base of `Dockerfile` (by digest), or a stage of the file
+- every `COPY` is one of a fixed list of stages, sources and destinations (`DOCKERFILE_COPY`), so nothing lands in
+  `/etc`, a pip configuration folder or `site-packages`. Only the throwaway `select` stage takes `apps/`. The image, which
+  is the last and unnamed stage, takes only what `select` chose. `WORKDIR` is `/app` only
+- `RUN --network=none` on every RUN except the install RUN (`apt-get` and `pip`, which fetch the pinned public
+  dependencies)
+- every other `RUN` is a chain (`&&` only) of allowlisted commands: `apt-get` for git, `pip install` of the checkout
+  without extras plus `uvicorn`, removing the apt lists and logs, creating the `app` user and `/data`. No other command,
+  operator, variable or substitution, and no `RUN` flag but `--network=none`
+- `ENV` sets only listed names to their exact values (`HOME=/home/app`, `PYTHONPATH=/app/apps`, ...), and only after the
+  last `pip install`; `ARG` sets only `SOURCE_DATE_EPOCH` and `SUITE`; `PIP_*`, `UV_*`, `XDG_*` and proxy variables are refused
+- no parser directive (`# syntax=`, `# escape=`, `# check=`), so the builder's own frontend is used
+- the project's dependencies and its `[build-system]` requirements fetch only from the listed public repositories
+  (`git+https` only)
+- apps import only the standard library and listed public modules, including through literal `importlib.import_module`/`__import__`.
+  A suite app may not hold a symbolic link (the build would copy its target unscanned) or a compiled module
+
+**What the check cannot promise.** The hash pin fixes the heredoc's text, not what that text runs. The heredoc imports the
+checkout's kernel (`agentic_os`), and `pip install .` runs the checkout's build hook (`hatch_build.py`) and its build
+backend. That code is trusted at the reviewed commit. The check does not read it, so it cannot promise that code run
+during the build fetches nothing. The protection is the following:
+- review of the tagged commit;
+- `--network=none` on the heredoc and every other RUN but the install RUN, so the kernel import has no network;
+- the release workflow's layer scans, the privacy gate and the suite gate above.
+
+The install RUN keeps the network. Taking it away would need the dependencies vendored first. The project's direct-URL
+git dependencies (`name @ git+https://...`) cannot be satisfied from a local wheel folder without repeating the
+dependency list in the Dockerfile, so that is not done.
+
+With `--deploy` it also checks every file under `deploy/apps`, for images, build inputs, registry logins and repository names.
+It refuses compose features that bring in other inputs: `extends` from a file outside `deploy/apps`, and symbolic links.
+Every YAML file under `deploy/apps` is read, except the git-ignored state folder `deploy/apps/.suite`. No such file may have a
+top-level `include`, `models`, `configs` or `secrets`. A compose file has only the top-level keys `services`, `volumes`,
+`networks`, `name` and `x-*`, and each service only the keys the suite uses (`provider`, `models`, `develop` and the
+like are refused).
+There are two kinds of build:
+- A suite image is `{context: ../.., dockerfile: Dockerfile.suite}`, with at most `args: {SUITE: <suite>}`.
+- The optional egress overlay (`compose.egress.yml`) builds `deploy/egress` with no `dockerfile:` key and no arguments.
+  Its Dockerfile is checked too: a `python:N.M-slim` base pinned by digest, `useradd` as the only RUN, and COPY of its
+  own files only.
+
+A string `build:` other than `../egress`, any other context or Dockerfile, `cache_from`, `cache_to` and every other build
+key are refused. The
+`suite-public-check` workflow runs the check with `--deploy` on every pull request and on `main`.
+It checks how the images are built, not what they run: `CMD`, `ENTRYPOINT` and the `HEALTHCHECK` command are not
+checked beyond their URLs, and are left to review. It is a lint of the files as written, not a substitute for review.
+The release workflow also scans the built layers. After
+publishing, the workflow fails unless an anonymous client can pull the pushed digest. It never changes a package's visibility: a new
+package that GitHub created private must be made public by the owner before its digest is pinned in `deploy/apps`.
+
+Both publish workflows (`oci-release.yml` and `oci-suite-release.yml`) refuse to move a tag. Before building, they ask the
+registry for the manifest of each tag the run will push (`X.Y.Z` and `X.Y.Z-<commit12>`). Only a 404 counts as absent. Any
+other answer stops the run before anything is pushed: an existing tag, a server error, a rate limit, a token or network
+failure. To publish again after making a package public, use a new version.

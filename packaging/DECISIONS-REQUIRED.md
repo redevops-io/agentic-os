@@ -39,7 +39,7 @@ The sections are: `## licences` (agent `licences`), `## pins` (agent `pins`), `#
 
 ### D-LIC-1 Product licence wording, copyright line, acceptance
 
-* What: the one statement the artifacts carry: "source-available (family licence: AGPL-3.0-or-later with the Commons Clause)", the SPDX `LicenseRef-AGPL-3.0-or-later-with-Commons-Clause`, the copyright line "Copyright (c) 2025-2026 RedevOps." (copied from `LICENSE.md`), and the short forms in `pyproject.toml`, `Cargo.toml` (`license-file`), `tauri.conf.json`.
+* What: the one statement the artifacts carry: "source-available (family licence: AGPL-3.0-or-later with the Commons Clause)", the SPDX `LicenseRef-AGPL-3.0-or-later-with-Commons-Clause`, the copyright line "Copyright (c) 2025-2026 ReDevOps.io." (copied from `LICENSE.md`), and the short forms in `pyproject.toml`, `Cargo.toml` (`license-file`), `tauri.conf.json`.
 * Evidence (STATIC): the wording is the one `LICENSE.md`, `README.md` and `modules.yaml` already use. R0 had four disagreeing statements: `pyproject.toml` "AGPL-3.0-or-later WITH Commons-Clause" (not an SPDX expression), launcher `Cargo.toml` plain "AGPL-3.0-or-later", `stack_knowledge.py` "open source (AGPL-3.0)", and the packages displayed none (matrix rows PRD-launcher-cargo-toml, PRD-package-display, NAT-1P-agentic-os). Section 3 of `LICENSING.md` lists every field now; `packaging/notices/check_licence_statements.py` fails if one drifts.
 * Options: (a) keep the short statement as written; (b) a longer statement drafted by counsel; (c) replace the family licence for the packages.
 * Recommendation: (a) for the private candidate; counsel review of (b) before any public release.

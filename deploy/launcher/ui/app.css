@@ -139,3 +139,18 @@ button.danger.armed[aria-disabled="true"] { cursor: progress; }
 .model-form .note, .model-form .model-outside, .model-form button { grid-column: 1 / -1; }
 .model-form button { justify-self: start; }
 #model-error { border: 2px solid var(--danger); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
+.model-form select { font: inherit; min-width: 0; padding: 6px 8px; }
+/* Connections (Apps view, every build) */
+#conn { margin-top: 18px; }
+#conn h4 { margin: 14px 0 4px; font-size: 14px; }
+.conn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.conn-row .conn-name { flex: 1 1 60%; font-weight: 600; }
+.conn-row .conn-url { flex: 1 1 100%; overflow-wrap: anywhere; }
+.conn-row .conn-state, .conn-row .linked-state, .conn-row .conn-result { flex: 1 1 100%; font-size: 13px; color: var(--muted); }
+.conn-row .state-up { color: var(--ok); }
+.conn-row .state-down, .conn-row .state-error { color: var(--danger); }
+.conn-row button { margin: 0; }
+.conn-fields, .conn-form { display: grid; grid-template-columns: max-content 1fr; gap: 8px 10px; align-items: center; flex: 1 1 100%; margin: 8px 0; }
+.conn-fields input, .conn-form input { font: inherit; min-width: 0; padding: 6px 8px; }
+.conn-fields button, .conn-form button { grid-column: 1 / -1; justify-self: start; margin: 0; }
+.conn-form .note { grid-column: 1 / -1; margin: 0; }

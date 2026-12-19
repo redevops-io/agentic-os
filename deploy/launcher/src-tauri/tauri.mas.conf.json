@@ -7,6 +7,7 @@
   },
   "bundle": {
     "targets": ["app"],
+    "externalBin": ["binaries/redevops-sidecar"],
     "category": "Business",
     "longDescription": "ReDevOps runs your business apps as one governed agentic system: the control plane runs on your Mac, connects to the apps you already run (on this Mac or hosted), runs missions across them and asks you to approve the consequential steps. Bring your own model, hosted or local.",
     "macOS": {"minimumSystemVersion": "12.0"}

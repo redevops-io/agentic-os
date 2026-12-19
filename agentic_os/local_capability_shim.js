@@ -28,6 +28,7 @@
   var csrf = null;
   var shown = false;
   var IN_CONTAINER = false;   // the container image serves this line as true (local_capability_ui.shim_source)
+  var STORE_BUILD = false;    // the Mac App Store build serves this line as true: its server is started only by its own window (docs/EDITIONS.md)
 
   function load() { try { return window.sessionStorage.getItem(KEY); } catch (e) { return null; } }
   function save(t) { try { window.sessionStorage.setItem(KEY, t); } catch (e) { /* in-memory only */ } }
@@ -104,7 +105,9 @@
         "If you started the server yourself (the serve command or a container), open the one-time URL it printed in its output."));
       card.appendChild(h1);
       card.appendChild(alert);
-      if (!IN_CONTAINER) { card.appendChild(details); }
+      // "Running the server yourself?" is a path only where a person can start the server: a container, or the serve command of the desktop
+      // download. The Mac App Store app's server is started only by the app's own window (the sandbox), so its panel does not offer it (audit TF-10).
+      if (!IN_CONTAINER && !STORE_BUILD) { card.appendChild(details); }
       if (ABOUT_HREF) {
         var foot = el("p", { "class": "ao-foot" });
         foot.appendChild(el("a", { href: ABOUT_HREF }, "About and licences"));

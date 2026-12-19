@@ -45,6 +45,16 @@ SIDECAR_DIST="$PK/dist/redevops-sidecar"
 cmp -s "$SIDECAR_DIST" "$ROOT/deploy/launcher/src-tauri/binaries/redevops-sidecar-$(rustc -Vv | sed -n 's/host: //p')" 2>/dev/null \
   || cmp -s "$PK/dist/redevops-sidecar.exe" "$ROOT/deploy/launcher/src-tauri/binaries/redevops-sidecar-$(rustc -Vv | sed -n 's/host: //p').exe" 2>/dev/null \
   || { echo "ERROR: the staged sidecar (src-tauri/binaries) is not the one in packaging/dist: run packaging/stage-sidecar.sh"; exit 1; }
+# the agent MCP helper (every flavour but the Store one, whose own sandboxed copy build-mas.sh installs): the staged externalBin must be
+# the binary stage-sidecar.sh just built from deploy/mcp-helper with --locked, and its hash goes into build-manifest.json (review F8)
+HELPER_STAGED=""
+if [ "${SIDECAR_LAYOUT:-onefile}" != onedir ]; then
+  HTRIPLE="$(rustc -Vv | sed -n 's/host: //p' | strip_cr)"; HEXT=""; [ "$OS" = windows ] && HEXT=".exe"
+  HELPER_STAGED="$ROOT/deploy/launcher/src-tauri/binaries/rails-mcp-$HTRIPLE$HEXT"
+  HELPER_BUILT="${RAILS_MCP_TARGET_DIR:-$ROOT/deploy/mcp-helper/target}/release/rails-mcp$HEXT"
+  [ -f "$HELPER_STAGED" ] && [ -f "$HELPER_BUILT" ] && cmp -s "$HELPER_BUILT" "$HELPER_STAGED" || {
+    echo "ERROR: the staged agent helper (src-tauri/binaries/rails-mcp-$HTRIPLE$HEXT) is missing or is not the one deploy/mcp-helper built: run packaging/stage-sidecar.sh"; exit 1; }
+fi
 LOCK_BEFORE="$(shasum -a 256 "$LOCK" 2>/dev/null | cut -d' ' -f1 || sha256sum "$LOCK" | cut -d' ' -f1)"
 
 # rustc embeds absolute source paths (panic locations, file!()): the CARGO_HOME of the build host
@@ -92,6 +102,7 @@ BIN="$TARGET/release/$(identity main_binary_name)"; [ -f "$BIN.exe" ] && BIN="$B
 MPY="${MANIFEST_PYTHON:-$(command -v python3 || command -v python)}"
 "$MPY" -I "$PK/tools/build_manifest.py" --root "$ROOT" --out "$PK/dist/build-manifest.json" --stage launcher \
     --artifact "launcher=$BIN" --artifact "launcher_bundles=$TARGET/release/bundle" --artifact "licenses_manifest=$LIC/LICENSES-MANIFEST.json" \
+    ${HELPER_STAGED:+--artifact "rails_mcp=$HELPER_STAGED"} \
     --cmd 'rustc="rustc -Vv"' --cmd 'cargo="cargo -V"' --cmd "tauri_cli=${TAURI[*]} --version" \
     --duration "launcher=$(( $(now) - T0 ))"
 echo "launcher: $BIN"

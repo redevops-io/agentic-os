@@ -1,8 +1,8 @@
 redevops-legal-decision: 3
 bundle: OWNER_DECISION_WITHOUT_COUNSEL_0.6.0
-base-commit: c0c90d2e844357c03eace72b19cd988a15755305
-base-tree: 3a15f366620c6d9c75eb08066c5f4ce68e5c5720
-manifest-sha256: 17750803a158c2eee1832fff574083c239636e8c01f468e4c360dbfda2b36261
+base-commit: 850b08e4054c02f2da11d0db1f6e57f4fa6b2f9a
+base-tree: 134171e8c654f3855e1b5ccccd8247e99e0d4e8b
+manifest-sha256: 6d2fb2c234a3ed6459cfc487a1f3c53d4e0b51e07c26183f461eb1a0746c5f6a
 counsel-consulted: no
 waiver: owner-decision-without-counsel
 decision: D-LIC-1 o
@@ -17,7 +17,7 @@ decision: D-LIC-6 o
 decision: D-LIC-9 o
 decision: pins-03 o
 decision: pins-08 o
-slot: LEGAL.COPYRIGHT_LINE sha256 469ce08ad4fa48aa650ed0200e87df7f2b404554daaa7059733f2b0e6382828c
+slot: LEGAL.COPYRIGHT_LINE sha256 73eefedf1afa17f1d24bdd746d2439abb746609526d109172606aa5e4b0f1690
 slot: LEGAL.LICENCE_STATEMENT sha256 0d8fd1b58e90214821b813fb1d989c86e4bef999529ebfbc1b13e75987548252
 slot: LEGAL.NO_WARRANTY sha256 2c93e5651d299eedc052c27908a91987775af45ed665d28e8e61647a543bad1c
 slot: LEGAL.SECTION13_NOTICE sha256 2c8b4a685a93d6d1e238e1fecd0598ec8fd4a06174bdc6cbafbe624d94ba1431
@@ -32,11 +32,13 @@ slot: LEGAL.SOURCE_OFFER sha256 575daba462bb5766106ce139c6f6e74c40a8ea62241bbba3
 
 ## 0. What you are deciding
 
-By signing this document once you would, **for release 0.6.0 and the base commit `c0c90d2e844357c03eace72b19cd988a15755305`** (tree `3a15f366620c6d9c75eb08066c5f4ce68e5c5720`):
+By signing this document once you would, **for release 0.6.0 and the base commit `850b08e4054c02f2da11d0db1f6e57f4fa6b2f9a`** (tree `134171e8c654f3855e1b5ccccd8247e99e0d4e8b`):
 
 1. **Decide 12 decisions that the release gate names as counsel decisions** (D-LIC-1, D-LIC-10, D-LIC-12, D-LIC-16, D-LIC-18, D-LIC-3, D-LIC-4, D-LIC-5, D-LIC-6, D-LIC-9, pins-03, pins-08) yourself, with the options in section 1, **without counsel**. You have stated that no counsel exists and that these decisions are yours; the gate would otherwise keep them OPEN until a counsel reference exists.
 2. **Approve 5 About-slot texts** (section 3): LEGAL.COPYRIGHT_LINE, LEGAL.LICENCE_STATEMENT, LEGAL.NO_WARRANTY, LEGAL.SECTION13_NOTICE, LEGAL.SOURCE_OFFER. Each is authorized by its sha256 line in the signed header; no separate signature is needed.
 3. **State the owner statements of section 2 as your own decisions and accept the risks of section 4.**
+
+**Re-issue.** These decisions and options are already recorded by the earlier signed version of this document (sha256 `d4aef338bc638c5cbceac6433b2f7facf0c0faa20ed5e2590d97ec6537d16c27`). This version restates the same decisions and options over the texts as they are at the base commit above and replaces that version; the gate entries then name this version's sha256.
 
 **What this changes in the gate:** each listed entry becomes DECIDED with the `counsel_reference` `owner-waiver:<sha256 of this signed document>`, so that anyone reading the gate file sees that the decision was made by the owner without counsel and which document records it. The gate still checks your signature over these exact bytes.
 
@@ -63,7 +65,7 @@ Where an option's wording mentions counsel (for example 'counsel words the offer
 
 ## 2. Owner statements
 
-* **D-LIC-1.** The short licence statement and the copyright line stay as written: 'Copyright (c) 2025-2026 RedevOps.' and the family-licence statement of LICENSING.md section 1. The owner states these as the intended wording of the product; no counsel has worded or reviewed them.
+* **D-LIC-1.** The short licence statement and the copyright line stay as written: 'Copyright (c) 2025-2026 ReDevOps.io.' and the family-licence statement of LICENSING.md section 1. The owner states these as the intended wording of the product; no counsel has worded or reviewed them.
 * **D-LIC-10.** The launcher or Projects UI shows an About/Licence entry (copyright line, no-warranty text, conveyance, how to view the licence), in addition to the Licenses folder. No acceptance page is added.
 * **D-LIC-12.** Source availability follows AGPL section 6(d): the Corresponding Source is offered from the same place as the object code, with the repository, release commit and tags named in the source-offer text (slot LEGAL.SOURCE_OFFER). The binaries must therefore be offered from a place from which the source is equally accessible; the owner is responsible for that when publishing.
 * **D-LIC-16.** The QA bundle (redevops-qa) is not distributed with this release.
@@ -82,10 +84,10 @@ Each text below is the exact content of the file named, whose sha256 is in the s
 
 ### LEGAL.COPYRIGHT_LINE
 
-File `docs/legal/approved/copyright-line.en.txt`, sha256 `469ce08ad4fa48aa650ed0200e87df7f2b404554daaa7059733f2b0e6382828c`:
+File `docs/legal/approved/copyright-line.en.txt`, sha256 `73eefedf1afa17f1d24bdd746d2439abb746609526d109172606aa5e4b0f1690`:
 
 ~~~text
-Copyright (c) 2025-2026 RedevOps.
+Copyright (c) 2025-2026 ReDevOps.io.
 ~~~
 
 ### LEGAL.LICENCE_STATEMENT
@@ -147,9 +149,9 @@ The unresolved legal questions of the counsel brief (`docs/legal/COUNSEL_BRIEF.m
 
 | Item | Value |
 |---|---|
-| Base commit F2 (the commit this document is generated on) | `c0c90d2e844357c03eace72b19cd988a15755305` |
-| Its source tree | `3a15f366620c6d9c75eb08066c5f4ce68e5c5720` |
-| Decision manifest at F2 | `packaging/release/decision-manifest-0.6.0.json`, sha256 `17750803a158c2eee1832fff574083c239636e8c01f468e4c360dbfda2b36261` |
+| Base commit F2 (the commit this document is generated on) | `850b08e4054c02f2da11d0db1f6e57f4fa6b2f9a` |
+| Its source tree | `134171e8c654f3855e1b5ccccd8247e99e0d4e8b` |
+| Decision manifest at F2 | `packaging/release/decision-manifest-0.6.0.json`, sha256 `6d2fb2c234a3ed6459cfc487a1f3c53d4e0b51e07c26183f461eb1a0746c5f6a` |
 
 The release commit rule of the first approval applies: the commit that records this decision differs from F2 in exactly three paths (this document, its signature and the gate file); the signer list does not change.
 

@@ -318,7 +318,7 @@ def ask_once(q):
 
 
 def test_every_entry_still_answers_its_own_question_as_it_did_before_the_matcher_changed():
-    sibling = {"secrets-to-model": "credentials", "self-host": "data-locality", "offline-local-apps": "self-host", "add-connector": None, "secrets-where": "credentials"}
+    sibling = {"self-host": "data-locality", "offline-local-apps": "self-host", "add-connector": None, "secrets-where": "credentials"}
     for e in sk.STACK_KNOWLEDGE:
         got = sk.answer_stack_question(e.question)
         assert (got.id if got else None) == sibling.get(e.id, e.id), e.question

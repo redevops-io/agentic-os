@@ -120,10 +120,10 @@ impl ManagedChild {
         self.child.stderr.take()
     }
 
-    /// Write one line on the sidecar's stdin, the tether pipe only this launcher holds. The Mac App Store flavour reports the
-    /// folders the user granted this way (src/folder_grants.rs), and once, before them, the master key of the app's encrypted
-    /// credential store (src/credentials_key.rs); nothing else is ever written, and the default flavour never calls it. A sidecar that has gone away is an error (EPIPE), not a signal: Rust ignores SIGPIPE.
-    #[cfg(any(feature = "mas", test))]
+    /// Write one line on the sidecar's stdin, the tether pipe only this launcher holds. Every flavour sends the master key of
+    /// the app's encrypted credential store this way, once, first (src/credentials_key.rs), and the one request of a `model` or
+    /// `config` command; the Mac App Store flavour also reports the folders the user granted (src/folder_grants.rs). Nothing
+    /// else is ever written. A sidecar that has gone away is an error (EPIPE), not a signal: Rust ignores SIGPIPE.
     pub fn send_line(&mut self, line: &str) -> io::Result<()> {
         use std::io::Write;
         let pipe = self.stdin.as_mut().ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;

@@ -15,8 +15,8 @@ def test_projects_is_pinned_by_digest_and_gated():
     s = _svc()
     name, _, digest = s["image"].partition("@sha256:")
     assert name == "ghcr.io/redevops-io/redevops-projects" and len(digest) == 64
-    assert s["ports"] == ["${PROJECTS_HTTP_PORT:-8090}:8787"]
-    env = dict(e.split("=", 1) for e in s["environment"])
+    assert s["ports"] == ["${AOS_BIND_ADDR:-127.0.0.1}:${PROJECTS_HTTP_PORT:-8090}:8787"]      # loopback unless widened on purpose
+    env = s["environment"]
     assert env["PROJECTS_OPERATOR_GATE"] == "1"
     assert env["OPERATOR_BASIC_AUTH"].startswith("${OUTREACH_BASIC_AUTH:?")          # compose refuses to start without the credential
     assert env["AGENTIC_OS_PROFILE"] == "production"

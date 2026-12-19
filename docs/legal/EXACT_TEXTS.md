@@ -392,7 +392,7 @@ but the work with which it is combined will remain governed by version
 
 ## commons-clause: Commons Clause License Condition v1.0 (whole file)
 
-Source: `LICENSE-COMMONS-CLAUSE` lines 1 to 20; file sha256 `19f3499cb454c45d547b2272566497f80be2b3fa17e305488f62973d08a9aabd`.
+Source: `LICENSE-COMMONS-CLAUSE` lines 1 to 20; file sha256 `574d1ebc4a114ca3a002630ce379804f2be77bf0929fc5a81aaccaaa1e4a5d62`.
 
 ~~~text
 "Commons Clause" License Condition v1.0
@@ -414,12 +414,12 @@ include this Commons Clause License Condition notice.
 
 Software:  agentic-os
 License:   GNU Affero General Public License v3.0 or later (see LICENSE)
-Licensor:  RedevOps
+Licensor:  ReDevOps.io
 ~~~
 
 ## licence-md-effective: LICENSE.md: effective point of the relicensing
 
-Source: `LICENSE.md` lines 24 to 38; file sha256 `6c091485792196a90a8b137aad4e136a48090ec376b54780920814dcef0a3846`.
+Source: `LICENSE.md` lines 24 to 38; file sha256 `b0d3346efb04ea46edbfe1754c54ecbc6a8e9dc8d3fb48143f886f9e561e17f4`.
 
 ~~~text
 ## Effective point, and what stays as it was
@@ -441,7 +441,7 @@ only shows its current licence cannot answer it.
 
 ## licence-md-permits: LICENSE.md: what the licence permits and does not
 
-Source: `LICENSE.md` lines 40 to 50; file sha256 `6c091485792196a90a8b137aad4e136a48090ec376b54780920814dcef0a3846`.
+Source: `LICENSE.md` lines 40 to 50; file sha256 `b0d3346efb04ea46edbfe1754c54ecbc6a8e9dc8d3fb48143f886f9e561e17f4`.
 
 ~~~text
 ## What this permits, and what it does not
@@ -459,7 +459,7 @@ support whose value derives entirely or substantially from it.
 
 ## licence-md-downstream: LICENSE.md: what this means for anything depending on agentic-os
 
-Source: `LICENSE.md` lines 99 to 128; file sha256 `6c091485792196a90a8b137aad4e136a48090ec376b54780920814dcef0a3846`.
+Source: `LICENSE.md` lines 99 to 128; file sha256 `b0d3346efb04ea46edbfe1754c54ecbc6a8e9dc8d3fb48143f886f9e561e17f4`.
 
 ~~~text
 ## What this means for anything depending on `agentic-os`
@@ -496,13 +496,13 @@ one.
 
 ## licence-md-scope: LICENSE.md: scope of the Commons Clause condition ("the Software")
 
-Source: `LICENSE.md` lines 130 to 149; file sha256 `6c091485792196a90a8b137aad4e136a48090ec376b54780920814dcef0a3846`.
+Source: `LICENSE.md` lines 130 to 149; file sha256 `b0d3346efb04ea46edbfe1754c54ecbc6a8e9dc8d3fb48143f886f9e561e17f4`.
 
 ~~~text
 ## Scope of the Commons Clause condition ("the Software")
 
 `LICENSE-COMMONS-CLAUSE` is the standard Commons Clause License Condition v1.0 with its three fill-in lines (Software: `agentic-os`;
-License: AGPL-3.0-or-later; Licensor: RedevOps). It is kept exactly as it is. This section states what the Licensor means by
+License: AGPL-3.0-or-later; Licensor: ReDevOps.io). It is kept exactly as it is. This section states what the Licensor means by
 "the Software" there, so that the one-word name is not read wider or narrower than intended. It is drafted for counsel (question N2);
 until counsel has reviewed it, it records the Licensor's intent and is not a legal conclusion.
 
@@ -523,15 +523,15 @@ until counsel has reviewed it, it records the Licensor's intent and is not a leg
 
 ## licence-md-contrib: LICENSE.md: contribution history
 
-Source: `LICENSE.md` lines 151 to 162; file sha256 `6c091485792196a90a8b137aad4e136a48090ec376b54780920814dcef0a3846`.
+Source: `LICENSE.md` lines 151 to 162; file sha256 `b0d3346efb04ea46edbfe1754c54ecbc6a8e9dc8d3fb48143f886f9e561e17f4`.
 
 ~~~text
 ## Contribution history
 
-All authoring commits in this repository are by RedevOps (Alex Mats, under two
+All authoring commits in this repository are by ReDevOps.io (Alex Mats, under two
 git identities). The remaining commits are GitHub merge commits produced by the
 `arybach` account operating the merge button on `redevops-io/*` branches, which
-introduce no third-party authorship. On that basis RedevOps holds the copyright
+introduce no third-party authorship. On that basis ReDevOps.io holds the copyright
 needed to relicense. Recorded here because relicensing over outside
 contributions without a CLA is the usual way this goes wrong, and the check
 should be visible rather than assumed. Contributor terms for outside

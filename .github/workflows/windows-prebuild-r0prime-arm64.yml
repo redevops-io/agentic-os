@@ -217,6 +217,7 @@ jobs:
           cp -r round1/requests-inner out/signable-payloads/round1/requests-inner
           cp round1/REQUESTS.sha256 out/signable-payloads/round1/REQUESTS.sha256
           for p in deploy/launcher/src-tauri/target/release/agentic-r0prime.exe.pristine deploy/launcher/src-tauri/target/release/redevops-sidecar.exe \
+                   deploy/launcher/src-tauri/target/release/rails-mcp.exe \
                    deploy/launcher/src-tauri/target/release/licenses deploy/launcher/src-tauri/target/release/build deploy/launcher/src-tauri/target/release/resources \
                    deploy/launcher/src-tauri/binaries deploy/launcher/src-tauri/licenses; do
             mkdir -p "out/state/$(dirname "$p")"; cp -r "$p" "out/state/$(dirname "$p")/"

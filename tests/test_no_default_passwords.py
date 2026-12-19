@@ -12,6 +12,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 APPS = ROOT / "deploy" / "apps"
 BUNDLE = ("POSTIZ_JWT_SECRET", "TWENTY_DB_PASSWORD", "METABASE_DB_PASSWORD", "POSTIZ_DB_PASSWORD")
+# every value bundle-passwords.sh generates (the suite added its cores' own; a second run keeps each one)
+GENERATED = len(re.findall(r"(?m)^password \w+", (APPS / "bundle-passwords.sh").read_text()))
 SECRET_NAME = r"[A-Z0-9_]*(?:PASSWORD|_SECRET|SECRET_KEY|_PASS)[A-Z0-9_]*"
 
 
@@ -68,7 +70,7 @@ def test_a_new_install_gets_its_own_passwords_once_and_they_are_never_printed(tm
     assert stat.S_IMODE(bundle.stat().st_mode) == 0o600
     assert "TENANT=" in bundle.read_text()                                    # started from .env.example
     again, after, _ = run(tmp_path)
-    assert [after[n] for n in BUNDLE] == made and again.stdout.count("already-set") == 4
+    assert [after[n] for n in BUNDLE] == made and again.stdout.count("already-set") == GENERATED
     other = tmp_path / "other"
     other.mkdir()
     assert run(other)[1]["TWENTY_DB_PASSWORD"] != values["TWENTY_DB_PASSWORD"]

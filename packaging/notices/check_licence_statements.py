@@ -19,6 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BLOCK = re.compile(r"<!-- licence-statement:begin -->\n(.*?)\n<!-- licence-statement:end -->", re.S)
+COPYRIGHT_LINE = "Copyright (c) 2025-2026 ReDevOps.io."   # owner decision 2026-12-18: one form for the holder and Licensor
 DECISION_MARK = re.compile(r"\[OWNER DECISION (D-LIC-\d+)\]")
 FORBIDDEN_PRODUCT_CLAIMS = ("is open source", "are open source", "open-source licensed")
 
@@ -78,8 +79,11 @@ def check(root: Path = ROOT) -> list[str]:
     res = conf.get("resources")
     if not (isinstance(res, dict) and any(str(v).rstrip("/") == "Licenses" for v in res.values())):
         errs.append("tauri.conf.json bundle.resources does not deliver a Licenses/ folder")
-    if "RedevOps" not in (conf.get("copyright") or ""):
-        errs.append("tauri.conf.json bundle.copyright is not set to the RedevOps copyright line")
+    if conf.get("copyright") != COPYRIGHT_LINE:
+        errs.append(f"tauri.conf.json bundle.copyright is not the copyright line {COPYRIGHT_LINE!r}")
+    for rel in ("LICENSE.md", "LICENSING.md", "packaging/stores/macos-mas/Info.plist.additions.plist"):
+        if COPYRIGHT_LINE not in (root / rel).read_text(encoding="utf-8"):
+            errs.append(f"{rel} does not carry the copyright line {COPYRIGHT_LINE!r}")
 
     # README, modules.yaml
     readme = (root / "README.md").read_text(encoding="utf-8")
@@ -114,7 +118,7 @@ def _licensing_answer(root: Path) -> str:
     i = src.index('id="licensing"')
     j = src.index("KnowledgeEntry(", i)
     seg = src[i:j]
-    k = seg.index("answer=(")
+    k = seg.index("answer=(") if "answer=(" in seg else seg.index("server=(")      # the licence is about the stack as a whole: its ``server`` part
     parts = re.findall(r'"((?:[^"\\]|\\.)*)"', seg[k:seg.index("source=")])
     return "".join(parts)
 

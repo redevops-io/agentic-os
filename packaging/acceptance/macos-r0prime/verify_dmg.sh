@@ -196,6 +196,8 @@ dv() { codesign -dvvv "$1" 2>&1; }
 L ""; L "=== codesign details"
 TEAMS=""
 SIDECAR_REL="Contents/MacOS/redevops-sidecar"
+HELPER_REL="Contents/MacOS/rails-mcp"     # the agent MCP helper: signed with its own identifier, hardened runtime, no entitlements
+[ -f "$APP/$HELPER_REL" ] && [ -x "$APP/$HELPER_REL" ] && rec PASS P-10 "$HELPER_REL (agent helper) exists and is executable" || rec FAIL P-10 "$HELPER_REL (agent helper) missing: every build ships it"
 while IFS= read -r f; do
   [ -n "$f" ] || continue
   rel="${f#$APP/}"; D="$(dv "$f")"
@@ -286,7 +288,7 @@ while IFS= read -r f; do
       [ "$ENT_JSON" = "{}" ] && rec PASS E-04 "$rel: no entitlements" || rec FAIL E-04 "$rel: unexpected entitlements $ENT_JSON"
     else [ "$ENT_JSON" = "{}" ] && rec PASS E-04 "$rel: no entitlements" || rec WARN E-04 "$rel: entitlements $ENT_JSON"; fi
   fi
-  case "$rel" in "$SIDECAR_REL"|"Contents/MacOS/$BEXE") ;; *) rec FAIL E-05 "$rel: Mach-O file that is not in the signing plan (sidecar, launcher): add it to the plan before signing";; esac
+  case "$rel" in "$SIDECAR_REL"|"$HELPER_REL"|"Contents/MacOS/$BEXE") ;; *) rec FAIL E-05 "$rel: Mach-O file that is not in the signing plan (sidecar, agent helper, launcher): add it to the plan before signing";; esac
 done <<LIST
 $MACHOS
 LIST
@@ -330,14 +332,15 @@ cat <<'TABLE' | tee_t
 
 Expected results by mode (what each row above asserts)
   row   check                                  --expect unsigned (local dev build)     --expect signed (Developer ID + notarized + stapled dmg)
-  S-01  Developer ID authority on every Mach-O absent (Signature=adhoc / linker-signed)  present on launcher and sidecar, one Team ID
-  S-02  hardened runtime flag                    not asserted                            flags=0x10000(runtime) on launcher and sidecar
+  S-01  Developer ID authority on every Mach-O absent (Signature=adhoc / linker-signed)  present on launcher, sidecar and agent helper, one Team ID
+  S-02  hardened runtime flag                    not asserted                            flags=0x10000(runtime) on launcher, sidecar and agent helper
   S-03  secure timestamp                         not asserted                            Timestamp= present
   S-10  codesign --verify --deep --strict app    recorded only                           exit 0
   S-11  sealed resources (Licenses/, Info.plist) recorded only                           sealed (not "none")
   S-20  dmg signature                            absent                                  verifies, Developer ID authority, Team ID
   E-03  sidecar entitlements                     recorded (none expected)                exactly disable-library-validation=true
-  E-04  launcher entitlements                    none                                    none
+  E-04  launcher, agent helper entitlements      none                                    none
+  P-10  agent helper Contents/MacOS/rails-mcp    present, executable                     present, executable
   E-02  get-task-allow                           must not be present                     must not be present
   G-01  spctl -a -t exec on the app              rejected                                accepted, source=Notarized Developer ID
   G-02  spctl on the dmg (primary-signature)     rejected                                accepted, source=Notarized Developer ID
