@@ -1942,8 +1942,11 @@ class MissionRuntime:
             return None
         self._dispatched_leases()[(str(m.id), node.id)] = ent[0]       # which reservation THIS dispatch used (see _superseded)
         ref = self._effect_ref(node.capability, inputs)
+        probes = getattr(self, "probe_refs", None)
+        required = bool(probes and probes.adapters_for(node.capability))
         self.authority.annotate(ent[0], dispatched_at=time.time(), execution_id=getattr(node, "idempotency_key", "") or None,
-                                idempotency_key=getattr(node, "idempotency_key", "") or None, effect_ref=ref or None)
+                                idempotency_key=getattr(node, "idempotency_key", "") or None, effect_ref=ref or None,
+                                **({"readback_required": True} if required else {}))
         return {"lease_id": ent[0], "tenant": m.tenant, "mission_id": str(m.id), "node_id": node.id,
                 "attempt": ent[3], "envelope_digest": ent[2]}
 
@@ -1951,6 +1954,65 @@ class MissionRuntime:
         """What identifies this effect at the provider, if a probe registry is attached (`self.probe_refs`): recorded in the reservation at dispatch."""
         reg = getattr(self, "probe_refs", None)
         return reg.effect_ref(capability, inputs) if reg is not None else {}
+
+    def _confirm_external_write(self, m, node, result) -> bool:
+        """Only a qualified, bound lookup can confirm a probe-backed write. No negative here authorizes retry."""
+        if not node.side_effecting:
+            return True
+        from .approval import canonical
+        from .authority import Action, Verdict, provider_ref_of
+        from .probes import ProbeContext, ProbeOutcome
+        from .verify import proves_execution
+        try:
+            registry = getattr(self, "probe_refs", None)
+            adapters = registry.adapters_for(node.capability) if registry else []
+            ent = self._lease_of(m, node.id)
+            lease = self.authority.lease(ent[0]) if ent else None
+            meta = (lease or {}).get("meta") or {}
+            if not adapters and not meta.get("readback_required"):
+                return True
+            if not (adapters and ent and lease and m.tenant and meta.get("action_sha256")
+                    and meta.get("readback_required") and proves_execution(result)):
+                return False
+            lid, _, envelope_digest, attempt = ent
+            ref = meta.get("effect_ref") or {}
+            dispatched = meta["dispatched_at"]
+            expected = dict(mission_id=str(m.id), tenant=m.tenant, node_id=node.id, capability=node.capability,
+                            attempt=attempt, action_sha256=meta["action_sha256"])
+            if (lease["state"] != "dispatched" or lid != f"{m.id}:{node.id}:a{attempt}"
+                    or any(meta.get(k) != v for k, v in expected.items())
+                    or not 0 < dispatched <= time.time() or not (ref or meta.get("idempotency_key"))):
+                return False
+            expected.update(lease_id=lid, effect_ref=ref)
+
+            def authorized():
+                if self._grant_refusal(m, node) is not None:
+                    return False
+                decision = self.authority.check(self._authority_key(m), m.tenant, Action(
+                    capability=node.capability, arguments=dict(ref), risk_tier=1, side_effecting=True))
+                return decision.verdict is Verdict.ALLOW and decision.envelope_digest == envelope_digest
+
+            evidence_refs = []
+            for qualification, probe in adapters:
+                if not qualification.supports_lookup or not authorized():
+                    return False
+                ctx = ProbeContext(copy.deepcopy(lease), 1, time.time(), dispatched, dict(ref))
+                read = probe(ctx)
+                verdict = registry.judge(qualification, read, dispatched_at=dispatched, now=time.time())
+                if verdict.outcome is not ProbeOutcome.CONFIRMED_EXECUTED:
+                    return False
+                evidence = read.evidence or {}
+                if (any(k not in evidence or canonical(evidence[k]) != canonical(v) for k, v in expected.items())
+                        or not isinstance(read.result, dict) or canonical(read.result) != canonical(result)
+                        or not read.provider_ref or read.provider_ref != provider_ref_of(result)
+                        or evidence.get("provider_ref", read.provider_ref) != read.provider_ref):
+                    return False
+                evidence_refs.append(evidence["reference"])
+            return authorized() and self.authority.annotate_if(
+                lid, ("dispatched",), ("resolution_digest",), readback_evidence=evidence_refs)
+        except Exception:
+            # A missing adapter, unavailable ledger or malformed observation cannot establish an outcome.
+            return False
 
     def _lease_note(self, m: Mission, node_id: str, result: Any) -> None:
         """Keep the provider's reference on the reservation as soon as it is known: evidence for reconciliation if the outcome
@@ -2436,6 +2498,10 @@ class MissionRuntime:
         stale = self._superseded(m, node)
         if stale is not None:
             return self._park_stale(m, node, "result", f"a result arrived after the step was taken over: {str(result)[:200]}", stale)
+        if not self._confirm_external_write(m, node, result):
+            self._lease_failed(m, node.id, ran=True, executed=None)
+            self._park_for_reconciliation(m, node, "independent provider read-back did not confirm the write")
+            return False
         node.result = result
         # A capability that ran WITHOUT a runtime approval and answered "staged / awaiting approval" did NOT
         # execute: it must not be committed as a success (the hole where an ungated node's

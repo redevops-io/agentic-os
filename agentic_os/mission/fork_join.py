@@ -1494,6 +1494,9 @@ class ForkJoinController:
                                 not_applied=bool(getattr(exc, "not_applied", False)))
             return
         result = fut.result()
+        if not rt._confirm_external_write(m, node, result):
+            self._park_unknown(m, st, bs, node, attempt, "independent provider read-back did not confirm the write")
+            return
         inputs_hash = _sha({k: v for k, v in b_spec.inputs.items() if not is_approval_key(k)})
         approved = bs.approval is not None and bs.approval == node.capability
         receipt = {"fork_id": st.fork_id, "branch_id": bs.branch_id, "node_id": node.id,
@@ -1590,6 +1593,9 @@ class ForkJoinController:
             if fut.exception() is not None:
                 return
             result = fut.result()
+            if not self.rt._confirm_external_write(m, node, result):
+                self._park_unknown(m, st, bs, node, bs.attempt or 1, "late write lacks independent confirmation")
+                return
             receipt = {"fork_id": st.fork_id, "branch_id": bs.branch_id, "node_id": node.id,
                        "capability": node.capability, "operator": node.operator,
                        "attempt": bs.attempt or 1, "idempotency_key": bs.idempotency_key,

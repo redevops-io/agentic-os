@@ -1,0 +1,76 @@
+"""Normal serial and fork answers need a bound observation when a write has a registered probe."""
+import time
+
+import pytest
+
+from agentic_os.mission.probes import ProbeOutcome, ProbeRegistry, ProbeResult, Qualification
+from agentic_os.mission.types import MissionState
+from tests.test_dispatch_safety import COMMIT, KEY, World, events, one_branch
+
+
+@pytest.mark.parametrize("fork", [False, True])
+@pytest.mark.parametrize("mode", ["confirmed", "missing", "unreadable", "partial", "swapped", "stale",
+                                  "mismatch", "unsupported", "revoked", "removed"])
+def test_probe_backed_write_requires_independent_confirmation(tmp_path, fork, mode):
+    w = World(tmp_path)
+    rt = w.boot()
+    m = w.mission(rt)
+    w.provider.results[COMMIT] = {"ok": True, "executed": True, "provider_ref": "operation-7", "amount": 19}
+    # The external ledger is deliberately independent of the handler's plausible answer.
+    ledger = {} if mode == "missing" else {"order-7": {"ok": True, "executed": True,
+                                                      "provider_ref": "operation-7", "amount": 19}}
+    if mode == "partial":
+        del ledger["order-7"]["amount"]
+    if mode == "mismatch":
+        ledger["order-7"]["amount"] = 20
+    calls = []
+
+    def lookup(ctx):
+        calls.append(ctx.effect_ref)
+        if mode == "unreadable":
+            raise TimeoutError("fixture ledger unavailable")
+        if mode == "revoked":
+            w.envelopes.revoke(KEY)
+        row = ledger.get(ctx.effect_ref["target"])
+        if row is None:
+            return ProbeResult(ProbeOutcome.INCONCLUSIVE)
+        meta = ctx.lease["meta"]
+        evidence = {k: meta[k] for k in ("tenant", "mission_id", "capability", "node_id", "attempt", "action_sha256")}
+        evidence.update(kind="provider_record", reference="observation-7", effect_ref=ctx.effect_ref,
+                        lease_id="another-dispatch" if mode == "swapped" else ctx.lease["lease_id"])
+        return ProbeResult(ProbeOutcome.CONFIRMED_EXECUTED, evidence=evidence, provider_ref=row["provider_ref"],
+                           observed_at=ctx.dispatched_at - 1 if mode == "stale" else time.time(), result=row)
+
+    rt.probe_refs = ProbeRegistry()
+    rt.probe_refs.register(COMMIT, lookup, Qualification("fixture", supports_lookup=mode != "unsupported"),
+                           ref_derive=lambda inputs: {"target": "order-7"})
+    if mode == "removed":
+        def detach(cap):
+            if cap == COMMIT:
+                rt.probe_refs = None
+        w.provider.after = detach
+    if fork:
+        status = rt.forks.run_fork(m.id, one_branch()).status
+        succeeded = events(rt, m.id, "BranchSucceeded")
+    else:
+        status = rt.run(m.id).state
+        succeeded = [p for p in events(rt, m.id, "NodeSucceeded") if p["capability"] == COMMIT]
+    assert w.provider.count(COMMIT) == 1
+    lid = next(claims["lease_id"] for cap, _, claims in w.provider.sent if cap == COMMIT)
+    lease = w.guard.lease(lid)
+    assert calls == ([] if mode in ("removed", "unsupported") else [{"target": "order-7"}])
+    if mode == "confirmed":
+        assert status == ("satisfied" if fork else MissionState.SUCCEEDED)
+        assert len(succeeded) == 1 and lease["state"] == "settled"
+        assert lease["meta"]["readback_evidence"] == ["observation-7"]
+        return
+    assert status == ("awaiting_reconciliation" if fork else MissionState.WAITING_RECONCILIATION)
+    assert not succeeded and not events(rt, m.id, "VerificationFailed")
+    assert lease["state"] == "unknown" and rt.repo.pending_reconciliation(m.id)[0]["lease_id"] == lid
+    assert not w.provider.count("w.notify")
+    if fork:
+        rt.forks.run_fork(m.id, one_branch())
+    else:
+        assert not rt._world(m.id).get("committed")
+        rt.run(m.id)
+    assert w.provider.count(COMMIT) == 1
