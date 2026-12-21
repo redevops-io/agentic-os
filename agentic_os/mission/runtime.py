@@ -492,7 +492,8 @@ class MissionRuntime:
                         principal: Any = None, tenant: str = "",
                         inputs: dict | None = None, intervention_id: str = "",
                         selected_capability: str = "", bind_selected: bool = False,
-                        failure_policy: str = "", allowed_capabilities: "list[str] | None" = None) -> Mission:
+                        failure_policy: str = "", allowed_capabilities: "list[str] | None" = None,
+                        gateway_origin: dict | None = None) -> Mission:
         # v0.2.x Slice 1 — carry the Discovery seal across the boundary. ``verified_intent`` is an
         # optional sealed VerifiedIntent (duck-typed: a runtime_contracts.VerifiedIntent, or a dict, or
         # anything exposing ``content_hash``/``evidence``); its identity is recorded on the mission and
@@ -532,6 +533,7 @@ class MissionRuntime:
                            # records who asked and what it was handed, instead of only a goal string.
                            "principal": getattr(m.principal, "id", m.principal) if m.principal else None,
                            "tenant": m.tenant or None,
+                           **({"gateway_origin": dict(gateway_origin)} if gateway_origin else {}),
                            "budget": {"usd": m.budget.usd, "tokens": m.budget.tokens,
                                       "human_minutes": m.budget.human_minutes,
                                       "wall_clock_s": m.budget.wall_clock_s},

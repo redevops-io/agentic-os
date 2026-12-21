@@ -51,14 +51,15 @@ def wire(env=None, observer=None):
     if env is not None:
         store.put(env)
     guard = AuthorityGuard(store, MemoryLedger(), clock=lambda: NOW + 1)
+    rt.authority = guard
     gw = AgentGateway(registry=reg, authorize=dev.authorize, mission=adapter, authority=guard, on_authority=observer)
-    dev.issue("agent", tenant="acme", grants=("missions.delegate", "missions.read", "missions.control"))
-    return rt, gw, store, GatewayPrincipal(Principal("agent", "service", (), "acme"))
+    dev.issue("agent", tenant="acme", grants=("ops:read", "missions.delegate", "missions.read", "missions.control"))
+    return rt, gw, store, GatewayPrincipal(Principal("agent", "service", (), "acme"), scopes=("ops:read",))
 
 
 def envelope(**kw):
     base = dict(tenant="acme", principal="agent", mission_id="acme:agent", issued_at=NOW, expires_at=NOW + 3600,
-                grants=(Grant("missions.*", max_tier=3),), may_delegate=True,
+                grants=(Grant("missions.*", max_tier=3), Grant("ops.read")), may_delegate=True,
                 budget=AutonomyBudget(usd=1, max_actions=50, max_children=1, max_depth=1, wall_clock_s=3600),
                 required_constraints=("approval:side_effecting",))
     base.update(kw)
@@ -145,8 +146,8 @@ def test_without_authority_configured_nothing_changes():
     rt = _Rt(); adapter = MissionRuntimeAdapter(rt); dev = DevTokenVerifier()
     gw = AgentGateway(registry=register_mission_capabilities(CapabilityRegistry(), adapter),
                       authorize=dev.authorize, mission=adapter)
-    dev.issue("agent", tenant="acme", grants=("missions.delegate",))
-    gp = GatewayPrincipal(Principal("agent", "service", (), "acme"))
+    dev.issue("agent", tenant="acme", grants=("ops:read", "missions.delegate",))
+    gp = GatewayPrincipal(Principal("agent", "service", (), "acme"), scopes=("ops:read",))
     assert gw.invoke(GatewayRequest(gp, "missions.delegate_goal", {"goal": "x"})).status is GatewayStatus.OK
 
 
@@ -294,3 +295,21 @@ def test_a_call_counts_once_per_request():
         assert gw.invoke(GatewayRequest(gp, "crm.request_outreach_send", {"contact": "a@customer.com"})).status is GatewayStatus.OK
     r = gw.invoke(GatewayRequest(gp, "crm.request_outreach_send", {"contact": "a@customer.com"}))
     assert r.status is GatewayStatus.PENDING_APPROVAL and guard.ledger.used("acme:agent")["g0:calls"] == 3
+
+
+@pytest.mark.parametrize("env", [
+    envelope(grants=(Grant("missions.*", max_tier=3),)),
+    envelope(forbidden=("ops.read",)),
+    envelope(principal="other"),
+])
+def test_delegation_cannot_expand_the_callers_envelope(env):
+    rt, gw, _, gp = wire(env)
+    assert call(gw, gp).status is not GatewayStatus.OK
+    assert rt.created == []
+
+
+def test_a_gateway_guard_cannot_be_dropped_at_the_mission_boundary():
+    rt, gw, _, gp = wire(envelope())
+    rt.authority = None
+    assert call(gw, gp).status is not GatewayStatus.OK
+    assert rt.created == []

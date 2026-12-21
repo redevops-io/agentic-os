@@ -222,10 +222,9 @@ def test_agent_a_delegated_mission_carries_no_authority_and_no_approval_marker(p
     assert rt.store.mission_ids() == []
     grants = registry_grants(rt)
     monkeypatch.setenv("AGENTIC_OS_MISSION_GRANTS_GATEWAY", ",".join(grants))
-    delegation = MissionRuntimeAdapter(rt, auto_run=False).delegate("post something", constraints=[], principal=gp, arguments=dict(forged))
-    mission = rt._missions[delegation.mission_id]
-    assert list(mission.policy_refs) == grants and "*" not in mission.policy_refs      # the deployment's, never the request's
-    assert not any(k.lower().startswith("_approval") for k in mission.inputs) and ran.calls == []
+    with pytest.raises(ValueError, match="unexpected delegated"):
+        MissionRuntimeAdapter(rt, auto_run=False).delegate("post something", constraints=[], principal=gp, arguments=dict(forged))
+    assert rt.store.mission_ids() == [] and ran.calls == []
 
 
 def test_agent_a_consequential_direct_capability_waits_for_approval_and_a_forged_argument_does_not_satisfy_it(posture):

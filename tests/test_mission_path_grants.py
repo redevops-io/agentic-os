@@ -83,7 +83,7 @@ def _created(rt, mid):
 
 
 def _gp():
-    return GatewayPrincipal(Principal("agent", "service", (), "acme"))
+    return GatewayPrincipal(Principal("agent", "service", (), "acme"), scopes=("ops:read",))
 
 
 # ─── the setting itself ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -109,7 +109,7 @@ def _gateway(rt):
     adapter = MissionRuntimeAdapter(rt)
     dev = DevTokenVerifier()
     gw = AgentGateway(registry=register_mission_capabilities(GatewayRegistry(), adapter), authorize=dev.authorize, mission=adapter)
-    dev.issue("agent", tenant="acme", grants=("missions.delegate", "missions.read"))
+    dev.issue("agent", tenant="acme", grants=("ops:read", "missions.delegate", "missions.read"))
     return gw
 
 
@@ -150,7 +150,8 @@ def test_gateway_with_a_runtime_that_cannot_take_the_principal_and_grants_raises
             created.append(goal)
 
     with pytest.raises(TypeError):
-        MissionRuntimeAdapter(OldRuntime()).delegate("report on ops", constraints=[], principal=_gp(), arguments={})
+        MissionRuntimeAdapter(OldRuntime()).delegate("report on ops", constraints=[], principal=_gp(), arguments={},
+                                                    request_id="parent", authorize=lambda who, perm: True)
     assert created == []
 
 
@@ -259,3 +260,45 @@ def test_sidekick_confirmed_takes_the_caller_grants_or_its_setting_or_refuses(wo
     with pytest.raises(RuntimeError):
         SidekickMissionBridge(_Rt()).compile_confirmed(_Intent(), policy_refs=["billing:read"])
     assert seen == [["billing:read", "billing:write"], ["billing:read"]]
+
+
+@pytest.mark.parametrize("scopes", [(), ("*",), ("ops:write",), ("ops:read", "*")])
+def test_delegation_needs_both_token_scope_and_server_permission(world, scopes):
+    make, calls, mp = world
+    mp.setenv("AGENTIC_OS_MISSION_GRANTS_GATEWAY", "ops:read ops:write")
+    rt = make("ops_report")
+    gp = GatewayPrincipal(_gp().principal, scopes=scopes)
+    r = _gateway(rt).invoke(GatewayRequest(gp, "missions.delegate_goal", {"goal": "report"}))
+    assert r.status is not GatewayStatus.OK
+    assert rt.store.mission_ids() == [] and calls == []
+
+
+@pytest.mark.parametrize("field", ["tenant", "principal", "policy_refs", "grants", "budget", "allowed_capabilities",
+                                    "gateway_origin", "authority_chain", "policy"])
+def test_delegation_rejects_client_authority_fields(world, field):
+    make, calls, mp = world
+    mp.setenv("AGENTIC_OS_MISSION_GRANTS_GATEWAY", "ops:read")
+    rt = make("ops_report")
+    r = _gateway(rt).invoke(GatewayRequest(_gp(), "missions.delegate_goal", {"goal": "report", field: "*"}))
+    assert r.status is GatewayStatus.ERROR and "invalid_arguments" in r.error
+    assert rt.store.mission_ids() == [] and calls == []
+
+
+def test_delegation_origin_and_intersection_survive_replay(world):
+    make, calls, mp = world
+    mp.setenv("AGENTIC_OS_MISSION_GRANTS_GATEWAY", "ops:read ops:write")
+    rt = make("ops_report")
+    gp = GatewayPrincipal(_gp().principal, scopes=("ops:read", "ops:write"), client_id="analyst", workspace="west")
+    req = GatewayRequest(gp, "missions.delegate_goal", {"goal": "report"}, request_id="parent-1")
+    r = _gateway(rt).invoke(req)
+    assert r.status is GatewayStatus.OK
+    mid = r.output["mission_id"]
+    created = _created(rt, mid)
+    assert created["gateway_origin"] == {"tenant": "acme", "subject": "agent", "actor_kind": "service",
+                                         "client_id": "analyst", "workspace": "west", "request_id": "parent-1"}
+    assert created["principal"] == "agent" and created["tenant"] == "acme"
+    replay = MissionRuntime(_registry(), rt.executor, store=rt.store)
+    m = replay.rehydrate(mid)
+    assert m.principal == "agent" and m.tenant == "acme"
+    assert list(m.policy_refs) == ["ops:read"] and list(m.allowed_capabilities) == ["ops.read"]
+    assert calls == ["ops.read"]

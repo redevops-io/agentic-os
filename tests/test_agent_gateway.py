@@ -38,7 +38,7 @@ class _RecordingHandler:
 class _FakeMission:
     def __init__(self):
         self.delegated = []
-    def delegate(self, goal, *, constraints, principal, arguments):
+    def delegate(self, goal, *, constraints, principal, arguments, **kwargs):
         self.delegated.append(goal)
         return MissionDelegation(mission_id="mission:42", state="running", needs_approval=True)
 

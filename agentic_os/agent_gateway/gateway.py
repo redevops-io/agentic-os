@@ -54,11 +54,12 @@ class MissionPort(Protocol):
     """Routes a delegated goal into the Mission Runtime (plan §4). The mission then owns planning,
     permissions, human gates, verification, retries, sagas — the gateway does not re-implement them."""
     def delegate(self, goal: str, *, constraints: Tuple[str, ...],
-                 principal: GatewayPrincipal, arguments: dict) -> MissionDelegation: ...
+                 principal: GatewayPrincipal, arguments: dict, request_id: str, authorize: Authorizer,
+                 authority, envelope) -> MissionDelegation: ...
 
 
 class _NullMissionPort:
-    def delegate(self, goal, *, constraints, principal, arguments) -> MissionDelegation:
+    def delegate(self, goal, **kwargs) -> MissionDelegation:
         raise RuntimeError("no Mission Runtime is wired into this gateway")
 
 
@@ -343,6 +344,11 @@ class AgentGateway:
             if rule:
                 return self._finalize(request, start, self._deny(rule, tier), exposed_reason="permitted")
 
+        # A child credential names a distinct envelope. Do not let a mission resume on the parent's key.
+        if manifest.kind is CapabilityKind.MISSION and request.credential:
+            return self._finalize(request, start, self._deny("authority:delegation_not_allowed", tier),
+                                  exposed_reason="permitted")
+
         # 1a. what the caller controls and the audit log records must be text it can hold: refused in every profile, before anything is done
         if not recordable(request.idempotency_key or "", request.request_id, gp.client_id, gp.subject, gp.tenant, gp.effective_workspace):
             decision = GatewayDecision(allowed=False, reason="invalid_arguments", risk_tier=tier)
@@ -508,6 +514,7 @@ class AgentGateway:
                                           self._error(decision, "a goal is required"),
                                           exposed_reason="permitted")
                 constraints = tuple(request.arguments.get("constraints") or ())
+                denv = None
                 if self.authority is not None:
                     ddec, denv = self.authority.authorize_delegation(key, gp.tenant)
                     if not ddec.allowed:
@@ -520,7 +527,8 @@ class AgentGateway:
                     # the owner's constraints come first and cannot be dropped by the delegating agent
                     constraints = tuple(denv.required_constraints) + tuple(c for c in constraints if c not in denv.required_constraints)
                 deleg = self.mission.delegate(goal, constraints=constraints, principal=gp,
-                                              arguments=dict(request.arguments))
+                                              arguments=dict(request.arguments), request_id=request.request_id,
+                                              authorize=self.authorize, authority=self.authority, envelope=denv)
                 hres = HandlerResult(
                     ok=True,
                     output={"mission_id": deleg.mission_id, "state": deleg.state,
