@@ -331,9 +331,13 @@ class WorkflowRunner:
             return self._advance(run_id, keys)
 
     def _holder(self, digest: str) -> str:
-        """A run of this installation whose stage with this business key is not finished with nothing written."""
-        row = self._db.execute("SELECT run_id FROM stages WHERE key_digest=? AND state NOT IN ('refused','expired','failed','previewed','cancelled',"
-                               "'not_proposed')", (digest,)).fetchone()
+        """Only this tenant's runs block its preview. Keep orphan stages held until their owner is known."""
+        row = self._db.execute(
+            "SELECT s.run_id FROM stages s LEFT JOIN runs r ON r.id=s.run_id "
+            "WHERE s.key_digest=? AND (r.tenant=? OR r.id IS NULL) "
+            "AND s.state NOT IN ('refused','expired','failed','previewed','cancelled','not_proposed') LIMIT 1",
+            (digest, self.tenant),
+        ).fetchone()
         return str(row["run_id"]) if row else ""
 
     # ── following ────────────────────────────────────────────────────────────────

@@ -790,3 +790,12 @@ def test_preview_follows_the_existing_business_key(tmp_path, tid):
     assert error.value.code == "conflict"
     s.decide(s.launch(tid, subject))
     assert not preview()["can_launch"]
+
+
+def test_preview_holder_is_tenant_scoped_in_a_shared_workflow_database(tmp_path):
+    s = Setup(tmp_path)
+    subject = s.world.dana
+    s.launch("lead_followup", subject)
+    assert not s.runner.preview("lead_followup", subject, person=LAUNCHER)["can_launch"]
+    other = WorkflowRunner(s.writes, s.conns, tmp_path / "a" / "writes", tenant="other", context_store=s.context)
+    assert other.preview("lead_followup", subject, person=LAUNCHER)["can_launch"]
