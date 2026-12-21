@@ -59,8 +59,8 @@ class ExternalAgentOperator:
         self.manager = TaskManager(self.adapter)
         if self.probe is None and hasattr(self.adapter, "probe"):
             self.probe = self.adapter                                  # type: ignore[assignment]
-        if self.require_independent is None:
-            self.require_independent = not getattr(self.adapter, "simulated", False)
+        self.require_independent = (getattr(self.adapter, "simulated", False) is not True
+                                    or bool(self.require_independent))
         caps = [self._build_capability(cap, undo) for cap, undo in _OUTBOUND_CAPS]
         self.operator = Operator(self.name, caps)
         kernel_governed(self.operator, "the Agent Gateway's external-agent operator: governed by the gateway's token auth, capability filtering and approvals")
@@ -83,8 +83,15 @@ class ExternalAgentOperator:
         if not self.adapter.capabilities().supports(cap_name):
             return self._held(request, decision_id, reason="capability not verified for provider")
 
+        digest = request.intent_digest()
+        if request.identity.provider != self.adapter.capabilities().provider:
+            return self._held(request, decision_id, reason="provider identity mismatch")
         try:
             mt = self.manager.start(request, decision_id=decision_id)
+            ref = self.manager.ref(mt.task_id)
+            if (mt.intent_digest != digest or ref.intent_digest != digest or ref.provider != request.identity.provider
+                    or mt.provider_task_ref != ref.provider_task_ref or mt.task_id != ref.task_id):
+                return self._unknown(request, decision_id, idempotency_key, reason="task binding mismatch")
             # Drive the task to a terminal or a genuine WAITING_* state (bounded; async waits persist).
             for _ in range(_MAX_DRIVE_STEPS):
                 if mt.state in TERMINAL_STATES or mt.state in (
@@ -107,9 +114,12 @@ class ExternalAgentOperator:
         except _AMBIGUOUS as exc:
             return self._unknown(request, decision_id, idempotency_key, task_id=mt.task_id,
                                  reason=f"outcome unconfirmed ({type(exc).__name__}) — reconcile before retrying")
-        ver = verify_result(request.intent_digest(), self.manager.ref(mt.task_id), result,
+        ver = verify_result(digest, ref, result,
                             probe=self.probe, require_independent=bool(self.require_independent))
 
+        if mt.state != result.state or (self.require_independent and result.state is not TaskState.SUCCEEDED):
+            return self._unknown(request, decision_id, idempotency_key, task_id=mt.task_id,
+                                 reason="task state does not establish the effect")
         if ver.is_success:
             status = "SUCCEEDED"
             error = ""
@@ -169,32 +179,47 @@ class ExternalAgentOperator:
                 "outcome_unknown": True, "idempotency_key": idempotency_key, "receipt": receipt.to_dict()}
 
     # ── reconcile: find out what actually happened, from a read, before anything is retried ──────────
-    def reconcile(self, idempotency_key: str) -> dict:
+    def reconcile(self, idempotency_key: str, *, request_digest: str = "") -> dict:
         """Look the effect up by idempotency key and verify it independently. Returns
         ``{"outcome": "found"|"absent"|"unknown", "reason": ..., "verification": ...}``. ``absent`` is only
         returned when the provider can answer a lookup AND has no record; no answer is always ``unknown``."""
-        ref = None
-        task_id = self.manager._by_idem.get(idempotency_key) if idempotency_key else None
+        # A restored manager owns the original request binding. If the reply was lost
+        # before start returned, the caller must supply its saved, approved digest.
+        if not isinstance(idempotency_key, str) or not idempotency_key.strip():
+            return {"outcome": "unknown", "reason": "missing idempotency key"}
+        task_id = self.manager._by_idem.get(idempotency_key)
         if task_id:
+            task = self.manager.get(task_id)
             ref = self.manager.ref(task_id)
+            if (task.idempotency_key != idempotency_key or task.task_id != ref.task_id
+                    or task.provider_task_ref != ref.provider_task_ref or task.provider != ref.provider
+                    or (request_digest and task.intent_digest != request_digest)):
+                return {"outcome": "unknown", "reason": "saved task binding mismatch"}
+            request_digest = task.intent_digest
         else:
+            if not isinstance(request_digest, str) or not request_digest.strip():
+                return {"outcome": "unknown", "reason": "missing original request digest"}
             finder = getattr(self.adapter, "find_task_by_idempotency_key", None)
             if finder is None:
                 return {"outcome": "unknown", "reason": "the provider offers no lookup by idempotency key"}
             try:
                 ref = finder(idempotency_key)
-            except _AMBIGUOUS as exc:
+            except Exception as exc:
                 return {"outcome": "unknown", "reason": f"lookup failed ({type(exc).__name__})"}
             if ref is None:
                 # "no record" proves nothing unless the provider's lookup is authoritative (read-your-writes
                 # consistent). A lookup that may lag, time out or miss is "unknown", never "absent": retrying on
                 # that basis could duplicate the effect.
-                if getattr(self.adapter, "authoritative_lookup", False):
+                if getattr(self.adapter, "authoritative_lookup", False) is True:
                     return {"outcome": "absent", "reason": "the provider's authoritative lookup has no record of "
                                                             "this idempotency key"}
                 return {"outcome": "unknown",
                         "reason": "no record found, but this provider's lookup is not declared authoritative: "
                                   "absence is not proof; a person must confirm"}
+        if (not request_digest or getattr(ref, "intent_digest", None) != request_digest
+                or getattr(ref, "provider", None) != self.adapter.capabilities().provider
+                or not getattr(ref, "task_id", None) or not getattr(ref, "provider_task_ref", None)):
+            return {"outcome": "unknown", "reason": "lookup does not match authorized request"}
         try:
             for _ in range(_MAX_DRIVE_STEPS):              # a found-but-unfinished task: read its status forward
                 status = self.adapter.get_task(ref)
@@ -202,18 +227,14 @@ class ExternalAgentOperator:
                         TaskState.WAITING_FOR_INPUT, TaskState.WAITING_FOR_APPROVAL):
                     break
             result = self.adapter.get_result(ref)
-        except _AMBIGUOUS as exc:
+        except Exception as exc:
             return {"outcome": "unknown", "reason": f"result lookup failed ({type(exc).__name__})"}
-        if result.state is not TaskState.SUCCEEDED:
-            definitive = result.state in (TaskState.FAILED, TaskState.CANCELLED)
-            return {"outcome": "absent" if definitive else "unknown",
-                    "reason": f"provider task state is {result.state.value}", "verification": "n/a"}
-        ver = verify_result("", ref, result, probe=self.probe, require_independent=bool(self.require_independent))
+        if status.state is not TaskState.SUCCEEDED or result.state is not TaskState.SUCCEEDED:
+            return {"outcome": "unknown", "reason": "task status cannot prove absence", "verification": "n/a"}
+        ver = verify_result(request_digest, ref, result, probe=self.probe, require_independent=True)
         if ver.status is VerificationStatus.VERIFIED:
             return {"outcome": "found", "reason": ver.reason, "verification": ver.status.value,
                     "external_id": result.provider_task_ref}
-        if ver.status is VerificationStatus.REFUTED:
-            return {"outcome": "absent", "reason": ver.reason, "verification": ver.status.value}
         return {"outcome": "unknown", "reason": ver.reason, "verification": ver.status.value}
 
     def _held(self, request: AgentTaskRequest, decision_id: str, *, reason: str) -> dict:

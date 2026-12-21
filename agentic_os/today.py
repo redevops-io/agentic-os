@@ -590,7 +590,7 @@ class Today:
             try:
                 out = self._operator.operator.invoke(
                     req.capability,
-                    {"_outcome": req.inputs["_outcome"], "decision_id": decision.decision_id, "goal": req.goal,
+                    {"permission_scope": req.permission_scope, "inputs": dict(req.inputs), "decision_id": decision.decision_id, "goal": req.goal,
                      "bounded_context": dict(req.bounded_context), "project_id": req.project_id,
                      "mission_id": req.mission_id}, req.idempotency_key)
             except Exception as exc:              # noqa: BLE001 — after the approval is consumed ANY error is ambiguous
@@ -640,7 +640,7 @@ class Today:
                 outcome = "found" if manual == "delivered" else "absent"
                 why, verification = f"{by} confirmed manually: {manual.replace('_', ' ')}", "unverified"
             else:
-                res = self._operator.reconcile(c.unknown_key)
+                res = self._operator.reconcile(c.unknown_key, request_digest=c.unknown_digest)
                 outcome, why, verification = res["outcome"], res.get("reason", ""), res.get("verification", "")
             if outcome == "found":
                 c.phase, c.sent_digest = "sent", c.unknown_digest

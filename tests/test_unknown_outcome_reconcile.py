@@ -234,3 +234,85 @@ def test_a_manual_reconciliation_needs_an_identified_person_when_real_sends_are_
     res = t.reconcile(iid, manual="not_delivered", by="approver:acme")
     assert res["reconcile_outcome"] == "absent"
     assert any("approver:acme" in h["text"] for h in t._cases[iid].events)
+
+
+@pytest.mark.parametrize("field", ["task_id", "provider_task_ref"])
+@pytest.mark.parametrize("other", ["", "another"])
+def test_external_task_binding_precedes_probe(field, other):
+    from dataclasses import replace
+    ref, result = _ref_result()
+    swapped = replace(result, **{field: other})
+    assert not verify_result("d", ref, swapped, probe=_P(ProbeResult.FOUND)).is_success
+
+
+def test_missing_authorized_digest_cannot_use_provider_digest_as_proof():
+    ref, result = _ref_result()
+    assert verify_result("", ref, result, probe=_P(ProbeResult.FOUND)).status is VerificationStatus.UNKNOWN
+
+
+def test_one_valid_artifact_does_not_cover_a_fabrication():
+    from dataclasses import replace
+    ref, result = _ref_result()
+
+    class Oracle:
+        def probe(self, ref, result):
+            return ProbeResult.FOUND if "artifact:x" in result.artifact_refs else ProbeResult.ABSENT
+
+    mixed = replace(result, artifact_refs=("artifact:x", "artifact:forged"))
+    assert verify_result("d", ref, mixed, probe=Oracle()).status is VerificationStatus.REFUTED
+
+
+def test_live_operator_cannot_disable_independent_verification():
+    from agentic_os.agent_gateway.external.operator import ExternalAgentOperator
+    op = ExternalAgentOperator(FakeExternalAgentAdapter(simulated=False), require_independent=False)
+    op.probe = None
+    out = op.operator.invoke("personal_agent.browser_task", {"goal": "check"}, "once")
+    assert out["outcome_unknown"] and not out["verified"]
+    assert op.reconcile("once")["outcome"] == "unknown"
+
+
+@pytest.mark.parametrize("state", [TaskState.FAILED, TaskState.CANCELLED])
+def test_terminal_task_after_commit_cannot_establish_absence(state, monkeypatch):
+    from dataclasses import replace
+    adapter = CommitThenTimeout()
+    t = _today(adapter)
+    iid, dg = _ids(t)
+    t.approve(iid, expected_digest=dg)
+    get = adapter.get_result
+    monkeypatch.setattr(adapter, "get_result", lambda ref: replace(get(ref), state=state))
+    assert t.reconcile(iid)["reconcile_outcome"] == "unknown"
+    assert t._cases[iid].attempt == 0 and len(adapter._tasks) == 1
+
+
+def test_lost_acknowledgement_rejects_lookup_for_different_intent(monkeypatch):
+    from dataclasses import replace
+    adapter = CommitThenTimeout()
+    t = _today(adapter)
+    iid, dg = _ids(t)
+    t.approve(iid, expected_digest=dg)
+    lookup = adapter.find_task_by_idempotency_key
+    monkeypatch.setattr(adapter, "find_task_by_idempotency_key",
+                        lambda key: replace(lookup(key), intent_digest="unrelated"))
+    assert t.reconcile(iid)["reconcile_outcome"] == "unknown"
+    assert t._cases[iid].attempt == 0 and len(adapter._tasks) == 1
+
+
+def test_recovery_uses_original_managed_task_binding_after_restore():
+    from agentic_os.agent_gateway.external.operator import ExternalAgentOperator
+    adapter = FakeExternalAgentAdapter()
+    original = ExternalAgentOperator(adapter)
+    original.operator.invoke("personal_agent.browser_task", {"goal": "check"}, "once")
+    recovered = ExternalAgentOperator(adapter)
+    assert recovered.reconcile("once")["outcome"] == "unknown"
+    recovered.manager.restore(original.manager.snapshot())
+    assert recovered.reconcile("once", request_digest="forged")["outcome"] == "unknown"
+    assert recovered.reconcile("once")["outcome"] == "found"
+    assert len(adapter._tasks) == 1
+
+
+def test_refuted_artifact_does_not_release_retry():
+    t = _today(FabricatingAdapter())
+    iid, dg = _ids(t)
+    t.approve(iid, expected_digest=dg)
+    assert t.reconcile(iid)["reconcile_outcome"] == "unknown"
+    assert t._cases[iid].attempt == 0

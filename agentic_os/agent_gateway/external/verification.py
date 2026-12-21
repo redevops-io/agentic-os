@@ -8,7 +8,7 @@ exact authorized request via the intent digest — a result for a different requ
 from __future__ import annotations
 
 import enum
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Optional, Protocol, Tuple
 
 from .contracts import AgentTaskRef, AgentTaskResult, TaskState
@@ -58,7 +58,13 @@ def verify_result(request_digest: str, ref: AgentTaskRef, result: AgentTaskResul
     ERROR → UNKNOWN). ``require_independent`` (the default for any non-simulated adapter) forbids minting
     VERIFIED from the provider's own artifact refs alone: without a probe it abstains."""
     # 1. Re-bind: the result must belong to the exact authorized request (digest carried on the ref).
-    if ref.intent_digest and request_digest and ref.intent_digest != request_digest:
+    fields = (request_digest, ref.intent_digest, ref.provider, ref.task_id, ref.provider_task_ref,
+              result.task_id, result.provider_task_ref)
+    if not all(isinstance(value, str) and value.strip() for value in fields):
+        return VerificationOutcome(VerificationStatus.UNKNOWN, "incomplete authorized task binding",
+                                   request_digest=request_digest)
+    if (ref.intent_digest != request_digest or result.task_id != ref.task_id
+            or result.provider_task_ref != ref.provider_task_ref):
         return VerificationOutcome(VerificationStatus.REFUTED,
                                    "result is bound to a different authorized request",
                                    request_digest=request_digest, result_task_ref=result.provider_task_ref)
@@ -83,9 +89,16 @@ def verify_result(request_digest: str, ref: AgentTaskRef, result: AgentTaskResul
                                    evidence_refs=result.evidence_refs)
 
     # 5. Artifact present: an independent probe (when configured) decides; the provider's refs alone do not.
+    if not all(isinstance(item, str) and item.strip() for item in result.artifact_refs):
+        return VerificationOutcome(VerificationStatus.UNKNOWN, "invalid artifact reference",
+                                   request_digest=request_digest, result_task_ref=result.provider_task_ref)
     if probe is not None:
+        # A single valid artifact must not vouch for extra, fabricated artifacts.
         try:
-            seen = probe.probe(ref, result)
+            for artifact in result.artifact_refs:
+                seen = probe.probe(ref, replace(result, artifact_refs=(artifact,)))
+                if seen is not ProbeResult.FOUND:
+                    break
         except Exception:                                   # a failing probe is "no answer", never "found"
             seen = ProbeResult.ERROR
         if seen is ProbeResult.FOUND:
