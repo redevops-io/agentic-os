@@ -263,3 +263,16 @@ def test_authenticated_identity_alone_cannot_approve(kind, roles):
 def test_invalid_grant_duration_is_refused(ttl):
     with pytest.raises(ValueError, match="approval_grant_ttl_s"):
         build(approval_grant_ttl_s=ttl)
+
+
+def test_charged_or_scoped_decision_does_not_transfer_between_missions():
+    from agentic_os.mission.principal import principal_of_signed_in
+    rt, m, node = build()
+    for p in (principal_of_signed_in("preauthorization:grant", "acme", method="preauthorization",
+                                     preauthorized_mission="different"),
+              principal_of_signed_in("operator", "acme", method="basic-auth"),
+              authn("operator", roles=("writes:decide:different",)),
+              authn("requester:acme", roles=("requester", "approver"))):
+        with pytest.raises(PrincipalError):
+            rt.approve(m.id, node, principal=p)
+    assert not ev(rt, m.id, "ApprovalGranted")

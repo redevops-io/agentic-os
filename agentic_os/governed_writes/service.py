@@ -480,7 +480,7 @@ class GovernedWrites:
         try:
             # the standing decision of the signed-in person who made this preauthorization, within its limits
             done = self.decide(mid, approve=True, digest=digest, approver=who, tenant=tenant,
-                               principal=principal_of_signed_in(who, tenant, method="preauthorization"))
+                               principal=principal_of_signed_in(who, tenant, method="preauthorization", preauthorized_mission=mid))
         except WriteError as e:
             with self._lock:
                 self.preauthorizations.record(grant["id"], mid, f"not decided: {e.code}: {e.detail}", give_back=grant["charged"])
@@ -657,6 +657,17 @@ class GovernedWrites:
             # after every other refusal (so each keeps its own reason) and before the request is claimed
             if principal is None or not self.runtime.principal_verifier().verify(principal) or getattr(principal, "id", "") != approver:
                 raise WriteError("refused", "a decision needs a verified sign-in of the person deciding")
+            # Preserve Projects operator/owner decisions without issuing a general approver role.
+            # Only this request passed the identity, proposer, permission and digest checks above.
+            if (principal.kind == "user" and "requester" not in principal.roles
+                    and ((principal.id == "operator" and principal.method in ("basic-auth", "projects-sign-in"))
+                         or (principal.id == "local-owner" and principal.method == "projects-sign-in")
+                         or principal.method == "single-owner")):
+                from agentic_os.mission.principal import default_issuer
+                from agentic_os.overlays import Principal
+                principal = default_issuer().issue(
+                    Principal(principal.id, principal.kind, (*principal.roles, f"writes:decide:{request_id}"),
+                              principal.tenant), method=principal.method)
             # last, before the request is claimed: a decision that cannot be recorded (a ledger damaged, cut, gone or read-only since the
             # start) would end the waiting request as "failed", or run it with no trustworthy record. It stays waiting instead.
             wrong = self.records_problem(verify_ledger=True)
