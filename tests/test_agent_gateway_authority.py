@@ -374,3 +374,32 @@ def test_unknown_creation_outcome_never_refunds_child_quota(monkeypatch):
     assert gw.authority.ledger.used("acme:agent")["children"] == 1
     assert call(gw, gp).decision.reason == "authority:child_quota"
     assert len(rt.created) == 1
+
+
+@pytest.mark.parametrize("change", ["revoke", "epoch", "expire", "ancestor"])
+def test_authority_lost_after_child_reservation_refunds_only_unused_slot(monkeypatch, change):
+    parent = envelope(mission_id="root")
+    child = envelope(parent_mission_id="root", parent_digest=parent.digest(), depth=1)
+    rt, gw, store, gp = wire(child)
+    store.put(parent)
+    guard = gw.authority
+    reserve = guard.authorize_delegation
+    observed = []
+
+    def interrupt(*args):
+        decision = reserve(*args)
+        observed.append(guard.ledger.used(child.mission_id)["children"])
+        if change == "revoke":
+            store.revoke(child.mission_id)
+        elif change == "epoch":
+            store.revoke_all(child.tenant)
+        elif change == "expire":
+            monkeypatch.setattr(guard, "clock", lambda: child.expires_at)
+        else:
+            store.revoke(parent.mission_id)
+        return decision
+
+    monkeypatch.setattr(guard, "authorize_delegation", interrupt)
+    assert not call(gw, gp).ok
+    assert observed == [1] and not rt.created
+    assert guard.ledger.used(child.mission_id)["children"] == 0

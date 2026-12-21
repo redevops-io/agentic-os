@@ -78,8 +78,16 @@ class MissionRuntimeAdapter:
                   "subject": principal.subject, "actor_kind": principal.actor_kind or principal.principal.kind,
                   "tenant": principal.tenant}
         if envelope is not None:
-            if authority.envelopes.get(envelope.mission_id) != envelope:
-                raise PermissionError("delegation envelope changed")
+            # Quota reservation is not a grant. Revocation and expiry can change without
+            # changing the envelope digest. Recheck the live chain without charging twice.
+            from agentic_os.mission.authority import Action, Verdict
+            from .capabilities import MISSIONS_DELEGATE_GOAL
+            manifest = MISSIONS_DELEGATE_GOAL
+            live = authority.check(envelope.mission_id, principal.tenant, Action(
+                capability=manifest.name, arguments=dict(arguments), risk_tier=int(manifest.risk_tier),
+                side_effecting=manifest.side_effecting))
+            if not envelope.may_delegate or live.verdict is not Verdict.ALLOW or live.envelope_digest != envelope.digest():
+                raise PermissionError("delegation authority changed")
             origin.update(authority_key=envelope.mission_id, authority_digest=envelope.digest(),
                           parent_digest=envelope.parent_digest)
         return [g for g in grants if g in needed], sorted(c.name for c in caps), origin
