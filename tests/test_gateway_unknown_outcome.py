@@ -194,7 +194,8 @@ def test_direct_resolution_requires_bound_readback_and_preserves_first_decision(
     assert prov.sends == 1
 
 
-def test_verified_absence_wins_over_late_handler_success(tmp_path, monkeypatch):
+@pytest.mark.parametrize("applied", [True, False])
+def test_verified_outcome_wins_over_late_handler_success(tmp_path, monkeypatch, applied):
     from agentic_os.agent_gateway.idempotency import SqliteIdempotencyStore
     prov, gw, guard, gp = wire(db=str(tmp_path / "authority"))
     gw.idempotency = SqliteIdempotencyStore(tmp_path / "calls.db")
@@ -203,14 +204,17 @@ def test_verified_absence_wins_over_late_handler_success(tmp_path, monkeypatch):
 
     def late(req, envelope):
         (lease,) = gw.unresolved_calls("acme:agent")
-        gw.evidence_verifier = lambda *_: "not_applied"
-        observed.append(gw.reconcile_call(lease["lease_id"], executed=False, evidence=EVIDENCE,
-                                          actor="ops", reason="independent provider absence"))
+        gw.evidence_verifier = lambda *_: "applied" if applied else "not_applied"
+        observed.append(gw.reconcile_call(lease["lease_id"], executed=applied, evidence=EVIDENCE,
+                                          actor="ops", reason="independent provider check"))
         return HandlerResult(ok=True, output={"forged": True})
 
     monkeypatch.setattr(gw.registry, "handler", lambda _: late)
     response = refund(gw, gp)
-    assert observed and observed[0]["state"] == "released"
+    assert observed and observed[0]["state"] == ("settled" if applied else "released")
     assert not response.ok and response.output is None
     monkeypatch.setattr(gw.registry, "handler", original)
-    assert refund(gw, gp).ok and prov.sends == 1
+    if applied:
+        assert not refund(gw, gp).ok and prov.sends == 0
+    else:
+        assert refund(gw, gp).ok and prov.sends == 1

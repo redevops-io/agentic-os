@@ -586,7 +586,7 @@ class AgentGateway:
 
         # Fence publication against a verified resolution that won while the handler was running.
         if acted and track["lease"]:
-            if not self.authority.settle(track["lease"]):
+            if not self.authority.settle_once(track["lease"]):
                 return self._finalize(request, start, self._error(decision, "outcome_unknown"),
                                       exposed_reason="permitted", acted=acted)
             track["settled"] = True

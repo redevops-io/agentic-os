@@ -894,12 +894,15 @@ class SqliteLedger:
             r = c.execute("SELECT state FROM leases WHERE lease_id=?", (lease_id,)).fetchone()
         return r[0] if r else None
 
-    def _move(self, lease_id, allowed_from, to, *, actual=None, give_back=False, resolution=None, claim=None, mission_lease=None, binding=None):
+    def _move(self, lease_id, allowed_from, to, *, actual=None, give_back=False, resolution=None, claim=None, mission_lease=None, binding=None, once=False):
         def go(c):
             row = c.execute("SELECT k, deltas, state, rate_name, rate_ts FROM leases WHERE lease_id=?", (lease_id,)).fetchone()
             if row is None:
                 return False
             k, deltas, state, rname, rts = row
+            if once and (state not in allowed_from or "resolution_digest" in json.loads(
+                    c.execute("SELECT meta FROM leases WHERE lease_id=?", (lease_id,)).fetchone()[0] or "{}")):
+                return False
             if resolution is not None:
                 raw = c.execute("SELECT meta FROM leases WHERE lease_id=?", (lease_id,)).fetchone()[0]
                 meta = json.loads(raw or "{}")
@@ -1800,6 +1803,18 @@ class AuthorityGuard:
         """Atomic: True for exactly one caller, only while the reservation is still RESERVED. This is the single
         door to an execution authorization, so a retry after a timeout or restart can never obtain a second one."""
         return bool(lease_id) and self.ledger.lease_dispatch_once(lease_id)
+
+    def settle_once(self, lease_id: str) -> bool:
+        """Only the live dispatched worker may publish a handler response."""
+        ledger = self.ledger
+        if isinstance(ledger, SqliteLedger):
+            return ledger._move(lease_id, ("dispatched",), "settled", once=True)
+        if isinstance(ledger, MemoryLedger):
+            with ledger._lock:
+                row = ledger._leases().get(lease_id)
+                return bool(row and row["state"] == "dispatched" and "resolution_digest" not in row["meta"]
+                            and ledger.lease_settle(lease_id))
+        return False
 
     def settle(self, lease_id: str, actual: Mapping[str, float] | None = None) -> bool:
         return bool(lease_id) and self.ledger.lease_settle(lease_id, _clean_actual(actual))
