@@ -145,3 +145,100 @@ def test_concurrent_approvals_of_one_item_decide_it_once():
 def test_approval_expiration_cannot_be_disabled(ttl):
     with pytest.raises(ValueError, match="ttl"):
         InboxApprovalStore(ttl=ttl)
+
+
+def _inbox_worker(path, barrier, results, approval_id):
+    inbox = InboxApprovalStore(db_path=path)
+    barrier.wait(timeout=30)
+    if approval_id:
+        try:
+            inbox.approve(approval_id, by="alice")
+        except ApprovalError:
+            results.put(False)
+        else:
+            results.put(True)
+    else:
+        results.put(inbox.is_satisfied(_req(GP), _CHARGE))
+
+
+def test_shared_inbox_decision_and_consumption_survive_process_exit(tmp_path):
+    import multiprocessing
+
+    path = str(tmp_path / "inbox.sqlite")
+    first = InboxApprovalStore(db_path=path)
+    assert not first.is_satisfied(_req(GP), _CHARGE)
+    aid = first.pending()[0]["id"]
+    ctx = multiprocessing.get_context("spawn")
+    for decision in (aid, None):
+        results, barrier = ctx.Queue(), ctx.Barrier(3)
+        workers = [ctx.Process(target=_inbox_worker, args=(path, barrier, results, decision)) for _ in range(3)]
+        try:
+            for worker in workers:
+                worker.start()
+            assert sorted(results.get(timeout=45) for _ in workers) == [False, False, True]
+            for worker in workers:
+                worker.join(timeout=10)
+                assert worker.exitcode == 0
+        finally:
+            for worker in workers:
+                if worker.is_alive():
+                    worker.kill()
+                    worker.join()
+            results.close()
+    restarted = InboxApprovalStore(db_path=path)
+    assert first.get(aid)["consumed"] and restarted.get(aid)["consumed"]
+    assert not restarted.is_satisfied(_req(GP), _CHARGE)
+    assert len(restarted.pending()) == 1 and restarted.pending()[0]["id"] != aid
+    with pytest.raises(ApprovalError):
+        first.approve(aid, by="bob")
+
+
+def test_shared_inbox_does_not_reactivate_superseded_or_expired_decisions(tmp_path):
+    path, clock = tmp_path / "inbox.sqlite", _Clock()
+    old = InboxApprovalStore(db_path=path, ttl=10, clock=clock)
+    assert not old.is_satisfied(_req(GP), _CHARGE)
+    aid = old.pending()[0]["id"]
+    clock.advance(10)
+    current = InboxApprovalStore(db_path=path, ttl=10, clock=clock)
+    with pytest.raises(ApprovalError, match="expired"):
+        current.approve(aid, by="alice")
+    assert not current.is_satisfied(_req(GP), _CHARGE)
+    assert len(current.pending()) == 1
+    fresh = current.pending()[0]["id"]
+    assert fresh != aid
+    with pytest.raises(ApprovalError, match="superseded"):
+        old.reject(aid, by="bob")
+    current.approve(fresh, by="alice")
+    with pytest.raises(ApprovalError):
+        old.reject(fresh, by="bob")
+    clock.advance(10)
+    assert not old.is_satisfied(_req(GP), _CHARGE)
+    assert not current.get(fresh)["consumed"]
+
+
+def test_shared_inbox_separates_tenants_roles_and_subclass_bindings(tmp_path):
+    class Pinned(InboxApprovalStore):
+        pin = "a"
+
+        def fingerprint_of(self, request, manifest):
+            return request.intent_hash() + self.pin
+
+        def binding_of(self, request, manifest):
+            return {"pin": self.pin}
+
+    path = tmp_path / "inbox.sqlite"
+    inbox = Pinned(db_path=path)
+    assert not inbox.is_satisfied(_req(GP), _CHARGE)
+    aid = inbox.pending()[0]["id"]
+    for by in (" AGENT1 ", "agent:robot"):
+        with pytest.raises(ApprovalError):
+            inbox.approve(aid, by=by)
+    inbox.approve(aid, by="alice")
+    other = Pinned(db_path=path)
+    assert other.get(aid)["binding"] == {"pin": "a"}
+    for tenant, roles in (("other", ()), ("acme", ("admin",))):
+        caller = GatewayPrincipal(Principal("agent1", "service", roles, tenant))
+        assert not other.is_satisfied(_req(caller), _CHARGE)
+    other.pin = "b"
+    assert not other.is_satisfied(_req(GP), _CHARGE)
+    assert inbox.is_satisfied(_req(GP), _CHARGE)
