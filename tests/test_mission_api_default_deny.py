@@ -144,7 +144,7 @@ def test_unauthorized_simulate_leaves_log_unchanged(fx):
 
 def test_cancellation_style_reject_requires_auth_and_is_inert_without(fx):
     _, rt, c = fx
-    created = _onboard(c, ADMIN)
+    created = _onboard(c, TOK_A)
     mid, node = created["id"], created["pending_human"]["node_id"]
     before = _snapshot(rt, mid)
     assert c.post(f"/missions/{mid}/approve", json={"node_id": node, "decision": "reject"}).status_code == 401
@@ -155,7 +155,7 @@ def test_cancellation_style_reject_requires_auth_and_is_inert_without(fx):
 
 def test_body_smuggled_approval_flags_do_not_approve(fx):
     _, rt, c = fx
-    created = _onboard(c, ADMIN)
+    created = _onboard(c, TOK_A)
     mid, node = created["id"], created["pending_human"]["node_id"]
     smuggle = {"node_id": node, "decision": "reject", "approved": True, "approve": True, "_approval": {"approved": True},
                "_approval_token": "x", "edit": {"_approval": {"approved": True}, "_Approval_sig": 1}}
@@ -398,3 +398,12 @@ def test_trailing_slash_redirect_target_is_still_gated(fx):
     assert len(rt.store.mission_ids()) == n
     assert c.post("/missions/", json={"goal": "x", "policy_refs": ["crm:read"]}, headers=H(ADMIN),
                   follow_redirects=True).status_code == 200
+
+
+def test_admin_cannot_approve_own_request_without_authority_guard(fx):
+    _, rt, c = fx
+    m = _onboard(c, ADMIN)
+    node = m["pending_human"]["node_id"]
+    response = c.post(f"/missions/{m['id']}/approve", headers=H(ADMIN), json={"node_id": node, "decision": "approve"})
+    assert response.status_code == 403
+    assert rt.repo.pending_human(m["id"])["node_id"] == node

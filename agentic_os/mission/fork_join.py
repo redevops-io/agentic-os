@@ -1332,7 +1332,7 @@ class ForkJoinController:
     # ── parking (approvals flow through the mission's approve path) ──
     def _binding(self, m, node, attempt, inputs):
         return {"attempt": attempt, "approval_scope": self.rt._approval_scope(m, node, attempt),
-                "inputs_sha256": self.rt._inputs_digest({k: v for k, v in inputs.items() if k != "_node"})}
+                "inputs_sha256": self.rt._review_digest(inputs)}
 
     def _grant_matches(self, m, node, bs, attempt, inputs):
         grant = bs.approval_grant

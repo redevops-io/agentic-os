@@ -457,6 +457,9 @@ class MissionRuntime:
         # unexpired are honoured - a historical approval receipt is evidence, never authority.
         self.approval_grant_ttl_s = float(86400.0 if approval_grant_ttl_s is None and approval_ttl_s is None
                                           else (approval_grant_ttl_s if approval_grant_ttl_s is not None else approval_ttl_s))
+        import math
+        if not math.isfinite(self.approval_grant_ttl_s) or self.approval_grant_ttl_s <= 0:
+            raise ValueError("approval_grant_ttl_s must be finite and positive")
         self.approval_ttl_s = self.approval_grant_ttl_s     # deprecated alias (read-only by convention)
         self.resume_grant_ttl_s = float(resume_grant_ttl_s)
         self.service_resume = service_resume
@@ -571,6 +574,11 @@ class MissionRuntime:
         return hashlib.sha256(canonical(strip_approval_keys(dict(inputs or {})))).hexdigest()
 
     @staticmethod
+    def _review_digest(inputs):
+        from .approval import canonical
+        return _hashlib.sha256(canonical({k: v for k, v in inputs.items() if k not in ("_approval", "_node")})).hexdigest()
+
+    @staticmethod
     def _edit_digest(edit):
         from .approval import canonical
         return _hashlib.sha256(canonical({"edit": edit})).hexdigest()
@@ -602,15 +610,12 @@ class MissionRuntime:
             return True
         if not float(grant.get("expires_at") or 0) > _wall():
             return True
-        clean = {k: v for k, v in inputs.items() if k not in ("_node", "_approval")}
-        return grant.get("inputs_sha256") != self._inputs_digest(clean)
+        return grant.get("inputs_sha256") != self._review_digest(inputs)
 
     def _check_approval_dispatch(self, m, node, inputs, approved):
-        if not approved:
-            inputs.pop("_approval", None)
-            inputs.pop("_node", None)
+        if not approved and "_approval" not in inputs:
             return True
-        if not self._approval_changed(m, node, inputs):
+        if approved and not self._approval_changed(m, node, inputs):
             return True
         self.store.append("ApprovalInvalidated", m.id, {"node_id": node.id, "capability": node.capability,
                                                         "reason": "approval changed before dispatch"})
@@ -621,9 +626,7 @@ class MissionRuntime:
         """sha256 of the inputs this node WOULD be dispatched with now (approval markers excluded), so what a
         human approved can be compared with what is about to run."""
         resolved = self._resolve_inputs(m, world, node)
-        resolved.pop("_approval", None)
-        resolved.pop("_node", None)
-        return self._inputs_digest(resolved)
+        return self._review_digest(resolved)
 
     def _action_summary(self, m: Mission, world: WorldState, node) -> dict:
         """The concrete facts shown to the approver (see ``approval.action_summary_of``)."""
@@ -2678,9 +2681,9 @@ class MissionRuntime:
                     "node %s tried to set reserved input %r; ignored", getattr(node, "id", "?"), k)
                 continue
             if isinstance(v, dict) and "$from_world" in v:
-                resolved[k] = world.get(v["$from_world"])
+                resolved[k] = copy.deepcopy(world.get(v["$from_world"]))
             else:
-                resolved[k] = v
+                resolved[k] = copy.deepcopy(v)
         # The approval signal delivered to a resumed handler as `_approval`: a truthy marker that a human
         # cleared THIS node — the handler's cue to EXECUTE the real side effect instead of re-staging it
         # (N3) — merged with any typed `edit` the approver supplied. Event-sourced (folded from

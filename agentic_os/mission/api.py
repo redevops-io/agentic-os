@@ -191,8 +191,8 @@ def build_router(runtime: MissionRuntime):
         budget = Budget(usd=req_usd) if req_usd is not None else None
         # With an authority guard wired (the production profile), the mission carries the authenticated principal behind the
         # credential: the owner's envelope for that principal (``<tenant>:<principal id>``) is what authorizes its actions.
-        # Without a guard nothing reads it, and the mission is created exactly as before.
-        principal = _principal(c) if (getattr(runtime, "authority", None) is not None and c is not None) else None
+        # Requester separation also applies when the development profile has no guard.
+        principal = _principal(c) if c is not None and not c.anonymous else None
         try:
             m = runtime.create_mission(body.goal, constraints=body.constraints,
                                        policy_refs=policy_refs, template=body.template, budget=budget,

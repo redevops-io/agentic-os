@@ -257,3 +257,9 @@ def test_authenticated_identity_alone_cannot_approve(kind, roles):
     with pytest.raises(PrincipalError):
         rt.approve(m.id, node, principal=principal)
     assert not ev(rt, m.id, "ApprovalGranted")
+
+
+@pytest.mark.parametrize("ttl", [float("inf"), float("nan"), -1, 0])
+def test_invalid_grant_duration_is_refused(ttl):
+    with pytest.raises(ValueError, match="approval_grant_ttl_s"):
+        build(approval_grant_ttl_s=ttl)

@@ -132,3 +132,18 @@ def test_expiry_during_reservation_requires_a_new_decision(monkeypatch):
     assert not seen and not _events(rt, mid, "NodeDispatched")
     assert _events(rt, mid, "ApprovalInvalidated")
     assert rt._missions[mid].state is MissionState.WAITING_HUMAN
+
+
+def test_lost_grant_after_gating_does_not_dispatch(monkeypatch):
+    rt = _rt(_op())
+    mid = _park(rt, _req(inputs={"amount": 100}))
+    monkeypatch.setattr(rt, "_is_approved", lambda *_: False)
+    rt.approve(mid, rt.repo.pending_human(mid)["node_id"])
+    assert not seen and _events(rt, mid, "ApprovalInvalidated")
+    assert rt._missions[mid].state is MissionState.WAITING_HUMAN
+
+
+def test_review_hash_preserves_nested_business_fields():
+    rt = _rt(_op())
+    assert rt._review_digest({"data": {"approval_target": "A"}}) != rt._review_digest(
+        {"data": {"approval_target": "B"}})
