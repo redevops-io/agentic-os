@@ -208,7 +208,6 @@ def test_generation_change_during_verification_fences_commit_and_late_answer(tmp
                     return original_tx(fn, **kwargs)
                 def expire():
                     monkeypatch.setattr(rt.forks, "clock", lambda: st.claim["lease_expires_at"])
-                    kwargs["fork_deadline"] = (rt.forks.clock, st.claim["lease_expires_at"])
                 if loss == "while_waiting":
                     expire()
                 def wrapped(c):
@@ -216,7 +215,6 @@ def test_generation_change_during_verification_fences_commit_and_late_answer(tmp
                     if loss == "before_commit":
                         expire()
                     return result
-                kwargs["fork_deadline"] = (lambda: rt.forks.clock(), st.claim["lease_expires_at"])
                 return original_tx(wrapped, **kwargs)
             monkeypatch.setattr(w.ledger, "_tx", expire_in_transaction)
             return verify(node, *args)

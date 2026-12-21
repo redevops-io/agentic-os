@@ -55,7 +55,33 @@ def fixture_call():
 @pytest.fixture
 def env(tmp_path, clock):
     from agentic_os_voice.demo.run import build_env
-    return build_env(str(tmp_path), clock=clock)
+    from agentic_os.mission.probes import ProbeOutcome, ProbeResult
+    fixture = build_env(str(tmp_path), clock=clock)
+
+    class CrmReadback:
+        """The mock CRM's own keyed history is complete, including failed sends."""
+        def __call__(self, reference, tenant, capability, digest, lid):
+            row = fixture.gateway.authority.lease(lid)
+            meta = row["meta"]
+            if (reference != "CRM change history, lead_dana01, today" or tenant != fixture.tenant
+                    or capability != "crm.request_lead_update" or digest != meta["request_fp"]):
+                return "unknown"
+            key = meta["idempotency_key"]
+            if not key or not any(c["key"] == key and c["lead"] == "lead_dana01" and c["call"] == "lead_update"
+                                  for c in fixture.crm.calls):
+                return "unknown"
+            return "applied" if "lead_update:" + key in fixture.crm.effects else "not_applied"
+
+        def read_back(self, reference, tenant, capability, digest, lid):
+            key = fixture.gateway.authority.lease(lid)["meta"]["idempotency_key"]
+            receipt = fixture.crm.effects["lead_update:" + key]
+            return ProbeResult(ProbeOutcome.CONFIRMED_EXECUTED, observed_at=time.time(),
+                               evidence=dict(kind="provider_record", reference=reference, tenant=tenant,
+                                             capability=capability, action_sha256=digest, lease_id=lid),
+                               provider_ref=receipt["provider_object_id"], result=dict(receipt))
+
+    fixture.gateway.evidence_verifier = CrmReadback()
+    return fixture
 
 
 @pytest.fixture

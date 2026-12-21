@@ -629,7 +629,7 @@ class ForkJoinController:
                 raise Superseded(f"fork {fid}: stale result for generation {st.generation}")
             self._publishing.key = (m.id, fid)
             try:
-                yield (self.clock, deadline)
+                yield (lambda: self.clock(), deadline)
             finally:
                 self._publishing.key = None
 
