@@ -789,7 +789,7 @@ def _fail_closed(tmp_path, creds, name):
                  app_key_provider="twenty")
     back = iter([False, True])
     j._restart_with = lambda label, mode: (None, None)
-    j._model_key_used = lambda: {"right_key": next(back), "said": ""}
+    j._model_key_used = lambda: {"right_key": next(back), "key_sent": False, "said": ""}
     j._app_check = lambda p: {"status": 503, "health": "error", "detail": "", "verified": ""} if j.ctx.get("_back") is None else {"health": "ok"}
 
     def after_back(label, mode):
@@ -1420,3 +1420,24 @@ def test_repeat_needs_positive_evidence_of_refusal_for_the_same_subject(tmp_path
         ui = _UI(launch_error=journey.UiError("does not offer the seeded record"), api=api)
         j = _lead_journey(tmp_path / str(i), ui, 3)
         assert not j.run_step("lead-to-followup-repeat", lambda: j.s_tpl_repeat(LEAD))
+
+
+@pytest.mark.parametrize("change,accepted", [({}, True), ({"status": 404}, False), ({"asked_model": "other"}, False),
+                                               ({"text_chars": 0}, False), ({"completion_tokens": 0}, False)])
+def test_saved_key_requires_a_successful_answer_from_the_probe(tmp_path, change, accepted):
+    j = _journey(tmp_path)
+    call = dict(method="POST", status=200, asked_model=j.MODEL_KEY_ALIAS, auth_sha256_12="match",
+                completion=True, text_chars=2, completion_tokens=1)
+    call.update(change)
+    for ok in (True, False):
+        calls = iter([[], [call, {"method": "POST"}]])
+        j.ctx.update(keyed_endpoint="e", model_key_hash="match", model=argparse.Namespace(calls_now=lambda: next(calls)),
+                     ui=_UI(api={"/test": {"status": 200, "json": {"test": {"ok": ok}}}}))
+        result = j._model_key_used()
+        assert result["key_sent"] and result["right_key"] is (accepted and ok)
+
+
+@pytest.mark.parametrize("origin", ["http://127.0.0.1:8@example.invalid", "http://127.0.0.1:8000/path", "http://127.0.0.1:65536"])
+def test_model_relay_requires_a_loopback_origin(tmp_path, origin):
+    with pytest.raises(ValueError):
+        model_server.RecordingFront(origin, "test", "real", tmp_path / "calls")

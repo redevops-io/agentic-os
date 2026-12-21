@@ -342,7 +342,7 @@ class Journey:
             import urllib.request  # noqa: PLC0415
             req = urllib.request.Request(ep.url + "/chat/completions", method="POST", headers={"content-type": "application/json"},
                                          data=json.dumps({"model": self.a.model_alias, "messages": [{"role": "user", "content": "Reply with one short sentence."}], "max_tokens": 24}).encode())
-            with urllib.request.urlopen(req, timeout=300) as r:
+            with cores.local_opener().open(req, timeout=300) as r:
                 if r.status != 200:
                     raise StepFailed(f"the builtin server answered {r.status}", d)
         elif not d["is_language_model"]:
@@ -773,10 +773,12 @@ class Journey:
         n0 = len(ep.calls_now())
         r = ui.api("POST", f"/api/model-egress/{self.ctx['keyed_endpoint']}/test")
         calls = ep.calls_now()[n0:]
-        sent = [c.get("auth_sha256_12") for c in calls if c.get("method") == "POST"]
+        expected = self.ctx["model_key_hash"]
+        verified = any(c.get("method") == "POST" and c.get("asked_model") == self.MODEL_KEY_ALIAS
+                       and c.get("auth_sha256_12") == expected for c in model_server.answered(calls))
         test = (r["json"] or {}).get("test") if isinstance(r["json"], dict) else None
-        return {"status": r["status"], "calls": len(calls), "key_sent": bool(sent and sent[-1]),
-                "right_key": bool(sent) and sent[-1] == self.ctx["model_key_hash"],
+        return {"status": r["status"], "calls": len(calls), "key_sent": any(c.get("auth_sha256_12") == expected for c in calls),
+                "right_key": verified and r["status"] == 200 and isinstance(test, dict) and test.get("ok") is True,
                 "said": str((test or {}).get("words") or (test or {}).get("message") or (r["json"] or {}).get("detail") or "")[:300] if isinstance(r["json"], dict) else ""}
 
     def s_credentials_round_trip(self):
@@ -802,6 +804,8 @@ class Journey:
         after = {"model": self._model_key_used(), "app": self._app_check(provider)}
         ev = {"provider": provider, "before": before, "after": after, "restarted_in_s": run.started_s}
         bad = []
+        if not before["model"]["right_key"] or before["app"]["status"] != 200 or before["app"]["health"] != "ok":
+            bad.append("the model and application keys must work before restarting")
         if not after["model"]["right_key"]:
             bad.append(f"after the restart the model server did not receive the saved key ({after['model']})")
         if not (after["app"]["status"] == 200 and after["app"]["state"] == "VERIFIED_READ" and after["app"]["health"] == "ok"):
@@ -845,7 +849,7 @@ class Journey:
         bad = []
         if not (alive_before["ok"] and alive_after["ok"]):
             bad.append(f"with {what} the sidecar was not running and answering ({alive_before}, {alive_after}): a crash is not failing closed")
-        if during["model"]["right_key"]:
+        if during["model"]["key_sent"]:
             bad.append(f"with {what} the saved model key was still sent")
         if during["app"]["status"] == 200 and during["app"]["health"] == "ok":
             bad.append(f"with {what} the saved {provider} key still checked out")
