@@ -315,7 +315,8 @@ class UI:
         is offered only there), the seeded record in "Record to run on", then "Launch" once the preview allows it."""
         tried = []
         kid = tpl.get("kernel_id") or tpl["id"]
-        subj_rx = re.compile(rf"(^|[^0-9A-Za-z]){re.escape(subject)}($|[^0-9A-Za-z])") if subject else None
+        if not subject:
+            raise UiError("the workflow needs a seeded record identifier")
         for section in ("workflows", "automations"):
             self.go(section)
             card = self.page.locator(f"[data-template-id='{kid}']")
@@ -347,8 +348,8 @@ class UI:
                     opts = sel.first.locator("option")
                     for i in range(opts.count()):
                         txt = opts.nth(i).inner_text()
-                        if subj_rx is None or subj_rx.search(txt):
-                            sel.first.select_option(value=opts.nth(i).get_attribute("value") or "")
+                        if opts.nth(i).get_attribute("value") == subject:
+                            sel.first.select_option(value=subject)
                             picked = txt.strip()
                             break
                 if not picked:
@@ -365,6 +366,8 @@ class UI:
                     said = launcher.inner_text()[:300].replace("\n", " ")
                     self.shot(f"no launch {tpl['id']}")
                     raise UiError(f"the preview for {picked} does not allow a launch: {said}")
+                if sel.first.input_value() != subject:
+                    raise UiError("the selected record changed before launch")
                 go.first.click()
                 self.page.wait_for_timeout(2000)
                 return {"where": section, "title": tpl["title"], "button": run_name.strip("^$"), "subject": picked,

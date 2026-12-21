@@ -409,7 +409,7 @@ def test_a_repeat_counts_as_not_offered_only_when_the_ui_says_so_and_the_api_agr
     j = _lead_journey(tmp_path, _UI(launch_error=said, api=agrees), 3)
     assert j.run_step("lead-to-followup-repeat", lambda: j.s_tpl_repeat(LEAD)), j.steps["lead-to-followup-repeat"]["detail"]
     disagrees = {"/preview": {"status": 200, "json": {"can_launch": True}},
-                 "/candidates": {"status": 200, "json": {"candidates": [{"id": "lead@leads.example.invalid"}]}}}
+                 "/candidates": {"status": 200, "json": {"candidates": [{"id": "p-1"}]}}}
     j = _lead_journey(tmp_path / "b", _UI(launch_error=said, api=disagrees), 3)
     assert not j.run_step("lead-to-followup-repeat", lambda: j.s_tpl_repeat(LEAD))
 
@@ -1364,3 +1364,19 @@ def test_team_amendment_requires_exact_erp_observation(tmp_path):
                      [dict(row, received_amount=2040)], [dict(row, paid_to_account_currency="EUR")]):
         with pytest.raises(team_journey.StepFailed):
             t._confirmed_amendment()
+
+
+def test_launch_and_repeat_use_kernel_candidate_ids(tmp_path):
+    j = _journey(tmp_path)
+    j.ctx["manifest"] = {"seed": {"twenty": {"lead_person_id": "p-1", "lead_email": "a@example.invalid"},
+                                   "erpnext": {"overdue_invoice": "INV-1"}, "chatwoot": {"urgent_conversation_id": 17}}}
+    assert [j._subject_id(t) for t in journey.TEMPLATES if t.get("scope") != "team"] == ["p-1", "erpnext:INV-1", "17"]
+
+
+def test_repeat_cannot_pass_on_incomplete_candidates_or_a_launchable_preview(tmp_path, monkeypatch):
+    _quiet(monkeypatch)
+    for i, (preview, listed) in enumerate([(None, {}), (True, {"candidates": []}), (None, {"candidates": [{}]}), (None, {"candidates": []})]):
+        api = {"/preview": {"status": 200, "json": {"can_launch": preview}}, "/candidates": {"status": 200, "json": listed}}
+        ui = _UI(launch_error=journey.UiError("does not offer the seeded record"), api=api)
+        j = _lead_journey(tmp_path / str(i), ui, 3)
+        assert not j.run_step("lead-to-followup-repeat", lambda: j.s_tpl_repeat(LEAD))

@@ -523,11 +523,20 @@ class Journey:
             out[e["id"]] = sum(vals) if vals else None
         return out
 
+    def _subject_id(self, tpl) -> str:
+        """Use the exact candidate value in the UI and in the follow-up API check."""
+        kid = tpl.get("kernel_id") or tpl["id"]
+        field = "$seed.twenty.lead_person_id" if kid == "lead_followup" else tpl["subject"]
+        value = cores.resolve(field, self.ctx["manifest"])
+        if type(value) not in (str, int) or not str(value).strip():
+            raise StepFailed("missing workflow subject identifier")
+        return f"erpnext:{value}" if kid == "invoice_recovery" else str(value)
+
     def _launch_and_wait(self, tpl) -> Dict[str, Any]:
         ui = self.ctx["ui"]
         known = [str(w.get("id")) for w in ui.waiting_approvals()]
-        subject = cores.resolve(tpl["subject"], self.ctx["manifest"]) if tpl.get("subject") else ""
-        r = ui.launch_template(tpl, "" if subject is None else str(subject))
+        subject = self._subject_id(tpl)
+        r = ui.launch_template(tpl, subject)
         deadline = time.time() + 180
         fresh = []
         while time.time() < deadline and not fresh:
@@ -660,15 +669,16 @@ class Journey:
             raise e
         ui = self.ctx["ui"]
         kid = tpl.get("kernel_id") or tpl["id"]
-        subject = cores.resolve(tpl["subject"], self.ctx["manifest"]) if tpl.get("subject") else ""
+        subject = self._subject_id(tpl)
         pv = ui.api("POST", f"/api/workflows/templates/{kid}/preview", {"subject_id": str(subject)})
         can = (pv["json"] or {}).get("can_launch") if isinstance(pv["json"], dict) else None
         cands = ui.api("GET", f"/api/workflows/templates/{kid}/candidates")
-        listed = ({str(c.get("id")) for c in (cands["json"] or {}).get("candidates") or [] if isinstance(c, dict)}
-                  if cands["status"] == 200 and isinstance(cands["json"], dict) else None)
+        rows = cands["json"].get("candidates") if cands["status"] == 200 and isinstance(cands["json"], dict) else None
+        listed = ({c["id"] for c in rows} if isinstance(rows, list)
+                  and all(isinstance(c, dict) and isinstance(c.get("id"), str) and c["id"] for c in rows) else None)
         api = {"preview_status": pv["status"], "can_launch": can, "candidates_status": cands["status"],
                "subject_is_candidate": None if listed is None else str(subject) in listed}
-        if not ((pv["status"] == 200 and can is False) or (listed is not None and str(subject) not in listed)):
+        if not ((pv["status"] == 200 and can is False) or (pv["status"] == 404 and listed is not None and subject not in listed)):
             raise StepFailed(f"the UI did not offer the launch again ({str(e)[:200]}), but the API does not say it is refused for this "
                              f"record ({api})", {"refused_launch": str(e)[:300], "api": api})
         return {"refused_launch": str(e)[:300], "api": api, "approval": None}
