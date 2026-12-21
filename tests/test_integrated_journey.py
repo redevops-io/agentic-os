@@ -1284,3 +1284,83 @@ def test_e4_the_store_lock_does_not_depend_on_tmpdir(monkeypatch):
     monkeypatch.setenv("TMPDIR", "/var/empty")
     monkeypatch.setattr(tempfile, "tempdir", "/var/empty")
     assert platforms.store_lock_path() == first and first.parent == Path("/tmp")
+
+
+@pytest.mark.parametrize("case", ["real", "wrong_project", "other_tenant", "no_frontend", "shared_port", "other_address"])
+def test_team_bank_seed_requires_this_synthetic_erp(monkeypatch, case):
+    tenant = {"synthetic": case != "real", "slug": "different" if case == "other_tenant" else "summit-roofing",
+              "currency": "USD"}
+    suite = argparse.Namespace(project="another" if case == "wrong_project" else "isuite-ft-fixture", env={})
+    client = argparse.Namespace(base="http://127.0.0.1:42003")
+
+    def inspect(cmd, **kwargs):
+        if cmd[1] == "ps":
+            assert "label=com.docker.compose.project=isuite-ft-fixture" in cmd
+            assert "label=com.docker.compose.service=erpnext-frontend" in cmd
+            return "" if case == "no_frontend" else "fixture"
+        assert cmd == ["docker", "port", "fixture", "8080/tcp"]
+        return "0.0.0.0:42003" if case == "shared_port" else "127.0.0.1:42004"
+
+    monkeypatch.setattr(team_journey.subprocess, "check_output", inspect)
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *args: pytest.fail("unbound write attempted"))
+    with pytest.raises(team_journey.StepFailed):
+        team_journey.seed_team_bank(suite, client, tenant, "2026-12-16")
+
+
+def test_team_bank_refuses_redirect_before_any_write(monkeypatch):
+    import http.server
+    import threading
+
+    seen = []
+
+    class Fixture(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            if self.path.startswith("/api/resource/Account?"):
+                self.send_response(302)
+                self.send_header("Location", "/elsewhere")
+            else:
+                self.send_response(403)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Fixture) as server:
+        host = f"127.0.0.1:{server.server_port}"
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            monkeypatch.setattr(team_journey.subprocess, "check_output",
+                                lambda cmd, **kw: "fixture" if cmd[1] == "ps" else host)
+            monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+            monkeypatch.setenv("no_proxy", "")
+            client = argparse.Namespace(base="http://" + host, headers=lambda: {"authorization": "fixture"})
+            suite = argparse.Namespace(project="isuite-ft-fixture", env={})
+            tenant = {"synthetic": True, "slug": "summit-roofing", "currency": "USD", "name": "Summit"}
+            with pytest.raises(team_journey.StepFailed, match="HTTP 302"):
+                team_journey.seed_team_bank(suite, client, tenant, "2026-12-16")
+            assert len(seen) == 1 and seen[0].startswith("/api/resource/Account?")
+            erp = cores.ERPNext({"base_url": client.base})
+            with pytest.raises(cores.CoreError, match="HTTP 302"):
+                erp.ok("/api/resource/Account", {"fields": "name"})
+            assert len(seen) == 2 and seen[1].startswith("/api/resource/Account?")
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+
+
+def test_team_amendment_requires_exact_erp_observation(tmp_path):
+    t = _team(tmp_path)
+    original = "ACC-PAY-TEST"
+    t.ctx["manifest"] = {"seed": {"erpnext": {"correction_payment_entry": original}}}
+    row = dict(name="amended", amended_from=original, reference_no="SUITE-PAY-3001", docstatus=1,
+               paid_amount=2400, received_amount=2400, paid_from_account_currency="USD", paid_to_account_currency="USD")
+    observed = [row]
+    t.ctx["cores"] = {"erpnext": argparse.Namespace(ok=lambda path, args: {"data": observed})}
+    assert t._confirmed_amendment() == "amended"
+    for observed in ([], [row, row], [dict(row, docstatus=0)], [dict(row, amended_from="other")],
+                     [dict(row, reference_no="other")], [dict(row, paid_amount=2040)],
+                     [dict(row, received_amount=2040)], [dict(row, paid_to_account_currency="EUR")]):
+        with pytest.raises(team_journey.StepFailed):
+            t._confirmed_amendment()
