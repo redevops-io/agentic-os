@@ -627,11 +627,13 @@ class ForkJoinController:
                     or not self.clock() < deadline
                     or branch.generation != bs.generation or branch.attempt != bs.attempt):
                 raise Superseded(f"fork {fid}: stale result for generation {st.generation}")
-            self._publishing.key = (m.id, fid)
+            self._publishing.key = key
+            self._publishing.deadline = deadline
             try:
                 yield (lambda: self.clock(), deadline)
             finally:
                 self._publishing.key = None
+                self._publishing.deadline = None
 
     def _fenced(self, m: Mission, fid: str, type_: str, payload: dict):
         """Fence + append ATOMICALLY (same cross-process flock + controller lock a takeover must take), so a
@@ -639,7 +641,9 @@ class ForkJoinController:
         fork nobody is driving here (approvals, idle cancel) are plain appends."""
         key = (m.id, fid)
         if getattr(self._publishing, "key", None) == key:
-            self._fence(m, fid, self._gen[key], self._own[key])
+            # _result_fence holds both locks, including for a cancelled, released driver.
+            if not self.clock() < self._publishing.deadline:
+                raise Superseded(f"fork {fid}: expired result")
             return self.rt.store.append(type_, m.id, payload)
         if key not in self._driving or key not in self._own:
             return self.rt.store.append(type_, m.id, payload)
@@ -1650,7 +1654,10 @@ class ForkJoinController:
     def _late(self, m, st, bs: BranchState, node: Node, fut: _cf.Future) -> None:
         """A cancelled branch's call finished anyway: keep its receipt visible (late), change nothing else."""
         try:
-            if fut.exception() is not None:
+            if fut.cancelled() or fut.exception() is not None:
+                if node.side_effecting and self.rt._protected_dispatch(m, node):
+                    with self._result_fence(m, st, bs, late=True):
+                        self._park_unknown(m, st, bs, node, bs.attempt or 1, "late write outcome unavailable")
                 return
             result = fut.result()
             evidence = {}
