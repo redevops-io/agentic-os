@@ -67,7 +67,7 @@ def test_delegated_approved_write_survives_lost_reply_and_requires_verified_resu
     assert rt.authority.ledger.used(key)["children"] == 1 and provider.count("w.prepare") == 1
     node = rt.repo.pending_human(mid)["node_id"]
     with pytest.raises(PrincipalError):
-        rt.approve(mid, node, principal=authn("reviewer", tenant="other"))
+        rt.approve(mid, node, principal=authn("reviewer", tenant="other", roles=("approver",)))
     assert not events(rt, mid, "ApprovalGranted") and not provider.count(COMMIT)
 
     def lose_reply(capability):
@@ -77,7 +77,7 @@ def test_delegated_approved_write_survives_lost_reply_and_requires_verified_resu
 
     provider.after = lose_reply
     with pytest.raises(Crash):
-        rt.approve(mid, node, principal=authn("reviewer", tenant="acme"))
+        rt.approve(mid, node, principal=authn("reviewer", tenant="acme", roles=("approver",)))
     assert events(rt, mid, "ApprovalGranted")[0]["approver"] == "reviewer"
     assert provider.count(COMMIT) == 1 and not provider.count("w.notify")
     lid = provider.sent[-1][2]["lease_id"]
