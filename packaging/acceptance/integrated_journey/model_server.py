@@ -143,6 +143,7 @@ class RecordingFront:
             raise ValueError("the model server must be on loopback")
         self.upstream, self.alias, self.served_model, self.calls = upstream.rstrip("/"), alias, served_model, calls
         self.lock = threading.Lock()
+        self.aliases = (alias,)
         front = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -162,7 +163,7 @@ class RecordingFront:
                     except ValueError:
                         body = None
                 asked = body.get("model") if isinstance(body, dict) else None
-                if isinstance(body, dict) and (asked in (front.alias, None, "") or asked == front.served_model):
+                if isinstance(body, dict) and (asked in (*front.aliases, None, "") or asked == front.served_model):
                     body["model"] = front.served_model
                     raw = json.dumps(body).encode()
                 path = self.path if self.path.startswith("/v1") else "/v1" + self.path
@@ -179,8 +180,8 @@ class RecordingFront:
                 except (urllib.error.URLError, OSError) as e:
                     out = json.dumps({"error": {"message": f"model server unreachable: {type(e).__name__}"}}).encode()
                 if method == "GET" and path.rstrip("/") == "/v1/models" and status == 200:
-                    # present the alias the person types, and nothing else of the server's catalogue (a cache may list unrelated models)
-                    out = json.dumps({"object": "list", "data": [{"id": front.alias, "object": "model", "owned_by": "local"}]}).encode()
+                    # present only the aliases under test, and nothing else of the server's catalogue (a cache may list unrelated models)
+                    out = json.dumps({"object": "list", "data": [{"id": name, "object": "model", "owned_by": "local"} for name in front.aliases]}).encode()
                     ctype = "application/json"
                 rec: Dict[str, Any] = {"at": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()), "method": method, "path": path, "status": status,
                                        "ms": int((time.time() - t0) * 1000), "asked_model": asked, "served_model": Path(str(front.served_model)).name,

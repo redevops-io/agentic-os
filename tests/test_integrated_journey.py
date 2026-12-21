@@ -169,6 +169,31 @@ def test_the_front_records_the_completion_the_server_returned_and_maps_only_the_
         ep.stop()
 
 
+def test_credential_aliases_reach_only_the_configured_model(tmp_path):
+    models = []
+
+    class Strict(_Model):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            models.append(body["model"])
+            self._json({"ok": True})
+
+    srv = model_server._Threaded(("127.0.0.1", 0), Strict)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    front = model_server.RecordingFront(f"http://127.0.0.1:{srv.server_port}", "primary", "real", tmp_path / "calls")
+    try:
+        alias = journey.Journey.MODEL_KEY_ALIAS
+        front.aliases = (front.alias, alias, alias + "-2")
+        for name in (*front.aliases, "unrelated"):
+            with urllib.request.urlopen(front.url + "/chat/completions", data=json.dumps({"model": name}).encode(), timeout=5):
+                pass
+        assert models == ["real", "real", "real", "unrelated"]
+    finally:
+        front.close()
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_a_reply_without_tokens_or_text_is_not_an_answer():
     assert model_server.answered([{"completion": True, "status": 200, "completion_tokens": 0, "text_chars": 5}]) == []
     assert model_server.answered([{"completion": True, "status": 200, "completion_tokens": 3, "text_chars": 0}]) == []

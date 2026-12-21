@@ -319,6 +319,11 @@ class UI:
             raise UiError("the workflow needs a seeded record identifier")
         for section in ("workflows", "automations"):
             self.go(section)
+            # A blocked preview can stay open across hash navigation and hide every Run button.
+            previous = self.page.get_by_test_id("workflow-launcher")
+            if self._visible(previous, 500):
+                previous.get_by_role("button", name="Close", exact=True).click()
+                previous.wait_for(state="hidden", timeout=5000)
             card = self.page.locator(f"[data-template-id='{kid}']")
             if not self._visible(card, 3000):
                 card = self.page.locator(".card").filter(has_text=re.compile("|".join(re.escape(t) for t in tpl["match"]), re.I))

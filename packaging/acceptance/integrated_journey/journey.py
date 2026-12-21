@@ -784,6 +784,11 @@ class Journey:
         provider = next((p for p, v in (_safe(ui.business_apps) or {}).items() if v.get("state") == "VERIFIED_READ"), None)
         if provider is None:
             raise StepFailed("no app key is saved to read back (no app is connected)")
+        # Keep the original UI endpoint intact. The two credential probes must reach the same
+        # real backend, even when it rejects model names other than its loaded model.
+        if ep.alias in (self.MODEL_KEY_ALIAS, self.MODEL_KEY_ALIAS + "-2"):
+            raise StepFailed("choose a model alias distinct from the credential probes")
+        ep.front.aliases = (ep.alias, self.MODEL_KEY_ALIAS, self.MODEL_KEY_ALIAS + "-2")
         key = "jk-" + secrets.token_urlsafe(24)                     # a synthetic key the local model server ignores
         self.ctx["model_key_hash"] = model_server._sha(("Bearer " + key).encode())[:12]
         r = ui.api("POST", "/api/model-egress", {"url": ep.url, "model": self.MODEL_KEY_ALIAS, "categories": ["question"], "key": key,
