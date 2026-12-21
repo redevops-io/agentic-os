@@ -270,15 +270,34 @@ class WorkflowRunner:
         return another_decider(person, self.tenant, only=self.deciders)
 
     def preview(self, template_id: str, subject_id: str, *, person: str) -> Dict[str, Any]:
+        shown, _ = self._preview(template_id, subject_id, person)
+        return shown
+
+    def _preview(self, template_id: str, subject_id: str, person: str) -> tuple[Dict[str, Any], bool]:
         refused = self.launcher_refusal(person)
         if refused:
             raise WorkflowError("refused", refused)
         t = self._runnable(template_id)
         plan = self._plan(t, subject_id, person)
         body = plan.public()
+        # Availability is advisory in the UI. Launch repeats the read under its own lock.
+        held = []
+        if self.guard is None:
+            body["blocked"] = [*plan.blocked, "this installation has no authority records for launching a workflow"]
+        elif not plan.blocked and plan.stages:
+            from agentic_os.agent_gateway.business_keys import business_digest  # noqa: PLC0415
+            keys = self._keys()
+            with self._lock:
+                for st in body["stages"]:
+                    capability = f"workflow:{template_id}.{st['stage']}"
+                    digest = business_digest(capability, {"subject": st["business_key"]}, ("subject",))
+                    if keys.open_lease(self.tenant, capability, digest) or self._holder(digest):
+                        held.append(st["title"])
+            if held:
+                body["blocked"] = [f"already proposed for this record ({', '.join(held)}): check the existing run before continuing"]
         return {**body, "digest": hashlib.sha256(_canonical(body)).hexdigest(), "template_title": t.spec.title,
                 "approvals": [{"stage": s.stage, "title": s.title, "separation_of_duties": s.separation_of_duties} for s in plan.stages],
-                "can_launch": not plan.blocked and bool(plan.stages)}
+                "can_launch": not body["blocked"] and bool(plan.stages)}, bool(held)
 
     # ── launching ────────────────────────────────────────────────────────────────
     def launch(self, template_id: str, subject_id: str, *, person: str, digest: str, sample: bool = False) -> Dict[str, Any]:
@@ -288,7 +307,9 @@ class WorkflowRunner:
         t = self._runnable(template_id)
         keys = self._keys()
         with self._lock:
-            shown = self.preview(template_id, subject_id, person=person)
+            shown, duplicate = self._preview(template_id, subject_id, person)
+            if duplicate:
+                raise WorkflowError("duplicate", shown["blocked"][0])
             if shown["digest"] != digest:
                 raise WorkflowError("conflict", "what this workflow would do changed since it was shown: preview it again")
             if shown["blocked"]:
@@ -298,13 +319,6 @@ class WorkflowRunner:
             if sample and not shown["subject"].get("sample"):
                 raise WorkflowError("refused", "“Run with sample data” only runs on sample records; choose Run for this one")
             from agentic_os.agent_gateway.business_keys import business_digest  # noqa: PLC0415
-            held = []
-            for st in shown["stages"]:
-                d = business_digest(f"workflow:{template_id}.{st['stage']}", {"subject": st["business_key"]}, ("subject",))
-                if keys.open_lease(self.tenant, f"workflow:{template_id}.{st['stage']}", d) or self._holder(d):
-                    held.append(st["title"])
-            if held:
-                raise WorkflowError("duplicate", f"already done or under way for this record ({', '.join(held)}): nothing was proposed again")
             run_id = "wr_" + secrets.token_hex(8)
             self._issue_authority(run_id, t, person)
             now = self.clock()
@@ -317,9 +331,13 @@ class WorkflowRunner:
             return self._advance(run_id, keys)
 
     def _holder(self, digest: str) -> str:
-        """A run of this installation whose stage with this business key is not finished with nothing written."""
-        row = self._db.execute("SELECT run_id FROM stages WHERE key_digest=? AND state NOT IN ('refused','expired','failed','previewed','cancelled',"
-                               "'not_proposed')", (digest,)).fetchone()
+        """Only this tenant's runs block its preview. Keep orphan stages held until their owner is known."""
+        row = self._db.execute(
+            "SELECT s.run_id FROM stages s LEFT JOIN runs r ON r.id=s.run_id "
+            "WHERE s.key_digest=? AND (r.tenant=? OR r.id IS NULL) "
+            "AND s.state NOT IN ('refused','expired','failed','previewed','cancelled','not_proposed') LIMIT 1",
+            (digest, self.tenant),
+        ).fetchone()
         return str(row["run_id"]) if row else ""
 
     # ── following ────────────────────────────────────────────────────────────────
