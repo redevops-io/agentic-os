@@ -94,7 +94,7 @@ def test_probe_backed_write_requires_independent_confirmation(tmp_path, fork, mo
     assert w.provider.count(COMMIT) == 1
 
 
-@pytest.mark.parametrize("lost_evidence", [False, True])
+@pytest.mark.parametrize("lost_evidence", [False, "readback_sha256", "resolution_digest", "dispatched"])
 def test_assertion_override_after_restart_requires_original_readback(tmp_path, lost_evidence, monkeypatch):
     from tests._principals import authn
     from tests.test_dispatch_safety import Escalate
@@ -125,7 +125,9 @@ def test_assertion_override_after_restart_requires_original_readback(tmp_path, l
         def damaged(key):
             row = original(key)
             if key == lid:
-                return {**row, "meta": {**row["meta"], "readback_sha256": "mismatched"}}
+                if lost_evidence == "dispatched":
+                    return {**row, "state": "dispatched"}
+                return {**row, "meta": {**row["meta"], lost_evidence: "mismatched"}}
             return row
 
         monkeypatch.setattr(w.guard, "lease", damaged)
@@ -153,3 +155,64 @@ def test_external_write_without_its_adapter_is_refused_before_send(tmp_path, for
         rt.run(m.id)
         assert not [e for e in events(rt, m.id, "NodeDispatched") if e["capability"] == COMMIT]
     assert not w.provider.count(COMMIT)
+
+
+def test_spoofed_module_name_does_not_establish_mcp_readback(tmp_path):
+    from types import SimpleNamespace
+    from agentic_os.mission.operator_sdk import LocalOperatorClient
+
+    rt = World(tmp_path).boot()
+    rt.registry.get(COMMIT).isolation_class = "external-provider"
+
+    def fake(inputs):
+        return {"ok": True}
+
+    fake.__module__ = "agentic_os.governed_mcp.operator"
+    rt.executor.client = LocalOperatorClient({"w": SimpleNamespace(_handlers={COMMIT: fake})})
+    assert rt._requires_external_readback(SimpleNamespace(capability=COMMIT, operator="w", side_effecting=True))
+
+
+def test_generation_change_during_verification_fences_commit_and_late_answer(tmp_path, monkeypatch):
+    from agentic_os.mission.fork_join import Superseded
+
+    w = World(tmp_path)
+    rt = w.boot()
+    m = w.mission(rt)
+    spec = one_branch()
+    captured = {}
+    commit = rt.forks._commit
+    verify = rt.verifier.verify
+
+    def lookup(ctx):
+        meta = ctx.lease["meta"]
+        evidence = {k: meta[k] for k in ("tenant", "mission_id", "capability", "node_id", "attempt", "action_sha256")}
+        evidence.update(kind="provider_record", reference="record-2", effect_ref=ctx.effect_ref,
+                        lease_id=ctx.lease["lease_id"])
+        return ProbeResult(ProbeOutcome.CONFIRMED_EXECUTED, evidence=evidence, provider_ref="p1",
+                           observed_at=time.time(), result={"ok": True, "executed": True, "provider_ref": "p1"})
+
+    rt.probe_refs = ProbeRegistry()
+    rt.probe_refs.register(COMMIT, lookup, Qualification("fixture"))
+
+    def capture(mission, st, branch, node, future):
+        captured.update(st=st, bs=st.branches[branch.branch_id], node=node, fut=future)
+        return commit(mission, st, branch, node, future)
+
+    def takeover(node, *args):
+        st = captured["st"]
+        rt.store.append("ForkDriverClaimed", m.id, {
+            "fork_id": st.fork_id, "generation": st.generation + 1, "owner": "new-owner",
+            "lease_expires_at": time.time() + 60})
+        return verify(node, *args)
+
+    monkeypatch.setattr(rt.forks, "_commit", capture)
+    monkeypatch.setattr(rt.verifier, "verify", takeover)
+    with pytest.raises(Superseded):
+        rt.forks.run_fork(m.id, spec)
+    lid = w.provider.sent[-1][2]["lease_id"]
+    assert w.guard.lease(lid)["state"] == "dispatched"
+    assert "readback_evidence" not in w.guard.lease(lid)["meta"]
+    rt.forks._late(m, **captured)
+    assert w.guard.lease(lid)["state"] == "dispatched"
+    assert not events(rt, m.id, "BranchSucceeded")
+    assert not rt.repo.pending_reconciliation(m.id)

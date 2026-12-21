@@ -2009,7 +2009,8 @@ class MissionRuntime:
         if isinstance(client, LocalOperatorClient) and self._secure_executor_for is None:
             op = client._ops.get(node.operator)
             handler = getattr(op, "_handlers", {}).get(node.capability)
-            if getattr(handler, "__module__", "") == "agentic_os.governed_mcp.operator":
+            from ..governed_mcp.operator import is_bridge_handler
+            if is_bridge_handler(handler, node.capability):
                 return False
         return True
 
@@ -2018,9 +2019,9 @@ class MissionRuntime:
         meta = (self.authority.lease(ent[0]) or {}).get("meta", {}) if ent else {}
         return meta.get("readback_required") or self._requires_external_readback(node)
 
-    def _commit_readback(self, m, node, result):
+    def _commit_readback(self, m, node, result, *, evidence=None):
         """Win settlement before publishing a verified result. A concurrent resolver can already own it."""
-        if not self._protected_dispatch(m, node):
+        if not evidence and not self._protected_dispatch(m, node):
             return True
         from .approval import canonical
         from .authority import provider_ref_of
@@ -2031,8 +2032,9 @@ class MissionRuntime:
         lid = ent[0]
         lease = self.authority.lease(lid) or {}
         meta = lease.get("meta", {})
-        if (lease.get("state") != "dispatched" or not meta.get("readback_evidence")
-                or meta.get("readback_sha256") != _hashlib.sha256(canonical(result)).hexdigest()):
+        proof = evidence or meta
+        if (lease.get("state") != "dispatched" or not proof.get("readback_evidence")
+                or proof.get("readback_sha256") != _hashlib.sha256(canonical(result)).hexdigest()):
             return False
         held = None
         if isinstance(self.store, FencedEventStore):
@@ -2047,7 +2049,7 @@ class MissionRuntime:
         return self.authority.resolve_dispatch(
             (lid, str(m.id), node.id, node.capability, m.tenant), True,
             dict(resolution_digest=digest, provider_ref=ref, action_sha256=meta["action_sha256"],
-                 settled_at=time.time()), mission_lease=held)
+                 settled_at=time.time(), **(evidence or {})), mission_lease=held)
 
     def _held_readback_valid(self, m, node, attempt, check):
         from .approval import canonical
@@ -2056,11 +2058,15 @@ class MissionRuntime:
         meta = lease.get("meta") or {}
         if not (check.get("readback_required") or meta.get("readback_required")):
             return not self._requires_external_readback(node)
-        return (lease.get("state") in ("dispatched", "settled") and meta.get("tenant") == m.tenant
+        from .authority import provider_ref_of
+        digest = _hashlib.sha256(canonical(dict(lease_id=lid, executed=True, result=check["result"],
+                                                provider_ref=provider_ref_of(check["result"])))).hexdigest()
+        return (lease.get("state") == "settled" and meta.get("resolution_digest") == digest
+                and meta.get("tenant") == m.tenant
                 and meta.get("capability") == node.capability and bool(meta.get("readback_evidence"))
                 and meta.get("readback_sha256") == _hashlib.sha256(canonical(check["result"])).hexdigest())
 
-    def _confirm_external_write(self, m, node, result) -> bool:
+    def _confirm_external_write(self, m, node, result, *, evidence=None) -> bool:
         """Only a qualified, bound lookup can confirm a probe-backed write. No negative here authorizes retry."""
         if not node.side_effecting:
             return True
@@ -2113,9 +2119,15 @@ class MissionRuntime:
                         or evidence.get("provider_ref", read.provider_ref) != read.provider_ref):
                     return False
                 evidence_refs.append(evidence["reference"])
-            return authorized() and self.authority.annotate_if(
-                lid, ("dispatched",), ("resolution_digest",), readback_evidence=evidence_refs,
-                readback_sha256=_hashlib.sha256(canonical(result)).hexdigest())
+            if not authorized():
+                return False
+            fields = dict(readback_evidence=evidence_refs,
+                          readback_sha256=_hashlib.sha256(canonical(result)).hexdigest())
+            if evidence is not None:
+                # Fork drivers defer all ledger changes until their generation is fenced.
+                evidence.update(fields)
+                return True
+            return self.authority.annotate_if(lid, ("dispatched",), ("resolution_digest",), **fields)
         except Exception:
             # A missing adapter, unavailable ledger or malformed observation cannot establish an outcome.
             return False

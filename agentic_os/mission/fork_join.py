@@ -24,6 +24,7 @@ import socket
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
@@ -488,6 +489,7 @@ class ForkJoinController:
         self._lock = threading.RLock()
         self._specs: dict[tuple, ForkSpec] = {}
         self._driving: set = set()
+        self._publishing = threading.local()
         self._tenant_slots: dict[str, int] = {}
         self._hook: Callable | None = None
         self._gen: dict = {}
@@ -599,14 +601,41 @@ class ForkJoinController:
     #: test seam: called between the fence check and the append (inside the critical section)
     _between_fence_and_append = None
 
+    @contextmanager
+    def _result_fence(self, m, st, bs, *, late=False):
+        """Serialize ledger changes and event publication against another driver's claim."""
+        fid = st.fork_id
+        with self._lock, _FileLock(self.rt.store):
+            refresh = getattr(self.rt.store, "refresh", None)
+            if refresh:
+                refresh()
+            current = self.state(m.id, fid)
+            branch = current.branches[bs.branch_id]
+            owner = (st.claim or {}).get("owner")
+            # A cancelled callback may outlive release, but never a newer generation.
+            released = late and not current.claim and branch.status == "cancelled"
+            key = (m.id, fid)
+            if (not owner or current.generation != st.generation or bs.generation != st.generation
+                    or (not late and (self._gen.get(key) != st.generation or self._own.get(key) != owner))
+                    or (not released and (current.claim or {}).get("owner") != owner)
+                    or branch.generation != bs.generation or branch.attempt != bs.attempt):
+                raise Superseded(f"fork {fid}: stale result for generation {st.generation}")
+            self._publishing.key = (m.id, fid)
+            try:
+                yield
+            finally:
+                self._publishing.key = None
+
     def _fenced(self, m: Mission, fid: str, type_: str, payload: dict):
         """Fence + append ATOMICALLY (same cross-process flock + controller lock a takeover must take), so a
         driver superseded at any instant cannot write one more event after the newer claim. Events from a
         fork nobody is driving here (approvals, idle cancel) are plain appends."""
         key = (m.id, fid)
+        if getattr(self._publishing, "key", None) == key:
+            return self.rt.store.append(type_, m.id, payload)
         if key not in self._driving or key not in self._own:
             return self.rt.store.append(type_, m.id, payload)
-        with _FileLock(self.rt.store), self._lock:
+        with self._lock, _FileLock(self.rt.store):
             self._fence(m, fid, self._gen[key], self._own[key])
             if self._between_fence_and_append is not None:
                 self._between_fence_and_append()
@@ -1479,6 +1508,18 @@ class ForkJoinController:
         exc = fut.exception()
         if isinstance(exc, SimulatedCrash):
             raise exc
+        result = None if exc is not None else fut.result()
+        evidence = {}
+        confirmed = exc is None and rt._confirm_external_write(m, node, result, evidence=evidence)
+        approved = bs.approval is not None and bs.approval == node.capability
+        vr = None
+        if confirmed and (approved or not is_staged(result)) and needs_verification(node):
+            vr = rt.verifier.verify(node, result, rt._world(m.id), m)
+        with self._result_fence(m, st, bs):
+            self._publish_result(m, st, b_spec, node, bs, attempt, exc, result, confirmed, evidence, approved, vr)
+
+    def _publish_result(self, m, st, b_spec, node, bs, attempt, exc, result, confirmed, evidence, approved, vr):
+        rt = self.rt
         if exc is not None:
             rt._meter(m, node, "error")
             rt.learning.record_capability(node.capability, False)
@@ -1496,12 +1537,10 @@ class ForkJoinController:
                                 will_retry=attempt < b_spec.max_attempts and safe,
                                 not_applied=bool(getattr(exc, "not_applied", False)))
             return
-        result = fut.result()
-        if not rt._confirm_external_write(m, node, result):
+        if not confirmed:
             self._park_unknown(m, st, bs, node, attempt, "independent provider read-back did not confirm the write")
             return
         inputs_hash = _sha({k: v for k, v in b_spec.inputs.items() if not is_approval_key(k)})
-        approved = bs.approval is not None and bs.approval == node.capability
         receipt = {"fork_id": st.fork_id, "branch_id": bs.branch_id, "node_id": node.id,
                    "capability": node.capability, "operator": node.operator, "attempt": attempt,
                    "idempotency_key": bs.idempotency_key, "input_sha256": inputs_hash,
@@ -1512,23 +1551,18 @@ class ForkJoinController:
             self._append_failed(m, st, bs, attempt, "staged_not_executed", ran=True, receipt=receipt,
                                 result=result)
             return
-        if needs_verification(node):
-            world = rt._world(m.id)
-            vr = rt.verifier.verify(node, result, world, m)
+        if not rt._commit_readback(m, node, result, evidence=evidence):
+            self._park_unknown(m, st, bs, node, attempt, "independent settlement lost during verification")
+            return
+        if vr is not None:
             rt.evidence.record_verification(m.id, node.id, vr)
             rt.learning.record_verification(node.capability, vr.decision == VerificationDecision.ACCEPT)
-            if not rt._commit_readback(m, node, result):
-                self._park_unknown(m, st, bs, node, attempt, "independent settlement lost during verification")
-                return
             if vr.decision != VerificationDecision.ACCEPT:
                 rt._meter(m, node, "error")
                 rt.learning.record_capability(node.capability, False)
                 self._append_failed(m, st, bs, attempt, f"verification_{vr.decision.value}", ran=True,
                                     receipt=receipt, result=result)
                 return
-        elif not rt._commit_readback(m, node, result):
-            self._park_unknown(m, st, bs, node, attempt, "independent settlement lost before commit")
-            return
         with self._lock:
             self._fenced(m, st.fork_id, "BranchSucceeded", {
                 "fork_id": st.fork_id, "branch_id": bs.branch_id, "node_id": node.id, "attempt": attempt,
@@ -1602,18 +1636,21 @@ class ForkJoinController:
             if fut.exception() is not None:
                 return
             result = fut.result()
-            if not self.rt._confirm_external_write(m, node, result) or not self.rt._commit_readback(m, node, result):
-                self._park_unknown(m, st, bs, node, bs.attempt or 1, "late write lacks independent confirmation")
-                return
-            receipt = {"fork_id": st.fork_id, "branch_id": bs.branch_id, "node_id": node.id,
-                       "capability": node.capability, "operator": node.operator,
-                       "attempt": bs.attempt or 1, "idempotency_key": bs.idempotency_key,
-                       "result_sha256": _sha(result), "late": True}
-            with self._lock:
-                self.rt.store.append("BranchSucceeded", m.id, {
-                    "fork_id": st.fork_id, "branch_id": bs.branch_id, "node_id": node.id,
-                    "attempt": bs.attempt or 1, "result": result, "receipt": receipt, "late": True})
-            self.rt._lease_settle(m, node.id)
+            evidence = {}
+            confirmed = self.rt._confirm_external_write(m, node, result, evidence=evidence)
+            with self._result_fence(m, st, bs, late=True):
+                if not confirmed or not self.rt._commit_readback(m, node, result, evidence=evidence):
+                    self._park_unknown(m, st, bs, node, bs.attempt or 1, "late write lacks independent confirmation")
+                    return
+                receipt = {"fork_id": st.fork_id, "branch_id": bs.branch_id, "node_id": node.id,
+                           "capability": node.capability, "operator": node.operator,
+                           "attempt": bs.attempt or 1, "idempotency_key": bs.idempotency_key,
+                           "result_sha256": _sha(result), "late": True}
+                with self._lock:
+                    self.rt.store.append("BranchSucceeded", m.id, {
+                        "fork_id": st.fork_id, "branch_id": bs.branch_id, "node_id": node.id,
+                        "attempt": bs.attempt or 1, "result": result, "receipt": receipt, "late": True})
+                self.rt._lease_settle(m, node.id)
         except BaseException:  # noqa: BLE001 - a late callback must never raise (nor kill the worker)
             pass
 
