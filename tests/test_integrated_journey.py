@@ -1344,3 +1344,19 @@ def test_team_bank_refuses_redirect_before_any_write(monkeypatch):
         finally:
             server.shutdown()
             worker.join(timeout=5)
+
+
+def test_team_amendment_requires_exact_erp_observation(tmp_path):
+    t = _team(tmp_path)
+    original = "ACC-PAY-TEST"
+    t.ctx["manifest"] = {"seed": {"erpnext": {"correction_payment_entry": original}}}
+    row = dict(name="amended", amended_from=original, reference_no="SUITE-PAY-3001", docstatus=1,
+               paid_amount=2400, received_amount=2400, paid_from_account_currency="USD", paid_to_account_currency="USD")
+    observed = [row]
+    t.ctx["cores"] = {"erpnext": argparse.Namespace(ok=lambda path, args: {"data": observed})}
+    assert t._confirmed_amendment() == "amended"
+    for observed in ([], [row, row], [dict(row, docstatus=0)], [dict(row, amended_from="other")],
+                     [dict(row, reference_no="other")], [dict(row, paid_amount=2040)],
+                     [dict(row, received_amount=2040)], [dict(row, paid_to_account_currency="EUR")]):
+        with pytest.raises(team_journey.StepFailed):
+            t._confirmed_amendment()

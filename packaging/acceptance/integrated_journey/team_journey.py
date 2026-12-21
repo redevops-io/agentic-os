@@ -520,6 +520,24 @@ class TeamJourney(journey.Journey):
         ev["deltas"] = self.unchanged(self.ctx["before"], self.erp(), "a refused correction changed ERPNext", ev)
         return "refused by the approver (the request is rejected); ERPNext unchanged", ev
 
+    def _confirmed_amendment(self):
+        """Check the submitted amount and lineage directly, independently of the action receipt."""
+        payment = cores.resolve(TEMPLATE["subject"], self.ctx["manifest"])
+        fields = ["name", "docstatus", "amended_from", "reference_no", "paid_amount", "received_amount",
+                  "paid_from_account_currency", "paid_to_account_currency"]
+        rows = self.ctx["cores"]["erpnext"].ok("/api/resource/Payment%20Entry", {
+            "filters": json.dumps([["amended_from", "=", payment]]), "fields": json.dumps(fields),
+            "limit_page_length": 2}).get("data")
+        if not isinstance(rows, list) or len(rows) != 1:
+            raise StepFailed("ERPNext does not show exactly one amendment of the seeded payment")
+        row = rows[0]
+        if not (row.get("name") and row["name"] != payment and row.get("docstatus") == 1
+                and row.get("amended_from") == payment and row.get("reference_no") == "SUITE-PAY-3001"
+                and row.get("paid_amount") == row.get("received_amount") == 2400
+                and row.get("paid_from_account_currency") == row.get("paid_to_account_currency") == "USD"):
+            raise StepFailed("ERPNext amendment does not match the bank reference, amount and currency")
+        return row["name"]
+
     def s_correction_approve(self):
         before = self.erp()
         errs = {k: v for k, v in before.items() if not isinstance(v, int)}
@@ -548,6 +566,8 @@ class TeamJourney(journey.Journey):
         wrong = {k: (d.get(k), v) for k, v in want.items() if d.get(k) != v}
         if wrong:
             raise StepFailed("after approval ERPNext shows " + ", ".join(f"{k}: {g} (want {v})" for k, (g, v) in wrong.items()), ev)
+        self.ctx["confirmed_amendment"] = self._confirmed_amendment()
+        ev["amendment_verified"] = True
         return "approved by the second person; ERPNext: " + ", ".join(f"{k} +{v}" for k, v in d.items()), ev
 
     def s_correction_repeat(self):
@@ -565,6 +585,8 @@ class TeamJourney(journey.Journey):
             out = {"refused": str(e)[:300]}
         time.sleep(journey.SETTLE_S + 15)
         d = self.unchanged(before, self.erp(), "the repeated correction changed ERPNext again", out)
+        if self._confirmed_amendment() != self.ctx["confirmed_amendment"]:
+            raise StepFailed("the repeated correction replaced the verified ERPNext amendment")
         return "a repeated correction " + ("was not offered" if "refused" in out else "changed nothing") + "; ERPNext unchanged", {**out, "deltas": d}
 
     def s_cleanup(self):
