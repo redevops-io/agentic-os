@@ -495,7 +495,8 @@ class MissionRuntime:
                         principal: Any = None, tenant: str = "",
                         inputs: dict | None = None, intervention_id: str = "",
                         selected_capability: str = "", bind_selected: bool = False,
-                        failure_policy: str = "", allowed_capabilities: "list[str] | None" = None) -> Mission:
+                        failure_policy: str = "", allowed_capabilities: "list[str] | None" = None,
+                        gateway_origin: dict | None = None) -> Mission:
         # v0.2.x Slice 1 — carry the Discovery seal across the boundary. ``verified_intent`` is an
         # optional sealed VerifiedIntent (duck-typed: a runtime_contracts.VerifiedIntent, or a dict, or
         # anything exposing ``content_hash``/``evidence``); its identity is recorded on the mission and
@@ -535,6 +536,7 @@ class MissionRuntime:
                            # records who asked and what it was handed, instead of only a goal string.
                            "principal": getattr(m.principal, "id", m.principal) if m.principal else None,
                            "tenant": m.tenant or None,
+                           **({"gateway_origin": dict(gateway_origin)} if gateway_origin else {}),
                            "budget": {"usd": m.budget.usd, "tokens": m.budget.tokens,
                                       "human_minutes": m.budget.human_minutes,
                                       "wall_clock_s": m.budget.wall_clock_s},
@@ -1334,8 +1336,12 @@ class MissionRuntime:
           "park"             a human gate (ordinary approval, or the envelope needs extending)
           "authority_denied" production only: the envelope does not allow this action (hard stop)
         The policy DENY is handled by the caller before this is reached (`decision.denied`)."""
-        from .authority import Standing, Verdict  # noqa: PLC0415
+        from .authority import Decision, Standing, Verdict  # noqa: PLC0415
         from .types import ApprovalRule  # noqa: PLC0415
+        created = next((e for e in self.store.for_mission(m.id) if e.type == "MissionCreated"), None)
+        if not self._gateway_origin_valid(m, created):
+            return "authority_denied", Decision(Verdict.DENY, "gateway_authority_changed",
+                                                "the delegating gateway authority changed")
         guard = self.authority
         if decision.required:
             # a mandatory / un-migrated / legacy gate is never offered to the guard (standing_eligible is False)
@@ -1441,6 +1447,25 @@ class MissionRuntime:
         live = set(m.policy_refs or [])
         return list(dict.fromkeys(g for g in recorded if g in live))     # each grant once: a snapshot never repeats one
 
+    def _gateway_origin_valid(self, m: Mission, created) -> bool:
+        """A gateway mission may never switch envelope, caller or authority mode on replay or dispatch."""
+        if created is None or "gateway_origin" not in created.payload:
+            return True
+        origin = created.payload["gateway_origin"]
+        if (not isinstance(origin, dict) or not m.tenant or not m.principal
+                or origin.get("tenant") != m.tenant or origin.get("subject") != m.principal):
+            return False
+        if "authority_key" not in origin:
+            return self.authority is None and "authority_digest" not in origin
+        key = origin["authority_key"]
+        guard = self.authority
+        if (guard is None or callable(self.authority_key) or key != f"{m.tenant}:{m.principal}"
+                or self._authority_key(m) != key):
+            return False
+        env = guard.envelopes.get(key)
+        return bool(env and env.tenant == m.tenant and env.principal == m.principal
+                    and env.mission_id == key and env.digest() == origin.get("authority_digest"))
+
     def _grant_refusal(self, m: Mission, node, *, grants_at_dispatch: "list[str] | None" = None,
                        also_bound: frozenset = frozenset()):
         """The execution-boundary grant check, made immediately before every dispatch (serial, concurrent wave,
@@ -1474,6 +1499,8 @@ class MissionRuntime:
                             f"capability {node.capability!r} is not the capability this mission is bound to ({sorted(bound)})")
         live = list(m.policy_refs or []) if grants_at_dispatch is None else stored
         created = next((e for e in events if e.type == "MissionCreated"), None)
+        if not self._gateway_origin_valid(m, created):
+            return Decision(Verdict.DENY, "gateway_authority_changed", "the delegating gateway authority changed")
         body = (created.payload.get("policy_body") if created is not None else None) or {}
         try:
             policy_sets = (("recorded MissionPolicy", self._policy_grants(body)),
@@ -3924,6 +3951,8 @@ class MissionRuntime:
                     intent_content_hash=created.payload.get("intent_content_hash", ""),
                     evidence_refs=list(created.payload.get("evidence_refs", [])))
         m.id = mission_id
+        if not self._gateway_origin_valid(m, created):
+            raise ReplayError("the delegating gateway authority changed")
         for _e in self.store.for_mission(mission_id):          # a recorded operator re-resolution is part of the history
             if _e.type == "DefaultPolicyReresolved" and _e.payload.get("to"):
                 m.default_failure_policy, m.default_policy_source = _e.payload["to"], "reresolved"

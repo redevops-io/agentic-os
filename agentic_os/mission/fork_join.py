@@ -1062,8 +1062,10 @@ class ForkJoinController:
                         self._refuse_branch(m, st, bs, node, attempt, res, approved)
                         started = True
                         continue
-                    # A reservation may block until after the grant expires.
-                    if approved and not self._grant_matches(m, node, bs, attempt, inputs):
+                    # A reservation may block while the grant expires or is revoked.
+                    live = self.state(m.id, st.fork_id).branches[bs.branch_id] if approved else None
+                    if approved and (live.approval_grant != bs.approval_grant
+                                     or not self._grant_matches(m, node, live, attempt, inputs)):
                         rt._lease_failed(m, node.id, ran=False)
                         self._invalidate(m, st, bs)
                         started = True

@@ -51,14 +51,15 @@ def wire(env=None, observer=None):
     if env is not None:
         store.put(env)
     guard = AuthorityGuard(store, MemoryLedger(), clock=lambda: NOW + 1)
+    rt.authority = guard
     gw = AgentGateway(registry=reg, authorize=dev.authorize, mission=adapter, authority=guard, on_authority=observer)
-    dev.issue("agent", tenant="acme", grants=("missions.delegate", "missions.read", "missions.control"))
-    return rt, gw, store, GatewayPrincipal(Principal("agent", "service", (), "acme"))
+    dev.issue("agent", tenant="acme", grants=("ops:read", "missions.delegate", "missions.read", "missions.control"))
+    return rt, gw, store, GatewayPrincipal(Principal("agent", "service", (), "acme"), scopes=("missions.delegate", "ops:read",))
 
 
 def envelope(**kw):
     base = dict(tenant="acme", principal="agent", mission_id="acme:agent", issued_at=NOW, expires_at=NOW + 3600,
-                grants=(Grant("missions.*", max_tier=3),), may_delegate=True,
+                grants=(Grant("missions.*", max_tier=3), Grant("ops.read")), may_delegate=True,
                 budget=AutonomyBudget(usd=1, max_actions=50, max_children=1, max_depth=1, wall_clock_s=3600),
                 required_constraints=("approval:side_effecting",))
     base.update(kw)
@@ -145,8 +146,8 @@ def test_without_authority_configured_nothing_changes():
     rt = _Rt(); adapter = MissionRuntimeAdapter(rt); dev = DevTokenVerifier()
     gw = AgentGateway(registry=register_mission_capabilities(CapabilityRegistry(), adapter),
                       authorize=dev.authorize, mission=adapter)
-    dev.issue("agent", tenant="acme", grants=("missions.delegate",))
-    gp = GatewayPrincipal(Principal("agent", "service", (), "acme"))
+    dev.issue("agent", tenant="acme", grants=("ops:read", "missions.delegate",))
+    gp = GatewayPrincipal(Principal("agent", "service", (), "acme"), scopes=("missions.delegate", "ops:read",))
     assert gw.invoke(GatewayRequest(gp, "missions.delegate_goal", {"goal": "x"})).status is GatewayStatus.OK
 
 
@@ -294,3 +295,111 @@ def test_a_call_counts_once_per_request():
         assert gw.invoke(GatewayRequest(gp, "crm.request_outreach_send", {"contact": "a@customer.com"})).status is GatewayStatus.OK
     r = gw.invoke(GatewayRequest(gp, "crm.request_outreach_send", {"contact": "a@customer.com"}))
     assert r.status is GatewayStatus.PENDING_APPROVAL and guard.ledger.used("acme:agent")["g0:calls"] == 3
+
+
+@pytest.mark.parametrize("env", [
+    envelope(grants=(Grant("missions.*", max_tier=3),)),
+    envelope(forbidden=("ops.read",)),
+    envelope(principal="other"),
+])
+def test_delegation_cannot_expand_the_callers_envelope(env):
+    rt, gw, _, gp = wire(env)
+    assert call(gw, gp).status is not GatewayStatus.OK
+    assert rt.created == []
+
+
+def test_a_gateway_guard_cannot_be_dropped_at_the_mission_boundary():
+    rt, gw, _, gp = wire(envelope())
+    rt.authority = None
+    assert call(gw, gp).status is not GatewayStatus.OK
+    assert rt.created == []
+
+
+def test_bad_scope_does_not_consume_the_only_child_quota():
+    from dataclasses import replace
+    rt, gw, _, gp = wire(envelope())
+    for scopes in (("ops:read",), ("missions.delegate",), ("missions.delegate", "*")):
+        assert call(gw, replace(gp, scopes=scopes)).status is GatewayStatus.DENIED
+    assert rt.created == []
+    assert call(gw, gp).status is GatewayStatus.OK
+    assert call(gw, gp).decision.reason == "authority:child_quota"
+
+
+def test_cached_mission_requires_same_client_and_current_downstream_authority():
+    from dataclasses import replace
+    rt, gw, _, gp = wire(envelope())
+    req = GatewayRequest(gp, "missions.delegate_goal", {"goal": "report"}, idempotency_key="same")
+    original = gw.invoke(req)
+    assert original.status is GatewayStatus.OK
+    for other in (replace(gp, client_id="different"), replace(gp, scopes=("missions.delegate",))):
+        denied = gw.invoke(replace(req, principal=other, request_id="another"))
+        assert not denied.ok and not denied.output and not denied.mission_id
+    before = gw.authorize
+    gw.authorize = lambda actor, permission: permission == "missions.delegate"
+    denied = gw.invoke(replace(req, request_id="revoked"))
+    assert not denied.ok and not denied.output and not denied.mission_id
+    gw.authorize = before
+    retry = gw.invoke(replace(req, request_id="retry"))
+    assert retry.ok and retry.mission_id == original.mission_id and len(rt.created) == 1
+
+
+def test_scope_revoked_after_child_reservation_returns_unused_quota(monkeypatch):
+    rt, gw, _, gp = wire(envelope())
+    reserve = gw.authority.authorize_delegation
+    before = gw.authorize
+
+    def revoke(*args):
+        decision = reserve(*args)
+        gw.authorize = lambda actor, permission: permission == "missions.delegate"
+        return decision
+
+    monkeypatch.setattr(gw.authority, "authorize_delegation", revoke)
+    assert not call(gw, gp).ok and not rt.created
+    assert gw.authority.ledger.used("acme:agent")["children"] == 0
+    monkeypatch.setattr(gw.authority, "authorize_delegation", reserve)
+    gw.authorize = before
+    assert call(gw, gp).ok and len(rt.created) == 1
+
+
+def test_unknown_creation_outcome_never_refunds_child_quota(monkeypatch):
+    rt, gw, _, gp = wire(envelope())
+    create = rt.create_mission
+
+    def lost_reply(*args, **kwargs):
+        create(*args, **kwargs)
+        raise TimeoutError("creation reply lost")
+
+    monkeypatch.setattr(rt, "create_mission", lost_reply)
+    assert not call(gw, gp).ok and len(rt.created) == 1
+    assert gw.authority.ledger.used("acme:agent")["children"] == 1
+    assert call(gw, gp).decision.reason == "authority:child_quota"
+    assert len(rt.created) == 1
+
+
+@pytest.mark.parametrize("change", ["revoke", "epoch", "expire", "ancestor"])
+def test_authority_lost_after_child_reservation_refunds_only_unused_slot(monkeypatch, change):
+    parent = envelope(mission_id="root")
+    child = envelope(parent_mission_id="root", parent_digest=parent.digest(), depth=1)
+    rt, gw, store, gp = wire(child)
+    store.put(parent)
+    guard = gw.authority
+    reserve = guard.authorize_delegation
+    observed = []
+
+    def interrupt(*args):
+        decision = reserve(*args)
+        observed.append(guard.ledger.used(child.mission_id)["children"])
+        if change == "revoke":
+            store.revoke(child.mission_id)
+        elif change == "epoch":
+            store.revoke_all(child.tenant)
+        elif change == "expire":
+            monkeypatch.setattr(guard, "clock", lambda: child.expires_at)
+        else:
+            store.revoke(parent.mission_id)
+        return decision
+
+    monkeypatch.setattr(guard, "authorize_delegation", interrupt)
+    assert not call(gw, gp).ok
+    assert observed == [1] and not rt.created
+    assert guard.ledger.used(child.mission_id)["children"] == 0

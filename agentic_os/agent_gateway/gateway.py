@@ -15,6 +15,7 @@ the open path is complete and testable and the enterprise plane only *tightens* 
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import time
 import uuid
@@ -54,11 +55,12 @@ class MissionPort(Protocol):
     """Routes a delegated goal into the Mission Runtime (plan §4). The mission then owns planning,
     permissions, human gates, verification, retries, sagas — the gateway does not re-implement them."""
     def delegate(self, goal: str, *, constraints: Tuple[str, ...],
-                 principal: GatewayPrincipal, arguments: dict) -> MissionDelegation: ...
+                 principal: GatewayPrincipal, arguments: dict, request_id: str, authorize: Authorizer,
+                 authority, envelope, expected_scope=None, scope_refused=None) -> MissionDelegation: ...
 
 
 class _NullMissionPort:
-    def delegate(self, goal, *, constraints, principal, arguments) -> MissionDelegation:
+    def delegate(self, goal, **kwargs) -> MissionDelegation:
         raise RuntimeError("no Mission Runtime is wired into this gateway")
 
 
@@ -346,6 +348,11 @@ class AgentGateway:
             if rule:
                 return self._finalize(request, start, self._deny(rule, tier), exposed_reason="permitted")
 
+        # A child credential names a distinct envelope. Do not let a mission resume on the parent's key.
+        if manifest.kind is CapabilityKind.MISSION and request.credential:
+            return self._finalize(request, start, self._deny("authority:delegation_not_allowed", tier),
+                                  exposed_reason="permitted")
+
         # 1a. what the caller controls and the audit log records must be text it can hold: refused in every profile, before anything is done
         if not recordable(request.idempotency_key or "", request.request_id, gp.client_id, gp.subject, gp.tenant, gp.effective_workspace):
             decision = GatewayDecision(allowed=False, reason="invalid_arguments", risk_tier=tier)
@@ -437,6 +444,11 @@ class AgentGateway:
             return self._finalize(request, start, GatewayResult(request.request_id, GatewayStatus.ERROR, decision,
                                                                error="invalid_arguments: " + "; ".join(problems[:6])), exposed_reason="permitted")
 
+        if manifest.kind is CapabilityKind.MISSION and "delegation_scope" not in track:
+            refusal = self._check_delegation(request, start, manifest, key if self.authority is not None else "", track)
+            if refusal is not None:
+                return refusal
+
         # 2. budget / rate limit
         ok, why, budget_rules = self.budget.check(gp, manifest)
         if not ok:
@@ -514,6 +526,7 @@ class AgentGateway:
                                           self._error(decision, "a goal is required"),
                                           exposed_reason="permitted")
                 constraints = tuple(request.arguments.get("constraints") or ())
+                denv = None
                 if self.authority is not None:
                     ddec, denv = self.authority.authorize_delegation(key, gp.tenant)
                     if not ddec.allowed:
@@ -525,8 +538,21 @@ class AgentGateway:
                         return self._finalize(request, start, self._deny(f"authority:{ddec.rule}", tier), exposed_reason="permitted")
                     # the owner's constraints come first and cannot be dropped by the delegating agent
                     constraints = tuple(denv.required_constraints) + tuple(c for c in constraints if c not in denv.required_constraints)
+
+                def scope_refused():
+                    # Called only by the adapter's pre-creation check. Never refund a crash or an
+                    # exception after create_mission starts: a child could already exist.
+                    if not track["sent"]:
+                        return
+                    track["sent"] = False
+                    if denv is not None:
+                        self.authority.ledger.release(denv.mission_id, {"children": 1.0})
+
+                scope_args = ({"expected_scope": track["delegation_scope"], "scope_refused": scope_refused}
+                              if "delegation_scope" in track else {})
                 deleg = self.mission.delegate(goal, constraints=constraints, principal=gp,
-                                              arguments=dict(request.arguments))
+                                              arguments=dict(request.arguments), request_id=request.request_id,
+                                              authorize=self.authorize, authority=self.authority, envelope=denv, **scope_args)
                 hres = HandlerResult(
                     ok=True,
                     output={"mission_id": deleg.mission_id, "state": deleg.state,
@@ -592,6 +618,25 @@ class AgentGateway:
                 self._abandon_claim(request, {**track, "claim": claim})
         return result
 
+    def _check_delegation(self, request, start, manifest, authority_key, track):
+        """Resolve the current downstream ceiling before claiming or returning a cached mission."""
+        preflight = getattr(self.mission, "delegation_scope", None)
+        if not callable(preflight):
+            return None
+        try:
+            track["delegation_scope"] = preflight(
+                principal=request.principal, arguments=dict(request.arguments), request_id=request.request_id,
+                authorize=self.authorize, authority=self.authority,
+                envelope=self.authority.envelopes.get(authority_key) if self.authority is not None else None)
+        except PermissionError:
+            return self._finalize(request, start, self._deny("authority:delegation_not_allowed", manifest.risk_tier),
+                                  exposed_reason="permitted")
+        except Exception as exc:
+            error = client_safe_error(exc, where=request.capability, request_id=request.request_id)
+            decision = GatewayDecision(allowed=False, reason="delegation_refused", risk_tier=manifest.risk_tier)
+            return self._finalize(request, start, self._error(decision, error), exposed_reason="permitted")
+        return None
+
     # ── idempotent replay ─────────────────────────────────────────────────────────
     def _idempotency_gate(self, request: GatewayRequest, start: float, manifest: CapabilityManifest, authority_key: str,
                           track: dict) -> "GatewayResult | None":
@@ -606,9 +651,6 @@ class AgentGateway:
             return None                      # a read that is not declared idempotent has nothing to replay; a write with a key is always retry-safe
         gp = request.principal
         key = normalise_key(request.idempotency_key)
-        fp = fingerprint(tenant=gp.tenant, workspace=gp.effective_workspace, subject=gp.subject, authority_key=authority_key,
-                         capability=request.capability, arguments=request.arguments)
-        track["fp"] = fp
         if self.authority is not None:
             from agentic_os.mission.authority import Action, Verdict   # noqa: PLC0415
             now_ok = self.authority.check(authority_key, gp.tenant, Action(
@@ -616,6 +658,18 @@ class AgentGateway:
                 side_effecting=bool(manifest.side_effecting))).verdict is Verdict.ALLOW
             if not now_ok:
                 return None                      # the authority step that follows decides, reports and audits the refusal; nothing stored is consulted
+        binding = authority_key
+        if manifest.kind is CapabilityKind.MISSION:
+            refusal = self._check_delegation(request, start, manifest, authority_key, track)
+            if refusal is not None:
+                return refusal
+            grants, capabilities, origin = track.get("delegation_scope", ([], [], {}))
+            # A retry gets a fresh request id. Every identity and authority dimension must still match.
+            binding = json.dumps([authority_key, gp.client_id, sorted(gp.scopes), sorted(grants), capabilities,
+                                  {k: v for k, v in origin.items() if k != "request_id"}], sort_keys=True)
+        fp = fingerprint(tenant=gp.tenant, workspace=gp.effective_workspace, subject=gp.subject, authority_key=binding,
+                         capability=request.capability, arguments=request.arguments)
+        track["fp"] = fp
         # a customer's agent has its own key space inside the tenant: another customer's agent can neither collide with its keys nor learn
         # from a conflict that a key is in use
         space = f"{gp.tenant}#dlg:{gp.delegation_id}" if is_customer_agent(gp) else gp.tenant
