@@ -333,7 +333,7 @@ class TeamJourney(journey.Journey):
         deadline = time.time() + 300
         while time.time() < deadline:
             try:
-                with urllib.request.urlopen(self.ctx["projects"] + "/healthz", timeout=5) as h:
+                with cores.local_opener().open(self.ctx["projects"] + "/healthz", timeout=5) as h:
                     if h.status == 200:
                         self._bind_image()
                         return
