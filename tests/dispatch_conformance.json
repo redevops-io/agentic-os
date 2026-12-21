@@ -276,14 +276,14 @@
    },
    "request": "run",
    "expect": {
-    "decision": "dispatch",
+    "decision": "park_reconciliation",
     "rule": null,
-    "sends": 1,
+    "sends": 0,
     "reservation": {
-     "attempt": 2,
-     "state": "settled"
+     "attempt": 1,
+     "state": "released"
     },
-    "why": "released means the call is known not to have run; a new attempt takes a new reservation"
+    "why": "A released reservation alone cannot establish the external outcome. Keep the original attempt parked until independently verified."
    }
   },
   {
@@ -664,14 +664,14 @@
    },
    "request": "run_fork",
    "expect": {
-    "decision": "refuse",
-    "rule": "lease_released",
+    "decision": "park_reconciliation",
+    "rule": null,
     "sends": 0,
     "reservation": {
      "attempt": 1,
      "state": "released"
     },
-    "why": "the branch fails; nothing is sent"
+    "why": "A released reservation alone cannot establish the external outcome. Keep the original attempt parked until independently verified."
    }
   },
   {
