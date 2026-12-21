@@ -189,3 +189,64 @@ def test_completed_reads_go_first_and_a_reconciled_result_counts_as_a_write():
     s.abandon("t", "r2", "F")
     assert s.begin("t", "w", "F") == (REPLAY, "w") and s.begin("t", "seeded", "F") == (REPLAY, "s")
     assert s.begin("t", "r1", "F")[0] == NEW
+
+
+def _claim_after_start(path, start, channel):
+    from agentic_os.agent_gateway.idempotency import SqliteIdempotencyStore
+    store = SqliteIdempotencyStore(path)
+    start.wait(15)
+    state, _ = store.begin("tenant", "key", "bound", write=True)
+    if state == NEW:
+        store.dispatched("tenant", "key", "bound", "first")
+    channel.send(state)
+    channel.close()
+
+
+def test_process_death_does_not_reopen_a_write_or_allow_stale_resolution(tmp_path):
+    import multiprocessing
+    from agentic_os.agent_gateway.idempotency import SqliteIdempotencyStore
+    ctx = multiprocessing.get_context("spawn")
+    path = tmp_path / "replay.db"
+    start = ctx.Barrier(2)
+    channels = [ctx.Pipe(False) for _ in range(2)]
+    workers = [ctx.Process(target=_claim_after_start, args=(path, start, tx)) for _, tx in channels]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(35)
+        assert worker.exitcode == 0
+    assert {rx.recv() for rx, _ in channels} == {NEW, IN_PROGRESS}
+    store = SqliteIdempotencyStore(path, clock=lambda: 10**12)
+    key = ("tenant", "key", "bound")
+    assert store.begin(*key, write=True)[0] == IN_PROGRESS
+    assert store.begin("tenant", "key", "other", write=True)[0] == CONFLICT
+    store.resolve(*key, "first", None)
+    assert store.begin(*key, write=True)[0] == NEW
+    store.dispatched(*key, "second")
+    store.resolve(*key, "first", None)
+    assert store.begin(*key, write=True)[0] == IN_PROGRESS
+
+
+def test_gateway_replay_persists_and_reconciles_only_matching_attempts(tmp_path):
+    from tests.test_gateway_unknown_outcome import wire, refund, EVIDENCE
+    from tests._mission_readback import VerifiedProvider
+    from agentic_os.agent_gateway.idempotency import SqliteIdempotencyStore
+    prov, gw, guard, gp = wire(db=str(tmp_path / "guard.db"))
+    path = tmp_path / "replay.db"
+    gw.idempotency = SqliteIdempotencyStore(path)
+    prov.fail_next = True
+    refund(gw, gp)
+    (lease,) = gw.unresolved_calls("acme:agent")
+    gw.idempotency = SqliteIdempotencyStore(path)
+    assert refund(gw, gp).error == "idempotency_in_progress"
+    gw.evidence_verifier = VerifiedProvider(lambda *_: "applied", {"id": "obj_1"})
+    gw.reconcile_call(lease["lease_id"], executed=True, evidence=EVIDENCE, actor="ops",
+                      reason="provider read back", result={"id": "obj_1"})
+    gw.idempotency = SqliteIdempotencyStore(path)
+    assert refund(gw, gp).output == {"id": "obj_1"}
+    assert refund(gw, gp, amount=5).error == "idempotency_conflict"
+    assert prov.sends == 1
+    assert refund(gw, gp, key="next").ok
+    gw.idempotency = SqliteIdempotencyStore(path, clock=lambda: 10**12)
+    assert refund(gw, gp, key="next").ok
+    assert prov.sends == 2

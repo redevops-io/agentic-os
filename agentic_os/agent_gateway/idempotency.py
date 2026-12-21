@@ -18,6 +18,7 @@ rather than stringified. The result is JSON with sorted keys and no insignifican
 from __future__ import annotations
 
 import copy
+from contextlib import contextmanager
 import hashlib
 import json
 import threading
@@ -225,3 +226,134 @@ class InMemoryIdempotencyStore:
             elif ident in self._entries:
                 self._drop(ident)
             self._add(ident, _Entry(fingerprint, copy.deepcopy(result), True, now + self.ttl_s, keep=True))
+
+
+class SqliteIdempotencyStore:
+    """Shared gateway claims. Store the database in a private, persistent service directory.
+
+    Each invocation gets its own handle with an unguessable owner. A crashed write
+    remains pending until verified reconciliation. Only completed reads age out.
+    """
+
+    def __init__(self, path, *, ttl_s=DEFAULT_TTL_S, clock=time.time, max_entries=DEFAULT_MAX_ENTRIES):
+        import math
+        import os
+        if not path or str(path) == ":memory:" or not math.isfinite(ttl_s) or ttl_s <= 0 or max_entries < 1:
+            raise ValueError("a durable path and positive retention limits are required")
+        self.path = os.path.abspath(path)
+        self.ttl_s, self.clock, self.max_entries = ttl_s, clock, max_entries
+        self._local = threading.local()
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            if os.fstat(fd).st_mode & 0o077:
+                raise PermissionError("the replay database must be private")
+        finally:
+            os.close(fd)
+        with self._transaction() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS gateway_calls (
+                tenant TEXT NOT NULL, key TEXT NOT NULL, fp TEXT NOT NULL, owner TEXT NOT NULL,
+                writing INTEGER NOT NULL, result TEXT, expires REAL, lease TEXT, PRIMARY KEY(tenant,key))""")
+
+    @contextmanager
+    def _transaction(self):
+        from .. import sqlite_open
+        db = sqlite_open.connect(self.path)
+        try:
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+            db.commit()
+        finally:
+            db.close()
+
+    @staticmethod
+    def _encode(result):
+        from dataclasses import asdict
+        from .contracts import GatewayResult
+        if not isinstance(result, GatewayResult):
+            raise TypeError("expected a gateway result")
+        return json.dumps(asdict(result), allow_nan=False, default=lambda value: value.value)
+
+    @staticmethod
+    def _decode(value):
+        from .contracts import DataClass, EgressAction, GatewayDecision, GatewayResult, GatewayStatus, RiskTier
+        data = json.loads(value)
+        decision = data["decision"]
+        decision["risk_tier"] = RiskTier(decision["risk_tier"])
+        decision["egress_action"] = EgressAction(decision["egress_action"])
+        decision["policy_rule_ids"] = tuple(decision["policy_rule_ids"])
+        data["decision"] = GatewayDecision(**decision)
+        data["status"] = GatewayStatus(data["status"])
+        data["data_classes"] = tuple(DataClass(v) for v in data["data_classes"])
+        for key in ("source_refs", "evidence_refs"):
+            data[key] = tuple(data[key])
+        return GatewayResult(**data)
+
+    def begin(self, tenant, key, fingerprint, write=False):
+        import secrets
+        import os
+        ident = tenant, key
+        with self._transaction() as db:
+            db.execute("DELETE FROM gateway_calls WHERE writing=0 AND expires<=?", (self.clock(),))
+            row = db.execute("SELECT fp,result FROM gateway_calls WHERE tenant=? AND key=?", ident).fetchone()
+            if row:
+                if row[0] != fingerprint:
+                    return CONFLICT, None
+                return (IN_PROGRESS, None) if row[1] is None else (REPLAY, self._decode(row[1]))
+            if db.execute("SELECT COUNT(*) FROM gateway_calls").fetchone()[0] >= self.max_entries:
+                raise IdempotencyStoreFull("shared replay store full")
+            owner = secrets.token_hex(24)
+            db.execute("INSERT INTO gateway_calls VALUES (?,?,?,?,?,NULL,NULL,NULL)", (*ident, fingerprint, owner, int(write)))
+            self._local.__dict__.setdefault("owners", {})[ident] = (os.getpid(), owner)
+            return NEW, None
+
+    def _finish(self, tenant, key, fingerprint, result):
+        import os
+        ident = tenant, key
+        owners = self._local.__dict__.get("owners", {})
+        owner = owners.get(ident)
+        if not owner or owner[0] != os.getpid():
+            return
+        where = " WHERE tenant=? AND key=? AND fp=? AND owner=? AND result IS NULL"
+        args = (*ident, fingerprint, owner[1])
+        with self._transaction() as db:
+            if result is None:
+                change = db.execute("DELETE FROM gateway_calls" + where, args)
+            else:
+                change = db.execute("UPDATE gateway_calls SET result=?, expires=?" + where,
+                                    (self._encode(result), self.clock() + self.ttl_s, *args))
+            if change.rowcount:
+                owners.pop(ident, None)
+
+    def complete(self, tenant, key, fingerprint, result):
+        if result is None:
+            raise TypeError("expected a gateway result")
+        self._finish(tenant, key, fingerprint, result)
+
+    def abandon(self, tenant, key, fingerprint):
+        self._finish(tenant, key, fingerprint, None)
+
+    def dispatched(self, tenant, key, fingerprint, lease):
+        """Fence the winning claim before sending. An interrupted dispatch stays pending."""
+        import os
+        pid, owner = self._local.owners[(tenant, key)]
+        with self._transaction() as db:
+            if pid != os.getpid() or not db.execute(
+                """UPDATE gateway_calls SET lease=? WHERE tenant=? AND key=? AND fp=? AND owner=?
+                   AND result IS NULL AND lease IS NULL""", (lease, tenant, key, fingerprint, owner)).rowcount:
+                raise IdempotencyError("stale gateway claim")
+
+    def resolve(self, tenant, key, fingerprint, lease, result):
+        """Only the exact dispatched attempt can be released or completed by reconciliation."""
+        with self._transaction() as db:
+            args = tenant, key, fingerprint, lease
+            where = " WHERE tenant=? AND key=? AND fp=? AND lease=? AND result IS NULL"
+            if result is None:
+                db.execute("DELETE FROM gateway_calls" + where, args)
+            else:
+                db.execute("UPDATE gateway_calls SET result=?, owner='' " + where, (self._encode(result), *args))
+
+    def seed(self, tenant, key, fingerprint, result):
+        with self._transaction() as db:
+            db.execute("""INSERT OR IGNORE INTO gateway_calls VALUES (?,?,?,'',1,?,NULL,NULL)""",
+                       (tenant, key, fingerprint, self._encode(result)))
