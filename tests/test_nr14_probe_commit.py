@@ -255,7 +255,7 @@ def test_lower_generation_and_expired_renewal_cannot_revive_driver(tmp_path, mon
     assert len(events(rt, m.id, "ForkDriverClaimed")) == 2
 
 
-@pytest.mark.parametrize("error", [False, True])
+@pytest.mark.parametrize("error", [False, True, "expiry_during_unknown"])
 def test_cancelled_write_after_release_still_requires_reconciliation(tmp_path, monkeypatch, error):
     w = World(tmp_path)
     rt = w.boot()
@@ -272,7 +272,14 @@ def test_cancelled_write_after_release_still_requires_reconciliation(tmp_path, m
     monkeypatch.setattr(rt.forks, "_commit", cancel)
     rt.forks.run_fork(m.id, spec)
     assert not rt.forks.state(m.id, spec.fork_id).claim
-    if error:
+    if error == "expiry_during_unknown":
+        unknown = rt.authority.unknown
+        def expire(lid):
+            assert rt.repo.pending_reconciliation(m.id)
+            monkeypatch.setattr(rt.forks, "clock", lambda: captured["st"].claim["lease_expires_at"])
+            return unknown(lid)
+        monkeypatch.setattr(rt.authority, "unknown", expire)
+    elif error:
         from concurrent.futures import Future
         captured["fut"] = Future()
         captured["fut"].set_exception(TimeoutError())

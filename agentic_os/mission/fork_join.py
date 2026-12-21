@@ -567,7 +567,7 @@ class ForkJoinController:
     # ── driver lease (fencing) ──
     def _claim_live(self, c: dict) -> bool:
         if c.get("owner") in _LIVE_OWNERS:
-            return True
+            return self.clock() < float(c.get("lease_expires_at", 0))
         if c.get("host") == _HOST:
             if c.get("pid") == os.getpid():
                 return False                       # same process, drive loop gone: crashed/aborted driver
@@ -1182,17 +1182,18 @@ class ForkJoinController:
             return
         ent = rt._lease_of(m, node.id)
         lid = lease_id or (ent[0] if ent else "")
-        if lid and rt.authority is not None:
-            lease = rt.authority.lease(lid)
-            if lease is not None and lease["state"] == "dispatched":
-                rt.authority.unknown(lid)
-                rt.store.append("AuthorityLeaseUnknown", m.id, {"node_id": node.id, "lease_id": lid})
+        # Publish the recovery request before the lease write can block or crash.
         with self._lock:
             self._fenced(m, st.fork_id, "ReconciliationRequired", {
                 "fork_id": st.fork_id, "branch_id": bs.branch_id, "node_id": node.id, "capability": node.capability,
                 "operator": getattr(node, "operator", ""), "lease_id": lid, "attempt": attempt,
                 "idempotency_key": bs.idempotency_key or getattr(node, "idempotency_key", "") or "",
                 "reason": reason[:300], "at": time.time()})
+        if lid and rt.authority is not None:
+            lease = rt.authority.lease(lid)
+            if lease is not None and lease["state"] == "dispatched":
+                rt.authority.unknown(lid)
+                rt.store.append("AuthorityLeaseUnknown", m.id, {"node_id": node.id, "lease_id": lid})
         rt.lifecycle.dispatch(GateReached(mission_id=m.id, node_id=node.id, capability=node.capability))
 
     def _resume_lease(self, m: Mission, st: ForkState, bs: BranchState, node: Node, attempt: int) -> tuple:
