@@ -253,3 +253,33 @@ def test_lower_generation_and_expired_renewal_cannot_revive_driver(tmp_path, mon
     with pytest.raises(Superseded):
         rt.forks._renew(m, fid, 2, "current")
     assert len(events(rt, m.id, "ForkDriverClaimed")) == 2
+
+
+@pytest.mark.parametrize("error", [False, True])
+def test_cancelled_write_after_release_still_requires_reconciliation(tmp_path, monkeypatch, error):
+    w = World(tmp_path)
+    rt = w.boot()
+    m = w.mission(rt)
+    spec = one_branch()
+    captured = {}
+    rt.probe_refs = ProbeRegistry()
+    rt.probe_refs.register(COMMIT, lambda ctx: ProbeResult(ProbeOutcome.INCONCLUSIVE), Qualification("fixture"))
+
+    def cancel(mission, st, branch, node, future):
+        captured.update(st=st, bs=st.branches[branch.branch_id], node=node, fut=future)
+        rt.forks.cancel_branch(m.id, st.fork_id, branch.branch_id)
+
+    monkeypatch.setattr(rt.forks, "_commit", cancel)
+    rt.forks.run_fork(m.id, spec)
+    assert not rt.forks.state(m.id, spec.fork_id).claim
+    if error:
+        from concurrent.futures import Future
+        captured["fut"] = Future()
+        captured["fut"].set_exception(TimeoutError())
+    for _ in range(2):
+        rt.forks._late(m, **captured)
+    assert len(w.provider.sent) == 1
+    assert w.guard.lease(w.provider.sent[0][2]["lease_id"])["state"] == "unknown"
+    assert len(events(rt, m.id, "ReconciliationRequired")) == 1
+    assert rt.repo.pending_reconciliation(m.id)
+    assert not events(rt, m.id, "BranchSucceeded")
