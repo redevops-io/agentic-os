@@ -440,6 +440,23 @@ class AgentGateway:
             return self._finalize(request, start, GatewayResult(request.request_id, GatewayStatus.ERROR, decision,
                                                                error="invalid_arguments: " + "; ".join(problems[:6])), exposed_reason="permitted")
 
+        # Check the runtime's downstream ceiling before budget, dispatch or child quota. A refused
+        # request still has an unsent reservation here, which the normal finalizer returns.
+        if manifest.kind is CapabilityKind.MISSION:
+            preflight = getattr(self.mission, "delegation_scope", None)
+            if callable(preflight):
+                try:
+                    preflight(principal=gp, arguments=dict(request.arguments), request_id=request.request_id,
+                              authorize=self.authorize, authority=self.authority,
+                              envelope=self.authority.envelopes.get(key) if self.authority is not None else None)
+                except PermissionError:
+                    return self._finalize(request, start, self._deny("authority:delegation_not_allowed", tier),
+                                          exposed_reason="permitted")
+                except Exception as exc:
+                    error = client_safe_error(exc, where=request.capability, request_id=request.request_id)
+                    return self._finalize(request, start, self._error(GatewayDecision(
+                        allowed=False, reason="delegation_refused", risk_tier=tier), error), exposed_reason="permitted")
+
         # 2. budget / rate limit
         ok, why, budget_rules = self.budget.check(gp, manifest)
         if not ok:

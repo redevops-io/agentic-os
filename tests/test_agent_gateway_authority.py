@@ -54,7 +54,7 @@ def wire(env=None, observer=None):
     rt.authority = guard
     gw = AgentGateway(registry=reg, authorize=dev.authorize, mission=adapter, authority=guard, on_authority=observer)
     dev.issue("agent", tenant="acme", grants=("ops:read", "missions.delegate", "missions.read", "missions.control"))
-    return rt, gw, store, GatewayPrincipal(Principal("agent", "service", (), "acme"), scopes=("ops:read",))
+    return rt, gw, store, GatewayPrincipal(Principal("agent", "service", (), "acme"), scopes=("missions.delegate", "ops:read",))
 
 
 def envelope(**kw):
@@ -147,7 +147,7 @@ def test_without_authority_configured_nothing_changes():
     gw = AgentGateway(registry=register_mission_capabilities(CapabilityRegistry(), adapter),
                       authorize=dev.authorize, mission=adapter)
     dev.issue("agent", tenant="acme", grants=("ops:read", "missions.delegate",))
-    gp = GatewayPrincipal(Principal("agent", "service", (), "acme"), scopes=("ops:read",))
+    gp = GatewayPrincipal(Principal("agent", "service", (), "acme"), scopes=("missions.delegate", "ops:read",))
     assert gw.invoke(GatewayRequest(gp, "missions.delegate_goal", {"goal": "x"})).status is GatewayStatus.OK
 
 
@@ -313,3 +313,13 @@ def test_a_gateway_guard_cannot_be_dropped_at_the_mission_boundary():
     rt.authority = None
     assert call(gw, gp).status is not GatewayStatus.OK
     assert rt.created == []
+
+
+def test_bad_scope_does_not_consume_the_only_child_quota():
+    from dataclasses import replace
+    rt, gw, _, gp = wire(envelope())
+    for scopes in (("ops:read",), ("missions.delegate",), ("missions.delegate", "*")):
+        assert call(gw, replace(gp, scopes=scopes)).status is GatewayStatus.DENIED
+    assert rt.created == []
+    assert call(gw, gp).status is GatewayStatus.OK
+    assert call(gw, gp).decision.reason == "authority:child_quota"

@@ -61,8 +61,8 @@ def _wire(run_state="WAITING_HUMAN", grants=("ops:read", "missions.delegate", "m
     dev = DevTokenVerifier()
     reg = register_mission_capabilities(CapabilityRegistry(), adapter)
     gw = AgentGateway(registry=reg, authorize=dev.authorize, mission=adapter)   # adapter is the MissionPort
-    token = dev.issue("agent", tenant="acme", scopes=("ops:read",), grants=grants)
-    return rt, gw, dev, token, GatewayPrincipal(Principal("agent", "service", (), "acme"), scopes=("ops:read",))
+    token = dev.issue("agent", tenant="acme", scopes=("missions.delegate", "ops:read",), grants=grants)
+    return rt, gw, dev, token, GatewayPrincipal(Principal("agent", "service", (), "acme"), scopes=("missions.delegate", "ops:read",))
 
 
 # ── delegation ──────────────────────────────────────────────────────────────────────
@@ -84,7 +84,7 @@ def test_delegated_mission_that_completes_does_not_flag_approval():
 
 def test_delegate_requires_permission():
     rt, gw, dev, _, _ = _wire(grants=("missions.read",))       # no missions.delegate grant
-    gp = GatewayPrincipal(Principal("agent", "service", (), "acme"), scopes=("ops:read",))
+    gp = GatewayPrincipal(Principal("agent", "service", (), "acme"), scopes=("missions.delegate", "ops:read",))
     r = gw.invoke(GatewayRequest(gp, "missions.delegate_goal", {"goal": "x"}))
     assert r.status is GatewayStatus.DENIED                    # not visible ⇒ unknown_capability
     assert rt.created == []                                    # never reached the runtime

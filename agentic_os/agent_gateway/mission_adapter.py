@@ -38,8 +38,8 @@ class MissionRuntimeAdapter:
         self.auto_run = auto_run          # start execution on delegate; the mission still gates itself
 
     # ── MissionPort ────────────────────────────────────────────────────────────
-    def delegate(self, goal: str, *, constraints, principal: GatewayPrincipal,
-                 arguments: dict, request_id="", authorize=None, authority=None, envelope=None) -> MissionDelegation:
+    def delegation_scope(self, *, principal: GatewayPrincipal, arguments: dict, request_id: str,
+                         authorize, authority, envelope) -> tuple[list[str], list[str], dict]:
         """Intersect deployment grants, authenticated scopes and current permissions before creation."""
         from agentic_os.mission.grants import permits, required_permissions
         from agentic_os.mission.path_grants import grants_for
@@ -63,7 +63,8 @@ class MissionRuntimeAdapter:
                     or envelope.mission_id != f"{principal.tenant}:{principal.subject}"):
                 raise PermissionError("mission cannot retain the delegating authority")
 
-        if not isinstance(principal.scopes, (tuple, list)) or "*" in principal.scopes:
+        if (not isinstance(principal.scopes, (tuple, list)) or "*" in principal.scopes
+                or "missions.delegate" not in principal.scopes):
             raise PermissionError("delegation requires explicit scopes")
         grants = [g for g in grants if g in principal.scopes and authorize(principal.principal, g) is True]
         caps = [c for c in self.rt.registry.all() if permits(c, grants) and (allowed is None or c.name in allowed)]
@@ -79,9 +80,14 @@ class MissionRuntimeAdapter:
         if envelope is not None:
             origin.update(authority_key=envelope.mission_id, authority_digest=envelope.digest(),
                           parent_digest=envelope.parent_digest)
+        return [g for g in grants if g in needed], sorted(c.name for c in caps), origin
+
+    def delegate(self, goal: str, *, constraints, principal: GatewayPrincipal,
+                 arguments: dict, request_id="", authorize=None, authority=None, envelope=None) -> MissionDelegation:
+        grants, allowed, origin = self.delegation_scope(principal=principal, arguments=arguments, request_id=request_id,
+                                                       authorize=authorize, authority=authority, envelope=envelope)
         mission = self.rt.create_mission(goal, constraints=list(constraints or ()),
-                                         policy_refs=[g for g in grants if g in needed],
-                                         allowed_capabilities=sorted(c.name for c in caps),
+                                         policy_refs=grants, allowed_capabilities=allowed,
                                          principal=principal.subject, tenant=principal.tenant, gateway_origin=origin,
                                          inputs={"goal": goal, "constraints": list(constraints or ())})
         state = _state_name(mission)

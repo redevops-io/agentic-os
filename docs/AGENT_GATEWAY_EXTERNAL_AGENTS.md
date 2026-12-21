@@ -162,7 +162,7 @@ counted. The answer says how far back mail was read.
 
 ## Delegating a mission
 
-For deployments that register `missions.delegate_goal`, the caller needs `missions.delegate` and each downstream
+For deployments that register `missions.delegate_goal`, the caller needs `missions.delegate` in both token scopes and server permissions. Each downstream
 permission must appear in the verified token scopes, the identity provider's grants and `AGENTIC_OS_MISSION_GRANTS_GATEWAY`.
 For example, a deployment granting `ops:read ops:write` and an agent authorized and scoped only for `ops:read`
 can delegate work covered by the read grant. Empty intersections and wildcard scopes fail closed. Existing tokens
@@ -175,7 +175,7 @@ boundary. The runtime still enforces its normal per-step checks and approval gat
 
 The `MissionCreated` event records the authenticated tenant, subject, client, workspace, actor kind and gateway
 request ID alongside the effective grants and allowed capabilities. With a guard it also records the authority key,
-envelope digest and parent digest. These fields are audit metadata. The adapter accepts only the goal and constraints
+envelope digest and parent digest. Replay and dispatch check the recorded caller, authority key and digest against the current binding. A changed authority requires a new delegation. The adapter accepts only the goal and constraints
 as mission inputs. Gateway idempotency keys stay at the gateway.
 
 ## Arguments

@@ -83,7 +83,7 @@ def _created(rt, mid):
 
 
 def _gp():
-    return GatewayPrincipal(Principal("agent", "service", (), "acme"), scopes=("ops:read",))
+    return GatewayPrincipal(Principal("agent", "service", (), "acme"), scopes=("missions.delegate", "ops:read",))
 
 
 # ─── the setting itself ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -262,7 +262,7 @@ def test_sidekick_confirmed_takes_the_caller_grants_or_its_setting_or_refuses(wo
     assert seen == [["billing:read", "billing:write"], ["billing:read"]]
 
 
-@pytest.mark.parametrize("scopes", [(), ("*",), ("ops:write",), ("ops:read", "*")])
+@pytest.mark.parametrize("scopes", [(), ("*",), ("ops:read",), ("missions.delegate",), ("missions.delegate", "ops:write"), ("missions.delegate", "ops:read", "*")])
 def test_delegation_needs_both_token_scope_and_server_permission(world, scopes):
     make, calls, mp = world
     mp.setenv("AGENTIC_OS_MISSION_GRANTS_GATEWAY", "ops:read ops:write")
@@ -288,7 +288,7 @@ def test_delegation_origin_and_intersection_survive_replay(world):
     make, calls, mp = world
     mp.setenv("AGENTIC_OS_MISSION_GRANTS_GATEWAY", "ops:read ops:write")
     rt = make("ops_report")
-    gp = GatewayPrincipal(_gp().principal, scopes=("ops:read", "ops:write"), client_id="analyst", workspace="west")
+    gp = GatewayPrincipal(_gp().principal, scopes=("missions.delegate", "ops:read", "ops:write"), client_id="analyst", workspace="west")
     req = GatewayRequest(gp, "missions.delegate_goal", {"goal": "report"}, request_id="parent-1")
     r = _gateway(rt).invoke(req)
     assert r.status is GatewayStatus.OK
@@ -302,3 +302,45 @@ def test_delegation_origin_and_intersection_survive_replay(world):
     assert m.principal == "agent" and m.tenant == "acme"
     assert list(m.policy_refs) == ["ops:read"] and list(m.allowed_capabilities) == ["ops.read"]
     assert calls == ["ops.read"]
+
+
+@pytest.mark.parametrize("change", ["guard", "key", "envelope", "shadow"])
+def test_delegated_origin_checked_on_replay_and_dispatch(world, change):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from agentic_os.mission.authority import AuthorityGuard, MemoryEnvelopeStore, MemoryLedger
+    from agentic_os.mission.runtime import ReplayError
+    from tests.test_agent_gateway_authority import envelope, NOW
+
+    make, calls, mp = world
+    mp.setenv("AGENTIC_OS_MISSION_GRANTS_GATEWAY", "ops:read")
+    rt = make("ops_report")
+    guard = AuthorityGuard(MemoryEnvelopeStore(), MemoryLedger(), clock=lambda: NOW + 1)
+    env = envelope()
+    guard.envelopes.put(env)
+    rt.authority = guard
+    gw = _gateway(rt)
+    gw.authority = guard
+    gw.mission.auto_run = False
+    r = gw.invoke(GatewayRequest(_gp(), "missions.delegate_goal", {"goal": "report"}))
+    assert r.status is GatewayStatus.OK
+    mid = r.output["mission_id"]
+    assert _created(rt, mid)["gateway_origin"]["authority_digest"] == env.digest()
+    replay = MissionRuntime(_registry(), rt.executor, store=rt.store, authority=guard)
+    assert replay.rehydrate(mid).principal == "agent"
+    if change == "guard":
+        rt.authority = None
+    elif change == "key":
+        rt.authority_key = lambda m: "other"
+    elif change == "shadow":
+        guard.envelopes.put(replace(env, mission_id=mid))
+    else:
+        guard.envelopes.put(replace(env, expires_at=env.expires_at + 1))
+    replay = MissionRuntime(_registry(), rt.executor, store=rt.store, authority=rt.authority, authority_key=rt.authority_key)
+    with pytest.raises(ReplayError, match="gateway authority"):
+        replay.rehydrate(mid)
+    denied = rt._grant_refusal(rt._missions[mid], SimpleNamespace(capability="ops.read"))
+    assert denied.rule == "gateway_authority_changed" and calls == []
+    rt.run(mid)
+    assert calls == []
+    assert not any(e.type in ("ScopeAuthorized", "NodeDispatched") for e in rt.store.for_mission(mid))
