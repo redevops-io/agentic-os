@@ -2112,13 +2112,13 @@ class MissionRuntime:
                 verdict = registry.judge(qualification, read, dispatched_at=dispatched, now=time.time())
                 if verdict.outcome is not ProbeOutcome.CONFIRMED_EXECUTED:
                     return False
-                evidence = read.evidence or {}
-                if (any(k not in evidence or canonical(evidence[k]) != canonical(v) for k, v in expected.items())
+                observation = read.evidence or {}
+                if (any(k not in observation or canonical(observation[k]) != canonical(v) for k, v in expected.items())
                         or not isinstance(read.result, dict) or canonical(read.result) != canonical(result)
                         or not read.provider_ref or read.provider_ref != provider_ref_of(result)
-                        or evidence.get("provider_ref", read.provider_ref) != read.provider_ref):
+                        or observation.get("provider_ref", read.provider_ref) != read.provider_ref):
                     return False
-                evidence_refs.append(evidence["reference"])
+                evidence_refs.append(observation["reference"])
             if not authorized():
                 return False
             fields = dict(readback_evidence=evidence_refs,
