@@ -723,3 +723,28 @@ def test_invalid_evidence_reference(ref):
     from agentic_os.mission.reconcile import ReconciliationError, validate_evidence
     with pytest.raises(ReconciliationError):
         validate_evidence({"kind": "provider_record", "reference": ref})
+
+
+def test_manual_resolution_requires_independent_verdict_in_production(tmp_path, monkeypatch):
+    from agentic_os.mission.reconcile import ReconciliationError
+
+    w = World(tmp_path)
+    rt = w.boot()
+    m = w.mission(rt)
+    die_after_effect(w)
+    with pytest.raises(Crash):
+        rt.run(m.id)
+    rt = w.restart(m.id)
+    rec = assert_parked_and_not_resent(w, rt, m.id)
+    monkeypatch.setattr("agentic_os.mission.profile.is_production", lambda: True)
+    for verifier in (None, lambda *args: "unknown", lambda *args: "not_applied"):
+        rt._evidence_verifier = verifier
+        with pytest.raises(ReconciliationError, match="independent evidence"):
+            reconcile(rt, m.id, rec["node_id"], True)
+        assert rt.repo.pending_reconciliation(m.id)
+    seen = []
+    rt._evidence_verifier = lambda *args: seen.append(args) or "applied"
+    reconcile(rt, m.id, rec["node_id"], True)
+    assert seen == [("provider record r-1001", "acme", rec["capability"],
+                     w.guard.lease(rec["lease_id"])["meta"]["action_sha256"], rec["lease_id"])]
+    assert w.provider.count(COMMIT) == 1
