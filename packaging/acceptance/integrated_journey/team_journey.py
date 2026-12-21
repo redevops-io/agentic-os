@@ -55,6 +55,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -135,8 +136,8 @@ def seed_team_bank(suite, client, tenant, day):
 
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
 
-    def post(path, body, key):
-        request = urllib.request.Request(client.base + path, data=json.dumps(body).encode(),
+    def exchange(path, data, key):
+        request = urllib.request.Request(client.base + path, data=data,
                                          headers={"Content-Type": "application/json", **client.headers()})
         try:
             with opener.open(request, timeout=30) as reply:
@@ -144,13 +145,20 @@ def seed_team_bank(suite, client, tenant, day):
         except urllib.error.HTTPError as err:
             raise StepFailed(f"fixture {path} returned HTTP {err.code}") from None
 
+    def post(path, body, key):
+        return exchange(path, json.dumps(body).encode(), key)
+
+    def accounts_for(filters):
+        path = "/api/resource/Account?" + urllib.parse.urlencode({"filters": json.dumps(filters)})
+        return exchange(path, None, "data")
+
     # The seeded Payment Entry is the books side only. Reconciliation also reads
     # Bank Transaction independently of the statement supplied to the approver.
-    accounts = client.ok("/api/resource/Account", {"filters": json.dumps([
-        ["company", "=", tenant["name"]], ["account_type", "=", "Bank"], ["is_group", "=", 0]])})["data"]
+    accounts = accounts_for([
+        ["company", "=", tenant["name"]], ["account_type", "=", "Bank"], ["is_group", "=", 0]])
     if not accounts:
-        parents = client.ok("/api/resource/Account", {"filters": json.dumps([
-            ["company", "=", tenant["name"]], ["account_name", "=", "Bank Accounts"], ["is_group", "=", 1]])})["data"]
+        parents = accounts_for([
+            ["company", "=", tenant["name"]], ["account_name", "=", "Bank Accounts"], ["is_group", "=", 1]])
         if len(parents) != 1:
             raise StepFailed("the synthetic chart has no unique Bank Accounts group")
         accounts = [post("/api/resource/Account", {"account_name": "Summit Test Checking", "account_type": "Bank",

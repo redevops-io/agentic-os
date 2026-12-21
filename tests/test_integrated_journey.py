@@ -1305,3 +1305,42 @@ def test_team_bank_seed_requires_this_synthetic_erp(monkeypatch, case):
     monkeypatch.setattr(urllib.request, "build_opener", lambda *args: pytest.fail("unbound write attempted"))
     with pytest.raises(team_journey.StepFailed):
         team_journey.seed_team_bank(suite, client, tenant, "2026-12-16")
+
+
+def test_team_bank_refuses_redirect_before_any_write(monkeypatch):
+    import http.server
+    import threading
+
+    seen = []
+
+    class Fixture(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            if self.path.startswith("/api/resource/Account?"):
+                self.send_response(302)
+                self.send_header("Location", "/elsewhere")
+            else:
+                self.send_response(403)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Fixture) as server:
+        host = f"127.0.0.1:{server.server_port}"
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            monkeypatch.setattr(team_journey.subprocess, "check_output",
+                                lambda cmd, **kw: "fixture" if cmd[1] == "ps" else host)
+            monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+            monkeypatch.setenv("no_proxy", "")
+            client = argparse.Namespace(base="http://" + host, headers=lambda: {"authorization": "fixture"})
+            suite = argparse.Namespace(project="isuite-ft-fixture", env={})
+            tenant = {"synthetic": True, "slug": "summit-roofing", "currency": "USD", "name": "Summit"}
+            with pytest.raises(team_journey.StepFailed, match="HTTP 302"):
+                team_journey.seed_team_bank(suite, client, tenant, "2026-12-16")
+            assert len(seen) == 1 and seen[0].startswith("/api/resource/Account?")
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
