@@ -314,3 +314,18 @@ def test_unsupported_fulfillment(monkeypatch, sales, key, field, value):
 def test_changed_dispatch(monkeypatch, sales):
     review = fulfillment(monkeypatch, sales, lambda: sales["PR"].update(modified="changed"))
     assert review.status == "unknown" and review.reason == "source changed"
+
+
+@pytest.mark.skipif(os.environ.get("NRERP_DISPOSABLE") != "1" or not os.environ.get("NRERP_SALES_INVOICE"),
+                    reason="isolated sales fixture only")
+def test_submitted_partial_sales_invoice():
+    """Six ordered at USD 16, five delivered, four invoiced at USD 17."""
+    from agentic_os.integrations.purchase_review import review_fulfillment
+
+    key, secret, _ = json.loads(Path("/run/synthetic.json").read_text())
+    erp = ErpnextClient("http://127.0.0.1:8000", key, secret)
+    invoice = os.environ["NRERP_SALES_INVOICE"]
+    result = review_fulfillment(erp, company=ORG, invoice=invoice)
+    assert result.status == "exception" and result.reason == "price differs from order"
+    assert (result.ordered, result.delivered, result.invoiced, result.price_variance_usd_cents) == (6, 5, 4, 400)
+    assert review_fulfillment(erp, company="Other", invoice=invoice).status == "unknown"
