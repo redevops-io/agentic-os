@@ -342,7 +342,7 @@ class Journey:
             import urllib.request  # noqa: PLC0415
             req = urllib.request.Request(ep.url + "/chat/completions", method="POST", headers={"content-type": "application/json"},
                                          data=json.dumps({"model": self.a.model_alias, "messages": [{"role": "user", "content": "Reply with one short sentence."}], "max_tokens": 24}).encode())
-            with urllib.request.urlopen(req, timeout=300) as r:
+            with cores.local_opener().open(req, timeout=300) as r:
                 if r.status != 200:
                     raise StepFailed(f"the builtin server answered {r.status}", d)
         elif not d["is_language_model"]:
@@ -523,11 +523,20 @@ class Journey:
             out[e["id"]] = sum(vals) if vals else None
         return out
 
+    def _subject_id(self, tpl) -> str:
+        """Use the exact candidate value in the UI and in the follow-up API check."""
+        kid = tpl.get("kernel_id") or tpl["id"]
+        field = "$seed.twenty.lead_person_id" if kid == "lead_followup" else tpl["subject"]
+        value = cores.resolve(field, self.ctx["manifest"])
+        if type(value) not in (str, int) or not str(value).strip():
+            raise StepFailed("missing workflow subject identifier")
+        return f"erpnext:{value}" if kid == "invoice_recovery" else str(value)
+
     def _launch_and_wait(self, tpl) -> Dict[str, Any]:
         ui = self.ctx["ui"]
         known = [str(w.get("id")) for w in ui.waiting_approvals()]
-        subject = cores.resolve(tpl["subject"], self.ctx["manifest"]) if tpl.get("subject") else ""
-        r = ui.launch_template(tpl, "" if subject is None else str(subject))
+        subject = self._subject_id(tpl)
+        r = ui.launch_template(tpl, subject)
         deadline = time.time() + 180
         fresh = []
         while time.time() < deadline and not fresh:
@@ -654,23 +663,20 @@ class Journey:
     NOT_OFFERED = re.compile(r"does not offer the seeded record|does not allow a launch", re.I)
 
     def _not_offered_again(self, tpl, e: Exception) -> Dict[str, Any]:
-        """A repeated launch the UI refused: only the UI's own "not offered" words count, and the API must agree (the preview for the
-        seeded record does not allow a launch, or the record is no longer a candidate). Anything else re-raises."""
+        """Require the UI refusal and a blocked kernel preview for the identical record."""
         if not isinstance(e, UiError) or not self.NOT_OFFERED.search(str(e)):
             raise e
         ui = self.ctx["ui"]
         kid = tpl.get("kernel_id") or tpl["id"]
-        subject = cores.resolve(tpl["subject"], self.ctx["manifest"]) if tpl.get("subject") else ""
+        subject = self._subject_id(tpl)
         pv = ui.api("POST", f"/api/workflows/templates/{kid}/preview", {"subject_id": str(subject)})
-        can = (pv["json"] or {}).get("can_launch") if isinstance(pv["json"], dict) else None
-        cands = ui.api("GET", f"/api/workflows/templates/{kid}/candidates")
-        listed = ({str(c.get("id")) for c in (cands["json"] or {}).get("candidates") or [] if isinstance(c, dict)}
-                  if cands["status"] == 200 and isinstance(cands["json"], dict) else None)
-        api = {"preview_status": pv["status"], "can_launch": can, "candidates_status": cands["status"],
-               "subject_is_candidate": None if listed is None else str(subject) in listed}
-        if not ((pv["status"] == 200 and can is False) or (listed is not None and str(subject) not in listed)):
-            raise StepFailed(f"the UI did not offer the launch again ({str(e)[:200]}), but the API does not say it is refused for this "
-                             f"record ({api})", {"refused_launch": str(e)[:300], "api": api})
+        plan = pv.get("json")
+        if not (pv["status"] == 200 and isinstance(plan, dict) and plan.get("template") == kid
+                and isinstance(plan.get("subject"), dict) and plan["subject"].get("id") == subject
+                and plan.get("can_launch") is False and isinstance(plan.get("blocked"), list)
+                and any(isinstance(reason, str) and reason.strip() for reason in plan["blocked"])):
+            raise StepFailed("the API did not confirm a blocked preview for the selected workflow record")
+        api = {"preview_status": pv["status"], "can_launch": False, "matched_subject": True, "template": kid}
         return {"refused_launch": str(e)[:300], "api": api, "approval": None}
 
     def s_tpl_repeat(self, tpl):
@@ -682,6 +688,8 @@ class Journey:
         known = [str(w.get("id")) for w in ui.waiting_approvals()]      # outside the try: a failure to read approvals is a failure
         try:
             r = self._launch_and_wait(tpl)
+            if not r["approval"]:
+                raise StepFailed("repeat launch returned no approval or confirmed refusal", r)
         except UiError as e:
             r = self._not_offered_again(tpl, e)
         if r.get("approval"):
@@ -765,10 +773,12 @@ class Journey:
         n0 = len(ep.calls_now())
         r = ui.api("POST", f"/api/model-egress/{self.ctx['keyed_endpoint']}/test")
         calls = ep.calls_now()[n0:]
-        sent = [c.get("auth_sha256_12") for c in calls if c.get("method") == "POST"]
+        expected = self.ctx["model_key_hash"]
+        verified = any(c.get("method") == "POST" and c.get("asked_model") == self.MODEL_KEY_ALIAS
+                       and c.get("auth_sha256_12") == expected for c in model_server.answered(calls))
         test = (r["json"] or {}).get("test") if isinstance(r["json"], dict) else None
-        return {"status": r["status"], "calls": len(calls), "key_sent": bool(sent and sent[-1]),
-                "right_key": bool(sent) and sent[-1] == self.ctx["model_key_hash"],
+        return {"status": r["status"], "calls": len(calls), "key_sent": any(c.get("auth_sha256_12") == expected for c in calls),
+                "right_key": verified and r["status"] == 200 and isinstance(test, dict) and test.get("ok") is True,
                 "said": str((test or {}).get("words") or (test or {}).get("message") or (r["json"] or {}).get("detail") or "")[:300] if isinstance(r["json"], dict) else ""}
 
     def s_credentials_round_trip(self):
@@ -776,6 +786,11 @@ class Journey:
         provider = next((p for p, v in (_safe(ui.business_apps) or {}).items() if v.get("state") == "VERIFIED_READ"), None)
         if provider is None:
             raise StepFailed("no app key is saved to read back (no app is connected)")
+        # Keep the original UI endpoint intact. The two credential probes must reach the same
+        # real backend, even when it rejects model names other than its loaded model.
+        if ep.alias in (self.MODEL_KEY_ALIAS, self.MODEL_KEY_ALIAS + "-2"):
+            raise StepFailed("choose a model alias distinct from the credential probes")
+        ep.front.aliases = (ep.alias, self.MODEL_KEY_ALIAS, self.MODEL_KEY_ALIAS + "-2")
         key = "jk-" + secrets.token_urlsafe(24)                     # a synthetic key the local model server ignores
         self.ctx["model_key_hash"] = model_server._sha(("Bearer " + key).encode())[:12]
         r = ui.api("POST", "/api/model-egress", {"url": ep.url, "model": self.MODEL_KEY_ALIAS, "categories": ["question"], "key": key,
@@ -789,6 +804,8 @@ class Journey:
         after = {"model": self._model_key_used(), "app": self._app_check(provider)}
         ev = {"provider": provider, "before": before, "after": after, "restarted_in_s": run.started_s}
         bad = []
+        if not before["model"]["right_key"] or before["app"]["status"] != 200 or before["app"]["health"] != "ok":
+            bad.append("the model and application keys must work before restarting")
         if not after["model"]["right_key"]:
             bad.append(f"after the restart the model server did not receive the saved key ({after['model']})")
         if not (after["app"]["status"] == 200 and after["app"]["state"] == "VERIFIED_READ" and after["app"]["health"] == "ok"):
@@ -832,7 +849,7 @@ class Journey:
         bad = []
         if not (alive_before["ok"] and alive_after["ok"]):
             bad.append(f"with {what} the sidecar was not running and answering ({alive_before}, {alive_after}): a crash is not failing closed")
-        if during["model"]["right_key"]:
+        if during["model"]["key_sent"]:
             bad.append(f"with {what} the saved model key was still sent")
         if during["app"]["status"] == 200 and during["app"]["health"] == "ok":
             bad.append(f"with {what} the saved {provider} key still checked out")

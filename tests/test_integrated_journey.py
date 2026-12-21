@@ -169,6 +169,31 @@ def test_the_front_records_the_completion_the_server_returned_and_maps_only_the_
         ep.stop()
 
 
+def test_credential_aliases_reach_only_the_configured_model(tmp_path):
+    models = []
+
+    class Strict(_Model):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            models.append(body["model"])
+            self._json({"ok": True})
+
+    srv = model_server._Threaded(("127.0.0.1", 0), Strict)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    front = model_server.RecordingFront(f"http://127.0.0.1:{srv.server_port}", "primary", "real", tmp_path / "calls")
+    try:
+        alias = journey.Journey.MODEL_KEY_ALIAS
+        front.aliases = (front.alias, alias, alias + "-2")
+        for name in (*front.aliases, "unrelated"):
+            with urllib.request.urlopen(front.url + "/chat/completions", data=json.dumps({"model": name}).encode(), timeout=5):
+                pass
+        assert models == ["real", "real", "real", "unrelated"]
+    finally:
+        front.close()
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_a_reply_without_tokens_or_text_is_not_an_answer():
     assert model_server.answered([{"completion": True, "status": 200, "completion_tokens": 0, "text_chars": 5}]) == []
     assert model_server.answered([{"completion": True, "status": 200, "completion_tokens": 3, "text_chars": 0}]) == []
@@ -405,11 +430,12 @@ def test_probe_p3_a_repeat_whose_launch_crashed_fails(tmp_path, monkeypatch):
 def test_a_repeat_counts_as_not_offered_only_when_the_ui_says_so_and_the_api_agrees(tmp_path, monkeypatch):
     _quiet(monkeypatch)
     said = journey.UiError("the preview for lead@leads.example.invalid does not allow a launch: already followed up")
-    agrees = {"/preview": {"status": 200, "json": {"can_launch": False}}, "/candidates": {"status": 200, "json": {"candidates": []}}}
+    plan = {"can_launch": False, "template": "lead_followup", "subject": {"id": "p-1"}, "blocked": ["already proposed"]}
+    agrees = {"/preview": {"status": 200, "json": plan}}
     j = _lead_journey(tmp_path, _UI(launch_error=said, api=agrees), 3)
     assert j.run_step("lead-to-followup-repeat", lambda: j.s_tpl_repeat(LEAD)), j.steps["lead-to-followup-repeat"]["detail"]
     disagrees = {"/preview": {"status": 200, "json": {"can_launch": True}},
-                 "/candidates": {"status": 200, "json": {"candidates": [{"id": "lead@leads.example.invalid"}]}}}
+                 "/candidates": {"status": 200, "json": {"candidates": [{"id": "p-1"}]}}}
     j = _lead_journey(tmp_path / "b", _UI(launch_error=said, api=disagrees), 3)
     assert not j.run_step("lead-to-followup-repeat", lambda: j.s_tpl_repeat(LEAD))
 
@@ -763,7 +789,7 @@ def _fail_closed(tmp_path, creds, name):
                  app_key_provider="twenty")
     back = iter([False, True])
     j._restart_with = lambda label, mode: (None, None)
-    j._model_key_used = lambda: {"right_key": next(back), "said": ""}
+    j._model_key_used = lambda: {"right_key": next(back), "key_sent": False, "said": ""}
     j._app_check = lambda p: {"status": 503, "health": "error", "detail": "", "verified": ""} if j.ctx.get("_back") is None else {"health": "ok"}
 
     def after_back(label, mode):
@@ -1364,3 +1390,54 @@ def test_team_amendment_requires_exact_erp_observation(tmp_path):
                      [dict(row, received_amount=2040)], [dict(row, paid_to_account_currency="EUR")]):
         with pytest.raises(team_journey.StepFailed):
             t._confirmed_amendment()
+
+
+def test_launch_and_repeat_use_kernel_candidate_ids(tmp_path):
+    j = _journey(tmp_path)
+    j.ctx["manifest"] = {"seed": {"twenty": {"lead_person_id": "p-1", "lead_email": "a@example.invalid"},
+                                   "erpnext": {"overdue_invoice": "INV-1"}, "chatwoot": {"urgent_conversation_id": 17}}}
+    assert [j._subject_id(t) for t in journey.TEMPLATES if t.get("scope") != "team"] == ["p-1", "erpnext:INV-1", "17"]
+
+
+def test_repeat_cannot_pass_on_incomplete_candidates_or_a_launchable_preview(tmp_path, monkeypatch):
+    _quiet(monkeypatch)
+    for i, (preview, listed) in enumerate([(None, {}), (True, {"candidates": []}), (None, {"candidates": [{}]}), (None, {"candidates": []})]):
+        api = {"/preview": {"status": 200, "json": {"can_launch": preview}}, "/candidates": {"status": 200, "json": listed}}
+        ui = _UI(launch_error=journey.UiError("does not offer the seeded record"), api=api)
+        j = _lead_journey(tmp_path / str(i), ui, 3)
+        assert not j.run_step("lead-to-followup-repeat", lambda: j.s_tpl_repeat(LEAD))
+
+
+def test_repeat_needs_positive_evidence_of_refusal_for_the_same_subject(tmp_path, monkeypatch):
+    _quiet(monkeypatch)
+    j = _lead_journey(tmp_path, _UI(), 3)
+    monkeypatch.setattr(j, "_launch_and_wait", lambda tpl: {"approval": None})
+    assert not j.run_step("lead-to-followup-repeat", lambda: j.s_tpl_repeat(LEAD))
+    plan = {"template": "lead_followup", "subject": {"id": "p-1"}, "can_launch": False, "blocked": ["held"]}
+    for i, (status, change) in enumerate([(404, {}), (200, {"template": "other"}), (200, {"subject": {"id": "p-2"}}),
+                                          (200, {"blocked": []})]):
+        api = {"/preview": {"status": status, "json": {**plan, **change}}, "/candidates": {"status": 200, "json": {"candidates": []}}}
+        ui = _UI(launch_error=journey.UiError("does not offer the seeded record"), api=api)
+        j = _lead_journey(tmp_path / str(i), ui, 3)
+        assert not j.run_step("lead-to-followup-repeat", lambda: j.s_tpl_repeat(LEAD))
+
+
+@pytest.mark.parametrize("change,accepted", [({}, True), ({"status": 404}, False), ({"asked_model": "other"}, False),
+                                               ({"text_chars": 0}, False), ({"completion_tokens": 0}, False)])
+def test_saved_key_requires_a_successful_answer_from_the_probe(tmp_path, change, accepted):
+    j = _journey(tmp_path)
+    call = dict(method="POST", status=200, asked_model=j.MODEL_KEY_ALIAS, auth_sha256_12="match",
+                completion=True, text_chars=2, completion_tokens=1)
+    call.update(change)
+    for ok in (True, False):
+        calls = iter([[], [call, {"method": "POST"}]])
+        j.ctx.update(keyed_endpoint="e", model_key_hash="match", model=argparse.Namespace(calls_now=lambda: next(calls)),
+                     ui=_UI(api={"/test": {"status": 200, "json": {"test": {"ok": ok}}}}))
+        result = j._model_key_used()
+        assert result["key_sent"] and result["right_key"] is (accepted and ok)
+
+
+@pytest.mark.parametrize("origin", ["http://127.0.0.1:8@example.invalid", "http://127.0.0.1:8000/path", "http://127.0.0.1:65536"])
+def test_model_relay_requires_a_loopback_origin(tmp_path, origin):
+    with pytest.raises(ValueError):
+        model_server.RecordingFront(origin, "test", "real", tmp_path / "calls")
