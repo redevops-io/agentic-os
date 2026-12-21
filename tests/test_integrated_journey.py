@@ -1284,3 +1284,24 @@ def test_e4_the_store_lock_does_not_depend_on_tmpdir(monkeypatch):
     monkeypatch.setenv("TMPDIR", "/var/empty")
     monkeypatch.setattr(tempfile, "tempdir", "/var/empty")
     assert platforms.store_lock_path() == first and first.parent == Path("/tmp")
+
+
+@pytest.mark.parametrize("case", ["real", "wrong_project", "other_tenant", "no_frontend", "shared_port", "other_address"])
+def test_team_bank_seed_requires_this_synthetic_erp(monkeypatch, case):
+    tenant = {"synthetic": case != "real", "slug": "different" if case == "other_tenant" else "summit-roofing",
+              "currency": "USD"}
+    suite = argparse.Namespace(project="another" if case == "wrong_project" else "isuite-ft-fixture", env={})
+    client = argparse.Namespace(base="http://127.0.0.1:42003")
+
+    def inspect(cmd, **kwargs):
+        if cmd[1] == "ps":
+            assert "label=com.docker.compose.project=isuite-ft-fixture" in cmd
+            assert "label=com.docker.compose.service=erpnext-frontend" in cmd
+            return "" if case == "no_frontend" else "fixture"
+        assert cmd == ["docker", "port", "fixture", "8080/tcp"]
+        return "0.0.0.0:42003" if case == "shared_port" else "127.0.0.1:42004"
+
+    monkeypatch.setattr(team_journey.subprocess, "check_output", inspect)
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *args: pytest.fail("unbound write attempted"))
+    with pytest.raises(team_journey.StepFailed):
+        team_journey.seed_team_bank(suite, client, tenant, "2026-12-16")

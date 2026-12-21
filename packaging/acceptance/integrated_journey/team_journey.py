@@ -146,9 +146,13 @@ def seed_team_bank(suite, client, tenant, day):
 
     # The seeded Payment Entry is the books side only. Reconciliation also reads
     # Bank Transaction independently of the statement supplied to the approver.
+    accounts = client.ok("/api/resource/Account", {"filters": json.dumps([
+        ["company", "=", tenant["name"]], ["account_type", "=", "Bank"], ["is_group", "=", 0]])})["data"]
+    if len(accounts) != 1:
+        raise StepFailed(f"expected one Summit bank ledger, found {len(accounts)}")
     bank = post("/api/resource/Bank", {"bank_name": "Summit Test Bank"}, "data")
     account = post("/api/resource/Bank%20Account", {"account_name": "Summit Test", "bank": bank["name"],
-                   "is_company_account": 1, "company": tenant["name"]}, "data")
+                   "is_company_account": 1, "account": accounts[0]["name"], "company": tenant["name"]}, "data")
     row = post("/api/resource/Bank%20Transaction", {"bank_account": account["name"], "date": day, "deposit": 2400,
                "currency": "USD", "reference_number": "SUITE-PAY-3001", "description": "incoming transfer"}, "data")
     submitted = post("/api/method/frappe.client.submit", {"doc": row}, "message")
