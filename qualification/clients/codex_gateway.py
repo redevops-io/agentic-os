@@ -110,7 +110,7 @@ def exercise(tmp_path, link, config, base, revoke):
                      sandbox="read-only")["thread"]["id"]
         listing = rpc(3, "mcpServerStatus/list", threadId=thread, serverName="rails")
         tools = listing["data"][0]["tools"]
-        assert "projects_list" in tools and all(name.startswith("projects_") for name in tools)
+        assert set(tools) == {"projects_list", "projects_get_status"}
         args = dict(threadId=thread, server="rails", tool="projects_list", arguments={})
         result = rpc(4, "mcpServer/tool/call", **args)
         assert not result.get("isError")
