@@ -222,6 +222,10 @@ def review_fulfillment(erp: ErpnextClient, *, company: str, invoice: str) -> Ful
             note = _read(client, erp, "Delivery Note", item["delivery_note"], company)
             so, dn = order["items"][0], note["items"][0]
             rows = (bill, order, note)
+            _require(order["status"] in ("To Deliver and Bill", "To Deliver", "To Bill", "Completed")
+                     and note["status"] in ("To Bill", "Completed")
+                     and bill["status"] in ("Unpaid", "Paid", "Overdue", "Partly Paid"),
+                     "unsupported fulfillment status")
             _require(bill["customer"] and bill["customer"] == order["customer"] == note["customer"]
                      and item["so_detail"] == so["name"] == dn["so_detail"]
                      and dn["against_sales_order"] == order["name"] and item["dn_detail"] == dn["name"]

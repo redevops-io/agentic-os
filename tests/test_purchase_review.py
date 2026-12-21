@@ -255,7 +255,8 @@ def test_disposable_erpnext_against_csv(tmp_path):
 @pytest.fixture
 def sales(docs):
     for key, kind in zip(("PO", "PR", "PI"), ("Sales Order", "Delivery Note", "Sales Invoice")):
-        docs[key].update(doctype=kind, customer="Fixture Buyer", update_stock=0)
+        docs[key].update(doctype=kind, customer="Fixture Buyer", update_stock=0,
+                         status={"PO": "To Deliver and Bill", "PR": "To Bill", "PI": "Unpaid"}[key])
         docs[key]["items"][0].update(warehouse="Main", sales_order="PO", against_sales_order="PO",
                                      so_detail="PO1", delivery_note="PR", dn_detail="PR1")
     return docs
@@ -296,6 +297,7 @@ def test_fulfillment_exceptions(monkeypatch, sales):
 
 @pytest.mark.parametrize("key,field,value", [
     ("PO", "company", "other"), ("PR", "customer", "other"), ("PI", "update_stock", 1),
+    ("PR", "status", "Return Issued"), ("PI", "status", "Credit Note Issued"),
     ("PR", "is_return", 1), ("PO", "docstatus", 0), ("PR", "posting_date", "2027-01-01"),
     ("PR", "so_detail", "wrong"), ("PI", "dn_detail", "wrong"), ("PO", "warehouse", ""),
     ("PI", "net_amount", 0), ("PR", "returned_qty", 1), ("PI", "currency", "EUR"),
