@@ -723,7 +723,7 @@ class SqliteLedger:
                 c.execute("UPDATE usage SET v=MAX(0, v-?) WHERE k=? AND name=?", (d, key, name))
 
     # ── reservation lifecycle (every transition is one BEGIN IMMEDIATE transaction) ───────
-    def _tx(self, fn, *, claim=None, mission_lease=None, binding=None):
+    def _tx(self, fn, *, claim=None, mission_lease=None, binding=None, fork_deadline=None):
         c = self._conn()
         try:
             # BEGIN IMMEDIATE locks every attached writer before we inspect either
@@ -743,6 +743,9 @@ class SqliteLedger:
                 owners = attach(mission_lease.leases.path, "owners")
 
             def check():
+                # The caller holds the fork takeover lock through this transaction.
+                if fork_deadline is not None and not fork_deadline[0]() < fork_deadline[1]:
+                    raise _LostFence
                 if claim:
                     row = c.execute(f"SELECT claim_until FROM {jobs}.reconcile_jobs WHERE job_id=? AND mission_id=? "
                                     "AND node_id=? AND capability=? AND tenant=? AND state='pending' "
@@ -894,7 +897,7 @@ class SqliteLedger:
             r = c.execute("SELECT state FROM leases WHERE lease_id=?", (lease_id,)).fetchone()
         return r[0] if r else None
 
-    def _move(self, lease_id, allowed_from, to, *, actual=None, give_back=False, resolution=None, claim=None, mission_lease=None, binding=None, once=False):
+    def _move(self, lease_id, allowed_from, to, *, actual=None, give_back=False, resolution=None, claim=None, mission_lease=None, binding=None, once=False, fork_deadline=None):
         def go(c):
             row = c.execute("SELECT k, deltas, state, rate_name, rate_ts FROM leases WHERE lease_id=?", (lease_id,)).fetchone()
             if row is None:
@@ -935,7 +938,7 @@ class SqliteLedger:
             return True
         if resolution is None:
             return self._tx(go)
-        return self._tx(go, claim=claim, mission_lease=mission_lease, binding=binding)
+        return self._tx(go, claim=claim, mission_lease=mission_lease, binding=binding, fork_deadline=fork_deadline)
 
     def lease_dispatched(self, lease_id):
         return self._move(lease_id, (Lease.RESERVED.value,), Lease.DISPATCHED.value)
@@ -1828,7 +1831,7 @@ class AuthorityGuard:
     def unknown(self, lease_id: str) -> bool:
         return bool(lease_id) and self.ledger.lease_unknown(lease_id)
 
-    def resolve_dispatch(self, binding, executed, fields, *, claim=None, mission_lease=None):
+    def resolve_dispatch(self, binding, executed, fields, *, claim=None, mission_lease=None, fork_deadline=None):
         """Persist the first verified decision and accounting together. Replays may only finish the same decision."""
         ledger = self.ledger
         if type(executed) is not bool or not fields.get("resolution_digest") or not fields.get("action_sha256"):
@@ -1843,10 +1846,12 @@ class AuthorityGuard:
         target = "settled" if executed else "released"
         if isinstance(ledger, SqliteLedger):
             return ledger._move(lid, ("dispatched", "unknown"), target, give_back=not executed,
-                                resolution=fields, claim=claim, mission_lease=mission_lease, binding=binding)
+                                resolution=fields, claim=claim, mission_lease=mission_lease, binding=binding, fork_deadline=fork_deadline)
         if claim or mission_lease or not isinstance(ledger, MemoryLedger):
             return False
         with ledger._lock:
+            if fork_deadline is not None and not fork_deadline[0]() < fork_deadline[1]:
+                return False
             row = ledger._leases().get(lid)
             if not row or row["state"] not in ("dispatched", "unknown", target):
                 return False

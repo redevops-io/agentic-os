@@ -2019,7 +2019,7 @@ class MissionRuntime:
         meta = (self.authority.lease(ent[0]) or {}).get("meta", {}) if ent else {}
         return meta.get("readback_required") or self._requires_external_readback(node)
 
-    def _commit_readback(self, m, node, result, *, evidence=None):
+    def _commit_readback(self, m, node, result, *, evidence=None, fork_deadline=None):
         """Win settlement before publishing a verified result. A concurrent resolver can already own it."""
         if not evidence and not self._protected_dispatch(m, node):
             return True
@@ -2049,7 +2049,7 @@ class MissionRuntime:
         return self.authority.resolve_dispatch(
             (lid, str(m.id), node.id, node.capability, m.tenant), True,
             dict(resolution_digest=digest, provider_ref=ref, action_sha256=meta["action_sha256"],
-                 settled_at=time.time(), **(evidence or {})), mission_lease=held)
+                 settled_at=time.time(), **(evidence or {})), mission_lease=held, fork_deadline=fork_deadline)
 
     def _held_readback_valid(self, m, node, attempt, check):
         from .approval import canonical

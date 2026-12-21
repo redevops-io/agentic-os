@@ -172,7 +172,7 @@ def test_spoofed_module_name_does_not_establish_mcp_readback(tmp_path):
     assert rt._requires_external_readback(SimpleNamespace(capability=COMMIT, operator="w", side_effecting=True))
 
 
-@pytest.mark.parametrize("loss", ["takeover", "expiry"])
+@pytest.mark.parametrize("loss", ["takeover", "expiry", "while_waiting", "before_commit"])
 def test_generation_change_during_verification_fences_commit_and_late_answer(tmp_path, monkeypatch, loss):
     from agentic_os.mission.fork_join import Superseded
 
@@ -201,6 +201,25 @@ def test_generation_change_during_verification_fences_commit_and_late_answer(tmp
 
     def takeover(node, *args):
         st = captured["st"]
+        if loss in ("while_waiting", "before_commit"):
+            original_tx = w.ledger._tx
+            def expire_in_transaction(fn, **kwargs):
+                if not kwargs.get("fork_deadline"):
+                    return original_tx(fn, **kwargs)
+                def expire():
+                    monkeypatch.setattr(rt.forks, "clock", lambda: st.claim["lease_expires_at"])
+                    kwargs["fork_deadline"] = (rt.forks.clock, st.claim["lease_expires_at"])
+                if loss == "while_waiting":
+                    expire()
+                def wrapped(c):
+                    result = fn(c)
+                    if loss == "before_commit":
+                        expire()
+                    return result
+                kwargs["fork_deadline"] = (lambda: rt.forks.clock(), st.claim["lease_expires_at"])
+                return original_tx(wrapped, **kwargs)
+            monkeypatch.setattr(w.ledger, "_tx", expire_in_transaction)
+            return verify(node, *args)
         if loss == "expiry":
             monkeypatch.setattr(rt.forks, "clock", lambda: st.claim["lease_expires_at"])
             return verify(node, *args)
@@ -220,3 +239,19 @@ def test_generation_change_during_verification_fences_commit_and_late_answer(tmp
     assert w.guard.lease(lid)["state"] == "dispatched"
     assert not events(rt, m.id, "BranchSucceeded")
     assert not rt.repo.pending_reconciliation(m.id)
+
+def test_lower_generation_and_expired_renewal_cannot_revive_driver(tmp_path, monkeypatch):
+    from agentic_os.mission.fork_join import Superseded
+    w = World(tmp_path)
+    rt = w.boot()
+    m = w.mission(rt)
+    spec = one_branch()
+    rt.forks._open(m, spec)
+    fid = spec.fork_id
+    for generation, owner in ((2, "current"), (1, "expired")):
+        rt.store.append("ForkDriverClaimed", m.id, dict(fork_id=fid, generation=generation, owner=owner, lease_expires_at=99))
+    assert rt.forks.state(m.id, fid).claim["owner"] == "current"
+    monkeypatch.setattr(rt.forks, "clock", lambda: 99)
+    with pytest.raises(Superseded):
+        rt.forks._renew(m, fid, 2, "current")
+    assert len(events(rt, m.id, "ForkDriverClaimed")) == 2
