@@ -1,6 +1,7 @@
 import json
 import os
 from copy import deepcopy
+from decimal import Decimal, localcontext
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -9,6 +10,7 @@ import pytest
 
 from agentic_os.integrations.erpnext import ErpnextClient
 from agentic_os.integrations.google_app import GoogleDocsSheetsHttpClient, GoogleWorkspaceDocsAdapter
+from agentic_os.integrations.microsoft_app import MicrosoftGraphHttpClient, MicrosoftWorkbookDocsAdapter
 from agentic_os.integrations.purchase_review import review_purchase
 
 ORG = "Fixture Tools"
@@ -21,7 +23,7 @@ TERMS = [
 def sheets(rows):
     def request(method, url, headers, body=None):
         assert method == "GET" and body is None
-        assert url == "https://sheets.googleapis.com/v4/spreadsheets/fixture/values/Rates%21A1%3AI100"
+        assert url == "https://sheets.googleapis.com/v4/spreadsheets/fixture/values/Rates%21A1%3AI100?valueRenderOption=UNFORMATTED_VALUE"
         assert headers["Authorization"] == "Bearer synthetic"
         return 200, {"values": rows, "range": "Rates!A1:I100"}
 
@@ -33,20 +35,48 @@ def sheets(rows):
     )
 
 
+def workbook(rows, *, address="Rates!A1:I100", formula=False, truncate=False):
+    def request(method, url, headers, body=None):
+        base = "https://graph.microsoft.com/v1.0/drives/drive/items/fixture/workbook/"
+        assert headers["Authorization"] == "Bearer synthetic"
+        if method == "POST" and url == base + "createSession":
+            assert json.loads(body) == {"persistChanges": False}
+            return 201, {"id": "test"}
+        assert headers["workbook-session-id"] == "test"
+        if method == "POST" and url == base + "closeSession":
+            return 200, {}
+        assert method == "GET" and url == base + "worksheets/Rates/range(address='A1%3AI100')"
+        cells = deepcopy(rows) + [[""] * 9 for _ in range(100 - len(rows))]
+        if truncate:
+            cells.pop()
+        formulas = deepcopy(cells)
+        if formula:
+            formulas[1][-1] = "=A1"
+        return 200, {"address": address, "values": cells, "formulas": formulas}
+
+    resolver = Mock()
+    resolver.resolve.return_value = {"access_token": "synthetic"}
+    return MicrosoftWorkbookDocsAdapter(
+        resolver=resolver, credential_ref="fixture",
+        client_factory=lambda token: MicrosoftGraphHttpClient(token, http_request=request),
+    )
+
+
 @pytest.fixture
 def docs():
     records = {}
     for kind, name, qty in [("Purchase Order", "PO", 10), ("Purchase Receipt", "PR", 8), ("Purchase Invoice", "PI", 6)]:
         line = dict(name=name + "1", item_code="PART-42", qty=qty, uom="Nos", conversion_factor=1,
                     purchase_order="PO", purchase_order_item="PO1", purchase_receipt="PR", po_detail="PO1",
-                    pr_detail="PR1", rate=12, net_rate=12, discount_amount=0, net_amount=12 * qty)
+                    pr_detail="PR1", rate=12, net_rate=12, discount_amount=0, discount_percentage=0,
+                    amount=12 * qty, net_amount=12 * qty)
         records[name] = dict(doctype=kind, name=name, company=ORG, supplier="Fixture Parts", docstatus=1, is_return=0,
                              modified="2026-02-10", transaction_date="2026-01-01", posting_date="2026-02-02",
                              currency="USD", total_taxes_and_charges=0, discount_amount=0, items=[line])
     return records
 
 
-def compare(monkeypatch, docs, terms=TERMS, change=None):
+def compare(monkeypatch, docs, terms=TERMS, change=None, *, book=None, drive_id=""):
     calls = []
 
     def send(self, request, **kwargs):
@@ -58,17 +88,17 @@ def compare(monkeypatch, docs, terms=TERMS, change=None):
         return httpx.Response(200, json={"data": docs[key]})
 
     monkeypatch.setattr(httpx.Client, "send", send)
-    return review_purchase(ErpnextClient("https://erp.invalid", "fixture", "fixture"), sheets(terms),
-                           company=ORG, invoice="PI", sheet_id="fixture")
+    return review_purchase(ErpnextClient("https://erp.invalid", "fixture", "fixture"), book or sheets(terms),
+                           company=ORG, invoice="PI", sheet_id="fixture", drive_id=drive_id)
 
 
-def check_amendment(review):
+def check_amendment(review, prefix="sheet:fixture:Rates!A1:I100#"):
     assert review.status == "exception", review.reason
     assert review.reason == "invoice differs from agreement"
     assert review.agreement_revision == "amendment"
     assert (review.ordered, review.received, review.billed, review.price_variance_minor) == (10, 8, 6, 450)
     assert len(review.prov.evidence_refs) == 4
-    assert review.prov.evidence_refs[-1].startswith("sheet:fixture:Rates!A1:I100#")
+    assert review.prov.evidence_refs[-1].startswith(prefix)
 
 
 def test_amendment_and_partial_invoice(monkeypatch, docs):
@@ -76,7 +106,7 @@ def test_amendment_and_partial_invoice(monkeypatch, docs):
     rows = deepcopy(TERMS)
     rows[1][-1] = "12"
     assert compare(monkeypatch, docs, rows).status == "line_match"
-    docs["PI"]["items"][0].update(qty=9, net_amount=108)
+    docs["PI"]["items"][0].update(qty=9, amount=108, net_amount=108)
     assert compare(monkeypatch, docs, rows).reason == "quantity exceeds receipt"
 
 
@@ -122,6 +152,25 @@ def test_ambiguous_inputs_abstain(monkeypatch, docs, bad):
     assert result.price_variance_minor is None and not result.prov.evidence_refs
 
 
+@pytest.mark.parametrize("price", [11.25, 11.251, 12, "11.251", "1" * 1000])
+def test_no_formatted_or_rounded_rate(monkeypatch, docs, price):
+    rows = deepcopy(TERMS)
+    rows[1][-1] = price
+    with localcontext() as ctx:
+        ctx.prec = 4
+        check_amendment(compare(monkeypatch, docs))
+        result = compare(monkeypatch, docs, rows)
+    assert result.status == "unknown" and result.price_variance_minor is None
+
+
+@pytest.mark.parametrize("doc", ["PI", "PO", "PR"])
+@pytest.mark.parametrize("field", ["discount_percentage", "amount"])
+def test_conflicting_line_evidence(monkeypatch, docs, doc, field):
+    docs[doc]["items"][0][field] = 1
+    result = compare(monkeypatch, docs)
+    assert result.status == "unknown" and result.price_variance_minor is None
+
+
 @pytest.mark.parametrize("status", [302, 403, 429, 500])
 def test_failed_read_does_not_use_agreement_or_leak_response(monkeypatch, status):
     def fail(self, request, **kwargs):
@@ -136,9 +185,38 @@ def test_failed_read_does_not_use_agreement_or_leak_response(monkeypatch, status
     adapter.execute.assert_not_called()
 
 
+@pytest.mark.parametrize("fault", ["missing_drive", "wrong_address", "short", "formula", "numeric", "fraction",
+                                    "overlap", "blank_gap", "full", "scope"])
+def test_graph_rejects_untrusted_schedule(monkeypatch, docs, fault):
+    rows = deepcopy(TERMS)
+    if fault == "numeric":
+        rows[1][-1] = Decimal("11.25")
+    elif fault == "fraction":
+        rows[1][-1] = "11.251"
+    elif fault == "overlap":
+        rows[0][6] = "2026-12-31"
+    elif fault == "blank_gap":
+        rows.insert(1, [""] * 9)
+    elif fault == "full":
+        rows *= 50
+    elif fault == "scope":
+        rows[1][0] = "Other"
+    book = workbook(rows, address="Elsewhere!A1:I100" if fault == "wrong_address" else "Rates!A1:I100",
+                    formula=fault == "formula", truncate=fault == "short")
+    result = compare(monkeypatch, docs, book=book, drive_id="" if fault == "missing_drive" else "drive")
+    assert result.status == "unknown" and result.price_variance_minor is None
+
+
+def test_graph_exact_text_schedule(monkeypatch, docs):
+    result = compare(monkeypatch, docs, book=workbook(TERMS), drive_id="drive")
+    check_amendment(result, "sheetd:drive:fixture:Rates:A1:I100#")
+
+
 @pytest.mark.skipif(os.environ.get("NRERP_DISPOSABLE") != "1", reason="isolated synthetic site only")
 def test_disposable_erpnext_with_fixture_sheet():
     key, secret, invoice = json.loads(Path("/run/synthetic.json").read_text())
     erp = ErpnextClient("http://127.0.0.1:8000", key, secret)
     check_amendment(review_purchase(erp, sheets(TERMS), company=ORG, invoice=invoice, sheet_id="fixture"))
+    check_amendment(review_purchase(erp, workbook(TERMS), company=ORG, invoice=invoice,
+                                    sheet_id="fixture", drive_id="drive"), "sheetd:drive:fixture:Rates:A1:I100#")
     assert review_purchase(erp, sheets(TERMS), company="Other", invoice=invoice, sheet_id="fixture").status == "unknown"

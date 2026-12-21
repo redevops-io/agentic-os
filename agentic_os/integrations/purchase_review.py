@@ -1,6 +1,6 @@
 """Read one submitted purchase line and its approved contract schedule.
 
-Internal read model only. The caller supplies company-scoped ERP and Sheets
+Internal read model only. The caller supplies company-scoped ERP and spreadsheet
 clients from the same authorized tenant, plus trusted document bindings.
 No credential lookup, gateway registration, writes or payment decisions.
 """
@@ -20,6 +20,7 @@ import httpx
 from .business.contracts import BusinessObject, Provenance
 from .erpnext import ErpnextClient
 from .google_app import GoogleWorkspaceDocsAdapter
+from .microsoft_app import MicrosoftWorkbookDocsAdapter
 from .productivity import DocCapability
 
 
@@ -47,9 +48,11 @@ def _require(condition, reason="incomplete or unsupported record"):
 
 def _number(value, scale=1):
     _require(type(value) in (int, Decimal, str) and re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,9})?", str(value)))
-    scaled = Decimal(value) * scale
-    _require(scaled == int(scaled))
-    return int(scaled)
+    # The bounded decimal above converts exactly even under a low-precision caller context.
+    numerator, denominator = Decimal(value).as_integer_ratio()
+    scaled, remainder = divmod(numerator * scale, denominator)
+    _require(remainder == 0)
+    return scaled
 
 
 def _read(client, erp, kind, name, company):
@@ -58,7 +61,8 @@ def _read(client, erp, kind, name, company):
     _require(response.status_code == 200, "ERP read unavailable")
     row = json.loads(response.content, parse_float=Decimal)["data"]
     _require(row["doctype"] == kind and row["name"] == name and row["company"] == company
-             and type(row["docstatus"]) is int and row["docstatus"] == 1 and row["modified"], "record scope or state mismatch")
+             and type(row["docstatus"]) is int and row["docstatus"] == 1 and row["modified"],
+             "record scope or state mismatch")
     _require(len(row["items"]) == 1 and row["currency"] == "USD"
              and row.get("status") not in ("Closed", "On Hold", "Cancelled", "Return")
              and (kind == "Purchase Order" or row["is_return"] == 0) and not row.get("taxes")
@@ -72,18 +76,40 @@ def _line(row):
     rate = _number(item["rate"], 100)
     _require(item["name"] and item["item_code"] and item["uom"] and qty and rate
              and _number(item["conversion_factor"]) == 1 and _number(item["discount_amount"]) == 0
+             and _number(item["discount_percentage"]) == 0 and _number(item["amount"], 100) == rate * qty
              and _number(item["net_rate"], 100) == rate
              and _number(item["net_amount"], 100) == rate * qty)
     return qty, rate
 
 
-def _terms(sheets, sheet_id, company, supplier, item, on):
+def _schedule(sheets, sheet_id, drive_id):
     rng = "Rates!A1:I100"
-    read = sheets.execute(DocCapability.SHEET_READ.value, {"spreadsheet_id": sheet_id, "range": rng}, None)
+    if isinstance(sheets, MicrosoftWorkbookDocsAdapter):
+        _require(isinstance(drive_id, str) and re.fullmatch(r"[A-Za-z0-9!_=-]{1,128}", drive_id),
+                 "explicit drive required")
+        request = {"drive_id": drive_id, "item_id": sheet_id, "worksheet": "Rates",
+                   "range": "A1:I100", "literal_text": True}
+        read = sheets.execute(DocCapability.SHEET_READ.value, request, None)
+        _require(read.ok and read.provider_object_id == f"sheetd:{drive_id}:{sheet_id}:Rates:A1:I100"
+                 and read.data["address"] == rng, "workbook scope mismatch")
+        rows = read.data["values"]
+        _require(isinstance(rows, list) and len(rows) == 100
+                 and all(isinstance(row, list) and len(row) == 9 for row in rows), "incomplete workbook range")
+        rows = rows.copy()
+        while rows and rows[-1] == [""] * 9:
+            rows.pop()
+        return rows, read.provider_object_id
+    _require(isinstance(sheets, GoogleWorkspaceDocsAdapter) and not drive_id)
+    read = sheets.execute(DocCapability.SHEET_READ.value,
+                          {"spreadsheet_id": sheet_id, "range": rng, "unformatted": True}, None)
     _require(read.ok and read.provider_object_id == f"sheet:{sheet_id}:{rng}" and read.data["range"] == rng,
              "agreement read unavailable")
-    rows = read.data["values"]
-    _require(0 < len(rows) < 100, "missing or truncated schedule")
+    return read.data["values"], read.provider_object_id
+
+
+def _terms(sheets, sheet_id, drive_id, company, supplier, item, on):
+    rows, ref = _schedule(sheets, sheet_id, drive_id)
+    _require(isinstance(rows, list) and 0 < len(rows) < 100, "missing or truncated schedule")
     active = []
     versions = set()
     for row in rows:
@@ -92,18 +118,19 @@ def _terms(sheets, sheet_id, company, supplier, item, on):
         _require((org, vendor, sku, unit, currency) == (company, supplier, item["item_code"], item["uom"], "USD"),
                  "agreement scope mismatch")
         first, last = date.fromisoformat(start), date.fromisoformat(end)
-        _require(first <= last and version not in versions and _number(price, 100) > 0)
+        minor = _number(price, 100)
+        _require(first <= last and version not in versions and minor > 0)
         versions.add(version)
         if first <= on <= last:
-            active.append((version, _number(price, 100)))
+            active.append((version, minor))
     _require(len(active) == 1, "missing or conflicting effective agreement")
     digest = hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
     version, price = active[0]
-    return version, price, f"{read.provider_object_id}#{digest}"
+    return version, price, f"{ref}#{digest}"
 
 
-def review_purchase(erp: ErpnextClient, sheets: GoogleWorkspaceDocsAdapter, *,
-                    company: str, invoice: str, sheet_id: str) -> PurchaseReview:
+def review_purchase(erp: ErpnextClient, sheets: GoogleWorkspaceDocsAdapter | MicrosoftWorkbookDocsAdapter, *,
+                    company: str, invoice: str, sheet_id: str, drive_id: str = "") -> PurchaseReview:
     """Compare the invoice line to linked receipts, PO and posting-date terms.
 
     Require repeatable observations. Quantity coverage concerns this invoice
@@ -113,7 +140,7 @@ def review_purchase(erp: ErpnextClient, sheets: GoogleWorkspaceDocsAdapter, *,
         url = urlsplit(erp.base_url)
         _require(url.hostname and not url.username and not url.password and not url.query and not url.fragment
                  and (url.scheme == "https" or (url.scheme == "http" and url.hostname == "127.0.0.1")))
-        _require(company and re.fullmatch(r"[A-Za-z0-9_-]+", sheet_id))
+        _require(company and re.fullmatch(r"[A-Za-z0-9!_=-]{1,128}", sheet_id))
         with httpx.Client(headers=erp._headers(), timeout=erp.timeout, trust_env=False, follow_redirects=False) as client:
             bill = _read(client, erp, "Purchase Invoice", invoice, company)
             item = bill["items"][0]
@@ -131,11 +158,11 @@ def review_purchase(erp: ErpnextClient, sheets: GoogleWorkspaceDocsAdapter, *,
             billed, charged = _line(bill)
             _require(receipt_rate == po_rate and received <= ordered and not pr.get("rejected_qty")
                      and not pr.get("returned_qty"), "conflicting receipt")
-            terms = _terms(sheets, sheet_id, company, bill["supplier"], item, posted)
+            terms = _terms(sheets, sheet_id, drive_id, company, bill["supplier"], item, posted)
             records = (bill, order, receipt)
             for row in records:
                 _require(row == _read(client, erp, row["doctype"], row["name"], company), "ERP changed during review")
-            _require(terms == _terms(sheets, sheet_id, company, bill["supplier"], item, posted),
+            _require(terms == _terms(sheets, sheet_id, drive_id, company, bill["supplier"], item, posted),
                      "agreement changed during review")
         version, expected, reference = terms
         refs = tuple(f"erpnext:{r['doctype']}:{r['name']}:{r['items'][0]['name']}@{r['modified']}" for r in records)

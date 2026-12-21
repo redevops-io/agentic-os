@@ -90,7 +90,7 @@ class GoogleDocsSheetsClient(Protocol):
     """The deterministic seam over Sheets v4 (values) + Docs v1 (documents). Returns parsed
     response dicts; raises :class:`GoogleAppError` on an API error."""
 
-    def get_values(self, spreadsheet_id: str, a1_range: str) -> dict: ...
+    def get_values(self, spreadsheet_id: str, a1_range: str, *, unformatted: bool = False) -> dict: ...
     def write_values(self, spreadsheet_id: str, a1_range: str,
                      values: Sequence[Sequence[Any]], *, mode: str = "update") -> dict: ...
     def create_document(self, title: str) -> dict: ...
@@ -143,9 +143,11 @@ class GoogleDocsSheetsHttpClient:
                                  f"{status} {_google_error(data)}")
         return data
 
-    def get_values(self, spreadsheet_id: str, a1_range: str) -> dict:
+    def get_values(self, spreadsheet_id: str, a1_range: str, *, unformatted: bool = False) -> dict:
         import urllib.parse
         url = f"{_SHEETS_BASE}/{urllib.parse.quote(spreadsheet_id)}/values/{urllib.parse.quote(a1_range)}"
+        if unformatted:
+            url += "?valueRenderOption=UNFORMATTED_VALUE"
         return self._call("GET", url)
 
     def write_values(self, spreadsheet_id: str, a1_range: str,
@@ -243,7 +245,13 @@ class GoogleWorkspaceDocsAdapter:
 
     def _sheet_read(self, client: GoogleDocsSheetsClient, capability: str, req: Dict[str, Any]) -> DocResult:
         sid, rng = str(req.get("spreadsheet_id", "")), str(req.get("range", "A1"))
-        data = client.get_values(sid, rng)
+        # Preserve existing formatted reads. Never fall back when raw cells are required.
+        if req.get("unformatted") is True:
+            data = client.get_values(sid, rng, unformatted=True)
+            if data.get("range") != rng:
+                raise GoogleAppError("unexpected range in unformatted read")
+        else:
+            data = client.get_values(sid, rng)
         return DocResult(True, capability, provider_object_id=f"{_SHEET_REF}:{sid}:{rng}",
                          data={"values": data.get("values", []), "range": data.get("range", rng)})
 
