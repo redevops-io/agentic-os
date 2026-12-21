@@ -571,6 +571,11 @@ class MissionRuntime:
         return hashlib.sha256(canonical(strip_approval_keys(dict(inputs or {})))).hexdigest()
 
     @staticmethod
+    def _edit_digest(edit):
+        from .approval import canonical
+        return _hashlib.sha256(canonical({"edit": edit})).hexdigest()
+
+    @staticmethod
     def _approval_scope(m, node, attempt):
         """Identify the exact destination and dispatch the approver was shown."""
         from .approval import canonical
@@ -591,7 +596,7 @@ class MissionRuntime:
             return True
         if grant.get("approval_scope") != self._approval_scope(m, node, self._next_dispatch(m, node)):
             return True
-        if grant.get("edit_sha256") != self._inputs_digest({"edit": grant.get("edit")}):
+        if grant.get("edit_sha256") != self._edit_digest(grant.get("edit")):
             return True
         if inputs.get("_approval") != self._approval_marker(m.id, node.id) or inputs.get("_node") != node.id:
             return True
@@ -1786,6 +1791,10 @@ class MissionRuntime:
 
         The reservation is taken BEFORE the dispatch is recorded: a refused re-dispatch must not look like another attempt, or
         the attempt count (restored from these events on restart) would drift and miss the unresolved reservation."""
+        # A reservation or the other members of a wave can outlive the grant.
+        if approved and not self._check_approval_dispatch(m, node, inputs, approved):
+            self._lease_failed(m, node.id, ran=False)
+            return None
         claims = self._lease_dispatched(m, node, inputs)
         if claims is None:
             if self._lease_of(m, node.id) is not None:
@@ -2611,7 +2620,7 @@ class MissionRuntime:
         for node, inputs, status, approved in checked:
             sent = self._claim_dispatch(m, plan, node, inputs, status, approved)
             if sent is None:
-                if m.state is not MissionState.WAITING_RECONCILIATION:
+                if m.state not in (MissionState.WAITING_RECONCILIATION, MissionState.WAITING_HUMAN):
                     return False
                 parked = True                           # this node waits; the rest of the wave is still sent and committed
                 continue
@@ -2948,14 +2957,14 @@ class MissionRuntime:
         ident = self._operator_identity(mission_id, principal, actor, "approve")
         if ident.get("authenticated"):
             from ..agent_gateway.principals import approval_refusal
-            requester = getattr(m.principal, "id", m.principal) or ""
+            requester = getattr(m.principal, "id", None) or getattr(m.principal, "subject", m.principal) or ""
             refusal = approval_refusal(requester, ident["approver"])
             roles = ident["principal"].get("roles") or ()
-            if refusal or ("requester" in roles and not set(roles).intersection({"approver", "admin"})):
+            if refusal or ident["principal"].get("kind") != "user" or not {"admin", "approver"}.intersection(roles):
                 raise PrincipalError(refusal or "approval requires an approver credential")
         # fork-branch approvals are handled (and fail closed) by the fork controller, before the generic guards
         if isinstance(node_id, str) and ":fork:" in node_id and self.forks.owns(mission_id, node_id):   # fork branch approvals
-            return self.forks.approve_branch(mission_id, node_id, decision, edit, identity=ident)
+            return self.forks._approve_branch(mission_id, node_id, decision, edit, identity=ident)
         # A terminal mission has nothing to approve: without this a bogus reject re-entered the saga of a
         # COMPENSATION_FAILED mission (consumed retry attempts, duplicate MissionOutcome). The node must also
         # be one that is actually awaiting a human.
@@ -3027,7 +3036,7 @@ class MissionRuntime:
             _binding = self._approval_binding(m, mission_id, node_id)
             self.store.append("ApprovalGranted", mission_id, {
                 "node_id": node_id, "edit": copy.deepcopy(edit), **ident,
-                "edit_sha256": self._inputs_digest({"edit": edit}),
+                "edit_sha256": self._edit_digest(edit),
                 "approval_scope": parked.get("approval_scope"), "attempt": parked.get("attempt"),
                 **({"principal_binding": self._principal_binding(_binding, ident)} if ident.get("authenticated") else {}),
                 # what the approver was SHOWN (inputs_sha256) and what plan/evidence it was GIVEN FOR (binding) are complementary

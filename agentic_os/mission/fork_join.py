@@ -1062,6 +1062,12 @@ class ForkJoinController:
                         self._refuse_branch(m, st, bs, node, attempt, res, approved)
                         started = True
                         continue
+                    # A reservation may block until after the grant expires.
+                    if approved and not self._grant_matches(m, node, bs, attempt, inputs):
+                        rt._lease_failed(m, node.id, ran=False)
+                        self._invalidate(m, st, bs)
+                        started = True
+                        continue
                     self._fenced(m, st.fork_id, "BranchStarted", {
                         "fork_id": st.fork_id, "branch_id": bs.branch_id, "node_id": node.id,
                         "attempt": attempt, "idempotency_key": idem, "reserved": reserved,
@@ -1372,7 +1378,12 @@ class ForkJoinController:
         rt._set_state(m, MissionState.WAITING_HUMAN)
 
     def approve_branch(self, mission_id: str, node_id: str, decision: str = "approve",
-                       edit: dict | None = None, actor: str = "", identity: "dict | None" = None) -> Mission:
+                       edit: dict | None = None, *, principal=None) -> Mission:
+        """Use the same authenticated decision path as a plan node."""
+        return self.rt.approve(mission_id, node_id, decision, edit, principal=principal)
+
+    def _approve_branch(self, mission_id: str, node_id: str, decision: str,
+                        edit: dict | None, *, identity: dict) -> Mission:
         """Called by ``MissionRuntime.approve`` for a branch node id. Only a currently parked branch can be
         approved/rejected (no pre-approval). The approval is bound to the branch's capability."""
         rt = self.rt
@@ -1438,10 +1449,10 @@ class ForkJoinController:
                 rt.store.append("ApprovalGranted", mission_id, {
                     **binding, "granted_at": now, "expires_at": now + rt.approval_grant_ttl_s,
                     "node_id": node_id, "edit": edit, "capability": b.capability,
-                    "fork_id": st.fork_id, "branch_id": b.branch_id, **(identity or ({"approver": actor} if actor else {}))})
+                    "fork_id": st.fork_id, "branch_id": b.branch_id, **identity})
                 rt.store.append("NodeResumed", mission_id, {"node_id": node_id})
             else:
-                rt.store.append("ApprovalRejected", mission_id, {"node_id": node_id, **(identity or {})})
+                rt.store.append("ApprovalRejected", mission_id, {"node_id": node_id, **identity})
                 rt.store.append("NodeSkipped", mission_id, {"node_id": node_id})
                 self._append_failed(m, st, b, max(b.attempt, 1), "approval_rejected", ran=False)
         spec = self._specs.get((mission_id, st.fork_id))

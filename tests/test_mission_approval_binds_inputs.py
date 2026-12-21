@@ -113,3 +113,22 @@ def test_mutation_at_admission_requires_fresh_decision(monkeypatch):
     rt.approve(mid, rt.repo.pending_human(mid)["node_id"], "approve")
     assert not seen and rt._missions[mid].state is MissionState.WAITING_HUMAN
     assert _events(rt, mid, "NodeParked")[-1].payload["action_summary"]["amount"] == 101
+
+
+def test_expiry_during_reservation_requires_a_new_decision(monkeypatch):
+    from agentic_os.mission import runtime
+    rt = _rt(_op())
+    mid = _park(rt, _req(inputs={"amount": 100}))
+    reserve = rt._dispatch_reservation
+
+    def delayed(*args):
+        result = reserve(*args)
+        expiry = _events(rt, mid, "ApprovalGranted")[-1].payload["expires_at"]
+        monkeypatch.setattr(runtime, "_wall", lambda: expiry)
+        return result
+
+    monkeypatch.setattr(rt, "_dispatch_reservation", delayed)
+    rt.approve(mid, rt.repo.pending_human(mid)["node_id"])
+    assert not seen and not _events(rt, mid, "NodeDispatched")
+    assert _events(rt, mid, "ApprovalInvalidated")
+    assert rt._missions[mid].state is MissionState.WAITING_HUMAN

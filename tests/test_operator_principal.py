@@ -248,3 +248,12 @@ def test_authenticated_requester_cannot_decide_own_mission():
     assert not ev(rt, m.id, "ApprovalGranted")
     rt.approve(m.id, nid, "approve", principal=authn("bob"))
     assert m.state is MissionState.SUCCEEDED
+
+
+@pytest.mark.parametrize("kind,roles", [("user", ()), ("user", ("viewer",)), ("service", ("approver",))])
+def test_authenticated_identity_alone_cannot_approve(kind, roles):
+    rt, m, node = build()
+    principal = default_issuer().issue(Principal("alice", kind, roles, "acme"), method="test-login")
+    with pytest.raises(PrincipalError):
+        rt.approve(m.id, node, principal=principal)
+    assert not ev(rt, m.id, "ApprovalGranted")
