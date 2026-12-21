@@ -1,4 +1,4 @@
-"""Run explicitly with pytest inside a disposable offline environment with Codex and Node on PATH."""
+"""Run explicitly with pytest inside a disposable offline environment with Codex on PATH (Node for bridge cases)."""
 import json
 import os
 import select
@@ -46,7 +46,7 @@ def test_packaged_client(tmp_path):
         url = link["gateway"]["url"]
         assert url.startswith("http://127.0.0.1:")
         exercise(tmp_path, link, link["mcp_server"], url,
-                 lambda: cli("disconnect", link["agent"]["id"])["disconnected"])
+                 lambda: cli("disconnect", link["agent"]["id"])["disconnected"], package=binary)
     finally:
         service.stdin.close()
         try:
@@ -56,22 +56,36 @@ def test_packaged_client(tmp_path):
             service.wait()
 
 
-def exercise(tmp_path, link, config, base, revoke):
+def exercise(tmp_path, link, config, base, revoke, *, package=None):
     exe = shutil.which("codex")
-    assert exe and shutil.which("node")
+    assert exe
+    command = config["command"]
+    sibling = Path(package).resolve().with_name("rails-mcp") if package else None
+    if command == "node":
+        assert shutil.which("node")
+        if sibling and sibling.exists():
+            pytest.fail("package offered Node despite a bundled helper")
+    else:
+        assert sibling and sibling.is_file() and not sibling.is_symlink()
+        assert Path(command) == sibling and os.access(sibling, os.X_OK)
+        assert config["args"] == []
+        assert config["env"] == {"RAILS_TOKEN_FILE": link["token_file"]}
     token = Path(link["token_file"]).read_text().strip()
     if not token or token in json.dumps(config):
         raise ValueError("invalid credential handoff")
     home = tmp_path / "client"
     home.mkdir(mode=0o700)
     env = {"HOME": str(home), "CODEX_HOME": str(home), "TMPDIR": str(home), "PATH": os.environ["PATH"]}
-    settings = ["[mcp_servers.rails]", 'command = "node"', "args = " + json.dumps(config["args"]),
+    settings = ["[mcp_servers.rails]", "command = " + json.dumps(command), "args = " + json.dumps(config["args"]),
                 "[mcp_servers.rails.env]"]
     settings.extend(k + " = " + json.dumps(v) for k, v in config["env"].items())
     (home / "config.toml").write_text("\n".join(settings) + "\n")
     proc = subprocess.Popen([exe, "app-server"], env=env, cwd=home, stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
     pending = bytearray()
+
+    class AgentRefused(Exception):
+        pass
 
     def rpc(number, method, **params):
         request = dict(method=method, params=params)
@@ -99,6 +113,17 @@ def exercise(tmp_path, link, config, base, revoke):
             msg = json.loads(line)
             if msg.get("id") == number:
                 if "error" in msg:
+                    # rails-mcp rejects an unknown agent at discovery or a refused tool call.
+                    # Other failures, including unavailable gateways, also use -32002.
+                    if (msg["error"].get("code") == -32002 and "result" not in msg
+                            and msg["error"].get("message") in {
+                                "the app refused this agent: it was disconnected, or its permissions ended. "
+                                "Connect it again in the app (Agents, Connect)",
+                                "the app on this computer does not know this agent: it was disconnected, or its "
+                                "permissions ended. Connect it again in the app (Agents, Connect) and put the new "
+                                "settings in this client",
+                            }):
+                        raise AgentRefused
                     raise RuntimeError(method + " failed " + str(msg["error"]["code"]))
                 return msg["result"]
 
@@ -121,7 +146,11 @@ def exercise(tmp_path, link, config, base, revoke):
         assert isinstance(actual["output"], list) and actual["output"] == expected["output"]
         assert revoke()
         assert call(url, token=token, method="POST", body={})[0] in (401, 403)
-        assert rpc(5, "mcpServer/tool/call", **args)["isError"]
+        if command == "node":
+            assert rpc(5, "mcpServer/tool/call", **args)["isError"]
+        else:
+            with pytest.raises(AgentRefused):
+                rpc(5, "mcpServer/tool/call", **args)
     finally:
         proc.stdin.close()
         try:
