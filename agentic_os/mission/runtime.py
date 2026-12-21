@@ -2963,7 +2963,8 @@ class MissionRuntime:
             requester = getattr(m.principal, "id", None) or getattr(m.principal, "subject", m.principal) or ""
             refusal = approval_refusal(requester, ident["approver"])
             roles = ident["principal"].get("roles") or ()
-            human = principal.kind == "user" and {"admin", "approver"}.intersection(roles)
+            human = (principal.kind == "user" and "requester" not in roles
+                     and ({"admin", "approver"}.intersection(roles) or f"writes:decide:{mission_id}" in roles))
             # A charged standing decision applies only to this governed-write mission.
             standing = (principal.kind == "service" and principal.method == "preauthorization"
                         and principal.tenant == m.tenant and principal.id.startswith("preauthorization:")

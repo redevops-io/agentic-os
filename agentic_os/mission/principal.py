@@ -137,11 +137,6 @@ def principal_of_signed_in(who: str, tenant: "str | None", *, method: str, preau
     role = who.partition(":")[0] if ":" in who else who
     kind = "service" if method == "preauthorization" else "user"
     roles = (role,)
-    # Preserve Projects' authenticated operator and owner decision paths.
-    if ((who == "operator" and method in ("basic-auth", "projects-sign-in"))
-            or (who == "local-owner" and method == "projects-sign-in")
-            or (method == "single-owner" and role not in ("requester", "agent"))):
-        roles += ("approver",)
     if kind == "service" and role == "preauthorization" and preauthorized_mission:
         roles += (f"preauthorization:{preauthorized_mission}",)
     return default_issuer().issue(Principal(who, kind, roles, ALL_TENANTS if tenant is None else tenant), method=method)
