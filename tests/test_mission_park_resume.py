@@ -155,11 +155,12 @@ def lease_states(rt, mission_id):
 
 # ── the three-way comparison from the review ─────────────────────────────────────────────
 def test_three_way_comparison_no_guard_fix_and_negative_control(tmp_path, monkeypatch):
-    # 1. no guard (development default): the in-flight step is resumed and the mission finishes. Completed work is not rerun.
+    # Even without a guard, the durable dispatch prevents replay. No ledger means no automatic recovery.
     (tmp_path / "a").mkdir()
     w, mid, rt = crash_then_restart(tmp_path / "a", monkeypatch, guard=False)
     out = rt.run(mid)
-    assert w.provider.calls == ["second", "third"] and out.state == MissionState.SUCCEEDED
+    assert w.provider.calls == [] and out.state == MissionState.WAITING_RECONCILIATION
+    assert rt.repo.pending_reconciliation(mid)[0]["lease_id"] == ""
 
     # 2. the fix: with a guard, a restart does NOT send the in-flight step again, and the mission is PARKED, not failed.
     (tmp_path / "b").mkdir()

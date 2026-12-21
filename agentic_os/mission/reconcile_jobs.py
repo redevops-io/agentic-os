@@ -382,7 +382,7 @@ class ReconciliationSupervisor:
             rep.skipped.append(jid)
             return
         try:
-            with (lease_ctx or _Null()):
+            with (lease_ctx or _Null()), self.rt._run_lock(mid):
                 current = self.jobs.get(jid)
                 if (not current or current["state"] != "pending" or current["claimed_by"] != self.owner
                         or current["claim_token"] != token or current["claim_until"] <= self.clock()):
