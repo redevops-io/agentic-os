@@ -67,7 +67,8 @@ def test_fork_entry_cannot_accept_asserted_identity(tmp_path):
     assert w.provider.count(COMMIT) == 0
 
 
-def test_fork_grant_expires_during_reservation(tmp_path, monkeypatch):
+@pytest.mark.parametrize("change", ["expired", "revoked"])
+def test_fork_grant_lost_during_reservation(tmp_path, monkeypatch, change):
     from unittest.mock import Mock
     from agentic_os.mission import fork_join
 
@@ -78,7 +79,10 @@ def test_fork_grant_expires_during_reservation(tmp_path, monkeypatch):
 
     def delayed(*args, **kwargs):
         outcome = reserve(*args, **kwargs)
-        clock.time.return_value = events(rt, m.id, "ApprovalGranted")[-1]["expires_at"]
+        if change == "revoked":
+            rt.store.append("ApprovalInvalidated", m.id, {"node_id": nid, "fork_id": FID, "reason": "revoked"})
+        else:
+            clock.time.return_value = events(rt, m.id, "ApprovalGranted")[-1]["expires_at"]
         return outcome
 
     with monkeypatch.context() as scoped:
