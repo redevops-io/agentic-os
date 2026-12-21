@@ -26,3 +26,18 @@ The check requires the English launcher labels and an idle service. It targets o
 ## Direct macOS package
 
 The packaged case also passed with the signed direct distribution 0.1.11 and installed Codex 0.179.0 in a disposable Mac profile. The sandbox restricted networking to loopback and withheld the ordinary home and keychain. Use the package executable only under equivalent isolation. TMPDIR must point into the disposable home for the self-extracting package. The Store build uses a different signed launcher and agent protocol. This check does not qualify it.
+
+## Connected Projects approval preview
+
+Use a disposable, network-disabled browser runner with the kernel test dependencies,
+Playwright and Chromium. Build trusted redevops-projects source (tested at
+12a54986b8cd3ce39dadfff52c1acaa44f31d1fa) with its locked npm dependencies.
+The default sample build omits the workflow API. Use the same-origin build below
+in a separate checkout. Leave the shipped UI and Projects image pins unchanged.
+
+    (cd "$PROJECTS_SOURCE" && VITE_PROJECTS_API=/ npm run build)
+    PROJECTS_PREVIEW_DIST="$PROJECTS_SOURCE/dist" python -m pytest qualification/clients/projects_preview.py
+
+The browser launches through the operator session. The test uses hosted kernel
+routes and synthetic books to check separate approval and readback. The real
+two-person ERPNext journey remains a separate acceptance gate.
