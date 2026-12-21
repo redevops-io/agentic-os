@@ -136,7 +136,7 @@ def lease_of(world, rt, mid, capability=COMMIT, attempt=1):
 
 def approve(rt, mid, **kw):
     pend = rt.repo.pending_human(mid)
-    return rt.approve(mid, pend["node_id"], "approve", principal=authn("alice", tenant="acme"), **kw)
+    return rt.approve(mid, pend["node_id"], "approve", principal=authn("alice", tenant="acme", roles=("approver",)), **kw)
 
 
 def die_before_append(rt, event_type, capability=COMMIT):
@@ -175,7 +175,7 @@ def reconcile(rt, mid, node_id, executed):
     pend = rt.repo.pending_human(mid) or {}
     if pend.get("kind") == "disambiguation":
         # a death after the world observation leaves two readings of one fact (the operator's and the reconciled one): a person picks
-        m = rt.approve(mid, pend["node_id"], "approve", edit={"value": result}, principal=authn("alice", tenant="acme"))
+        m = rt.approve(mid, pend["node_id"], "approve", edit={"value": result}, principal=authn("alice", tenant="acme", roles=("approver",)))
     return m
 
 
@@ -348,7 +348,7 @@ def test_accepting_an_escalated_result_commits_it_without_sending_again(tmp_path
     if restart:
         rt = w.restart(m.id)
     pend = rt.repo.pending_human(m.id)
-    rt.approve(m.id, pend["node_id"], "accept", principal=authn("alice", tenant="acme"))
+    rt.approve(m.id, pend["node_id"], "accept", principal=authn("alice", tenant="acme", roles=("approver",)))
     assert rt.repo.state(m.id) is MissionState.SUCCEEDED and w.provider.count(COMMIT) == 1
     recorded = [p for p in events(rt, m.id, "NodeSucceeded") if p["capability"] == COMMIT]
     assert recorded[0]["result"]["provider_ref"] == "p2"                     # the result of the one call that was made
@@ -367,7 +367,7 @@ def test_an_override_of_a_log_that_kept_no_result_parks_for_reconciliation(tmp_p
             out.append(e)
         return out
     rt.store.for_mission = without_result                                     # existing logs keep folding
-    rt.approve(m.id, node.id, "accept", principal=authn("alice", tenant="acme"))
+    rt.approve(m.id, node.id, "accept", principal=authn("alice", tenant="acme", roles=("approver",)))
     assert w.provider.count(COMMIT) == 1 and rt._missions[m.id].state is MissionState.WAITING_RECONCILIATION
 
 
@@ -515,7 +515,7 @@ def test_a_step_held_by_an_envelope_ceiling_says_so_and_refuses_approval(tmp_pat
     assert w.provider.count(COMMIT) == 0 and not events(rt, m.id, "ApprovalGranted")
     assert m.state is MissionState.WAITING_HUMAN
     # rejecting is one way out
-    rt.approve(m.id, pend["node_id"], "reject", principal=authn("alice", tenant="acme"))
+    rt.approve(m.id, pend["node_id"], "reject", principal=authn("alice", tenant="acme", roles=("approver",)))
     assert m.state is MissionState.FAILED and w.provider.count(COMMIT) == 0
 
 
@@ -632,7 +632,7 @@ def test_an_approved_branch_is_dispatched_under_a_reservation_and_is_not_resent(
     w, rt, m, nid = approved_fork(tmp_path)
     die_in_branch(w)
     with pytest.raises(fork_join.SimulatedCrash):
-        rt.approve(m.id, nid, "approve", principal=authn("alice", tenant="acme"))
+        rt.approve(m.id, nid, "approve", principal=authn("alice", tenant="acme", roles=("approver",)))
         rt.forks.run_fork(m.id, one_branch())
     assert w.guard.lease(f"{m.id}:{nid}:a1")["state"] == "dispatched" and w.provider.count(COMMIT) == 1
     fork_join._LIVE_OWNERS.clear()
@@ -647,7 +647,7 @@ def test_a_branch_in_flight_with_no_reservation_is_not_resent(tmp_path):
     rt._dispatch_reservation = lambda *a, **k: ("unaccounted", None)
     die_in_branch(w)
     with pytest.raises(fork_join.SimulatedCrash):
-        rt.approve(m.id, nid, "approve", principal=authn("alice", tenant="acme"))
+        rt.approve(m.id, nid, "approve", principal=authn("alice", tenant="acme", roles=("approver",)))
         rt.forks.run_fork(m.id, one_branch())
     assert w.guard.lease(f"{m.id}:{nid}:a1") is None and w.provider.count(COMMIT) == 1
     fork_join._LIVE_OWNERS.clear()
@@ -662,10 +662,10 @@ def test_a_branch_approval_does_not_pass_a_cumulative_limit(tmp_path):
     parked_ev = events(rt, m.id, "NodeParked")[-1]
     assert parked_ev["held_by_ceiling"]["rule"] == "grant_limit" and parked_ev["human_task"]["prompt"].startswith("Held (branch A")
     with pytest.raises(CeilingHeld):
-        rt.approve(m.id, nid, "approve", principal=authn("alice", tenant="acme"))
+        rt.approve(m.id, nid, "approve", principal=authn("alice", tenant="acme", roles=("approver",)))
     assert not events(rt, m.id, "ApprovalGranted")
     rt.forks._branch_ceiling = lambda *a, **k: None                          # the dispatch path refuses on its own too
-    rt.approve(m.id, nid, "approve", principal=authn("alice", tenant="acme"))
+    rt.approve(m.id, nid, "approve", principal=authn("alice", tenant="acme", roles=("approver",)))
     res = rt.forks.run_fork(m.id, one_branch())
     assert w.provider.count(COMMIT) == 0 and res.status == "parked"
     assert events(rt, m.id, "ExecutionAuthorityRefused")[-1]["rule"] == "grant_limit"
@@ -674,7 +674,7 @@ def test_a_branch_approval_does_not_pass_a_cumulative_limit(tmp_path):
 def test_a_policy_denial_that_applies_now_is_not_passed_by_an_earlier_branch_approval(tmp_path):
     w, rt, m, nid = approved_fork(tmp_path)
     m.policy = MissionPolicy(id="p", version="1", rules=(PolicyRule("stop", Effect.DENY, f"cap:{COMMIT}", reason="stopped"),))
-    rt.approve(m.id, nid, "approve", principal=authn("alice", tenant="acme"))
+    rt.approve(m.id, nid, "approve", principal=authn("alice", tenant="acme", roles=("approver",)))
     rt.forks.run_fork(m.id, one_branch())
     assert w.provider.count(COMMIT) == 0 and w.guard.lease(f"{m.id}:{nid}:a1") is None
     assert [p["reason"] for p in events(rt, m.id, "BranchFailed")] == ["policy_denied"]

@@ -83,7 +83,7 @@ class World:
         m = self.rt.create_mission("go", policy_refs=registry_grants(self.rt), failure_policy="COMPENSATE_DECLARED", tenant="acme")
         self.rt.run(m.id)
         while m.state is MissionState.WAITING_HUMAN:
-            self.rt.approve(m.id, self.rt.repo.pending_human(m.id)["node_id"], "approve", principal=authn("boss", tenant="acme"))
+            self.rt.approve(m.id, self.rt.repo.pending_human(m.id)["node_id"], "approve", principal=authn("boss", tenant="acme", roles=("approver",)))
         self.m = m
         self.node = next(n for n in self.rt._plans[m.id].graph.nodes if n.capability == "res.a")
         return m

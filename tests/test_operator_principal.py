@@ -227,14 +227,39 @@ def test_the_approve_route_passes_the_authenticated_caller_as_the_principal(monk
     monkeypatch.setenv("AGENTIC_OS_CONTROL_TOKEN", "admin-secret")
     monkeypatch.setenv("AGENTIC_OS_TENANT_TOKENS", "acme=tok-acme")
     monkeypatch.setenv("AGENTIC_OS_TENANT_LIMITS", json.dumps({"acme": {"policy_refs": GRANTS}}))
-    monkeypatch.delenv("AGENTIC_OS_APPROVER_TOKENS", raising=False)
+    monkeypatch.setenv("AGENTIC_OS_APPROVER_TOKENS", "acme=approver-acme")
     app = FastAPI()
     rt = mount(app, build_pilot_runtime())
     c = TestClient(app)
     H = lambda t: {"Authorization": f"Bearer {t}"}  # noqa: E731
     mid = c.post("/missions", headers=H("tok-acme"), json={"goal": "Onboard a new customer", "template": "onboarding"}).json()["id"]
     node = rt.repo.pending_human(mid)["node_id"]
-    r = c.post(f"/missions/{mid}/approve", headers=H("tok-acme"), json={"node_id": node})
+    r = c.post(f"/missions/{mid}/approve", headers=H("approver-acme"), json={"node_id": node})
     assert r.status_code == 200, r.text
     g = ev(rt, mid, "ApprovalGranted")[0]
-    assert g["approver"] == "requester:acme" and g["principal"]["method"] == "control-token" and g["principal"]["tenant"] == "acme"
+    assert g["approver"] == "approver:acme" and g["principal"]["method"] == "control-token" and g["principal"]["tenant"] == "acme"
+
+
+def test_authenticated_requester_cannot_decide_own_mission():
+    rt, m, nid = build()
+    m.principal = authn("alice")
+    with pytest.raises(PrincipalError, match="requester"):
+        rt.approve(m.id, nid, "approve", principal=authn("alice"))
+    assert not ev(rt, m.id, "ApprovalGranted")
+    rt.approve(m.id, nid, "approve", principal=authn("bob"))
+    assert m.state is MissionState.SUCCEEDED
+
+
+@pytest.mark.parametrize("kind,roles", [("user", ()), ("user", ("viewer",)), ("service", ("approver",))])
+def test_authenticated_identity_alone_cannot_approve(kind, roles):
+    rt, m, node = build()
+    principal = default_issuer().issue(Principal("alice", kind, roles, "acme"), method="test-login")
+    with pytest.raises(PrincipalError):
+        rt.approve(m.id, node, principal=principal)
+    assert not ev(rt, m.id, "ApprovalGranted")
+
+
+@pytest.mark.parametrize("ttl", [float("inf"), float("nan"), -1, 0])
+def test_invalid_grant_duration_is_refused(ttl):
+    with pytest.raises(ValueError, match="approval_grant_ttl_s"):
+        build(approval_grant_ttl_s=ttl)
