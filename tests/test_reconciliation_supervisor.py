@@ -642,3 +642,18 @@ def test_probe_cannot_resolve_another_attempt(tmp_path, monkeypatch):
                             principal=x.sup._system_principal("ledgerco"), evidence=EV, reason="provider lookup")
     assert x.rt.repo.pending_reconciliation(x.mid) == [rec]
     assert second_calls(x) == 0
+
+
+@pytest.mark.parametrize("key", ["tenant", "action_sha256", "mission_id", "node_id", "lease_id", "attempt", "capability"])
+def test_misbound_probe_cannot_restore_results(tmp_path, monkeypatch, key):
+    probe = executed(ev={**EV, key: "different"})
+    x = build(tmp_path, monkeypatch, probes=[("op.*", probe, Q_STRICT)])
+    assert tick(x, 31).escalated == [x.lease()]
+    assert second_calls(x) == 0 and x.rt.repo.pending_reconciliation(x.mid)
+
+
+def test_two_positive_readbacks_with_different_results_stay_unknown(tmp_path, monkeypatch):
+    x = build(tmp_path, monkeypatch, probes=[("op.*", executed(), Q_STRICT),
+                                             ("op.*", executed(result={"charge": "something else"}), Q_STRICT)])
+    assert tick(x, 31).escalated == [x.lease()]
+    assert x.rt.repo.pending_reconciliation(x.mid) and not events(x.rt, x.mid, "ReconciliationResolved")

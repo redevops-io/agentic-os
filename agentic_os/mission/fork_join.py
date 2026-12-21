@@ -1142,12 +1142,15 @@ class ForkJoinController:
           dispatched /  it may have executed. A read-only call is simply run again (its reservation is returned and re-taken);
           unknown       a side-effecting call is NEVER sent again: it waits for reconciliation
           settled       the effect is confirmed but this branch recorded no result: it waits for reconciliation (a result is needed)
-          released      it did not execute: re-attempt if the branch has attempts left, else it fails cleanly
+          released      a ledger transition alone does not resolve a side effect
           none          a side effect started with no reservation: booked as unknown, waits for reconciliation
         """
         rt = self.rt
         g = rt.authority
         if g is None:
+            if node.side_effecting:
+                self._park_unknown(m, st, bs, node, attempt, "branch started without a durable reservation")
+                return True, False
             return False, False
         lid = f"{m.id}:{node.id}:a{attempt}"
         lease = g.lease(lid)
@@ -1181,6 +1184,9 @@ class ForkJoinController:
             self._park_unknown(m, st, bs, node, attempt, "the effect is confirmed but no result was recorded", lease_id=lid)
             return True, False
         if state == "released":
+            if node.side_effecting:
+                self._park_unknown(m, st, bs, node, attempt, "release without a recorded outcome", lease_id=lid)
+                return True, False
             self._append_failed(m, st, bs, attempt, "lease_released", ran=False,
                                 will_retry=attempt < self._max_attempts(m.id, st.fork_id, bs))
             return True, False
@@ -1204,7 +1210,8 @@ class ForkJoinController:
         return next((x.max_attempts for x in (spec.branches if spec else []) if x.branch_id == bs.branch_id), bs.max_attempts)
 
     def reconcile_branch(self, m: Mission, mission_id: str, node_id: str, *, executed: bool, evidence: dict, actor: str,
-                         reason: str, result: "dict | None" = None, resume: bool = True, ident: "dict | None" = None) -> Mission:
+                         reason: str, result: "dict | None" = None, resume: bool = True, ident: "dict | None" = None, claim=None, mission_lease=None,
+                         action_digest=None) -> Mission:
         """`MissionRuntime.reconcile_node` for a fork branch. Same rules as a plan node (validated first; the ledger's atomic
         transition decides, the first resolver wins; repeating the same decision converges), and the same fork continues:
         branches that succeeded are not rerun, branches still waiting stay waiting, the fork is driven again from its log."""
@@ -1241,19 +1248,7 @@ class ForkJoinController:
         lease = rt.authority.lease(lid) if lid else None
         if lease is None:
             raise ReconciliationError("the reservation behind this branch is not in the authority ledger; resolve it there first")
-        want = "settled" if executed else "released"
-        if lease["state"] in ("dispatched", "unknown"):
-            if not rt.authority.reconcile(lid, executed=executed):
-                lease = rt.authority.lease(lid)
-                if lease is None or lease["state"] != want:
-                    raise ReconciliationConflict(f"the reservation was resolved the other way ({lease['state'] if lease else 'gone'})")
-        elif lease["state"] != want:
-            raise ReconciliationConflict(f"the reservation is already {lease['state']}; it cannot be reconciled as "
-                                         f"{'executed' if executed else 'not executed'}")
-        rt.authority.annotate(lid, reconcile_status="resolved_manually", resolved_by=str(actor).strip(),
-                              resolution_reason=str(reason).strip()[:500], evidence=ev, resolved_at=time.time(),
-                              manual_outcome="executed" if executed else "not_executed",
-                              provider_ref=ev.get("provider_ref") or None)
+        rt._resolve_dispatch(m, rec, executed, ev, actor, reason, result, claim, mission_lease, action_digest)
         attempt = int(rec.get("attempt") or b.attempt or 1)
         max_attempts = self._max_attempts(mission_id, st.fork_id, b)
         with self._lock:
