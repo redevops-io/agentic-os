@@ -95,7 +95,7 @@ def test_probe_backed_write_requires_independent_confirmation(tmp_path, fork, mo
 
 
 @pytest.mark.parametrize("lost_evidence", [False, True])
-def test_assertion_override_after_restart_requires_original_readback(tmp_path, lost_evidence):
+def test_assertion_override_after_restart_requires_original_readback(tmp_path, lost_evidence, monkeypatch):
     from tests._principals import authn
     from tests.test_dispatch_safety import Escalate
 
@@ -116,7 +116,19 @@ def test_assertion_override_after_restart_requires_original_readback(tmp_path, l
     assert rt.run(m.id).state is MissionState.WAITING_HUMAN
     lid = w.provider.sent[-1][2]["lease_id"]
     if lost_evidence:
+        # The ledger now refuses annotation after verified settlement. Simulate
+        # reading inconsistent storage without weakening that protection.
+        original = w.guard.lease
         w.guard.annotate(lid, readback_sha256="mismatched")
+        assert original(lid)["meta"]["readback_sha256"] != "mismatched"
+
+        def damaged(key):
+            row = original(key)
+            if key == lid:
+                return {**row, "meta": {**row["meta"], "readback_sha256": "mismatched"}}
+            return row
+
+        monkeypatch.setattr(w.guard, "lease", damaged)
     rt = w.restart(m.id)
     pending = rt.repo.pending_human(m.id)
     rt.approve(m.id, pending["node_id"], "accept", principal=authn("alice", tenant="acme", roles=("approver",)))
