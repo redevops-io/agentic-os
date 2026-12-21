@@ -144,12 +144,12 @@ def install(control: Control, run_dir: str) -> None:
         control.point("ledger.settle:after", capability)
         return out
 
-    resolve = AuthorityGuard.resolve_dispatch
+    settle_dispatch = AuthorityGuard.resolve_dispatch
 
     def resolve_dispatch(self, binding, executed, fields, **kwargs):
         capability = lease_capability(self.ledger, binding[0])
         control.point("ledger.reconcile:before", capability)
-        won = resolve(self, binding, executed, fields, **kwargs)
+        won = settle_dispatch(self, binding, executed, fields, **kwargs)
         if won:
             control.point("ledger.reconcile:after", capability)
         return won
