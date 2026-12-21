@@ -141,6 +141,7 @@ def test_an_attempt_known_to_have_failed_is_retried_once_it_is_released(w):
     gw, guard = w.start()
     assert gw.invoke(request()).decision.reason == "authority:outcome_unknown" and len(w.sends) == 1
     (held,) = gw.unresolved_calls(KEY)
+    gw.evidence_verifier = lambda *_: "not_applied"
     gw.reconcile_call(held["lease_id"], executed=False, evidence=EVIDENCE, actor="ops@acme", reason="no refund exists for this key")
     assert gw.invoke(request()).ok and len(w.sends) == 2
     assert w.start()[0].invoke(request()).decision.reason == "authority:already_executed" and len(w.sends) == 2
@@ -153,6 +154,8 @@ def test_an_outcome_confirmed_as_executed_is_not_sent_again(w):
     gw, _ = w.start()
     gw.invoke(request())
     (held,) = gw.unresolved_calls(KEY)
+    from tests._mission_readback import VerifiedProvider
+    gw.evidence_verifier = VerifiedProvider(lambda *_: "applied", {"ok": True, "provider_object_id": "obj_1"})
     gw.reconcile_call(held["lease_id"], executed=True, evidence=EVIDENCE, actor="ops@acme", reason="the refund is in the dashboard")
     w.fail = False
     assert gw.invoke(request()).decision.reason == "authority:already_executed" and len(w.sends) == 1

@@ -2065,45 +2065,12 @@ class MissionRuntime:
 
     def _verify_reconciliation(self, m, pending, executed, ev, result, reason, principal, probed):
         """Under the mission lock, require independent confirmation before either ledger can move."""
-        from .reconcile import ReconciliationError
-        from .probes import ProbeOutcome, ProbeResult
-        from .approval import canonical
-        lid, capability = pending["lease_id"], pending["capability"]
-        meta = self.authority.lease(lid)["meta"]
-        digest = meta["action_sha256"]
+        from .reconcile import verified_result
         if probed:
             return result
-        verify = self._evidence_verifier
-        if not verify:
-            raise ReconciliationError("independent evidence verification unavailable")
-        binding = (ev["reference"], m.tenant, capability, digest, lid)
-        try:
-            verdict = verify(*binding)
-        except Exception:
-            raise ReconciliationError("independent evidence verification failed") from None
-        if verdict != ("applied" if executed else "not_applied"):
-            raise ReconciliationError("independent evidence does not confirm the requested outcome")
-        if result is None and not ev.get("provider_ref"):
-            return None
-        # A business-key verdict attests only to the outcome. A provider must independently
-        # supply every field that will flow into the world, including provider references.
-        try:
-            read = verify.read_back(*binding)
-            expected = dict(reference=ev["reference"], tenant=m.tenant, capability=capability,
-                            action_sha256=digest, lease_id=lid, kind=ev["kind"])
-            if (not isinstance(read, ProbeResult) or read.outcome is not ProbeOutcome.CONFIRMED_EXECUTED
-                    or not all((read.evidence or {}).get(k) == v for k, v in expected.items())
-                    or not 0 < meta["dispatched_at"] <= read.observed_at <= time.time()
-                    or (ev.get("provider_ref") and read.provider_ref != ev["provider_ref"])
-                    or (meta.get("provider_ref") and read.provider_ref != meta["provider_ref"])
-                    or (result is not None and (not isinstance(result, dict) or not isinstance(read.result, dict)
-                                                or canonical(result) != canonical(read.result)))):
-                raise ValueError
-            if read.provider_ref:
-                ev["provider_ref"] = read.provider_ref
-            return dict(read.result) if result is not None else None
-        except Exception:
-            raise ReconciliationError("independent evidence does not confirm the supplied result") from None
+        lid = pending["lease_id"]
+        meta = self.authority.lease(lid)["meta"]
+        return verified_result(self._evidence_verifier, meta, lid, executed, ev, result)
 
     def reconcile_node(self, mission_id: str, node_id: str, *, executed: bool, evidence: dict, actor: str = "", reason: str,
                        result: "dict | None" = None, resume: bool = True, principal=None, expected_lease_id: str | None = None,

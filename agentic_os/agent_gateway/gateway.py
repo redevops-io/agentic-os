@@ -193,6 +193,7 @@ class AgentGateway:
     delegations: object = None
     #: a `BusinessKeys` (business_keys.py). A capability that declares a business key is refused unless it is set.
     business_keys: object = None
+    evidence_verifier: object = None
     #: reservations of calls that were never sent and could not be given back (a full disk): (lease id, dispatched), tried again before each call
     unsent: list = field(default_factory=list, repr=False)
 
@@ -403,7 +404,7 @@ class AgentGateway:
                 capability=request.capability, arguments=dict(request.arguments), risk_tier=int(tier),
                 side_effecting=bool(manifest.side_effecting)), Standing() if ordinary else None,
                 lease_id=request.request_id, **({"once": once, "repeatable": automatic_retry_allowed(manifest.idempotency)} if once else {}),
-                lease_meta={"kind": "gateway", "request_id": request.request_id, "subject": gp.subject,
+                lease_meta={"kind": "gateway", "action_sha256": track.get("fp") or "", "request_id": request.request_id, "subject": gp.subject,
                             "idempotency_key": request.idempotency_key or "", **({"request_fp": track["fp"]} if track.get("fp") else {}),
                             **agent_meta,
                             **({"effect_ref": self.probe_refs.effect_ref(request.capability, dict(request.arguments))}
@@ -697,16 +698,23 @@ class AgentGateway:
         if lease is None or (lease.get("meta") or {}).get("kind") != "gateway":
             raise ReconciliationError("this is not a gateway call reservation")
         want = "settled" if executed else "released"
-        if lease["state"] in ("dispatched", "unknown"):
-            if not self.authority.reconcile(lease_id, executed=executed):
-                now = self.authority.lease(lease_id)
-                if now is None or now["state"] != want:
-                    raise ReconciliationConflict(f"the reservation was resolved the other way ({now['state'] if now else 'gone'})")
-        elif lease["state"] != want:
+        if lease["state"] not in ("dispatched", "unknown", want):
             raise ReconciliationConflict(f"the reservation is already {lease['state']}")
-        meta = lease.get("meta") or {}
-        self.authority.annotate(lease_id, reconcile_status="resolved_manually", resolved_by=str(actor).strip(), evidence=ev,
-                                resolution_reason=str(reason).strip()[:500], manual_outcome="executed" if executed else "not_executed")
+        from agentic_os.mission.reconcile import verified_result
+        from agentic_os.mission.approval import canonical
+        meta = lease["meta"]
+        verifier = self.evidence_verifier or getattr(self.business_keys, "evidence_verifier", None)
+        result = verified_result(verifier, meta, lease_id, executed, ev, result)
+        digest = hashlib.sha256(canonical(dict(lease_id=lease_id, executed=executed, result=result,
+                                                provider_ref=ev.get("provider_ref")))).hexdigest()
+        fields = dict(reconcile_status="resolved_manually", resolved_by=str(actor).strip(), evidence=ev,
+                      resolution_reason=str(reason).strip()[:500], resolved_at=time.time(),
+                      manual_outcome="executed" if executed else "not_executed",
+                      provider_ref=ev.get("provider_ref") or None, resolution_digest=digest,
+                      action_sha256=meta["action_sha256"])
+        binding = (lease_id, meta.get("mission_id"), meta.get("node_id"), meta["capability"], meta["tenant"])
+        if not self.authority.resolve_dispatch(binding, executed, fields):
+            raise ReconciliationConflict("reservation or verified result changed")
         if executed and result is not None and meta.get("idempotency_key"):
             # bound to the fingerprint recorded when the call was authorised; a reservation without one (made by an earlier release) is bound to
             # nothing a caller can present, so a retry gets a conflict rather than a stranger's result or a second send

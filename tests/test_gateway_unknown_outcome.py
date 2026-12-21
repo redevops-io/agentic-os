@@ -90,6 +90,8 @@ def test_confirming_that_it_executed_settles_it_and_a_retry_gets_the_recorded_re
     prov.fail_next = True
     refund(gw, gp)
     (lease,) = gw.unresolved_calls("acme:agent")
+    from tests._mission_readback import VerifiedProvider
+    gw.evidence_verifier = VerifiedProvider(lambda *_: "applied", {"ok": True, "provider_object_id": "obj_1"})
     gw.reconcile_call(lease["lease_id"], executed=True, evidence=EVIDENCE, actor="ops@acme", reason="refund obj_1 is in the dashboard",
                       result={"ok": True, "provider_object_id": "obj_1"})
     again = refund(gw, gp)
@@ -104,6 +106,7 @@ def test_confirming_that_it_did_not_execute_returns_the_reservation_and_allows_a
     refund(gw, gp)
     (lease,) = gw.unresolved_calls("acme:agent")
     used_before = guard.ledger.used("acme:agent")["actions"]
+    gw.evidence_verifier = lambda *_: "not_applied"
     gw.reconcile_call(lease["lease_id"], executed=False, evidence=EVIDENCE, actor="ops@acme", reason="no refund exists for this key")
     assert guard.ledger.used("acme:agent")["actions"] < used_before                  # the counted reservation went back
     assert refund(gw, gp).status is GatewayStatus.OK and prov.sends == 2
@@ -120,6 +123,8 @@ def test_resolution_needs_evidence_a_named_person_and_a_reason_and_the_first_dec
         with pytest.raises(ReconciliationError):
             gw.reconcile_call(lid, executed=True, **kw)
     assert guard.lease(lid)["state"] == "unknown"
+    from tests._mission_readback import VerifiedProvider
+    gw.evidence_verifier = VerifiedProvider(lambda *_: "applied", {"ok": True, "provider_object_id": "obj_1"})
     gw.reconcile_call(lid, executed=True, evidence=EVIDENCE, actor="ops@acme", reason="refund obj_1 is in the dashboard")
     with pytest.raises(ReconciliationConflict):
         gw.reconcile_call(lid, executed=False, evidence=EVIDENCE, actor="ops2@acme", reason="no, it is not in the dashboard")
@@ -161,3 +166,29 @@ def test_the_same_key_on_a_different_capability_is_a_different_action():
     refund(gw, gp, key="shared")
     r = gw.invoke(GatewayRequest(gp, "billing.credit", {"invoice": "INV-1", "amount": 5}, idempotency_key="shared"))
     assert r.status is GatewayStatus.OK and prov.sends == 2
+
+
+def test_direct_resolution_requires_bound_readback_and_preserves_first_decision(tmp_path):
+    from tests._mission_readback import VerifiedProvider
+    prov, gw, guard, gp = wire(db=str(tmp_path / "guard.db"))
+    prov.fail_next = True
+    refund(gw, gp)
+    (lease,) = gw.unresolved_calls("acme:agent")
+    lid, meta = lease["lease_id"], lease["meta"]
+    kwargs = dict(executed=True, evidence=EVIDENCE, actor="ops", reason="checked refund status")
+    with pytest.raises(ReconciliationError):
+        gw.reconcile_call(lid, **kwargs)
+    def verify(ref, tenant, cap, digest, attempt):
+        assert (ref, tenant, cap, digest, attempt) == (
+            EVIDENCE["reference"], "acme", "billing.refund", meta["request_fp"], lid)
+        return "applied"
+    gw.evidence_verifier = VerifiedProvider(verify, {"id": "obj_1"})
+    with pytest.raises(ReconciliationError):
+        gw.reconcile_call(lid, result={"id": "forged"}, **kwargs)
+    assert guard.lease(lid)["state"] == "unknown"
+    gw.reconcile_call(lid, result={"id": "obj_1"}, **kwargs)
+    gw.evidence_verifier = VerifiedProvider(verify, {"id": "different"})
+    with pytest.raises(ReconciliationConflict):
+        gw.reconcile_call(lid, result={"id": "different"}, **kwargs)
+    assert refund(gw, gp).output == {"id": "obj_1"}
+    assert prov.sends == 1

@@ -320,6 +320,8 @@ def test_an_unknown_write_is_not_resent_by_the_gateway_and_the_bridge_probe_reso
     assert result.outcome is ProbeOutcome.CONFIRMED_EXECUTED
     verdict = probes.judge(qual, result, dispatched_at=NOW, now=NOW + 5)
     assert verdict.outcome is ProbeOutcome.CONFIRMED_EXECUTED and not verdict.downgraded
+    from tests._mission_readback import VerifiedProvider
+    gw.evidence_verifier = VerifiedProvider(lambda *_: "applied", {"status": "paid"})
     gw.reconcile_call(lease["lease_id"], executed=True, evidence=result.evidence, actor="supervisor@example", reason="read-back found the payout",
                       result={"status": "paid"})
     again = call(gw, CAP_PAYOUT, PAYOUT, "k1")
