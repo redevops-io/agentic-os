@@ -480,7 +480,7 @@ class GovernedWrites:
         try:
             # the standing decision of the signed-in person who made this preauthorization, within its limits
             done = self.decide(mid, approve=True, digest=digest, approver=who, tenant=tenant,
-                               principal=principal_of_signed_in(who, tenant, method="preauthorization"))
+                               principal=principal_of_signed_in(who, tenant, method="preauthorization", preauthorized_mission=mid))
         except WriteError as e:
             with self._lock:
                 self.preauthorizations.record(grant["id"], mid, f"not decided: {e.code}: {e.detail}", give_back=grant["charged"])

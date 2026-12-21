@@ -129,11 +129,19 @@ def principal_of_caller(caller) -> AuthenticatedPrincipal:
     return default_issuer().issue(Principal(pid, "user", (role,), ALL_TENANTS if tenant is None else tenant), method="control-token")
 
 
-def principal_of_signed_in(who: str, tenant: "str | None", *, method: str) -> AuthenticatedPrincipal:
+def principal_of_signed_in(who: str, tenant: "str | None", *, method: str, preauthorized_mission: str = "") -> AuthenticatedPrincipal:
     """The principal behind a person (or a person's standing preauthorization) that this process's authentication layer
     has just identified: call it ONLY at an entry point that checked a credential or a session and resolved ``who`` from
     it, never with a name taken from a request body or a record. ``tenant`` is the identity's own limit, None for one that
     may act for every tenant."""
     role = who.partition(":")[0] if ":" in who else who
     kind = "service" if method == "preauthorization" else "user"
-    return default_issuer().issue(Principal(who, kind, (role,), ALL_TENANTS if tenant is None else tenant), method=method)
+    roles = (role,)
+    # Preserve Projects' authenticated operator and owner decision paths.
+    if ((who == "operator" and method in ("basic-auth", "projects-sign-in"))
+            or (who == "local-owner" and method == "projects-sign-in")
+            or (method == "single-owner" and role not in ("requester", "agent"))):
+        roles += ("approver",)
+    if kind == "service" and role == "preauthorization" and preauthorized_mission:
+        roles += (f"preauthorization:{preauthorized_mission}",)
+    return default_issuer().issue(Principal(who, kind, roles, ALL_TENANTS if tenant is None else tenant), method=method)

@@ -2963,7 +2963,12 @@ class MissionRuntime:
             requester = getattr(m.principal, "id", None) or getattr(m.principal, "subject", m.principal) or ""
             refusal = approval_refusal(requester, ident["approver"])
             roles = ident["principal"].get("roles") or ()
-            if refusal or ident["principal"].get("kind") != "user" or not {"admin", "approver"}.intersection(roles):
+            human = principal.kind == "user" and {"admin", "approver"}.intersection(roles)
+            # A charged standing decision applies only to this governed-write mission.
+            standing = (principal.kind == "service" and principal.method == "preauthorization"
+                        and principal.tenant == m.tenant and principal.id.startswith("preauthorization:")
+                        and f"preauthorization:{mission_id}" in roles and decision == "approve" and not edit)
+            if refusal or not (human or standing):
                 raise PrincipalError(refusal or "approval requires an approver credential")
         # fork-branch approvals are handled (and fail closed) by the fork controller, before the generic guards
         if isinstance(node_id, str) and ":fork:" in node_id and self.forks.owns(mission_id, node_id):   # fork branch approvals
