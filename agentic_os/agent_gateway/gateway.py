@@ -691,6 +691,9 @@ class AgentGateway:
                 track["claim_options"] = {"owner": prior}
             return None
         if state == REPLAY:
+            if prior.status is GatewayStatus.DENIED:
+                return self._finalize(request, start, self._refused("already_executed", manifest.risk_tier),
+                                      exposed_reason="permitted")
             return self._replay(request, start, manifest, prior)
         code = "idempotency_conflict" if state == CONFLICT else "idempotency_in_progress"
         assert code in PUBLIC_ERROR_CODES
@@ -793,8 +796,9 @@ class AgentGateway:
                                     GatewayDecision(allowed=True, reason="reconciled", risk_tier=RiskTier(meta["tier"])),
                                     output=result) if executed and result is not None else None)
             if isinstance(self.idempotency, SqliteIdempotencyStore):
-                if not executed or replay is not None:
-                    self.idempotency.resolve(*key, lease_id, replay)
+                if executed and replay is None:
+                    replay = self._refused("already_executed", RiskTier(meta["tier"]))
+                self.idempotency.resolve(*key, lease_id, replay)
             elif replay is not None:
                 self.idempotency.seed(*key, replay)
         return {"lease_id": lease_id, "state": want}

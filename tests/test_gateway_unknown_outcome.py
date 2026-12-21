@@ -215,6 +215,6 @@ def test_verified_outcome_wins_over_late_handler_success(tmp_path, monkeypatch, 
     assert not response.ok and response.output is None
     monkeypatch.setattr(gw.registry, "handler", original)
     if applied:
-        assert not refund(gw, gp).ok and prov.sends == 0
+        assert refund(gw, gp).decision.reason == "authority:already_executed" and prov.sends == 0
     else:
         assert refund(gw, gp).ok and prov.sends == 1

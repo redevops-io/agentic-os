@@ -593,7 +593,8 @@ class ForkJoinController:
         if refresh:
             refresh()
         st = self.state(m.id, fid)
-        if st.generation != gen or (st.claim or {}).get("owner") != owner:
+        if (st.generation != gen or (st.claim or {}).get("owner") != owner
+                or not self.clock() < float((st.claim or {}).get("lease_expires_at", 0))):
             raise Superseded(f"fork {fid}: driver {owner} (generation {gen}) was superseded by generation "
                              f"{st.generation}; stopping without dispatching or closing")
         return st
@@ -618,6 +619,7 @@ class ForkJoinController:
             if (not owner or current.generation != st.generation or bs.generation != st.generation
                     or (not late and (self._gen.get(key) != st.generation or self._own.get(key) != owner))
                     or (not released and (current.claim or {}).get("owner") != owner)
+                    or not self.clock() < float(((st.claim if released else current.claim) or {}).get("lease_expires_at", 0))
                     or branch.generation != bs.generation or branch.attempt != bs.attempt):
                 raise Superseded(f"fork {fid}: stale result for generation {st.generation}")
             self._publishing.key = (m.id, fid)
@@ -642,7 +644,8 @@ class ForkJoinController:
             return self.rt.store.append(type_, m.id, payload)
 
     def _renew(self, m: Mission, fid: str, gen: int, owner: str, state: ForkState) -> None:
-        if state.generation != gen or (state.claim or {}).get("owner") != owner:
+        if (state.generation != gen or (state.claim or {}).get("owner") != owner
+                or not self.clock() < float((state.claim or {}).get("lease_expires_at", 0))):
             raise Superseded(f"fork {fid}: cannot renew, superseded by generation {state.generation}")
         if float(state.claim.get("lease_expires_at", 0)) - self.clock() < LEASE_S / 2:
             self.rt.store.append("ForkDriverClaimed", m.id, {

@@ -172,7 +172,8 @@ def test_spoofed_module_name_does_not_establish_mcp_readback(tmp_path):
     assert rt._requires_external_readback(SimpleNamespace(capability=COMMIT, operator="w", side_effecting=True))
 
 
-def test_generation_change_during_verification_fences_commit_and_late_answer(tmp_path, monkeypatch):
+@pytest.mark.parametrize("loss", ["takeover", "expiry"])
+def test_generation_change_during_verification_fences_commit_and_late_answer(tmp_path, monkeypatch, loss):
     from agentic_os.mission.fork_join import Superseded
 
     w = World(tmp_path)
@@ -200,6 +201,9 @@ def test_generation_change_during_verification_fences_commit_and_late_answer(tmp
 
     def takeover(node, *args):
         st = captured["st"]
+        if loss == "expiry":
+            monkeypatch.setattr(rt.forks, "clock", lambda: st.claim["lease_expires_at"])
+            return verify(node, *args)
         rt.store.append("ForkDriverClaimed", m.id, {
             "fork_id": st.fork_id, "generation": st.generation + 1, "owner": "new-owner",
             "lease_expires_at": time.time() + 60})
