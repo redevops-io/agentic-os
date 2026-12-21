@@ -14,6 +14,7 @@ import threading
 import time
 
 import pytest
+from tests._mission_readback import VerifiedProvider
 
 from agentic_os.mission import fork_join
 from tests._principals import authn  # noqa: E402
@@ -81,7 +82,7 @@ class World:
             provider_key = rt.authority.lease(lid)["meta"]["idempotency_key"]
             return "applied" if provider_key in self.op.effects else "not_applied"
 
-        rt._evidence_verifier = read_back
+        rt._evidence_verifier = VerifiedProvider(read_back, {"charge": "ch_b"})
         rt.forks.poll_s = 0.002
         return rt
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 import time
 
 import pytest
+from tests._mission_readback import VerifiedProvider
 
 from agentic_os.evidence_query.authz import StaticCeiling
 from agentic_os.mission.authority import (AuthorityEnvelope, AuthorityGuard, AutonomyBudget, Grant, SqliteEnvelopeStore,
@@ -104,7 +105,7 @@ class World:
     def boot(self):
         extra = {"verifier": self.verifier} if self.verifier is not None else {}
         rt = MissionRuntime(registry(self.approval, self.commit_usd), Executor(self.provider),
-                            evidence_verifier=lambda ref, tenant, cap, digest, lid: "applied" if self.provider.count(cap) else "not_applied",
+                            evidence_verifier=VerifiedProvider(lambda ref, tenant, cap, digest, lid: "applied" if self.provider.count(cap) else "not_applied", {"ok": True, "executed": True}, "p1"),
                             store=EventStore(str(self.tmp / "events.jsonl")),
                             planner=Plan(self.shape), authority=self.guard, authority_key=lambda m: KEY,
                             max_concurrency=self.concurrency, **extra)
@@ -747,7 +748,7 @@ def test_manual_resolution_requires_independent_verdict_in_production(tmp_path, 
             reconcile(rt, m.id, rec["node_id"], True)
         assert rt.repo.pending_reconciliation(m.id)
     seen = []
-    rt._evidence_verifier = lambda *args: seen.append(args) or "applied"
+    rt._evidence_verifier = VerifiedProvider(lambda *args: seen.append(args) or "applied", {"ok": True, "executed": True})
     reconcile(rt, m.id, rec["node_id"], True)
     assert seen == [("provider record r-1001", "acme", rec["capability"],
                      w.guard.lease(rec["lease_id"])["meta"]["action_sha256"], rec["lease_id"])]

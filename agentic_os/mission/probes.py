@@ -139,6 +139,10 @@ class ProbeRegistry:
         if not isinstance(res, ProbeResult):
             return Verdict(ProbeOutcome.INCONCLUSIVE, "the adapter returned no structured result", True, None, q.name)
         out = res.outcome
+        if (out in (ProbeOutcome.CONFIRMED_EXECUTED, ProbeOutcome.CONFIRMED_NOT_EXECUTED)
+                and (type(res.observed_at) not in (int, float) or not dispatched_at <= res.observed_at <= now
+                     or res.observed_at <= 0)):
+            return Verdict(ProbeOutcome.INCONCLUSIVE, "missing or stale provider observation", True, res, q.name)
         if out is ProbeOutcome.CONFIRMED_EXECUTED:
             try:
                 validate_evidence(res.evidence)

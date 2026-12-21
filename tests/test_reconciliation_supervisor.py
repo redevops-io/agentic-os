@@ -249,7 +249,7 @@ def test_a_negative_must_also_be_marked_authoritative_by_the_adapter_and_carry_e
     assert reg.judge(Q_STRICT, r, dispatched_at=0, now=1e9).outcome is O.INCONCLUSIVE
     r2 = ProbeResult(O.CONFIRMED_NOT_EXECUTED, evidence=None, authoritative_negative=True)
     assert reg.judge(Q_STRICT, r2, dispatched_at=0, now=1e9).outcome is O.INCONCLUSIVE
-    r3 = ProbeResult(O.CONFIRMED_NOT_EXECUTED, evidence={"kind": "provider_record", "reference": "search: 0 results"}, authoritative_negative=True)
+    r3 = ProbeResult(O.CONFIRMED_NOT_EXECUTED, observed_at=1e9, evidence={"kind": "provider_record", "reference": "search: 0 results"}, authoritative_negative=True)
     assert reg.judge(Q_STRICT, r3, dispatched_at=0, now=1e9).outcome is O.CONFIRMED_NOT_EXECUTED
     assert reg.judge(Q_STRICT, "not a ProbeResult", dispatched_at=0, now=1e9).outcome is O.INCONCLUSIVE
 

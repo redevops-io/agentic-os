@@ -38,7 +38,7 @@ def parked(tmp_path, monkeypatch):
 
 def resolve(rt, mid, node_id, executed, **kw):
     return rt.reconcile_node(mid, node_id, executed=executed, evidence=nodes.EVIDENCE, principal=authn("ops@acme"), reason=REASON,
-                             result={"charge": "pi_1"} if executed else None, **kw)
+                             result=({"charge": "ch_b"} if ":fork:" in node_id else {"charge": "pi_second", "amount": 5}) if executed else None, **kw)
 
 
 @pytest.mark.parametrize("executed", [True, False])
