@@ -105,7 +105,7 @@ class World:
     def boot(self):
         extra = {"verifier": self.verifier} if self.verifier is not None else {}
         rt = MissionRuntime(registry(self.approval, self.commit_usd), Executor(self.provider),
-                            evidence_verifier=VerifiedProvider(lambda ref, tenant, cap, digest, lid: "applied" if self.provider.count(cap) else "not_applied", {"ok": True, "executed": True}, "p1"),
+                            evidence_verifier=VerifiedProvider(lambda ref, tenant, cap, digest, lid: "applied" if self.provider.count(cap) else "not_applied", {"ok": True, "executed": True}, "p2"),
                             store=EventStore(str(self.tmp / "events.jsonl")),
                             planner=Plan(self.shape), authority=self.guard, authority_key=lambda m: KEY,
                             max_concurrency=self.concurrency, **extra)
