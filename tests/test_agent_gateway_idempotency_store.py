@@ -195,9 +195,9 @@ def _claim_after_start(path, start, channel):
     from agentic_os.agent_gateway.idempotency import SqliteIdempotencyStore
     store = SqliteIdempotencyStore(path)
     start.wait(15)
-    state, _ = store.begin("tenant", "key", "bound", write=True)
+    state, owner = store.begin("tenant", "key", "bound", write=True)
     if state == NEW:
-        store.dispatched("tenant", "key", "bound", "first")
+        store.dispatched("tenant", "key", "bound", "first", owner=owner)
     channel.send(state)
     channel.close()
 
@@ -221,8 +221,14 @@ def test_process_death_does_not_reopen_a_write_or_allow_stale_resolution(tmp_pat
     assert store.begin(*key, write=True)[0] == IN_PROGRESS
     assert store.begin("tenant", "key", "other", write=True)[0] == CONFLICT
     store.resolve(*key, "first", None)
-    assert store.begin(*key, write=True)[0] == NEW
-    store.dispatched(*key, "second")
+    state, owner = store.begin(*key, write=True)
+    assert state == NEW
+    store.dispatched(*key, "second", owner=owner)
+    store.resolve(*key, "second", None)
+    state, replacement = store.begin(*key, write=True)
+    assert state == NEW and replacement != owner
+    store.abandon(*key, owner=owner)
+    store.dispatched(*key, "third", owner=replacement)
     store.resolve(*key, "first", None)
     assert store.begin(*key, write=True)[0] == IN_PROGRESS
 

@@ -83,6 +83,8 @@ class InboxApprovalStore:
         if self.db_path is not None:
             if not self.db_path or str(self.db_path) == ":memory:":
                 raise ValueError("shared approvals need a file")
+            from .idempotency import private_store_path
+            self.db_path = private_store_path(self.db_path)
             sqlite_open.retry_busy(self._create)
 
     def _create(self):

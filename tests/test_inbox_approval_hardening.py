@@ -242,3 +242,17 @@ def test_shared_inbox_separates_tenants_roles_and_subclass_bindings(tmp_path):
     other.pin = "b"
     assert not other.is_satisfied(_req(GP), _CHARGE)
     assert inbox.is_satisfied(_req(GP), _CHARGE)
+
+
+@pytest.mark.skipif(__import__("os").name != "posix", reason="POSIX file ownership and mode")
+def test_shared_inbox_rejects_public_or_symlink_database(tmp_path):
+    db = tmp_path / "inbox.db"
+    db.touch()
+    db.chmod(0o644)
+    with pytest.raises(PermissionError):
+        InboxApprovalStore(db_path=db)
+    db.chmod(0o600)
+    link = tmp_path / "other.db"
+    link.symlink_to(db)
+    with pytest.raises(PermissionError):
+        InboxApprovalStore(db_path=link)

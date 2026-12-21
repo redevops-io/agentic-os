@@ -192,3 +192,25 @@ def test_direct_resolution_requires_bound_readback_and_preserves_first_decision(
         gw.reconcile_call(lid, result={"id": "different"}, **kwargs)
     assert refund(gw, gp).output == {"id": "obj_1"}
     assert prov.sends == 1
+
+
+def test_verified_absence_wins_over_late_handler_success(tmp_path, monkeypatch):
+    from agentic_os.agent_gateway.idempotency import SqliteIdempotencyStore
+    prov, gw, guard, gp = wire(db=str(tmp_path / "authority"))
+    gw.idempotency = SqliteIdempotencyStore(tmp_path / "calls.db")
+    original = gw.registry.handler
+    observed = []
+
+    def late(req, envelope):
+        (lease,) = gw.unresolved_calls("acme:agent")
+        gw.evidence_verifier = lambda *_: "not_applied"
+        observed.append(gw.reconcile_call(lease["lease_id"], executed=False, evidence=EVIDENCE,
+                                          actor="ops", reason="independent provider absence"))
+        return HandlerResult(ok=True, output={"forged": True})
+
+    monkeypatch.setattr(gw.registry, "handler", lambda _: late)
+    response = refund(gw, gp)
+    assert observed and observed[0]["state"] == "released"
+    assert not response.ok and response.output is None
+    monkeypatch.setattr(gw.registry, "handler", original)
+    assert refund(gw, gp).ok and prov.sends == 1
