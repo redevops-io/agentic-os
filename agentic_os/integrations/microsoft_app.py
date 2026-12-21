@@ -637,6 +637,12 @@ class MicrosoftWorkbookDocsAdapter:
     def _sheet_read(self, client: MicrosoftGraphClient, capability: str, req: Dict[str, Any]) -> DocResult:
         item, ws, addr, drive = self._sheet_target(req)
         data = self._read_fresh(client, item, ws, addr, drive)
+        if req.get("literal_text") is True:
+            # Validate before _jsonable turns non-integer decimals into strings.
+            cells = data.get("values", [])
+            if (not cells or data.get("formulas") != cells
+                    or any(not isinstance(c, str) or is_formula(c) for row in cells for c in row)):
+                raise _bad("literal text cells required")
         return DocResult(True, capability, provider_object_id=self._ref(item, ws, addr, drive),
                          data={"values": _jsonable(data.get("values", [])),
                                "formulas": _jsonable(data.get("formulas", [])),
