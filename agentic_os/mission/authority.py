@@ -1812,6 +1812,10 @@ class AuthorityGuard:
         if isinstance(ledger, MemoryLedger):
             with ledger._lock:
                 row = ledger._leases().get(lease_id)
+                if not row or row["state"] != "dispatched" or "resolution_digest" in row["meta"]:
+                    return False
+                row["state"], row["updated"] = "settled", time.time()
+                return True
         return False
 
     def settle(self, lease_id: str, actual: Mapping[str, float] | None = None) -> bool:
