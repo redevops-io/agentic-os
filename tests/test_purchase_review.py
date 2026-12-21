@@ -257,7 +257,7 @@ def sales(docs):
     for key, kind in zip(("PO", "PR", "PI"), ("Sales Order", "Delivery Note", "Sales Invoice")):
         docs[key].update(doctype=kind, customer="Fixture Buyer", update_stock=0,
                          status={"PO": "To Deliver and Bill", "PR": "To Bill", "PI": "Unpaid"}[key])
-        docs[key]["items"][0].update(warehouse="Main", sales_order="PO", against_sales_order="PO",
+        docs[key]["items"][0].update(returned_qty=0, warehouse="Main", sales_order="PO", against_sales_order="PO",
                                      so_detail="PO1", delivery_note="PR", dn_detail="PR1")
     return docs
 
@@ -280,7 +280,9 @@ def fulfillment(monkeypatch, sales, mutate=None):
     return review_fulfillment(ErpnextClient("https://erp.invalid", "fixture", "fixture"), company=ORG, invoice="PI")
 
 
-def test_partial_delivery(monkeypatch, sales):
+@pytest.mark.parametrize("state", ["To Bill", "Partially Billed"])
+def test_partial_delivery(monkeypatch, sales, state):
+    sales["PR"]["status"] = state
     review = fulfillment(monkeypatch, sales)
     assert review.status == "line_match"
     assert (review.ordered, review.delivered, review.invoiced) == (10, 8, 6)
@@ -300,7 +302,7 @@ def test_fulfillment_exceptions(monkeypatch, sales):
     ("PR", "status", "Return Issued"), ("PI", "status", "Credit Note Issued"),
     ("PR", "is_return", 1), ("PO", "docstatus", 0), ("PR", "posting_date", "2027-01-01"),
     ("PR", "so_detail", "wrong"), ("PI", "dn_detail", "wrong"), ("PO", "warehouse", ""),
-    ("PI", "net_amount", 0), ("PR", "returned_qty", 1), ("PI", "currency", "EUR"),
+    ("PI", "net_amount", 0), ("PR", "returned_qty", 1), ("PO", "returned_qty", 1), ("PR", "returned_qty", None), ("PI", "currency", "EUR"),
 ])
 def test_unsupported_fulfillment(monkeypatch, sales, key, field, value):
     row = sales[key]

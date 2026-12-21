@@ -223,7 +223,7 @@ def review_fulfillment(erp: ErpnextClient, *, company: str, invoice: str) -> Ful
             so, dn = order["items"][0], note["items"][0]
             rows = (bill, order, note)
             _require(order["status"] in ("To Deliver and Bill", "To Deliver", "To Bill", "Completed")
-                     and note["status"] in ("To Bill", "Completed")
+                     and note["status"] in ("To Bill", "Partially Billed", "Completed")
                      and bill["status"] in ("Unpaid", "Paid", "Overdue", "Partly Paid"),
                      "unsupported fulfillment status")
             _require(bill["customer"] and bill["customer"] == order["customer"] == note["customer"]
@@ -231,7 +231,7 @@ def review_fulfillment(erp: ErpnextClient, *, company: str, invoice: str) -> Ful
                      and dn["against_sales_order"] == order["name"] and item["dn_detail"] == dn["name"]
                      and all(item[k] == so[k] == dn[k] for k in ("item_code", "uom")), "line identity mismatch")
             _require(bill["update_stock"] == 0 and so["warehouse"] and dn["warehouse"]
-                     and not dn.get("returned_qty") and not dn.get("rejected_qty"), "unsupported stock movement")
+                     and _number(dn["returned_qty"]) == _number(so["returned_qty"]) == 0 and not dn.get("rejected_qty"), "unsupported stock movement")
             _require(date.fromisoformat(order["transaction_date"]) <= date.fromisoformat(note["posting_date"])
                      <= date.fromisoformat(bill["posting_date"]))
             ordered, price = _line(order)
