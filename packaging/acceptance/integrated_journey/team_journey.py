@@ -200,13 +200,18 @@ class TeamJourney(journey.Journey):
         fields = ((erp.get("connection") or {}).get("fields") or {})
         refs = {k: v.get("ref") for k, v in fields.items() if isinstance(v, dict)}
         bp = m.get("bank_payment") or {}
-        if not (bp.get("reference") and bp.get("amount_on_statement")):
-            raise StepFailed("the suite's tenant has no mis-keyed payment to correct (bootstrap/tenant.json)")
+        if tenant != "summit-roofing" or bp.get("reference") != "SUITE-PAY-3001" or bp.get("days_ago") != 5:
+            raise StepFailed("the suite payment does not match the independent Summit bank fixture")
         team = self.out / "team"
         (team / "statements" / tenant).mkdir(parents=True, exist_ok=True)
-        day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 86400 * int(bp.get("days_ago") or 0)))
+        # The bank fixture is independent of the invoice total and of the observed payment.
+        # Its unrelated final transaction covers the settlement window through today.
+        now = time.time()
+        day = time.strftime("%Y-%m-%d", time.gmtime(now - 86400 * 5))
+        today = time.strftime("%Y-%m-%d", time.gmtime(now))
         (team / "statements" / tenant / "statement.csv").write_text(
-            f"date,amount,reference,description\n{day},{bp['amount_on_statement']},{bp['reference']},incoming transfer\n", encoding="utf-8")
+            f"date,amount,reference,description\n{day},2400.00,SUITE-PAY-3001,incoming transfer\n"
+            f"{today},17.00,INTEREST-OTHER,interest credit\n", encoding="utf-8")
         approver, admin = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         env_file = self.private / "team.env"                          # the admin and approver tokens: 0600, outside the evidence, deleted at cleanup
         old = os.umask(0o077)
