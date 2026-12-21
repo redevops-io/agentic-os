@@ -304,7 +304,7 @@ def authority_gateway(b):
 
 
 def test_an_unknown_write_is_not_resent_by_the_gateway_and_the_bridge_probe_resolves_it(env):
-    b = env.bridge()
+    b = env.bridge(clock=lambda: NOW + 5)
     gw, approvals, guard = authority_gateway(b)
     env.fault("create_payout", "hang_after_apply")
     res = run(gw, approvals, "k1")

@@ -376,6 +376,7 @@ class MissionRuntime:
         service_resume: "ServiceResume | None" = None,   # unattended resume: explicit, default None = refuse (owner decision 2026-11-06)
         test_policy: "AuthorityTestPolicy | None" = None,  # non-production only: the explicit, named stand-in for an owner's envelope
         principal_verifier=None,                          # checks the proof on an AuthenticatedPrincipal; default = this process's authentication layer
+        evidence_verifier=None,  # gateway business_keys.EvidenceVerifier contract, trusted boot wiring only
     ):
         from .profile import ProfileError, assert_authority, is_production  # noqa: PLC0415
         from .grants import refuse_wildcard_opt_in_where_forbidden  # noqa: PLC0415
@@ -389,6 +390,7 @@ class MissionRuntime:
             self.authority = authority
         if authority_key is not None:
             self.authority_key = authority_key
+        self._evidence_verifier = evidence_verifier
         assert_authority(self.authority, where="MissionRuntime")      # production: no durable guard, no start
         self.registry = registry
         self.executor = executor
@@ -1818,10 +1820,7 @@ class MissionRuntime:
     def _resume_dispatched(self, m: Mission, plan: ExecutionPlan, world: WorldState, node, unresolved: dict) -> str:
         """Decide what happens to a side-effecting node that was dispatched and has no recorded outcome. Nothing here sends it.
 
-          "run"       the ledger shows the attempt did not execute (released): the normal path may dispatch a new one. A release
-                      made by a ledger-level probe pass alone, with nothing recorded in the mission log, is not enough: a person
-                      reconciles it (the log is what a restarted runtime and its readers go by).
-                      Also the answer when no guard is configured, which keeps no ledger to ask (docs/SECURITY_MODEL.md).
+          A ledger release alone cannot clear a dispatch. ReconciliationResolved closes it in the log.
           "waiting"   its result is held for a person to accept or reject
           "resolved"  an outcome was recorded from what the log holds, or the node was parked for reconciliation"""
         attempt = unresolved["attempt"]
@@ -1842,11 +1841,10 @@ class MissionRuntime:
                 self._finish(m, plan, world, node, check["result"])
                 return "resolved"
         if self.authority is None:
-            return "run"
+            self._refuse_redispatch(m, plan, node)
+            return "resolved"
         lease_id = f"{m.id}:{node.id}:a{attempt}"
         lease = self.authority.lease(lease_id)
-        if lease is not None and lease["state"] == "released" and (lease.get("meta") or {}).get("reconcile_status") != "released_by_probe":
-            return "run"
         if lease is None:                                          # the log shows a dispatch that holds no reservation
             key = (self._authority_key(m) if m.tenant else "") or str(m.id)
             action = self._action_for(m, node, world, None)
@@ -1926,13 +1924,13 @@ class MissionRuntime:
             from .authority import provider_ref_of  # noqa: PLC0415
             ref = provider_ref_of(result)
             if ref:
-                self.authority.annotate(ent[0], provider_ref=ref)
+                self.authority.annotate_if(ent[0], ("dispatched", "unknown", "settled"), ("resolution_digest",), provider_ref=ref)
 
     def _lease_settle(self, m: Mission, node_id: str, result: Any = None) -> None:
         ent = self._lease_of(m, node_id)
         if ent:
             from .authority import provider_ref_of  # noqa: PLC0415
-            self.authority.annotate(ent[0], provider_ref=provider_ref_of(result) or None, settled_at=time.time())
+            self.authority.annotate_if(ent[0], ("dispatched", "unknown", "settled"), ("resolution_digest",), provider_ref=provider_ref_of(result) or None, settled_at=time.time())
         if ent and self.authority.settle(ent[0]):
             self._leases().pop((str(m.id), node_id), None)
 
@@ -2009,8 +2007,71 @@ class MissionRuntime:
                     return True
         return False
 
+    def _resolve_dispatch(self, m, rec, executed, ev, actor, reason, result, claim, mission_lease, action_digest):
+        from hashlib import sha256
+        from .approval import canonical
+        from .reconcile import ReconciliationConflict
+
+        lid = rec["lease_id"]
+        binding = (lid, str(m.id), rec["node_id"], rec["capability"], m.tenant)
+        # A fresh claimant can repair a crash after COMMIT only for the same
+        # independently verified result. Never replace the first evidence.
+        digest = sha256(canonical(dict(lease_id=lid, executed=executed, result=result,
+                                       provider_ref=ev.get("provider_ref")))).hexdigest()
+        fields = dict(reconcile_status="resolved_manually", resolved_by=str(actor).strip(),
+                      resolution_reason=str(reason).strip()[:500], evidence=ev, resolved_at=time.time(),
+                      manual_outcome="executed" if executed else "not_executed",
+                      provider_ref=ev.get("provider_ref") or None, resolution_digest=digest, action_sha256=action_digest)
+        if claim:
+            fields.update(claim_token=claim.token, claim_owner=claim.owner)
+        if not self.authority.resolve_dispatch(binding, executed, fields, claim=claim, mission_lease=mission_lease):
+            raise ReconciliationConflict("reservation conflict or expired reconciliation claim")
+
+    def _verify_reconciliation(self, m, pending, executed, ev, result, reason, principal, probed):
+        """Under the mission lock, require independent confirmation before either ledger can move."""
+        from .reconcile import ReconciliationError
+        from .probes import ProbeOutcome, ProbeResult
+        from .approval import canonical
+        lid, capability = pending["lease_id"], pending["capability"]
+        meta = self.authority.lease(lid)["meta"]
+        digest = meta["action_sha256"]
+        if probed:
+            return result
+        verify = self._evidence_verifier
+        if not verify:
+            raise ReconciliationError("independent evidence verification unavailable")
+        binding = (ev["reference"], m.tenant, capability, digest, lid)
+        try:
+            verdict = verify(*binding)
+        except Exception:
+            raise ReconciliationError("independent evidence verification failed") from None
+        if verdict != ("applied" if executed else "not_applied"):
+            raise ReconciliationError("independent evidence does not confirm the requested outcome")
+        if result is None and not ev.get("provider_ref"):
+            return None
+        # A business-key verdict attests only to the outcome. A provider must independently
+        # supply every field that will flow into the world, including provider references.
+        try:
+            read = verify.read_back(*binding)
+            expected = dict(reference=ev["reference"], tenant=m.tenant, capability=capability,
+                            action_sha256=digest, lease_id=lid, kind=ev["kind"])
+            if (not isinstance(read, ProbeResult) or read.outcome is not ProbeOutcome.CONFIRMED_EXECUTED
+                    or not all((read.evidence or {}).get(k) == v for k, v in expected.items())
+                    or not 0 < meta["dispatched_at"] <= read.observed_at <= time.time()
+                    or (ev.get("provider_ref") and read.provider_ref != ev["provider_ref"])
+                    or (meta.get("provider_ref") and read.provider_ref != meta["provider_ref"])
+                    or (result is not None and (not isinstance(result, dict) or not isinstance(read.result, dict)
+                                                or canonical(result) != canonical(read.result)))):
+                raise ValueError
+            if read.provider_ref:
+                ev["provider_ref"] = read.provider_ref
+            return dict(read.result) if result is not None else None
+        except Exception:
+            raise ReconciliationError("independent evidence does not confirm the supplied result") from None
+
     def reconcile_node(self, mission_id: str, node_id: str, *, executed: bool, evidence: dict, actor: str = "", reason: str,
-                       result: "dict | None" = None, resume: bool = True, principal=None) -> Mission:
+                       result: "dict | None" = None, resume: bool = True, principal=None, expected_lease_id: str | None = None,
+                       claim=None) -> Mission:
         """Resolve a node parked in WAITING_RECONCILIATION with evidence, and resume THIS mission.
 
         `executed=False`: the provider shows the effect did not happen. The reservation is released and the node runs again under a
@@ -2024,6 +2085,8 @@ class MissionRuntime:
         current resume authorization: the resolution is recorded and nothing is dispatched (it keeps waiting while another step is
         unresolved); ``grant_resume`` and ``run`` continue it."""
         from .reconcile import ReconciliationConflict, ReconciliationError, validate_evidence  # noqa: PLC0415
+        if type(executed) is not bool:
+            raise ReconciliationError("a definite execution verdict is required")
         ev = validate_evidence(evidence)
         ident = self._operator_identity(mission_id, principal, actor, "reconcile")
         actor = ident.get("approver", "")
@@ -2038,10 +2101,46 @@ class MissionRuntime:
             m = self._missions[mission_id]
             plan = self._plans[mission_id]
             self._require_log_integrity(mission_id, "reconciling a step")        # before the ledger moves
+            from .principal import SYSTEM_PROBE_METHOD
+            pending = next((r for r in self.repo.pending_reconciliation(mission_id) if r["node_id"] == node_id), None)
+            if expected_lease_id is not None and (not pending or pending.get("lease_id") != expected_lease_id):
+                raise ReconciliationConflict("probe no longer matches the pending dispatch")
+            automated = (ident.get("principal") or {}).get("method") == SYSTEM_PROBE_METHOD
+            from .ownership import FencedEventStore
+            lease = claim.mission_lease if claim else None
+            if isinstance(self.store, FencedEventStore):
+                leases = self.store._leases
+                if self.store._strict or leases.is_managed(m.id):
+                    held = leases.held.get(m.id)
+                    if held is None or (lease and lease is not held):
+                        raise ReconciliationConflict("mission ownership changed during reconciliation")
+                    lease = held
+            mission_lease = lease
+            action_digest = None
+            if pending:
+                lid = pending.get("lease_id") or ""
+                meta = (self.authority.lease(lid) or {}).get("meta") or {}
+                digest = meta.get("action_sha256")
+                capability = pending.get("capability")
+                if (not digest or not m.tenant or not capability
+                        or lid != f"{m.id}:{pending['node_id']}:a{pending['attempt']}"
+                        or meta.get("tenant") != m.tenant or meta.get("mission_id") != str(m.id)
+                        or any(meta.get(k) != pending.get(k) for k in ("node_id", "capability", "attempt", "operator"))):
+                    raise ReconciliationError("independent evidence binding does not match this dispatch")
+                if not executed and (result is not None or ev.get("provider_ref") or meta.get("provider_ref")):
+                    raise ReconciliationError("negative verdict contradicts provider evidence")
+                action_digest = digest
+                bound = dict(lease_id=lid, mission_id=str(m.id), node_id=node_id, capability=capability,
+                             tenant=m.tenant, attempt=pending["attempt"], action_sha256=digest)
+                if any(k in evidence and evidence[k] != value for k, value in bound.items()):
+                    raise ReconciliationError("evidence contradicts the pending dispatch")
+                result = self._verify_reconciliation(m, pending, executed, ev, result, reason, principal,
+                                                     bool(automated and expected_lease_id and claim is not None))
             if ":fork:" in node_id and self.forks.owns(mission_id, node_id):
                 # a fork branch is reconciled under the same contract; the fork controller applies it to the branch and resumes the fork
                 return self.forks.reconcile_branch(m, mission_id, node_id, executed=executed, evidence=ev, actor=actor,
-                                                   reason=reason, result=result, resume=resume, ident=ident)
+                                                   reason=reason, result=result, resume=resume, ident=ident, claim=claim,
+                                                   mission_lease=mission_lease, action_digest=action_digest)
             pend = {p["node_id"]: p for p in self.repo.pending_reconciliation(mission_id)}
             rec = pend.get(node_id)
             if rec is None:
@@ -2066,19 +2165,8 @@ class MissionRuntime:
             lease = self.authority.lease(lid) if lid else None
             if lease is None:
                 raise ReconciliationError("the reservation behind this node is not in the authority ledger; resolve it there first")
-            want = "settled" if executed else "released"
-            if lease["state"] in ("dispatched", "unknown"):
-                if not self.authority.reconcile(lid, executed=executed):
-                    lease = self.authority.lease(lid)            # someone else's transition landed between the read and the write
-                    if lease is None or lease["state"] != want:
-                        raise ReconciliationConflict(f"the reservation was resolved the other way ({lease['state'] if lease else 'gone'})")
-            elif lease["state"] != want:
-                raise ReconciliationConflict(f"the reservation is already {lease['state']}; it cannot be reconciled as "
-                                             f"{'executed' if executed else 'not executed'}")
+            self._resolve_dispatch(m, rec, executed, ev, actor, reason, result, claim, mission_lease, action_digest)
             provider_ref = ev.get("provider_ref", "")
-            self.authority.annotate(lid, reconcile_status="resolved_manually", resolved_by=str(actor).strip(),
-                                    resolution_reason=str(reason).strip()[:500], evidence=ev, resolved_at=time.time(),
-                                    manual_outcome="executed" if executed else "not_executed", provider_ref=provider_ref or None)
             if executed and self.repo.node_status(mission_id).get(node_id) != NodeState.DONE:
                 self._complete_from_reconciliation(m, plan, node, ev, str(actor).strip(), result)
             self.store.append("ReconciliationResolved", mission_id, {

@@ -14,6 +14,7 @@ import threading
 import time
 
 import pytest
+from tests._mission_readback import VerifiedProvider
 
 from agentic_os.mission import fork_join
 from tests._principals import authn  # noqa: E402
@@ -77,6 +78,11 @@ class World:
         rt = MissionRuntime(build_registry(), Executor(self.op), store=store, max_concurrency=4,
                             authority=AuthorityGuard(SqliteEnvelopeStore(self.db), SqliteLedger(self.db + ".usage")),
                             authority_key=lambda m: "env")
+        def read_back(reference, tenant, capability, digest, lid):
+            provider_key = rt.authority.lease(lid)["meta"]["idempotency_key"]
+            return "applied" if provider_key in self.op.effects else "not_applied"
+
+        rt._evidence_verifier = VerifiedProvider(read_back, {"charge": "ch_b"})
         rt.forks.poll_s = 0.002
         return rt
 
@@ -385,20 +391,17 @@ def test_a_reservation_settled_elsewhere_while_the_driver_was_down_waits_for_the
     w.op.gates["b"].set()
 
 
-@pytest.mark.parametrize("max_b,final", [(2, "satisfied"), (1, "failed")])
-def test_a_reservation_released_elsewhere_while_the_driver_was_down_is_a_clean_retry_or_a_clean_failure(tmp_path, monkeypatch, max_b, final):
+@pytest.mark.parametrize("max_b", [2, 1])
+def test_ledger_release_alone_never_retries_a_branch(tmp_path, monkeypatch, max_b):
     w = World(tmp_path, monkeypatch)
     rt1, m, t1 = _b_in_flight_then_crash(w, max_b)
-    rt1.authority.reconcile(_b_lease(rt1, m), executed=False)            # provably did not execute
+    rt1.authority.reconcile(_b_lease(rt1, m), executed=False)            # no independent decision in the mission log
     w.op.gates["b"].set()
     rt2 = w.restart(m.id)
     res = rt2.forks.run_fork(m.id, three(max_b=max_b))
-    assert res.status == final
-    if final == "satisfied":
-        assert w.op.sent(key(m.id, "B", 2)) == 1 and w.op.effects[key(m.id, "B", 2)] == 1
-    else:
-        assert w.op.sent(key(m.id, "B", 2)) == 0
-    assert not any(e.type == "ReconciliationRequired" for e in rt2.store.for_mission(m.id))
+    assert res.status == "awaiting_reconciliation"
+    assert w.op.sent(key(m.id, "B", 2)) == 0
+    assert rt2.repo.pending_reconciliation(m.id)[0]["lease_id"] == _b_lease(rt1, m)
 
 
 def test_the_dispatch_backstop_parks_a_branch_whose_reservation_was_already_dispatched(tmp_path, monkeypatch):

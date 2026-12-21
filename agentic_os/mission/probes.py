@@ -139,6 +139,10 @@ class ProbeRegistry:
         if not isinstance(res, ProbeResult):
             return Verdict(ProbeOutcome.INCONCLUSIVE, "the adapter returned no structured result", True, None, q.name)
         out = res.outcome
+        if (out in (ProbeOutcome.CONFIRMED_EXECUTED, ProbeOutcome.CONFIRMED_NOT_EXECUTED)
+                and (type(res.observed_at) not in (int, float) or not dispatched_at <= res.observed_at <= now
+                     or res.observed_at <= 0)):
+            return Verdict(ProbeOutcome.INCONCLUSIVE, "missing or stale provider observation", True, res, q.name)
         if out is ProbeOutcome.CONFIRMED_EXECUTED:
             try:
                 validate_evidence(res.evidence)
@@ -159,7 +163,7 @@ class ProbeRegistry:
                 if not q.visibility_window_s:
                     return Verdict(ProbeOutcome.INCONCLUSIVE, f"{q.name} is eventually consistent with no documented visibility window: "
                                    "an absence cannot yet be trusted", True, res, q.name)
-                if now < dispatched_at + q.visibility_window_s:
+                if res.observed_at < dispatched_at + q.visibility_window_s:
                     return Verdict(ProbeOutcome.INCONCLUSIVE, "inside the provider's visibility window: the effect may not be visible yet",
                                    True, res, q.name)
             return Verdict(out, res.detail or "authoritatively absent", False, res, q.name)

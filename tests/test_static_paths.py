@@ -207,17 +207,22 @@ def test_a_file_the_process_may_not_read_keeps_the_answer_it_always_had(tree, mo
 def test_the_defect_itself_plain_staticfiles_turns_the_operating_systems_refusal_into_a_500(tree, monkeypatch):
     """The negative control: Starlette's own StaticFiles, given what Windows says for ``approval:writes/x`` (WinError 123 is an OSError with EINVAL), is a 500."""
     from fastapi.staticfiles import StaticFiles
-    real_stat = os.stat
+    # Inject at the lookup boundary. Windows path normalization can return
+    # "missing" before os.stat is ever reached on newer runtimes.
+    attempts = []
 
-    def refuse(path, *a, **k):
-        if ":" in os.path.basename(str(path)) or "mission_x" in str(path):
-            raise WinLike(123, errno.EINVAL)
-        return real_stat(path, *a, **k)
-    monkeypatch.setattr(os, "stat", refuse)
+    def refuse(self, path):
+        attempts.append(path)
+        raise WinLike(123, errno.EINVAL)
+
+    monkeypatch.setattr(StaticFiles, "lookup_path", refuse)
     plain = Starlette(routes=[Mount("/", StaticFiles(directory=str(tree[1]), html=True))])
     fixed = app_for(tree[1])
     assert TestClient(plain, raise_server_exceptions=False).get("/approval:writes:mission_x").status_code == 500
+    assert attempts == ["approval:writes:mission_x"]
+    attempts.clear()
     assert TestClient(fixed, raise_server_exceptions=False).get("/approval:writes:mission_x").status_code == 404
+    assert attempts == []
 
 
 def test_the_apps_ui_mount_is_the_safe_static_files_not_starlettes(tree, monkeypatch):
