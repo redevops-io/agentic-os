@@ -1484,8 +1484,9 @@ class ForkJoinController:
             rt.learning.record_capability(node.capability, False)
             # A retry is a NEW idempotency key. After a real call failed, a side-effecting capability might have
             # applied the effect, so it is retried only if the failure explicitly says nothing was applied.
-            safe = (not node.side_effecting) or bool(getattr(exc, "not_applied", False))
-            if not safe and rt.authority is not None and rt._lease_of(m, node.id) is not None:
+            protected = rt._protected_dispatch(m, node)
+            safe = not node.side_effecting or (not protected and bool(getattr(exc, "not_applied", False)))
+            if protected or (not safe and rt.authority is not None and rt._lease_of(m, node.id) is not None):
                 # It may have applied its effect and nothing says it did not: the same contract as a plan node. The reservation
                 # stays counted (UNKNOWN), the branch waits for evidence, and nothing is sent again.
                 rt._lease_failed(m, node.id, ran=True, executed=None)
@@ -1516,12 +1517,18 @@ class ForkJoinController:
             vr = rt.verifier.verify(node, result, world, m)
             rt.evidence.record_verification(m.id, node.id, vr)
             rt.learning.record_verification(node.capability, vr.decision == VerificationDecision.ACCEPT)
+            if not rt._commit_readback(m, node, result):
+                self._park_unknown(m, st, bs, node, attempt, "independent settlement lost during verification")
+                return
             if vr.decision != VerificationDecision.ACCEPT:
                 rt._meter(m, node, "error")
                 rt.learning.record_capability(node.capability, False)
                 self._append_failed(m, st, bs, attempt, f"verification_{vr.decision.value}", ran=True,
                                     receipt=receipt, result=result)
                 return
+        elif not rt._commit_readback(m, node, result):
+            self._park_unknown(m, st, bs, node, attempt, "independent settlement lost before commit")
+            return
         with self._lock:
             self._fenced(m, st.fork_id, "BranchSucceeded", {
                 "fork_id": st.fork_id, "branch_id": bs.branch_id, "node_id": node.id, "attempt": attempt,
@@ -1595,7 +1602,7 @@ class ForkJoinController:
             if fut.exception() is not None:
                 return
             result = fut.result()
-            if not self.rt._confirm_external_write(m, node, result):
+            if not self.rt._confirm_external_write(m, node, result) or not self.rt._commit_readback(m, node, result):
                 self._park_unknown(m, st, bs, node, bs.attempt or 1, "late write lacks independent confirmation")
                 return
             receipt = {"fork_id": st.fork_id, "branch_id": bs.branch_id, "node_id": node.id,

@@ -10,7 +10,7 @@ from tests.test_dispatch_safety import COMMIT, KEY, World, events, one_branch
 
 @pytest.mark.parametrize("fork", [False, True])
 @pytest.mark.parametrize("mode", ["confirmed", "missing", "unreadable", "partial", "swapped", "stale",
-                                  "mismatch", "unsupported", "revoked", "removed"])
+                                  "mismatch", "unsupported", "revoked", "removed", "takeover", "not_applied"])
 def test_probe_backed_write_requires_independent_confirmation(tmp_path, fork, mode):
     w = World(tmp_path)
     rt = w.boot()
@@ -44,6 +44,23 @@ def test_probe_backed_write_requires_independent_confirmation(tmp_path, fork, mo
     rt.probe_refs = ProbeRegistry()
     rt.probe_refs.register(COMMIT, lookup, Qualification("fixture", supports_lookup=mode != "unsupported"),
                            ref_derive=lambda inputs: {"target": "order-7"})
+    if mode == "takeover":
+        verify = rt.verifier.verify
+
+        def supersede(node, *args):
+            if node.capability == COMMIT:
+                lid = w.provider.sent[-1][2]["lease_id"]
+                assert w.guard.reconcile(lid, executed=False)
+            return verify(node, *args)
+
+        rt.verifier.verify = supersede
+    if mode == "not_applied":
+        def fail(cap):
+            if cap == COMMIT:
+                error = TimeoutError("lost reply")
+                error.not_applied = True
+                raise error
+        w.provider.after = fail
     if mode == "removed":
         def detach(cap):
             if cap == COMMIT:
@@ -58,7 +75,7 @@ def test_probe_backed_write_requires_independent_confirmation(tmp_path, fork, mo
     assert w.provider.count(COMMIT) == 1
     lid = next(claims["lease_id"] for cap, _, claims in w.provider.sent if cap == COMMIT)
     lease = w.guard.lease(lid)
-    assert calls == ([] if mode in ("removed", "unsupported") else [{"target": "order-7"}])
+    assert calls == ([] if mode in ("removed", "unsupported", "not_applied") else [{"target": "order-7"}])
     if mode == "confirmed":
         assert status == ("satisfied" if fork else MissionState.SUCCEEDED)
         assert len(succeeded) == 1 and lease["state"] == "settled"
@@ -66,7 +83,8 @@ def test_probe_backed_write_requires_independent_confirmation(tmp_path, fork, mo
         return
     assert status == ("awaiting_reconciliation" if fork else MissionState.WAITING_RECONCILIATION)
     assert not succeeded and not events(rt, m.id, "VerificationFailed")
-    assert lease["state"] == "unknown" and rt.repo.pending_reconciliation(m.id)[0]["lease_id"] == lid
+    assert lease["state"] == ("released" if mode == "takeover" else "unknown")
+    assert rt.repo.pending_reconciliation(m.id)[0]["lease_id"] == lid
     assert not w.provider.count("w.notify")
     if fork:
         rt.forks.run_fork(m.id, one_branch())
@@ -104,3 +122,22 @@ def test_assertion_override_after_restart_requires_original_readback(tmp_path, l
     rt.approve(m.id, pending["node_id"], "accept", principal=authn("alice", tenant="acme", roles=("approver",)))
     assert rt.repo.state(m.id) is (MissionState.WAITING_RECONCILIATION if lost_evidence else MissionState.SUCCEEDED)
     assert w.provider.count(COMMIT) == 1 and w.provider.count("w.notify") == int(not lost_evidence)
+
+
+@pytest.mark.parametrize("fork", [False, True])
+@pytest.mark.parametrize("policy", ["declared", "configured"])
+def test_external_write_without_its_adapter_is_refused_before_send(tmp_path, fork, policy):
+    w = World(tmp_path)
+    rt = w.boot()
+    if policy == "declared":
+        rt.registry.get(COMMIT).isolation_class = "external-provider"
+    else:
+        rt._readback_required = frozenset({COMMIT})
+    m = w.mission(rt)
+    if fork:
+        rt.forks.run_fork(m.id, one_branch())
+        assert not events(rt, m.id, "BranchStarted")
+    else:
+        rt.run(m.id)
+        assert not [e for e in events(rt, m.id, "NodeDispatched") if e["capability"] == COMMIT]
+    assert not w.provider.count(COMMIT)

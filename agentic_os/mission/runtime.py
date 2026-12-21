@@ -377,6 +377,7 @@ class MissionRuntime:
         test_policy: "AuthorityTestPolicy | None" = None,  # non-production only: the explicit, named stand-in for an owner's envelope
         principal_verifier=None,                          # checks the proof on an AuthenticatedPrincipal; default = this process's authentication layer
         evidence_verifier=None,  # gateway business_keys.EvidenceVerifier contract, trusted boot wiring only
+        probe_refs=None, readback_required=(),  # trusted capability names, independent of adapter availability
     ):
         from .profile import ProfileError, assert_authority, is_production  # noqa: PLC0415
         from .grants import refuse_wildcard_opt_in_where_forbidden  # noqa: PLC0415
@@ -391,6 +392,8 @@ class MissionRuntime:
         if authority_key is not None:
             self.authority_key = authority_key
         self._evidence_verifier = evidence_verifier
+        self.probe_refs = probe_refs
+        self._readback_required = frozenset((readback_required,) if isinstance(readback_required, str) else readback_required)
         assert_authority(self.authority, where="MissionRuntime")      # production: no durable guard, no start
         self.registry = registry
         self.executor = executor
@@ -1742,6 +1745,11 @@ class MissionRuntime:
         A reservation taken at the gate is kept unless the action changed since; one that was never dispatched and was priced
         on other values is returned and taken again."""
         from .authority import Decision, Verdict  # noqa: PLC0415
+        if self._requires_external_readback(node) and not (
+                self.authority and self.probe_refs and self.probe_refs.adapters_for(node.capability)):
+            self._lease_failed(m, node.id, ran=False)
+            return "refused", Decision(Verdict.DENY, "readback_unavailable",
+                                       "an external write requires a ledger and independent read-back")
         guard = self.authority
         if guard is None or not node.side_effecting:
             return "ok", None
@@ -1973,8 +1981,7 @@ class MissionRuntime:
             return None
         self._dispatched_leases()[(str(m.id), node.id)] = ent[0]       # which reservation THIS dispatch used (see _superseded)
         ref = self._effect_ref(node.capability, inputs)
-        probes = getattr(self, "probe_refs", None)
-        required = bool(probes and probes.adapters_for(node.capability))
+        required = self._requires_external_readback(node)
         self.authority.annotate(ent[0], dispatched_at=time.time(), execution_id=getattr(node, "idempotency_key", "") or None,
                                 idempotency_key=getattr(node, "idempotency_key", "") or None, effect_ref=ref or None,
                                 **({"readback_required": True} if required else {}))
@@ -1986,14 +1993,69 @@ class MissionRuntime:
         reg = getattr(self, "probe_refs", None)
         return reg.effect_ref(capability, inputs) if reg is not None else {}
 
+    def _requires_external_readback(self, node):
+        if not node.side_effecting:
+            return False
+        if (node.capability in self._readback_required
+                or (self.probe_refs and self.probe_refs.adapters_for(node.capability))):
+            return True
+        spec = self.registry.get(node.capability) if callable(getattr(self.registry, "get", None)) else None
+        if getattr(spec, "isolation_class", "") not in ("external-provider", "social-provider"):
+            return False
+        # Only the co-located governed MCP bridge performs its own pinned,
+        # journal-backed independent verification. A remote name is insufficient.
+        from .operator_sdk import LocalOperatorClient
+        client = getattr(self.executor, "client", None)
+        if isinstance(client, LocalOperatorClient) and self._secure_executor_for is None:
+            op = client._ops.get(node.operator)
+            handler = getattr(op, "_handlers", {}).get(node.capability)
+            if getattr(handler, "__module__", "") == "agentic_os.governed_mcp.operator":
+                return False
+        return True
+
+    def _protected_dispatch(self, m, node):
+        ent = self._lease_of(m, node.id)
+        meta = (self.authority.lease(ent[0]) or {}).get("meta", {}) if ent else {}
+        return meta.get("readback_required") or self._requires_external_readback(node)
+
+    def _commit_readback(self, m, node, result):
+        """Win settlement before publishing a verified result. A concurrent resolver can already own it."""
+        if not self._protected_dispatch(m, node):
+            return True
+        from .approval import canonical
+        from .authority import provider_ref_of
+        from .ownership import FencedEventStore
+        ent = self._lease_of(m, node.id)
+        if not ent:
+            return False
+        lid = ent[0]
+        lease = self.authority.lease(lid) or {}
+        meta = lease.get("meta", {})
+        if (lease.get("state") != "dispatched" or not meta.get("readback_evidence")
+                or meta.get("readback_sha256") != _hashlib.sha256(canonical(result)).hexdigest()):
+            return False
+        held = None
+        if isinstance(self.store, FencedEventStore):
+            leases = self.store._leases
+            if self.store._strict or leases.is_managed(m.id):
+                held = leases.held.get(m.id)
+                if held is None:
+                    return False
+        ref = provider_ref_of(result)
+        digest = _hashlib.sha256(canonical(dict(lease_id=lid, executed=True, result=result,
+                                                provider_ref=ref))).hexdigest()
+        return self.authority.resolve_dispatch(
+            (lid, str(m.id), node.id, node.capability, m.tenant), True,
+            dict(resolution_digest=digest, provider_ref=ref, action_sha256=meta["action_sha256"],
+                 settled_at=time.time()), mission_lease=held)
+
     def _held_readback_valid(self, m, node, attempt, check):
         from .approval import canonical
         lid = f"{m.id}:{node.id}:a{attempt}"
         lease = (self.authority.lease(lid) or {}) if self.authority else {}
         meta = lease.get("meta") or {}
         if not (check.get("readback_required") or meta.get("readback_required")):
-            probes = getattr(self, "probe_refs", None)
-            return not (probes and probes.adapters_for(node.capability))
+            return not self._requires_external_readback(node)
         return (lease.get("state") in ("dispatched", "settled") and meta.get("tenant") == m.tenant
                 and meta.get("capability") == node.capability and bool(meta.get("readback_evidence"))
                 and meta.get("readback_sha256") == _hashlib.sha256(canonical(check["result"])).hexdigest())
@@ -2013,7 +2075,7 @@ class MissionRuntime:
             lease = self.authority.lease(ent[0]) if ent else None
             meta = (lease or {}).get("meta") or {}
             if not adapters and not meta.get("readback_required"):
-                return True
+                return not self._requires_external_readback(node)
             if not (adapters and ent and lease and m.tenant and meta.get("action_sha256")
                     and meta.get("readback_required") and proves_execution(result)):
                 return False
@@ -2516,8 +2578,9 @@ class MissionRuntime:
         stale = self._superseded(m, node, e)
         if stale is not None:
             return self._park_stale(m, node, "failure", f"{type(e).__name__}: {str(e)[:200]}", stale)
-        self._lease_failed(m, node.id, ran=True, executed=False if getattr(e, "not_applied", False) else None)
-        if self._unknown_lease(m, node, e):
+        protected = self._protected_dispatch(m, node)
+        self._lease_failed(m, node.id, ran=True, executed=False if not protected and getattr(e, "not_applied", False) else None)
+        if protected or self._unknown_lease(m, node, e):
             # The call may have been sent, so this is neither a failure nor safe to repeat. Park the mission; do not compensate
             # earlier steps or declare failure on a guess. `reconcile_node` decides, with evidence, and resumes this mission.
             self._meter(m, node, "error")
@@ -2592,6 +2655,9 @@ class MissionRuntime:
             vr = self.verifier.verify(node, result, world, m)
             self.evidence.record_verification(m.id, node.id, vr)
             self.learning.record_verification(node.capability, vr.decision == VerificationDecision.ACCEPT)
+            if not reviewed and not self._commit_readback(m, node, result):
+                self._park_for_reconciliation(m, node, "independent settlement lost during verification")
+                return False
             if vr.decision != VerificationDecision.ACCEPT:
                 # The operator's own refusal (its error code and one-line summary, both short strings) is recorded with the failed verification,
                 # so a reader of the log or the cockpit sees WHY (`plan_digest_mismatch`), not only that the outcome check failed.
@@ -2614,6 +2680,9 @@ class MissionRuntime:
                 else:                                              # ESCALATE → a human decides
                     self._park_verification(m, node, vr)
                 return False
+        elif not reviewed and not self._commit_readback(m, node, result):
+            self._park_for_reconciliation(m, node, "independent settlement lost before commit")
+            return False
         node.status = NodeState.DONE
         if node.produces:
             world.observe(node.produces, result, source=node.operator, confidence=1.0)
