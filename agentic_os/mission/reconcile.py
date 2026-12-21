@@ -48,7 +48,10 @@ def validate_evidence(evidence) -> dict:
     if not isinstance(evidence, dict):
         raise ReconciliationError("evidence is required: say what you checked and where (kind and reference)")
     kind = str(evidence.get("kind", "")).strip().lower()
-    ref = str(evidence.get("reference", "")).strip()
+    ref = evidence.get("reference")
+    if not isinstance(ref, str):
+        raise ReconciliationError("evidence.reference must be text")
+    ref = ref.strip()
     if kind not in EVIDENCE_KINDS:
         raise ReconciliationError(f"evidence.kind must be one of {list(EVIDENCE_KINDS)}")
     if len(ref) < 4:

@@ -701,3 +701,25 @@ def test_an_invalidated_approval_no_longer_satisfies_an_escalation(tmp_path):
     rt.store.append("ApprovalInvalidated", m.id, {"node_id": node.id, "reason": "policy_tightened"})
     refused = rt._execution_refusal(m, node, {"_mission": m.id})
     assert refused is not None and refused.rule == "tier_over_grant"
+
+
+def test_crash_between_ledger_release_and_annotation(tmp_path):
+    w = World(tmp_path)
+    rt = w.boot()
+    m = w.mission(rt)
+    die_after_effect(w)
+    with pytest.raises(Crash):
+        rt.run(m.id)
+    lease_id = f"{m.id}:{node_of(rt, m.id).id}:a1"
+    assert w.guard.lease(lease_id)["state"] == "dispatched"
+    assert w.guard.reconcile(lease_id, executed=False)
+    rt2 = w.restart(m.id)
+    pend = assert_parked_and_not_resent(w, rt2, m.id)                        # nothing in the mission log says it did not happen
+    assert pend["lease_id"] == lease_id
+
+
+@pytest.mark.parametrize("ref", [None, {}, True, 12345])
+def test_invalid_evidence_reference(ref):
+    from agentic_os.mission.reconcile import ReconciliationError, validate_evidence
+    with pytest.raises(ReconciliationError):
+        validate_evidence({"kind": "provider_record", "reference": ref})

@@ -383,7 +383,13 @@ class ReconciliationSupervisor:
             return
         try:
             with (lease_ctx or _Null()):
-                self.rt.reconcile_node(mid, job["node_id"], executed=executed, evidence=ev, principal=self._system_principal(v.adapter),
+                current = self.jobs.get(jid)
+                if (not current or current["state"] != "pending" or current["claimed_by"] != self.owner
+                        or current["claim_token"] != token or current["claim_until"] <= self.clock()):
+                    rep.skipped.append(jid)
+                    return
+                self.rt.reconcile_node(mid, job["node_id"], executed=executed, evidence=ev,
+                                       expected_lease_id=jid, principal=self._system_principal(v.adapter),
                                        reason=("the provider lookup confirmed the effect" if executed else
                                                "the provider authoritatively confirmed the effect did not happen"),
                                        result=r.result if executed else None, resume=True)

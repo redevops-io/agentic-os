@@ -1818,10 +1818,7 @@ class MissionRuntime:
     def _resume_dispatched(self, m: Mission, plan: ExecutionPlan, world: WorldState, node, unresolved: dict) -> str:
         """Decide what happens to a side-effecting node that was dispatched and has no recorded outcome. Nothing here sends it.
 
-          "run"       the ledger shows the attempt did not execute (released): the normal path may dispatch a new one. A release
-                      made by a ledger-level probe pass alone, with nothing recorded in the mission log, is not enough: a person
-                      reconciles it (the log is what a restarted runtime and its readers go by).
-                      Also the answer when no guard is configured, which keeps no ledger to ask (docs/SECURITY_MODEL.md).
+          A ledger release alone cannot clear a dispatch. ReconciliationResolved closes it in the log.
           "waiting"   its result is held for a person to accept or reject
           "resolved"  an outcome was recorded from what the log holds, or the node was parked for reconciliation"""
         attempt = unresolved["attempt"]
@@ -1842,11 +1839,10 @@ class MissionRuntime:
                 self._finish(m, plan, world, node, check["result"])
                 return "resolved"
         if self.authority is None:
-            return "run"
+            self._refuse_redispatch(m, plan, node)
+            return "resolved"
         lease_id = f"{m.id}:{node.id}:a{attempt}"
         lease = self.authority.lease(lease_id)
-        if lease is not None and lease["state"] == "released" and (lease.get("meta") or {}).get("reconcile_status") != "released_by_probe":
-            return "run"
         if lease is None:                                          # the log shows a dispatch that holds no reservation
             key = (self._authority_key(m) if m.tenant else "") or str(m.id)
             action = self._action_for(m, node, world, None)
@@ -2010,7 +2006,7 @@ class MissionRuntime:
         return False
 
     def reconcile_node(self, mission_id: str, node_id: str, *, executed: bool, evidence: dict, actor: str = "", reason: str,
-                       result: "dict | None" = None, resume: bool = True, principal=None) -> Mission:
+                       result: "dict | None" = None, resume: bool = True, principal=None, expected_lease_id: str | None = None) -> Mission:
         """Resolve a node parked in WAITING_RECONCILIATION with evidence, and resume THIS mission.
 
         `executed=False`: the provider shows the effect did not happen. The reservation is released and the node runs again under a
@@ -2024,6 +2020,8 @@ class MissionRuntime:
         current resume authorization: the resolution is recorded and nothing is dispatched (it keeps waiting while another step is
         unresolved); ``grant_resume`` and ``run`` continue it."""
         from .reconcile import ReconciliationConflict, ReconciliationError, validate_evidence  # noqa: PLC0415
+        if type(executed) is not bool:
+            raise ReconciliationError("a definite execution verdict is required")
         ev = validate_evidence(evidence)
         ident = self._operator_identity(mission_id, principal, actor, "reconcile")
         actor = ident.get("approver", "")
@@ -2038,6 +2036,10 @@ class MissionRuntime:
             m = self._missions[mission_id]
             plan = self._plans[mission_id]
             self._require_log_integrity(mission_id, "reconciling a step")        # before the ledger moves
+            if expected_lease_id is not None:
+                pending = self.repo.pending_reconciliation(mission_id)
+                if not any(r["node_id"] == node_id and r.get("lease_id") == expected_lease_id for r in pending):
+                    raise ReconciliationConflict("probe no longer matches the pending dispatch")
             if ":fork:" in node_id and self.forks.owns(mission_id, node_id):
                 # a fork branch is reconciled under the same contract; the fork controller applies it to the branch and resumes the fork
                 return self.forks.reconcile_branch(m, mission_id, node_id, executed=executed, evidence=ev, actor=actor,

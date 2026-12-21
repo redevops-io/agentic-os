@@ -619,3 +619,26 @@ def test_events_for_sentinel_are_emitted_for_probes_retries_and_escalation(tmp_p
     assert kinds.count("RECONCILE_PROBED") == 5 and kinds.count("RECONCILE_RETRY_SCHEDULED") == 4 and kinds.count("UNKNOWN_OUTCOME") == 1
     esc = next(e for e in seen if e["type"] == "UNKNOWN_OUTCOME")
     assert esc["escalation"] == "exhausted" and esc["capability"] == "op.second" and esc["job_id"] == x.lease()
+
+
+def test_expired_handler_cannot_apply_success(tmp_path, monkeypatch):
+    def late(ctx):
+        x.clock.advance(10000)
+        return executed()(ctx)
+
+    x = build(tmp_path, monkeypatch, mode="crash_after_effect", probes=[("op.*", late, Q_STRICT)])
+    assert tick(x, 31).skipped == [x.lease()]
+    assert x.rt.repo.pending_reconciliation(x.mid)
+    assert not events(x.rt, x.mid, "ReconciliationResolved")
+
+
+def test_probe_cannot_resolve_another_attempt(tmp_path, monkeypatch):
+    from agentic_os.mission.reconcile import ReconciliationConflict
+
+    x = build(tmp_path, monkeypatch)
+    rec = x.rt.repo.pending_reconciliation(x.mid)[0]
+    with pytest.raises(ReconciliationConflict):
+        x.rt.reconcile_node(x.mid, rec["node_id"], executed=False, expected_lease_id="another-attempt",
+                            principal=x.sup._system_principal("ledgerco"), evidence=EV, reason="provider lookup")
+    assert x.rt.repo.pending_reconciliation(x.mid) == [rec]
+    assert second_calls(x) == 0
