@@ -498,6 +498,7 @@ def test_an_unknown_outcome_holds_the_loop_and_the_same_mission_finishes_after_r
     assert len(loop.state(lid).iterations) == 1 and L.provider.effects["b"] == 1 and d.replans == []
     assert L.provider.calls.count("b") == 1
     # evidence arrives: the SAME mission resumes (it does not resend b), and the loop finishes on it
+    rt._evidence_verifier = lambda *args: "applied" if L.provider.effects.get("b") else "unknown"
     nb = rt.repo.pending_reconciliation(mid)[0]["node_id"]
     with L.leases.acquire(mid, owner="ops-console"):                        # a managed mission is only written by its lease holder
         rt.reconcile_node(mid, nb, executed=True, evidence=EVIDENCE, principal=authn("ops@acme"), reason="charge is in the dashboard", result={"charge": "ch_b"})

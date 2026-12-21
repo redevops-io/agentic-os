@@ -2007,6 +2007,25 @@ class MissionRuntime:
                     return True
         return False
 
+    def _verify_reconciliation(self, m, pending, executed, ev, result, reason, principal, probed):
+        """Under the mission lock, require independent confirmation before either ledger can move."""
+        from .reconcile import ReconciliationError
+        if probed:
+            return result
+        verify = self._evidence_verifier
+        lid = pending.get("lease_id") or ""
+        meta = (self.authority.lease(lid) or {}).get("meta") or {}
+        digest = meta.get("action_sha256")
+        if not (verify and lid and digest and m.tenant and pending.get("capability")):
+            raise ReconciliationError("independent evidence verification unavailable")
+        try:
+            verdict = verify(ev["reference"], m.tenant, pending["capability"], digest, lid)
+        except Exception:
+            raise ReconciliationError("independent evidence verification failed") from None
+        if verdict != ("applied" if executed else "not_applied"):
+            raise ReconciliationError("independent evidence does not confirm the requested outcome")
+        return result
+
     def reconcile_node(self, mission_id: str, node_id: str, *, executed: bool, evidence: dict, actor: str = "", reason: str,
                        result: "dict | None" = None, resume: bool = True, principal=None, expected_lease_id: str | None = None) -> Mission:
         """Resolve a node parked in WAITING_RECONCILIATION with evidence, and resume THIS mission.
@@ -2039,26 +2058,13 @@ class MissionRuntime:
             plan = self._plans[mission_id]
             self._require_log_integrity(mission_id, "reconciling a step")        # before the ledger moves
             from .principal import SYSTEM_PROBE_METHOD
-            from .profile import is_production, packaged
             pending = next((r for r in self.repo.pending_reconciliation(mission_id) if r["node_id"] == node_id), None)
             if expected_lease_id is not None and (not pending or pending.get("lease_id") != expected_lease_id):
                 raise ReconciliationConflict("probe no longer matches the pending dispatch")
             automated = (ident.get("principal") or {}).get("method") == SYSTEM_PROBE_METHOD
-            if pending and not (automated and expected_lease_id):
-                # A reference alone cannot establish the outcome in a deployed runtime.
-                verify = self._evidence_verifier
-                if verify is not None or is_production() or packaged():
-                    lid = pending.get("lease_id") or ""
-                    meta = (self.authority.lease(lid) or {}).get("meta") or {}
-                    digest = meta.get("action_sha256")
-                    if not (verify and lid and digest and m.tenant and pending.get("capability")):
-                        raise ReconciliationError("independent evidence verification unavailable")
-                    try:
-                        verdict = verify(ev["reference"], m.tenant, pending["capability"], digest, lid)
-                    except Exception:
-                        raise ReconciliationError("independent evidence verification failed") from None
-                    if verdict != ("applied" if executed else "not_applied"):
-                        raise ReconciliationError("independent evidence does not confirm the requested outcome")
+            if pending:
+                result = self._verify_reconciliation(m, pending, executed, ev, result, reason, principal,
+                                                     bool(automated and expected_lease_id))
             if ":fork:" in node_id and self.forks.owns(mission_id, node_id):
                 # a fork branch is reconciled under the same contract; the fork controller applies it to the branch and resumes the fork
                 return self.forks.reconcile_branch(m, mission_id, node_id, executed=executed, evidence=ev, actor=actor,

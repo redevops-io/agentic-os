@@ -114,13 +114,16 @@ class World:
                 st.put(AuthorityEnvelope(tenant="acme", principal="o", mission_id="env", issued_at=NOW - 10, expires_at=NOW + 100_000,
                                          grants=(Grant("op.*"),), budget=AutonomyBudget(usd=1000, max_actions=1000)))
 
+    def read_back(self, reference, tenant, capability, digest, lid):
+        return "applied" if self.provider.effects.get(capability.split(".")[-1]) else "not_applied"
+
     def boot(self, mode="ok") -> MissionRuntime:
         kw = {}
         if self.guard_on:
             kw = dict(authority=AuthorityGuard(SqliteEnvelopeStore(self.db), SqliteLedger(self.db + ".usage")),
                       authority_key=lambda m: "env")
         return MissionRuntime(registry(self.idempotency), Executor(InMemoryOperatorClient(handlers(self.provider, mode))),
-                              store=EventStore(self.log), planner=Plan(self.chain, self.deep), **kw)
+                              evidence_verifier=self.read_back, store=EventStore(self.log), planner=Plan(self.chain, self.deep), **kw)
 
     def new_mission(self, rt):
         pol = MissionPolicy(id="p", version="1", rules=(
@@ -505,7 +508,7 @@ def test_in_a_concurrent_wave_the_siblings_results_are_committed_when_one_node_p
     w = World(tmp_path, monkeypatch)
     kw = dict(authority=AuthorityGuard(SqliteEnvelopeStore(w.db), SqliteLedger(w.db + ".usage")), authority_key=lambda m: "env")
     rt = MissionRuntime(registry(), Executor(InMemoryOperatorClient(handlers(w.provider, "error_after_send"))),
-                        store=EventStore(w.log), planner=Plan(), max_concurrency=3, **kw)
+                        evidence_verifier=w.read_back, store=EventStore(w.log), planner=Plan(), max_concurrency=3, **kw)
     m = w.new_mission(rt)
     out = rt.run(m.id)
     assert out.state == MissionState.WAITING_RECONCILIATION

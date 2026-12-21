@@ -103,7 +103,9 @@ class World:
 
     def boot(self):
         extra = {"verifier": self.verifier} if self.verifier is not None else {}
-        rt = MissionRuntime(registry(self.approval, self.commit_usd), Executor(self.provider), store=EventStore(str(self.tmp / "events.jsonl")),
+        rt = MissionRuntime(registry(self.approval, self.commit_usd), Executor(self.provider),
+                            evidence_verifier=lambda ref, tenant, cap, digest, lid: "applied" if self.provider.count(cap) else "not_applied",
+                            store=EventStore(str(self.tmp / "events.jsonl")),
                             planner=Plan(self.shape), authority=self.guard, authority_key=lambda m: KEY,
                             max_concurrency=self.concurrency, **extra)
         rt.forks.poll_s = 0.002
@@ -418,7 +420,7 @@ def test_a_new_plan_revision_is_refused_while_a_step_has_no_recorded_outcome(tmp
     pend = assert_parked_and_not_resent(w, rt2, m.id)
     with pytest.raises(ReplanRefused):                                       # a step waiting for reconciliation counts too
         rt2.re_evaluate(m.id, cause="the evidence changed")
-    reconcile(rt2, m.id, pend["node_id"], False)                              # a person settles it: planning is allowed again
+    reconcile(rt2, m.id, pend["node_id"], True)                               # a person settles it: planning is allowed again
     assert rt2.re_evaluate(m.id, cause="the evidence changed") is not None
 
 
@@ -436,8 +438,10 @@ def test_a_probe_that_released_the_reservation_only_in_the_ledger_does_not_let_t
     rt2 = w.restart(m.id)
     pend = assert_parked_and_not_resent(w, rt2, m.id)                        # nothing in the mission log says it did not happen
     assert pend["lease_id"] == lease_id
-    reconcile(rt2, m.id, pend["node_id"], False)                              # a person confirms: now it is sent once more
-    assert rt2._missions[m.id].state is MissionState.SUCCEEDED and w.provider.count(COMMIT) == 2
+    from agentic_os.mission.reconcile import ReconciliationError
+    with pytest.raises(ReconciliationError, match="independent evidence"):
+        reconcile(rt2, m.id, pend["node_id"], False)
+    assert w.provider.count(COMMIT) == 1 and rt2.repo.pending_reconciliation(m.id)
 
 
 # ── an approved step holds a reservation ───────────────────────────────────────────────────────────────────────────
@@ -585,9 +589,9 @@ def test_a_log_that_dispatched_an_approved_step_without_a_reservation_parks(tmp_
     pend = assert_parked_and_not_resent(w, rt2, m.id)
     lease = w.guard.lease(pend["lease_id"])
     assert lease["state"] == "unknown" and lease["meta"]["idempotency_key"]
-    reconcile(rt2, m.id, node_of(rt2, m.id).id, False)                       # evidence: it did not happen
-    assert rt2._missions[m.id].state is MissionState.SUCCEEDED and w.provider.count(COMMIT) == 2
-    assert lease_of(w, rt2, m.id, attempt=2)["state"] == "settled"
+    reconcile(rt2, m.id, node_of(rt2, m.id).id, True)
+    assert rt2._missions[m.id].state is MissionState.SUCCEEDED and w.provider.count(COMMIT) == 1
+    assert lease_of(w, rt2, m.id, attempt=1)["state"] == "settled"
 
 
 @pytest.mark.parametrize("concurrency", [1, 2])

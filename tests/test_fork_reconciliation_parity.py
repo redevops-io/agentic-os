@@ -77,6 +77,11 @@ class World:
         rt = MissionRuntime(build_registry(), Executor(self.op), store=store, max_concurrency=4,
                             authority=AuthorityGuard(SqliteEnvelopeStore(self.db), SqliteLedger(self.db + ".usage")),
                             authority_key=lambda m: "env")
+        def read_back(reference, tenant, capability, digest, lid):
+            provider_key = rt.authority.lease(lid)["meta"]["idempotency_key"]
+            return "applied" if provider_key in self.op.effects else "not_applied"
+
+        rt._evidence_verifier = read_back
         rt.forks.poll_s = 0.002
         return rt
 
