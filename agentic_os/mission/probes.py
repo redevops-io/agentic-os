@@ -163,7 +163,7 @@ class ProbeRegistry:
                 if not q.visibility_window_s:
                     return Verdict(ProbeOutcome.INCONCLUSIVE, f"{q.name} is eventually consistent with no documented visibility window: "
                                    "an absence cannot yet be trusted", True, res, q.name)
-                if now < dispatched_at + q.visibility_window_s:
+                if res.observed_at < dispatched_at + q.visibility_window_s:
                     return Verdict(ProbeOutcome.INCONCLUSIVE, "inside the provider's visibility window: the effect may not be visible yet",
                                    True, res, q.name)
             return Verdict(out, res.detail or "authoritatively absent", False, res, q.name)

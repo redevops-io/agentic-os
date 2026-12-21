@@ -657,3 +657,19 @@ def test_two_positive_readbacks_with_different_results_stay_unknown(tmp_path, mo
                                              ("op.*", executed(result={"charge": "something else"}), Q_STRICT)])
     assert tick(x, 31).escalated == [x.lease()]
     assert x.rt.repo.pending_reconciliation(x.mid) and not events(x.rt, x.mid, "ReconciliationResolved")
+
+
+def test_observation_made_during_lookup_is_current(tmp_path, monkeypatch):
+    def lookup(ctx):
+        x.clock.advance(1)
+        return executed()(SimpleNamespace(now=x.clock()))
+
+    x = build(tmp_path, monkeypatch, mode="crash_after_effect", probes=[("op.*", lookup, Q_STRICT)])
+    assert tick(x, 31).resolved == [x.lease()]
+    assert second_calls(x) == 0
+
+
+def test_delayed_negative_observed_inside_visibility_window_stays_unknown(tmp_path, monkeypatch):
+    x = build(tmp_path, monkeypatch)
+    answer = absent()(SimpleNamespace(now=101))
+    assert x.reg.judge(Q_EVENTUAL, answer, dispatched_at=100, now=800).outcome is O.INCONCLUSIVE

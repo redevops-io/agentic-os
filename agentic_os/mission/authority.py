@@ -1838,6 +1838,9 @@ class AuthorityGuard:
                 return False
             if "resolution_digest" in row["meta"]:
                 return row["state"] == target and row["meta"]["resolution_digest"] == fields["resolution_digest"]
+            ref = row["meta"].get("provider_ref")
+            if ref and (not executed or fields.get("provider_ref") not in (None, ref)):
+                return False
             if row["state"] != target and not executed:
                 ledger._give_back(row)
             row["meta"].update({k: v for k, v in fields.items() if v is not None})

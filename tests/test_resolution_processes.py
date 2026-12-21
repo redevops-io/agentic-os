@@ -119,3 +119,17 @@ def test_process_death_at_commit_and_restart_duplicate(tmp_path, mode, code):
         assert finish(retry)
         assert ledger.used("account")["actions"] == 0
         assert ledger.lease_get(LID)["meta"]["claim_token"] == (2 if mode == "before" else 1)
+
+
+@pytest.mark.parametrize("executed", [True, False])
+@pytest.mark.parametrize("durable", [True, False])
+def test_reference_arriving_during_verification_is_preserved(tmp_path, executed, durable):
+    guard = AuthorityGuard(MemoryEnvelopeStore(), SqliteLedger(str(tmp_path / "usage")) if durable else None)
+    ledger = guard.ledger
+    ledger.reserve_lease(LID, "account", {"actions": 1}, {}, meta=META)
+    assert ledger.lease_dispatch_once(LID)
+    fields = dict(action_sha256="bound", resolution_digest="answer", provider_ref="other" if executed else None)
+    assert ledger.lease_annotate(LID, provider_ref="confirmed")
+    assert not guard.resolve_dispatch(BINDING, executed, fields)
+    assert ledger.lease_get(LID)["meta"]["provider_ref"] == "confirmed"
+    assert ledger.lease_state(LID) == "dispatched" and ledger.used("account")["actions"] == 1
