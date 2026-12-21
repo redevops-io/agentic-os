@@ -74,3 +74,33 @@ def test_probe_backed_write_requires_independent_confirmation(tmp_path, fork, mo
         assert not rt._world(m.id).get("committed")
         rt.run(m.id)
     assert w.provider.count(COMMIT) == 1
+
+
+@pytest.mark.parametrize("lost_evidence", [False, True])
+def test_assertion_override_after_restart_requires_original_readback(tmp_path, lost_evidence):
+    from tests._principals import authn
+    from tests.test_dispatch_safety import Escalate
+
+    w = World(tmp_path, verifier=Escalate())
+    rt = w.boot()
+    m = w.mission(rt)
+
+    def lookup(ctx):
+        meta = ctx.lease["meta"]
+        evidence = {k: meta[k] for k in ("tenant", "mission_id", "capability", "node_id", "attempt", "action_sha256")}
+        evidence.update(kind="provider_record", reference="record-2", effect_ref=ctx.effect_ref,
+                        lease_id=ctx.lease["lease_id"])
+        return ProbeResult(ProbeOutcome.CONFIRMED_EXECUTED, evidence=evidence, provider_ref="p2",
+                           observed_at=time.time(), result={"ok": True, "executed": True, "provider_ref": "p2"})
+
+    rt.probe_refs = ProbeRegistry()
+    rt.probe_refs.register(COMMIT, lookup, Qualification("fixture"))
+    assert rt.run(m.id).state is MissionState.WAITING_HUMAN
+    lid = w.provider.sent[-1][2]["lease_id"]
+    if lost_evidence:
+        w.guard.annotate(lid, readback_sha256="mismatched")
+    rt = w.restart(m.id)
+    pending = rt.repo.pending_human(m.id)
+    rt.approve(m.id, pending["node_id"], "accept", principal=authn("alice", tenant="acme", roles=("approver",)))
+    assert rt.repo.state(m.id) is (MissionState.WAITING_RECONCILIATION if lost_evidence else MissionState.SUCCEEDED)
+    assert w.provider.count(COMMIT) == 1 and w.provider.count("w.notify") == int(not lost_evidence)
