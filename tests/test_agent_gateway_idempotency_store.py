@@ -238,7 +238,7 @@ def test_gateway_replay_persists_and_reconciles_only_matching_attempts(tmp_path)
     refund(gw, gp)
     (lease,) = gw.unresolved_calls("acme:agent")
     gw.idempotency = SqliteIdempotencyStore(path)
-    assert refund(gw, gp).error == "idempotency_in_progress"
+    assert refund(gw, gp).decision.reason == "authority:outcome_unknown"
     gw.evidence_verifier = VerifiedProvider(lambda *_: "applied", {"id": "obj_1"})
     gw.reconcile_call(lease["lease_id"], executed=True, evidence=EVIDENCE, actor="ops",
                       reason="provider read back", result={"id": "obj_1"})
