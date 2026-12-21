@@ -215,7 +215,12 @@ class TeamJourney(journey.Journey):
         finally:
             os.umask(old)
         self.ctx["env_file"], self.ctx["keys"], self.ctx["tenant"] = env_file, keys, tenant
+        # Projects mounts human workflow and write routes alongside the scoped gateway.
+        # An empty registry selects that deployment mode without issuing any agent token.
+        (team / "agents.json").write_text(json.dumps({"schema": "aos.agent-gateway.agents/v1", "agents": []}),
+                                          encoding="utf-8")
         self.ctx["base_env"] = {
+            "AGENT_GATEWAY_AGENTS_FILE": "/run/team-agents.json",
             "PROJECTS_TENANT": tenant, "AGENTIC_OS_PAYMENT_CORRECTIONS": "1", "AGENTIC_OS_BANK_STATEMENTS_DIR": "/statements",
             "AGENTIC_OS_TENANT_LIMITS": json.dumps({tenant: {"policy_refs": ["app:erpnext", "writes:decide", "egress:financial"]}}),
             "AGENTIC_OS_APPROVER_TOKENS": tenant + "=${TEAM_APPROVER_TOKEN:?}",
@@ -249,7 +254,7 @@ class TeamJourney(journey.Journey):
         s, team = self.ctx["suite"], self.out / "team"
         override = {"services": {"projects": {
             "environment": {**self.ctx["base_env"], "AGENTIC_OS_PEOPLE": json.dumps(people)},
-            "volumes": [f"{team / 'statements'}:/statements:ro"],
+            "volumes": [f"{team / 'statements'}:/statements:ro", f"{team / 'agents.json'}:/run/team-agents.json:ro"],
             **({"image": self.a.projects_image} if self.a.projects_image else {})}}}
         ov = team / "compose.team.yml"
         ov.write_text(json.dumps(override, indent=1) + "\n", encoding="utf-8")   # JSON is YAML; the values are references, never keys
