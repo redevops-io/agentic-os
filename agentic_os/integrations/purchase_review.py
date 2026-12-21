@@ -66,7 +66,7 @@ def _read(client, erp, kind, name, company):
              "record scope or state mismatch")
     _require(len(row["items"]) == 1 and row["currency"] == "USD"
              and row.get("status") not in ("Closed", "On Hold", "Cancelled", "Return")
-             and (kind == "Purchase Order" or row["is_return"] == 0) and not row.get("taxes")
+             and (kind in ("Purchase Order", "Sales Order") or row["is_return"] == 0) and not row.get("taxes")
              and _number(row["total_taxes_and_charges"]) == _number(row["discount_amount"]) == 0)
     return row
 
@@ -137,6 +137,12 @@ def _terms(sheets, sheet_id, drive_id, company, supplier, item, on):
     return version, price, f"{ref}#{digest}"
 
 
+def _validate_endpoint(erp):
+    url = urlsplit(erp.base_url)
+    _require(url.hostname and not url.username and not url.password and not url.query and not url.fragment
+             and (url.scheme == "https" or (url.scheme == "http" and url.hostname == "127.0.0.1")))
+
+
 def review_purchase(erp: ErpnextClient, sheets: GoogleWorkspaceDocsAdapter | MicrosoftWorkbookDocsAdapter | FileResult, *,
                     company: str, invoice: str, sheet_id: str, drive_id: str = "") -> PurchaseReview:
     """Compare the invoice line to linked receipts, PO and posting-date terms.
@@ -145,9 +151,7 @@ def review_purchase(erp: ErpnextClient, sheets: GoogleWorkspaceDocsAdapter | Mic
     only, not cumulative payments or previously billed quantities.
     """
     try:
-        url = urlsplit(erp.base_url)
-        _require(url.hostname and not url.username and not url.password and not url.query and not url.fragment
-                 and (url.scheme == "https" or (url.scheme == "http" and url.hostname == "127.0.0.1")))
+        _validate_endpoint(erp)
         _require(company and re.fullmatch(r"[A-Za-z0-9!_=-]{1,128}", sheet_id))
         with httpx.Client(headers=erp._headers(), timeout=erp.timeout, trust_env=False, follow_redirects=False) as client:
             bill = _read(client, erp, "Purchase Invoice", invoice, company)
@@ -188,3 +192,63 @@ def review_purchase(erp: ErpnextClient, sheets: GoogleWorkspaceDocsAdapter | Mic
         return PurchaseReview(Provenance("erpnext"), reason=str(exc))
     except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError, AttributeError):
         return PurchaseReview(Provenance("erpnext"), reason="unavailable or malformed source")
+
+
+@dataclass(frozen=True)
+class FulfillmentReview(BusinessObject):
+    KIND: ClassVar[str] = "supply.fulfillment_review.v1"
+    status: str = "unknown"
+    reason: str = ""
+    ordered: int | None = None
+    delivered: int | None = None
+    invoiced: int | None = None
+    price_variance_usd_cents: int | None = None
+    actions: tuple[str, ...] = ()
+
+
+def review_fulfillment(erp: ErpnextClient, *, company: str, invoice: str) -> FulfillmentReview:
+    """Check one submitted USD invoice against its delivery note and sales order.
+
+    Measures linked lines only. No stock balance, payment or cumulative fulfillment
+    is inferred. Suggested reviews never authorize a correction.
+    """
+    try:
+        _validate_endpoint(erp)
+        _require(isinstance(company, str) and company.strip())
+        with httpx.Client(headers=erp._headers(), timeout=erp.timeout, trust_env=False, follow_redirects=False) as client:
+            bill = _read(client, erp, "Sales Invoice", invoice, company)
+            item = bill["items"][0]
+            order = _read(client, erp, "Sales Order", item["sales_order"], company)
+            note = _read(client, erp, "Delivery Note", item["delivery_note"], company)
+            so, dn = order["items"][0], note["items"][0]
+            rows = (bill, order, note)
+            _require(bill["customer"] and bill["customer"] == order["customer"] == note["customer"]
+                     and item["so_detail"] == so["name"] == dn["so_detail"]
+                     and dn["against_sales_order"] == order["name"] and item["dn_detail"] == dn["name"]
+                     and all(item[k] == so[k] == dn[k] for k in ("item_code", "uom")), "line identity mismatch")
+            _require(bill["update_stock"] == 0 and so["warehouse"] and dn["warehouse"]
+                     and not dn.get("returned_qty") and not dn.get("rejected_qty"), "unsupported stock movement")
+            _require(date.fromisoformat(order["transaction_date"]) <= date.fromisoformat(note["posting_date"])
+                     <= date.fromisoformat(bill["posting_date"]))
+            ordered, price = _line(order)
+            delivered, dispatch_price = _line(note)
+            invoiced, charged = _line(bill)
+            for row in rows:
+                _require(row == _read(client, erp, row["doctype"], row["name"], company), "source changed")
+        issues = []
+        if so["warehouse"] != dn["warehouse"]:
+            issues.append(("warehouse differs from order", "verify dispatch location"))
+        if delivered > ordered:
+            issues.append(("delivery exceeds order", "review excess dispatch"))
+        if invoiced > delivered:
+            issues.append(("invoice exceeds delivery", "reconcile billed units"))
+        if dispatch_price != price or charged != price:
+            issues.append(("price differs from order", "review pricing before collection"))
+        refs = tuple(f"erpnext:{r['doctype']}:{r['name']}:{r['items'][0]['name']}@{r['modified']}" for r in rows)
+        return FulfillmentReview(Provenance("erpnext", invoice, refs), "exception" if issues else "line_match",
+                                 ", ".join(reason for reason, _ in issues), ordered, delivered, invoiced,
+                                 invoiced * (charged - price), tuple(action for _, action in issues))
+    except _Unsupported as exc:
+        return FulfillmentReview(Provenance("erpnext"), reason=str(exc))
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+        return FulfillmentReview(Provenance("erpnext"), reason="unavailable or malformed source")
