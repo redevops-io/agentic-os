@@ -78,14 +78,25 @@ class MissionRuntimeAdapter:
                   "subject": principal.subject, "actor_kind": principal.actor_kind or principal.principal.kind,
                   "tenant": principal.tenant}
         if envelope is not None:
+            if authority.envelopes.get(envelope.mission_id) != envelope:
+                raise PermissionError("delegation envelope changed")
             origin.update(authority_key=envelope.mission_id, authority_digest=envelope.digest(),
                           parent_digest=envelope.parent_digest)
         return [g for g in grants if g in needed], sorted(c.name for c in caps), origin
 
     def delegate(self, goal: str, *, constraints, principal: GatewayPrincipal,
-                 arguments: dict, request_id="", authorize=None, authority=None, envelope=None) -> MissionDelegation:
-        grants, allowed, origin = self.delegation_scope(principal=principal, arguments=arguments, request_id=request_id,
-                                                       authorize=authorize, authority=authority, envelope=envelope)
+                 arguments: dict, request_id="", authorize=None, authority=None, envelope=None,
+                 expected_scope=None, scope_refused=None) -> MissionDelegation:
+        try:
+            scope = self.delegation_scope(principal=principal, arguments=arguments, request_id=request_id,
+                                          authorize=authorize, authority=authority, envelope=envelope)
+            if expected_scope is not None and scope != expected_scope:
+                raise PermissionError("delegation scope changed before creation")
+        except Exception:
+            if scope_refused is not None:
+                scope_refused()
+            raise
+        grants, allowed, origin = scope
         mission = self.rt.create_mission(goal, constraints=list(constraints or ()),
                                          policy_refs=grants, allowed_capabilities=allowed,
                                          principal=principal.subject, tenant=principal.tenant, gateway_origin=origin,

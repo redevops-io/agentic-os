@@ -323,3 +323,54 @@ def test_bad_scope_does_not_consume_the_only_child_quota():
     assert rt.created == []
     assert call(gw, gp).status is GatewayStatus.OK
     assert call(gw, gp).decision.reason == "authority:child_quota"
+
+
+def test_cached_mission_requires_same_client_and_current_downstream_authority():
+    from dataclasses import replace
+    rt, gw, _, gp = wire(envelope())
+    req = GatewayRequest(gp, "missions.delegate_goal", {"goal": "report"}, idempotency_key="same")
+    original = gw.invoke(req)
+    assert original.status is GatewayStatus.OK
+    for other in (replace(gp, client_id="different"), replace(gp, scopes=("missions.delegate",))):
+        denied = gw.invoke(replace(req, principal=other, request_id="another"))
+        assert not denied.ok and not denied.output and not denied.mission_id
+    before = gw.authorize
+    gw.authorize = lambda actor, permission: permission == "missions.delegate"
+    denied = gw.invoke(replace(req, request_id="revoked"))
+    assert not denied.ok and not denied.output and not denied.mission_id
+    gw.authorize = before
+    retry = gw.invoke(replace(req, request_id="retry"))
+    assert retry.ok and retry.mission_id == original.mission_id and len(rt.created) == 1
+
+
+def test_scope_revoked_after_child_reservation_returns_unused_quota(monkeypatch):
+    rt, gw, _, gp = wire(envelope())
+    reserve = gw.authority.authorize_delegation
+    before = gw.authorize
+
+    def revoke(*args):
+        decision = reserve(*args)
+        gw.authorize = lambda actor, permission: permission == "missions.delegate"
+        return decision
+
+    monkeypatch.setattr(gw.authority, "authorize_delegation", revoke)
+    assert not call(gw, gp).ok and not rt.created
+    assert gw.authority.ledger.used("acme:agent")["children"] == 0
+    monkeypatch.setattr(gw.authority, "authorize_delegation", reserve)
+    gw.authorize = before
+    assert call(gw, gp).ok and len(rt.created) == 1
+
+
+def test_unknown_creation_outcome_never_refunds_child_quota(monkeypatch):
+    rt, gw, _, gp = wire(envelope())
+    create = rt.create_mission
+
+    def lost_reply(*args, **kwargs):
+        create(*args, **kwargs)
+        raise TimeoutError("creation reply lost")
+
+    monkeypatch.setattr(rt, "create_mission", lost_reply)
+    assert not call(gw, gp).ok and len(rt.created) == 1
+    assert gw.authority.ledger.used("acme:agent")["children"] == 1
+    assert call(gw, gp).decision.reason == "authority:child_quota"
+    assert len(rt.created) == 1

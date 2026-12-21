@@ -178,6 +178,11 @@ request ID alongside the effective grants and allowed capabilities. With a guard
 envelope digest and parent digest. Replay and dispatch check the recorded caller, authority key and digest against the current binding. A changed authority requires a new delegation. The adapter accepts only the goal and constraints
 as mission inputs. Gateway idempotency keys stay at the gateway.
 
+Idempotent retries recheck downstream access before reading a cached mission. The key binds the client, token scopes,
+effective grants, capabilities and authority origin. Older fingerprints conflict safely. A scope change detected
+between quota reservation and creation returns the unused child slot. A crash in that window or during creation
+keeps the reservation counted because creation and quota accounting use separate stores.
+
 ## Arguments
 
 Every call is checked against the capability's published input schema, on REST and MCP alike, after the caller's
