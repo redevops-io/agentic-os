@@ -147,3 +147,34 @@ def test_retry_busy_waits_out_a_lock_and_gives_up_at_the_timeout():
     with pytest.raises(sqlite3.OperationalError, match="no such table"):
         sqlite_open.retry_busy(other, 5)
     assert len(calls) == 1                                  # only a busy refusal is retried
+
+
+@pytest.mark.parametrize("kind", ["ledger", "envelopes"])
+def test_interrupted_schema_creation_rolls_back_as_a_unit(tmp_path, monkeypatch, kind):
+    from agentic_os.mission.authority import SqliteEnvelopeStore, SqliteLedger
+
+    path = str(tmp_path / "partial.db")
+    store = SqliteLedger if kind == "ledger" else SqliteEnvelopeStore
+    original = store._conn
+    target = "leases_k_state" if kind == "ledger" else "authority_log_kind_key"
+
+    def fail_during_index_creation(self):
+        connection = original(self)
+        connection.set_authorizer(lambda op, name, *_: sqlite3.SQLITE_DENY
+                                  if op == sqlite3.SQLITE_CREATE_INDEX and name == target else sqlite3.SQLITE_OK)
+        return connection
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(store, "_conn", fail_during_index_creation)
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+            store(path)
+    db = sqlite3.connect(path)
+    try:
+        assert not db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+    finally:
+        db.close()
+    reopened = store(path)
+    if kind == "ledger":
+        assert reopened.identity() == store(path).identity()
+    else:
+        assert reopened.get("absent") is None

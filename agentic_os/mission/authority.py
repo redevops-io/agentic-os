@@ -647,16 +647,17 @@ class SqliteLedger:
     def _create(self) -> None:
         """Make or upgrade the schema. Safe to run again after a busy refusal: every step checks before it changes anything."""
         with self._conn() as c:
+            # One durable commit for the schema and identity. BEGIN stays read-only on
+            # an up-to-date store. A competing migration invalidating this snapshot
+            # rolls the entire attempt back and retry_busy reopens it.
+            c.execute("BEGIN")
             c.execute("CREATE TABLE IF NOT EXISTS usage (k TEXT, name TEXT, v REAL NOT NULL, PRIMARY KEY (k, name))")
             c.execute("CREATE TABLE IF NOT EXISTS hits (k TEXT, name TEXT, ts REAL NOT NULL)")
             c.execute("CREATE INDEX IF NOT EXISTS hits_idx ON hits (k, name, ts)")
             if not self._has_leases(c):
-                c.execute("BEGIN IMMEDIATE")                                  # of several processes starting at once, one makes the ledger
-                if not self._has_leases(c):
-                    c.execute("CREATE TABLE leases (lease_id TEXT PRIMARY KEY, k TEXT NOT NULL, deltas TEXT NOT NULL, "
-                              "state TEXT NOT NULL, rate_name TEXT, rate_ts REAL, updated REAL NOT NULL, meta TEXT, created REAL)")
-                    c.execute("DROP TABLE IF EXISTS ledger")                  # nothing is recorded here: not the ledger an old id stands for
-                c.execute("COMMIT")
+                c.execute("CREATE TABLE leases (lease_id TEXT PRIMARY KEY, k TEXT NOT NULL, deltas TEXT NOT NULL, "
+                          "state TEXT NOT NULL, rate_name TEXT, rate_ts REAL, updated REAL NOT NULL, meta TEXT, created REAL)")
+                c.execute("DROP TABLE IF EXISTS ledger")  # missing leases invalidate any old identity
             cols = {r[1] for r in c.execute("PRAGMA table_info(leases)")}
             for col, typ in (("meta", "TEXT"), ("created", "REAL")):      # databases created before lease records existed
                 if col not in cols:
@@ -1057,6 +1058,9 @@ class SqliteEnvelopeStore:
 
     def _create(self) -> None:
         with self._conn() as c:
+            # Publish all authority tables and their index together. Chain adoption
+            # and verification still run separately after this connection commits.
+            c.execute("BEGIN")
             c.execute("CREATE TABLE IF NOT EXISTS envelopes (mission_id TEXT, version INTEGER, digest TEXT NOT NULL, "
                       "body TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY (mission_id, version))")
             c.execute("CREATE TABLE IF NOT EXISTS epochs (tenant TEXT PRIMARY KEY, epoch INTEGER NOT NULL)")
