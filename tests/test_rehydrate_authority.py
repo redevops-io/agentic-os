@@ -66,11 +66,15 @@ def test_service_restores_in_flight_missions(tmp_path, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from agentic_os.mission.service import mount
+    import json
+    grants = ["billing:write", "support:write", "books:write", "compliance:write"]
+    monkeypatch.setenv("AGENTIC_OS_TENANT_TOKENS", "acme=creator")
+    monkeypatch.setenv("AGENTIC_OS_TENANT_LIMITS", json.dumps({"acme": {"policy_refs": grants}}))
     H = {"Authorization": "Bearer t"}
     a = FastAPI()
     mount(a)
     r = TestClient(a).post("/missions", json={"goal": "onboard", "template": "onboarding",
-                                              "policy_refs": ["billing:write", "support:write", "books:write", "compliance:write"]}, headers=H).json()
+                                              "policy_refs": grants}, headers={"Authorization": "Bearer creator"}).json()
     mid, node = r["id"], r["pending_human"]["node_id"]
     b = FastAPI()
     mount(b)

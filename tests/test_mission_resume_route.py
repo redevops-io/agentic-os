@@ -206,7 +206,7 @@ def test_a_tenant_credential_resumes_its_own_tenant_s_mission_when_it_has_no_app
     api = client(rt)
     r = api.post(f"/missions/{mid}/resume", headers=hdr(ACME))                           # no body: the tenant is the credential's
     assert r.status_code == 200 and r.json()["resume"]["grant"]["principal_id"] == "requester:acme"
-    assert api.post(f"/missions/{mid}/approve", json={"node_id": node}, headers=hdr(ACME)).json()["state"] == "succeeded"
+    assert api.post(f"/missions/{mid}/approve", json={"node_id": node}, headers=hdr(ACME)).status_code == 403
 
 
 # ── who may resume ───────────────────────────────────────────────────────────────────────────────────────────────

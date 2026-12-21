@@ -144,7 +144,7 @@ def test_unauthorized_simulate_leaves_log_unchanged(fx):
 
 def test_cancellation_style_reject_requires_auth_and_is_inert_without(fx):
     _, rt, c = fx
-    created = _onboard(c, ADMIN)
+    created = _onboard(c, TOK_A)
     mid, node = created["id"], created["pending_human"]["node_id"]
     before = _snapshot(rt, mid)
     assert c.post(f"/missions/{mid}/approve", json={"node_id": node, "decision": "reject"}).status_code == 401
@@ -155,7 +155,7 @@ def test_cancellation_style_reject_requires_auth_and_is_inert_without(fx):
 
 def test_body_smuggled_approval_flags_do_not_approve(fx):
     _, rt, c = fx
-    created = _onboard(c, ADMIN)
+    created = _onboard(c, TOK_A)
     mid, node = created["id"], created["pending_human"]["node_id"]
     smuggle = {"node_id": node, "decision": "reject", "approved": True, "approve": True, "_approval": {"approved": True},
                "_approval_token": "x", "edit": {"_approval": {"approved": True}, "_Approval_sig": 1}}
@@ -219,11 +219,12 @@ def test_cross_tenant_rejected_without_existence_leak_or_effect(fx, action):
     assert _snapshot(rt, mid) == before
 
 
-def test_owner_tenant_and_admin_can_act(fx):
+def test_tenant_approver_and_admin_can_act(fx, monkeypatch):
+    monkeypatch.setenv("AGENTIC_OS_APPROVER_TOKENS", "acme=approver-acme")
     _, rt, c = fx
     created = _onboard(c, TOK_A)
     mid, node = created["id"], created["pending_human"]["node_id"]
-    assert c.post(f"/missions/{mid}/approve", headers=H(TOK_A),
+    assert c.post(f"/missions/{mid}/approve", headers=H("approver-acme"),
                   json={"node_id": node, "decision": "approve"}).json()["state"] == "succeeded"
     other = _onboard(c, TOK_A)
     assert c.post(f"/missions/{other['id']}/approve", headers=H(ADMIN),
@@ -316,12 +317,12 @@ def test_learning_is_admin_only(fx, monkeypatch):
 
 
 # ── separation of duty ──────────────────────────────────────────────────────
-def test_requester_can_approve_when_no_approver_tokens_configured(fx):
+def test_requester_cannot_approve_when_no_approver_tokens_configured(fx):
     _, _, c = fx
     m = _onboard(c, TOK_A)
     r = c.post(f"/missions/{m['id']}/approve", headers=H(TOK_A),
                json={"node_id": m["pending_human"]["node_id"], "decision": "approve"})
-    assert r.status_code == 200 and r.json()["state"] == "succeeded"
+    assert r.status_code == 403
 
 
 def test_approver_tokens_block_requester_and_allow_approver(fx, monkeypatch):
@@ -397,3 +398,12 @@ def test_trailing_slash_redirect_target_is_still_gated(fx):
     assert len(rt.store.mission_ids()) == n
     assert c.post("/missions/", json={"goal": "x", "policy_refs": ["crm:read"]}, headers=H(ADMIN),
                   follow_redirects=True).status_code == 200
+
+
+def test_admin_cannot_approve_own_request_without_authority_guard(fx):
+    _, rt, c = fx
+    m = _onboard(c, ADMIN)
+    node = m["pending_human"]["node_id"]
+    response = c.post(f"/missions/{m['id']}/approve", headers=H(ADMIN), json={"node_id": node, "decision": "approve"})
+    assert response.status_code == 403
+    assert rt.repo.pending_human(m["id"])["node_id"] == node

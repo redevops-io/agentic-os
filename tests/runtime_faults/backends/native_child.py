@@ -103,8 +103,8 @@ class Plan:
             IntentStep(outcome="notified", need="notify", inputs_from=[after])])
 
 
-def principal(name, kind, tenant):
-    return default_issuer().issue(Principal(name, kind, (), tenant), method="w0-harness")
+def principal(name, kind, tenant, roles=()):
+    return default_issuer().issue(Principal(name, kind, roles, tenant), method="w0-harness")
 
 
 def build():
@@ -166,7 +166,7 @@ def phase(rt, out):
         out["pending_before"] = (pending or {}).get("capability")
         if pending:
             control.armed = True
-            rt.approve(mission.id, pending["node_id"], "approve", principal=principal("w0-approver", "user", TENANT))
+            rt.approve(mission.id, pending["node_id"], "approve", principal=principal("w0-approver", "user", TENANT, ("approver",)))
     elif name == "reconcile":
         recovered(rt)
         probes = ProbeRegistry()

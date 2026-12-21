@@ -214,6 +214,7 @@ class BranchState:
     result: Any = None
     receipt: dict | None = None
     approval: str | None = None        # capability an unrevoked human approval is bound to
+    approval_grant: dict = field(default_factory=dict)
     parked: bool = False
     reserved: dict = field(default_factory=dict)
     generation: int = 0
@@ -320,8 +321,10 @@ def fold_fork(events: Iterable, fork_id: str) -> ForkState:
                 b.parked = False
             elif t == "ApprovalGranted":
                 b.approval = p.get("capability") or ""
+                b.approval_grant = dict(p)
             elif t == "ApprovalInvalidated":
                 b.approval = None
+                b.approval_grant = {}
             elif t == "ReconciliationRequired":
                 b.awaiting, b.reconcile = True, dict(p)
             elif t == "ReconciliationResolved":
@@ -786,17 +789,13 @@ class ForkJoinController:
             if k in _RESERVED_INPUT_KEYS:
                 continue
             if isinstance(v, dict) and "$from_world" in v:
-                resolved[k] = world.get(v["$from_world"])
+                resolved[k] = copy.deepcopy(world.get(v["$from_world"]))
             else:
                 resolved[k] = copy.deepcopy(v)
         if bs.approval is not None and bs.approval == node.capability:
             marker: dict = {"approved": True}
-            edit = None
-            approver = ""
-            for e in rt.store.for_mission(m.id):
-                if e.type == "ApprovalGranted" and e.payload.get("node_id") == node.id:
-                    edit = e.payload.get("edit")
-                    approver = str(e.payload.get("approver") or "")
+            edit = bs.approval_grant.get("edit")
+            approver = str(bs.approval_grant.get("approver") or "")
             if isinstance(edit, dict):
                 marker.update({k: v for k, v in edit.items() if not is_approval_key(k)})
             resolved["_approval"] = rt._bind_identity(marker, m.id, approver)
@@ -986,8 +985,10 @@ class ForkJoinController:
                 self._append_failed(m, st, bs, attempt, "policy_revoked", ran=False)
                 started = True
                 continue
-            if bs.approval is not None and bs.approval != node.capability:
-                bs.approval = None                    # approval bound to a different capability: void
+            if bs.approval is not None and not self._grant_matches(
+                    m, node, bs, attempt, self._inputs(m, by_id[bs.branch_id], node, bs)):
+                self._invalidate(m, st, bs)
+                regate = True
             if bs.approval is None:
                 decision = rt.context.resolve(ContextIntent(kind=CHECK_POLICY, node=node, world=world,
                                                             mission=m, graph=plan.graph)).value
@@ -1011,7 +1012,7 @@ class ForkJoinController:
                     started = True
                     continue
                 if verdict == "park":
-                    self._park(m, node, decision, st.fork_id, bs.branch_id)
+                    self._park(m, node, decision, st.fork_id, bs.branch_id, attempt)
                     started = True
                     continue
             elif getattr(rt.context.resolve(ContextIntent(kind=CHECK_POLICY, node=node, world=world, mission=m,
@@ -1051,10 +1052,22 @@ class ForkJoinController:
                     self._fence(m, st.fork_id, gen, self._own[(m.id, st.fork_id)])   # no dispatch when stale
                     node.idempotency_key = idem
                     inputs = self._inputs(m, b_spec, node, bs)
+                    if approved and not self._grant_matches(m, node, bs, attempt, inputs):
+                        self._invalidate(m, st, bs)
+                        started = True
+                        continue
                     # every side-effecting branch, an approved one included, holds its reservation before it is recorded started
                     status, res = rt._dispatch_reservation(m, node, inputs, approved, attempt=attempt)
                     if status == "refused":
                         self._refuse_branch(m, st, bs, node, attempt, res, approved)
+                        started = True
+                        continue
+                    # A reservation may block while the grant expires or is revoked.
+                    live = self.state(m.id, st.fork_id).branches[bs.branch_id] if approved else None
+                    if approved and (live.approval_grant != bs.approval_grant
+                                     or not self._grant_matches(m, node, live, attempt, inputs)):
+                        rt._lease_failed(m, node.id, ran=False)
+                        self._invalidate(m, st, bs)
                         started = True
                         continue
                     self._fenced(m, st.fork_id, "BranchStarted", {
@@ -1107,7 +1120,7 @@ class ForkJoinController:
                                                     graph=plan.graph)).value
         decision.required = True
         decision.rules = list(decision.rules) + [ApprovalRule.AUTHORITY.value]
-        self._park(m, node, decision, st.fork_id, bs.branch_id)
+        self._park(m, node, decision, st.fork_id, bs.branch_id, attempt)
 
     # ── unknown outcomes: the same reconciliation contract as a plan node ──
     def _park_unknown(self, m: Mission, st: ForkState, bs: BranchState, node: Node, attempt: int, reason: str,
@@ -1319,21 +1332,43 @@ class ForkJoinController:
             self._tenant_slots[t] = max(0, self._tenant_slots.get(t, 0) - 1)
 
     # ── parking (approvals flow through the mission's approve path) ──
-    def _park(self, m: Mission, node: Node, decision, fork_id: str, branch_id: str) -> None:
+    def _binding(self, m, node, attempt, inputs):
+        return {"attempt": attempt, "approval_scope": self.rt._approval_scope(m, node, attempt),
+                "inputs_sha256": self.rt._review_digest(inputs)}
+
+    def _grant_matches(self, m, node, bs, attempt, inputs):
+        grant = bs.approval_grant
+        return (bs.approval == node.capability and time.time() < grant.get("expires_at", 0)
+                and all(grant.get(k) == v for k, v in self._binding(m, node, attempt, inputs).items()))
+
+    def _invalidate(self, m, st, bs):
+        self.rt.store.append("ApprovalInvalidated", m.id, {"node_id": bs.node_id, "fork_id": st.fork_id,
+                                                           "reason": "approval expired or dispatch changed"})
+        bs.approval = None
+        bs.approval_grant = {}
+
+    def _park(self, m: Mission, node: Node, decision, fork_id: str, branch_id: str, attempt: int) -> None:
         rt = self.rt
         node.status = NodeState.WAITING
         rules = decision.rules if decision else []
         why = f" [{', '.join(rules)}]" if rules else ""
         from .runtime import ceiling_message  # noqa: PLC0415
+        spec = self._specs[(m.id, fork_id)]
+        branch = next(b for b in spec.branches if b.branch_id == branch_id)
+        from .approval import action_summary_of
+        reviewed = self._inputs(m, branch, node, BranchState(branch_id))
+        binding = self._binding(m, node, attempt, reviewed)
         ceiling = self._branch_ceiling(m, fork_id, branch_id, node)
         task = HumanTask(mission_id=m.id, node_id=node.id, assignee=rt._assignee(node),
                          prompt=(f"Held (branch {branch_id} of fork {fork_id}): {ceiling_message(node.capability, ceiling)}{why}"
                                  if ceiling else f"Approve '{node.capability}' ({node.operator}) for branch "
                                                  f"{branch_id} of fork {fork_id}?{why}"),
                          evidence=[f"capability={node.capability}", f"side_effecting={node.side_effecting}",
-                                   f"fork={fork_id}", f"branch={branch_id}"])
+                                   f"fork={fork_id}", f"branch={branch_id}", f"attempt={attempt}",
+                                   f"inputs_sha256={binding['inputs_sha256']}"])
         from .types import to_jsonable  # noqa: PLC0415
         rt.store.append("NodeParked", m.id, {
+            **binding, "action_summary": action_summary_of(reviewed),
             "node_id": node.id, "capability": node.capability, "rules": rules,
             "risk": to_jsonable(decision.risk) if decision else {},
             "approval_packet": decision.packet if decision else {},
@@ -1345,7 +1380,12 @@ class ForkJoinController:
         rt._set_state(m, MissionState.WAITING_HUMAN)
 
     def approve_branch(self, mission_id: str, node_id: str, decision: str = "approve",
-                       edit: dict | None = None, actor: str = "", identity: "dict | None" = None) -> Mission:
+                       edit: dict | None = None, *, principal=None) -> Mission:
+        """Use the same authenticated decision path as a plan node."""
+        return self.rt.approve(mission_id, node_id, decision, edit, principal=principal)
+
+    def _approve_branch(self, mission_id: str, node_id: str, decision: str,
+                        edit: dict | None, *, identity: dict) -> Mission:
         """Called by ``MissionRuntime.approve`` for a branch node id. Only a currently parked branch can be
         approved/rejected (no pre-approval). The approval is bound to the branch's capability."""
         rt = self.rt
@@ -1378,13 +1418,43 @@ class ForkJoinController:
                 from .runtime import CeilingHeld  # noqa: PLC0415
                 raise CeilingHeld(b.capability, ceiling)
         with self._lock:
+            events = list(rt.store.for_mission(mission_id))
+            current = fold_fork(events, st.fork_id)
+            if current.closed or not current.branches[b.branch_id].parked:
+                raise ApprovalError("fork approval is no longer pending")
             if decision == "approve":
+                from .runtime import _approval_ttl_s
+                from .approval import approval_expired
+                parked = next(e for e in reversed(events) if e.type == "NodeParked" and e.payload.get("node_id") == node_id)
+                spec = self._specs.get((mission_id, st.fork_id))
+                if spec is not None and spec.digest() != st.spec_digest:
+                    raise ApprovalError("register the original fork specification before approval")
+                attempt = b.attempt + 1
+                if spec is None:
+                    # A detached approval can cover only the recorded request. Dispatch
+                    # still requires the original spec and rechecks its resolved inputs.
+                    node = self._branch_node(m, st.fork_id, BranchSpec(b.branch_id, b.capability))
+                    binding = {"attempt": attempt, "approval_scope": rt._approval_scope(m, node, attempt),
+                               "inputs_sha256": parked.payload.get("inputs_sha256")}
+                else:
+                    branch = next(x for x in spec.branches if x.branch_id == b.branch_id)
+                    node = self._branch_node(m, st.fork_id, branch)
+                    binding = self._binding(m, node, attempt, self._inputs(m, branch, node, b))
+                now = time.time()
+                if (not binding["inputs_sha256"] or approval_expired(parked.ts, now, _approval_ttl_s())
+                        or any(parked.payload.get(k) != v for k, v in binding.items())):
+                    self._invalidate(m, st, b)
+                    rt.store.append("NodeResumed", mission_id, {"node_id": node_id})
+                    raise ApprovalError("fork approval expired or inputs changed; run the fork to request fresh approval")
+                if edit:
+                    raise ApprovalError("fork approval cannot change the reviewed inputs")
                 rt.store.append("ApprovalGranted", mission_id, {
+                    **binding, "granted_at": now, "expires_at": now + rt.approval_grant_ttl_s,
                     "node_id": node_id, "edit": edit, "capability": b.capability,
-                    "fork_id": st.fork_id, "branch_id": b.branch_id, **(identity or ({"approver": actor} if actor else {}))})
+                    "fork_id": st.fork_id, "branch_id": b.branch_id, **identity})
                 rt.store.append("NodeResumed", mission_id, {"node_id": node_id})
             else:
-                rt.store.append("ApprovalRejected", mission_id, {"node_id": node_id, **(identity or {})})
+                rt.store.append("ApprovalRejected", mission_id, {"node_id": node_id, **identity})
                 rt.store.append("NodeSkipped", mission_id, {"node_id": node_id})
                 self._append_failed(m, st, b, max(b.attempt, 1), "approval_rejected", ran=False)
         spec = self._specs.get((mission_id, st.fork_id))
