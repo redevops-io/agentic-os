@@ -148,6 +148,13 @@ def seed_team_bank(suite, client, tenant, day):
     # Bank Transaction independently of the statement supplied to the approver.
     accounts = client.ok("/api/resource/Account", {"filters": json.dumps([
         ["company", "=", tenant["name"]], ["account_type", "=", "Bank"], ["is_group", "=", 0]])})["data"]
+    if not accounts:
+        parents = client.ok("/api/resource/Account", {"filters": json.dumps([
+            ["company", "=", tenant["name"]], ["account_name", "=", "Bank Accounts"], ["is_group", "=", 1]])})["data"]
+        if len(parents) != 1:
+            raise StepFailed("the synthetic chart has no unique Bank Accounts group")
+        accounts = [post("/api/resource/Account", {"account_name": "Summit Test Checking", "account_type": "Bank",
+                         "parent_account": parents[0]["name"], "company": tenant["name"]}, "data")]
     if len(accounts) != 1:
         raise StepFailed(f"expected one Summit bank ledger, found {len(accounts)}")
     bank = post("/api/resource/Bank", {"bank_name": "Summit Test Bank"}, "data")
