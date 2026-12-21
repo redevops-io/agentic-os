@@ -115,6 +115,47 @@ def compose_pin(repo: Path) -> str:
     return ref if re.fullmatch(r"[a-z0-9./_-]+@sha256:[0-9a-f]{64}", ref) else ""
 
 
+def seed_team_bank(suite, client, tenant, day):
+    """Only the disposable Compose project's own ERP. Do not retry an ambiguous insert."""
+    if (tenant.get("synthetic") is not True or tenant.get("slug") != "summit-roofing"
+            or tenant.get("currency") != "USD" or not suite.project.startswith("isuite-ft-")):
+        raise StepFailed("bank fixture needs the synthetic Summit team suite")
+    cid = subprocess.check_output(["docker", "ps", "-q", "--filter", f"label=com.docker.compose.project={suite.project}",
+                                   "--filter", "label=com.docker.compose.service=erpnext-frontend"],
+                                  env=suite.env, text=True, timeout=15).split()
+    if len(cid) != 1:
+        raise StepFailed("expected one ERP frontend in the test project")
+    mapped = subprocess.check_output(["docker", "port", cid[0], "8080/tcp"], env=suite.env, text=True, timeout=15).strip()
+    if not re.fullmatch(r"127[.]0[.]0[.]1:[0-9]+", mapped) or client.base != "http://" + mapped:
+        raise StepFailed("ERP address does not match the test project")
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args):
+            return None
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+
+    def post(path, body, key):
+        request = urllib.request.Request(client.base + path, data=json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json", **client.headers()})
+        try:
+            with opener.open(request, timeout=30) as reply:
+                return json.load(reply)[key]
+        except urllib.error.HTTPError as err:
+            raise StepFailed(f"fixture {path} returned HTTP {err.code}") from None
+
+    # The seeded Payment Entry is the books side only. Reconciliation also reads
+    # Bank Transaction independently of the statement supplied to the approver.
+    bank = post("/api/resource/Bank", {"bank_name": "Summit Test Bank"}, "data")
+    account = post("/api/resource/Bank%20Account", {"account_name": "Summit Test", "bank": bank["name"],
+                   "is_company_account": 1, "company": tenant["name"]}, "data")
+    row = post("/api/resource/Bank%20Transaction", {"bank_account": account["name"], "date": day, "deposit": 2400,
+               "currency": "USD", "reference_number": "SUITE-PAY-3001", "description": "incoming transfer"}, "data")
+    submitted = post("/api/method/frappe.client.submit", {"doc": row}, "message")
+    if submitted.get("docstatus") != 1 or submitted.get("deposit") != 2400:
+        raise StepFailed("test bank deposit was not submitted")
+
+
 class TeamJourney(journey.Journey):
     def __init__(self, a: argparse.Namespace):  # noqa: D107 - the bookkeeping of journey.Journey, with this gate's steps
         self.a = a
@@ -209,6 +250,7 @@ class TeamJourney(journey.Journey):
         now = time.time()
         day = time.strftime("%Y-%m-%d", time.gmtime(now - 86400 * 5))
         today = time.strftime("%Y-%m-%d", time.gmtime(now))
+        seed_team_bank(s, self.ctx["cores"]["erpnext"], raw["tenant"], day)
         (team / "statements" / tenant / "statement.csv").write_text(
             f"date,amount,reference,description\n{day},2400.00,SUITE-PAY-3001,incoming transfer\n"
             f"{today},17.00,INTEREST-OTHER,interest credit\n", encoding="utf-8")
