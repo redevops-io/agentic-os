@@ -104,7 +104,7 @@ def verify_result(request_digest: str, ref: AgentTaskRef, result: AgentTaskResul
         if seen is ProbeResult.FOUND:
             return VerificationOutcome(VerificationStatus.VERIFIED, "effect independently observed",
                                        request_digest=request_digest, result_task_ref=result.provider_task_ref,
-                                       evidence_refs=result.evidence_refs + result.artifact_refs)
+                                       evidence_refs=result.artifact_refs)
         if seen is ProbeResult.ABSENT:
             return VerificationOutcome(VerificationStatus.REFUTED,
                                        "provider reported an artifact but the independent check found no such effect",

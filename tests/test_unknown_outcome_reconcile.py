@@ -215,7 +215,7 @@ def test_a_lookup_that_times_out_stays_unknown():
     assert t.reconcile(iid)["reconcile_outcome"] == "unknown"
 
 
-def test_a_manual_reconciliation_needs_an_identified_person_when_real_sends_are_possible():
+def test_a_manual_statement_cannot_decide_a_live_effect():
     class Live(CommitThenTimeout):
         def __init__(self):
             super().__init__()
@@ -231,9 +231,12 @@ def test_a_manual_reconciliation_needs_an_identified_person_when_real_sends_are_
     with pytest.raises(TodayError) as e:                     # the anonymous default operator cannot settle it
         t.reconcile(iid, manual="not_delivered")
     assert e.value.status == 403
-    res = t.reconcile(iid, manual="not_delivered", by="approver:acme")
-    assert res["reconcile_outcome"] == "absent"
-    assert any("approver:acme" in h["text"] for h in t._cases[iid].events)
+    for decision in ("delivered", "not_delivered"):
+        for actor in ("any", "approver:acme"):
+            with pytest.raises(TodayError) as exc:
+                t.reconcile(iid, manual=decision, by=actor)
+            assert exc.value.status == 403
+            assert t._cases[iid].phase == "unknown" and t._cases[iid].attempt == 0
 
 
 @pytest.mark.parametrize("field", ["task_id", "provider_task_ref"])
@@ -316,3 +319,57 @@ def test_refuted_artifact_does_not_release_retry():
     t.approve(iid, expected_digest=dg)
     assert t.reconcile(iid)["reconcile_outcome"] == "unknown"
     assert t._cases[iid].attempt == 0
+
+
+@pytest.mark.parametrize("waiting", ["need_input", "need_approval"])
+def test_waiting_task_holds_the_original_attempt(waiting, monkeypatch):
+    from agentic_os.agent_gateway.external import fake_adapter
+    trajectory = fake_adapter._trajectory
+    monkeypatch.setattr(fake_adapter, "_trajectory", lambda outcome: trajectory(waiting))
+    adapter = FakeExternalAgentAdapter()
+    t = _today(adapter)
+    iid, dg = _ids(t)
+    out = t.approve(iid, expected_digest=dg)
+    assert out["receipt"]["status"] == "HELD"
+    assert t._cases[iid].unknown_key == f"{iid}:0" and t._cases[iid].attempt == 0
+    with pytest.raises(TodayError, match="check whether it was delivered"):
+        t.approve(iid, expected_digest=dg)
+    assert len(adapter._tasks) == 1
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_recovery_rejects_an_unrelated_status(live, monkeypatch):
+    from dataclasses import replace
+    adapter = CommitThenTimeout()
+    adapter.simulated = not live
+    t = _today(adapter)
+    iid, dg = _ids(t)
+    t.approve(iid, expected_digest=dg)
+    get = adapter.get_task
+    monkeypatch.setattr(adapter, "get_task", lambda ref: replace(
+        get(ref), task_id=ref.provider_task_ref if live else "unrelated"))
+    assert t.reconcile(iid)["reconcile_outcome"] == "unknown"
+    assert t._cases[iid].attempt == 0
+
+
+@pytest.mark.parametrize("forged", [True, False])
+def test_operator_publishes_only_independently_checked_fields(forged, monkeypatch):
+    from dataclasses import replace
+    from agentic_os.agent_gateway.external.operator import ExternalAgentOperator
+    adapter = FakeExternalAgentAdapter()
+    read = adapter.get_result
+
+    def altered(ref):
+        result = read(ref)
+        return replace(result, normalized_outcome={"amount": 999}, evidence_refs=("injected",),
+                       artifact_refs=("fabricated",) if forged else result.artifact_refs)
+
+    monkeypatch.setattr(adapter, "get_result", altered)
+    op = ExternalAgentOperator(adapter)
+    out = op.operator.invoke("personal_agent.browser_task", {"goal": "check"}, "once")
+    assert out["verified"] is not forged
+    assert "normalized_outcome" not in out["result"] and "evidence_refs" not in out["result"]
+    if forged:
+        assert out["result"] == {} and out["outcome_unknown"]
+    else:
+        assert out["result"]["artifact_refs"] == ["artifact:" + out["receipt"]["external_id"]]

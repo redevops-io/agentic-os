@@ -59,8 +59,7 @@ class ExternalAgentOperator:
         self.manager = TaskManager(self.adapter)
         if self.probe is None and hasattr(self.adapter, "probe"):
             self.probe = self.adapter                                  # type: ignore[assignment]
-        self.require_independent = (getattr(self.adapter, "simulated", False) is not True
-                                    or bool(self.require_independent))
+        self.require_independent = not self.simulated or bool(self.require_independent)
         caps = [self._build_capability(cap, undo) for cap, undo in _OUTBOUND_CAPS]
         self.operator = Operator(self.name, caps)
         kernel_governed(self.operator, "the Agent Gateway's external-agent operator: governed by the gateway's token auth, capability filtering and approvals")
@@ -74,6 +73,19 @@ class ExternalAgentOperator:
             data_classifications=["external_agent"], isolation_class="external-provider")
 
     # ── the governed handler ───────────────────────────────────────────────────────
+    @property
+    def simulated(self) -> bool:
+        from .fake_adapter import FakeExternalAgentAdapter
+        return isinstance(self.adapter, FakeExternalAgentAdapter) and self.adapter.simulated is True
+
+    def _status_matches(self, ref, status) -> bool:
+        if not ref.task_id or not ref.provider_task_ref:
+            return False
+        if status.task_id == ref.task_id:
+            return True
+        # The bundled fixture historically reports its native ID in AgentTaskStatus.
+        return self.simulated and status.task_id == ref.provider_task_ref
+
     def _run(self, cap_name: str, inputs: Dict[str, Any]) -> dict:
         decision_id = str(inputs.pop("decision_id", ""))
         idempotency_key = str(inputs.pop("idempotency_key", "") or CURRENT_IDEMPOTENCY_KEY.get())
@@ -97,7 +109,11 @@ class ExternalAgentOperator:
                 if mt.state in TERMINAL_STATES or mt.state in (
                         TaskState.WAITING_FOR_INPUT, TaskState.WAITING_FOR_APPROVAL):
                     break
-                mt = self.manager.poll(mt.task_id)
+                status = self.adapter.get_task(ref)
+                if not self._status_matches(ref, status):
+                    return self._unknown(request, decision_id, idempotency_key, task_id=mt.task_id,
+                                         reason="status belongs to another task")
+                mt = self.manager._apply(mt, status)
         except _AMBIGUOUS as exc:
             # A timeout / dropped connection after a possible commit is NOT a failure: the effect may exist.
             return self._unknown(request, decision_id, idempotency_key,
@@ -105,6 +121,7 @@ class ExternalAgentOperator:
 
         if mt.state in (TaskState.WAITING_FOR_INPUT, TaskState.WAITING_FOR_APPROVAL):
             return {"task_id": mt.task_id, "state": mt.state.value, "pending": True,
+                    "outcome_unknown": True, "verified": False, "verification": "unknown",
                     "receipt": self._receipt(request, decision_id, status="HELD",
                                              external_id=mt.provider_task_ref,
                                              error=f"awaiting {mt.state.value}").to_dict()}
@@ -114,8 +131,8 @@ class ExternalAgentOperator:
         except _AMBIGUOUS as exc:
             return self._unknown(request, decision_id, idempotency_key, task_id=mt.task_id,
                                  reason=f"outcome unconfirmed ({type(exc).__name__}) — reconcile before retrying")
-        ver = verify_result(digest, ref, result,
-                            probe=self.probe, require_independent=bool(self.require_independent))
+        ver = verify_result(digest, ref, result, probe=self.probe,
+                            require_independent=not self.simulated or bool(self.require_independent))
 
         if mt.state != result.state or (self.require_independent and result.state is not TaskState.SUCCEEDED):
             return self._unknown(request, decision_id, idempotency_key, task_id=mt.task_id,
@@ -136,13 +153,18 @@ class ExternalAgentOperator:
             status, error = "HELD", f"unverified ({ver.status.value}): {ver.reason}"
 
         receipt = self._receipt(request, decision_id, status=status,
-                                external_id=result.provider_task_ref, error=error)
+                                external_id=ref.provider_task_ref, error=error)
         out = {"task_id": mt.task_id, "state": mt.state.value,
                "verification": ver.status.value, "verified": ver.is_success,
-               "result": result.canonical(), "receipt": receipt.to_dict()}
+               "result": {}, "receipt": receipt.to_dict()}
+        # The oracle covers the effect and the checked artifacts. It does not attest
+        # arbitrary provider output or auxiliary evidence references.
+        if ver.is_success:
+            out["result"] = {"task_id": ref.task_id, "provider_task_ref": ref.provider_task_ref,
+                             "state": mt.state.value, "artifact_refs": list(result.artifact_refs)}
         # a provider that CLAIMED success but could not be independently confirmed may still have acted:
         # the caller must reconcile before it retries (a fresh idempotency key could double-send)
-        if status == "HELD" and result.state is TaskState.SUCCEEDED:
+        if status == "HELD":
             out["outcome_unknown"] = True
         return out
 
@@ -223,6 +245,8 @@ class ExternalAgentOperator:
         try:
             for _ in range(_MAX_DRIVE_STEPS):              # a found-but-unfinished task: read its status forward
                 status = self.adapter.get_task(ref)
+                if not self._status_matches(ref, status):
+                    return {"outcome": "unknown", "reason": "status belongs to another task"}
                 if status.state in TERMINAL_STATES or status.state in (
                         TaskState.WAITING_FOR_INPUT, TaskState.WAITING_FOR_APPROVAL):
                     break

@@ -293,7 +293,7 @@ class Today:
         self._lock = threading.RLock()
         self._bridge = ExternalApprovalBridge()
         self._operator = ExternalAgentOperator(adapter or FakeExternalAgentAdapter())
-        self.simulated = bool(getattr(self._operator.adapter, "simulated", False))   # nothing real can have been sent
+        self.simulated = self._operator.simulated
         self._cases: Dict[str, _Case] = {}
         self._reminders: Dict[str, _Reminder] = {}
         self._intake: Any = None
@@ -599,13 +599,15 @@ class Today:
             receipt = out.get("receipt", {})
             c.receipt, c.verification = receipt, out.get("verification", "")
             status = receipt.get("status", "")
-            if out.get("outcome_unknown"):
+            confirmed = status == "SUCCEEDED" and out.get("verified") is True and c.verification == "verified"
+            if (out.get("outcome_unknown") or out.get("pending")
+                    or not (confirmed or (self.simulated and status == "FAILED"))):
                 # may have gone out: keep the SAME idempotency key (attempt unchanged) and require reconcile
                 c.phase, c.unknown_key, c.unknown_digest = "unknown", req.idempotency_key, digest
                 c.failure = ("Not confirmed — it may have been sent. Check delivery before trying again, "
                              "so the same message is not sent twice.")
                 self._log(c, "unknown", c.failure)
-            elif status == "SUCCEEDED":
+            elif confirmed:
                 c.phase, c.sent_digest = "sent", digest
                 c.follow_up_at = now + c.follow_up_s
                 self._log(c, "sent", "Sent through the governed path")
@@ -624,8 +626,8 @@ class Today:
         """Settle an approved send whose outcome is unconfirmed, from a read, before anything can be retried.
 
         Without ``manual`` the provider is asked (lookup by idempotency key + independent probe): found → sent,
-        absent → failed (a retry is then safe and gets a fresh key), no answer → still unknown. ``manual`` is a
-        person's own statement ("delivered" | "not_delivered"), recorded with who said it."""
+        absent → failed (a retry is then safe and gets a fresh key), no answer → still unknown. Only the bundled
+        simulation accepts manual statements ("delivered" | "not_delivered")."""
         with self._lock:
             c = self._case(item_id)
             if c.phase != "unknown":
@@ -634,9 +636,9 @@ class Today:
             if manual is not None:
                 if manual not in ("delivered", "not_delivered"):
                     raise TodayError(422, "bad_manual", "manual must be 'delivered' or 'not_delivered'")
-                if not by or by == "user:operator" and not self.simulated:
-                    raise TodayError(403, "manual_reconcile_needs_an_identified_approver",
-                                     "a manual reconciliation must be recorded by an identified, authorised person")
+                if not (self.simulated and self._operator.simulated) or not isinstance(by, str) or not by.strip():
+                    raise TodayError(403, "manual_reconciliation_unavailable",
+                                     "manual reconciliation is available only for simulated sends")
                 outcome = "found" if manual == "delivered" else "absent"
                 why, verification = f"{by} confirmed manually: {manual.replace('_', ' ')}", "unverified"
             else:
