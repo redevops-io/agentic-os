@@ -98,7 +98,7 @@ class Control:
 
 def install(control: Control, run_dir: str) -> None:
     from agentic_os._platform import files
-    from agentic_os.mission.authority import SqliteLedger
+    from agentic_os.mission.authority import AuthorityGuard, SqliteLedger
     from agentic_os.mission.reconcile_jobs import ReconcileJobs
     from agentic_os.mission.store import EventStore
 
@@ -143,6 +143,18 @@ def install(control: Control, run_dir: str) -> None:
         out = settle(self, lease_id, actual)
         control.point("ledger.settle:after", capability)
         return out
+
+    resolve = AuthorityGuard.resolve_dispatch
+
+    def resolve_dispatch(self, binding, executed, fields, **kwargs):
+        capability = lease_capability(self.ledger, binding[0])
+        control.point("ledger.reconcile:before", capability)
+        won = resolve(self, binding, executed, fields, **kwargs)
+        if won:
+            control.point("ledger.reconcile:after", capability)
+        return won
+
+    AuthorityGuard.resolve_dispatch = resolve_dispatch
 
     reconcile = SqliteLedger.lease_reconcile
 
