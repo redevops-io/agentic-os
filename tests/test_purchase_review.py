@@ -250,3 +250,82 @@ def test_disposable_erpnext_against_csv(tmp_path):
     source, digest = csv_schedule(tmp_path)
     check_amendment(review_purchase(erp, source, company=ORG, invoice=invoice, sheet_id=digest),
                     "csv:Rates#" + digest)
+
+
+@pytest.fixture
+def sales(docs):
+    for key, kind in zip(("PO", "PR", "PI"), ("Sales Order", "Delivery Note", "Sales Invoice")):
+        docs[key].update(doctype=kind, customer="Fixture Buyer", update_stock=0,
+                         status={"PO": "To Deliver and Bill", "PR": "To Bill", "PI": "Unpaid"}[key])
+        docs[key]["items"][0].update(returned_qty=0, warehouse="Main", sales_order="PO", against_sales_order="PO",
+                                     so_detail="PO1", delivery_note="PR", dn_detail="PR1")
+    return docs
+
+
+def fulfillment(monkeypatch, sales, mutate=None):
+    from agentic_os.integrations.purchase_review import review_fulfillment
+
+    calls = []
+
+    def send(self, request, **kwargs):
+        assert request.method == "GET"
+        key = request.url.path.split("/")[-1]
+        calls.append(key)
+        if mutate and len(calls) == 4:
+            mutate()
+        assert request.url.path == f"/api/resource/{sales[key]['doctype']}/{key}"
+        return httpx.Response(200, json={"data": sales[key]})
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    return review_fulfillment(ErpnextClient("https://erp.invalid", "fixture", "fixture"), company=ORG, invoice="PI")
+
+
+@pytest.mark.parametrize("state", ["To Bill", "Partially Billed"])
+def test_partial_delivery(monkeypatch, sales, state):
+    sales["PR"]["status"] = state
+    review = fulfillment(monkeypatch, sales)
+    assert review.status == "line_match"
+    assert (review.ordered, review.delivered, review.invoiced) == (10, 8, 6)
+    assert not review.actions and review.price_variance_usd_cents == 0
+
+
+def test_fulfillment_exceptions(monkeypatch, sales):
+    sales["PR"]["items"][0].update(warehouse="Other", qty=11, amount=132, net_amount=132)
+    sales["PI"]["items"][0].update(rate=13, net_rate=13, qty=12, amount=156, net_amount=156)
+    review = fulfillment(monkeypatch, sales)
+    assert review.status == "exception" and review.price_variance_usd_cents == 1200
+    assert len(review.actions) == 4
+
+
+@pytest.mark.parametrize("key,field,value", [
+    ("PO", "company", "other"), ("PR", "customer", "other"), ("PI", "update_stock", 1),
+    ("PR", "status", "Return Issued"), ("PI", "status", "Credit Note Issued"),
+    ("PR", "is_return", 1), ("PO", "docstatus", 0), ("PR", "posting_date", "2027-01-01"),
+    ("PR", "so_detail", "wrong"), ("PI", "dn_detail", "wrong"), ("PO", "warehouse", ""),
+    ("PI", "net_amount", 0), ("PR", "returned_qty", 1), ("PO", "returned_qty", 1), ("PR", "returned_qty", None), ("PI", "currency", "EUR"),
+])
+def test_unsupported_fulfillment(monkeypatch, sales, key, field, value):
+    row = sales[key]
+    (row if field in row else row["items"][0])[field] = value
+    review = fulfillment(monkeypatch, sales)
+    assert review.status == "unknown" and not review.actions
+
+
+def test_changed_dispatch(monkeypatch, sales):
+    review = fulfillment(monkeypatch, sales, lambda: sales["PR"].update(modified="changed"))
+    assert review.status == "unknown" and review.reason == "source changed"
+
+
+@pytest.mark.skipif(os.environ.get("NRERP_DISPOSABLE") != "1" or not os.environ.get("NRERP_SALES_INVOICE"),
+                    reason="isolated sales fixture only")
+def test_submitted_partial_sales_invoice():
+    """Six ordered at USD 16, five delivered, four invoiced at USD 17."""
+    from agentic_os.integrations.purchase_review import review_fulfillment
+
+    key, secret, _ = json.loads(Path("/run/synthetic.json").read_text())
+    erp = ErpnextClient("http://127.0.0.1:8000", key, secret)
+    invoice = os.environ["NRERP_SALES_INVOICE"]
+    result = review_fulfillment(erp, company=ORG, invoice=invoice)
+    assert result.status == "exception" and result.reason == "price differs from order"
+    assert (result.ordered, result.delivered, result.invoiced, result.price_variance_usd_cents) == (6, 5, 4, 400)
+    assert review_fulfillment(erp, company="Other", invoice=invoice).status == "unknown"
