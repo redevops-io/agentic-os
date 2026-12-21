@@ -239,7 +239,7 @@ MISSIONS_DELEGATE_GOAL = CapabilityManifest(
     "missions.delegate_goal",
     "Delegate a goal; ReDevOps plans and runs it as a governed mission and returns a mission id. "
     "Side effects inside the mission still require human approval.",
-    CapabilityKind.MISSION, permissions=("missions.delegate",), risk_tier=RiskTier.BOUNDED_WRITE,
+    CapabilityKind.MISSION, permissions=("missions.delegate",), scopes=("missions.delegate",), risk_tier=RiskTier.BOUNDED_WRITE,
     side_effecting=True, approval_policy=ApprovalPolicy.IF_POLICY,
     input_schema={"type": "object", "additionalProperties": False,
                   "properties": {"goal": {"type": "string"},
