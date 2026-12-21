@@ -29,7 +29,7 @@ from .contracts import (
     GatewayDecision, GatewayPrincipal, GatewayRequest, GatewayResult, GatewayStatus, RiskTier)
 from .egress import _RANK as _EGRESS_RANK
 from .idempotency import (
-    CONFLICT, MAX_KEY_CHARS, NEW, REPLAY, IdempotencyStore, InMemoryIdempotencyStore, fingerprint, normalise_key)
+    CONFLICT, MAX_KEY_CHARS, NEW, REPLAY, IdempotencyStore, InMemoryIdempotencyStore, SqliteIdempotencyStore, fingerprint, normalise_key)
 from .principals import is_customer_agent
 from .registry import Authorizer, CapabilityRegistry, HandlerResult, PUBLIC_ERROR_CODES, _default_authorizer, client_safe_error
 
@@ -195,6 +195,7 @@ class AgentGateway:
     delegations: object = None
     #: a `BusinessKeys` (business_keys.py). A capability that declares a business key is refused unless it is set.
     business_keys: object = None
+    evidence_verifier: object = None
     #: reservations of calls that were never sent and could not be given back (a full disk): (lease id, dispatched), tried again before each call
     unsent: list = field(default_factory=list, repr=False)
 
@@ -254,8 +255,10 @@ class AgentGateway:
     def _abandon_claim(self, request: GatewayRequest, track: dict) -> None:
         claim, track["claim"] = track.get("claim"), None
         if claim:
+            if isinstance(self.idempotency, SqliteIdempotencyStore) and track.get("sent") and track.get("durable_write"):
+                return  # no evidence that the write failed before taking effect
             try:
-                self.idempotency.abandon(*claim)
+                self.idempotency.abandon(*claim, **track.get("claim_options", {}))
             except Exception:  # noqa: BLE001 - releasing a claim must never mask the call's own outcome
                 pass
 
@@ -273,7 +276,7 @@ class AgentGateway:
 
     def _settle_lease(self, track: dict, *, ok) -> None:
         lease = track["lease"]
-        if not lease or self.authority is None:
+        if not lease or self.authority is None or track.get("settled"):
             return
         g = self.authority
         if not track["sent"]:
@@ -406,11 +409,14 @@ class AgentGateway:
             from agentic_os.mission.types import automatic_retry_allowed   # noqa: PLC0415
             once = (normalise_key(request.idempotency_key)
                     if request.idempotency_key and manifest.side_effecting and manifest.kind is CapabilityKind.DIRECT else "")
+            operation = track.get("fp") or fingerprint(
+                tenant=gp.tenant, workspace=gp.effective_workspace, subject=gp.subject, authority_key=key,
+                capability=request.capability, arguments=request.arguments)
             adec = self.authority.authorize(key, gp.tenant, Action(
                 capability=request.capability, arguments=dict(request.arguments), risk_tier=int(tier),
                 side_effecting=bool(manifest.side_effecting)), Standing() if ordinary else None,
                 lease_id=request.request_id, **({"once": once, "repeatable": automatic_retry_allowed(manifest.idempotency)} if once else {}),
-                lease_meta={"kind": "gateway", "request_id": request.request_id, "subject": gp.subject,
+                lease_meta={"kind": "gateway", "replay_space": track["claim"][0] if track["claim"] else gp.tenant, "action_sha256": operation, "request_id": request.request_id, "subject": gp.subject,
                             "idempotency_key": request.idempotency_key or "", **({"request_fp": track["fp"]} if track.get("fp") else {}),
                             **agent_meta,
                             **({"effect_ref": self.probe_refs.effect_ref(request.capability, dict(request.arguments))}
@@ -511,6 +517,9 @@ class AgentGateway:
                 from .business_keys import DUPLICATE   # noqa: PLC0415
                 return self._finalize(request, start, self._deny(f"authority:{DUPLICATE}", tier), exposed_reason="permitted")
             track["business_dispatched"] = True
+        if acted and track["claim"] and isinstance(self.idempotency, SqliteIdempotencyStore):
+            self.idempotency.dispatched(*track["claim"], track["lease"] or request.request_id, **track["claim_options"])
+            track["durable_write"] = True
         track["sent"] = True
         try:
             if manifest.kind is CapabilityKind.MISSION:
@@ -566,13 +575,21 @@ class AgentGateway:
         if track["lease"]:
             from agentic_os.mission.authority import provider_ref_of   # noqa: PLC0415
             try:
-                self.authority.annotate(track["lease"], provider_ref=provider_ref_of(hres.output) or None)
+                self.authority.annotate_if(track["lease"], ("dispatched",), ("resolution_digest",),
+                                           provider_ref=provider_ref_of(hres.output) or None)
             except Exception as exc:  # noqa: BLE001 - it ran: a reference that cannot be noted does not make it a failure
                 _log.error("%s: the provider's reference could not be noted: %s", request.request_id, type(exc).__name__)
         if not hres.ok:
             track["not_applied"] = getattr(hres, "not_applied", False) is True      # nothing applied: a business key is returned
             return self._finalize(request, start, self._error(decision, hres.error or "capability failed"),
                                   exposed_reason="permitted", acted=acted)
+
+        # Fence publication against a verified resolution that won while the handler was running.
+        if acted and track["lease"]:
+            if not self.authority.settle_once(track["lease"]):
+                return self._finalize(request, start, self._error(decision, "outcome_unknown"),
+                                      exposed_reason="permitted", acted=acted)
+            track["settled"] = True
 
         # 6. egress policy on the output (last thing before it can leave)
         classes = hres.data_classes or manifest.data_classes
@@ -592,9 +609,9 @@ class AgentGateway:
                 held = GatewayResult(request.request_id, GatewayStatus.PENDING_APPROVAL, decision, output=hres.output, mission_id=mission_id,
                                      evidence_refs=hres.evidence_refs, source_refs=hres.source_refs, data_classes=classes)
                 try:
-                    self.idempotency.complete(*claim, held)
+                    self.idempotency.complete(*claim, held, **track.get("claim_options", {}))
                 except Exception:  # noqa: BLE001 - the effect happened; the held outcome is returned, and the claim released
-                    self.idempotency.abandon(*claim[:3])
+                    self._abandon_claim(request, {**track, "claim": claim})
             return self._finalize(request, start, result, exposed_reason="permitted", acted=acted)
         else:
             output = filtered
@@ -607,9 +624,9 @@ class AgentGateway:
         if track["claim"] and result.ok:
             claim, track["claim"] = track["claim"], None
             try:
-                self.idempotency.complete(*claim, result)
+                self.idempotency.complete(*claim, result, **track.get("claim_options", {}))
             except Exception:  # noqa: BLE001 - the effect happened; a result that cannot be stored is returned, and the claim released
-                self.idempotency.abandon(*claim[:3])
+                self._abandon_claim(request, {**track, "claim": claim})
         return result
 
     def _check_delegation(self, request, start, manifest, authority_key, track):
@@ -670,8 +687,13 @@ class AgentGateway:
         state, prior = self.idempotency.begin(space, key, fp, write=bool(manifest.side_effecting))
         if state == NEW:
             track["claim"] = (space, key, fp)
+            if isinstance(self.idempotency, SqliteIdempotencyStore):
+                track["claim_options"] = {"owner": prior}
             return None
         if state == REPLAY:
+            if prior.status is GatewayStatus.DENIED:
+                return self._finalize(request, start, self._refused("already_executed", manifest.risk_tier),
+                                      exposed_reason="permitted")
             return self._replay(request, start, manifest, prior)
         code = "idempotency_conflict" if state == CONFLICT else "idempotency_in_progress"
         assert code in PUBLIC_ERROR_CODES
@@ -751,23 +773,34 @@ class AgentGateway:
         if lease is None or (lease.get("meta") or {}).get("kind") != "gateway":
             raise ReconciliationError("this is not a gateway call reservation")
         want = "settled" if executed else "released"
-        if lease["state"] in ("dispatched", "unknown"):
-            if not self.authority.reconcile(lease_id, executed=executed):
-                now = self.authority.lease(lease_id)
-                if now is None or now["state"] != want:
-                    raise ReconciliationConflict(f"the reservation was resolved the other way ({now['state'] if now else 'gone'})")
-        elif lease["state"] != want:
+        if lease["state"] not in ("dispatched", "unknown", want):
             raise ReconciliationConflict(f"the reservation is already {lease['state']}")
-        meta = lease.get("meta") or {}
-        self.authority.annotate(lease_id, reconcile_status="resolved_manually", resolved_by=str(actor).strip(), evidence=ev,
-                                resolution_reason=str(reason).strip()[:500], manual_outcome="executed" if executed else "not_executed")
-        if executed and result is not None and meta.get("idempotency_key"):
-            # bound to the fingerprint recorded when the call was authorised; a reservation without one (made by an earlier release) is bound to
-            # nothing a caller can present, so a retry gets a conflict rather than a stranger's result or a second send
-            self.idempotency.seed(str(meta.get("tenant", "")), normalise_key(meta["idempotency_key"]), str(meta.get("request_fp") or "unbound"),
-                                  GatewayResult(meta.get("request_id", ""), GatewayStatus.OK,
-                                                GatewayDecision(allowed=True, reason="reconciled", risk_tier=RiskTier.READ),
-                                                output=dict(result)))
+        from agentic_os.mission.reconcile import verified_result
+        from agentic_os.mission.approval import canonical
+        meta = lease["meta"]
+        verifier = self.evidence_verifier or getattr(self.business_keys, "evidence_verifier", None)
+        result = verified_result(verifier, meta, lease_id, executed, ev, result)
+        digest = hashlib.sha256(canonical(dict(lease_id=lease_id, executed=executed, result=result,
+                                                provider_ref=ev.get("provider_ref")))).hexdigest()
+        fields = dict(reconcile_status="resolved_manually", resolved_by=str(actor).strip(), evidence=ev,
+                      resolution_reason=str(reason).strip()[:500], resolved_at=time.time(),
+                      manual_outcome="executed" if executed else "not_executed",
+                      provider_ref=ev.get("provider_ref") or None, resolution_digest=digest,
+                      action_sha256=meta["action_sha256"])
+        binding = (lease_id, meta.get("mission_id"), meta.get("node_id"), meta["capability"], meta["tenant"])
+        if not self.authority.resolve_dispatch(binding, executed, fields):
+            raise ReconciliationConflict("reservation or verified result changed")
+        if meta.get("idempotency_key"):
+            key = (meta.get("replay_space", meta["tenant"]), normalise_key(meta["idempotency_key"]), meta["request_fp"])
+            replay = (GatewayResult(meta["request_id"], GatewayStatus.OK,
+                                    GatewayDecision(allowed=True, reason="reconciled", risk_tier=RiskTier(meta["tier"])),
+                                    output=result) if executed and result is not None else None)
+            if isinstance(self.idempotency, SqliteIdempotencyStore):
+                if executed and replay is None:
+                    replay = self._refused("already_executed", RiskTier(meta["tier"]))
+                self.idempotency.resolve(*key, lease_id, replay)
+            elif replay is not None:
+                self.idempotency.seed(*key, replay)
         return {"lease_id": lease_id, "state": want}
 
     # ── helpers ──────────────────────────────────────────────────────────────────

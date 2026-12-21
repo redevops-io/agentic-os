@@ -24,6 +24,7 @@ import socket
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
@@ -300,7 +301,11 @@ def fold_fork(events: Iterable, fork_id: str) -> ForkState:
             st.rejected = p.get("reason", "")
             continue
         if t == "ForkDriverClaimed" and p.get("fork_id") == fork_id:
-            st.generation = max(st.generation, int(p.get("generation", 0) or 0))
+            incoming = int(p.get("generation", 0) or 0)
+            if incoming < st.generation or (incoming == st.generation and
+                    (not st.claim or st.claim.get("owner") != p.get("owner"))):
+                continue
+            st.generation = incoming
             st.claim = dict(p)
             continue
         if t == "ForkDriverReleased" and p.get("fork_id") == fork_id:
@@ -488,6 +493,7 @@ class ForkJoinController:
         self._lock = threading.RLock()
         self._specs: dict[tuple, ForkSpec] = {}
         self._driving: set = set()
+        self._publishing = threading.local()
         self._tenant_slots: dict[str, int] = {}
         self._hook: Callable | None = None
         self._gen: dict = {}
@@ -561,7 +567,7 @@ class ForkJoinController:
     # ── driver lease (fencing) ──
     def _claim_live(self, c: dict) -> bool:
         if c.get("owner") in _LIVE_OWNERS:
-            return True
+            return self.clock() < float(c.get("lease_expires_at", 0))
         if c.get("host") == _HOST:
             if c.get("pid") == os.getpid():
                 return False                       # same process, drive loop gone: crashed/aborted driver
@@ -591,7 +597,8 @@ class ForkJoinController:
         if refresh:
             refresh()
         st = self.state(m.id, fid)
-        if st.generation != gen or (st.claim or {}).get("owner") != owner:
+        if (st.generation != gen or (st.claim or {}).get("owner") != owner
+                or not self.clock() < float((st.claim or {}).get("lease_expires_at", 0))):
             raise Superseded(f"fork {fid}: driver {owner} (generation {gen}) was superseded by generation "
                              f"{st.generation}; stopping without dispatching or closing")
         return st
@@ -599,26 +606,67 @@ class ForkJoinController:
     #: test seam: called between the fence check and the append (inside the critical section)
     _between_fence_and_append = None
 
+    @contextmanager
+    def _result_fence(self, m, st, bs, *, late=False):
+        """Serialize ledger changes and event publication against another driver's claim."""
+        fid = st.fork_id
+        with self._lock, _FileLock(self.rt.store):
+            refresh = getattr(self.rt.store, "refresh", None)
+            if refresh:
+                refresh()
+            current = self.state(m.id, fid)
+            branch = current.branches[bs.branch_id]
+            owner = (st.claim or {}).get("owner")
+            # A cancelled callback may outlive release, but never a newer generation.
+            released = late and not current.claim and branch.status == "cancelled"
+            key = (m.id, fid)
+            deadline = float(((st.claim if released else current.claim) or {}).get("lease_expires_at", 0))
+            if (not owner or current.generation != st.generation or bs.generation != st.generation
+                    or (not late and (self._gen.get(key) != st.generation or self._own.get(key) != owner))
+                    or (not released and (current.claim or {}).get("owner") != owner)
+                    or not self.clock() < deadline
+                    or branch.generation != bs.generation or branch.attempt != bs.attempt):
+                raise Superseded(f"fork {fid}: stale result for generation {st.generation}")
+            self._publishing.key = key
+            self._publishing.deadline = deadline
+            try:
+                yield (lambda: self.clock(), deadline)
+            finally:
+                self._publishing.key = None
+                self._publishing.deadline = None
+
     def _fenced(self, m: Mission, fid: str, type_: str, payload: dict):
         """Fence + append ATOMICALLY (same cross-process flock + controller lock a takeover must take), so a
         driver superseded at any instant cannot write one more event after the newer claim. Events from a
         fork nobody is driving here (approvals, idle cancel) are plain appends."""
         key = (m.id, fid)
+        if getattr(self._publishing, "key", None) == key:
+            # _result_fence holds both locks, including for a cancelled, released driver.
+            if not self.clock() < self._publishing.deadline:
+                raise Superseded(f"fork {fid}: expired result")
+            return self.rt.store.append(type_, m.id, payload)
         if key not in self._driving or key not in self._own:
             return self.rt.store.append(type_, m.id, payload)
-        with _FileLock(self.rt.store), self._lock:
+        with self._lock, _FileLock(self.rt.store):
             self._fence(m, fid, self._gen[key], self._own[key])
             if self._between_fence_and_append is not None:
                 self._between_fence_and_append()
             return self.rt.store.append(type_, m.id, payload)
 
-    def _renew(self, m: Mission, fid: str, gen: int, owner: str, state: ForkState) -> None:
-        if state.generation != gen or (state.claim or {}).get("owner") != owner:
-            raise Superseded(f"fork {fid}: cannot renew, superseded by generation {state.generation}")
-        if float(state.claim.get("lease_expires_at", 0)) - self.clock() < LEASE_S / 2:
-            self.rt.store.append("ForkDriverClaimed", m.id, {
-                "fork_id": fid, "generation": gen, "owner": owner, "host": _HOST, "pid": os.getpid(),
-                "lease_expires_at": self.clock() + LEASE_S})
+    def _renew(self, m: Mission, fid: str, gen: int, owner: str, state=None) -> None:
+        with self._lock, _FileLock(self.rt.store):
+            refresh = getattr(self.rt.store, "refresh", None)
+            if refresh:
+                refresh()
+            state = self.state(m.id, fid)
+            now = self.clock()
+            expiry = float((state.claim or {}).get("lease_expires_at", 0))
+            if state.generation != gen or (state.claim or {}).get("owner") != owner or not now < expiry:
+                raise Superseded(f"fork {fid}: expired or superseded generation {gen}")
+            if expiry - now < LEASE_S / 2:
+                self.rt.store.append("ForkDriverClaimed", m.id, {
+                    "fork_id": fid, "generation": gen, "owner": owner, "host": _HOST, "pid": os.getpid(),
+                    "lease_expires_at": now + LEASE_S})
 
     def _release(self, m: Mission, fid: str, gen: int, owner: str) -> None:
         _LIVE_OWNERS.discard(owner)
@@ -839,7 +887,7 @@ class ForkJoinController:
                     self._apply_close(m, st)
                     return ForkResult(st.closed, st)
                 self._fence(m, fid, gen, owner)
-                self._renew(m, fid, gen, owner, self.state(m.id, fid))
+                self._renew(m, fid, gen, owner)
                 self._harvest(m, st, spec, by_id, nodes, futs)
                 st = self.state(m.id, fid)
                 # forced cancellation: mission cancel / deadline
@@ -1134,17 +1182,18 @@ class ForkJoinController:
             return
         ent = rt._lease_of(m, node.id)
         lid = lease_id or (ent[0] if ent else "")
-        if lid and rt.authority is not None:
-            lease = rt.authority.lease(lid)
-            if lease is not None and lease["state"] == "dispatched":
-                rt.authority.unknown(lid)
-                rt.store.append("AuthorityLeaseUnknown", m.id, {"node_id": node.id, "lease_id": lid})
+        # Publish the recovery request before the lease write can block or crash.
         with self._lock:
             self._fenced(m, st.fork_id, "ReconciliationRequired", {
                 "fork_id": st.fork_id, "branch_id": bs.branch_id, "node_id": node.id, "capability": node.capability,
                 "operator": getattr(node, "operator", ""), "lease_id": lid, "attempt": attempt,
                 "idempotency_key": bs.idempotency_key or getattr(node, "idempotency_key", "") or "",
                 "reason": reason[:300], "at": time.time()})
+        if lid and rt.authority is not None:
+            lease = rt.authority.lease(lid)
+            if lease is not None and lease["state"] == "dispatched":
+                rt.authority.unknown(lid)
+                rt.store.append("AuthorityLeaseUnknown", m.id, {"node_id": node.id, "lease_id": lid})
         rt.lifecycle.dispatch(GateReached(mission_id=m.id, node_id=node.id, capability=node.capability))
 
     def _resume_lease(self, m: Mission, st: ForkState, bs: BranchState, node: Node, attempt: int) -> tuple:
@@ -1479,13 +1528,26 @@ class ForkJoinController:
         exc = fut.exception()
         if isinstance(exc, SimulatedCrash):
             raise exc
+        result = None if exc is not None else fut.result()
+        evidence = {}
+        confirmed = exc is None and rt._confirm_external_write(m, node, result, evidence=evidence)
+        approved = bs.approval is not None and bs.approval == node.capability
+        vr = None
+        if confirmed and (approved or not is_staged(result)) and needs_verification(node):
+            vr = rt.verifier.verify(node, result, rt._world(m.id), m)
+        with self._result_fence(m, st, bs) as deadline:
+            self._publish_result(m, st, b_spec, node, bs, attempt, exc, result, confirmed, evidence, approved, vr, deadline)
+
+    def _publish_result(self, m, st, b_spec, node, bs, attempt, exc, result, confirmed, evidence, approved, vr, deadline):
+        rt = self.rt
         if exc is not None:
             rt._meter(m, node, "error")
             rt.learning.record_capability(node.capability, False)
             # A retry is a NEW idempotency key. After a real call failed, a side-effecting capability might have
             # applied the effect, so it is retried only if the failure explicitly says nothing was applied.
-            safe = (not node.side_effecting) or bool(getattr(exc, "not_applied", False))
-            if not safe and rt.authority is not None and rt._lease_of(m, node.id) is not None:
+            protected = rt._protected_dispatch(m, node)
+            safe = not node.side_effecting or (not protected and bool(getattr(exc, "not_applied", False)))
+            if protected or (not safe and rt.authority is not None and rt._lease_of(m, node.id) is not None):
                 # It may have applied its effect and nothing says it did not: the same contract as a plan node. The reservation
                 # stays counted (UNKNOWN), the branch waits for evidence, and nothing is sent again.
                 rt._lease_failed(m, node.id, ran=True, executed=None)
@@ -1495,9 +1557,10 @@ class ForkJoinController:
                                 will_retry=attempt < b_spec.max_attempts and safe,
                                 not_applied=bool(getattr(exc, "not_applied", False)))
             return
-        result = fut.result()
+        if not confirmed:
+            self._park_unknown(m, st, bs, node, attempt, "independent provider read-back did not confirm the write")
+            return
         inputs_hash = _sha({k: v for k, v in b_spec.inputs.items() if not is_approval_key(k)})
-        approved = bs.approval is not None and bs.approval == node.capability
         receipt = {"fork_id": st.fork_id, "branch_id": bs.branch_id, "node_id": node.id,
                    "capability": node.capability, "operator": node.operator, "attempt": attempt,
                    "idempotency_key": bs.idempotency_key, "input_sha256": inputs_hash,
@@ -1508,9 +1571,12 @@ class ForkJoinController:
             self._append_failed(m, st, bs, attempt, "staged_not_executed", ran=True, receipt=receipt,
                                 result=result)
             return
-        if needs_verification(node):
-            world = rt._world(m.id)
-            vr = rt.verifier.verify(node, result, world, m)
+        if not rt._commit_readback(m, node, result, evidence=evidence, fork_deadline=deadline):
+            if not deadline[0]() < deadline[1]:
+                raise Superseded("fork lease expired during settlement")
+            self._park_unknown(m, st, bs, node, attempt, "independent settlement lost during verification")
+            return
+        if vr is not None:
             rt.evidence.record_verification(m.id, node.id, vr)
             rt.learning.record_verification(node.capability, vr.decision == VerificationDecision.ACCEPT)
             if vr.decision != VerificationDecision.ACCEPT:
@@ -1589,18 +1655,28 @@ class ForkJoinController:
     def _late(self, m, st, bs: BranchState, node: Node, fut: _cf.Future) -> None:
         """A cancelled branch's call finished anyway: keep its receipt visible (late), change nothing else."""
         try:
-            if fut.exception() is not None:
+            if fut.cancelled() or fut.exception() is not None:
+                if node.side_effecting and self.rt._protected_dispatch(m, node):
+                    with self._result_fence(m, st, bs, late=True):
+                        self._park_unknown(m, st, bs, node, bs.attempt or 1, "late write outcome unavailable")
                 return
             result = fut.result()
-            receipt = {"fork_id": st.fork_id, "branch_id": bs.branch_id, "node_id": node.id,
-                       "capability": node.capability, "operator": node.operator,
-                       "attempt": bs.attempt or 1, "idempotency_key": bs.idempotency_key,
-                       "result_sha256": _sha(result), "late": True}
-            with self._lock:
-                self.rt.store.append("BranchSucceeded", m.id, {
-                    "fork_id": st.fork_id, "branch_id": bs.branch_id, "node_id": node.id,
-                    "attempt": bs.attempt or 1, "result": result, "receipt": receipt, "late": True})
-            self.rt._lease_settle(m, node.id)
+            evidence = {}
+            confirmed = self.rt._confirm_external_write(m, node, result, evidence=evidence)
+            with self._result_fence(m, st, bs, late=True) as deadline:
+                if not confirmed or not self.rt._commit_readback(m, node, result, evidence=evidence, fork_deadline=deadline):
+                    if deadline[0]() < deadline[1]:
+                        self._park_unknown(m, st, bs, node, bs.attempt or 1, "late write lacks independent confirmation")
+                    return
+                receipt = {"fork_id": st.fork_id, "branch_id": bs.branch_id, "node_id": node.id,
+                           "capability": node.capability, "operator": node.operator,
+                           "attempt": bs.attempt or 1, "idempotency_key": bs.idempotency_key,
+                           "result_sha256": _sha(result), "late": True}
+                with self._lock:
+                    self.rt.store.append("BranchSucceeded", m.id, {
+                        "fork_id": st.fork_id, "branch_id": bs.branch_id, "node_id": node.id,
+                        "attempt": bs.attempt or 1, "result": result, "receipt": receipt, "late": True})
+                self.rt._lease_settle(m, node.id)
         except BaseException:  # noqa: BLE001 - a late callback must never raise (nor kill the worker)
             pass
 

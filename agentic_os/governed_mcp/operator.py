@@ -10,6 +10,8 @@ approval, and the runtime's underscore-prefixed keys (``_approval``, ``_mission`
 """
 from __future__ import annotations
 
+from weakref import WeakKeyDictionary
+from types import FunctionType
 from typing import Any, Callable, FrozenSet, Optional
 
 from agentic_os.agent_gateway.contracts import ApprovalPolicy
@@ -29,6 +31,14 @@ def _strip(inputs: dict) -> dict:
     """The runtime delivers its own keys (``_approval``, ``_mission``, ``_node``, ``_exec_auth``, ...) next to the inputs: every name that starts
     with an underscore is the runtime's, and none of them is forwarded to a server."""
     return {k: v for k, v in inputs.items() if not str(k).startswith("_")}
+
+
+_bridge_handlers = WeakKeyDictionary()
+
+
+def is_bridge_handler(handler, capability_name: str) -> bool:
+    """Only functions made by this factory for this capability own the bridge's read-back."""
+    return type(handler) is FunctionType and _bridge_handlers.get(handler) == capability_name
 
 
 def _handler(bridge: GovernedMcpBridge, server: str, tool: str, decl: ToolDeclaration, uses: FrozenSet[DataUse]) -> Callable[[dict], dict]:
@@ -52,6 +62,7 @@ def _handler(bridge: GovernedMcpBridge, server: str, tool: str, decl: ToolDeclar
         return {done: True, "status": "ok", "executed": bool(decl.side_effecting), "call_id": res.call_id,
                 "result": (res.output or {}).get("content"), "provenance": (res.output or {}).get("provenance"),
                 "receipt": res.receipt.to_dict()}
+    _bridge_handlers[handler] = cap
     return handler
 
 

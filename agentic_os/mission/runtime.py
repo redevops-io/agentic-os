@@ -377,6 +377,7 @@ class MissionRuntime:
         test_policy: "AuthorityTestPolicy | None" = None,  # non-production only: the explicit, named stand-in for an owner's envelope
         principal_verifier=None,                          # checks the proof on an AuthenticatedPrincipal; default = this process's authentication layer
         evidence_verifier=None,  # gateway business_keys.EvidenceVerifier contract, trusted boot wiring only
+        probe_refs=None, readback_required=(),  # trusted capability names, independent of adapter availability
     ):
         from .profile import ProfileError, assert_authority, is_production  # noqa: PLC0415
         from .grants import refuse_wildcard_opt_in_where_forbidden  # noqa: PLC0415
@@ -391,6 +392,8 @@ class MissionRuntime:
         if authority_key is not None:
             self.authority_key = authority_key
         self._evidence_verifier = evidence_verifier
+        self.probe_refs = probe_refs
+        self._readback_required = frozenset((readback_required,) if isinstance(readback_required, str) else readback_required)
         assert_authority(self.authority, where="MissionRuntime")      # production: no durable guard, no start
         self.registry = registry
         self.executor = executor
@@ -1742,6 +1745,11 @@ class MissionRuntime:
         A reservation taken at the gate is kept unless the action changed since; one that was never dispatched and was priced
         on other values is returned and taken again."""
         from .authority import Decision, Verdict  # noqa: PLC0415
+        if self._requires_external_readback(node) and not (
+                self.authority and self.probe_refs and self.probe_refs.adapters_for(node.capability)):
+            self._lease_failed(m, node.id, ran=False)
+            return "refused", Decision(Verdict.DENY, "readback_unavailable",
+                                       "an external write requires a ledger and independent read-back")
         guard = self.authority
         if guard is None or not node.side_effecting:
             return "ok", None
@@ -1900,9 +1908,13 @@ class MissionRuntime:
                                                                         checks=check.get("checks") or []))
                 return "waiting"
             if "result" in check:                                  # a person accepted the result of the call already made
-                self._settle_attempt(m.id, node.id, attempt)
-                self._finish(m, plan, world, node, check["result"])
-                return "resolved"
+                # A human can accept an assertion failure only for the result independently
+                # confirmed before the gate. The adapter may be offline by the time we restart.
+                if self._held_readback_valid(m, node, attempt, check):
+                    self._settle_attempt(m.id, node.id, attempt)
+                    self._finish(m, plan, world, node, check["result"], reviewed=True)
+                    return "resolved"
+                # Missing or inconsistent evidence falls through to normal reconciliation.
         if self.authority is None:
             self._refuse_redispatch(m, plan, node)
             return "resolved"
@@ -1969,8 +1981,10 @@ class MissionRuntime:
             return None
         self._dispatched_leases()[(str(m.id), node.id)] = ent[0]       # which reservation THIS dispatch used (see _superseded)
         ref = self._effect_ref(node.capability, inputs)
+        required = self._requires_external_readback(node)
         self.authority.annotate(ent[0], dispatched_at=time.time(), execution_id=getattr(node, "idempotency_key", "") or None,
-                                idempotency_key=getattr(node, "idempotency_key", "") or None, effect_ref=ref or None)
+                                idempotency_key=getattr(node, "idempotency_key", "") or None, effect_ref=ref or None,
+                                **({"readback_required": True} if required else {}))
         return {"lease_id": ent[0], "tenant": m.tenant, "mission_id": str(m.id), "node_id": node.id,
                 "attempt": ent[3], "envelope_digest": ent[2]}
 
@@ -1978,6 +1992,145 @@ class MissionRuntime:
         """What identifies this effect at the provider, if a probe registry is attached (`self.probe_refs`): recorded in the reservation at dispatch."""
         reg = getattr(self, "probe_refs", None)
         return reg.effect_ref(capability, inputs) if reg is not None else {}
+
+    def _requires_external_readback(self, node):
+        if not node.side_effecting:
+            return False
+        if (node.capability in self._readback_required
+                or (self.probe_refs and self.probe_refs.adapters_for(node.capability))):
+            return True
+        spec = self.registry.get(node.capability) if callable(getattr(self.registry, "get", None)) else None
+        if getattr(spec, "isolation_class", "") not in ("external-provider", "social-provider"):
+            return False
+        # Only the co-located governed MCP bridge performs its own pinned,
+        # journal-backed independent verification. A remote name is insufficient.
+        from .operator_sdk import LocalOperatorClient
+        client = getattr(self.executor, "client", None)
+        if isinstance(client, LocalOperatorClient) and self._secure_executor_for is None:
+            op = client._ops.get(node.operator)
+            handler = getattr(op, "_handlers", {}).get(node.capability)
+            from ..governed_mcp.operator import is_bridge_handler
+            if is_bridge_handler(handler, node.capability):
+                return False
+        return True
+
+    def _protected_dispatch(self, m, node):
+        ent = self._lease_of(m, node.id)
+        meta = (self.authority.lease(ent[0]) or {}).get("meta", {}) if ent else {}
+        return meta.get("readback_required") or self._requires_external_readback(node)
+
+    def _commit_readback(self, m, node, result, *, evidence=None, fork_deadline=None):
+        """Win settlement before publishing a verified result. A concurrent resolver can already own it."""
+        if not evidence and not self._protected_dispatch(m, node):
+            return True
+        from .approval import canonical
+        from .authority import provider_ref_of
+        from .ownership import FencedEventStore
+        ent = self._lease_of(m, node.id)
+        if not ent:
+            return False
+        lid = ent[0]
+        lease = self.authority.lease(lid) or {}
+        meta = lease.get("meta", {})
+        proof = evidence or meta
+        if (lease.get("state") != "dispatched" or not proof.get("readback_evidence")
+                or proof.get("readback_sha256") != _hashlib.sha256(canonical(result)).hexdigest()):
+            return False
+        held = None
+        if isinstance(self.store, FencedEventStore):
+            leases = self.store._leases
+            if self.store._strict or leases.is_managed(m.id):
+                held = leases.held.get(m.id)
+                if held is None:
+                    return False
+        ref = provider_ref_of(result)
+        digest = _hashlib.sha256(canonical(dict(lease_id=lid, executed=True, result=result,
+                                                provider_ref=ref))).hexdigest()
+        return self.authority.resolve_dispatch(
+            (lid, str(m.id), node.id, node.capability, m.tenant), True,
+            dict(resolution_digest=digest, provider_ref=ref, action_sha256=meta["action_sha256"],
+                 settled_at=time.time(), **(evidence or {})), mission_lease=held, fork_deadline=fork_deadline)
+
+    def _held_readback_valid(self, m, node, attempt, check):
+        from .approval import canonical
+        lid = f"{m.id}:{node.id}:a{attempt}"
+        lease = (self.authority.lease(lid) or {}) if self.authority else {}
+        meta = lease.get("meta") or {}
+        if not (check.get("readback_required") or meta.get("readback_required")):
+            return not self._requires_external_readback(node)
+        from .authority import provider_ref_of
+        digest = _hashlib.sha256(canonical(dict(lease_id=lid, executed=True, result=check["result"],
+                                                provider_ref=provider_ref_of(check["result"])))).hexdigest()
+        return (lease.get("state") == "settled" and meta.get("resolution_digest") == digest
+                and meta.get("tenant") == m.tenant
+                and meta.get("capability") == node.capability and bool(meta.get("readback_evidence"))
+                and meta.get("readback_sha256") == _hashlib.sha256(canonical(check["result"])).hexdigest())
+
+    def _confirm_external_write(self, m, node, result, *, evidence=None) -> bool:
+        """Only a qualified, bound lookup can confirm a probe-backed write. No negative here authorizes retry."""
+        if not node.side_effecting:
+            return True
+        from .approval import canonical
+        from .authority import Action, Verdict, provider_ref_of
+        from .probes import ProbeContext, ProbeOutcome
+        from .verify import proves_execution
+        try:
+            registry = getattr(self, "probe_refs", None)
+            adapters = registry.adapters_for(node.capability) if registry else []
+            ent = self._lease_of(m, node.id)
+            lease = self.authority.lease(ent[0]) if ent else None
+            meta = (lease or {}).get("meta") or {}
+            if not adapters and not meta.get("readback_required"):
+                return not self._requires_external_readback(node)
+            if not (adapters and ent and lease and m.tenant and meta.get("action_sha256")
+                    and meta.get("readback_required") and proves_execution(result)):
+                return False
+            lid, _, envelope_digest, attempt = ent
+            ref = meta.get("effect_ref") or {}
+            dispatched = meta["dispatched_at"]
+            expected = dict(mission_id=str(m.id), tenant=m.tenant, node_id=node.id, capability=node.capability,
+                            attempt=attempt, action_sha256=meta["action_sha256"])
+            if (lease["state"] != "dispatched" or lid != f"{m.id}:{node.id}:a{attempt}"
+                    or any(meta.get(k) != v for k, v in expected.items())
+                    or not 0 < dispatched <= time.time() or not (ref or meta.get("idempotency_key"))):
+                return False
+            expected.update(lease_id=lid, effect_ref=ref)
+
+            def authorized():
+                if self._grant_refusal(m, node) is not None:
+                    return False
+                decision = self.authority.check(self._authority_key(m), m.tenant, Action(
+                    capability=node.capability, arguments=dict(ref), risk_tier=1, side_effecting=True))
+                return decision.verdict is Verdict.ALLOW and decision.envelope_digest == envelope_digest
+
+            evidence_refs = []
+            for qualification, probe in adapters:
+                if not qualification.supports_lookup or not authorized():
+                    return False
+                ctx = ProbeContext(copy.deepcopy(lease), 1, time.time(), dispatched, dict(ref))
+                read = probe(ctx)
+                verdict = registry.judge(qualification, read, dispatched_at=dispatched, now=time.time())
+                if verdict.outcome is not ProbeOutcome.CONFIRMED_EXECUTED:
+                    return False
+                observation = read.evidence or {}
+                if (any(k not in observation or canonical(observation[k]) != canonical(v) for k, v in expected.items())
+                        or not isinstance(read.result, dict) or canonical(read.result) != canonical(result)
+                        or not read.provider_ref or read.provider_ref != provider_ref_of(result)
+                        or observation.get("provider_ref", read.provider_ref) != read.provider_ref):
+                    return False
+                evidence_refs.append(observation["reference"])
+            if not authorized():
+                return False
+            fields = dict(readback_evidence=evidence_refs,
+                          readback_sha256=_hashlib.sha256(canonical(result)).hexdigest())
+            if evidence is not None:
+                # Fork drivers defer all ledger changes until their generation is fenced.
+                evidence.update(fields)
+                return True
+            return self.authority.annotate_if(lid, ("dispatched",), ("resolution_digest",), **fields)
+        except Exception:
+            # A missing adapter, unavailable ledger or malformed observation cannot establish an outcome.
+            return False
 
     def _lease_note(self, m: Mission, node_id: str, result: Any) -> None:
         """Keep the provider's reference on the reservation as soon as it is known: evidence for reconciliation if the outcome
@@ -2092,45 +2245,12 @@ class MissionRuntime:
 
     def _verify_reconciliation(self, m, pending, executed, ev, result, reason, principal, probed):
         """Under the mission lock, require independent confirmation before either ledger can move."""
-        from .reconcile import ReconciliationError
-        from .probes import ProbeOutcome, ProbeResult
-        from .approval import canonical
-        lid, capability = pending["lease_id"], pending["capability"]
-        meta = self.authority.lease(lid)["meta"]
-        digest = meta["action_sha256"]
+        from .reconcile import verified_result
         if probed:
             return result
-        verify = self._evidence_verifier
-        if not verify:
-            raise ReconciliationError("independent evidence verification unavailable")
-        binding = (ev["reference"], m.tenant, capability, digest, lid)
-        try:
-            verdict = verify(*binding)
-        except Exception:
-            raise ReconciliationError("independent evidence verification failed") from None
-        if verdict != ("applied" if executed else "not_applied"):
-            raise ReconciliationError("independent evidence does not confirm the requested outcome")
-        if result is None and not ev.get("provider_ref"):
-            return None
-        # A business-key verdict attests only to the outcome. A provider must independently
-        # supply every field that will flow into the world, including provider references.
-        try:
-            read = verify.read_back(*binding)
-            expected = dict(reference=ev["reference"], tenant=m.tenant, capability=capability,
-                            action_sha256=digest, lease_id=lid, kind=ev["kind"])
-            if (not isinstance(read, ProbeResult) or read.outcome is not ProbeOutcome.CONFIRMED_EXECUTED
-                    or not all((read.evidence or {}).get(k) == v for k, v in expected.items())
-                    or not 0 < meta["dispatched_at"] <= read.observed_at <= time.time()
-                    or (ev.get("provider_ref") and read.provider_ref != ev["provider_ref"])
-                    or (meta.get("provider_ref") and read.provider_ref != meta["provider_ref"])
-                    or (result is not None and (not isinstance(result, dict) or not isinstance(read.result, dict)
-                                                or canonical(result) != canonical(read.result)))):
-                raise ValueError
-            if read.provider_ref:
-                ev["provider_ref"] = read.provider_ref
-            return dict(read.result) if result is not None else None
-        except Exception:
-            raise ReconciliationError("independent evidence does not confirm the supplied result") from None
+        lid = pending["lease_id"]
+        meta = self.authority.lease(lid)["meta"]
+        return verified_result(self._evidence_verifier, meta, lid, executed, ev, result)
 
     def reconcile_node(self, mission_id: str, node_id: str, *, executed: bool, evidence: dict, actor: str = "", reason: str,
                        result: "dict | None" = None, resume: bool = True, principal=None, expected_lease_id: str | None = None,
@@ -2470,8 +2590,9 @@ class MissionRuntime:
         stale = self._superseded(m, node, e)
         if stale is not None:
             return self._park_stale(m, node, "failure", f"{type(e).__name__}: {str(e)[:200]}", stale)
-        self._lease_failed(m, node.id, ran=True, executed=False if getattr(e, "not_applied", False) else None)
-        if self._unknown_lease(m, node, e):
+        protected = self._protected_dispatch(m, node)
+        self._lease_failed(m, node.id, ran=True, executed=False if not protected and getattr(e, "not_applied", False) else None)
+        if protected or self._unknown_lease(m, node, e):
             # The call may have been sent, so this is neither a failure nor safe to repeat. Park the mission; do not compensate
             # earlier steps or declare failure on a guess. `reconcile_node` decides, with evidence, and resumes this mission.
             self._meter(m, node, "error")
@@ -2486,7 +2607,7 @@ class MissionRuntime:
         self._fail(m, plan, reason=f"{node.capability}: {e}")
         return False
 
-    def _finish(self, m: Mission, plan: ExecutionPlan, world: WorldState, node, result) -> bool:
+    def _finish(self, m: Mission, plan: ExecutionPlan, world: WorldState, node, result, *, reviewed=False) -> bool:
         """Apply a successful operator result: verify before it becomes authoritative, commit to world
         state, emit the success event. This mutates shared world/learning state, so the concurrent path
         calls it SERIALLY in deterministic node order after the parallel operator invocations have joined
@@ -2496,6 +2617,10 @@ class MissionRuntime:
         stale = self._superseded(m, node)
         if stale is not None:
             return self._park_stale(m, node, "result", f"a result arrived after the step was taken over: {str(result)[:200]}", stale)
+        if not reviewed and not self._confirm_external_write(m, node, result):
+            self._lease_failed(m, node.id, ran=True, executed=None)
+            self._park_for_reconciliation(m, node, "independent provider read-back did not confirm the write")
+            return False
         node.result = result
         # A capability that ran WITHOUT a runtime approval and answered "staged / awaiting approval" did NOT
         # execute: it must not be committed as a success (the hole where an ungated node's
@@ -2542,15 +2667,21 @@ class MissionRuntime:
             vr = self.verifier.verify(node, result, world, m)
             self.evidence.record_verification(m.id, node.id, vr)
             self.learning.record_verification(node.capability, vr.decision == VerificationDecision.ACCEPT)
+            if not reviewed and not self._commit_readback(m, node, result):
+                self._park_for_reconciliation(m, node, "independent settlement lost during verification")
+                return False
             if vr.decision != VerificationDecision.ACCEPT:
                 # The operator's own refusal (its error code and one-line summary, both short strings) is recorded with the failed verification,
                 # so a reader of the log or the cockpit sees WHY (`plan_digest_mismatch`), not only that the outcome check failed.
                 why = {k: str(result.get(k))[:300] for k in ("error", "summary") if isinstance(result, dict) and result.get(k)}
                 # A side effect held for a person keeps its result, so accepting it commits what the one call returned.
                 keep = node.side_effecting and vr.decision != VerificationDecision.REJECT
+                ent = self._lease_of(m, node.id) if keep else None
+                readback = ent and self.authority.lease(ent[0])["meta"].get("readback_required")
                 self.store.append("VerificationFailed", m.id,
                                   {"node_id": node.id, "capability": node.capability,
                                    "decision": vr.decision.value, "checks": vr.checks, **({"operator": why} if why else {}),
+                                   **({"readback_required": True} if readback else {}),
                                    **({"result": result} if keep else {})})
                 self._lease_settle(m, node.id, result)              # it executed: counters now hold the confirmed consumption
                 if vr.decision == VerificationDecision.REJECT:      # malformed / lost permission
@@ -2561,6 +2692,9 @@ class MissionRuntime:
                 else:                                              # ESCALATE → a human decides
                     self._park_verification(m, node, vr)
                 return False
+        elif not reviewed and not self._commit_readback(m, node, result):
+            self._park_for_reconciliation(m, node, "independent settlement lost before commit")
+            return False
         node.status = NodeState.DONE
         if node.produces:
             world.observe(node.produces, result, source=node.operator, confidence=1.0)
