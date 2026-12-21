@@ -457,6 +457,9 @@ class MissionRuntime:
         # unexpired are honoured - a historical approval receipt is evidence, never authority.
         self.approval_grant_ttl_s = float(86400.0 if approval_grant_ttl_s is None and approval_ttl_s is None
                                           else (approval_grant_ttl_s if approval_grant_ttl_s is not None else approval_ttl_s))
+        import math
+        if not math.isfinite(self.approval_grant_ttl_s) or self.approval_grant_ttl_s <= 0:
+            raise ValueError("approval_grant_ttl_s must be finite and positive")
         self.approval_ttl_s = self.approval_grant_ttl_s     # deprecated alias (read-only by convention)
         self.resume_grant_ttl_s = float(resume_grant_ttl_s)
         self.service_resume = service_resume
@@ -572,35 +575,65 @@ class MissionRuntime:
         from .approval import canonical
         return hashlib.sha256(canonical(strip_approval_keys(dict(inputs or {})))).hexdigest()
 
+    @staticmethod
+    def _review_digest(inputs):
+        from .approval import canonical
+        return _hashlib.sha256(canonical({k: v for k, v in inputs.items() if k not in ("_approval", "_node")})).hexdigest()
+
+    @staticmethod
+    def _edit_digest(edit):
+        from .approval import canonical
+        return _hashlib.sha256(canonical({"edit": edit})).hexdigest()
+
+    @staticmethod
+    def _approval_scope(m, node, attempt):
+        """Identify the exact destination and dispatch the approver was shown."""
+        from .approval import canonical
+        return _hashlib.sha256(canonical({
+            "mission": str(m.id), "tenant": m.tenant, "node": node.id, "capability": node.capability,
+            "operator": node.operator, "resource": getattr(node, "resource", ""), "attempt": attempt,
+        })).hexdigest()
+
+    def _next_dispatch(self, m, node):
+        # A durable dispatch consumes approval even if its acknowledgement was lost.
+        return 1 + sum(e.type == "NodeDispatched" and e.payload.get("node_id") == node.id
+                       for e in self.store.for_mission(m.id))
+
+    def _approval_changed(self, m, node, inputs):
+        grant = next((e.payload for e in reversed(self.store.for_mission(m.id))
+                      if e.type == "ApprovalGranted" and e.payload.get("node_id") == node.id), None)
+        if grant is None:
+            return True
+        if grant.get("approval_scope") != self._approval_scope(m, node, self._next_dispatch(m, node)):
+            return True
+        if grant.get("edit_sha256") != self._edit_digest(grant.get("edit")):
+            return True
+        if inputs.get("_approval") != self._approval_marker(m.id, node.id) or inputs.get("_node") != node.id:
+            return True
+        if not float(grant.get("expires_at") or 0) > _wall():
+            return True
+        return grant.get("inputs_sha256") != self._review_digest(inputs)
+
+    def _check_approval_dispatch(self, m, node, inputs, approved):
+        if not approved and "_approval" not in inputs:
+            return True
+        if approved and not self._approval_changed(m, node, inputs):
+            return True
+        self.store.append("ApprovalInvalidated", m.id, {"node_id": node.id, "capability": node.capability,
+                                                        "reason": "approval changed before dispatch"})
+        self._park(m, node)
+        return False
+
     def _node_inputs_digest(self, m: Mission, world: WorldState, node) -> str:
         """sha256 of the inputs this node WOULD be dispatched with now (approval markers excluded), so what a
         human approved can be compared with what is about to run."""
         resolved = self._resolve_inputs(m, world, node)
-        resolved.pop("_approval", None)
-        resolved.pop("_node", None)
-        return self._inputs_digest(resolved)
+        return self._review_digest(resolved)
 
     def _action_summary(self, m: Mission, world: WorldState, node) -> dict:
         """The concrete facts shown to the approver (see ``approval.action_summary_of``)."""
         from .approval import action_summary_of  # noqa: PLC0415
         return action_summary_of(self._resolve_inputs(m, world, node))
-
-    def _approved_digest(self, mission_id: str, node_id: str) -> str | None:
-        """The inputs digest the human was shown when they approved this node (None for legacy approvals)."""
-        dig = None
-        for e in self.store.for_mission(mission_id):
-            if e.type == "ApprovalGranted" and e.payload.get("node_id") == node_id:
-                dig = e.payload.get("inputs_sha256")
-            elif e.type == "ApprovalInvalidated" and e.payload.get("node_id") == node_id:
-                dig = None
-        return dig
-
-    def _parked_digest(self, mission_id: str, node_id: str) -> str | None:
-        dig = None
-        for e in self.store.for_mission(mission_id):
-            if e.type == "NodeParked" and e.payload.get("node_id") == node_id:
-                dig = e.payload.get("inputs_sha256")
-        return dig
 
     def _selected_record(self, m: Mission) -> dict:
         """What ``MissionCreated`` records about a launcher-selected capability and its inputs.
@@ -1172,9 +1205,8 @@ class MissionRuntime:
             runnable, gated = [], []
             for n in batch:
                 if n.id in approved:
-                    shown = self._approved_digest(mission_id, n.id)
                     unavailable = m.inputs_unavailable and n.capability == m.selected_capability   # fails closed at dispatch
-                    if shown and not unavailable and shown != self._node_inputs_digest(m, world, n):
+                    if not unavailable and self._approval_changed(m, n, self._resolve_inputs(m, world, n)):
                         # what is about to run is not what the human saw (inputs changed between park and
                         # resume): the approval no longer applies; fail closed and ask again
                         self.store.append("ApprovalInvalidated", m.id,
@@ -1789,6 +1821,10 @@ class MissionRuntime:
 
         The reservation is taken BEFORE the dispatch is recorded: a refused re-dispatch must not look like another attempt, or
         the attempt count (restored from these events on restart) would drift and miss the unresolved reservation."""
+        # A reservation or the other members of a wave can outlive the grant.
+        if approved and not self._check_approval_dispatch(m, node, inputs, approved):
+            self._lease_failed(m, node.id, ran=False)
+            return None
         claims = self._lease_dispatched(m, node, inputs)
         if claims is None:
             if self._lease_of(m, node.id) is not None:
@@ -2406,6 +2442,8 @@ class MissionRuntime:
             return False
         inputs = self._resolve_inputs(m, world, node)
         approved = self._is_approved(m, node)
+        if not self._check_approval_dispatch(m, node, inputs, approved):
+            return False
         refused = self._execution_refusal(m, node, inputs, approved=approved)   # current authority, at the moment of dispatch
         if refused is not None:
             self._block_authority(m, node, refused)
@@ -2598,6 +2636,8 @@ class MissionRuntime:
                 return False
             inputs = self._resolve_inputs(m, world, node)
             approved = self._is_approved(m, node)
+            if not self._check_approval_dispatch(m, node, inputs, approved):
+                return False
             refused = self._execution_refusal(m, node, inputs, approved=approved)    # as in `_execute`
             if refused is not None:
                 self._block_authority(m, node, refused)
@@ -2610,7 +2650,7 @@ class MissionRuntime:
         for node, inputs, status, approved in checked:
             sent = self._claim_dispatch(m, plan, node, inputs, status, approved)
             if sent is None:
-                if m.state is not MissionState.WAITING_RECONCILIATION:
+                if m.state not in (MissionState.WAITING_RECONCILIATION, MissionState.WAITING_HUMAN):
                     return False
                 parked = True                           # this node waits; the rest of the wave is still sent and committed
                 continue
@@ -2668,9 +2708,9 @@ class MissionRuntime:
                     "node %s tried to set reserved input %r; ignored", getattr(node, "id", "?"), k)
                 continue
             if isinstance(v, dict) and "$from_world" in v:
-                resolved[k] = world.get(v["$from_world"])
+                resolved[k] = copy.deepcopy(world.get(v["$from_world"]))
             else:
-                resolved[k] = v
+                resolved[k] = copy.deepcopy(v)
         # The approval signal delivered to a resumed handler as `_approval`: a truthy marker that a human
         # cleared THIS node — the handler's cue to EXECUTE the real side effect instead of re-staging it
         # (N3) — merged with any typed `edit` the approver supplied. Event-sourced (folded from
@@ -2694,8 +2734,8 @@ class MissionRuntime:
         no approval, or it carried no edit)."""
         edit = None
         for e in self.store.for_mission(mission_id):
-            if e.type == "ApprovalGranted" and e.payload.get("node_id") == node_id:
-                edit = e.payload.get("edit")
+            if e.payload.get("node_id") == node_id and e.type in ("ApprovalGranted", "ApprovalInvalidated"):
+                edit = e.payload.get("edit") if e.type == "ApprovalGranted" else None
         return edit
 
     def _approval_marker(self, mission_id: str, node_id: str) -> dict | None:
@@ -2709,13 +2749,14 @@ class MissionRuntime:
             if e.type == "ApprovalGranted" and e.payload.get("node_id") == node_id:
                 granted = True
                 approver = str(e.payload.get("approver") or "")
-                if e.payload.get("edit") is not None:
-                    edit = e.payload.get("edit")
+                edit = e.payload.get("edit")
+            elif e.type == "ApprovalInvalidated" and e.payload.get("node_id") == node_id:
+                granted, edit, approver = False, None, ""
         if not granted:
             return None
         marker: dict = {"approved": True}
         if isinstance(edit, dict):
-            marker.update(edit)
+            marker.update(copy.deepcopy(edit))
         elif edit is not None:
             marker["edit"] = edit
         return self._bind_identity(marker, mission_id, approver)
@@ -2774,6 +2815,8 @@ class MissionRuntime:
         self.store.append("NodeParked", m.id,
                           {"node_id": node.id, "capability": node.capability,
                            "inputs_sha256": self._node_inputs_digest(m, world, node),
+                           "approval_scope": self._approval_scope(m, node, self._next_dispatch(m, node)),
+                           "attempt": self._next_dispatch(m, node),
                            "action_summary": summary,
                            "rules": rules,
                            "risk": to_jsonable(decision.risk) if decision else {},
@@ -2942,9 +2985,16 @@ class MissionRuntime:
         self._require_log_integrity(mission_id, "deciding an approval")
         m = self._missions[mission_id]
         ident = self._operator_identity(mission_id, principal, actor, "approve")
+        if ident.get("authenticated"):
+            from ..agent_gateway.principals import approval_refusal
+            requester = getattr(m.principal, "id", None) or getattr(m.principal, "subject", m.principal) or ""
+            refusal = approval_refusal(requester, ident["approver"])
+            roles = ident["principal"].get("roles") or ()
+            if refusal or ident["principal"].get("kind") != "user" or not {"admin", "approver"}.intersection(roles):
+                raise PrincipalError(refusal or "approval requires an approver credential")
         # fork-branch approvals are handled (and fail closed) by the fork controller, before the generic guards
         if isinstance(node_id, str) and ":fork:" in node_id and self.forks.owns(mission_id, node_id):   # fork branch approvals
-            return self.forks.approve_branch(mission_id, node_id, decision, edit, identity=ident)
+            return self.forks._approve_branch(mission_id, node_id, decision, edit, identity=ident)
         # A terminal mission has nothing to approve: without this a bogus reject re-entered the saga of a
         # COMPENSATION_FAILED mission (consumed retry attempts, duplicate MissionOutcome). The node must also
         # be one that is actually awaiting a human.
@@ -3009,11 +3059,15 @@ class MissionRuntime:
             # compile, with `plan_select` choosing among candidates. A provider
             # swap is exactly when a human's yes should stop applying, because
             # what they approved is not what would run.
-            _shown = self._parked_digest(mission_id, node_id)
+            parked = next(e.payload for e in reversed(self.store.for_mission(mission_id))
+                          if e.type == "NodeParked" and e.payload.get("node_id") == node_id)
+            _shown = parked.get("inputs_sha256")
             granted_at = _wall()
             _binding = self._approval_binding(m, mission_id, node_id)
             self.store.append("ApprovalGranted", mission_id, {
-                "node_id": node_id, "edit": edit, **ident,
+                "node_id": node_id, "edit": copy.deepcopy(edit), **ident,
+                "edit_sha256": self._edit_digest(edit),
+                "approval_scope": parked.get("approval_scope"), "attempt": parked.get("attempt"),
                 **({"principal_binding": self._principal_binding(_binding, ident)} if ident.get("authenticated") else {}),
                 # what the approver was SHOWN (inputs_sha256) and what plan/evidence it was GIVEN FOR (binding) are complementary
                 **({"inputs_sha256": _shown} if _shown else {}),

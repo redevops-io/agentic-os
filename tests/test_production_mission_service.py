@@ -25,6 +25,7 @@ from agentic_os.mission.profile import ProfileError, assert_authority
 from agentic_os.mission.service import build_pilot_runtime, mount
 from tests._service_resume import TEST_SERVICE
 
+REVIEW = {"Authorization": "Bearer review-synthetic-token"}
 ADMIN, REQUESTER = "adm-synthetic-token", "req-synthetic-token"
 H = {"Authorization": f"Bearer {REQUESTER}"}
 KEY = "acme:requester:acme"                    # <tenant>:<principal id> of the acme tenant token
@@ -41,6 +42,7 @@ def stores(tmp_path, monkeypatch, no_test_policy):
     env = {"AGENTIC_OS_PROFILE": "production", "AGENTIC_OS_AUTHORITY_DB": str(tmp_path / "authority.db"),
            "AGENTIC_OS_REPLAY_DB": str(tmp_path / "replay.db"), "MISSION_EVENT_BACKEND": "jsonl",
            "MISSION_EVENT_PATH": str(tmp_path / "missions.jsonl"), "AGENTIC_OS_CONTROL_TOKEN": ADMIN,
+           "AGENTIC_OS_APPROVER_TOKENS": "acme=review-synthetic-token",
            "AGENTIC_OS_TENANT_TOKENS": f"acme={REQUESTER}",
            "AGENTIC_OS_TENANT_LIMITS": json.dumps({"acme": {"policy_refs": GRANTS}})}
     for k, v in env.items():
@@ -83,7 +85,7 @@ def test_production_serves_missions_and_dispatches_each_step_once(stores):
     assert m["state"] == "waiting_human" and m["pending_human"]["capability"] == "compliance.file_consent"
     assert [x["id"] for x in client.get("/missions", headers=H).json()["missions"]] == [m["id"]]
 
-    r = client.post(f"/missions/{m['id']}/approve", json={"node_id": m["pending_human"]["node_id"]}, headers=H)
+    r = client.post(f"/missions/{m['id']}/approve", json={"node_id": m["pending_human"]["node_id"]}, headers=REVIEW)
     assert r.status_code == 200 and r.json()["state"] == "succeeded", r.text
     sent = dispatches(rt, m["id"])
     assert sent and set(sent.values()) == {1}
@@ -92,7 +94,7 @@ def test_production_serves_missions_and_dispatches_each_step_once(stores):
     used = rt.authority.ledger.used(KEY)["actions"]
     assert used == len(sent)
 
-    again = client.post(f"/missions/{m['id']}/approve", json={"node_id": m["pending_human"]["node_id"]}, headers=H)
+    again = client.post(f"/missions/{m['id']}/approve", json={"node_id": m["pending_human"]["node_id"]}, headers=REVIEW)
     assert again.status_code in (403, 404, 409)
     assert dispatches(rt, m["id"]) == sent and rt.authority.ledger.used(KEY)["actions"] == used
 
@@ -181,7 +183,7 @@ def test_a_restart_over_the_same_stores_keeps_missions_and_never_dispatches_twic
     put_envelope()
     rt, client = service()
     done = create(client)
-    client.post(f"/missions/{done['id']}/approve", json={"node_id": done["pending_human"]["node_id"]}, headers=H)
+    client.post(f"/missions/{done['id']}/approve", json={"node_id": done["pending_human"]["node_id"]}, headers=REVIEW)
     parked = create(client)
     sent_done, sent_parked = dispatches(rt, done["id"]), dispatches(rt, parked["id"])
     used = rt.authority.ledger.used(KEY)["actions"]
@@ -190,7 +192,7 @@ def test_a_restart_over_the_same_stores_keeps_missions_and_never_dispatches_twic
     rt2, client2 = service()
     assert client2.get(f"/missions/{parked['id']}", headers=H).json()["state"] == "waiting_human"
     node = parked["pending_human"]["node_id"]
-    assert client2.post(f"/missions/{parked['id']}/approve", json={"node_id": node}, headers=H).status_code == 403
+    assert client2.post(f"/missions/{parked['id']}/approve", json={"node_id": node}, headers=REVIEW).status_code == 403
     assert dispatches(rt2, parked["id"]) == sent_parked and rt2.authority.ledger.used(KEY)["actions"] == used
     # what the docs tell an operator to check before redoing any work: the steps that already ran are in the mission's events
     events = client2.get(f"/missions/{parked['id']}/events", headers=H).json()["timeline"]
@@ -198,7 +200,7 @@ def test_a_restart_over_the_same_stores_keeps_missions_and_never_dispatches_twic
 
     # a restart of a service that may resume: the approval is honoured once, the steps sent before the restart are not sent again
     rt3, client3 = service(service_resume=TEST_SERVICE)
-    r = client3.post(f"/missions/{parked['id']}/approve", json={"node_id": node}, headers=H)
+    r = client3.post(f"/missions/{parked['id']}/approve", json={"node_id": node}, headers=REVIEW)
     assert r.status_code == 200 and r.json()["state"] == "succeeded", r.text
     after = dispatches(rt3, parked["id"])
     assert set(after.values()) == {1} and all(after[n] == 1 for n in sent_parked)
@@ -210,13 +212,13 @@ def test_a_restart_over_the_same_stores_keeps_missions_and_never_dispatches_twic
     assert fresh["state"] == "waiting_human" and set(dispatches(rt3, fresh["id"]).values()) == {1}
 
 
-def test_development_is_unchanged(stores, monkeypatch):
+def test_development_retains_requester_identity(stores, monkeypatch):
     monkeypatch.setenv("AGENTIC_OS_PROFILE", "development")
     rt, client = service()
     assert rt.authority is None and rt.test_policy is not None and rt.test_policy.name == "pilot-operators"
     m = create(client)
     created = next(e for e in rt.store.for_mission(m["id"]) if e.type == "MissionCreated")
-    assert created.payload["principal"] is None and m["state"] == "waiting_human"
+    assert created.payload["principal"] == "requester:acme" and m["state"] == "waiting_human"
 
 
 def _control_plane(tmp_path, env: dict) -> subprocess.CompletedProcess:
@@ -273,7 +275,7 @@ def test_an_envelope_issued_with_the_cli_runs_a_mission_once(stores):
 
     rt, client = service()
     m = create(client)
-    r = client.post(f"/missions/{m['id']}/approve", json={"node_id": m["pending_human"]["node_id"]}, headers=H)
+    r = client.post(f"/missions/{m['id']}/approve", json={"node_id": m["pending_human"]["node_id"]}, headers=REVIEW)
     assert r.json()["state"] == "succeeded" and set(dispatches(rt, m["id"]).values()) == {1}
 
     code, out, _ = cli("list", "--json")
@@ -300,7 +302,7 @@ def test_a_step_held_by_the_envelope_ceiling_is_explained_and_its_approval_refus
     node = m["pending_human"]["node_id"]
     before = dispatches(rt, m["id"])
     for _ in range(2):
-        r = client.post(f"/missions/{m['id']}/approve", json={"node_id": node}, headers=H)
+        r = client.post(f"/missions/{m['id']}/approve", json={"node_id": node}, headers=REVIEW)
         assert r.status_code == 409, r.text
         detail = r.json()["detail"]
         assert "ceiling" in detail and "agentic-os authority put-envelope --replace" in detail and "Reject the step" in detail
@@ -311,7 +313,7 @@ def test_a_step_held_by_the_envelope_ceiling_is_explained_and_its_approval_refus
                        "--max-actions", "100", "--days", "1", "--replace")
     assert code == 0, err
     m2 = client.get(f"/missions/{m['id']}", headers=H).json()
-    r = client.post(f"/missions/{m['id']}/approve", json={"node_id": m2["pending_human"]["node_id"]}, headers=H)
+    r = client.post(f"/missions/{m['id']}/approve", json={"node_id": m2["pending_human"]["node_id"]}, headers=REVIEW)
     assert r.status_code == 200, r.text
 
 
@@ -331,7 +333,7 @@ def test_the_admin_token_uses_the_tenant_admin_envelope(stores):
     r = client.post("/missions", json={"goal": "onboard", "template": "onboarding", "tenant": "acme",
                                        "policy_refs": GRANTS}, headers=A).json()
     assert r["state"] == "waiting_human"
-    done = client.post(f"/missions/{r['id']}/approve", json={"node_id": r["pending_human"]["node_id"]}, headers=A).json()
+    done = client.post(f"/missions/{r['id']}/approve", json={"node_id": r["pending_human"]["node_id"]}, headers=REVIEW).json()
     assert done["state"] == "succeeded"
     keyless = client.post("/missions", json={"goal": "onboard", "template": "onboarding", "policy_refs": GRANTS}, headers=A).json()
     assert keyless["state"] == "failed"                  # an admin mission without a tenant has no envelope key
@@ -454,7 +456,7 @@ def test_the_stored_envelope_is_exactly_what_was_stated(stores, tier):
     if tier == "2":                                              # current for the tenant: the mission runs after the old revocation
         rt, client = service()
         m = create(client)
-        r = client.post(f"/missions/{m['id']}/approve", json={"node_id": m["pending_human"]["node_id"]}, headers=H)
+        r = client.post(f"/missions/{m['id']}/approve", json={"node_id": m["pending_human"]["node_id"]}, headers=REVIEW)
         assert r.json()["state"] == "succeeded"
 
 

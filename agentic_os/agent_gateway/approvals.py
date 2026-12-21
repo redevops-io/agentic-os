@@ -17,6 +17,7 @@ from __future__ import annotations
 import secrets
 import threading
 import time
+import math
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
@@ -60,13 +61,17 @@ class InboxApprovalStore:
     content-addressed identity so approving one request never authorizes a different one.
 
     An approval is SINGLE-USE (the first satisfied retry consumes it; an identical later call parks a fresh
-    item), expires after ``ttl`` seconds (0 = never), and may not be given by the requesting principal."""
+    item), expires after a finite positive ``ttl`` in seconds, and may not be given by the requesting principal."""
 
     ttl: float = 900.0
     clock: Callable[[], float] = time.time
     _by_fp: Dict[str, ApprovalRequest] = field(default_factory=dict)
     _by_id: Dict[str, ApprovalRequest] = field(default_factory=dict)
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)   # single-use must be atomic
+
+    def __post_init__(self):
+        if type(self.ttl) not in (int, float) or not math.isfinite(self.ttl) or self.ttl <= 0:
+            raise ValueError("approval ttl must be finite and positive")
 
     # Extension points (a subclass binds an approval to more than the request's own content-addressed identity; the defaults are the
     # behaviour this class has always had). ``fingerprint_of`` must be deterministic and must cover everything the approver is shown.
@@ -88,7 +93,7 @@ class InboxApprovalStore:
         return ar
 
     def _expired(self, ar: ApprovalRequest) -> bool:
-        return bool(ar.expires_at) and self.clock() >= ar.expires_at
+        return not (math.isfinite(ar.expires_at) and 0 < ar.expires_at and self.clock() < ar.expires_at)
 
     def is_satisfied(self, request: GatewayRequest, manifest: CapabilityManifest) -> bool:
         with self._lock:

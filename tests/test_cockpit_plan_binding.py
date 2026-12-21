@@ -69,7 +69,10 @@ def _cockpit(monkeypatch):
     app = FastAPI()
     mount(app, rt)                                   # the same routers the shipped mission service mounts
     c = TestClient(app, headers=TOKEN)
-    mid = c.post("/missions", json={"goal": "Deploy the app", "template": "deploy_app", "policy_refs": registry_grants(rt)}).json()["id"]
+    import json
+    monkeypatch.setenv("AGENTIC_OS_TENANT_TOKENS", "acme=requester")
+    monkeypatch.setenv("AGENTIC_OS_TENANT_LIMITS", json.dumps({"acme": {"policy_refs": registry_grants(rt)}}))
+    mid = c.post("/missions", headers={"Authorization": "Bearer requester"}, json={"goal": "Deploy the app", "template": "deploy_app", "policy_refs": registry_grants(rt)}).json()["id"]
     (task,) = c.get("/inbox").json()["inbox"]
     assert task["mission_id"] == mid and task["capability"] == "infra.provision"
     return c, infra, mid, task

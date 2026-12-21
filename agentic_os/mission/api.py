@@ -191,8 +191,8 @@ def build_router(runtime: MissionRuntime):
         budget = Budget(usd=req_usd) if req_usd is not None else None
         # With an authority guard wired (the production profile), the mission carries the authenticated principal behind the
         # credential: the owner's envelope for that principal (``<tenant>:<principal id>``) is what authorizes its actions.
-        # Without a guard nothing reads it, and the mission is created exactly as before.
-        principal = _principal(c) if (getattr(runtime, "authority", None) is not None and c is not None) else None
+        # Requester separation also applies when the development profile has no guard.
+        principal = _principal(c) if c is not None and not c.anonymous else None
         try:
             m = runtime.create_mission(body.goal, constraints=body.constraints,
                                        policy_refs=policy_refs, template=body.template, budget=budget,
@@ -233,8 +233,8 @@ def build_router(runtime: MissionRuntime):
     def approve(mid: str, body: Approve, request: Request):
         _authorize_mission(mid, request)
         c = caller_of(request)
-        if c is not None and c.role == "requester" and separation_applies(c.tenant):
-            # separation of duty: this tenant has its own approver, so its requester credential cannot approve
+        if c is not None and c.role == "requester":
+            # A missing approver credential cannot grant the requester decision rights.
             raise HTTPException(403, "approval requires an approver credential")
         if body.decision not in _DECISIONS:
             raise HTTPException(422, f"decision must be one of {sorted(_DECISIONS)}")

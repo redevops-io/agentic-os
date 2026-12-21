@@ -23,7 +23,11 @@ def test_cockpit_runs_a_mission_end_to_end(monkeypatch):
     assert c.get("/missions").json()["missions"] == []               # empty to start
     assert c.get("/inbox").json()["inbox"] == []
 
-    created = c.post("/missions", json={"goal": "Onboard a new customer",
+    import json
+    monkeypatch.setenv("AGENTIC_OS_TENANT_TOKENS", "acme=requester")
+    grants = ["billing:write", "support:write", "books:write", "compliance:write"]
+    monkeypatch.setenv("AGENTIC_OS_TENANT_LIMITS", json.dumps({"acme": {"policy_refs": grants}}))
+    created = c.post("/missions", headers={"Authorization": "Bearer requester"}, json={"goal": "Onboard a new customer",
                                         "template": "onboarding", "policy_refs": ["billing:write", "support:write", "books:write", "compliance:write"]}).json()
     mid = created["id"]
     assert created["state"] == "waiting_human"
