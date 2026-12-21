@@ -19,6 +19,7 @@ import httpx
 
 from .business.contracts import BusinessObject, Provenance
 from .erpnext import ErpnextClient
+from .file_formats import FileResult
 from .google_app import GoogleWorkspaceDocsAdapter
 from .microsoft_app import MicrosoftWorkbookDocsAdapter
 from .productivity import DocCapability
@@ -84,6 +85,13 @@ def _line(row):
 
 def _schedule(sheets, sheet_id, drive_id):
     rng = "Rates!A1:I100"
+    if isinstance(sheets, FileResult):
+        # The authorized file adapter has already read the document. Never open a path from an invoice.
+        _require(not drive_id and sheets.ok and sheets.capability == DocCapability.SHEET_READ.value
+                 and sheets.provider_object_id.lower().endswith(".csv"), "expected a CSV sheet read")
+        raw = json.dumps(sheets.data["values"], separators=(",", ":")).encode()
+        _require(hashlib.sha256(raw).hexdigest() == sheet_id, "schedule snapshot differs from approved rows")
+        return json.loads(raw), "csv:Rates"
     if isinstance(sheets, MicrosoftWorkbookDocsAdapter):
         _require(isinstance(drive_id, str) and re.fullmatch(r"[A-Za-z0-9!_=-]{1,128}", drive_id),
                  "explicit drive required")
@@ -129,7 +137,7 @@ def _terms(sheets, sheet_id, drive_id, company, supplier, item, on):
     return version, price, f"{ref}#{digest}"
 
 
-def review_purchase(erp: ErpnextClient, sheets: GoogleWorkspaceDocsAdapter | MicrosoftWorkbookDocsAdapter, *,
+def review_purchase(erp: ErpnextClient, sheets: GoogleWorkspaceDocsAdapter | MicrosoftWorkbookDocsAdapter | FileResult, *,
                     company: str, invoice: str, sheet_id: str, drive_id: str = "") -> PurchaseReview:
     """Compare the invoice line to linked receipts, PO and posting-date terms.
 

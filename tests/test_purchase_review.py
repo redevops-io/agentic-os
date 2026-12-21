@@ -1,3 +1,5 @@
+import csv
+import hashlib
 import json
 import os
 from copy import deepcopy
@@ -9,6 +11,7 @@ import httpx
 import pytest
 
 from agentic_os.integrations.erpnext import ErpnextClient
+from agentic_os.integrations.file_formats import file_format_adapter
 from agentic_os.integrations.google_app import GoogleDocsSheetsHttpClient, GoogleWorkspaceDocsAdapter
 from agentic_os.integrations.microsoft_app import MicrosoftGraphHttpClient, MicrosoftWorkbookDocsAdapter
 from agentic_os.integrations.purchase_review import review_purchase
@@ -76,7 +79,7 @@ def docs():
     return records
 
 
-def compare(monkeypatch, docs, terms=TERMS, change=None, *, book=None, drive_id=""):
+def compare(monkeypatch, docs, terms=TERMS, change=None, *, book=None, drive_id="", sheet_id="fixture"):
     calls = []
 
     def send(self, request, **kwargs):
@@ -89,7 +92,7 @@ def compare(monkeypatch, docs, terms=TERMS, change=None, *, book=None, drive_id=
 
     monkeypatch.setattr(httpx.Client, "send", send)
     return review_purchase(ErpnextClient("https://erp.invalid", "fixture", "fixture"), book or sheets(terms),
-                           company=ORG, invoice="PI", sheet_id="fixture", drive_id=drive_id)
+                           company=ORG, invoice="PI", sheet_id=sheet_id, drive_id=drive_id)
 
 
 def check_amendment(review, prefix="sheet:fixture:Rates!A1:I100#"):
@@ -220,3 +223,30 @@ def test_disposable_erpnext_with_fixture_sheet():
     check_amendment(review_purchase(erp, workbook(TERMS), company=ORG, invoice=invoice,
                                     sheet_id="fixture", drive_id="drive"), "sheetd:drive:fixture:Rates:A1:I100#")
     assert review_purchase(erp, sheets(TERMS), company="Other", invoice=invoice, sheet_id="fixture").status == "unknown"
+
+
+def csv_schedule(tmp_path):
+    schedule = tmp_path / "Rates.csv"
+    with schedule.open("w", newline="", encoding="utf-8") as output:
+        csv.writer(output).writerows(TERMS)
+    approved = hashlib.sha256(json.dumps(TERMS, separators=(",", ":")).encode()).hexdigest()
+    return file_format_adapter().execute("sheet.read", {"path": str(schedule)}, None), approved
+
+
+def test_csv_snapshot_bound_to_reviewed_rows(monkeypatch, docs, tmp_path):
+    source, digest = csv_schedule(tmp_path)
+    review = compare(monkeypatch, docs, book=source, sheet_id=digest)
+    check_amendment(review, "csv:Rates#" + digest)
+    assert str(tmp_path) not in repr(review)
+    source.data["values"][1][-1] = "12.00"
+    changed = compare(monkeypatch, docs, book=source, sheet_id=digest)
+    assert changed.status == "unknown" and changed.price_variance_minor is None
+
+
+@pytest.mark.skipif(os.environ.get("NRERP_DISPOSABLE") != "1", reason="isolated synthetic site only")
+def test_disposable_erpnext_against_csv(tmp_path):
+    key, secret, invoice = json.loads(Path("/run/synthetic.json").read_text())
+    erp = ErpnextClient("http://127.0.0.1:8000", key, secret)
+    source, digest = csv_schedule(tmp_path)
+    check_amendment(review_purchase(erp, source, company=ORG, invoice=invoice, sheet_id=digest),
+                    "csv:Rates#" + digest)

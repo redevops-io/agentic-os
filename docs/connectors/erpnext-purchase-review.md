@@ -29,3 +29,16 @@ The separate test principal had company restriction Fixture Tools and read permi
 The pinned Python 3.12 runner exercised tests/test_purchase_review.py, tests/test_erpnext_quote_source.py tests/test_erpnext_receivables_source.py, tests/test_integrations_google_app.py and tests/test_integrations_microsoft_app.py. 135 passed and two unrelated optional live quote and sales receivables tests skipped because those credentials were unset. The isolated ERPNext case also passed alone. Expected and observed variance was 450 cents on the six invoiced units. A wrong company request returned unknown.
 
 Independent Frappe reads ordered by name covered the three headers and their three child tables, four GL entries and one stock ledger entry. For each table the check hashed all fields serialized as sorted-key JSON with non-JSON types rendered as strings. SHA-256 of the eight table names, counts and hashes was identical before and after the runs, `30a95478500db92ddc9057c99cd4b8d5043dcf24208ddd2dac28460de34f7df9`. This comparison covers the named operational records only. Generated IDs and timestamps vary between sites.
+
+## Offline contract schedule
+
+A caller with an already authorized CSV read can also supply the existing file adapter's successful `sheet.read` result. The review never opens the source path. For this mode `sheet_id` is the expected lowercase SHA-256 of the approved text rows in order, encoded with `json.dumps(rows, separators=(",", ":")).encode("utf-8")` using default ASCII escaping. Obtain this digest independently from the reviewed contract version. Computing it from untrusted incoming data would defeat the comparison. Recheck approval, freshness and tenant access before using a snapshot. Scope and dated terms use the same rules as the cloud schedules.
+
+```python
+review = review_purchase(
+    erp, authorized_csv_result, company=company, invoice=invoice_id,
+    sheet_id=approved_schedule_digest,
+)
+```
+
+The evidence reference contains a row digest and no local path. Snapshot mode checks the supplied rows twice, without checking whether another file has since replaced the original. An altered price with the old digest returns unknown. On the isolated ERPNext site the native CSV reader and actual ERP HTTP client together found the 450-cent difference with no transport mocks. The same eight-table comparison stayed unchanged.
