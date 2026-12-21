@@ -130,11 +130,7 @@ def seed_team_bank(suite, client, tenant, day):
     if not re.fullmatch(r"127[.]0[.]0[.]1:[0-9]+", mapped) or client.base != "http://" + mapped:
         raise StepFailed("ERP address does not match the test project")
 
-    class NoRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, *args):
-            return None
-
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+    opener = cores.local_opener()
 
     def exchange(path, data, key):
         request = urllib.request.Request(client.base + path, data=data,
@@ -199,7 +195,7 @@ class TeamJourney(journey.Journey):
         req = urllib.request.Request(self.ctx["projects"] + route, method=method, headers=hdr,
                                      data=None if body is None else json.dumps(body).encode())
         try:
-            with urllib.request.urlopen(req, timeout=180) as r:
+            with cores.local_opener().open(req, timeout=180) as r:
                 return {"status": r.status, "json": json.loads(r.read() or b"null")}
         except urllib.error.HTTPError as e:
             try:

@@ -1341,6 +1341,10 @@ def test_team_bank_refuses_redirect_before_any_write(monkeypatch):
             with pytest.raises(team_journey.StepFailed, match="HTTP 302"):
                 team_journey.seed_team_bank(suite, client, tenant, "2026-12-16")
             assert len(seen) == 1 and seen[0].startswith("/api/resource/Account?")
+            erp = cores.ERPNext({"base_url": client.base})
+            with pytest.raises(cores.CoreError, match="HTTP 302"):
+                erp.ok("/api/resource/Account", {"fields": "name"})
+            assert len(seen) == 2 and seen[1].startswith("/api/resource/Account?")
         finally:
             server.shutdown()
             worker.join(timeout=5)
