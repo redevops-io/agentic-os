@@ -1347,7 +1347,9 @@ class ForkJoinController:
         from .runtime import ceiling_message  # noqa: PLC0415
         spec = self._specs[(m.id, fork_id)]
         branch = next(b for b in spec.branches if b.branch_id == branch_id)
-        binding = self._binding(m, node, attempt, self._inputs(m, branch, node, BranchState(branch_id)))
+        from .approval import action_summary_of
+        reviewed = self._inputs(m, branch, node, BranchState(branch_id))
+        binding = self._binding(m, node, attempt, reviewed)
         ceiling = self._branch_ceiling(m, fork_id, branch_id, node)
         task = HumanTask(mission_id=m.id, node_id=node.id, assignee=rt._assignee(node),
                          prompt=(f"Held (branch {branch_id} of fork {fork_id}): {ceiling_message(node.capability, ceiling)}{why}"
@@ -1358,7 +1360,8 @@ class ForkJoinController:
                                    f"inputs_sha256={binding['inputs_sha256']}"])
         from .types import to_jsonable  # noqa: PLC0415
         rt.store.append("NodeParked", m.id, {
-            **binding, "node_id": node.id, "capability": node.capability, "rules": rules,
+            **binding, "action_summary": action_summary_of(reviewed),
+            "node_id": node.id, "capability": node.capability, "rules": rules,
             "risk": to_jsonable(decision.risk) if decision else {},
             "approval_packet": decision.packet if decision else {},
             "fork_id": fork_id, "branch_id": branch_id,

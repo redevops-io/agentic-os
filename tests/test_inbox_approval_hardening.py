@@ -139,3 +139,9 @@ def test_concurrent_approvals_of_one_item_decide_it_once():
     [t.start() for t in ts]
     [t.join() for t in ts]
     assert outcomes.count("approved") == 1 and outcomes.count("refused") == 7
+
+
+@pytest.mark.parametrize("ttl", [0, -1, float("inf"), float("nan"), True])
+def test_approval_expiration_cannot_be_disabled(ttl):
+    with pytest.raises(ValueError, match="ttl"):
+        InboxApprovalStore(ttl=ttl)

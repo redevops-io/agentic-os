@@ -219,11 +219,12 @@ def test_cross_tenant_rejected_without_existence_leak_or_effect(fx, action):
     assert _snapshot(rt, mid) == before
 
 
-def test_owner_tenant_and_admin_can_act(fx):
+def test_tenant_approver_and_admin_can_act(fx, monkeypatch):
+    monkeypatch.setenv("AGENTIC_OS_APPROVER_TOKENS", "acme=approver-acme")
     _, rt, c = fx
     created = _onboard(c, TOK_A)
     mid, node = created["id"], created["pending_human"]["node_id"]
-    assert c.post(f"/missions/{mid}/approve", headers=H(TOK_A),
+    assert c.post(f"/missions/{mid}/approve", headers=H("approver-acme"),
                   json={"node_id": node, "decision": "approve"}).json()["state"] == "succeeded"
     other = _onboard(c, TOK_A)
     assert c.post(f"/missions/{other['id']}/approve", headers=H(ADMIN),
@@ -316,12 +317,12 @@ def test_learning_is_admin_only(fx, monkeypatch):
 
 
 # ── separation of duty ──────────────────────────────────────────────────────
-def test_requester_can_approve_when_no_approver_tokens_configured(fx):
+def test_requester_cannot_approve_when_no_approver_tokens_configured(fx):
     _, _, c = fx
     m = _onboard(c, TOK_A)
     r = c.post(f"/missions/{m['id']}/approve", headers=H(TOK_A),
                json={"node_id": m["pending_human"]["node_id"], "decision": "approve"})
-    assert r.status_code == 200 and r.json()["state"] == "succeeded"
+    assert r.status_code == 403
 
 
 def test_approver_tokens_block_requester_and_allow_approver(fx, monkeypatch):

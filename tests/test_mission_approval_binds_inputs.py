@@ -58,16 +58,17 @@ def test_inputs_changed_between_park_and_approve_do_not_run_and_park_again():
     assert seen and seen[-1][1]["amount"] == 1000                    # runs only after a fresh approval
 
 
-def test_legacy_approvals_without_a_digest_still_run():
+def test_legacy_approvals_without_a_digest_require_a_fresh_decision():
     rt = _rt(_op())
     mid = _park(rt, _req())
     node = rt.repo.pending_human(mid)["node_id"]
-    # a pre-digest ApprovalGranted (no inputs_sha256) is grandfathered, as capability-less ones are
+    # A pre-digest decision remains in history but cannot authorize another dispatch.
     rt.store.append("ApprovalGranted", mid, {"node_id": node, "edit": None,
                                              "capability": rt._capability_of(mid, node)})
     rt.store.append("NodeResumed", mid, {"node_id": node})
     rt.run(mid)
-    assert rt._missions[mid].state is MissionState.SUCCEEDED
+    assert rt._missions[mid].state is MissionState.WAITING_HUMAN
+    assert not seen and _events(rt, mid, "ApprovalInvalidated")
 
 
 @pytest.mark.parametrize("field,old,new", [
@@ -88,3 +89,27 @@ def test_changing_any_consequential_field_invalidates_the_approval(field, old, n
     rt.approve(mid, rt.repo.pending_human(mid)["node_id"], "approve")
     assert seen == [] and rt._missions[mid].state is MissionState.WAITING_HUMAN
     assert _events(rt, mid, "ApprovalInvalidated")
+
+
+@pytest.mark.parametrize("field", ["tenant", "operator", "resource"])
+def test_review_does_not_transfer_to_another_destination(field):
+    rt = _rt(_op())
+    mid = _park(rt, _req(inputs={"amount": 100}))
+    node_id = rt.repo.pending_human(mid)["node_id"]
+    node = next(n for n in rt._plans[mid].graph.nodes if n.id == node_id)
+    setattr(rt._missions[mid] if field == "tenant" else node, field, "different")
+    rt.approve(mid, node_id, "approve")
+    assert not seen and _events(rt, mid, "ApprovalInvalidated")
+    assert rt._missions[mid].state is MissionState.WAITING_HUMAN
+
+
+def test_mutation_at_admission_requires_fresh_decision(monkeypatch):
+    rt = _rt(_op())
+    mid = _park(rt, _req(inputs={"amount": 100}))
+    def mutate(m, plan, node):
+        m.inputs["amount"] = 101
+        return True
+    monkeypatch.setattr(rt, "_pre_exec_ok", mutate)
+    rt.approve(mid, rt.repo.pending_human(mid)["node_id"], "approve")
+    assert not seen and rt._missions[mid].state is MissionState.WAITING_HUMAN
+    assert _events(rt, mid, "NodeParked")[-1].payload["action_summary"]["amount"] == 101

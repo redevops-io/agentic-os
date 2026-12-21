@@ -233,8 +233,8 @@ def build_router(runtime: MissionRuntime):
     def approve(mid: str, body: Approve, request: Request):
         _authorize_mission(mid, request)
         c = caller_of(request)
-        if c is not None and c.role == "requester" and separation_applies(c.tenant):
-            # separation of duty: this tenant has its own approver, so its requester credential cannot approve
+        if c is not None and c.role == "requester":
+            # A missing approver credential cannot grant the requester decision rights.
             raise HTTPException(403, "approval requires an approver credential")
         if body.decision not in _DECISIONS:
             raise HTTPException(422, f"decision must be one of {sorted(_DECISIONS)}")
