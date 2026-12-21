@@ -21,7 +21,7 @@ def documents(sale):
     details = dict(delivery_note="N", dn_detail="row") if sale else dict(purchase_receipt="N", pr_detail="row")
     bill = dict(**base, name="I", doctype=invoice, status="Unpaid", update_stock=0, conversion_rate=1,
                 grand_total=36, base_grand_total=36, rounded_total=36, write_off_amount=0, debit_to="AR", credit_to="AP",
-                items=[dict(**line, **details, name="inv-line")])
+                items=[dict(**line, **details, name="inv-line", income_account="Other", expense_account="Other")])
     note = dict(**base, name="N", doctype=movement, status="Partially Billed" if sale else "Partly Billed",
                 items=[dict(**line, name="row", returned_qty=0)])
     stock = dict(**common, name="S", voucher_type=movement, voucher_no="N", is_cancelled=0, voucher_detail_no="row",
@@ -84,6 +84,17 @@ def test_bad_journal_is_unknown(monkeypatch, field, value):
     docs = documents(False)
     docs[3][0][field] = value
     assert review(monkeypatch, docs).status == "unknown"
+
+
+@pytest.mark.parametrize("sale", [True, False])
+def test_unknown_offset_or_invalid_movement_date(monkeypatch, sale):
+    docs = documents(sale)
+    docs[3][1]["account"] = "Unexpected"
+    assert review(monkeypatch, docs).status == "unknown"
+    docs[3][1]["account"] = "Other"
+    for day in (None, "2026-12-22", "not-a-date"):
+        docs[1]["posting_date"] = docs[2]["posting_date"] = day
+        assert review(monkeypatch, docs).status == "unknown"
 
 
 def test_incomplete_and_changed_sources(monkeypatch):

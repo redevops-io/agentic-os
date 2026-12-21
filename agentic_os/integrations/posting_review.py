@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from typing import ClassVar
 from urllib.parse import quote, urlsplit
@@ -76,6 +77,10 @@ def review_postings(erp: ErpnextClient, *, company: str, invoice_type: str, invo
             _require(first == snapshot(client), "source changed")
         bill, note, stock, journal = first
         line, moved = bill["items"][0], note["items"][0]
+        moved_on = date.fromisoformat(note["posting_date"])
+        billed_on = date.fromisoformat(bill["posting_date"])
+        _require(moved_on <= billed_on and moved_on.isoformat() == note["posting_date"]
+                 and billed_on.isoformat() == bill["posting_date"], "unsupported posting dates")
         qty, price = _line(bill)
         units, _ = _line(note)
         amount = qty * price
@@ -94,7 +99,8 @@ def review_postings(erp: ErpnextClient, *, company: str, invoice_type: str, invo
         raw = str(stock["actual_qty"])
         delta = -_number(raw[1:]) if raw.startswith("-") else _number(raw)
         account = bill["debit_to" if sale else "credit_to"]
-        _require(account and len({r["account"] for r in journal}) == 2
+        offset = line["income_account" if sale else "expense_account"]
+        _require(account and offset and account != offset and {r["account"] for r in journal} == {account, offset}
                  and all(r["account"] and r["account_currency"] == "USD" for r in journal), "unsupported accounts")
         counter = [r for r in journal if r["account"] == account and r["party_type"] == party
                    and r["party"] == bill[party.lower()]]
