@@ -405,7 +405,8 @@ def test_probe_p3_a_repeat_whose_launch_crashed_fails(tmp_path, monkeypatch):
 def test_a_repeat_counts_as_not_offered_only_when_the_ui_says_so_and_the_api_agrees(tmp_path, monkeypatch):
     _quiet(monkeypatch)
     said = journey.UiError("the preview for lead@leads.example.invalid does not allow a launch: already followed up")
-    agrees = {"/preview": {"status": 200, "json": {"can_launch": False}}, "/candidates": {"status": 200, "json": {"candidates": []}}}
+    plan = {"can_launch": False, "template": "lead_followup", "subject": {"id": "p-1"}, "blocked": ["already proposed"]}
+    agrees = {"/preview": {"status": 200, "json": plan}}
     j = _lead_journey(tmp_path, _UI(launch_error=said, api=agrees), 3)
     assert j.run_step("lead-to-followup-repeat", lambda: j.s_tpl_repeat(LEAD)), j.steps["lead-to-followup-repeat"]["detail"]
     disagrees = {"/preview": {"status": 200, "json": {"can_launch": True}},
@@ -1377,6 +1378,20 @@ def test_repeat_cannot_pass_on_incomplete_candidates_or_a_launchable_preview(tmp
     _quiet(monkeypatch)
     for i, (preview, listed) in enumerate([(None, {}), (True, {"candidates": []}), (None, {"candidates": [{}]}), (None, {"candidates": []})]):
         api = {"/preview": {"status": 200, "json": {"can_launch": preview}}, "/candidates": {"status": 200, "json": listed}}
+        ui = _UI(launch_error=journey.UiError("does not offer the seeded record"), api=api)
+        j = _lead_journey(tmp_path / str(i), ui, 3)
+        assert not j.run_step("lead-to-followup-repeat", lambda: j.s_tpl_repeat(LEAD))
+
+
+def test_repeat_needs_positive_evidence_of_refusal_for_the_same_subject(tmp_path, monkeypatch):
+    _quiet(monkeypatch)
+    j = _lead_journey(tmp_path, _UI(), 3)
+    monkeypatch.setattr(j, "_launch_and_wait", lambda tpl: {"approval": None})
+    assert not j.run_step("lead-to-followup-repeat", lambda: j.s_tpl_repeat(LEAD))
+    plan = {"template": "lead_followup", "subject": {"id": "p-1"}, "can_launch": False, "blocked": ["held"]}
+    for i, (status, change) in enumerate([(404, {}), (200, {"template": "other"}), (200, {"subject": {"id": "p-2"}}),
+                                          (200, {"blocked": []})]):
+        api = {"/preview": {"status": status, "json": {**plan, **change}}, "/candidates": {"status": 200, "json": {"candidates": []}}}
         ui = _UI(launch_error=journey.UiError("does not offer the seeded record"), api=api)
         j = _lead_journey(tmp_path / str(i), ui, 3)
         assert not j.run_step("lead-to-followup-repeat", lambda: j.s_tpl_repeat(LEAD))

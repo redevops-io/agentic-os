@@ -663,24 +663,20 @@ class Journey:
     NOT_OFFERED = re.compile(r"does not offer the seeded record|does not allow a launch", re.I)
 
     def _not_offered_again(self, tpl, e: Exception) -> Dict[str, Any]:
-        """A repeated launch the UI refused: only the UI's own "not offered" words count, and the API must agree (the preview for the
-        seeded record does not allow a launch, or the record is no longer a candidate). Anything else re-raises."""
+        """Require the UI refusal and a blocked kernel preview for the identical record."""
         if not isinstance(e, UiError) or not self.NOT_OFFERED.search(str(e)):
             raise e
         ui = self.ctx["ui"]
         kid = tpl.get("kernel_id") or tpl["id"]
         subject = self._subject_id(tpl)
         pv = ui.api("POST", f"/api/workflows/templates/{kid}/preview", {"subject_id": str(subject)})
-        can = (pv["json"] or {}).get("can_launch") if isinstance(pv["json"], dict) else None
-        cands = ui.api("GET", f"/api/workflows/templates/{kid}/candidates")
-        rows = cands["json"].get("candidates") if cands["status"] == 200 and isinstance(cands["json"], dict) else None
-        listed = ({c["id"] for c in rows} if isinstance(rows, list)
-                  and all(isinstance(c, dict) and isinstance(c.get("id"), str) and c["id"] for c in rows) else None)
-        api = {"preview_status": pv["status"], "can_launch": can, "candidates_status": cands["status"],
-               "subject_is_candidate": None if listed is None else str(subject) in listed}
-        if not ((pv["status"] == 200 and can is False) or (pv["status"] == 404 and listed is not None and subject not in listed)):
-            raise StepFailed(f"the UI did not offer the launch again ({str(e)[:200]}), but the API does not say it is refused for this "
-                             f"record ({api})", {"refused_launch": str(e)[:300], "api": api})
+        plan = pv.get("json")
+        if not (pv["status"] == 200 and isinstance(plan, dict) and plan.get("template") == kid
+                and isinstance(plan.get("subject"), dict) and plan["subject"].get("id") == subject
+                and plan.get("can_launch") is False and isinstance(plan.get("blocked"), list)
+                and any(isinstance(reason, str) and reason.strip() for reason in plan["blocked"])):
+            raise StepFailed("the API did not confirm a blocked preview for the selected workflow record")
+        api = {"preview_status": pv["status"], "can_launch": False, "matched_subject": True, "template": kid}
         return {"refused_launch": str(e)[:300], "api": api, "approval": None}
 
     def s_tpl_repeat(self, tpl):
@@ -692,6 +688,8 @@ class Journey:
         known = [str(w.get("id")) for w in ui.waiting_approvals()]      # outside the try: a failure to read approvals is a failure
         try:
             r = self._launch_and_wait(tpl)
+            if not r["approval"]:
+                raise StepFailed("repeat launch returned no approval or confirmed refusal", r)
         except UiError as e:
             r = self._not_offered_again(tpl, e)
         if r.get("approval"):
