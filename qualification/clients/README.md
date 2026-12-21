@@ -22,3 +22,7 @@ python3 qualification/clients/linux_launcher.py "$launcher"
 ```
 
 The check requires the English launcher labels and an idle service. It targets only the start and stop controls in that process and its direct WebKit child. It compares fresh accessible objects and process start times, never sends global input and never reads the launch URL. The installed CLI confirms the gateway state. A temporary Projects grant exercises the read, a denied Missions read and revocation against the running server. Discard the whole container afterwards. This is an accessibility-based package test only. It grants no desktop control to external agents.
+
+## Direct macOS package
+
+The packaged case also passed with the signed direct distribution 0.1.11 and installed Codex 0.179.0 in a disposable Mac profile. The sandbox restricted networking to loopback and withheld the ordinary home and keychain. Use the package executable only under equivalent isolation. TMPDIR must point into the disposable home for the self-extracting package. The Store build uses a different signed launcher and agent protocol. This check does not qualify it.

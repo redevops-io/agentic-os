@@ -25,7 +25,7 @@ def test_packaged_client(tmp_path):
     binary = os.environ.get("NR_PACKAGED_SIDECAR")
     if not binary:
         pytest.skip("set NR_PACKAGED_SIDECAR to a verified package executable")
-    env = dict(PATH=os.environ["PATH"], HOME=str(tmp_path), XDG_STATE_HOME=str(tmp_path / "state"),
+    env = dict(PATH=os.environ["PATH"], TMPDIR=str(tmp_path), HOME=str(tmp_path), XDG_STATE_HOME=str(tmp_path / "state"),
                PROJECTS_HOST="127.0.0.1", PROJECTS_PORT="0")
 
     def cli(*args):
@@ -64,7 +64,7 @@ def exercise(tmp_path, link, config, base, revoke):
         raise ValueError("invalid credential handoff")
     home = tmp_path / "client"
     home.mkdir(mode=0o700)
-    env = {"HOME": str(home), "CODEX_HOME": str(home), "PATH": os.environ["PATH"]}
+    env = {"HOME": str(home), "CODEX_HOME": str(home), "TMPDIR": str(home), "PATH": os.environ["PATH"]}
     settings = ["[mcp_servers.rails]", 'command = "node"', "args = " + json.dumps(config["args"]),
                 "[mcp_servers.rails.env]"]
     settings.extend(k + " = " + json.dumps(v) for k, v in config["env"].items())
