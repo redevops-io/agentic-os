@@ -111,6 +111,12 @@ def main(argv: List[str] | None = None) -> int:
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump({"schema": "sidekick-model-qualification/1", "python": platform.python_version(), "rows": rows}, f, indent=1)
     print("\n".join(summary(rows)))
+    # The evidence is written either way; the run fails when an endpoint gave no answer at all (not run, a refused key, a refused request), so a
+    # qualification in which nothing answered is not reported as passed.
+    silent = sorted({r["endpoint"] for r in rows} - {r["endpoint"] for r in rows if r.get("status") in ("answered", "no_match")})
+    if silent:
+        print(f"no answer at all from: {', '.join(silent)}", file=sys.stderr)
+        return 1
     return 0
 
 

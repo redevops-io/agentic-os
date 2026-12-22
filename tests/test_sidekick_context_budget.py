@@ -283,3 +283,62 @@ def test_a_thinking_model_cut_at_the_limit_is_asked_for_low_effort_and_that_is_r
     finally:
         sa._NO_THINKING.clear()
         sa._THINKING_OFF.clear()
+
+
+def test_a_key_refused_with_a_400_is_a_key_problem(server):
+    """xAI answers a wrong key with 400 "Incorrect API key provided" (measured 2026-12-22): the reply must say the key, not that the request was refused."""
+    s = server(models={"data": [{"id": "m", "max_model_len": 4096}]}, chat_status=400,
+               chat_body={"code": "invalid-argument", "error": "Incorrect API key provided. You can obtain an API key from the console."})
+    c = GroundedSidekick(model=OpenAICompatModel(s.url, "m", api_key="k")).consult(Q_LOCAL)
+    assert c.status == "failed" and c.reason == "credentials"
+
+
+def test_a_model_that_takes_only_its_own_temperature_is_asked_again_without_one_and_that_is_remembered(server):
+    """Kimi K2.6 answers 400 "invalid temperature: only 1 is allowed for this model" to 0.1, and answers without a temperature (measured 2026-12-22)."""
+    from agentic_os import sidekick_assistant as sa
+    sa._NO_TEMPERATURE.clear()
+    s = server(models={"data": [{"id": "m", "max_model_len": 8192}]})
+    ok = {"choices": [{"finish_reason": "stop", "message": {"content": '{"topics": ["set-up-model"]}'}}], "usage": {"completion_tokens": 40}}
+    orig = s.httpd.RequestHandlerClass.do_POST
+
+    def do_post(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(n))
+        s.prompts.append(body)
+        if "temperature" in body and body["temperature"] != 1:
+            return self._send(400, {"error": {"message": "invalid temperature: only 1 is allowed for this model", "type": "invalid_request_error"}})
+        self._send(200, ok)
+    s.httpd.RequestHandlerClass.do_POST = do_post
+    try:
+        m = OpenAICompatModel(s.url, "m")
+        c = GroundedSidekick(model=m).consult(Q_LOCAL)
+        assert c.status == "answered" and m.last_call["calls"] == 2
+        assert s.prompts[0]["temperature"] == 0.1 and "temperature" not in s.prompts[1]
+        GroundedSidekick(model=m).consult(Q_LOCAL)
+        assert "temperature" not in s.prompts[2] and m.last_call["calls"] == 1      # remembered: asked without a temperature at once
+        assert OpenAICompatModel(s.url, "other").temperature == 0.1                   # remembered for this model only
+    finally:
+        s.httpd.RequestHandlerClass.do_POST = orig
+        sa._NO_TEMPERATURE.clear()
+
+
+def test_a_request_refused_for_another_reason_is_not_asked_again(server):
+    from agentic_os import sidekick_assistant as sa
+    sa._NO_TEMPERATURE.clear()
+    s = server(models={"data": [{"id": "m", "max_model_len": 4096}]}, chat_status=400, chat_body={"error": {"message": "unsupported field: foo"}})
+    m = OpenAICompatModel(s.url, "m")
+    c = GroundedSidekick(model=m).consult(Q_LOCAL)
+    assert c.status == "failed" and c.reason == "refused" and m.last_call["calls"] == 1 and not sa._NO_TEMPERATURE
+
+
+def test_a_qualification_in_which_an_endpoint_never_answers_fails(tmp_path, monkeypatch):
+    from qualification.sidekick import qualify_models as qm
+    rows = {"a": [{"endpoint": "a", "model": "x", "window": 4096, "status": "answered", "reason": "", "correct": True, "expected_shown": True, "seconds": 1,
+                   "prompt_tokens": 10}],
+            "b": [{"endpoint": "b", "model": "y", "window": 4096, "status": "failed", "reason": "credentials", "correct": False, "expected_shown": True,
+                   "seconds": 1, "prompt_tokens": 0}]}
+    monkeypatch.setattr(qm, "qualify", lambda ep, windows, timeout: rows[ep["name"]])
+    out = tmp_path / "e.json"
+    assert qm.main(["--endpoint", "a=http://127.0.0.1:9,x", "--out", str(out)]) == 0
+    assert qm.main(["--endpoint", "a=http://127.0.0.1:9,x", "--endpoint", "b=http://127.0.0.1:9,y", "--out", str(out)]) == 1
+    assert json.loads(out.read_text())["rows"][1]["reason"] == "credentials"      # the evidence is still written
