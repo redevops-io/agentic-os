@@ -526,7 +526,7 @@ def test_px5c_negative_d_the_identity_elsewhere_or_a_secret_in_the_file_stays_a_
 
 
 def test_px5_the_projects_image_entry_applies_only_to_the_projects_image():
-    member = "usr/local/lib/python3.12/site-packages/context_runtime-0.7.4.dist-info/licenses/LICENSE.md"
+    member = "usr/local/lib/python3.12/site-packages/context_runtime-0.7.5.dist-info/licenses/LICENSE.md"
     pin = ps.FilePin("ghcr.io/redevops-io/redevops-projects", member, sha(FILE), len(FILE), len(FIRST), len(PARAGRAPH), sha(PARAGRAPH), "PX-5")
     s = scan_layer({member: FILE}, image="ghcr.io/redevops-io/redevops-projects", pins=(pin,))
     assert s.findings == {} and s.pins_applied == {"PX-5": 2}
@@ -613,11 +613,11 @@ def test_the_file_pin_is_a_hash_and_is_written_where_the_scanner_documents_its_a
         assert text in doc(), text
     assert p.paragraph_sha256 not in ps.LICENSE_PASSAGE_SHA256                           # a third wording: the existing allowance does not cover it
     assert p.pin == "PX-3" and projects.pin == "PX-5"
-    # PX-5 (a): context_runtime 0.7.4's LICENSE.md is byte for byte the PX-3 file; only the image and the member path differ
+    # PX-5 (a): context_runtime 0.7.5's LICENSE.md is byte for byte the PX-3 file; only the image and the member path differ
     assert projects.image == "ghcr.io/redevops-io/redevops-projects"
-    assert projects.member == "usr/local/lib/python3.12/site-packages/context_runtime-0.7.4.dist-info/licenses/LICENSE.md"
-    # the 2026-12-12 and 2026-12-15 amendments moved only the path: no earlier dist-info path is pinned in the image
-    assert not any(f"context_runtime-0.7.{n}.dist-info" in q.member for n in (1, 2, 3)
+    assert projects.member == "usr/local/lib/python3.12/site-packages/context_runtime-0.7.5.dist-info/licenses/LICENSE.md"
+    # the 2026-12-12, 2026-12-15 and 2026-12-22 amendments moved only the path: no earlier dist-info path is pinned in the image
+    assert not any(f"context_runtime-0.7.{n}.dist-info" in q.member for n in (1, 2, 3, 4)
                    for q in ps.LICENCE_FILE_PINS if q.image == projects.image)
     assert (projects.file_sha256, projects.size, projects.offset, projects.length, projects.paragraph_sha256) == (
         p.file_sha256, p.size, p.offset, p.length, p.paragraph_sha256)
@@ -641,7 +641,9 @@ def test_the_installer_licence_pin_is_the_image_file_at_its_dist_info_path_and_i
     (lic,) = ps.INSTALLER_LICENCE_PINS
     projects = ps.LICENCE_FILE_PINS[1]
     assert lic.image == "" and lic.pin == "PX-5" and lic.member == "context_runtime-0.7.4.dist-info/licenses/LICENSE.md"
-    assert projects.member.endswith("/" + lic.member)                                       # the same file (a) pins, at the same dist-info path
+    # the same file (a) pins: (c) names the 0.1.11 installer's dist-info (context-runtime v0.7.4), (a) the kernel's current pin (v0.7.5, the
+    # 2026-12-22 amendment); only the version in the path differs, the bytes are the same
+    assert projects.member.endswith("/" + lic.member.replace("context_runtime-0.7.4.", "context_runtime-0.7.5."))
     assert (lic.file_sha256, lic.size, lic.offset, lic.length, lic.paragraph_sha256) == (
         projects.file_sha256, projects.size, projects.offset, projects.length, projects.paragraph_sha256)
     section = doc()[doc().index("  PX-5 "):doc().index("Proposed and NOT approved")]

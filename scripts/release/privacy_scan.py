@@ -122,10 +122,16 @@ LICENCE_FILE_PINS, NOTICES_FILE_PINS or INSTALLER_LICENCE_PINS, and the tests, i
     its dist-info in the sidecar, licenses/LICENSE.md included; that file is byte for byte the file (a) pins (same sha256, size, offset,
     length and paragraph sha256) and is pinned by those values for desktop installers only. The licence files stay in the distribution.
     Nothing else in (a) or (b) changes, nor PINS_REVIEW_BY.
+    Amendment, 2026-12-22, within the existing decision (the owner's consolidated v0.8.6 mandate keeps licensing and authorizes no
+    licence change): (a)'s member path moves from context_runtime-0.7.4.dist-info to context_runtime-0.7.5.dist-info, because the kernel
+    pins context-runtime v0.7.5 (tag object 34fac492da544f27de3572762c6d3a8fd3da5048, commit 0026402292241af9b44eabeb9f3b612b1c164aaa).
+    Its LICENSE.md, LICENSE and LICENSE-COMMONS-CLAUSE are byte for byte the v0.7.4 files (same sha256, size, offset, length and
+    paragraph sha256, checked on the built wheel); nothing else in (a) changes, nor PINS_REVIEW_BY. (b) and (c) are unchanged: they
+    describe the published desktop 0.1.10 and 0.1.11 installers, and a desktop 0.1.12 installer is a new candidate (Review, below).
     Only identity.* rules are affected: secret.* and every other rule read the unblanked bytes.
     (a) The image (LICENCE_FILE_PINS, the PX-3 mechanism and its window rule, unchanged): image_gate.py with
         --image ghcr.io/redevops-io/redevops-projects only. Without --image nothing is pinned.
-      member path          usr/local/lib/python3.12/site-packages/context_runtime-0.7.4.dist-info/licenses/LICENSE.md
+      member path          usr/local/lib/python3.12/site-packages/context_runtime-0.7.5.dist-info/licenses/LICENSE.md
       file sha256, size    3c094c321c75672f73f9411d9227dd714495641fc45f81f1109d7d84c70013c8, 3168 bytes
       blanked bytes        file offsets 2506 up to 3096 (590 bytes), paragraph sha256 96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368
     (b) The desktop notices (NOTICES_FILE_PINS): only inside a published desktop installer (a top-level file named *.dmg, *.msi, *.exe,
@@ -160,7 +166,7 @@ LICENCE_FILE_PINS, NOTICES_FILE_PINS or INSTALLER_LICENCE_PINS, and the tests, i
     paragraph in any other file (the dependency's LICENSE.md under any other path or of any other version, or a copy differing by one byte,
     included), the identity anywhere else in the same file, any secret rule, evidence or release assets (a loose LICENSE.md included), an
     image layer (an image only through (a)).
-    Review: a context-runtime release other than v0.7.4 in the kernel pins or other than v0.7.1 (0.1.10) or v0.7.4 (0.1.11) in the desktop
+    Review: a context-runtime release other than v0.7.5 in the kernel pins or other than v0.7.1 (0.1.10) or v0.7.4 (0.1.11) in the desktop
     pins, any edit of its LICENSE.md, or a new desktop candidate (a rebuilt notices file no longer matches and is refused until reviewed);
     otherwise by PINS_REVIEW_BY.
 
@@ -255,7 +261,7 @@ LICENCE_FILE_PINS = (
             "3c094c321c75672f73f9411d9227dd714495641fc45f81f1109d7d84c70013c8", 3168, 2506, 590,
             "96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368"),
     FilePin("ghcr.io/redevops-io/redevops-projects",
-            "usr/local/lib/python3.12/site-packages/context_runtime-0.7.4.dist-info/licenses/LICENSE.md",
+            "usr/local/lib/python3.12/site-packages/context_runtime-0.7.5.dist-info/licenses/LICENSE.md",
             "3c094c321c75672f73f9411d9227dd714495641fc45f81f1109d7d84c70013c8", 3168, 2506, 590,
             "96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368", "PX-5"),
 )

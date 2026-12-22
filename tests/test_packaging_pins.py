@@ -71,7 +71,7 @@ def test_pyproject_git_dependencies_are_tag_pinned_not_branch_pinned():
     # the converged trunk follows origin/main's first-party pins (the RC line's v0.3.4 / v0.1.0 are superseded; packaging/PINS.md)
     assert "runtime-contracts.git@v0.3.20" in text
     assert "discovery-runtime.git@v0.1.31" in text
-    assert "context-runtime.git@v0.7.4" in text
+    assert "context-runtime.git@v0.7.5" in text
     assert "knowledge-frontier.git@v0.2.1" in text
     assert "redevops-connectors.git@v0.1.2" in text
     assert "redevops-connectors.git@main" not in (ROOT / "pyproject.toml").read_text()
@@ -88,9 +88,9 @@ def test_git_pins_record_tag_object_and_commit():
     assert pins["discovery-runtime"]["tag"] == "v0.1.31"
     assert pins["discovery-runtime"]["tag_object"] == "ed663fb867581357507ee3e834411fe56e54668f"
     assert pins["discovery-runtime"]["commit"] == "619f607980747425598deac0d7542f6e9514a230"
-    assert pins["context-runtime"]["tag"] == "v0.7.4" and not pins["context-runtime"].get("unreleased")
-    assert pins["context-runtime"]["tag_object"] == "a23049ee5170f0358fd4053e700244878f648059"
-    assert pins["context-runtime"]["commit"] == "1a221f5dfacd5241650153c0901d8e5bf22b6a70"
+    assert pins["context-runtime"]["tag"] == "v0.7.5" and not pins["context-runtime"].get("unreleased")
+    assert pins["context-runtime"]["tag_object"] == "34fac492da544f27de3572762c6d3a8fd3da5048"
+    assert pins["context-runtime"]["commit"] == "0026402292241af9b44eabeb9f3b612b1c164aaa"
     assert pins["knowledge-frontier"]["commit"].startswith("ed224d73")
     assert pins["runtime-contracts"]["committed_build_dirs"] == []     # v0.3.20 (like v0.3.14) carries no stale build/lib
     for p in pins.values():
@@ -116,7 +116,7 @@ def test_uv_lock_agrees_with_the_first_party_pins(lock):
         assert f'{{ name = "{name}", git = "{p["url"]}?rev={rev}" }}' in text, (lock, name)   # the requires-dist edge names the same ref
     assert pins["runtime-contracts"]["commit"] == "2066732a99b6a88a40a14c659d3d44f71b5a9ca5"
     # the two optional first-party packages (extras, with markers), each at its release tag
-    for name, tag in (("context-runtime", "v0.7.4"), ("redevops-connectors", "v0.1.2")):
+    for name, tag in (("context-runtime", "v0.7.5"), ("redevops-connectors", "v0.1.2")):
         p = pins[name]
         assert not p.get("unreleased") and p["tag"] == tag
         assert f'git = "{p["url"]}?rev={p["tag"]}" }}' in text, (lock, name)     # the requires-dist edge names the tag, in both locks

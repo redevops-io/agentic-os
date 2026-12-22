@@ -27,7 +27,8 @@ No curated changelog is kept. History:
 - **Approvals without a managed secret** (#1219): when `AGENTIC_OS_APPROVAL_SECRET` is not set, the installed app derives a local approval secret from its credential-store key, so the workflow templates run after normal setup.
 - **Edition parity** (#1185, #1186, #1199): Sidekick gives setup answers for a model, an app, an agent and the suite, and gives times in local time; Connections lists the applications that feed a dashboard first.
 - **Licence texts** (#1194): the licence texts and the bundle copyright line name the holder as `LICENSE.md` does. Signing identities and the Windows publisher name are unchanged.
-- Unchanged from 0.1.11: Context Runtime 0.7.4, the installers and their identities, the contract-figure preview and its known limits.
+- **Context Runtime 0.7.5** (0.1.11 carried 0.7.4): the optional Docling worker client, used only when a worker is set up. Code is unchanged otherwise (typed quantities and outcome-contract composition, unused by the app). Dependencies and licence files are unchanged. The optional `rag` extra moves to redevops-rag v0.4.1 (structured Docling layout), which is not shipped in the installers.
+- Unchanged from 0.1.11: the installers and their identities, the contract-figure preview and its known limits.
 
 ## Desktop 0.1.11 (kernel 0.8.4; the snap's Apps screen can start apps)
 

@@ -221,6 +221,25 @@ D-LIC-2, re-checked at the new tag: the licence is unchanged (AGPL-3.0-or-later 
 v0.1.1, `c0cd2c81…` at v0.1.2) differs only in its closing note, which no longer says the licence intent is pending confirmation by the
 owner. Nothing here changes a licence.
 
+## context-runtime v0.7.5 and redevops-rag v0.4.1: the optional Docling worker (2026-12-22)
+
+context-runtime moves to **v0.7.5** (tag object `34fac492`, commit `00264022`, tree `157a4d23`). That is the tested Docling candidate `d9b4bad`
+(context-runtime #154 to #157) plus the version and release notes (#158). The wheel built from the tag holds the same 240 files as the
+candidate's tested wheel. Only `context_runtime/__init__.py` (the version string), `METADATA` and `RECORD` differ. #157 adds
+`context_runtime.ingest.docling`, the client of a separately supervised Granite Docling worker. The kernel imports it only when the person sets
+up a worker (`agentic_os/knowledge/scan_pages.py`). The client is standard library only, and the sidecar spec collects it. No model, Docling,
+MLX or Torch is installed or shipped. The dependencies are unchanged, so both `uv.lock` files change only the version and the source lines.
+
+The optional `rag` extra moves to **redevops-rag v0.4.1** (tag object `71d7e344`, commit `132c54e9`: structured Docling layout over v0.4.0,
+redevops-rag #36 and #37). The wheel built from the tag is byte for byte the tested candidate's wheel (sha256 `3b075c63…`). Its package version
+is still 0.2.0, as at v0.4.0. It is not shipped: the sidecar spec excludes `redevops_rag`, and no image installs the `rag` extra.
+
+D-LIC-2, re-checked at the new tag: the licence is unchanged. `LICENSE.md` (`3c094c32…`, 3168 bytes, paragraph `96e690d3…` at 2506, 590),
+`LICENSE` (`0d96a4ff…`) and `LICENSE-COMMONS-CLAUSE` (`19f3499c…`) in the 0.7.5 wheel are byte for byte the 0.7.4 files. PX-5 (a): the
+`redevops-projects` image entry's member path moves to `context_runtime-0.7.5.dist-info`, within the existing decision. PX-5 (b) and (c)
+are unchanged: they describe the published 0.1.10 and 0.1.11 installers. A desktop 0.1.12 installer needs an owner-approved amendment naming
+its files by sha256 before its privacy scan can pass.
+
 ## context-runtime v0.7.4: learning integrity (2026-12-15)
 
 context-runtime moves to **v0.7.4** (tag object `a23049ee`, commit `1a221f5d`; the commit also carries context-runtime #123, which changes only `.github/`). It replaces the interim commit pin
