@@ -54,7 +54,7 @@ def test_the_answer_is_the_chosen_entrys_own_text_and_nothing_the_model_wrote():
 def test_at_most_two_entries_in_the_apps_order_not_the_models():
     ids = [e.id for e in STACK_KNOWLEDGE]
     m = _FakeModel('{"topics": %s}' % str([ids[5], ids[1], ids[3]]).replace("'", '"'))
-    ga = GroundedSidekick(model=m).answer("a question with several answers")
+    ga = GroundedSidekick(model=m, context_window=65536, help_tokens=65536).answer("a question with several answers")   # every entry is offered
     assert ga.entry_ids == (ids[5], ids[1]) or ga.entry_ids == tuple(sorted((ids[5], ids[1]), key=ids.index))
     assert list(ga.entry_ids) == sorted(ga.entry_ids, key=ids.index) and len(ga.entry_ids) == 2
 

@@ -194,8 +194,19 @@ VM follows the runbook in [`packaging/acceptance/integrated_journey/README.md`](
 it does not block a release. The `integrated-journey` workflow runs the Linux journey nightly in CI. That run is a progress signal;
 the hand-run evidence is what qualifies a candidate. The workflow takes its commit from the packaging run: the nightly uses the newest
 successful `native-packaging` run dispatched on `main` (none: it fails and says so), and a candidate run names its packaging run and
-commit (`gh workflow run integrated-journey.yml -f packaging_run_id=<id> -f candidate_sha=<commit>`). It checks out that commit, builds
-the suite images from it and installs that run's amd64 deb, whose version must equal the checkout's; it never substitutes another run.
+commit (`gh workflow run integrated-journey.yml --ref <branch> -f packaging_run_id=<id> -f candidate_sha=<commit>`; `--ref` selects
+the workflow definition, so use a branch that has these inputs). It checks out that commit, builds the suite images from it and
+installs that run's amd64 deb, whose version must equal the checkout's; it never substitutes another run. `native-packaging` runs
+only when dispatched or on a `v*` tag, so the nightly retests the same `main` commit until someone dispatches `native-packaging` on
+`main` again (and fails, saying so, if no such run exists).
+
+**Sidekick model qualification.** The CI journey's model (Qwen2.5-0.5B on llama.cpp, 8,192 tokens) shows that Sidekick reaches a
+small-context model and fits its prompt; it is not evidence of answer quality. Before a release that changes Sidekick, run
+`python -m qualification.sidekick.qualify_models` against at least one hosted provider and one local model (for example the
+team's vLLM server and an oMLX endpoint) and keep its JSON with the release evidence. Hosted providers run only in the
+`sidekick-model-qualification` workflow, in the protected `model-qualification` environment that holds `XAI_API_KEY` and
+`KIMI_API_KEY` (each run needs the owner's approval there; the keys are never copied to a workstation). A provider whose key is
+missing is reported as not run, never as passed.
 
 **Version identities.** The desktop app's version and its release tag are different numbers: app 0.1.4 is published under
 the tag `r0prime-v0.1.5` (app 0.1.1 under `v0.6.1`). Neither can be derived from the other. `deploy/compat/releases.json` is

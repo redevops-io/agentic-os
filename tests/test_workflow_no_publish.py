@@ -75,13 +75,17 @@ REPORT_SECRET = "QA_DASHBOARD_TOKEN"                  # sends test results to th
 REPORTING_WORKFLOWS = {"tests.yml": "reports the test results", "report-qa-jobs.yml": "reports a finished run's job results"}
 READ_ONLY_API_WORKFLOWS = {"report-qa-jobs.yml": "reads a finished run's job list",
                            "published-artifacts-acceptance.yml": "reads a published release's record to check it",
-                           "desktop-candidate-acceptance.yml": "reads the head commit of the packaging run whose installers it tests, to name it in its result"}
+                           "desktop-candidate-acceptance.yml": "reads the head commit of the packaging run whose installers it tests, to name it in its result",
+                           "integrated-journey.yml": "reads the native-packaging run whose installer it tests, its artifacts and how far main has moved since"}
 _API_WRITES = re.compile(r"(^|\s)(-X|--method|-f|-F|--field|--raw-field|--input)([\s=]|$)")
 
 
 # Read-only checks that need the privacy gate's private denylist (scripts/release/privacy_scan.py): the ONE secret each may name. Their token
 # stays read-only (`violations` still reports any write permission) and tests/test_privacy_scan.py checks how the value is handled.
 PRIVACY_SECRET = "PRIVACY_DENYLIST"
+# Sidekick's model qualification against hosted model APIs: manual, in the protected `model-qualification` environment (the owner
+# approves each run), a read-only token, and exactly the two provider keys. It records chosen entry ids, tokens and times only.
+MODEL_QUALIFICATION_WORKFLOWS = {"sidekick-model-qualification.yml": ("KIMI_API_KEY", "XAI_API_KEY")}
 PRIVACY_CHECK_WORKFLOWS = {"published-artifacts-acceptance.yml": "scans a published release; the list on manual dispatch only",
                            "publication-privacy-watch.yml": "scans what is public, after publication"}
 
@@ -96,6 +100,14 @@ def read_only_exceptions(name: str, text: str, found: list[str]) -> list[str]:
         named = set(re.findall(r"secrets\.([A-Za-z0-9_]+)", code))
         assert named == set(MARKET_INTELLIGENCE_WORKFLOWS[name]), f"{name} may name only {MARKET_INTELLIGENCE_WORKFLOWS[name]}, not {sorted(named)}"
         assert yaml.safe_load(text)["permissions"] == {"contents": "read"}, name
+        found = [v for v in found if v != "uses secrets.*"]
+    if name in MODEL_QUALIFICATION_WORKFLOWS and "uses secrets.*" in found:
+        named = set(re.findall(r"secrets\.([A-Za-z0-9_]+)", code))
+        assert named == set(MODEL_QUALIFICATION_WORKFLOWS[name]), f"{name} may name only {MODEL_QUALIFICATION_WORKFLOWS[name]}, not {sorted(named)}"
+        doc = yaml.safe_load(text)
+        assert doc["permissions"] == {"contents": "read"}, name
+        assert set(doc.get("on", doc.get(True, {}))) == {"workflow_dispatch"}, f"{name} runs by hand only"
+        assert all(j.get("environment") == "model-qualification" for j in doc["jobs"].values()), f"{name}: every job in the protected environment"
         found = [v for v in found if v != "uses secrets.*"]
     if name in REPORTING_WORKFLOWS and "uses secrets.*" in found:
         named = set(re.findall(r"secrets\.([A-Za-z0-9_]+)", code))

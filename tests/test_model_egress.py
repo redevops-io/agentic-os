@@ -204,3 +204,15 @@ def test_a_hosted_deployment_keeps_the_model_its_operator_configured(monkeypatch
     monkeypatch.setattr(pa, "_SIDEKICK_TRIED", False)
     r = pa.sidekick_reply({}, OUT_OF_KB)                 # no installed-app context: the operator's configuration is the authorization, as before
     assert len(model.completions) == 1 and "A grounded answer" not in json.dumps(r)
+
+
+def test_the_audited_model_passes_the_window_and_the_reply_budget_to_the_endpoint(tmp_path, model):
+    """Sidekick sizes its prompt to the window the endpoint reports and caps the reply: both reach the real client through the audit wrapper."""
+    egress = ModelEgress(tmp_path)
+    egress.authorize(model.url, categories=["question"])
+    cm = egress.chat_model(egress.decide({"question"}), parts={})
+    assert isinstance(cm.context_window(), int) and cm.context_window() >= 0
+    cm.max_tokens = 256
+    assert cm.max_tokens == 256
+    cm.complete("s", "u")
+    assert json.loads(model.completions[-1][2])["max_tokens"] == 256

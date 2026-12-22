@@ -1702,8 +1702,12 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
     # The installed app sends a question to a model only through an endpoint the person authorized for it (agentic_os/model_egress.py); a configured
     # address (SIDEKICK_MODEL_BASE_URL) alone sends nothing. Hosted deployments keep their operator-configured model.
     assistant = context.model_assistant({"question"}) if context is not None else _get_sidekick_assistant()
-    if assistant is not None:
-        ga = assistant.answer(text, ctx)
+    consult = assistant.consult(text, ctx) if assistant is not None else None
+    if consult is not None and consult.status == "failed":
+        # The model was asked and gave no usable answer: say so, why, and what to do. The generic text below is never shown as if a model had answered.
+        return _model_failure_reply(consult, desktop=context is not None)
+    if consult is not None and consult.status == "answered":
+        ga = consult.answer
         if ga is not None:
             # A model only CHOSE which entry of the app's own built-in help answers; the text is that entry's, as the app wrote it (agentic_os/sidekick_assistant.py).
             # The model was given none of the installation's state and has no channel to say anything about it. What the app says about approvals is its own sentence
@@ -1718,19 +1722,110 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
             else:
                 reply = {"text": "\n".join([app_state.HELP_PICKED, "", ga.text])}
             reply.update({"topic": ga.topic or "Sidekick", "grounded": False, "model_selected": True, "provenance": _answer.provenance("app_help"),
-                          "model_selection": {"entries": list(ga.entry_ids)}})
+                          "model_selection": {"entries": list(ga.entry_ids)}, "model_context": _context_note(consult)})
             if ga.sources:
                 reply["actions"] = [{"label": "Where this is enforced", "kind": "explain",
                                      "ref": ga.sources[0]}]
             return reply
+    # Here the model was asked and chose no entry (said in the reply), or no model is set up for Sidekick (said too, with how to set one up).
+    no_model = consult is None or consult.status == "no_model"
     if context is not None:
-        return _desktop_fallback(context, text, ctx, provider)
+        out = _desktop_fallback(context, text, ctx, provider)
+        return _with_model_setup(out, desktop=True, why=_desktop_model_refusal(context)) if no_model else _with_no_choice(out, consult)
     if provider is not None and not getattr(provider, "serves_fixtures", True) and runtime is None:
         # A deployment that serves real data and binds no Mission Runtime cannot turn anything into a Mission, and has no "connected apps" of the demo's: it offers nothing it cannot do.
-        return {"text": "I do not have an answer to that here, and no Mission Runtime is bound to this deployment to turn it into a Mission. I can answer how this deployment handles "
-                        "credentials and your data. Nothing was guessed.", "topic": "Sidekick"}
-    return {"text": "I can turn that into a governed Mission across your connected apps. Want me to propose the steps? "
-                    "You can also ask me how your credentials are handled or whether your data stays local."}
+        out = {"text": "I do not have an answer to that here, and no Mission Runtime is bound to this deployment to turn it into a Mission. I can answer how this deployment handles "
+                       "credentials and your data. Nothing was guessed.", "topic": "Sidekick"}
+    else:
+        out = {"text": "I can turn that into a governed Mission across your connected apps. Want me to propose the steps? "
+                       "You can also ask me how your credentials are handled or whether your data stays local."}
+    return _with_model_setup(out, desktop=False) if no_model else _with_no_choice(out, consult)
+
+
+# ── what Sidekick says about its model ───────────────────────────────────────────────────────────────────────────────────────────────
+#: where the person sets up a model in the installed app (Settings, Models tab)
+_MODELS_ACTION = {"label": "Open Settings", "kind": "navigate", "ref": "settings"}
+#: what a hosted deployment's operator sets for Sidekick's model
+_HOSTED_SETUP = ("an operator sets SIDEKICK_MODEL_BASE_URL (an OpenAI-compatible address), and SIDEKICK_MODEL_NAME, SIDEKICK_MODEL_API_KEY and "
+                 "SIDEKICK_MODEL_CONTEXT_WINDOW where needed")
+
+
+def _context_note(consult: Any) -> Dict[str, Any]:
+    """How the model's prompt was made, for anyone who asks (no content: counts, identifiers and the window)."""
+    d = getattr(consult, "detail", None) or {}
+    return {k: d[k] for k in ("window", "budget", "shown", "omitted", "ranked_by", "estimated_prompt_tokens", "prompt_tokens") if k in d}
+
+
+def _desktop_model_refusal(context: Any) -> str:
+    try:
+        d = context.egress.decide({"question"}, role="sidekick")
+        return "" if d.permitted else str(d.reason or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _with_model_setup(out: Dict[str, Any], *, desktop: bool, why: str = "") -> Dict[str, Any]:
+    """No model is set up for Sidekick: the answer came only from the app's own information, and this says how to add a model."""
+    if desktop:
+        words = ("No model is set up for Sidekick's questions, so this came only from the app's own information and nothing was sent to a model"
+                 + (f" ({why})" if why else "") + ". To ask a model, open Settings › Models and add one: an API key for a provider, or the address of a "
+                 "model server on this computer or your network that speaks the OpenAI API. Test it there, and tick that it may receive questions.")
+        actions = list(out.get("actions") or [])
+        if _MODELS_ACTION not in actions:
+            actions.append(dict(_MODELS_ACTION))
+        return {**out, "text": f"{out.get('text', '')}\n\n{words}".strip(), "actions": actions, "model_status": {"configured": False}}
+    words = f"No model is configured for Sidekick on this deployment, so nothing was sent to a model; {_HOSTED_SETUP}."
+    return {**out, "text": f"{out.get('text', '')}\n\n{words}".strip(), "model_status": {"configured": False}}
+
+
+def _with_no_choice(out: Dict[str, Any], consult: Any) -> Dict[str, Any]:
+    """The model answered and chose none of the help entries it was shown: the reply says so, and is not presented as the model's."""
+    return {**out, "model_selected": False, "model_status": {"configured": True, "consulted": True, "chose": []}, "model_context": _context_note(consult)}
+
+
+#: per failure reason: what happened, and what the person can do (the installed app; a hosted deployment names its operator's settings instead)
+_FAILURE_WORDS: Dict[str, Tuple[str, str]] = {
+    "unreachable": ("Sidekick could not reach its model at the configured address.",
+                    "Check that the model server is running (for a server on this computer or your network) or that this computer can reach the provider, then ask again."),
+    "timeout": ("The model did not answer in time.",
+                "Ask again. A large local model may need longer: AGENTIC_OS_MODEL_TIMEOUT sets the wait in seconds."),
+    "credentials": ("The model provider refused the key.",
+                    "Enter a valid key for this provider and test it, then ask again."),
+    "key_unavailable": ("The key kept for the model cannot be read on this computer.",
+                        "Enter the key again and test it, then ask again."),
+    "model_not_found": ("The model address answered, but not for the model that is set.",
+                        "Choose a model the server lists (List models) and test it."),
+    "rate_limited": ("The model provider is limiting requests right now.",
+                     "Ask again in a moment, or check the limits of your plan with the provider."),
+    "server_error": ("The model server failed while answering.",
+                     "Ask again; if it keeps failing, check the model server's log or choose another model."),
+    "refused": ("The model server refused the request.",
+                "Test the model; if the test passes, choose another model."),
+    "context_too_small": ("The model's context window is too small for the question and even the most relevant help entry.",
+                          "Give the model a larger context (llama.cpp -c, Ollama num_ctx, LM Studio's context length) or choose a model with a larger window."),
+    "unusable_reply": ("The model answered, but its reply could not be used.",
+                       "Ask again, or choose another model. Nothing was guessed."),
+}
+
+
+def _model_failure_reply(consult: Any, *, desktop: bool) -> Dict[str, Any]:
+    """Sidekick asked its model and got no usable answer: what failed, in plain words, and how to recover. Nothing else is said in its place."""
+    reason = str(getattr(consult, "reason", "") or "unusable_reply")
+    what, fix = _FAILURE_WORDS.get(reason, _FAILURE_WORDS["unusable_reply"])
+    d = getattr(consult, "detail", None) or {}
+    bits = []
+    if d.get("http_status"):
+        bits.append(f"HTTP {int(d['http_status'])}")
+    if reason == "context_too_small" and d.get("window"):
+        bits.append(f"window {int(d['window'])} tokens" + (f", about {int(d['needed'])} needed" if d.get("needed") else ""))
+    what = what[:-1] + f" ({', '.join(bits)})." if bits else what
+    where = "Settings › Models" if desktop else f"the deployment's Sidekick model settings ({_HOSTED_SETUP})"
+    text = f"{what} {fix} You can check the model in {where}. No answer was made up in its place."
+    out: Dict[str, Any] = {"text": text, "topic": "Model", "model_status": {"configured": True, "consulted": True, "failed": reason},
+                           "model_error": {"reason": reason, **{k: d[k] for k in ("http_status", "window", "needed") if k in d}}}
+    if desktop:
+        out["actions"] = [dict(_MODELS_ACTION)]
+    return out
 
 
 def _desktop_fallback(context: Any, text: str, ctx: Dict[str, Any], provider: Any) -> Dict[str, Any]:
