@@ -1,6 +1,6 @@
-"""One disposable Hydra Code Mode v1 daemon per synthetic desktop read.
+"""One disposable Hydra Code Mode v1 daemon per synthetic desktop exercise.
 
-The trusted runner supplies an isolated process with private pipes. No delegated
+The trusted runner supplies an isolated process with private pipes. No production
 writes, raw project data, tokens, daemon-provided destinations or arbitrary JS.
 """
 import json
@@ -43,11 +43,11 @@ def _receive(stream, deadline):
     return json.loads(exact(size), object_pairs_hook=strict)
 
 
-def _validate_call(frame, execution):
+def _validate_call(frame, execution, name="projects_count"):
     if (not isinstance(frame, dict) or set(frame) != {
             "type", "execution_id", "cell_id", "invocation_id", "name", "arguments"}
             or frame["type"] != "call" or frame["execution_id"] != execution
-            or frame["cell_id"] != "1" or frame["name"] != "projects_count"
+            or frame["cell_id"] != "1" or frame["name"] != name
             or frame["arguments"] != {}):
         raise PermissionError("unexpected callback")
     invocation = frame["invocation_id"]
@@ -58,6 +58,14 @@ def _validate_call(frame, execution):
 
 def exercise(proc, port, token, *, cancel=False):
     """Use a fresh daemon. A failed or late reply never causes an automatic retry."""
+    return _exercise(proc, "projects_count",
+                     lambda: project_count(port, token, transport="mcp"),
+                     lambda: project_count(port, token, transport="rest"), cancel)
+
+
+def _exercise(proc, name, invoke, verify, cancel=False):
+    if name not in ("projects_count", "commit_fixture"):
+        raise ValueError("unknown qualification operation")
     deadline = time.monotonic() + 15
     execution = secrets.token_hex(24)
 
@@ -66,17 +74,21 @@ def exercise(proc, port, token, *, cancel=False):
 
     try:
         _send(proc.stdin, {"type": "open", "version": 1, "tools": [{
-            "name": "projects_count", "description": "Count visible synthetic projects",
+            "name": name, "description": "Synthetic qualification operation",
             "input_schema": {"type": "object", "properties": {}, "additionalProperties": False}}]})
         hello = receive()
         if hello != {"type": "ready", "version": 1} or type(hello["version"]) is not int:
             raise ValueError("protocol mismatch")
         _send(proc.stdin, {"type": "execute", "id": 1, "execution_id": execution,
-                           "source": "text(await tools.projects_count({}));", "yield_ms": 15000})
-        invocation = _validate_call(receive(), execution)
+                           "source": f"text(await tools.{name}({{}}));", "yield_ms": 15000})
+        invocation = _validate_call(receive(), execution, name)
         if cancel:
             return None
-        observed = project_count(port, token, transport="mcp")
+        if time.monotonic() >= deadline or proc.poll() is not None:
+            raise TimeoutError("callback expired before dispatch")
+        observed = invoke()
+        if type(observed) is not int or observed < 0:
+            raise ValueError("invalid observation")
         if time.monotonic() >= deadline or proc.poll() is not None:
             raise TimeoutError("callback expired")
         _send(proc.stdin, {"type": "resolve", "invocation_id": invocation, "result": {"Ok": observed}})
@@ -87,8 +99,8 @@ def exercise(proc, port, token, *, cancel=False):
                     "status": "completed", "error": None}
         if outcome != {"type": "outcome", "id": 1, "result": {"Ok": expected}} or type(outcome["id"]) is not int:
             raise ValueError("unverified outcome")
-        if project_count(port, token, transport="rest") != observed:
-            raise ValueError("project count changed")
+        if verify() != observed:
+            raise ValueError("observation changed")
         if time.monotonic() >= deadline:
             raise TimeoutError("verification expired")
         return observed
