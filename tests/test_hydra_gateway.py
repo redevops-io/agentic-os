@@ -73,3 +73,22 @@ def test_disposable_read(monkeypatch, mode):
             hg.exercise(worker, 1, "fixture")
         assert reads.count("mcp") == 1
     assert worker.reaped and worker.stdin.closed and worker.stdout.closed
+
+
+@pytest.mark.parametrize("mode", ["normal", "interrupted", "lost_ack", "cancel"])
+def test_approved_fixture_order_survives_lost_reply(tmp_path, monkeypatch, mode):
+    from qualification.clients.hydra_effects import exercise_write
+
+    monkeypatch.setattr(hg.secrets, "token_hex", lambda n: "current")
+    workers = []
+
+    def start():
+        event = dict(call(), name="commit_fixture")
+        close = dict(type="closed", cell_id="1", execution_id="current")
+        output = dict(cell_id="1", status="completed", error=None, content=[dict(type="text", text="19")])
+        worker = Worker([event, close, dict(type="outcome", id=1, result={"Ok": output})])
+        workers.append(worker)
+        return worker
+
+    exercise_write(tmp_path, start, mode)
+    assert len(workers) == 1 and workers[0].reaped
