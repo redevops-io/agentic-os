@@ -309,6 +309,9 @@ class Journey:
 
     def s_suite_tenant(self):
         m = self.ctx["manifest"]
+        sample = m.get("schema") == "converted from aos.suite-manifest/v1"
+        if sample:
+            billing_review.check_origins(m)
         cs = cores.clients(m)
         self.ctx["cores"] = cs
         seen, bad = {}, []
@@ -327,10 +330,13 @@ class Journey:
         if bad:
             raise StepFailed("; ".join(bad), {"answered": seen})
         evidence = {"answered": seen}
-        if m.get("schema") == "converted from aos.suite-manifest/v1":
+        if sample:
             if not m.get("billing_sample"):
                 raise StepFailed("missing billing sample", evidence)
-            review = billing_review.review_billing(cs, *m["billing_sample"])
+            try:
+                review = billing_review.review_billing(cs, *m["billing_sample"])
+            except Exception:
+                raise StepFailed("incomplete billing evidence", evidence) from None
             evidence["billing"] = review
             if set(review) != {"matched"}:
                 raise StepFailed("Lago and ERPNext require billing review", evidence)
