@@ -240,6 +240,13 @@ class DesktopCredentials:
             self._store, self._broker, self._kind = opened, ProductionCredentialBroker(opened), store_kind(store)
         return True
 
+    def local_approval_secret(self) -> str:
+        """Domain-separated installation secret, available only after the launcher key check."""
+        with self._lock:
+            if self._store is None:
+                return ""
+            return hmac.new(self._store._key, b"agentic-os/desktop/approval/v1", hashlib.sha256).hexdigest()
+
     def _closed(self, words: str) -> bool:
         self._mismatch, self._words = True, words
         return False

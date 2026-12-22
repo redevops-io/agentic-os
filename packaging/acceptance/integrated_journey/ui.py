@@ -310,6 +310,17 @@ class UI:
                 "token_shown_once": bool(doc.get("token_shown_once")), "shot": shot}
 
     # ── workflow templates and approvals ────────────────────────────────────────────────────────────────────────────────────────
+    def choose_replacement_supplier(self, supplier: str) -> None:
+        self.go("context")
+        if not self.open_tab("Add or edit"):
+            raise UiError("Your context does not offer Add or edit")
+        form = self.page.get_by_role("form", name="Add an entry")
+        form.get_by_label("What would you like to customise").select_option(label="Support escalation")
+        form.get_by_label("The supplier a replacement order").fill(supplier)
+        form.get_by_role("radio", name="This workflow only").check()
+        form.get_by_role("button", name="Save", exact=True).click()
+        self.page.get_by_text("ERPNext name).: saved.", exact=False).first.wait_for(timeout=10000)
+
     def launch_template(self, tpl: Dict[str, Any], subject: str = "") -> Dict[str, Any]:
         """Automations > Workflows: the template's card (``data-template-id``), "Run" (or "Run with sample data" when the seeded record
         is offered only there), the seeded record in "Record to run on", then "Launch" once the preview allows it."""

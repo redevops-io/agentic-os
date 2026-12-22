@@ -438,3 +438,26 @@ def test_an_empty_check_value_left_by_an_interrupted_write_is_set_up_again_only_
     (root / dc.CHECK_FILE).write_bytes(b"")
     assert dc.DesktopCredentials(str(root)).open(OTHER) is False                       # records exist: the empty check decides nothing
     assert dc.DesktopCredentials(str(root)).open(KEY) is True
+
+
+def test_local_approval_uses_checked_key_and_respects_configured_secret(tmp_path, monkeypatch):
+    from agentic_os.mission import approval
+    from agentic_os.secrets import bootstrap
+
+    monkeypatch.setattr(bootstrap, "managed_secret", lambda name: "")
+    root = str(tmp_path / "store")
+    first = dc.DesktopCredentials(root)
+    monkeypatch.setattr(dc, "CREDENTIALS", first)
+    assert not approval._managed()
+    assert first.open(KEY)
+    value = approval._managed()
+    assert len(value) == 64 and value != KEY.hex()
+    assert not first.names()
+    restarted = dc.DesktopCredentials(root)
+    monkeypatch.setattr(dc, "CREDENTIALS", restarted)
+    assert not restarted.open(OTHER)
+    assert not approval._managed()
+    assert restarted.open(KEY)
+    assert approval._managed() == value
+    monkeypatch.setattr(bootstrap, "managed_secret", lambda name: "configured")
+    assert approval._managed() == "configured"
