@@ -28,7 +28,7 @@ browser agent, so a step's result does not depend on a model's judgement or a pa
 | macOS, Store build | `python3 packaging/acceptance/integrated_journey/journey.py --platform macos-store --installer "<rAIls Apps.app>" --out <new dir>` |
 | Linux, deb (Lima VM on a Mac) | `packaging/acceptance/integrated_journey/run_linux_lima.sh --deb <app_arm64.deb> --out <new dir> [--vm NAME]` |
 | Linux, snap (Lima VM on a Mac) | `packaging/acceptance/integrated_journey/run_linux_lima.sh --snap <app.snap> --out <new dir>` |
-| Linux, CI | `.github/workflows/integrated-journey.yml` (nightly and by hand; amd64 deb of a native-packaging run) |
+| Linux, CI | `.github/workflows/integrated-journey.yml`: nightly, the newest successful native-packaging run on `main`; by hand, `-f packaging_run_id=<run id> -f candidate_sha=<commit>`. It checks out that run's commit, builds the suite images from it and installs its amd64 deb (same version as the checkout); a missing or mismatched run is refused, never replaced by another |
 | Windows (signing VM) | `pwsh -File packaging/acceptance/integrated_journey/run_windows.ps1 -Installer <setup.exe or .msi> -Out <new dir> -ModelGguf <file.gguf>` |
 | Team deployment (template 4) | `python3 packaging/acceptance/integrated_journey/team_journey.py --out <new dir> [--suite-build] [--projects-image REF]` |
 

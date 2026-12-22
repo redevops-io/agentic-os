@@ -192,7 +192,10 @@ must name the frozen deb. Every hand-run gate of one platform
 must have started the same sidecar. Each run goes in the manual evidence folder named after its gate. The Windows run on the signing
 VM follows the runbook in [`packaging/acceptance/integrated_journey/README.md`](../packaging/acceptance/integrated_journey/README.md);
 it does not block a release. The `integrated-journey` workflow runs the Linux journey nightly in CI. That run is a progress signal;
-the hand-run evidence is what qualifies a candidate.
+the hand-run evidence is what qualifies a candidate. The workflow takes its commit from the packaging run: the nightly uses the newest
+successful `native-packaging` run dispatched on `main` (none: it fails and says so), and a candidate run names its packaging run and
+commit (`gh workflow run integrated-journey.yml -f packaging_run_id=<id> -f candidate_sha=<commit>`). It checks out that commit, builds
+the suite images from it and installs that run's amd64 deb, whose version must equal the checkout's; it never substitutes another run.
 
 **Version identities.** The desktop app's version and its release tag are different numbers: app 0.1.4 is published under
 the tag `r0prime-v0.1.5` (app 0.1.1 under `v0.6.1`). Neither can be derived from the other. `deploy/compat/releases.json` is
