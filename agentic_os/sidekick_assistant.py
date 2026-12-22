@@ -226,6 +226,8 @@ def failure_reason(last_call: Dict[str, Any]) -> str:
         return "key_unavailable"
     if r == "context_overflow":
         return "context_too_small"
+    if r == "key_rejected":
+        return "credentials"                         # a key the provider does not accept, said with a 400 (xAI) rather than a 401
     if r in ("unreachable", "timeout"):
         return r
     if r.startswith("http_"):
@@ -483,8 +485,14 @@ class OpenAICompatModel:
         except urllib.error.HTTPError as e:
             info["reason"] = f"http_{e.code}"
             info["http_status"] = int(e.code)
-            if e.code in (400, 413, 422) and _says_too_long(e):
-                info["reason"] = "context_overflow"          # the prompt does not fit this server's window: the caller may ask again with less
+            if e.code in (400, 413, 422):
+                said = _error_text(e)
+                if _TOO_LONG.search(said):
+                    info["reason"] = "context_overflow"      # the prompt does not fit this server's window: the caller may ask again with less
+                elif e.code == 400 and _BAD_KEY.search(said):
+                    info["reason"] = "key_rejected"          # xAI answers a wrong key with 400 "Incorrect API key provided"
+                elif _BAD_TEMPERATURE.search(said):
+                    info["reason"] = "temperature_rejected"  # the model takes only its own temperature: complete() asks again without one
         except (TimeoutError, socket.timeout):
             info["reason"] = "timeout"
         except urllib.error.URLError as e:
@@ -506,10 +514,22 @@ class OpenAICompatModel:
             "max_tokens": self.max_tokens,
             "temperature": self.temperature,
         }
+        if (self.base_url, payload["model"]) in _NO_TEMPERATURE:
+            del payload["temperature"]
         if self.base_url in _NO_THINKING:
             payload.update(_THINKING_OFF.get(self.base_url, _THINKING_OFF_WAYS[-1]))
         out, info = self._post(payload)
         info["calls"] = 1
+        if info["reason"] == "temperature_rejected" and "temperature" in payload:
+            # Some models accept only their own temperature (measured 2026-12-22: Kimi K2.6 answers 400 "invalid temperature: only 1 is allowed for this
+            # model" to 0.1, and answers without one). Ask once more without a temperature, so the server uses the model's own, and remember it for this
+            # address and model when the server took that request.
+            del payload["temperature"]
+            out, info2 = self._post(payload)
+            info = dict(info2, calls=2, prompt_tokens=info["prompt_tokens"] + info2["prompt_tokens"],
+                        completion_tokens=info["completion_tokens"] + info2["completion_tokens"], ms=info["ms"] + info2["ms"])
+            if info2["reason"] != "temperature_rejected":
+                _NO_TEMPERATURE.add((self.base_url, payload["model"]))
         if info["reason"] == "length" and self.base_url not in _NO_THINKING:
             # A model that thinks before it answers spent its whole output budget on the thinking (measured: 13 of 17 document questions at 1,024 tokens, 10 at 2,048, 3 at
             # 4,096, and 17 of 17 in about 120 tokens with thinking off). More budget is not the remedy; the answer here is read from passages and needs no thinking. Ask
@@ -533,6 +553,8 @@ class OpenAICompatModel:
         return out
 
 
+#: (address, model) pairs whose model refused the temperature it was sent and answered without one (kept for this run of the app only)
+_NO_TEMPERATURE: set = set()
 # addresses whose model spent its output budget thinking and answered once thinking was switched off (kept for this run of the app only)
 _NO_THINKING: set = set()
 #: the ways of asking for less thinking, tried in this order; and the one that worked, by address
@@ -549,12 +571,22 @@ OLLAMA_DEFAULT_WINDOW = 4096
 _TOO_LONG = re.compile(r"context (length|window|size)|maximum context|exceed|too (long|many tokens)|n_ctx|prompt is too long|reduce the length|input length")
 
 
-def _says_too_long(e: urllib.error.HTTPError) -> bool:
+#: words providers use when a key is not accepted but the status is 400, not 401 (xAI: "Incorrect API key provided"). Only matched, never kept.
+_BAD_KEY = re.compile(r"\bapi[ _-]?key\b|invalid (auth|key|token)|unauthori[sz]ed|authenticat")
+#: a request refused for its temperature (Moonshot: "invalid temperature: only 1 is allowed for this model"). Only matched, never kept.
+_BAD_TEMPERATURE = re.compile(r"\btemperature\b")
+
+
+def _error_text(e: urllib.error.HTTPError) -> str:
+    """The start of an error body, lower-cased, for matching only: it is never recorded or shown."""
     try:
-        body = e.read(8192).decode("utf-8", "replace").lower()
+        return e.read(8192).decode("utf-8", "replace").lower()
     except Exception:  # noqa: BLE001
-        return False
-    return bool(_TOO_LONG.search(body))
+        return ""
+
+
+def _says_too_long(e: urllib.error.HTTPError) -> bool:
+    return bool(_TOO_LONG.search(_error_text(e)))
 
 
 def _is_local(base_url: str) -> bool:
