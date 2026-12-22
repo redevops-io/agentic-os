@@ -42,11 +42,13 @@ from .chunk import chunk_spans, line_range
 from .extract import ExtractResult, Limits, TEXT_EXTS, extract_text, skipped
 from .extraction_guard import default_child_timeout
 from .isolated import DEFAULT_MAX_KILLS, KillBudget, extract_isolated
+from . import scan_pages
 
 ISOLATED_EXTS = frozenset({".pdf", ".docx"})
 SUPPORTED_EXTS = TEXT_EXTS | ISOLATED_EXTS | {".doc"}          # .doc is listed so it is reported as legacy_doc_unsupported
 EXCLUDED_NAMES = (".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", ".DS_Store", "*.sqlite", "*.db")
 EXCLUDED_DIRS = frozenset({".git", "node_modules", "__pycache__"})
+MAX_PAGES_LISTED = 50
 MAX_SKIPPED_LISTED = 500                                         # the list is bounded; the counts are not
 STOPWORDS = frozenset("a an and are as at be by for from has have in is it its of on or that the this to was were will with not "
                       "you your we our i my me do does did can could should would".split())
@@ -259,6 +261,10 @@ class FtsStore:
         skips = skipped_before or _Skips()
         start, files, chunks, chars = self._clock(), 0, 0, 0
         budget = KillBudget(self.limits.max_child_kills)
+        scan, scan_why = scan_pages.configured()                     # the optional document worker for scanned PDF pages: off unless set up
+        partial: List[Dict[str, Any]] = []                           # PDFs read except for some pages (scanned pages nothing read)
+        pages_by_worker = 0
+        worker_status: Counter = Counter()
         read: List[Tuple[str, str]] = []                             # (path, text) of every document indexed: the contract facts' input
         fingerprints: Dict[str, Tuple[str, int, int, str]] = {}
         with self._lock:
@@ -282,7 +288,9 @@ class FtsStore:
                         skips.add(rel, "unsupported_type")
                         continue
                     refused_before = budget.refused
-                    res = self._extract(full, ext, budget)
+                    res = self._extract(full, ext, budget, scan) if scan is not None else self._extract(full, ext, budget)
+                    if res.scan_status:
+                        worker_status[res.scan_status] += 1
                     if not res.ok:
                         skips.add(rel, res.reason, detail=budget.last_detail if budget.refused > refused_before else "")
                         continue
@@ -292,10 +300,15 @@ class FtsStore:
                     files, chunks, chars = files + 1, chunks + self._add(rel, ext, res), chars + len(res.text)
                     read.append((rel, res.text))
                     fingerprints[rel] = _fingerprint(full)
+                    pages_by_worker += len(res.scanned_pages)
+                    if res.unread_pages:                             # read, but not all of it: never presented as the whole document
+                        partial.append({"file": rel, "unread_pages": res.unread_pages[:MAX_PAGES_LISTED], "unread_page_count": len(res.unread_pages)})
                 if self.facts is not None:                           # same pass, before the passages are committed
                     why = {i["file"]: i.get("reason", "") for i in skips.items if i.get("reason") not in self.QUIET_SKIPS}
+                    for p in partial:                                # a file with pages unread: its figures may be on them
+                        why[p["file"]] = "pages_unread"
                     unread = sorted(why)
-                    if sum(n for r, n in skips.counts.items() if r not in self.QUIET_SKIPS) > len(unread):
+                    if sum(n for r, n in skips.counts.items() if r not in self.QUIET_SKIPS) + len(partial) > len(unread):
                         unread.append("(more files)")
                     self.facts.index(read, unread, why)
                 self._db.execute("COMMIT")
@@ -310,10 +323,19 @@ class FtsStore:
                     self.facts.invalidate()                          # no passages: the facts of an earlier pass are not served either
                 raise
             self._inv = None
-        return self._report(files, chunks, skips, budget)
+        out = self._report(files, chunks, skips, budget)
+        if partial:                                                  # only when it happened: the report of an ordinary run is unchanged
+            out["partially_read"] = partial[:MAX_SKIPPED_LISTED]
+            out["partially_read_total"] = len(partial)
+        if scan is not None or scan_why:
+            out["document_worker"] = {"configured": scan is not None, "problem": scan_why, "pages_read": pages_by_worker,
+                                      "outcomes": dict(worker_status)}
+        return out
 
-    def _extract(self, full: str, ext: str, budget: Optional[KillBudget] = None) -> ExtractResult:
+    def _extract(self, full: str, ext: str, budget: Optional[KillBudget] = None, scan: Any = None) -> ExtractResult:
         if ext in ISOLATED_EXTS:
+            if scan is not None and ext == ".pdf":
+                return extract_isolated(full, self.extract_limits, self.limits.child_timeout_seconds, budget=budget, scan=scan)
             return extract_isolated(full, self.extract_limits, self.limits.child_timeout_seconds, budget=budget)
         return extract_text(full, self.extract_limits)
 

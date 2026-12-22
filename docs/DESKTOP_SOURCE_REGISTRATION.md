@@ -143,6 +143,47 @@ gate (it does not know them), and a proposal made to an ended session cannot be 
 or the temporary directory. If an on-disk indexer is bound (`RagIndexer`, `PROJECTS_RAG`; not part of the desktop path today) its files are deleted at revocation; files
 left by a process that was killed are not reachable from any route (retrieval needs a live registration) and are not cleaned up.
 
+**Restart.** Because registrations are nonpersistent, after the app restarts (or after sign-out, or once the session expires) every folder must be
+registered again. That is expected behavior, not a lost state. The app says so: a new session lists no registrations, and a question about documents
+says that no folder is registered. The release test for restart checks both things. The old registration and its index are gone, and are not served.
+Registering the folder again reads it again.
+
+## Scanned pages
+
+The desktop reads PDFs with its own extractor, in an isolated child process with a 1 GiB memory limit. That is the default, and it needs no model.
+A page without a text layer (a scan) cannot be read that way. Such a page is never dropped without a word:
+
+* **A PDF with only scanned pages** is not read (`no_text_layer`), as before.
+* **A PDF with some scanned pages** is read except for those pages. The registration's report lists it under `index_partially_read`, with the
+  page numbers. Its folder is treated like a folder with a file that was not read: a scanned page could be an amendment, so nothing from that
+  folder is quoted and every contract figure is withheld until the file is read in full, fixed or removed. An answer then says `Partly read in <folder>: <file> (some of its pages are scanned images that were not read)` and how to
+  read them.
+
+**Optional: a document worker for scanned pages.** With Context Runtime 0.7.5's Granite Docling worker running (`deploy/docling` in
+Context Runtime, set up and run separately), the extractor sends each scanned page to it as its own one-page PDF. It sends only the bytes of that
+page; no path, file name or credential is sent. The page's text, including tables and formulas, is then indexed at its ORIGINAL page number, so a
+citation names the page of the original file. The app neither installs nor starts the worker. It adds no model, Docling, MLX or Torch dependency,
+and the installer is unchanged. Settings are read from the app's environment. On macOS, for an app started from Finder, use `launchctl setenv`.
+
+| Variable | Meaning |
+|---|---|
+| `AGENTIC_OS_DOCUMENT_WORKER_SOCKET` | Absolute path of the worker's Unix socket. Unset: the worker is off. It must be a socket of this user, in a directory no other user may write. |
+| `AGENTIC_OS_DOCUMENT_WORKER_MODEL` | `500m` (default), `standard` or `2b`. The worker must serve it. |
+| `AGENTIC_OS_DOCUMENT_WORKER_TIMEOUT` | Seconds per page, 1 to 600 (default 60). |
+| `AGENTIC_OS_DOCUMENT_WORKER_PAGES` | Scanned pages read per file, 1 to 100 (default 20). Pages past the limit stay unread, and are reported as unread. |
+
+A page the worker does not convert stays unread and is reported as unread, never filled in. This includes a worker that is not running, busy,
+timed out or over a limit, and a reply that Context Runtime's client rejects (wrong digest, wrong model, no parser, empty text). When the worker is
+not reachable, the extractor stops asking it for the rest of that file. A setting that is wrong (relative path, missing socket, socket of another
+user, directory others may write, value out of range) turns the worker off, and the report's `document_worker.problem` says why. The PDF is still
+read natively. With the worker on, the extraction child's time limit grows by at most 30 minutes per file (timeout × pages). Its memory limit does
+not change. The worker's memory is its own (`--memory-mib` in its service). The registration pass keeps its 120-second budget; files left when the
+budget runs out are reported as not read (`limit_exceeded`).
+
+Not available in the Mac App Store build: its sandbox does not allow connecting to another program's socket. Limits: a scanned page that the
+native extractor reads as a few stray characters is not detected as scanned. Mixed documents are read page by page. That is not the same thing as
+complete extraction, and the app does not claim it.
+
 ## Access paths
 
 Every place where a registered source, or something derived from it, is read, and how it is guarded. "view" is `DesktopSourceAuthority.live_projections_for`.

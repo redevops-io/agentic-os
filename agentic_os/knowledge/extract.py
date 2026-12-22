@@ -55,13 +55,18 @@ class ExtractResult:
     reason: str = ""                         # one of SKIP_REASONS when skipped
     text: str = ""
     locator: List[List[int]] = field(default_factory=list)   # PDF: [[text offset where a page starts, page number], ...]; empty otherwise
+    unread_pages: List[int] = field(default_factory=list)    # PDF: pages with no text that were not read (scanned), 1-based
+    scanned_pages: List[int] = field(default_factory=list)   # PDF: pages read by the optional document worker (scan_pages.py), 1-based
+    scan_parser: str = ""                                     # the worker's parser identity, when it read a page
+    scan_status: str = ""                                     # the worker's outcome when it was asked ("ok", or why pages stayed unread)
 
     @property
     def ok(self) -> bool:
         return self.status == "ok"
 
     def to_dict(self) -> Dict[str, Any]:
-        return {"status": self.status, "reason": self.reason, "text": self.text, "locator": self.locator}
+        return {"status": self.status, "reason": self.reason, "text": self.text, "locator": self.locator, "unread_pages": self.unread_pages,
+                "scanned_pages": self.scanned_pages, "scan_parser": self.scan_parser, "scan_status": self.scan_status}
 
 
 def skipped(reason: str) -> ExtractResult:
@@ -74,10 +79,11 @@ class _Skip(Exception):
         self.reason = reason
 
 
-def extract_text(path: str, limits: Limits = Limits()) -> ExtractResult:
-    """Extract the text of one file, or say why not. Never raises for a bad file."""
+def extract_text(path: str, limits: Limits = Limits(), scan: Any = None) -> ExtractResult:
+    """Extract the text of one file, or say why not. Never raises for a bad file. ``scan``: an optional ``scan_pages.ScanWorker``
+    that reads the pages of a PDF that have no text layer."""
     try:
-        return _extract(path, limits)
+        return _extract(path, limits, scan)
     except _Skip as s:
         return skipped(s.reason)
     except (OSError, ValueError):
@@ -110,7 +116,7 @@ def _open_regular(path: str, limits: Limits) -> io.BufferedReader:
         raise
 
 
-def _extract(path: str, limits: Limits) -> ExtractResult:
+def _extract(path: str, limits: Limits, scan: Any = None) -> ExtractResult:
     ext = os.path.splitext(path)[1].lower()
     if ext == ".doc":
         st = os.lstat(path)
@@ -119,7 +125,7 @@ def _extract(path: str, limits: Limits) -> ExtractResult:
         return skipped("unsupported_type")
     with _open_regular(path, limits) as f:
         if ext == ".pdf":
-            return _pdf(f, limits)
+            return _pdf(f, limits, scan)
         if ext == ".docx":
             return _docx(f, limits)
         data = f.read(limits.max_file_bytes + 1)
@@ -161,7 +167,10 @@ def _plain(data: bytes, limits: Limits) -> ExtractResult:
 
 
 # ── PDF ──────────────────────────────────────────────────────────────────────────────────────────────────
-def _pdf(f: Any, limits: Limits) -> ExtractResult:
+def _pdf(f: Any, limits: Limits, scan: Any = None) -> ExtractResult:
+    """Every page with a text layer, in order, each at its page number. A page without one is unread: with ``scan`` set, it is sent to
+    the document worker on its own (scan_pages.read_pages) and its text kept at its page; otherwise, or when the worker does not read
+    it, it is listed in ``unread_pages``. A document with no page read is skipped as ``no_text_layer``, as before."""
     try:
         import pypdf                                           # optional dependency: absent -> a reported skip, not a crash
     except ImportError:
@@ -177,18 +186,37 @@ def _pdf(f: Any, limits: Limits) -> ExtractResult:
         n = len(reader.pages)
         if n > limits.max_pdf_pages:
             return skipped("limit_exceeded")
-        parts: List[str] = []
-        locator: List[List[int]] = []
+        pages: Dict[int, str] = {}
+        unread: List[int] = []
         size = 0
         for i in range(n):
             page_text = (reader.pages[i].extract_text() or "").replace("\r\n", "\n").replace("\r", "\n").strip()
             if not page_text:
+                unread.append(i + 1)
                 continue
-            locator.append([size, i + 1])
-            parts.append(page_text)
+            pages[i + 1] = page_text
             size += len(page_text) + 2
             if size > limits.max_text_chars:
                 return skipped("limit_exceeded")
+        scanned: List[int] = []
+        parser = status = ""
+        if unread and scan is not None:
+            from .scan_pages import read_pages
+            got, parser, status = read_pages(reader, unread, scan)
+            for page, page_text in got.items():
+                pages[page] = page_text
+                size += len(page_text) + 2
+            if size > limits.max_text_chars:
+                return skipped("limit_exceeded")
+            scanned = sorted(got)
+            unread = [p for p in unread if p not in got]
+        parts: List[str] = []
+        locator: List[List[int]] = []
+        offset = 0
+        for page in sorted(pages):
+            locator.append([offset, page])
+            parts.append(pages[page])
+            offset += len(pages[page]) + 2
     except _Skip:
         raise
     except MemoryError:                                        # the child's memory limit: a limit, not a malformed file
@@ -196,8 +224,13 @@ def _pdf(f: Any, limits: Limits) -> ExtractResult:
     except Exception:                                          # noqa: BLE001 - pypdf raises many types (and RecursionError) on hostile input
         return skipped("malformed")
     if not parts:
-        return skipped("no_text_layer")
-    return _finish("\n\n".join(parts), limits, locator)
+        out = skipped("no_text_layer")
+        out.unread_pages, out.scan_status = unread, status
+        return out
+    res = _finish("\n\n".join(parts), limits, locator)
+    if res.ok:
+        res.unread_pages, res.scanned_pages, res.scan_parser, res.scan_status = unread, scanned, parser, status
+    return res
 
 
 # ── DOCX ─────────────────────────────────────────────────────────────────────────────────────────────────

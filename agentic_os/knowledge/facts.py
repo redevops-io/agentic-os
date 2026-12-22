@@ -96,12 +96,16 @@ DOCUMENT_ANSWERS_SCOPE = {
 #: What a person is told about a file that was not read (extract.SKIP_REASONS); anything else is "could not be read".
 UNREAD_WHY = {"malformed": "the file is damaged or not a valid document", "no_text_layer": "it is scanned (no text layer)",
               "encrypted": "it is encrypted or password-protected", "too_large": "it is too large to read safely",
-              "limit_exceeded": "a reading limit was reached before it was read", "unreadable": "it could not be opened",
+              "limit_exceeded": "a reading limit was reached before it was read", "pages_unread": "some of its pages are scanned images that were not read", "unreadable": "it could not be opened",
               "binary": "it is not a text document", "legacy_doc_unsupported": "old Word (.doc) files are not read",
               "pdf_unavailable": "PDF reading is not available in this build"}
 
 UNREAD_RECOVERY = ("A file that was not read could change a figure (it could be an amendment), so nothing from that folder is quoted "
                    "until the file is fixed or removed from the folder; then ask again.")
+
+
+UNREAD_PAGES_RECOVERY = ("Scanned pages are read only when the optional document worker for scanned pages is set up "
+                         "(docs/DESKTOP_SOURCE_REGISTRATION.md, \"Scanned pages\"); with it set up, register the folder again.")
 
 
 def _names(items: Sequence[str]) -> str:
@@ -115,7 +119,8 @@ def unread_sentences(unread: Sequence[Dict[str, str]], quoted: bool) -> List[str
     from other folders, read in full), that every contract figure is withheld until those files are fixed or removed."""
     if not unread:
         return []
-    out = [f"Not read in {u['folder']}: {u['file']} ({u['why_words']})." for u in unread]
+    out = [f"{'Partly read' if u.get('why') == 'pages_unread' else 'Not read'} in {u['folder']}: {u['file']} ({u['why_words']})."
+           for u in unread]
     folders = list(dict.fromkeys(u["folder"] for u in unread))
     files = list(dict.fromkeys(u["file"] for u in unread))
     if len(folders) == 1 and len(files) == 1:
@@ -126,6 +131,8 @@ def unread_sentences(unread: Sequence[Dict[str, str]], quoted: bool) -> List[str
     else:
         out.append("A file that was not read could change a figure (it could be an amendment), so nothing from those folders is quoted "
                    "until those files are fixed or removed from their folders; then ask again.")
+    if any(u.get("why") == "pages_unread" for u in unread):
+        out.append(UNREAD_PAGES_RECOVERY)
     if quoted:
         out.append(f"The passages quoted come only from folders that were read in full. Every contract figure is withheld, in every "
                    f"folder, until {_names(files)} {'is' if len(files) == 1 else 'are'} fixed or removed: a file that was not read could amend "

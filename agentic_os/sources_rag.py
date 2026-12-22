@@ -134,7 +134,8 @@ class RagIndexer:
                 if isinstance(item, dict) and item.get("reason") not in quiet][:MAX_SKIPPED_DOCUMENTS]
         return IndexReport(files=int(stats.get("files", 0) or 0), chunks=int(stats.get("chunks", 0) or 0), skipped=skipped,
                            skipped_reasons=reasons, skipped_detail=dict(stats.get("skipped_by_detail") or {}), skipped_documents=tuple(docs),
-                           children_killed=int(stats.get("extraction_children_killed") or 0), joined_running_pass=bool(stats.get("joined_running_pass")))
+                           children_killed=int(stats.get("extraction_children_killed") or 0), joined_running_pass=bool(stats.get("joined_running_pass")),
+                           partially_read=tuple(_partial(stats.get("partially_read"))), document_worker=_worker(stats.get("document_worker")))
 
     def drop(self, project_id: str, source_id: str) -> None:
         """Forget the source's index: close the store, delete its database file (and its journal / write-ahead files), and refuse any later use
@@ -198,6 +199,31 @@ def _snippet(text: str, n: int = 90) -> str:
 
 PASSAGE_MAX = 1200
 MAX_SKIPPED_DOCUMENTS = 50
+
+
+def _partial(items: Any) -> List[Dict[str, Any]]:
+    """The store's ``partially_read`` list, kept only in its exact shape (a store is not trusted to send more)."""
+    out: List[Dict[str, Any]] = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("file"), str):
+            continue
+        pages = [p for p in item.get("unread_pages") or [] if isinstance(p, int) and not isinstance(p, bool) and p > 0][:50]
+        count = item.get("unread_page_count")
+        out.append({"file": item["file"], "unread_pages": pages,
+                    "unread_page_count": count if isinstance(count, int) and not isinstance(count, bool) else len(pages)})
+        if len(out) >= MAX_SKIPPED_DOCUMENTS:
+            break
+    return out
+
+
+def _worker(d: Any) -> Dict[str, Any]:
+    """The store's ``document_worker`` summary, kept only in its exact shape."""
+    if not isinstance(d, dict):
+        return {}
+    outcomes = d.get("outcomes") if isinstance(d.get("outcomes"), dict) else {}
+    return {"configured": bool(d.get("configured")), "problem": str(d.get("problem") or "")[:200],
+            "pages_read": int(d.get("pages_read") or 0) if isinstance(d.get("pages_read"), int) else 0,
+            "outcomes": {str(k)[:64]: int(v) for k, v in outcomes.items() if isinstance(v, int)}}
 
 
 def _locator(hit: Dict[str, Any]) -> str:

@@ -342,6 +342,10 @@ class IndexReport:
     skipped_documents: Sequence[Mapping[str, str]] = ()
     children_killed: int = 0                 # extraction children this pass killed (time or memory); 0 when none
     joined_running_pass: bool = False        # this request was identical to one already running and received its result
+    #: PDFs that were read except for some pages (scanned pages nothing read), each ``{"file", "unread_pages", "unread_page_count"}``
+    partially_read: Sequence[Mapping[str, object]] = ()
+    #: the optional document worker for scanned pages, when it is set up or set up wrongly: ``{"configured", "problem", "pages_read", "outcomes"}``
+    document_worker: Mapping[str, object] = field(default_factory=dict)
 
 
 @dataclass
@@ -439,6 +443,10 @@ class LocalFilesConnector:
                 extra["index_children_killed"] = rep.children_killed
             if rep.joined_running_pass:
                 extra["joined_running_pass"] = True
+            if rep.partially_read:
+                extra["index_partially_read"] = [dict(d) for d in rep.partially_read]
+            if rep.document_worker:
+                extra["document_worker"] = dict(rep.document_worker)
         else:
             indexed = self.indexer.index(project_id, source_id, eligible)
         fingerprint = content_hash({"files": sorted(seen)})
