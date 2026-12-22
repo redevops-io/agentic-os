@@ -52,7 +52,7 @@ jobs:
       TAG: ${{ inputs.release_tag }}
       CONFIRM: ${{ inputs.confirm }}
       RUN_ID: ${{ inputs.signing_run_id }}
-      BUILD_COMMIT: __SET_AT_FREEZE__
+      BUILD_COMMIT: 31de4badb13eecf57730bef91b8f2d78ed4d4d67
     steps:
       - name: Check the confirmation and the branch
         run: |

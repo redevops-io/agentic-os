@@ -111,6 +111,40 @@
           ".github/workflows/windows-signing-r0prime-arm64.yml"
         ]
       }
+    },
+    {
+      "value": "31de4badb13eecf57730bef91b8f2d78ed4d4d67",
+      "kind": "git-commit",
+      "meaning": "build_commit of the 0.1.12 candidate named at freeze (2026-12-22): the merge commit of pull request #1228 into main (Sidekick: a model that refuses a temperature is asked again without one; a key refused with a 400 is a key problem), after #1224, the consolidated v0.8.6 release (#1201, the next-release integration #1204 to #1223, #1202, #1203, desktop 0.1.12, the Sidekick context fix, context-runtime v0.7.5 and redevops-rag v0.4.1); packaging/identity.json at that commit says version 0.1.12",
+      "source": "this repository's git objects; the freeze pull request set it in freeze.json and as BUILD_COMMIT in the five workflows listed in check_freeze.py; release/0.6.0 is fast-forwarded to that pull request's merge commit",
+      "check": [
+        {
+          "type": "git_commit_tree",
+          "commit": "31de4badb13eecf57730bef91b8f2d78ed4d4d67",
+          "tree": "4207a2f395cf3b0cbc8112f8f4fa4fd164c1b065"
+        },
+        {
+          "type": "repo_text_in_files",
+          "files": [
+            ".github/workflows/windows-prebuild-r0prime.yml",
+            ".github/workflows/windows-prebuild-r0prime-arm64.yml",
+            ".github/workflows/windows-signing-r0prime.yml",
+            ".github/workflows/windows-signing-r0prime-arm64.yml",
+            ".github/workflows/release-publish.yml"
+          ]
+        }
+      ]
+    },
+    {
+      "value": "4207a2f395cf3b0cbc8112f8f4fa4fd164c1b065",
+      "kind": "git-tree",
+      "meaning": "the tree of build_commit 31de4bad (freeze.json tree; the workflows pin its first eight characters as TREE_PREFIX)",
+      "source": "`git rev-parse <build_commit>^{tree}` in this repository; check_freeze.py --require-frozen compares the same two values before any prebuild, signing or publication run",
+      "check": {
+        "type": "git_commit_tree",
+        "commit": "31de4badb13eecf57730bef91b8f2d78ed4d4d67",
+        "tree": "4207a2f395cf3b0cbc8112f8f4fa4fd164c1b065"
+      }
     }
   ],
   "not_in_these_files": [
