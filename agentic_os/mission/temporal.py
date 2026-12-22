@@ -82,3 +82,34 @@ class WaitQueue:
                 (now, tenant, action),
             )
             return True
+
+    def cancel(self, tenant, action):
+        """Terminal cancellation by trusted host, including before registration.
+        A false return requires reconciliation. An in-flight operation cannot be recalled.
+        """
+        with closing(sqlite3.connect(self.path)) as db, db:
+            return (
+                db.execute(
+                    """INSERT INTO continuation_floor VALUES(?,?,'',X'','cancelled')
+                ON CONFLICT(tenant,action) DO UPDATE SET claimed='cancelled'
+                WHERE claimed IS NULL""",
+                    (tenant, action),
+                ).rowcount
+                == 1
+            )
+
+    def supersede(self, previous: bytes, replacement: bytes):
+        """Trusted host only. Authenticate explicit replacement separately from
+        routine extensions. Reject stale callbacks and already consumed actions.
+        """
+        proof = self.extract(replacement)
+        deadline = _stamp(datetime.fromisoformat(proof["not_before"]))
+        with closing(sqlite3.connect(self.path)) as db, db:
+            return (
+                db.execute(
+                    """UPDATE continuation_floor SET source=?,deadline=?
+                WHERE tenant=? AND action=? AND source=? AND claimed IS NULL""",
+                    (replacement, deadline, proof["tenant"], proof["action"], previous),
+                ).rowcount
+                == 1
+            )
