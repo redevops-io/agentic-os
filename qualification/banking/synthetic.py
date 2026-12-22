@@ -5,6 +5,7 @@ from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 
+from agentic_os.integration.providers.quickbooks_core import api_base
 from agentic_os.integration.reconciliation import BalanceTxn, reconcile
 
 DATE = "2026-12-15"
@@ -48,9 +49,22 @@ def compare(lines, books):
     return result
 
 
-def qualify(client, *, apply=False, account_ids=None):
+def _minor(value):
+    amount = Decimal(str(value))
+    if not amount.is_finite() or not -2 <= amount.adjusted() <= 8 or len(amount.as_tuple().digits) > 20:
+        raise ValueError("invalid money")
+    numerator, denominator = amount.as_integer_ratio()
+    cents, rest = divmod(numerator * 100, denominator)
+    if rest or cents <= 0:
+        raise ValueError("invalid cents")
+    return cents
+
+
+def qualify(client, *, realm, company, account_ids, apply=False):
     """Existing SeedClient only. The fixed test never posts a processor payout."""
-    if client.environment != "sandbox":
+    if (client.environment != "sandbox" or client._base != api_base("sandbox")
+            or not realm or client.realm_id != realm or not company
+            or client.company_info().get("CompanyName") != company):
         raise ValueError("sandbox only")
     lines = statement()
 
@@ -66,7 +80,7 @@ def qualify(client, *, apply=False, account_ids=None):
     bank = account("Stripe Payout Bank (demo)", "Bank")
     clearing = account("Stripe Clearing (demo)", "Other Current Asset")
 
-    if apply and (apply is not True or account_ids != (bank, clearing) or bank == clearing):
+    if type(apply) is not bool or account_ids != (bank, clearing) or bank == clearing:
         raise ValueError("configured account mismatch")
 
     def check(item, key):
@@ -74,10 +88,11 @@ def qualify(client, *, apply=False, account_ids=None):
                 or item["CurrencyRef"]["value"] != "USD"
                 or item["DepositToAccountRef"]["value"] != bank or len(item["Line"]) != 1
                 or item["Line"][0]["DepositLineDetail"]["AccountRef"]["value"] != clearing
-                or item.get("CashBack")):
+                or item["Line"][0]["DetailType"] != "DepositLineDetail"
+                or item["Line"][0].get("LinkedTxn") or item.get("LinkedTxn") or item.get("CashBack")):
             raise ValueError("unexpected deposit identity")
-        amount = Decimal(str(item["TotalAmt"])) * 100
-        if amount != BOOKS[key] or Decimal(str(item["Line"][0]["Amount"])) * 100 != amount:
+        amount = _minor(item["TotalAmt"])
+        if amount != BOOKS[key] or _minor(item["Line"][0]["Amount"]) != amount:
             raise ValueError("unexpected deposit amount")
         return (item["Id"], key[0], item["TxnDate"], item["CurrencyRef"]["value"], int(amount))
 
@@ -98,7 +113,7 @@ def qualify(client, *, apply=False, account_ids=None):
             if key in existing:
                 continue
             body = {"TxnDate": DATE, "PrivateNote": PREFIX + key, "DepositToAccountRef": {"value": bank},
-                    "Line": [{"Amount": Decimal(cents) / 100, "DetailType": "DepositLineDetail",
+                    "Line": [{"Amount": Decimal(f"{cents // 100}.{cents % 100:02d}"), "DetailType": "DepositLineDetail",
                               "DepositLineDetail": {"AccountRef": {"value": clearing}}}]}
             client.create_entity("deposit", body, request_id="nr-synthetic-20261222-v1-" + key)
     final = read()

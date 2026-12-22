@@ -1,8 +1,21 @@
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 import pytest
 
-from qualification.banking.synthetic import DATE, compare, qualify, statement
+from qualification.banking.synthetic import DATE, _minor, api_base, compare, qualify, statement
+
+
+def run(client, **kwargs):
+    kwargs.setdefault("account_ids", ("1", "2"))
+    return qualify(client, realm="1234", company="Demo", **kwargs)
+
+
+def test_exact_currency_under_low_precision():
+    with localcontext() as ctx:
+        ctx.prec = 5
+        assert _minor("102.37") == 10237
+        with pytest.raises(ValueError):
+            _minor("102.371")
 
 
 def test_independent_statement():
@@ -19,6 +32,11 @@ def test_independent_statement():
 
 class Books:
     environment = "sandbox"
+    _base = api_base("sandbox")
+    realm_id = "1234"
+
+    def company_info(self):
+        return {"CompanyName": "Demo"}
 
     def __init__(self):
         self.records = {}
@@ -45,20 +63,37 @@ class Books:
 def test_sandbox_readback_and_repeat():
     client = Books()
     with pytest.raises(ValueError):
-        qualify(client)
+        run(client)
     with pytest.raises(ValueError):
-        qualify(client, apply=True, account_ids=("2", "1"))
+        run(client, apply=True, account_ids=("2", "1"))
     assert not client.writes
     for count in (0, 6):
-        report = qualify(client, apply=True, account_ids=("1", "2"))
+        report = run(client, apply=True, account_ids=("1", "2"))
         assert report["previously_present"] == count
         assert report["outcomes"] == {"matched": 2, "duplicate": 1, "missing_in_books": 1,
                                        "unmatched_book": 1, "amount_difference": 1}
         assert client.writes == 6
     next(iter(client.records.values()))["TotalAmt"] += Decimal("0.01")
     with pytest.raises(ValueError):
-        qualify(client, apply=True, account_ids=("1", "2"))
+        run(client, apply=True, account_ids=("1", "2"))
     assert client.writes == 6
     client.environment = "production"
     with pytest.raises(ValueError, match="sandbox only"):
-        qualify(client, apply=True, account_ids=("1", "2"))
+        run(client, apply=True, account_ids=("1", "2"))
+
+
+@pytest.mark.parametrize("attr,value", [("_base", api_base("production")), ("realm_id", "5678")])
+def test_target_mismatch(attr, value):
+    books = Books()
+    setattr(books, attr, value)
+    with pytest.raises(ValueError):
+        run(books, apply=True)
+    assert books.writes == 0
+
+
+def test_linked_deposit_is_not_a_fixture():
+    books = Books()
+    run(books, apply=True)
+    next(iter(books.records.values()))["Line"][0]["LinkedTxn"] = [{"TxnId": "one"}]
+    with pytest.raises(ValueError):
+        run(books)
