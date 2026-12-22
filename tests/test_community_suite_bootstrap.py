@@ -371,3 +371,30 @@ def test_reset_refuses_any_other_dot_file_and_removes_nothing(suite_run, name):
     r = suite_run("reset", "--yes")
     assert r.returncode != 0 and "nothing removed" in r.stderr and (state / name).read_text() == "keep me"
     assert (state / "keys.env").exists() and "down --volumes" not in suite_run.log.read_text()
+
+
+def test_fresh_supplier_preserves_customer_group(boot, monkeypatch):
+    mod, _ = boot
+    created = {}
+
+    class Site:
+        def get(self, path, params):
+            for kind in ("Customer", "Supplier", "Item"):
+                if path.endswith(kind + "%20Group"):
+                    return {"data": [{"name": kind + " group"}]}
+            return {"data": []}
+
+        def post(self, path, json_body):
+            kind = json_body["doctype"]
+            created[kind] = json_body
+            return {"data": {"name": kind + "-001"}}
+
+    monkeypatch.setattr(mod, "erp_api", Site)
+    monkeypatch.setattr(mod, "tenant_name", lambda: "Company")
+    monkeypatch.setattr(mod, "DATASET", {"items": [], "accounts": [
+        {"key": "a", "name": "Customer A", "contact": {"email": "a@example.org"}}]})
+    out = {}
+    mod.seed_erpnext(out)
+    assert created["Customer"]["customer_group"] == "Customer group"
+    assert created["Supplier"]["supplier_group"] == "Supplier group"
+    assert out["erpnext"]["replacement_supplier"] == "Supplier-001"

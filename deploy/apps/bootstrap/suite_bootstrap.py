@@ -446,8 +446,8 @@ def seed_erpnext(out: dict) -> None:
     supplier_name = "Summit Demo Supply"
     supplier = find("Supplier", [["supplier_name", "=", supplier_name]])
     if not supplier:
-        group = find("Supplier Group", [["is_group", "=", 0]]) or default("Supplier Group", "All Supplier Groups")
-        supplier = insert({"doctype": "Supplier", "supplier_name": supplier_name, "supplier_group": group,
+        supplier_group = find("Supplier Group", [["is_group", "=", 0]]) or default("Supplier Group", "All Supplier Groups")
+        supplier = insert({"doctype": "Supplier", "supplier_name": supplier_name, "supplier_group": supplier_group,
                            "supplier_type": "Company"})["name"]
     item_group = find("Item Group", [["is_group", "=", 0]]) or default("Item Group", "All Item Groups")
     for item in DATASET["items"]:
