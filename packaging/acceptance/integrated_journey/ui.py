@@ -177,15 +177,18 @@ class UI:
             self.go("today")
             if not self._visible(box, 5000):
                 raise UiError("no 'Ask Sidekick' box on the screen")
-        before = self.page.locator(".msg.sk").count()
+        # Sidekick's replies, not its "Still working…" notice: that is a .msg.sk too, inside the role=status live region, shown while
+        # the model is still answering (after 8 s). Counting it returned before a slow model had answered.
+        replies = self.page.locator(".msg.sk:not([role=status] .msg.sk)")
+        before = replies.count()
         box.first.fill(question)
         box.first.press("Enter")
         deadline = time.time() + wait_s
-        while time.time() < deadline and self.page.locator(".msg.sk").count() <= before:
+        while time.time() < deadline and replies.count() <= before:
             self.page.wait_for_timeout(500)
         self.page.wait_for_timeout(800)
-        n = self.page.locator(".msg.sk").count()
-        text = self.page.locator(".msg.sk").last.inner_text() if n > before else ""
+        n = replies.count()
+        text = replies.last.inner_text() if n > before else ""
         return {"answered": n > before, "answer_chars": len(text), "shot": self.shot("sidekick answer")}
 
     # ── apps ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
