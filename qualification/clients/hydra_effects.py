@@ -17,7 +17,7 @@ def exercise_write(root, start, mode):
     """Host-side synthetic approval precedes the single fixed callback."""
     if not __debug__:
         raise RuntimeError("qualification requires assertions")
-    if mode not in ("normal", "interrupted", "lost_ack"):
+    if mode not in ("normal", "interrupted", "lost_ack", "cancel"):
         raise ValueError("invalid scenario")
     world = World(root, approval=True)
     rt = world.boot()
@@ -33,6 +33,8 @@ def exercise_write(root, start, mode):
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as reader:
             return reader.execute("select * from orders").fetchall()
 
+    trace = []
+
     def dispatch(capability):
         if capability != COMMIT:
             return
@@ -44,6 +46,7 @@ def exercise_write(root, start, mode):
                 db.commit()
             if mode == "interrupted":
                 # Drop the private pipe while the daemon is awaiting the callback reply.
+                trace.append("stored_before_reply")
                 raise Crash()
             return 19
 
@@ -52,16 +55,28 @@ def exercise_write(root, start, mode):
                 raise ValueError("missing or ambiguous order")
             return 19
 
-        _exercise(start(), "commit_fixture", commit, read_back)
+        worker = start()
+        if mode == "cancel":
+            assert _exercise(worker, "commit_fixture", commit, read_back, cancel=True) is None
+            assert worker.poll() == 0
+            trace.append("cancelled_before_commit")
+            raise Crash()
+        _exercise(worker, "commit_fixture", commit, read_back)
+        assert worker.poll() == 0
         if mode == "lost_ack":
+            trace.append("verified_before_ack")
             raise TimeoutError("provider acknowledgement lost")
 
     world.provider.after = dispatch
     try:
         approve(rt, mission.id)
     except Crash:
-        if mode != "interrupted":
+        trace.append("interrupted")
+        if mode not in ("interrupted", "cancel"):
             raise
+    assert trace == {"normal": [], "interrupted": ["stored_before_reply", "interrupted"],
+                     "cancel": ["cancelled_before_commit", "interrupted"],
+                     "lost_ack": ["verified_before_ack"]}[mode]
     restarted = world.restart(mission.id)
     if mode != "normal":
         pending = assert_parked_and_not_resent(world, restarted, mission.id)
@@ -84,6 +99,11 @@ def exercise_write(root, start, mode):
         else:
             raise AssertionError("accepted unconfirmed outcome")
         assert_parked_and_not_resent(world, restarted, mission.id)
+
+        if mode == "cancel":
+            assert observe() == []
+            assert world.provider.count(COMMIT) == 1
+            return  # No provider receipt, no success or automatic retry.
 
         class OrderEvidence(VerifiedProvider):
             def read_back(self, *binding):

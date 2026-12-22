@@ -75,7 +75,7 @@ def test_disposable_read(monkeypatch, mode):
     assert worker.reaped and worker.stdin.closed and worker.stdout.closed
 
 
-@pytest.mark.parametrize("mode", ["normal", "interrupted", "lost_ack"])
+@pytest.mark.parametrize("mode", ["normal", "interrupted", "lost_ack", "cancel"])
 def test_approved_fixture_order_survives_lost_reply(tmp_path, monkeypatch, mode):
     from qualification.clients.hydra_effects import exercise_write
 
