@@ -1441,3 +1441,69 @@ def test_saved_key_requires_a_successful_answer_from_the_probe(tmp_path, change,
 def test_model_relay_requires_a_loopback_origin(tmp_path, origin):
     with pytest.raises(ValueError):
         model_server.RecordingFront(origin, "test", "real", tmp_path / "calls")
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("ok", {"matched": 1}), ("missing", {"missing": 1}),
+    ("duplicate", {"duplicate": 1, "additional_bills": 1}),
+    ("wrong_customer", {"identity_review": 1}), ("wrong_ref", {"identity_review": 1}),
+    ("wrong_company", {"identity_review": 1}), ("currency", {"amount_review": 1}),
+    ("amount", {"amount_review": 1}), ("draft", {"status_review": 1}),
+    ("paid", {"collection_review": 1}), ("partial", None),
+    ("unexpected", {"additional_bills": 1, "matched": 1}),
+    ("erp_duplicate", {"identity_review": 1}), ("bool_status", {"identity_review": 1}),
+])
+def test_lago_vs_erp_billing(case, expected):
+    billing = _load("billing_review")
+    sample = {"accounts": [{"name": "Sample", "key": "a", "invoices": [
+        {"ref": "R", "lago": True, "lines": [{"qty": 2, "rate": 10}]}]}]}
+    tenants = {"erpnext": {"sales_invoice_ids": {"R": "S"}, "company": "Co", "customers": {"a": "C"}},
+               "lago": {"customer_external_ids": {"a": "suite-a"}, "invoice_ids": {"R": "I"}}}
+    if case == "unexpected":
+        sample["accounts"].append({"key": "b", "name": "Other"})
+        tenants["lago"]["customer_external_ids"]["b"] = "suite-b"
+    row = {"lago_id": "I", "metadata": [{"key": "suite_ref", "value": "R"}]}
+
+    class Site:
+        def ok(self, path, params=None):
+            if path == "/api/v1/invoices":
+                if params["external_customer_id"] == "suite-b":
+                    return {"invoices": [dict(row, lago_id="Z")], "meta": {"total_count": 1}}
+                assert params["external_customer_id"] == "suite-a"
+                rows = [] if case == "missing" else [row]
+                if case == "duplicate":
+                    rows.append(dict(row, lago_id="J"))
+                return {"invoices": rows, "meta": {"total_count": len(rows) + int(case == "partial")}}
+            if path == "/api/v1/invoices/I":
+                return {"invoice": {**row, "customer": {"external_id": "B" if case == "wrong_customer" else "suite-a"},
+                                    "metadata": [] if case == "wrong_ref" else row["metadata"],
+                                    "status": "draft" if case == "draft" else "finalized",
+                                    "currency": "EUR" if case == "currency" else "USD",
+                                    "total_amount_cents": 2001 if case == "amount" else 2000,
+                                    "payment_status": "succeeded" if case == "paid" else "pending"}}
+            if path == "/api/resource/Sales%20Invoice":
+                return {"data": [{"name": "S"}] * (2 if case == "erp_duplicate" else 1)}
+            assert path == "/api/resource/Sales%20Invoice/S"
+            return {"data": {"name": "S", "company": "B" if case == "wrong_company" else "Co",
+                             "customer": "C", "docstatus": True if case == "bool_status" else 1, "remarks": "R Sample", "currency": "USD",
+                             "grand_total": 20, "outstanding_amount": 0 if case == "paid" else 20}}
+
+    clients = {"erpnext": Site(), "lago": Site()}
+    if expected is None:
+        with pytest.raises(ValueError, match="incomplete"):
+            billing.review_billing(clients, tenants, sample)
+    else:
+        assert billing.review_billing(clients, tenants, sample) == expected
+
+
+def test_billing_requires_local_synthetic_suite():
+    billing = _load("billing_review")
+    app = {"base_url": "http://127.0.0.1:8000"}
+    manifest = {"tenant": {"currency": "USD", "synthetic": False}, "apps": {"lago": app}}
+    with pytest.raises(ValueError):
+        billing.check_origins(manifest)
+    manifest["tenant"]["synthetic"] = True
+    billing.check_origins(manifest)
+    app["base_url"] += "@elsewhere.example"
+    with pytest.raises(ValueError):
+        billing.check_origins(manifest)
