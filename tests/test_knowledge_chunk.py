@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import importlib.util
-import random
 import os
+import random
+import sys
+import uuid
 from pathlib import Path
 
 import pytest
@@ -13,11 +15,35 @@ from agentic_os.knowledge.chunk import chunk_spans, chunk_text, line_range
 REFERENCE = Path(os.environ.get("REDEVOPS_RAG_REFERENCE_INGEST", "")) if os.environ.get("REDEVOPS_RAG_REFERENCE_INGEST") else Path("/nonexistent/redevops_rag/ingest.py")  # a checkout of the sibling repo's ingest.py; the equivalence test skips without it
 
 
-def _reference():
-    spec = importlib.util.spec_from_file_location("_rag_ingest_ref", REFERENCE)
+def _reference(path=REFERENCE):
+    # Load only the selected file and its relative imports. Importing the public
+    # package instead would require the optional database dependencies and could
+    # select a different installed build.
+    name = "_rag_ingest_ref_" + uuid.uuid4().hex
+    spec = importlib.util.spec_from_file_location(
+        name, path, submodule_search_locations=[str(path.parent)]
+    )
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod.chunk_text
+    sys.modules[name] = mod
+    try:
+        spec.loader.exec_module(mod)
+        return mod.chunk_text
+    finally:
+        for key in list(sys.modules):
+            if key == name or key.startswith(name + "."):
+                sys.modules.pop(key, None)
+
+
+def test_reference_resolves_siblings_from_the_selected_checkout(tmp_path):
+    for label in ("first", "second"):
+        folder = tmp_path / label
+        folder.mkdir()
+        (folder / "__init__.py").write_text("raise AssertionError", encoding="utf-8")
+        (folder / "helper.py").write_text(f"label = {label!r}", encoding="utf-8")
+        path = folder / "ingest.py"
+        path.write_text("from .helper import label\ndef chunk_text(): return label", encoding="utf-8")
+        assert _reference(path)() == label
+        assert not any(key.startswith("_rag_ingest_ref_") for key in sys.modules)
 
 
 def _samples():
