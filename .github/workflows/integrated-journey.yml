@@ -145,6 +145,8 @@ jobs:
           cp "${DEBS[0]}" "$RUNNER_TEMP/agentic-apps_amd64.deb"
           echo "- installer: $(basename "${DEBS[0]}") version $GOT, sha256 $(sha256sum "$RUNNER_TEMP/agentic-apps_amd64.deb" | cut -c1-64)" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # Context 32768 (the model's trained window): Sidekick sends every help entry in one prompt (about 15k tokens in 0.8.6, 10k in
+      # 0.8.5), which an 8192-token server refuses with 400, so the answer never came from the model.
       - name: The model - Qwen2.5-0.5B-Instruct (GGUF) on llama.cpp's server, loopback only
         if: inputs.model != 'builtin'
         id: model
@@ -153,7 +155,7 @@ jobs:
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/models/$MODEL_FILE" "$MODEL_URL"
           sha256sum "$RUNNER_TEMP/models/$MODEL_FILE" | tee -a "$GITHUB_STEP_SUMMARY"
           docker run -d --name journey-model -p 127.0.0.1:18080:8080 -v "$RUNNER_TEMP/models:/models:ro" ghcr.io/ggml-org/llama.cpp:server \
-            -m "/models/$MODEL_FILE" --host 0.0.0.0 --port 8080 -c 8192 --alias qwen2.5-0.5b-instruct
+            -m "/models/$MODEL_FILE" --host 0.0.0.0 --port 8080 -c 32768 --alias qwen2.5-0.5b-instruct
           for i in $(seq 1 120); do curl -fsS http://127.0.0.1:18080/v1/models >/dev/null && break; sleep 2; done
           curl -fsS http://127.0.0.1:18080/v1/models
           echo "args=--model-server url --model-path http://127.0.0.1:18080/v1" >> "$GITHUB_OUTPUT"
