@@ -258,10 +258,14 @@ def from_suite_manifest(doc: Dict[str, Any], tenant_file: Optional[Path]) -> Dic
                     "correction_payment_entry": (erp.get("payment_entry_ids") or {}).get(payer[1].get("reference"))},
         "chatwoot": {"urgent_conversation_id": (cw.get("conversation_ids") or {}).get(urgent[1].get("ref"))},
     }
+    if erp.get("replacement_supplier"):
+        seed["erpnext"]["replacement_supplier"] = erp["replacement_supplier"]
     out = {"schema": "converted from " + str(doc.get("schema")), "apps": apps, "seed": seed, "keys_file": keys,
            "tenant": doc.get("tenant"), "bank_payment": {"reference": payer[1].get("reference"), "amount_in_books": payer[1].get("amount"),
                                                          "days_ago": payer[1].get("days_ago"),
                                                          "amount_on_statement": _invoice_total(payer[0], payer[1].get("reference"))}}
+    if "lago" in tenants and "erpnext" in tenants:
+        out["billing_sample"] = ({"lago": tenants["lago"], "erpnext": tenants["erpnext"]}, t)
     return out
 
 

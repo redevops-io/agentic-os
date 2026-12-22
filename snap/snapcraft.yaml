@@ -57,7 +57,7 @@ description: |
   (Twenty CRM, Metabase, Postiz and specialised agents) needs Docker and the snap's docker interface, which
   the Snap Store has not approved yet, so that option is not available in the snap today.
 
-  Version 0.1.11 is the current release. The same version is available for macOS (Apple silicon) and
+  Version 0.1.12 is the current release. The same version is available for macOS (Apple silicon) and
   Windows x64 at https://github.com/redevops-io/agentic-os/releases.
 
   Licence: source-available (family licence: AGPL-3.0-or-later with the Commons Clause). Not open source.

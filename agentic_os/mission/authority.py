@@ -507,6 +507,8 @@ class MemoryLedger:
             row = self._leases().get(lease_id)
             if row is None:
                 return False
+            if "resolution_digest" in row["meta"]:
+                return False
             row["meta"].update({k: v for k, v in fields.items() if v is not None})
             return True
 
@@ -514,6 +516,8 @@ class MemoryLedger:
         with self._lock:
             row = self._leases().get(lease_id)
             if row is None or row["state"] not in states or any(k in row["meta"] for k in absent):
+                return False
+            if "resolution_digest" in row["meta"]:
                 return False
             row["meta"].update({k: v for k, v in fields.items() if v is not None})
             return True
@@ -617,6 +621,21 @@ class MemoryLedger:
         return sorted((i, r["state"]) for i, r in rows)
 
 
+@dataclass(frozen=True)
+class ReconciliationClaim:
+    """Snapshot of an existing supervisor job claim, never a grant."""
+    path: str
+    owner: str
+    token: int
+    clock: Any
+    mission_lease: Any = None
+    action_sha256: str = ""
+
+
+class _LostFence(Exception):
+    pass
+
+
 class SqliteLedger:
     """Durable, multi-process counters (one `BEGIN IMMEDIATE` transaction per reserve)."""
     durable = True
@@ -628,16 +647,17 @@ class SqliteLedger:
     def _create(self) -> None:
         """Make or upgrade the schema. Safe to run again after a busy refusal: every step checks before it changes anything."""
         with self._conn() as c:
+            # One durable commit for the schema and identity. BEGIN stays read-only on
+            # an up-to-date store. A competing migration invalidating this snapshot
+            # rolls the entire attempt back and retry_busy reopens it.
+            c.execute("BEGIN")
             c.execute("CREATE TABLE IF NOT EXISTS usage (k TEXT, name TEXT, v REAL NOT NULL, PRIMARY KEY (k, name))")
             c.execute("CREATE TABLE IF NOT EXISTS hits (k TEXT, name TEXT, ts REAL NOT NULL)")
             c.execute("CREATE INDEX IF NOT EXISTS hits_idx ON hits (k, name, ts)")
             if not self._has_leases(c):
-                c.execute("BEGIN IMMEDIATE")                                  # of several processes starting at once, one makes the ledger
-                if not self._has_leases(c):
-                    c.execute("CREATE TABLE leases (lease_id TEXT PRIMARY KEY, k TEXT NOT NULL, deltas TEXT NOT NULL, "
-                              "state TEXT NOT NULL, rate_name TEXT, rate_ts REAL, updated REAL NOT NULL, meta TEXT, created REAL)")
-                    c.execute("DROP TABLE IF EXISTS ledger")                  # nothing is recorded here: not the ledger an old id stands for
-                c.execute("COMMIT")
+                c.execute("CREATE TABLE leases (lease_id TEXT PRIMARY KEY, k TEXT NOT NULL, deltas TEXT NOT NULL, "
+                          "state TEXT NOT NULL, rate_name TEXT, rate_ts REAL, updated REAL NOT NULL, meta TEXT, created REAL)")
+                c.execute("DROP TABLE IF EXISTS ledger")  # missing leases invalidate any old identity
             cols = {r[1] for r in c.execute("PRAGMA table_info(leases)")}
             for col, typ in (("meta", "TEXT"), ("created", "REAL")):      # databases created before lease records existed
                 if col not in cols:
@@ -704,13 +724,51 @@ class SqliteLedger:
                 c.execute("UPDATE usage SET v=MAX(0, v-?) WHERE k=? AND name=?", (d, key, name))
 
     # ── reservation lifecycle (every transition is one BEGIN IMMEDIATE transaction) ───────
-    def _tx(self, fn):
+    def _tx(self, fn, *, claim=None, mission_lease=None, binding=None, fork_deadline=None):
         c = self._conn()
         try:
+            # BEGIN IMMEDIATE locks every attached writer before we inspect either
+            # fence. Only the ledger is written (no cross-file WAL commit needed).
+            schemas = {os.path.realpath(self.path): "main"}
+
+            def attach(path, alias):
+                path = os.path.realpath(path)
+                if path not in schemas:
+                    c.execute(f"ATTACH DATABASE ? AS {alias}", (path,))
+                    schemas[path] = alias
+                return schemas[path]
+
+            if claim:
+                jobs = attach(claim.path, "jobs")
+            if mission_lease:
+                owners = attach(mission_lease.leases.path, "owners")
+
+            def check():
+                # The caller holds the fork takeover lock through this transaction.
+                if fork_deadline is not None and not fork_deadline[0]() < fork_deadline[1]:
+                    raise _LostFence
+                if claim:
+                    row = c.execute(f"SELECT claim_until FROM {jobs}.reconcile_jobs WHERE job_id=? AND mission_id=? "
+                                    "AND node_id=? AND capability=? AND tenant=? AND state='pending' "
+                                    "AND claimed_by=? AND claim_token=?", (*binding, claim.owner, claim.token)).fetchone()
+                    if not row or not (row[0] and row[0] > claim.clock()):
+                        raise _LostFence
+                if mission_lease:
+                    row = c.execute(f"SELECT expires_at FROM {owners}.mission_leases WHERE mission_id=? AND owner=? AND token=?",
+                                    (binding[1], mission_lease.owner, mission_lease.token)).fetchone()
+                    if (mission_lease.lost or mission_lease.mission_id != binding[1] or not row
+                            or not row[0] > mission_lease.leases.clock()):
+                        raise _LostFence
+
             c.execute("BEGIN IMMEDIATE")
+            check()
             out = fn(c)
+            check()  # expiry during accounting must roll back the entire change
             c.execute("COMMIT")
             return out
+        except _LostFence:
+            c.execute("ROLLBACK")
+            return False
         except BaseException:
             try:
                 c.execute("ROLLBACK")
@@ -773,6 +831,8 @@ class SqliteLedger:
             if row is None:
                 return False
             meta = json.loads(row[0] or "{}")
+            if "resolution_digest" in meta:
+                return False
             meta.update({k: v for k, v in fields.items() if v is not None})
             c.execute("UPDATE leases SET meta=? WHERE lease_id=?", (json.dumps(meta, sort_keys=True, default=str), lease_id))
             return True
@@ -785,6 +845,8 @@ class SqliteLedger:
                 return False
             meta = json.loads(row[1] or "{}")
             if any(k in meta for k in absent):
+                return False
+            if "resolution_digest" in meta:
                 return False
             meta.update({k: v for k, v in fields.items() if v is not None})
             c.execute("UPDATE leases SET meta=? WHERE lease_id=?", (json.dumps(meta, sort_keys=True, default=str), lease_id))
@@ -836,12 +898,29 @@ class SqliteLedger:
             r = c.execute("SELECT state FROM leases WHERE lease_id=?", (lease_id,)).fetchone()
         return r[0] if r else None
 
-    def _move(self, lease_id, allowed_from, to, *, actual=None, give_back=False):
+    def _move(self, lease_id, allowed_from, to, *, actual=None, give_back=False, resolution=None, claim=None, mission_lease=None, binding=None, once=False, fork_deadline=None):
         def go(c):
             row = c.execute("SELECT k, deltas, state, rate_name, rate_ts FROM leases WHERE lease_id=?", (lease_id,)).fetchone()
             if row is None:
                 return False
             k, deltas, state, rname, rts = row
+            if once and (state not in allowed_from or "resolution_digest" in json.loads(
+                    c.execute("SELECT meta FROM leases WHERE lease_id=?", (lease_id,)).fetchone()[0] or "{}")):
+                return False
+            if resolution is not None:
+                raw = c.execute("SELECT meta FROM leases WHERE lease_id=?", (lease_id,)).fetchone()[0]
+                meta = json.loads(raw or "{}")
+                if (resolution.get("action_sha256") != meta.get("action_sha256")
+                        or any(meta.get(k) != v for k, v in zip(("mission_id", "node_id", "capability", "tenant"), binding[1:]))):
+                    return False
+                if state == to and "resolution_digest" in meta:
+                    return meta["resolution_digest"] == resolution["resolution_digest"]
+                if state not in (*allowed_from, to) or "resolution_digest" in meta:
+                    return False
+                if meta.get("provider_ref") and (give_back or resolution.get("provider_ref") not in (None, meta["provider_ref"])):
+                    return False
+                meta.update({k: v for k, v in resolution.items() if v is not None})
+                c.execute("UPDATE leases SET meta=? WHERE lease_id=?", (json.dumps(meta, sort_keys=True), lease_id))
             if state == to:
                 return True
             if state not in allowed_from:
@@ -858,7 +937,9 @@ class SqliteLedger:
                     c.execute("UPDATE usage SET v=MAX(0, v-?+?) WHERE k=? AND name=?", (v, actual.get(n, v), k, n))
             c.execute("UPDATE leases SET state=?, updated=? WHERE lease_id=?", (to, time.time(), lease_id))
             return True
-        return self._tx(go)
+        if resolution is None:
+            return self._tx(go)
+        return self._tx(go, claim=claim, mission_lease=mission_lease, binding=binding, fork_deadline=fork_deadline)
 
     def lease_dispatched(self, lease_id):
         return self._move(lease_id, (Lease.RESERVED.value,), Lease.DISPATCHED.value)
@@ -977,6 +1058,9 @@ class SqliteEnvelopeStore:
 
     def _create(self) -> None:
         with self._conn() as c:
+            # Publish all authority tables and their index together. Chain adoption
+            # and verification still run separately after this connection commits.
+            c.execute("BEGIN")
             c.execute("CREATE TABLE IF NOT EXISTS envelopes (mission_id TEXT, version INTEGER, digest TEXT NOT NULL, "
                       "body TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY (mission_id, version))")
             c.execute("CREATE TABLE IF NOT EXISTS epochs (tenant TEXT PRIMARY KEY, epoch INTEGER NOT NULL)")
@@ -1727,6 +1811,20 @@ class AuthorityGuard:
         door to an execution authorization, so a retry after a timeout or restart can never obtain a second one."""
         return bool(lease_id) and self.ledger.lease_dispatch_once(lease_id)
 
+    def settle_once(self, lease_id: str) -> bool:
+        """Only the live dispatched worker may publish a handler response."""
+        ledger = self.ledger
+        if isinstance(ledger, SqliteLedger):
+            return ledger._move(lease_id, ("dispatched",), "settled", once=True)
+        if isinstance(ledger, MemoryLedger):
+            with ledger._lock:
+                row = ledger._leases().get(lease_id)
+                if not row or row["state"] != "dispatched" or "resolution_digest" in row["meta"]:
+                    return False
+                row["state"], row["updated"] = "settled", time.time()
+                return True
+        return False
+
     def settle(self, lease_id: str, actual: Mapping[str, float] | None = None) -> bool:
         return bool(lease_id) and self.ledger.lease_settle(lease_id, _clean_actual(actual))
 
@@ -1736,6 +1834,44 @@ class AuthorityGuard:
 
     def unknown(self, lease_id: str) -> bool:
         return bool(lease_id) and self.ledger.lease_unknown(lease_id)
+
+    def resolve_dispatch(self, binding, executed, fields, *, claim=None, mission_lease=None, fork_deadline=None):
+        """Persist the first verified decision and accounting together. Replays may only finish the same decision."""
+        ledger = self.ledger
+        if type(executed) is not bool or not fields.get("resolution_digest") or not fields.get("action_sha256"):
+            return False
+        if claim and claim.action_sha256 != fields["action_sha256"]:
+            return False
+        if claim and claim.mission_lease:
+            if mission_lease is not None and mission_lease is not claim.mission_lease:
+                return False
+            mission_lease = claim.mission_lease
+        lid = binding[0]
+        target = "settled" if executed else "released"
+        if isinstance(ledger, SqliteLedger):
+            return ledger._move(lid, ("dispatched", "unknown"), target, give_back=not executed,
+                                resolution=fields, claim=claim, mission_lease=mission_lease, binding=binding, fork_deadline=fork_deadline)
+        if claim or mission_lease or not isinstance(ledger, MemoryLedger):
+            return False
+        with ledger._lock:
+            if fork_deadline is not None and not fork_deadline[0]() < fork_deadline[1]:
+                return False
+            row = ledger._leases().get(lid)
+            if not row or row["state"] not in ("dispatched", "unknown", target):
+                return False
+            if (fields["action_sha256"] != row["meta"].get("action_sha256")
+                    or any(row["meta"].get(k) != v for k, v in zip(("mission_id", "node_id", "capability", "tenant"), binding[1:]))):
+                return False
+            if "resolution_digest" in row["meta"]:
+                return row["state"] == target and row["meta"]["resolution_digest"] == fields["resolution_digest"]
+            ref = row["meta"].get("provider_ref")
+            if ref and (not executed or fields.get("provider_ref") not in (None, ref)):
+                return False
+            if row["state"] != target and not executed:
+                ledger._give_back(row)
+            row["meta"].update({k: v for k, v in fields.items() if v is not None})
+            row["state"], row["updated"] = target, time.time()
+            return True
 
     def reconcile(self, lease_id: str, executed: bool, actual: Mapping[str, float] | None = None) -> bool:
         """An independent check says the effect did (or did not) happen: settle actual consumption or return it."""

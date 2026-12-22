@@ -178,7 +178,7 @@ def test_the_model_chooses_among_the_same_entries_in_both_editions(monkeypatch):
         else:
             monkeypatch.delenv("AGENTIC_OS_DISTRIBUTION", raising=False)
         m = Model(["vault-sealed"])
-        got = GroundedSidekick(model=m).answer("the safe thing is locked, what now?")
+        got = GroundedSidekick(model=m, context_window=65536, help_tokens=65536).answer("the safe thing is locked, what now?")   # every entry fits: the editions offer the same
         assert got is not None and got.text == BY_ID["vault-sealed"].answer and got.text.startswith("This app has no separate secret store")
         assert "[set-up-model]" in m.user and "[credentials]" in m.user
 

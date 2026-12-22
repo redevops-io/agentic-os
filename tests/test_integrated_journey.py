@@ -169,6 +169,31 @@ def test_the_front_records_the_completion_the_server_returned_and_maps_only_the_
         ep.stop()
 
 
+def test_credential_aliases_reach_only_the_configured_model(tmp_path):
+    models = []
+
+    class Strict(_Model):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            models.append(body["model"])
+            self._json({"ok": True})
+
+    srv = model_server._Threaded(("127.0.0.1", 0), Strict)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    front = model_server.RecordingFront(f"http://127.0.0.1:{srv.server_port}", "primary", "real", tmp_path / "calls")
+    try:
+        alias = journey.Journey.MODEL_KEY_ALIAS
+        front.aliases = (front.alias, alias, alias + "-2")
+        for name in (*front.aliases, "unrelated"):
+            with urllib.request.urlopen(front.url + "/chat/completions", data=json.dumps({"model": name}).encode(), timeout=5):
+                pass
+        assert models == ["real", "real", "real", "unrelated"]
+    finally:
+        front.close()
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_a_reply_without_tokens_or_text_is_not_an_answer():
     assert model_server.answered([{"completion": True, "status": 200, "completion_tokens": 0, "text_chars": 5}]) == []
     assert model_server.answered([{"completion": True, "status": 200, "completion_tokens": 3, "text_chars": 0}]) == []
@@ -405,11 +430,12 @@ def test_probe_p3_a_repeat_whose_launch_crashed_fails(tmp_path, monkeypatch):
 def test_a_repeat_counts_as_not_offered_only_when_the_ui_says_so_and_the_api_agrees(tmp_path, monkeypatch):
     _quiet(monkeypatch)
     said = journey.UiError("the preview for lead@leads.example.invalid does not allow a launch: already followed up")
-    agrees = {"/preview": {"status": 200, "json": {"can_launch": False}}, "/candidates": {"status": 200, "json": {"candidates": []}}}
+    plan = {"can_launch": False, "template": "lead_followup", "subject": {"id": "p-1"}, "blocked": ["already proposed"]}
+    agrees = {"/preview": {"status": 200, "json": plan}}
     j = _lead_journey(tmp_path, _UI(launch_error=said, api=agrees), 3)
     assert j.run_step("lead-to-followup-repeat", lambda: j.s_tpl_repeat(LEAD)), j.steps["lead-to-followup-repeat"]["detail"]
     disagrees = {"/preview": {"status": 200, "json": {"can_launch": True}},
-                 "/candidates": {"status": 200, "json": {"candidates": [{"id": "lead@leads.example.invalid"}]}}}
+                 "/candidates": {"status": 200, "json": {"candidates": [{"id": "p-1"}]}}}
     j = _lead_journey(tmp_path / "b", _UI(launch_error=said, api=disagrees), 3)
     assert not j.run_step("lead-to-followup-repeat", lambda: j.s_tpl_repeat(LEAD))
 
@@ -763,7 +789,7 @@ def _fail_closed(tmp_path, creds, name):
                  app_key_provider="twenty")
     back = iter([False, True])
     j._restart_with = lambda label, mode: (None, None)
-    j._model_key_used = lambda: {"right_key": next(back), "said": ""}
+    j._model_key_used = lambda: {"right_key": next(back), "key_sent": False, "said": ""}
     j._app_check = lambda p: {"status": 503, "health": "error", "detail": "", "verified": ""} if j.ctx.get("_back") is None else {"health": "ok"}
 
     def after_back(label, mode):
@@ -1284,3 +1310,200 @@ def test_e4_the_store_lock_does_not_depend_on_tmpdir(monkeypatch):
     monkeypatch.setenv("TMPDIR", "/var/empty")
     monkeypatch.setattr(tempfile, "tempdir", "/var/empty")
     assert platforms.store_lock_path() == first and first.parent == Path("/tmp")
+
+
+@pytest.mark.parametrize("case", ["real", "wrong_project", "other_tenant", "no_frontend", "shared_port", "other_address"])
+def test_team_bank_seed_requires_this_synthetic_erp(monkeypatch, case):
+    tenant = {"synthetic": case != "real", "slug": "different" if case == "other_tenant" else "summit-roofing",
+              "currency": "USD"}
+    suite = argparse.Namespace(project="another" if case == "wrong_project" else "isuite-ft-fixture", env={})
+    client = argparse.Namespace(base="http://127.0.0.1:42003")
+
+    def inspect(cmd, **kwargs):
+        if cmd[1] == "ps":
+            assert "label=com.docker.compose.project=isuite-ft-fixture" in cmd
+            assert "label=com.docker.compose.service=erpnext-frontend" in cmd
+            return "" if case == "no_frontend" else "fixture"
+        assert cmd == ["docker", "port", "fixture", "8080/tcp"]
+        return "0.0.0.0:42003" if case == "shared_port" else "127.0.0.1:42004"
+
+    monkeypatch.setattr(team_journey.subprocess, "check_output", inspect)
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *args: pytest.fail("unbound write attempted"))
+    with pytest.raises(team_journey.StepFailed):
+        team_journey.seed_team_bank(suite, client, tenant, "2026-12-16")
+
+
+def test_team_bank_refuses_redirect_before_any_write(monkeypatch):
+    import http.server
+    import threading
+
+    seen = []
+
+    class Fixture(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            if self.path.startswith("/api/resource/Account?"):
+                self.send_response(302)
+                self.send_header("Location", "/elsewhere")
+            else:
+                self.send_response(403)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Fixture) as server:
+        host = f"127.0.0.1:{server.server_port}"
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            monkeypatch.setattr(team_journey.subprocess, "check_output",
+                                lambda cmd, **kw: "fixture" if cmd[1] == "ps" else host)
+            monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+            monkeypatch.setenv("no_proxy", "")
+            client = argparse.Namespace(base="http://" + host, headers=lambda: {"authorization": "fixture"})
+            suite = argparse.Namespace(project="isuite-ft-fixture", env={})
+            tenant = {"synthetic": True, "slug": "summit-roofing", "currency": "USD", "name": "Summit"}
+            with pytest.raises(team_journey.StepFailed, match="HTTP 302"):
+                team_journey.seed_team_bank(suite, client, tenant, "2026-12-16")
+            assert len(seen) == 1 and seen[0].startswith("/api/resource/Account?")
+            erp = cores.ERPNext({"base_url": client.base})
+            with pytest.raises(cores.CoreError, match="HTTP 302"):
+                erp.ok("/api/resource/Account", {"fields": "name"})
+            assert len(seen) == 2 and seen[1].startswith("/api/resource/Account?")
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+
+
+def test_team_amendment_requires_exact_erp_observation(tmp_path):
+    t = _team(tmp_path)
+    original = "ACC-PAY-TEST"
+    t.ctx["manifest"] = {"seed": {"erpnext": {"correction_payment_entry": original}}}
+    row = dict(name="amended", amended_from=original, reference_no="SUITE-PAY-3001", docstatus=1,
+               paid_amount=2400, received_amount=2400, paid_from_account_currency="USD", paid_to_account_currency="USD")
+    observed = [row]
+    t.ctx["cores"] = {"erpnext": argparse.Namespace(ok=lambda path, args: {"data": observed})}
+    assert t._confirmed_amendment() == "amended"
+    for observed in ([], [row, row], [dict(row, docstatus=0)], [dict(row, amended_from="other")],
+                     [dict(row, reference_no="other")], [dict(row, paid_amount=2040)],
+                     [dict(row, received_amount=2040)], [dict(row, paid_to_account_currency="EUR")]):
+        with pytest.raises(team_journey.StepFailed):
+            t._confirmed_amendment()
+
+
+def test_launch_and_repeat_use_kernel_candidate_ids(tmp_path):
+    j = _journey(tmp_path)
+    j.ctx["manifest"] = {"seed": {"twenty": {"lead_person_id": "p-1", "lead_email": "a@example.invalid"},
+                                   "erpnext": {"overdue_invoice": "INV-1"}, "chatwoot": {"urgent_conversation_id": 17}}}
+    assert [j._subject_id(t) for t in journey.TEMPLATES if t.get("scope") != "team"] == ["p-1", "erpnext:INV-1", "17"]
+
+
+def test_repeat_cannot_pass_on_incomplete_candidates_or_a_launchable_preview(tmp_path, monkeypatch):
+    _quiet(monkeypatch)
+    for i, (preview, listed) in enumerate([(None, {}), (True, {"candidates": []}), (None, {"candidates": [{}]}), (None, {"candidates": []})]):
+        api = {"/preview": {"status": 200, "json": {"can_launch": preview}}, "/candidates": {"status": 200, "json": listed}}
+        ui = _UI(launch_error=journey.UiError("does not offer the seeded record"), api=api)
+        j = _lead_journey(tmp_path / str(i), ui, 3)
+        assert not j.run_step("lead-to-followup-repeat", lambda: j.s_tpl_repeat(LEAD))
+
+
+def test_repeat_needs_positive_evidence_of_refusal_for_the_same_subject(tmp_path, monkeypatch):
+    _quiet(monkeypatch)
+    j = _lead_journey(tmp_path, _UI(), 3)
+    monkeypatch.setattr(j, "_launch_and_wait", lambda tpl: {"approval": None})
+    assert not j.run_step("lead-to-followup-repeat", lambda: j.s_tpl_repeat(LEAD))
+    plan = {"template": "lead_followup", "subject": {"id": "p-1"}, "can_launch": False, "blocked": ["held"]}
+    for i, (status, change) in enumerate([(404, {}), (200, {"template": "other"}), (200, {"subject": {"id": "p-2"}}),
+                                          (200, {"blocked": []})]):
+        api = {"/preview": {"status": status, "json": {**plan, **change}}, "/candidates": {"status": 200, "json": {"candidates": []}}}
+        ui = _UI(launch_error=journey.UiError("does not offer the seeded record"), api=api)
+        j = _lead_journey(tmp_path / str(i), ui, 3)
+        assert not j.run_step("lead-to-followup-repeat", lambda: j.s_tpl_repeat(LEAD))
+
+
+@pytest.mark.parametrize("change,accepted", [({}, True), ({"status": 404}, False), ({"asked_model": "other"}, False),
+                                               ({"text_chars": 0}, False), ({"completion_tokens": 0}, False)])
+def test_saved_key_requires_a_successful_answer_from_the_probe(tmp_path, change, accepted):
+    j = _journey(tmp_path)
+    call = dict(method="POST", status=200, asked_model=j.MODEL_KEY_ALIAS, auth_sha256_12="match",
+                completion=True, text_chars=2, completion_tokens=1)
+    call.update(change)
+    for ok in (True, False):
+        calls = iter([[], [call, {"method": "POST"}]])
+        j.ctx.update(keyed_endpoint="e", model_key_hash="match", model=argparse.Namespace(calls_now=lambda: next(calls)),
+                     ui=_UI(api={"/test": {"status": 200, "json": {"test": {"ok": ok}}}}))
+        result = j._model_key_used()
+        assert result["key_sent"] and result["right_key"] is (accepted and ok)
+
+
+@pytest.mark.parametrize("origin", ["http://127.0.0.1:8@example.invalid", "http://127.0.0.1:8000/path", "http://127.0.0.1:65536"])
+def test_model_relay_requires_a_loopback_origin(tmp_path, origin):
+    with pytest.raises(ValueError):
+        model_server.RecordingFront(origin, "test", "real", tmp_path / "calls")
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("ok", {"matched": 1}), ("missing", {"missing": 1}),
+    ("duplicate", {"duplicate": 1, "additional_bills": 1}),
+    ("wrong_customer", {"identity_review": 1}), ("wrong_ref", {"identity_review": 1}),
+    ("wrong_company", {"identity_review": 1}), ("currency", {"amount_review": 1}),
+    ("amount", {"amount_review": 1}), ("draft", {"status_review": 1}),
+    ("paid", {"collection_review": 1}), ("partial", None),
+    ("unexpected", {"additional_bills": 1, "matched": 1}),
+    ("erp_duplicate", {"identity_review": 1}), ("bool_status", {"identity_review": 1}),
+])
+def test_lago_vs_erp_billing(case, expected):
+    billing = _load("billing_review")
+    sample = {"accounts": [{"name": "Sample", "key": "a", "invoices": [
+        {"ref": "R", "lago": True, "lines": [{"qty": 2, "rate": 10}]}]}]}
+    tenants = {"erpnext": {"sales_invoice_ids": {"R": "S"}, "company": "Co", "customers": {"a": "C"}},
+               "lago": {"customer_external_ids": {"a": "suite-a"}, "invoice_ids": {"R": "I"}}}
+    if case == "unexpected":
+        sample["accounts"].append({"key": "b", "name": "Other"})
+        tenants["lago"]["customer_external_ids"]["b"] = "suite-b"
+    row = {"lago_id": "I", "metadata": [{"key": "suite_ref", "value": "R"}]}
+
+    class Site:
+        def ok(self, path, params=None):
+            if path == "/api/v1/invoices":
+                if params["external_customer_id"] == "suite-b":
+                    return {"invoices": [dict(row, lago_id="Z")], "meta": {"total_count": 1}}
+                assert params["external_customer_id"] == "suite-a"
+                rows = [] if case == "missing" else [row]
+                if case == "duplicate":
+                    rows.append(dict(row, lago_id="J"))
+                return {"invoices": rows, "meta": {"total_count": len(rows) + int(case == "partial")}}
+            if path == "/api/v1/invoices/I":
+                return {"invoice": {**row, "customer": {"external_id": "B" if case == "wrong_customer" else "suite-a"},
+                                    "metadata": [] if case == "wrong_ref" else row["metadata"],
+                                    "status": "draft" if case == "draft" else "finalized",
+                                    "currency": "EUR" if case == "currency" else "USD",
+                                    "total_amount_cents": 2001 if case == "amount" else 2000,
+                                    "payment_status": "succeeded" if case == "paid" else "pending"}}
+            if path == "/api/resource/Sales%20Invoice":
+                return {"data": [{"name": "S"}] * (2 if case == "erp_duplicate" else 1)}
+            assert path == "/api/resource/Sales%20Invoice/S"
+            return {"data": {"name": "S", "company": "B" if case == "wrong_company" else "Co",
+                             "customer": "C", "docstatus": True if case == "bool_status" else 1, "remarks": "R Sample", "currency": "USD",
+                             "grand_total": 20, "outstanding_amount": 0 if case == "paid" else 20}}
+
+    clients = {"erpnext": Site(), "lago": Site()}
+    if expected is None:
+        with pytest.raises(ValueError, match="incomplete"):
+            billing.review_billing(clients, tenants, sample)
+    else:
+        assert billing.review_billing(clients, tenants, sample) == expected
+
+
+def test_billing_requires_local_synthetic_suite():
+    billing = _load("billing_review")
+    app = {"base_url": "http://127.0.0.1:8000"}
+    manifest = {"tenant": {"currency": "USD", "synthetic": False}, "apps": {"lago": app}}
+    with pytest.raises(ValueError):
+        billing.check_origins(manifest)
+    manifest["tenant"]["synthetic"] = True
+    billing.check_origins(manifest)
+    app["base_url"] += "@elsewhere.example"
+    with pytest.raises(ValueError):
+        billing.check_origins(manifest)

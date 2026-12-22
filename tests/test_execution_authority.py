@@ -126,7 +126,7 @@ def test_an_approved_node_with_no_envelope_and_no_policy_is_refused(no_test_poli
     m = rt.create_mission("Onboard a new customer", policy_refs=GRANTS, template="onboarding", budget=Budget(usd=100.0))
     nid = park_at_consent(rt, m)
     rt.test_policy = None                                                  # the policy is withdrawn while the gate is open
-    rt.approve(m.id, nid, "approve", principal=authn("alice"))
+    rt.approve(m.id, nid, "approve", principal=authn("alice", roles=("approver",)))
     assert CONSENT not in rec.calls and m.state is MissionState.FAILED
 
 

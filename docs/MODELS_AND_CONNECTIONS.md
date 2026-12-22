@@ -120,12 +120,14 @@ readable, or its folder is gone: removed, moved, or on a volume that is not moun
 removal (`suite_env.pending`, with the reason: after a suite reset, "nothing is left to remove" and you may forget it; if you moved the suite
 folder, delete `model.env` in its new place) and is removed when the app starts and
 on every later write or change of the models, as soon as it can be reached. Forgetting (`DELETE /api/installation-config/suite-env`, or the
-`config` command's `suite_env_forget`) names the copies still waiting; only with `drop_pending` (the person's explicit choice) does the app stop
-tracking them, and the answer then names every path where a copy holding a key may remain. `drop_pending` drops only the copies that waited
-BEFORE that call: a copy that is still kept up to date is forgotten as usual (deleted, or, when it cannot be reached, it becomes pending and is
-named), never dropped in the same call. In the launcher window (Apps, "The suite's model.env", both builds) Forget needs two deliberate
-presses; the control for the copies still waiting appears only once no copy is kept up to date (so the person forgets first), its first press
-lists exactly the paths it drops, and it sends `drop_pending` only on its own confirmed second press. The answer's words are shown as they are. Either way the failure is recorded
+`config` command's `suite_env_forget`) names the copies still waiting; only for the paths the person confirms (`drop_paths` in the command,
+`?drop_path=<path>` repeated on the route; at most 16 absolute paths) does the app stop tracking them, and the answer then names every path
+where a copy holding a key may remain. A path is dropped only if it was already waiting BEFORE that call: a copy that is still kept up to date
+is forgotten as usual (deleted, or, when it cannot be reached, it becomes pending and is named), never dropped in the same call, and a waiting
+copy that is not in the list (for example one another client added after the person was shown the list) stays tracked and is named in
+`not_dropped`. `drop_pending` without paths is refused (`drop_paths_required`). In the launcher window (Apps, "The suite's model.env", both
+builds) Forget needs two deliberate presses; the control for the copies still waiting appears only once no copy is kept up to date (so the
+person forgets first), its first press lists the paths it would drop, and its own confirmed second press sends exactly those paths. The answer's words are shown as they are. Either way the failure is recorded
 (`suite_env.error`) and audited (`suite_env_failed`, with the number of copies still pending). A copy that cannot be rewritten is named in the answer's
 `dropped`, with whether it was removed. A key or a model name is refused when it is authorized unless it is printable
 text without a space, a quote mark (`'`) or a backslash (`bad_key`, `bad_model`), and an address with a space, a line break, a quote mark
@@ -190,6 +192,21 @@ reference instead.
   `REDEVOPS_PRIVACY_MODE=strict_private` still refuses it.
 - **Sidekick** in the installed app asks only an endpoint authorized for the question and the `sidekick` role (or no role). A hosted deployment
   reads `SIDEKICK_MODEL_*`, as before. The model client never follows a redirect, so a key is never sent to a second address.
+
+  *What Sidekick sends.* The model chooses which entries of the built-in help answer the question; their text, as the app wrote it, is what
+  is shown. Context Runtime ranks the entries against the question and each entry's curated keywords (BM25 with a coverage bonus, no model),
+  and the most relevant are packed into the budget: the context window less the system instructions, the question, the chat overhead, the
+  tokens kept for the reply (a quarter of the window, at most 2,048, because a model that thinks first spends that allowance too) and a
+  margin, and never more than 2,500 tokens. The window comes from the endpoint (`/v1/models`: `max_model_len`, `context_length` and the
+  like, llama.cpp's `meta.n_ctx`; for an address on this computer or network also llama.cpp `/props` and Ollama `/api/show`, else
+  Ollama's 4,096), then `SIDEKICK_MODEL_CONTEXT_WINDOW` for a hosted deployment, then 8,192. A trained window that the server does not serve is
+  never used. A server that answers that the prompt is too long is asked again with half of what was sent, down to 1,024 tokens. A model
+  that answers with an identifier it was not shown is ignored.
+
+  *When the model fails.* Each reply says what happened (`model_status`; `model_error` with the reason, the window and the budget, never
+  the server's text): no model set up (how to set one up), unreachable or timed out, key refused, model not found, rate-limited, server
+  error, a window too small for one entry, or an unusable reply. In the installed app the reply offers Open Settings (the model is chosen under Models there). No general
+  text is presented as the model's answer. Questions the built-in help answers directly work without a model.
 - **The mission planner**: in the installed app, the endpoint the person allowed for planning (it names the `planner` role, or no role) comes
   first, through the egress audit; when they chose one that cannot be used now, the offline template planner plans. Otherwise it reads
   `MISSION_PLANNER_*`, as before.

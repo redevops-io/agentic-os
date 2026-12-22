@@ -249,7 +249,7 @@ def test_a_negative_must_also_be_marked_authoritative_by_the_adapter_and_carry_e
     assert reg.judge(Q_STRICT, r, dispatched_at=0, now=1e9).outcome is O.INCONCLUSIVE
     r2 = ProbeResult(O.CONFIRMED_NOT_EXECUTED, evidence=None, authoritative_negative=True)
     assert reg.judge(Q_STRICT, r2, dispatched_at=0, now=1e9).outcome is O.INCONCLUSIVE
-    r3 = ProbeResult(O.CONFIRMED_NOT_EXECUTED, evidence={"kind": "provider_record", "reference": "search: 0 results"}, authoritative_negative=True)
+    r3 = ProbeResult(O.CONFIRMED_NOT_EXECUTED, observed_at=1e9, evidence={"kind": "provider_record", "reference": "search: 0 results"}, authoritative_negative=True)
     assert reg.judge(Q_STRICT, r3, dispatched_at=0, now=1e9).outcome is O.CONFIRMED_NOT_EXECUTED
     assert reg.judge(Q_STRICT, "not a ProbeResult", dispatched_at=0, now=1e9).outcome is O.INCONCLUSIVE
 
@@ -619,3 +619,57 @@ def test_events_for_sentinel_are_emitted_for_probes_retries_and_escalation(tmp_p
     assert kinds.count("RECONCILE_PROBED") == 5 and kinds.count("RECONCILE_RETRY_SCHEDULED") == 4 and kinds.count("UNKNOWN_OUTCOME") == 1
     esc = next(e for e in seen if e["type"] == "UNKNOWN_OUTCOME")
     assert esc["escalation"] == "exhausted" and esc["capability"] == "op.second" and esc["job_id"] == x.lease()
+
+
+def test_expired_handler_cannot_apply_success(tmp_path, monkeypatch):
+    def late(ctx):
+        x.clock.advance(10000)
+        return executed()(ctx)
+
+    x = build(tmp_path, monkeypatch, mode="crash_after_effect", probes=[("op.*", late, Q_STRICT)])
+    assert tick(x, 31).skipped == [x.lease()]
+    assert x.rt.repo.pending_reconciliation(x.mid)
+    assert not events(x.rt, x.mid, "ReconciliationResolved")
+
+
+def test_probe_cannot_resolve_another_attempt(tmp_path, monkeypatch):
+    from agentic_os.mission.reconcile import ReconciliationConflict
+
+    x = build(tmp_path, monkeypatch)
+    rec = x.rt.repo.pending_reconciliation(x.mid)[0]
+    with pytest.raises(ReconciliationConflict):
+        x.rt.reconcile_node(x.mid, rec["node_id"], executed=False, expected_lease_id="another-attempt",
+                            principal=x.sup._system_principal("ledgerco"), evidence=EV, reason="provider lookup")
+    assert x.rt.repo.pending_reconciliation(x.mid) == [rec]
+    assert second_calls(x) == 0
+
+
+@pytest.mark.parametrize("key", ["tenant", "action_sha256", "mission_id", "node_id", "lease_id", "attempt", "capability"])
+def test_misbound_probe_cannot_restore_results(tmp_path, monkeypatch, key):
+    probe = executed(ev={**EV, key: "different"})
+    x = build(tmp_path, monkeypatch, probes=[("op.*", probe, Q_STRICT)])
+    assert tick(x, 31).escalated == [x.lease()]
+    assert second_calls(x) == 0 and x.rt.repo.pending_reconciliation(x.mid)
+
+
+def test_two_positive_readbacks_with_different_results_stay_unknown(tmp_path, monkeypatch):
+    x = build(tmp_path, monkeypatch, probes=[("op.*", executed(), Q_STRICT),
+                                             ("op.*", executed(result={"charge": "something else"}), Q_STRICT)])
+    assert tick(x, 31).escalated == [x.lease()]
+    assert x.rt.repo.pending_reconciliation(x.mid) and not events(x.rt, x.mid, "ReconciliationResolved")
+
+
+def test_observation_made_during_lookup_is_current(tmp_path, monkeypatch):
+    def lookup(ctx):
+        x.clock.advance(1)
+        return executed()(SimpleNamespace(now=x.clock()))
+
+    x = build(tmp_path, monkeypatch, mode="crash_after_effect", probes=[("op.*", lookup, Q_STRICT)])
+    assert tick(x, 31).resolved == [x.lease()]
+    assert second_calls(x) == 0
+
+
+def test_delayed_negative_observed_inside_visibility_window_stays_unknown(tmp_path, monkeypatch):
+    x = build(tmp_path, monkeypatch)
+    answer = absent()(SimpleNamespace(now=101))
+    assert x.reg.judge(Q_EVENTUAL, answer, dispatched_at=100, now=800).outcome is O.INCONCLUSIVE

@@ -716,6 +716,7 @@ def test_crash_at_every_event_boundary_resumes_without_duplicate_effects(tmp_pat
         _wait_for(lambda: not any(t.name.startswith('branch-') for t in threading.enumerate()))   # a live (non-crashed) first process settles its late writes
         time.sleep(0.02)
         # restart: brand-new runtime on the reloaded durable log; operator ledger (external system) persists
+        calls_at_restart = dict(op.calls)
         store2 = EventStore(path)
         rt2, _, _ = build(store=store2, op=op, concurrency=2)
         rt2._missions.clear()
@@ -723,14 +724,25 @@ def test_crash_at_every_event_boundary_resumes_without_duplicate_effects(tmp_pat
         res = rt2.forks.run_fork(m.id, mkspec())
         st = res.state.to_dict()
         got = {b["branch_id"]: b["status"] for b in st["branches"]}
-        if name == "all_ok":
+        parked = res.status == "awaiting_reconciliation"
+        if parked:
+            # No guard in this fixture. An orphaned side effect cannot be
+            # inferred from the provider's ability to deduplicate a resend.
+            assert rt2.authority is None
+            assert "reconciling" in got.values() and rt2.repo.pending_reconciliation(m.id)
+            for pending in rt2.repo.pending_reconciliation(m.id):
+                key = pending["idempotency_key"]
+                assert key and op.calls.get(key, 0) == calls_at_restart.get(key, 0)
+            assert not st["closed"]
+        elif name == "all_ok":
             assert got == base_status
         else:       # completion order under concurrency legitimately varies who is drained vs cancelled
             assert all(got[b] == "failed" for b in fails) if name == "all_fail" else True
             assert all(v in ("succeeded", "cancelled", "failed") for v in got.values())
-        assert st["closed"] == base["closed"], (name, crash_mode, n)
+        if not parked:
+            assert st["closed"] == base["closed"], (name, crash_mode, n)
         joins = [e for e in store2.for_mission(m.id) if e.type in ("JoinSatisfied", "JoinFailed")]
-        assert len(joins) == 1
+        assert len(joins) == (0 if parked else 1)
         # no duplicate consequential action: every key's real effect happened at most once
         assert all(v == 1 for v in op.effects.values()), (name, crash_mode, n, op.effects)
         # a branch with a recorded terminal outcome before the crash is never re-executed

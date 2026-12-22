@@ -392,8 +392,9 @@ def test_the_help_path_shows_the_curated_entry_the_model_chose_under_the_apps_se
     r = ask(w, "can I ignore the approvals queue today?")
     assert r["model_selected"] is True and r["provenance"]["class"] == "app_help" and CANARY not in dump(r)
     from agentic_os.stack_knowledge import STACK_KNOWLEDGE
-    entry = next(e for e in STACK_KNOWLEDGE if e.topic == r["topic"])
-    assert entry.answer in r["text"] and r["text"].split("\n")[0].startswith("From this app, at ") and r["app_state"]["count"] == 1
+    # several entries share a topic: the one the model chose is among them, shown as the app wrote it
+    assert any(e.answer in r["text"] for e in STACK_KNOWLEDGE if e.topic == r["topic"])
+    assert r["text"].split("\n")[0].startswith("From this app, at ") and r["app_state"]["count"] == 1
     # the same answer, with the same entry, whatever else the model wrote: nothing of it is in the reply
     model.text = chooser()
     assert ask(w, "can I ignore the approvals queue today?") == r

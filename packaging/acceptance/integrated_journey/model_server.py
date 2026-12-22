@@ -29,6 +29,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -42,7 +43,14 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from cores import local_opener
+
 LOOPBACK = "127.0.0.1"
+
+
+def _loopback_origin(value: str) -> bool:
+    found = re.fullmatch(r"http://127\.0\.0\.1:([0-9]{1,5})/?", value)
+    return bool(found and 0 < int(found[1]) <= 65535)
 
 
 def free_port() -> int:
@@ -139,10 +147,11 @@ class RecordingFront:
     """Loopback proxy: forwards to ``upstream`` (loopback only), maps ``alias`` -> ``served_model``, records one line per call."""
 
     def __init__(self, upstream: str, alias: str, served_model: str, calls: Path, port: int = 0):
-        if not upstream.startswith(f"http://{LOOPBACK}:"):
+        if not _loopback_origin(upstream):
             raise ValueError("the model server must be on loopback")
         self.upstream, self.alias, self.served_model, self.calls = upstream.rstrip("/"), alias, served_model, calls
         self.lock = threading.Lock()
+        self.aliases = (alias,)
         front = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -162,7 +171,7 @@ class RecordingFront:
                     except ValueError:
                         body = None
                 asked = body.get("model") if isinstance(body, dict) else None
-                if isinstance(body, dict) and (asked in (front.alias, None, "") or asked == front.served_model):
+                if isinstance(body, dict) and (asked in (*front.aliases, None, "") or asked == front.served_model):
                     body["model"] = front.served_model
                     raw = json.dumps(body).encode()
                 path = self.path if self.path.startswith("/v1") else "/v1" + self.path
@@ -172,15 +181,15 @@ class RecordingFront:
                 req = urllib.request.Request(front.upstream + path, data=raw if method == "POST" else None, method=method, headers=headers)
                 status, out, ctype = 502, b"", "application/json"
                 try:
-                    with urllib.request.urlopen(req, timeout=600) as r:
+                    with local_opener().open(req, timeout=600) as r:
                         status, out, ctype = r.status, r.read(), r.headers.get("content-type", "application/json")
                 except urllib.error.HTTPError as e:
                     status, out = e.code, e.read() or b""
                 except (urllib.error.URLError, OSError) as e:
                     out = json.dumps({"error": {"message": f"model server unreachable: {type(e).__name__}"}}).encode()
                 if method == "GET" and path.rstrip("/") == "/v1/models" and status == 200:
-                    # present the alias the person types, and nothing else of the server's catalogue (a cache may list unrelated models)
-                    out = json.dumps({"object": "list", "data": [{"id": front.alias, "object": "model", "owned_by": "local"}]}).encode()
+                    # present only the aliases under test, and nothing else of the server's catalogue (a cache may list unrelated models)
+                    out = json.dumps({"object": "list", "data": [{"id": name, "object": "model", "owned_by": "local"} for name in front.aliases]}).encode()
                     ctype = "application/json"
                 rec: Dict[str, Any] = {"at": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()), "method": method, "path": path, "status": status,
                                        "ms": int((time.time() - t0) * 1000), "asked_model": asked, "served_model": Path(str(front.served_model)).name,
@@ -271,7 +280,7 @@ def wait_http(url: str, seconds: float) -> bool:
     deadline = time.time() + seconds
     while time.time() < deadline:
         try:
-            with urllib.request.urlopen(url, timeout=3) as r:
+            with local_opener().open(url, timeout=3) as r:
                 if r.status == 200:
                     return True
         except (urllib.error.URLError, OSError):
@@ -289,11 +298,11 @@ def start_backend(kind: str, model_path: str, out: Path, alias: str) -> Dict[str
         up = model_path.rstrip("/")
         if up.endswith("/v1"):
             up = up[:-3]
-        if not up.startswith(f"http://{LOOPBACK}:"):
+        if not _loopback_origin(up):
             raise ValueError("--model-path for kind url must be a loopback address")
         if not wait_http(up + "/v1/models", 60):
             raise RuntimeError(f"nothing answers /v1/models at {up}")
-        with urllib.request.urlopen(up + "/v1/models", timeout=10) as r:
+        with local_opener().open(up + "/v1/models", timeout=10) as r:
             listed = [m for m in (json.loads(r.read()).get("data") or []) if isinstance(m, dict)]
         if any(str(m.get("owned_by", "")).lower() == "builtin" for m in listed):
             raise RuntimeError(f"the server at {up} is this harness's builtin server (owned_by builtin), not a language model")
@@ -356,7 +365,7 @@ class ModelEndpoint:
         req = urllib.request.Request(self.url + "/chat/completions", data=body, method="POST", headers={"content-type": "application/json"})
         text = ""
         try:
-            with urllib.request.urlopen(req, timeout=300) as r:
+            with local_opener().open(req, timeout=300) as r:
                 out["status"] = r.status
                 doc = json.loads(r.read() or b"{}")
             ch = (doc.get("choices") or [{}])[0] if isinstance(doc, dict) else {}

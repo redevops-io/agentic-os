@@ -38,12 +38,14 @@ def parked(tmp_path, monkeypatch):
 
 def resolve(rt, mid, node_id, executed, **kw):
     return rt.reconcile_node(mid, node_id, executed=executed, evidence=nodes.EVIDENCE, principal=authn("ops@acme"), reason=REASON,
-                             result={"charge": "pi_1"} if executed else None, **kw)
+                             result=({"charge": "ch_b"} if ":fork:" in node_id else {"charge": "pi_second", "amount": 5}) if executed else None, **kw)
 
 
 @pytest.mark.parametrize("executed", [True, False])
 def test_a_step_is_resolved_and_nothing_is_dispatched(parked, executed):
     w, mid, rt = parked
+    if executed:
+        w.provider.apply("second")  # the provider confirms a late commit
     node_id, before = rt.repo.pending_reconciliation(mid)[0]["node_id"], count(rt, mid, *DISPATCH)
     for _ in range(2):                                                              # the same decision again changes nothing
         m = resolve(rt, mid, node_id, executed)
@@ -64,6 +66,7 @@ def test_a_step_is_resolved_and_nothing_is_dispatched(parked, executed):
 
 def test_negative_control_without_the_check_a_step_is_dispatched(parked):
     w, mid, rt = parked
+    w.provider.apply("second")  # the provider confirms a late commit
     before = count(rt, mid, "NodeDispatched")
     rt._may_dispatch = lambda mission_id: True
     resolve(rt, mid, rt.repo.pending_reconciliation(mid)[0]["node_id"], True)
@@ -72,6 +75,7 @@ def test_negative_control_without_the_check_a_step_is_dispatched(parked):
 
 def test_a_mission_with_a_grant_continues_at_once(parked):
     w, mid, rt = parked
+    w.provider.apply("second")  # the provider confirms a late commit
     authorize(rt, mid)
     assert resolve(rt, mid, rt.repo.pending_reconciliation(mid)[0]["node_id"], True).state is MissionState.SUCCEEDED
     assert w.provider.calls == ["third"]

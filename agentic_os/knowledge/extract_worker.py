@@ -13,12 +13,18 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .extract import ExtractResult, Limits, extract_text, skipped
 
-USAGE = "usage: extract-text PATH [--max-bytes N] [--limits JSON] [--cpu SECONDS] [--mem BYTES]\n"
+USAGE = "usage: extract-text PATH [--max-bytes N] [--limits JSON] [--scan JSON] [--cpu SECONDS] [--mem BYTES]\n"
 
 
 def parse_argv(argv: Sequence[str]) -> Optional[Tuple[str, Limits, int, int]]:
     """(path, limits, cpu seconds or 0, memory bytes or 0), or None when the arguments are not understood."""
-    args, path, limits, cpu, mem = list(argv), None, Limits(), 0, 0
+    parsed = parse_args(argv)
+    return parsed[:4] if parsed else None
+
+
+def parse_args(argv: Sequence[str]) -> Optional[Tuple[str, Limits, int, int, Any]]:
+    """As ``parse_argv``, plus the optional document worker (``--scan JSON``; settings not exactly valid are refused, not ignored)."""
+    args, path, limits, cpu, mem, scan = list(argv), None, Limits(), 0, 0, None
     try:
         while args:
             a = args.pop(0)
@@ -30,6 +36,11 @@ def parse_argv(argv: Sequence[str]) -> Optional[Tuple[str, Limits, int, int]]:
                 limits = Limits.from_dict({**limits.to_dict(), "max_file_bytes": int(args.pop(0))})
             elif a == "--limits":
                 limits = Limits.from_dict(json.loads(args.pop(0)))
+            elif a == "--scan":
+                from .scan_pages import ScanWorker
+                scan = ScanWorker.from_dict(json.loads(args.pop(0)))
+                if scan is None:
+                    return None
             elif a == "--cpu":
                 cpu = int(args.pop(0))
             elif a == "--mem":
@@ -40,7 +51,7 @@ def parse_argv(argv: Sequence[str]) -> Optional[Tuple[str, Limits, int, int]]:
                 path = a
     except (IndexError, ValueError):
         return None
-    return (path, limits, cpu, mem) if path else None
+    return (path, limits, cpu, mem, scan) if path else None
 
 
 def apply_rlimits(cpu: int, mem: int) -> Dict[str, int]:
@@ -72,14 +83,14 @@ def apply_rlimits(cpu: int, mem: int) -> Dict[str, int]:
 
 
 def run(argv: Sequence[str], out: Any = None) -> int:
-    parsed = parse_argv(argv)
+    parsed = parse_args(argv)
     if parsed is None:
         sys.stderr.write(USAGE)
         return 2
-    path, limits, cpu, mem = parsed
+    path, limits, cpu, mem, scan = parsed
     applied = apply_rlimits(cpu, mem)
     try:
-        result: ExtractResult = extract_text(path, limits)
+        result: ExtractResult = extract_text(path, limits, scan)
     except BaseException:                                      # noqa: BLE001 - MemoryError and the like: still one JSON object
         result = skipped("limit_exceeded")
     body = result.to_dict()

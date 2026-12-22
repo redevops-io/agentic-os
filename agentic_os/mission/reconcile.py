@@ -43,12 +43,53 @@ class ReconciliationConflict(ReconciliationError):
 EVIDENCE_KINDS = ("provider_record", "provider_log", "bank_statement", "mailbox_record", "ledger_entry", "screenshot", "other")
 
 
+def verified_result(verify, meta, lid, executed, ev, result):
+    """Verify a proposed resolution against the dispatched operation, including any returned fields."""
+    from .probes import ProbeOutcome, ProbeResult
+    from .approval import canonical
+    tenant, capability, digest = meta["tenant"], meta["capability"], meta.get("action_sha256")
+    if not digest or type(executed) is not bool or (not executed and result is not None):
+        raise ReconciliationError("missing dispatch binding or invalid outcome")
+    if not verify:
+        raise ReconciliationError("independent evidence verification unavailable")
+    binding = (ev["reference"], tenant, capability, digest, lid)
+    try:
+        verdict = verify(*binding)
+    except Exception:
+        raise ReconciliationError("independent evidence verification failed") from None
+    if verdict != ("applied" if executed else "not_applied"):
+        raise ReconciliationError("independent evidence does not confirm the requested outcome")
+    if result is None and not ev.get("provider_ref"):
+        return None
+    # A business-key verdict attests only to the outcome. A provider must independently
+    # supply every field that will flow into the world, including provider references.
+    try:
+        read = verify.read_back(*binding)
+        expected = dict(reference=ev["reference"], tenant=tenant, capability=capability,
+                        action_sha256=digest, lease_id=lid, kind=ev["kind"])
+        if (not isinstance(read, ProbeResult) or read.outcome is not ProbeOutcome.CONFIRMED_EXECUTED
+                or not all((read.evidence or {}).get(k) == v for k, v in expected.items())
+                or not 0 < meta["dispatched_at"] <= read.observed_at <= time.time()
+                or (ev.get("provider_ref") and read.provider_ref != ev["provider_ref"])
+                or (meta.get("provider_ref") and read.provider_ref != meta["provider_ref"])
+                or (result is not None and (not isinstance(result, dict) or not isinstance(read.result, dict)
+                                            or canonical(result) != canonical(read.result)))):
+            raise ValueError
+        if read.provider_ref:
+            ev["provider_ref"] = read.provider_ref
+        return dict(read.result) if result is not None else None
+    except Exception:
+        raise ReconciliationError("independent evidence does not confirm the supplied result") from None
+
 def validate_evidence(evidence) -> dict:
     """The evidence a manual reconciliation must carry, normalised: {kind, reference, provider_ref?, observed_at?, note?}."""
     if not isinstance(evidence, dict):
         raise ReconciliationError("evidence is required: say what you checked and where (kind and reference)")
     kind = str(evidence.get("kind", "")).strip().lower()
-    ref = str(evidence.get("reference", "")).strip()
+    ref = evidence.get("reference")
+    if not isinstance(ref, str):
+        raise ReconciliationError("evidence.reference must be text")
+    ref = ref.strip()
     if kind not in EVIDENCE_KINDS:
         raise ReconciliationError(f"evidence.kind must be one of {list(EVIDENCE_KINDS)}")
     if len(ref) < 4:

@@ -538,6 +538,20 @@ class ModelEgress:
         class _Audited:
             last_call: Dict[str, Any] = {}
 
+            def context_window(self) -> int:
+                """The window the endpoint reports for its model (0: unknown). Reads only; nothing of the person's is sent."""
+                f = getattr(inner, "context_window", None)
+                return int(f()) if callable(f) else 0
+
+            @property
+            def max_tokens(self) -> int:
+                return int(getattr(inner, "max_tokens", 0) or 0)
+
+            @max_tokens.setter
+            def max_tokens(self, n: int) -> None:
+                if hasattr(inner, "max_tokens"):
+                    inner.max_tokens = int(n)
+
             def complete(self, system: str, user: str) -> str:
                 payload = (system + "\n\x00\n" + user).encode("utf-8")
                 egress.audit("send", endpoint=a.id, boundary=a.boundary, categories=",".join(decision.categories), bytes=len(payload),

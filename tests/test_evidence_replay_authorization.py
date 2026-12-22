@@ -217,6 +217,8 @@ def test_entry_point_inventory_is_pinned():
                     found.add(str(p.relative_to(root)))
     # evaluation.py: EvaluationRuntime.run/replay is a separate class (deterministic scoring executor, no operator tools).
     assert found == {
+        # Fork decisions enter rt.approve, including the reconstructed-mission authorization guard.
+        "agentic_os/mission/fork_join.py",
         "agentic_os/agent_gateway/capabilities.py", "agentic_os/agent_gateway/mission_adapter.py",
         "agentic_os/mission/api.py", "agentic_os/mission/demo.py", "agentic_os/mission/mission_ci.py",
         "agentic_os/mission/runtime.py", "agentic_os/mission/unified_demo.py", "agentic_os/mission/evaluation.py", "agentic_os/mission/unified_server.py",

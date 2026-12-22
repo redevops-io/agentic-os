@@ -77,7 +77,11 @@ def test_mission_api_end_to_end(monkeypatch):
     match = c.get("/capabilities", params={"need": "send a welcome message to the customer"}).json()
     assert match["matches"][0]["operator"] == "agentic-support"
 
-    created = c.post("/missions", json={"goal": "Onboard a new customer",
+    import json
+    monkeypatch.setenv("AGENTIC_OS_TENANT_TOKENS", "acme=requester")
+    grants = ["billing:write", "support:write", "books:write", "compliance:write"]
+    monkeypatch.setenv("AGENTIC_OS_TENANT_LIMITS", json.dumps({"acme": {"policy_refs": grants}}))
+    created = c.post("/missions", headers={"Authorization": "Bearer requester"}, json={"goal": "Onboard a new customer",
                                         "template": "onboarding", "policy_refs": ["billing:write", "support:write", "books:write", "compliance:write"]}).json()
     mid = created["id"]
     assert created["state"] == "waiting_human"

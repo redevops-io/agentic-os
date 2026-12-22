@@ -219,3 +219,19 @@ def test_adopting_an_existing_record_is_not_blocked_by_the_re_send_guard(tmp_pat
     r.reconcile(mid, "S1", principal=REQ)
     assert state(r, mid) is MissionState.SUCCEEDED and env.stack.count("erpnext", "POST") == 1
     assert len([q for q in env.stack.quotations.values() if q["docstatus"] == 0]) == 1
+
+
+def test_partial_effect_blocks_reconciliation_and_redispatch(tmp_path, monkeypatch):
+    from agentic_os.integrations.aosdd.runtime import RunnerError
+
+    env = Env(tmp_path)
+    r, mid = parked(env, "G1")
+    op = r.plan(mid)["steps"][0]["op_id"]
+    observed(env, r, mid)
+    n = posts(env, "erpnext")
+    monkeypatch.setattr(r.svc.adapters["erpnext"], "find", lambda step: {"partial": True})
+    with pytest.raises(RunnerError, match="partial"):
+        r.reconcile(mid, "S1", principal=REQ)
+    with pytest.raises(RedispatchRefused):
+        direct(r, mid, S1_CAP, APP)
+    assert_nothing_sent(env, r, mid, "erpnext", n, op)

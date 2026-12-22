@@ -237,7 +237,7 @@ def drive_step(world, case):
     else:
         edit = None if request == "approve" else request["approve"]["edit"]
         try:
-            rt.approve(m.id, node.id, "approve", edit=edit, principal=authn("alice", tenant=TENANT))
+            rt.approve(m.id, node.id, "approve", edit=edit, principal=authn("alice", tenant=TENANT, roles=("approver",)))
         except CeilingHeld as held:
             # a full cumulative limit refuses the approval itself: nothing is recorded and the step stays parked, held by that limit
             assert not [e for e in rt.store.for_mission(m.id) if e.type == "ApprovalGranted"]

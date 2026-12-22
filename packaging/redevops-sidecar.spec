@@ -33,7 +33,9 @@ BUILD_ONLY = ("setuptools", "pkg_resources", "_distutils_hack", "packaging")
 # (packaging/probes/trusted_import_probe.py, tests/test_frozen_trusted_import.py)
 SITE_NOT_FROZEN = ("site",)
 # context_runtime.contracts: contract facts of registered documents (agentic_os/knowledge/facts.py imports it inside a function; owner decision D-A2)
-for opt in ("redevops_connectors", "duckdb", "pypdf", "context_runtime.contracts"):      # pypdf: PDF text of registered documents (agentic_os/knowledge/extract.py imports it inside a function)
+# context_runtime.ingest.docling: the client of the optional document worker for scanned PDF pages (agentic_os/knowledge/scan_pages.py imports it
+# inside a function; standard library only, no model and no Docling: the worker is a separate program the person runs)
+for opt in ("redevops_connectors", "duckdb", "pypdf", "context_runtime.contracts", "context_runtime.ingest.docling"):      # pypdf: PDF text of registered documents (agentic_os/knowledge/extract.py imports it inside a function)
     try:
         hidden += collect_submodules(opt)
     except Exception:

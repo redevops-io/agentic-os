@@ -376,6 +376,8 @@ class MissionRuntime:
         service_resume: "ServiceResume | None" = None,   # unattended resume: explicit, default None = refuse (owner decision 2026-11-06)
         test_policy: "AuthorityTestPolicy | None" = None,  # non-production only: the explicit, named stand-in for an owner's envelope
         principal_verifier=None,                          # checks the proof on an AuthenticatedPrincipal; default = this process's authentication layer
+        evidence_verifier=None,  # gateway business_keys.EvidenceVerifier contract, trusted boot wiring only
+        probe_refs=None, readback_required=(),  # trusted capability names, independent of adapter availability
     ):
         from .profile import ProfileError, assert_authority, is_production  # noqa: PLC0415
         from .grants import refuse_wildcard_opt_in_where_forbidden  # noqa: PLC0415
@@ -389,6 +391,9 @@ class MissionRuntime:
             self.authority = authority
         if authority_key is not None:
             self.authority_key = authority_key
+        self._evidence_verifier = evidence_verifier
+        self.probe_refs = probe_refs
+        self._readback_required = frozenset((readback_required,) if isinstance(readback_required, str) else readback_required)
         assert_authority(self.authority, where="MissionRuntime")      # production: no durable guard, no start
         self.registry = registry
         self.executor = executor
@@ -455,6 +460,9 @@ class MissionRuntime:
         # unexpired are honoured - a historical approval receipt is evidence, never authority.
         self.approval_grant_ttl_s = float(86400.0 if approval_grant_ttl_s is None and approval_ttl_s is None
                                           else (approval_grant_ttl_s if approval_grant_ttl_s is not None else approval_ttl_s))
+        import math
+        if not math.isfinite(self.approval_grant_ttl_s) or self.approval_grant_ttl_s <= 0:
+            raise ValueError("approval_grant_ttl_s must be finite and positive")
         self.approval_ttl_s = self.approval_grant_ttl_s     # deprecated alias (read-only by convention)
         self.resume_grant_ttl_s = float(resume_grant_ttl_s)
         self.service_resume = service_resume
@@ -490,7 +498,8 @@ class MissionRuntime:
                         principal: Any = None, tenant: str = "",
                         inputs: dict | None = None, intervention_id: str = "",
                         selected_capability: str = "", bind_selected: bool = False,
-                        failure_policy: str = "", allowed_capabilities: "list[str] | None" = None) -> Mission:
+                        failure_policy: str = "", allowed_capabilities: "list[str] | None" = None,
+                        gateway_origin: dict | None = None) -> Mission:
         # v0.2.x Slice 1 — carry the Discovery seal across the boundary. ``verified_intent`` is an
         # optional sealed VerifiedIntent (duck-typed: a runtime_contracts.VerifiedIntent, or a dict, or
         # anything exposing ``content_hash``/``evidence``); its identity is recorded on the mission and
@@ -530,6 +539,7 @@ class MissionRuntime:
                            # records who asked and what it was handed, instead of only a goal string.
                            "principal": getattr(m.principal, "id", m.principal) if m.principal else None,
                            "tenant": m.tenant or None,
+                           **({"gateway_origin": dict(gateway_origin)} if gateway_origin else {}),
                            "budget": {"usd": m.budget.usd, "tokens": m.budget.tokens,
                                       "human_minutes": m.budget.human_minutes,
                                       "wall_clock_s": m.budget.wall_clock_s},
@@ -568,35 +578,65 @@ class MissionRuntime:
         from .approval import canonical
         return hashlib.sha256(canonical(strip_approval_keys(dict(inputs or {})))).hexdigest()
 
+    @staticmethod
+    def _review_digest(inputs):
+        from .approval import canonical
+        return _hashlib.sha256(canonical({k: v for k, v in inputs.items() if k not in ("_approval", "_node")})).hexdigest()
+
+    @staticmethod
+    def _edit_digest(edit):
+        from .approval import canonical
+        return _hashlib.sha256(canonical({"edit": edit})).hexdigest()
+
+    @staticmethod
+    def _approval_scope(m, node, attempt):
+        """Identify the exact destination and dispatch the approver was shown."""
+        from .approval import canonical
+        return _hashlib.sha256(canonical({
+            "mission": str(m.id), "tenant": m.tenant, "node": node.id, "capability": node.capability,
+            "operator": node.operator, "resource": getattr(node, "resource", ""), "attempt": attempt,
+        })).hexdigest()
+
+    def _next_dispatch(self, m, node):
+        # A durable dispatch consumes approval even if its acknowledgement was lost.
+        return 1 + sum(e.type == "NodeDispatched" and e.payload.get("node_id") == node.id
+                       for e in self.store.for_mission(m.id))
+
+    def _approval_changed(self, m, node, inputs):
+        grant = next((e.payload for e in reversed(self.store.for_mission(m.id))
+                      if e.type == "ApprovalGranted" and e.payload.get("node_id") == node.id), None)
+        if grant is None:
+            return True
+        if grant.get("approval_scope") != self._approval_scope(m, node, self._next_dispatch(m, node)):
+            return True
+        if grant.get("edit_sha256") != self._edit_digest(grant.get("edit")):
+            return True
+        if inputs.get("_approval") != self._approval_marker(m.id, node.id) or inputs.get("_node") != node.id:
+            return True
+        if not float(grant.get("expires_at") or 0) > _wall():
+            return True
+        return grant.get("inputs_sha256") != self._review_digest(inputs)
+
+    def _check_approval_dispatch(self, m, node, inputs, approved):
+        if not approved and "_approval" not in inputs:
+            return True
+        if approved and not self._approval_changed(m, node, inputs):
+            return True
+        self.store.append("ApprovalInvalidated", m.id, {"node_id": node.id, "capability": node.capability,
+                                                        "reason": "approval changed before dispatch"})
+        self._park(m, node)
+        return False
+
     def _node_inputs_digest(self, m: Mission, world: WorldState, node) -> str:
         """sha256 of the inputs this node WOULD be dispatched with now (approval markers excluded), so what a
         human approved can be compared with what is about to run."""
         resolved = self._resolve_inputs(m, world, node)
-        resolved.pop("_approval", None)
-        resolved.pop("_node", None)
-        return self._inputs_digest(resolved)
+        return self._review_digest(resolved)
 
     def _action_summary(self, m: Mission, world: WorldState, node) -> dict:
         """The concrete facts shown to the approver (see ``approval.action_summary_of``)."""
         from .approval import action_summary_of  # noqa: PLC0415
         return action_summary_of(self._resolve_inputs(m, world, node))
-
-    def _approved_digest(self, mission_id: str, node_id: str) -> str | None:
-        """The inputs digest the human was shown when they approved this node (None for legacy approvals)."""
-        dig = None
-        for e in self.store.for_mission(mission_id):
-            if e.type == "ApprovalGranted" and e.payload.get("node_id") == node_id:
-                dig = e.payload.get("inputs_sha256")
-            elif e.type == "ApprovalInvalidated" and e.payload.get("node_id") == node_id:
-                dig = None
-        return dig
-
-    def _parked_digest(self, mission_id: str, node_id: str) -> str | None:
-        dig = None
-        for e in self.store.for_mission(mission_id):
-            if e.type == "NodeParked" and e.payload.get("node_id") == node_id:
-                dig = e.payload.get("inputs_sha256")
-        return dig
 
     def _selected_record(self, m: Mission) -> dict:
         """What ``MissionCreated`` records about a launcher-selected capability and its inputs.
@@ -1168,9 +1208,8 @@ class MissionRuntime:
             runnable, gated = [], []
             for n in batch:
                 if n.id in approved:
-                    shown = self._approved_digest(mission_id, n.id)
                     unavailable = m.inputs_unavailable and n.capability == m.selected_capability   # fails closed at dispatch
-                    if shown and not unavailable and shown != self._node_inputs_digest(m, world, n):
+                    if not unavailable and self._approval_changed(m, n, self._resolve_inputs(m, world, n)):
                         # what is about to run is not what the human saw (inputs changed between park and
                         # resume): the approval no longer applies; fail closed and ask again
                         self.store.append("ApprovalInvalidated", m.id,
@@ -1300,8 +1339,12 @@ class MissionRuntime:
           "park"             a human gate (ordinary approval, or the envelope needs extending)
           "authority_denied" production only: the envelope does not allow this action (hard stop)
         The policy DENY is handled by the caller before this is reached (`decision.denied`)."""
-        from .authority import Standing, Verdict  # noqa: PLC0415
+        from .authority import Decision, Standing, Verdict  # noqa: PLC0415
         from .types import ApprovalRule  # noqa: PLC0415
+        created = next((e for e in self.store.for_mission(m.id) if e.type == "MissionCreated"), None)
+        if not self._gateway_origin_valid(m, created):
+            return "authority_denied", Decision(Verdict.DENY, "gateway_authority_changed",
+                                                "the delegating gateway authority changed")
         guard = self.authority
         if decision.required:
             # a mandatory / un-migrated / legacy gate is never offered to the guard (standing_eligible is False)
@@ -1407,6 +1450,25 @@ class MissionRuntime:
         live = set(m.policy_refs or [])
         return list(dict.fromkeys(g for g in recorded if g in live))     # each grant once: a snapshot never repeats one
 
+    def _gateway_origin_valid(self, m: Mission, created) -> bool:
+        """A gateway mission may never switch envelope, caller or authority mode on replay or dispatch."""
+        if created is None or "gateway_origin" not in created.payload:
+            return True
+        origin = created.payload["gateway_origin"]
+        if (not isinstance(origin, dict) or not m.tenant or not m.principal
+                or origin.get("tenant") != m.tenant or origin.get("subject") != m.principal):
+            return False
+        if "authority_key" not in origin:
+            return self.authority is None and "authority_digest" not in origin
+        key = origin["authority_key"]
+        guard = self.authority
+        if (guard is None or callable(self.authority_key) or key != f"{m.tenant}:{m.principal}"
+                or self._authority_key(m) != key):
+            return False
+        env = guard.envelopes.get(key)
+        return bool(env and env.tenant == m.tenant and env.principal == m.principal
+                    and env.mission_id == key and env.digest() == origin.get("authority_digest"))
+
     def _grant_refusal(self, m: Mission, node, *, grants_at_dispatch: "list[str] | None" = None,
                        also_bound: frozenset = frozenset()):
         """The execution-boundary grant check, made immediately before every dispatch (serial, concurrent wave,
@@ -1440,6 +1502,8 @@ class MissionRuntime:
                             f"capability {node.capability!r} is not the capability this mission is bound to ({sorted(bound)})")
         live = list(m.policy_refs or []) if grants_at_dispatch is None else stored
         created = next((e for e in events if e.type == "MissionCreated"), None)
+        if not self._gateway_origin_valid(m, created):
+            return Decision(Verdict.DENY, "gateway_authority_changed", "the delegating gateway authority changed")
         body = (created.payload.get("policy_body") if created is not None else None) or {}
         try:
             policy_sets = (("recorded MissionPolicy", self._policy_grants(body)),
@@ -1681,6 +1745,11 @@ class MissionRuntime:
         A reservation taken at the gate is kept unless the action changed since; one that was never dispatched and was priced
         on other values is returned and taken again."""
         from .authority import Decision, Verdict  # noqa: PLC0415
+        if self._requires_external_readback(node) and not (
+                self.authority and self.probe_refs and self.probe_refs.adapters_for(node.capability)):
+            self._lease_failed(m, node.id, ran=False)
+            return "refused", Decision(Verdict.DENY, "readback_unavailable",
+                                       "an external write requires a ledger and independent read-back")
         guard = self.authority
         if guard is None or not node.side_effecting:
             return "ok", None
@@ -1760,6 +1829,10 @@ class MissionRuntime:
 
         The reservation is taken BEFORE the dispatch is recorded: a refused re-dispatch must not look like another attempt, or
         the attempt count (restored from these events on restart) would drift and miss the unresolved reservation."""
+        # A reservation or the other members of a wave can outlive the grant.
+        if approved and not self._check_approval_dispatch(m, node, inputs, approved):
+            self._lease_failed(m, node.id, ran=False)
+            return None
         claims = self._lease_dispatched(m, node, inputs)
         if claims is None:
             if self._lease_of(m, node.id) is not None:
@@ -1818,10 +1891,7 @@ class MissionRuntime:
     def _resume_dispatched(self, m: Mission, plan: ExecutionPlan, world: WorldState, node, unresolved: dict) -> str:
         """Decide what happens to a side-effecting node that was dispatched and has no recorded outcome. Nothing here sends it.
 
-          "run"       the ledger shows the attempt did not execute (released): the normal path may dispatch a new one. A release
-                      made by a ledger-level probe pass alone, with nothing recorded in the mission log, is not enough: a person
-                      reconciles it (the log is what a restarted runtime and its readers go by).
-                      Also the answer when no guard is configured, which keeps no ledger to ask (docs/SECURITY_MODEL.md).
+          A ledger release alone cannot clear a dispatch. ReconciliationResolved closes it in the log.
           "waiting"   its result is held for a person to accept or reject
           "resolved"  an outcome was recorded from what the log holds, or the node was parked for reconciliation"""
         attempt = unresolved["attempt"]
@@ -1838,15 +1908,18 @@ class MissionRuntime:
                                                                         checks=check.get("checks") or []))
                 return "waiting"
             if "result" in check:                                  # a person accepted the result of the call already made
-                self._settle_attempt(m.id, node.id, attempt)
-                self._finish(m, plan, world, node, check["result"])
-                return "resolved"
+                # A human can accept an assertion failure only for the result independently
+                # confirmed before the gate. The adapter may be offline by the time we restart.
+                if self._held_readback_valid(m, node, attempt, check):
+                    self._settle_attempt(m.id, node.id, attempt)
+                    self._finish(m, plan, world, node, check["result"], reviewed=True)
+                    return "resolved"
+                # Missing or inconsistent evidence falls through to normal reconciliation.
         if self.authority is None:
-            return "run"
+            self._refuse_redispatch(m, plan, node)
+            return "resolved"
         lease_id = f"{m.id}:{node.id}:a{attempt}"
         lease = self.authority.lease(lease_id)
-        if lease is not None and lease["state"] == "released" and (lease.get("meta") or {}).get("reconcile_status") != "released_by_probe":
-            return "run"
         if lease is None:                                          # the log shows a dispatch that holds no reservation
             key = (self._authority_key(m) if m.tenant else "") or str(m.id)
             action = self._action_for(m, node, world, None)
@@ -1908,8 +1981,10 @@ class MissionRuntime:
             return None
         self._dispatched_leases()[(str(m.id), node.id)] = ent[0]       # which reservation THIS dispatch used (see _superseded)
         ref = self._effect_ref(node.capability, inputs)
+        required = self._requires_external_readback(node)
         self.authority.annotate(ent[0], dispatched_at=time.time(), execution_id=getattr(node, "idempotency_key", "") or None,
-                                idempotency_key=getattr(node, "idempotency_key", "") or None, effect_ref=ref or None)
+                                idempotency_key=getattr(node, "idempotency_key", "") or None, effect_ref=ref or None,
+                                **({"readback_required": True} if required else {}))
         return {"lease_id": ent[0], "tenant": m.tenant, "mission_id": str(m.id), "node_id": node.id,
                 "attempt": ent[3], "envelope_digest": ent[2]}
 
@@ -1917,6 +1992,145 @@ class MissionRuntime:
         """What identifies this effect at the provider, if a probe registry is attached (`self.probe_refs`): recorded in the reservation at dispatch."""
         reg = getattr(self, "probe_refs", None)
         return reg.effect_ref(capability, inputs) if reg is not None else {}
+
+    def _requires_external_readback(self, node):
+        if not node.side_effecting:
+            return False
+        if (node.capability in self._readback_required
+                or (self.probe_refs and self.probe_refs.adapters_for(node.capability))):
+            return True
+        spec = self.registry.get(node.capability) if callable(getattr(self.registry, "get", None)) else None
+        if getattr(spec, "isolation_class", "") not in ("external-provider", "social-provider"):
+            return False
+        # Only the co-located governed MCP bridge performs its own pinned,
+        # journal-backed independent verification. A remote name is insufficient.
+        from .operator_sdk import LocalOperatorClient
+        client = getattr(self.executor, "client", None)
+        if isinstance(client, LocalOperatorClient) and self._secure_executor_for is None:
+            op = client._ops.get(node.operator)
+            handler = getattr(op, "_handlers", {}).get(node.capability)
+            from ..governed_mcp.operator import is_bridge_handler
+            if is_bridge_handler(handler, node.capability):
+                return False
+        return True
+
+    def _protected_dispatch(self, m, node):
+        ent = self._lease_of(m, node.id)
+        meta = (self.authority.lease(ent[0]) or {}).get("meta", {}) if ent else {}
+        return meta.get("readback_required") or self._requires_external_readback(node)
+
+    def _commit_readback(self, m, node, result, *, evidence=None, fork_deadline=None):
+        """Win settlement before publishing a verified result. A concurrent resolver can already own it."""
+        if not evidence and not self._protected_dispatch(m, node):
+            return True
+        from .approval import canonical
+        from .authority import provider_ref_of
+        from .ownership import FencedEventStore
+        ent = self._lease_of(m, node.id)
+        if not ent:
+            return False
+        lid = ent[0]
+        lease = self.authority.lease(lid) or {}
+        meta = lease.get("meta", {})
+        proof = evidence or meta
+        if (lease.get("state") != "dispatched" or not proof.get("readback_evidence")
+                or proof.get("readback_sha256") != _hashlib.sha256(canonical(result)).hexdigest()):
+            return False
+        held = None
+        if isinstance(self.store, FencedEventStore):
+            leases = self.store._leases
+            if self.store._strict or leases.is_managed(m.id):
+                held = leases.held.get(m.id)
+                if held is None:
+                    return False
+        ref = provider_ref_of(result)
+        digest = _hashlib.sha256(canonical(dict(lease_id=lid, executed=True, result=result,
+                                                provider_ref=ref))).hexdigest()
+        return self.authority.resolve_dispatch(
+            (lid, str(m.id), node.id, node.capability, m.tenant), True,
+            dict(resolution_digest=digest, provider_ref=ref, action_sha256=meta["action_sha256"],
+                 settled_at=time.time(), **(evidence or {})), mission_lease=held, fork_deadline=fork_deadline)
+
+    def _held_readback_valid(self, m, node, attempt, check):
+        from .approval import canonical
+        lid = f"{m.id}:{node.id}:a{attempt}"
+        lease = (self.authority.lease(lid) or {}) if self.authority else {}
+        meta = lease.get("meta") or {}
+        if not (check.get("readback_required") or meta.get("readback_required")):
+            return not self._requires_external_readback(node)
+        from .authority import provider_ref_of
+        digest = _hashlib.sha256(canonical(dict(lease_id=lid, executed=True, result=check["result"],
+                                                provider_ref=provider_ref_of(check["result"])))).hexdigest()
+        return (lease.get("state") == "settled" and meta.get("resolution_digest") == digest
+                and meta.get("tenant") == m.tenant
+                and meta.get("capability") == node.capability and bool(meta.get("readback_evidence"))
+                and meta.get("readback_sha256") == _hashlib.sha256(canonical(check["result"])).hexdigest())
+
+    def _confirm_external_write(self, m, node, result, *, evidence=None) -> bool:
+        """Only a qualified, bound lookup can confirm a probe-backed write. No negative here authorizes retry."""
+        if not node.side_effecting:
+            return True
+        from .approval import canonical
+        from .authority import Action, Verdict, provider_ref_of
+        from .probes import ProbeContext, ProbeOutcome
+        from .verify import proves_execution
+        try:
+            registry = getattr(self, "probe_refs", None)
+            adapters = registry.adapters_for(node.capability) if registry else []
+            ent = self._lease_of(m, node.id)
+            lease = self.authority.lease(ent[0]) if ent else None
+            meta = (lease or {}).get("meta") or {}
+            if not adapters and not meta.get("readback_required"):
+                return not self._requires_external_readback(node)
+            if not (adapters and ent and lease and m.tenant and meta.get("action_sha256")
+                    and meta.get("readback_required") and proves_execution(result)):
+                return False
+            lid, _, envelope_digest, attempt = ent
+            ref = meta.get("effect_ref") or {}
+            dispatched = meta["dispatched_at"]
+            expected = dict(mission_id=str(m.id), tenant=m.tenant, node_id=node.id, capability=node.capability,
+                            attempt=attempt, action_sha256=meta["action_sha256"])
+            if (lease["state"] != "dispatched" or lid != f"{m.id}:{node.id}:a{attempt}"
+                    or any(meta.get(k) != v for k, v in expected.items())
+                    or not 0 < dispatched <= time.time() or not (ref or meta.get("idempotency_key"))):
+                return False
+            expected.update(lease_id=lid, effect_ref=ref)
+
+            def authorized():
+                if self._grant_refusal(m, node) is not None:
+                    return False
+                decision = self.authority.check(self._authority_key(m), m.tenant, Action(
+                    capability=node.capability, arguments=dict(ref), risk_tier=1, side_effecting=True))
+                return decision.verdict is Verdict.ALLOW and decision.envelope_digest == envelope_digest
+
+            evidence_refs = []
+            for qualification, probe in adapters:
+                if not qualification.supports_lookup or not authorized():
+                    return False
+                ctx = ProbeContext(copy.deepcopy(lease), 1, time.time(), dispatched, dict(ref))
+                read = probe(ctx)
+                verdict = registry.judge(qualification, read, dispatched_at=dispatched, now=time.time())
+                if verdict.outcome is not ProbeOutcome.CONFIRMED_EXECUTED:
+                    return False
+                observation = read.evidence or {}
+                if (any(k not in observation or canonical(observation[k]) != canonical(v) for k, v in expected.items())
+                        or not isinstance(read.result, dict) or canonical(read.result) != canonical(result)
+                        or not read.provider_ref or read.provider_ref != provider_ref_of(result)
+                        or observation.get("provider_ref", read.provider_ref) != read.provider_ref):
+                    return False
+                evidence_refs.append(observation["reference"])
+            if not authorized():
+                return False
+            fields = dict(readback_evidence=evidence_refs,
+                          readback_sha256=_hashlib.sha256(canonical(result)).hexdigest())
+            if evidence is not None:
+                # Fork drivers defer all ledger changes until their generation is fenced.
+                evidence.update(fields)
+                return True
+            return self.authority.annotate_if(lid, ("dispatched",), ("resolution_digest",), **fields)
+        except Exception:
+            # A missing adapter, unavailable ledger or malformed observation cannot establish an outcome.
+            return False
 
     def _lease_note(self, m: Mission, node_id: str, result: Any) -> None:
         """Keep the provider's reference on the reservation as soon as it is known: evidence for reconciliation if the outcome
@@ -1926,13 +2140,13 @@ class MissionRuntime:
             from .authority import provider_ref_of  # noqa: PLC0415
             ref = provider_ref_of(result)
             if ref:
-                self.authority.annotate(ent[0], provider_ref=ref)
+                self.authority.annotate_if(ent[0], ("dispatched", "unknown", "settled"), ("resolution_digest",), provider_ref=ref)
 
     def _lease_settle(self, m: Mission, node_id: str, result: Any = None) -> None:
         ent = self._lease_of(m, node_id)
         if ent:
             from .authority import provider_ref_of  # noqa: PLC0415
-            self.authority.annotate(ent[0], provider_ref=provider_ref_of(result) or None, settled_at=time.time())
+            self.authority.annotate_if(ent[0], ("dispatched", "unknown", "settled"), ("resolution_digest",), provider_ref=provider_ref_of(result) or None, settled_at=time.time())
         if ent and self.authority.settle(ent[0]):
             self._leases().pop((str(m.id), node_id), None)
 
@@ -2009,8 +2223,38 @@ class MissionRuntime:
                     return True
         return False
 
+    def _resolve_dispatch(self, m, rec, executed, ev, actor, reason, result, claim, mission_lease, action_digest):
+        from hashlib import sha256
+        from .approval import canonical
+        from .reconcile import ReconciliationConflict
+
+        lid = rec["lease_id"]
+        binding = (lid, str(m.id), rec["node_id"], rec["capability"], m.tenant)
+        # A fresh claimant can repair a crash after COMMIT only for the same
+        # independently verified result. Never replace the first evidence.
+        digest = sha256(canonical(dict(lease_id=lid, executed=executed, result=result,
+                                       provider_ref=ev.get("provider_ref")))).hexdigest()
+        fields = dict(reconcile_status="resolved_manually", resolved_by=str(actor).strip(),
+                      resolution_reason=str(reason).strip()[:500], evidence=ev, resolved_at=time.time(),
+                      manual_outcome="executed" if executed else "not_executed",
+                      provider_ref=ev.get("provider_ref") or None, resolution_digest=digest, action_sha256=action_digest)
+        if claim:
+            fields.update(claim_token=claim.token, claim_owner=claim.owner)
+        if not self.authority.resolve_dispatch(binding, executed, fields, claim=claim, mission_lease=mission_lease):
+            raise ReconciliationConflict("reservation conflict or expired reconciliation claim")
+
+    def _verify_reconciliation(self, m, pending, executed, ev, result, reason, principal, probed):
+        """Under the mission lock, require independent confirmation before either ledger can move."""
+        from .reconcile import verified_result
+        if probed:
+            return result
+        lid = pending["lease_id"]
+        meta = self.authority.lease(lid)["meta"]
+        return verified_result(self._evidence_verifier, meta, lid, executed, ev, result)
+
     def reconcile_node(self, mission_id: str, node_id: str, *, executed: bool, evidence: dict, actor: str = "", reason: str,
-                       result: "dict | None" = None, resume: bool = True, principal=None) -> Mission:
+                       result: "dict | None" = None, resume: bool = True, principal=None, expected_lease_id: str | None = None,
+                       claim=None) -> Mission:
         """Resolve a node parked in WAITING_RECONCILIATION with evidence, and resume THIS mission.
 
         `executed=False`: the provider shows the effect did not happen. The reservation is released and the node runs again under a
@@ -2024,6 +2268,8 @@ class MissionRuntime:
         current resume authorization: the resolution is recorded and nothing is dispatched (it keeps waiting while another step is
         unresolved); ``grant_resume`` and ``run`` continue it."""
         from .reconcile import ReconciliationConflict, ReconciliationError, validate_evidence  # noqa: PLC0415
+        if type(executed) is not bool:
+            raise ReconciliationError("a definite execution verdict is required")
         ev = validate_evidence(evidence)
         ident = self._operator_identity(mission_id, principal, actor, "reconcile")
         actor = ident.get("approver", "")
@@ -2038,10 +2284,46 @@ class MissionRuntime:
             m = self._missions[mission_id]
             plan = self._plans[mission_id]
             self._require_log_integrity(mission_id, "reconciling a step")        # before the ledger moves
+            from .principal import SYSTEM_PROBE_METHOD
+            pending = next((r for r in self.repo.pending_reconciliation(mission_id) if r["node_id"] == node_id), None)
+            if expected_lease_id is not None and (not pending or pending.get("lease_id") != expected_lease_id):
+                raise ReconciliationConflict("probe no longer matches the pending dispatch")
+            automated = (ident.get("principal") or {}).get("method") == SYSTEM_PROBE_METHOD
+            from .ownership import FencedEventStore
+            lease = claim.mission_lease if claim else None
+            if isinstance(self.store, FencedEventStore):
+                leases = self.store._leases
+                if self.store._strict or leases.is_managed(m.id):
+                    held = leases.held.get(m.id)
+                    if held is None or (lease and lease is not held):
+                        raise ReconciliationConflict("mission ownership changed during reconciliation")
+                    lease = held
+            mission_lease = lease
+            action_digest = None
+            if pending:
+                lid = pending.get("lease_id") or ""
+                meta = (self.authority.lease(lid) or {}).get("meta") or {}
+                digest = meta.get("action_sha256")
+                capability = pending.get("capability")
+                if (not digest or not m.tenant or not capability
+                        or lid != f"{m.id}:{pending['node_id']}:a{pending['attempt']}"
+                        or meta.get("tenant") != m.tenant or meta.get("mission_id") != str(m.id)
+                        or any(meta.get(k) != pending.get(k) for k in ("node_id", "capability", "attempt", "operator"))):
+                    raise ReconciliationError("independent evidence binding does not match this dispatch")
+                if not executed and (result is not None or ev.get("provider_ref") or meta.get("provider_ref")):
+                    raise ReconciliationError("negative verdict contradicts provider evidence")
+                action_digest = digest
+                bound = dict(lease_id=lid, mission_id=str(m.id), node_id=node_id, capability=capability,
+                             tenant=m.tenant, attempt=pending["attempt"], action_sha256=digest)
+                if any(k in evidence and evidence[k] != value for k, value in bound.items()):
+                    raise ReconciliationError("evidence contradicts the pending dispatch")
+                result = self._verify_reconciliation(m, pending, executed, ev, result, reason, principal,
+                                                     bool(automated and expected_lease_id and claim is not None))
             if ":fork:" in node_id and self.forks.owns(mission_id, node_id):
                 # a fork branch is reconciled under the same contract; the fork controller applies it to the branch and resumes the fork
                 return self.forks.reconcile_branch(m, mission_id, node_id, executed=executed, evidence=ev, actor=actor,
-                                                   reason=reason, result=result, resume=resume, ident=ident)
+                                                   reason=reason, result=result, resume=resume, ident=ident, claim=claim,
+                                                   mission_lease=mission_lease, action_digest=action_digest)
             pend = {p["node_id"]: p for p in self.repo.pending_reconciliation(mission_id)}
             rec = pend.get(node_id)
             if rec is None:
@@ -2066,19 +2348,8 @@ class MissionRuntime:
             lease = self.authority.lease(lid) if lid else None
             if lease is None:
                 raise ReconciliationError("the reservation behind this node is not in the authority ledger; resolve it there first")
-            want = "settled" if executed else "released"
-            if lease["state"] in ("dispatched", "unknown"):
-                if not self.authority.reconcile(lid, executed=executed):
-                    lease = self.authority.lease(lid)            # someone else's transition landed between the read and the write
-                    if lease is None or lease["state"] != want:
-                        raise ReconciliationConflict(f"the reservation was resolved the other way ({lease['state'] if lease else 'gone'})")
-            elif lease["state"] != want:
-                raise ReconciliationConflict(f"the reservation is already {lease['state']}; it cannot be reconciled as "
-                                             f"{'executed' if executed else 'not executed'}")
+            self._resolve_dispatch(m, rec, executed, ev, actor, reason, result, claim, mission_lease, action_digest)
             provider_ref = ev.get("provider_ref", "")
-            self.authority.annotate(lid, reconcile_status="resolved_manually", resolved_by=str(actor).strip(),
-                                    resolution_reason=str(reason).strip()[:500], evidence=ev, resolved_at=time.time(),
-                                    manual_outcome="executed" if executed else "not_executed", provider_ref=provider_ref or None)
             if executed and self.repo.node_status(mission_id).get(node_id) != NodeState.DONE:
                 self._complete_from_reconciliation(m, plan, node, ev, str(actor).strip(), result)
             self.store.append("ReconciliationResolved", mission_id, {
@@ -2291,6 +2562,8 @@ class MissionRuntime:
             return False
         inputs = self._resolve_inputs(m, world, node)
         approved = self._is_approved(m, node)
+        if not self._check_approval_dispatch(m, node, inputs, approved):
+            return False
         refused = self._execution_refusal(m, node, inputs, approved=approved)   # current authority, at the moment of dispatch
         if refused is not None:
             self._block_authority(m, node, refused)
@@ -2317,8 +2590,9 @@ class MissionRuntime:
         stale = self._superseded(m, node, e)
         if stale is not None:
             return self._park_stale(m, node, "failure", f"{type(e).__name__}: {str(e)[:200]}", stale)
-        self._lease_failed(m, node.id, ran=True, executed=False if getattr(e, "not_applied", False) else None)
-        if self._unknown_lease(m, node, e):
+        protected = self._protected_dispatch(m, node)
+        self._lease_failed(m, node.id, ran=True, executed=False if not protected and getattr(e, "not_applied", False) else None)
+        if protected or self._unknown_lease(m, node, e):
             # The call may have been sent, so this is neither a failure nor safe to repeat. Park the mission; do not compensate
             # earlier steps or declare failure on a guess. `reconcile_node` decides, with evidence, and resumes this mission.
             self._meter(m, node, "error")
@@ -2333,7 +2607,7 @@ class MissionRuntime:
         self._fail(m, plan, reason=f"{node.capability}: {e}")
         return False
 
-    def _finish(self, m: Mission, plan: ExecutionPlan, world: WorldState, node, result) -> bool:
+    def _finish(self, m: Mission, plan: ExecutionPlan, world: WorldState, node, result, *, reviewed=False) -> bool:
         """Apply a successful operator result: verify before it becomes authoritative, commit to world
         state, emit the success event. This mutates shared world/learning state, so the concurrent path
         calls it SERIALLY in deterministic node order after the parallel operator invocations have joined
@@ -2343,6 +2617,10 @@ class MissionRuntime:
         stale = self._superseded(m, node)
         if stale is not None:
             return self._park_stale(m, node, "result", f"a result arrived after the step was taken over: {str(result)[:200]}", stale)
+        if not reviewed and not self._confirm_external_write(m, node, result):
+            self._lease_failed(m, node.id, ran=True, executed=None)
+            self._park_for_reconciliation(m, node, "independent provider read-back did not confirm the write")
+            return False
         node.result = result
         # A capability that ran WITHOUT a runtime approval and answered "staged / awaiting approval" did NOT
         # execute: it must not be committed as a success (the hole where an ungated node's
@@ -2389,15 +2667,21 @@ class MissionRuntime:
             vr = self.verifier.verify(node, result, world, m)
             self.evidence.record_verification(m.id, node.id, vr)
             self.learning.record_verification(node.capability, vr.decision == VerificationDecision.ACCEPT)
+            if not reviewed and not self._commit_readback(m, node, result):
+                self._park_for_reconciliation(m, node, "independent settlement lost during verification")
+                return False
             if vr.decision != VerificationDecision.ACCEPT:
                 # The operator's own refusal (its error code and one-line summary, both short strings) is recorded with the failed verification,
                 # so a reader of the log or the cockpit sees WHY (`plan_digest_mismatch`), not only that the outcome check failed.
                 why = {k: str(result.get(k))[:300] for k in ("error", "summary") if isinstance(result, dict) and result.get(k)}
                 # A side effect held for a person keeps its result, so accepting it commits what the one call returned.
                 keep = node.side_effecting and vr.decision != VerificationDecision.REJECT
+                ent = self._lease_of(m, node.id) if keep else None
+                readback = ent and self.authority.lease(ent[0])["meta"].get("readback_required")
                 self.store.append("VerificationFailed", m.id,
                                   {"node_id": node.id, "capability": node.capability,
                                    "decision": vr.decision.value, "checks": vr.checks, **({"operator": why} if why else {}),
+                                   **({"readback_required": True} if readback else {}),
                                    **({"result": result} if keep else {})})
                 self._lease_settle(m, node.id, result)              # it executed: counters now hold the confirmed consumption
                 if vr.decision == VerificationDecision.REJECT:      # malformed / lost permission
@@ -2408,6 +2692,9 @@ class MissionRuntime:
                 else:                                              # ESCALATE → a human decides
                     self._park_verification(m, node, vr)
                 return False
+        elif not reviewed and not self._commit_readback(m, node, result):
+            self._park_for_reconciliation(m, node, "independent settlement lost before commit")
+            return False
         node.status = NodeState.DONE
         if node.produces:
             world.observe(node.produces, result, source=node.operator, confidence=1.0)
@@ -2483,6 +2770,8 @@ class MissionRuntime:
                 return False
             inputs = self._resolve_inputs(m, world, node)
             approved = self._is_approved(m, node)
+            if not self._check_approval_dispatch(m, node, inputs, approved):
+                return False
             refused = self._execution_refusal(m, node, inputs, approved=approved)    # as in `_execute`
             if refused is not None:
                 self._block_authority(m, node, refused)
@@ -2495,7 +2784,7 @@ class MissionRuntime:
         for node, inputs, status, approved in checked:
             sent = self._claim_dispatch(m, plan, node, inputs, status, approved)
             if sent is None:
-                if m.state is not MissionState.WAITING_RECONCILIATION:
+                if m.state not in (MissionState.WAITING_RECONCILIATION, MissionState.WAITING_HUMAN):
                     return False
                 parked = True                           # this node waits; the rest of the wave is still sent and committed
                 continue
@@ -2553,9 +2842,9 @@ class MissionRuntime:
                     "node %s tried to set reserved input %r; ignored", getattr(node, "id", "?"), k)
                 continue
             if isinstance(v, dict) and "$from_world" in v:
-                resolved[k] = world.get(v["$from_world"])
+                resolved[k] = copy.deepcopy(world.get(v["$from_world"]))
             else:
-                resolved[k] = v
+                resolved[k] = copy.deepcopy(v)
         # The approval signal delivered to a resumed handler as `_approval`: a truthy marker that a human
         # cleared THIS node — the handler's cue to EXECUTE the real side effect instead of re-staging it
         # (N3) — merged with any typed `edit` the approver supplied. Event-sourced (folded from
@@ -2579,8 +2868,8 @@ class MissionRuntime:
         no approval, or it carried no edit)."""
         edit = None
         for e in self.store.for_mission(mission_id):
-            if e.type == "ApprovalGranted" and e.payload.get("node_id") == node_id:
-                edit = e.payload.get("edit")
+            if e.payload.get("node_id") == node_id and e.type in ("ApprovalGranted", "ApprovalInvalidated"):
+                edit = e.payload.get("edit") if e.type == "ApprovalGranted" else None
         return edit
 
     def _approval_marker(self, mission_id: str, node_id: str) -> dict | None:
@@ -2594,13 +2883,14 @@ class MissionRuntime:
             if e.type == "ApprovalGranted" and e.payload.get("node_id") == node_id:
                 granted = True
                 approver = str(e.payload.get("approver") or "")
-                if e.payload.get("edit") is not None:
-                    edit = e.payload.get("edit")
+                edit = e.payload.get("edit")
+            elif e.type == "ApprovalInvalidated" and e.payload.get("node_id") == node_id:
+                granted, edit, approver = False, None, ""
         if not granted:
             return None
         marker: dict = {"approved": True}
         if isinstance(edit, dict):
-            marker.update(edit)
+            marker.update(copy.deepcopy(edit))
         elif edit is not None:
             marker["edit"] = edit
         return self._bind_identity(marker, mission_id, approver)
@@ -2659,6 +2949,8 @@ class MissionRuntime:
         self.store.append("NodeParked", m.id,
                           {"node_id": node.id, "capability": node.capability,
                            "inputs_sha256": self._node_inputs_digest(m, world, node),
+                           "approval_scope": self._approval_scope(m, node, self._next_dispatch(m, node)),
+                           "attempt": self._next_dispatch(m, node),
                            "action_summary": summary,
                            "rules": rules,
                            "risk": to_jsonable(decision.risk) if decision else {},
@@ -2827,9 +3119,22 @@ class MissionRuntime:
         self._require_log_integrity(mission_id, "deciding an approval")
         m = self._missions[mission_id]
         ident = self._operator_identity(mission_id, principal, actor, "approve")
+        if ident.get("authenticated"):
+            from ..agent_gateway.principals import approval_refusal
+            requester = getattr(m.principal, "id", None) or getattr(m.principal, "subject", m.principal) or ""
+            refusal = approval_refusal(requester, ident["approver"])
+            roles = ident["principal"].get("roles") or ()
+            human = (principal.kind == "user" and "requester" not in roles
+                     and ({"admin", "approver"}.intersection(roles) or f"writes:decide:{mission_id}" in roles))
+            # A charged standing decision applies only to this governed-write mission.
+            standing = (principal.kind == "service" and principal.method == "preauthorization"
+                        and principal.tenant == m.tenant and principal.id.startswith("preauthorization:")
+                        and f"preauthorization:{mission_id}" in roles and decision == "approve" and not edit)
+            if refusal or not (human or standing):
+                raise PrincipalError(refusal or "approval requires an approver credential")
         # fork-branch approvals are handled (and fail closed) by the fork controller, before the generic guards
         if isinstance(node_id, str) and ":fork:" in node_id and self.forks.owns(mission_id, node_id):   # fork branch approvals
-            return self.forks.approve_branch(mission_id, node_id, decision, edit, identity=ident)
+            return self.forks._approve_branch(mission_id, node_id, decision, edit, identity=ident)
         # A terminal mission has nothing to approve: without this a bogus reject re-entered the saga of a
         # COMPENSATION_FAILED mission (consumed retry attempts, duplicate MissionOutcome). The node must also
         # be one that is actually awaiting a human.
@@ -2894,11 +3199,15 @@ class MissionRuntime:
             # compile, with `plan_select` choosing among candidates. A provider
             # swap is exactly when a human's yes should stop applying, because
             # what they approved is not what would run.
-            _shown = self._parked_digest(mission_id, node_id)
+            parked = next(e.payload for e in reversed(self.store.for_mission(mission_id))
+                          if e.type == "NodeParked" and e.payload.get("node_id") == node_id)
+            _shown = parked.get("inputs_sha256")
             granted_at = _wall()
             _binding = self._approval_binding(m, mission_id, node_id)
             self.store.append("ApprovalGranted", mission_id, {
-                "node_id": node_id, "edit": edit, **ident,
+                "node_id": node_id, "edit": copy.deepcopy(edit), **ident,
+                "edit_sha256": self._edit_digest(edit),
+                "approval_scope": parked.get("approval_scope"), "attempt": parked.get("attempt"),
                 **({"principal_binding": self._principal_binding(_binding, ident)} if ident.get("authenticated") else {}),
                 # what the approver was SHOWN (inputs_sha256) and what plan/evidence it was GIVEN FOR (binding) are complementary
                 **({"inputs_sha256": _shown} if _shown else {}),
@@ -3729,6 +4038,8 @@ class MissionRuntime:
                     intent_content_hash=created.payload.get("intent_content_hash", ""),
                     evidence_refs=list(created.payload.get("evidence_refs", [])))
         m.id = mission_id
+        if not self._gateway_origin_valid(m, created):
+            raise ReplayError("the delegating gateway authority changed")
         for _e in self.store.for_mission(mission_id):          # a recorded operator re-resolution is part of the history
             if _e.type == "DefaultPolicyReresolved" and _e.payload.get("to"):
                 m.default_failure_policy, m.default_policy_source = _e.payload["to"], "reresolved"

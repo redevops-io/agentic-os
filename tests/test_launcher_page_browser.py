@@ -126,6 +126,8 @@ STUB = """
 (() => {
   const fixture = %(fixture)s;
   window.__calls = [];
+  // another client of the same installation adds a copy waiting for removal (review of #1200, D-1)
+  window.__otherClientAddsPending = (p) => { fixture.suiteEnv = fixture.suiteEnv || {}; (fixture.suiteEnv.pending = fixture.suiteEnv.pending || []).push(p); };
   window.__viol = [];
   document.addEventListener("securitypolicyviolation", (e) =>
     window.__viol.push({directive: e.violatedDirective, blocked: e.blockedURI, effective: e.effectiveDirective}));
@@ -261,18 +263,23 @@ STUB = """
           case "suite_env_forget": {
             const a = args.args || {};
             const env = fixture.suiteEnv || {};
-            const drop = a.drop_pending === true;
-            const pending = drop ? [] : (env.pending || []);
+            if ("drop_pending" in a) return Promise.resolve(JSON.stringify({ok: false, error: "bad_request", words: "drop_pending is not sent by the launcher."}));
+            const drop = Array.isArray(a.drop_paths) ? a.drop_paths : null;   // only the paths it is given; any other stays tracked
+            const was = env.pending || [];
+            const pending = drop ? was.filter((p) => !drop.includes(p.path)) : was;
             fixture.suiteEnv = pending.length ? {path: "", targets: [], pending} : {};
-            const words = drop ? "The app no longer tracks these copies, and a copy of model.env holding a key may remain at: <b>/Volumes/Gone/suite/model.env</b>."
+            const words = drop ? "The app no longer tracks these copies, and a copy of model.env holding a key may remain at: <b>" + drop.join(", ") + "</b>." +
+                                   (pending.length ? " Still tracked, because they were not in the list you confirmed: " + pending.map((p) => p.path).join(", ") + "." : "")
                                : "Forgotten: model.env was deleted. 1 copy could not be reached to be removed.";
             return Promise.resolve(JSON.stringify({...view(), forgotten: {forgotten: true, removed: (env.targets || []).length, pending: pending.length,
-              dropped_pending: drop ? (env.pending || []).length : 0, words}}));
+              dropped_pending: was.length - pending.length, not_dropped: drop ? pending.map((p) => p.path) : [], words}}));
           }
           default: return Promise.resolve(JSON.stringify({ok: false, error: "bad_request", words: "Unknown."}));
         }
       }
-      case "linked_urls_status": return Promise.resolve(JSON.stringify(args.urls.map((u) => ({url: u, ...((fixture.urlStatus || {})[u] || {state: "up", text: "Running."})}))));
+      case "linked_urls_status":
+        if (window.__holdProbe) return new Promise((resolve) => { (window.__held = window.__held || []).push({urls: args.urls, resolve}); });
+        return Promise.resolve(JSON.stringify(args.urls.map((u) => ({url: u, ...((fixture.urlStatus || {})[u] || {state: "up", text: "Running."})}))));
       case "linked_url_open": return Promise.resolve(null);
       case "model_list": {
         if (/^https:/.test(args.url) && args.url.indexOf("outside-list") >= 0 && !args.allowExternal) return Promise.resolve(JSON.stringify({ok: false,
@@ -1318,8 +1325,8 @@ def test_without_an_imported_suite_the_apps_screen_says_how_to_start_one(browser
 
 def test_forget_needs_two_presses_and_stopping_the_tracking_of_copies_not_removed_explains_first_and_needs_its_own_two(browser, served):
     """The "forget it here" advice has a control: Forget (two deliberate presses, like Remove container data) sends suite_env_forget
-    without drop_pending; while copies could not be removed, a separate control first says that a copy holding a key may remain at the
-    named paths, and sends drop_pending only on its own confirmed second press. The answer's words are shown as they are, as text."""
+    without drop_paths; while copies could not be removed, a separate control first says that a copy holding a key may remain at the
+    named paths, and sends those paths (drop_paths) only on its own confirmed second press. The answer's words are shown as they are, as text."""
     ctx, page, problems, _ = _open(browser, served, _stub(flavour="default", suite_env=json.loads(json.dumps(SUITE_ENV))), viewport=(640, 1100))
     _wait(page, "() => !document.getElementById('advanced').hidden")
     page.click("#open-apps")
@@ -1358,15 +1365,69 @@ def test_forget_needs_two_presses_and_stopping_the_tracking_of_copies_not_remove
     page.click("#suite-env-text")
     _wait(page, "() => document.getElementById('suite-env-msg').textContent.startsWith('Cancelled')")
     assert forgets() == [{}]
-    # armed, ready, confirmed: drop_pending is sent, and the answer's words are shown verbatim, as text
+    # armed, ready, confirmed: the paths shown are sent, and the answer's words are shown verbatim, as text
     page.click("#suite-env-drop")
     _wait(page, "() => document.getElementById('suite-env-drop').textContent.startsWith('Press again')", timeout=3.0)
     page.click("#suite-env-drop")
     _wait(page, "() => document.getElementById('suite-env').hidden")
-    assert forgets() == [{}, {"drop_pending": True}]
+    assert forgets() == [{}, {"drop_paths": ["/Volumes/Gone/suite/model.env"]}]
     assert page.inner_text("#suite-env-msg") == ("The app no longer tracks these copies, and a copy of model.env holding a key may remain at: "
                                                  "<b>/Volumes/Gone/suite/model.env</b>.")
     assert page.locator("#suite-env-msg b").count() == 0
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_stop_tracking_sends_the_paths_shown_on_the_first_press_and_never_a_copy_another_client_added_meanwhile(browser, served):
+    """Review of #1200, D-1: the second press of "Stop tracking" sends the paths the first press showed (drop_paths), not "every copy
+    pending now". A copy another client adds inside the armed window is not sent; it stays tracked and the answer names it."""
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="default", suite_env=json.loads(json.dumps(SUITE_ENV_WAITING))), viewport=(640, 1100))
+    _wait(page, "() => !document.getElementById('advanced').hidden")
+    page.click("#open-apps")
+    _wait(page, "() => !document.getElementById('suite-env').hidden && !document.getElementById('suite-env-drop').hidden")
+    forgets = lambda: [c["args"]["args"] for c in page.evaluate("window.__calls") if c["name"] == "config_action" and c["args"]["op"] == "suite_env_forget"]
+    page.click("#suite-env-drop")
+    assert "may remain at: /Volumes/Gone/suite/model.env. If you stop" in page.inner_text("#suite-env-msg")
+    page.evaluate("window.__otherClientAddsPending({path: '/Volumes/Other/suite/model.env', since: 1.8e9, why: 'Added by another client.'})")
+    _wait(page, "() => document.getElementById('suite-env-drop').textContent.startsWith('Press again')", timeout=3.0)
+    page.click("#suite-env-drop")
+    _wait(page, "() => document.getElementById('suite-env-msg').textContent.startsWith('The app no longer tracks')")
+    assert forgets() == [{"drop_paths": ["/Volumes/Gone/suite/model.env"]}], "only the path shown on the first press is sent"
+    assert page.inner_text("#suite-env-msg").endswith("Still tracked, because they were not in the list you confirmed: /Volumes/Other/suite/model.env.")
+    items = page.evaluate("Array.from(document.querySelectorAll('#suite-env-list li')).map((e) => e.textContent)")
+    assert items == ["/Volumes/Other/suite/model.env: Added by another client."]
+    assert page.is_visible("#suite-env-drop"), "the copy the other client added can be stopped on its own, after its own first press"
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_a_check_started_before_a_re_render_stops_and_writes_nothing_onto_the_new_rows(browser, served):
+    """Review of #1200, D-3: each status check has a generation. When the rows are rendered again, an older check stops between
+    batches, writes no status onto the new rows and does not re-enable "Check again" while the newer check runs."""
+    many = json.loads(json.dumps(LINKED_SERVICES)) + [{"id": f"own-{i:02d}", "label": f"Own {i:02d}", "url": f"https://own{i:02d}.example.invalid",
+                                                        "source": "person"} for i in range(30)]
+    stub = _stub(flavour="default").replace(json.dumps(LINKED_SERVICES), json.dumps(many))
+    ctx, page, problems, _ = _open(browser, served, stub, viewport=(640, 1100))
+    _wait(page, "() => !document.getElementById('advanced').hidden")
+    page.click("#open-apps")
+    _wait(page, "() => document.querySelectorAll('#conn-services .conn-row').length === 33 && !document.getElementById('suite-recheck').disabled")
+    page.evaluate("window.__calls.length = 0; window.__holdProbe = true; window.__held = []")
+    page.click("#suite-recheck")
+    _wait(page, "() => window.__held.length === 1")
+    # the rows are rendered again (a link removed) while the first batch of the older check is still out: a newer check starts
+    page.click("button[aria-label='Remove the link to Own 29']")
+    _wait(page, "() => window.__held.length === 2 && document.querySelectorAll('#conn-services .conn-row').length === 32")
+    page.evaluate("const h = window.__held[0]; h.resolve(JSON.stringify(h.urls.map((u) => ({url: u, state: 'down', text: 'Stale answer.'}))))")
+    page.wait_for_timeout(300)
+    states = lambda: page.evaluate("Array.from(document.querySelectorAll('#conn-services .linked-state')).map((e) => e.textContent)")
+    assert "Stale answer." not in states(), "the older check wrote nothing onto the new rows"
+    assert page.evaluate("window.__held.length") == 2, "the older check stopped before its second batch"
+    assert page.evaluate("document.getElementById('suite-recheck').disabled") is True, "the older check did not re-enable Check again"
+    page.evaluate("window.__holdProbe = false; const h = window.__held[1]; h.resolve(JSON.stringify(h.urls.map((u) => ({url: u, state: 'up', text: 'Running.'}))))")
+    _wait(page, "() => !document.getElementById('suite-recheck').disabled")
+    assert set(states()) == {"Running."}
+    probes = [len(c["args"]["urls"]) for c in page.evaluate("window.__calls") if c["name"] == "linked_urls_status"]
+    assert probes == [24, 24, 8], "older check: one batch; newer check: every row, in two batches"
     assert _viol(page) == [] and problems == []
     ctx.close()
 

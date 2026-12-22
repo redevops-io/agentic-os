@@ -582,6 +582,10 @@ def test_allowed_capabilities_are_enforced_at_dispatch_from_the_log(world):
     plan_node.capability, m.allowed_capabilities = "crm.read", ["crm.read"]     # altered in memory after creation
     rt.approve(m.id, node, "approve", actor="owner")
     assert calls == []
+    assert any(e.type == "ApprovalInvalidated" for e in rt.store.for_mission(m.id))
+    # A fresh decision for the changed target still cannot expand logged authority.
+    rt.approve(m.id, node, "approve", actor="owner")
+    assert calls == []
     refused = [e.payload for e in rt.store.for_mission(m.id) if e.type == "ExecutionAuthorityRefused"]
     assert refused and refused[-1]["rule"] == "capability_not_allowed"
 

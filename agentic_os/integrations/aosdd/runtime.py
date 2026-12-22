@@ -78,6 +78,12 @@ class AosddVerifier(CompositeVerifier):
 
 
 # ---------------------------------------------------------------------------------------------------------------- runtime
+def _resumable_partial(st, found):
+    """Twenty independently looks up both deterministic IDs. Its writer completes only the missing link."""
+    return (st["app"] == "twenty" and auto_retry_allowed(st["idempotency"])
+            and found.get("partial") is True and found.get("native_id") == st["derived"]["task_id"])
+
+
 class AosddMissionRuntime(MissionRuntime):
     def __init__(self, svc: Services, **kw):
         reg = build_registry()
@@ -145,26 +151,15 @@ class AosddMissionRuntime(MissionRuntime):
         super()._park_for_reconciliation(m, node, reason)
 
     # ---- a PERSON's re-send of an uncertain step (AOS-DD-specific hardening on top of the base rule) ---------------------------------------------
-    def reconcile_node(self, mission_id: str, node_id: str, *, executed: bool, evidence: dict, actor: str = "", reason: str,
-                       result: "dict | None" = None, resume: bool = True, principal=None):
-        """Narrowed override of the base ``reconcile_node``: only "it did NOT happen, send it again" (``executed=False``) for an AOS-DD WRITE node that is
-        waiting for reconciliation and whose provider does not enforce idempotency (ERPNext, Chatwoot) is held to the AOS-DD conditions
-        (:meth:`_redispatch_guard`) BEFORE the base runs. Everything else is the base, unchanged: positive evidence, provider-enforced steps, other
-        nodes, and the supervisor path (which the base itself refuses for these steps: ``AutomaticRetryRefused``). The guard runs under the mission's run
-        lock, which the base then takes again (it is re-entrant), so two concurrent re-sends cannot both pass."""
-        if mission_id in self._plans:
-            with self._run_lock(mission_id):
-                self._require_log_integrity(mission_id, "reconciling a step")        # before the operation ledger or any record changes
-                node = next((n for n in self._plans[mission_id].graph.nodes if n.id == node_id), None)
-                if node is not None and node.capability in WRITE_CAPS and any(p["node_id"] == node.id for p in self.repo.pending_reconciliation(mission_id)):
-                    if executed:
-                        result = self._verified_adoption(mission_id, node, reason, principal, result)       # the application's verified record replaces whatever the caller typed
-                    else:
-                        self._redispatch_guard(mission_id, node, reason, principal)
-                return super().reconcile_node(mission_id, node_id, executed=executed, evidence=evidence, actor=actor, reason=reason, result=result, resume=resume,
-                                              principal=principal)
-        return super().reconcile_node(mission_id, node_id, executed=executed, evidence=evidence, actor=actor, reason=reason, result=result, resume=resume,
-                                      principal=principal)
+    def _verify_reconciliation(self, m, pending, executed, ev, result, reason, principal, probed):
+        """Use the application's own read-back for managed writes, under the base mission lock."""
+        node = next((n for n in self._plans[m.id].graph.nodes if n.id == pending["node_id"]), None)
+        if node is None or node.capability not in WRITE_CAPS:
+            return super()._verify_reconciliation(m, pending, executed, ev, result, reason, principal, probed)
+        if executed:
+            return self._verified_adoption(m.id, node, reason, principal, result)
+        self._redispatch_guard(m.id, node, reason, principal)
+        return result
 
     def _verified_adoption(self, mission_id: str, node, reason: str, principal, asserted) -> dict:
         """"It DID happen" for an AOS-DD write step is accepted only after the independent read-back confirms the record. The runtime looks the record up in the
@@ -242,7 +237,13 @@ class AosddMissionRuntime(MissionRuntime):
         else:
             st = step_of(plan_d, STEP_OF[node.capability])
         if st is not None and auto_retry_allowed(st["idempotency"]) and automatic_retry_allowed(getattr(spec, "idempotency", "") or ""):
-            return                                      # provider-enforced: a repeat of the same op id is safe; the base rule is enough
+            try:
+                found = self.svc.adapters[st["app"]].find(st)
+            except AppError:
+                raise RedispatchRefused("cannot verify absence at the provider") from None
+            if found is not None and not _resumable_partial(st, found):
+                raise RedispatchRefused("provider returned a record or partial effect")
+            return
         if getattr(principal, "method", None) == SYSTEM_PROBE_METHOD:
             return                                      # the supervisor path: the base refuses it for a non-provider-enforced node (AutomaticRetryRefused)
         step, op = (st["step"], st["op_id"]) if st else (STEP_OF[node.capability], "")
@@ -270,7 +271,7 @@ class AosddMissionRuntime(MissionRuntime):
             found = self.svc.adapters[st["app"]].find(st)
         except AppError as e:
             refuse(f"cannot decide: {st['app']} could not be read completely ({e.kind} {e.status})")
-        if found is not None and not found.get("partial"):
+        if found is not None:
             refuse("a record carrying the marker exists now: reconcile it (adopt) instead")
         try:
             self.svc.oplog.resolve_not_applied(op, f"redispatch authorized by {principal.id}: {reason}")
@@ -568,7 +569,10 @@ class Runner:
         except AppError as e:
             self.svc.emit("AosddReconcileRefused", mission_id, {"step": step, "principal": principal.record(), "why": f"cannot read {st['app']}: {e.kind} {e.status}"})
             raise RunnerError(f"cannot decide: {st['app']} could not be read completely ({e.kind} {e.status}); state stays unknown, nothing written, nothing adopted") from None
-        if found is None or found.get("partial"):
+        partial = found is not None and found.get("partial")
+        if partial and not _resumable_partial(st, found):
+            raise RunnerError("partial provider effect requires review")
+        if found is None or partial:
             if not auto_retry_allowed(st["idempotency"]):
                 # ERPNext / Chatwoot: absence is EVIDENCE, not a licence. Record it; the step stays UNCERTAIN; re-sending needs `redispatch`.
                 ev = {"complete_lookup": True, "observed_at": self.svc.clock(), "marker": st["derived"], "quiet_since": self.svc.oplog.quiet_since(st["op_id"]),
@@ -577,10 +581,11 @@ class Runner:
                 self.svc.emit("AosddAbsenceObserved", mission_id, {"step": step, "op_id": st["op_id"], "principal": principal.record(), **ev, "state": "still UNCERTAIN: nothing was re-sent",
                                                                    "next": "an approver's redispatch (after the quiescence period) or accept_uncertain"})
                 return self.rt._missions[mission_id]
-            self.svc.oplog.resolve_not_applied(st["op_id"], f"{actor}: marker absent in {st['app']}")
-            self.svc.emit("AosddReconciled", mission_id, {"step": step, "op_id": st["op_id"], "principal": principal.record(), "found": False})
+            observation = "task exists, company link missing" if partial else f"marker absent in {st['app']}"
+            self.svc.oplog.resolve_not_applied(st["op_id"], f"{actor}: {observation}")
+            self.svc.emit("AosddReconciled", mission_id, {"step": step, "op_id": st["op_id"], "principal": principal.record(), "found": bool(partial), "partial": bool(partial)})
             return self.rt.reconcile_node(mission_id, node.id, executed=False, reason=reason, principal=principal,
-                                          evidence={"kind": "provider_record", "reference": f"{st['app']}: no record carries {st['op_id']}"})
+                                          evidence={"kind": "provider_record", "reference": f"{st['op_id']}: {observation}"})
         try:          # the record exists: the runtime's own verified adoption (lookup, independent read-back, ledger, events) is the only way a step becomes done
             return self.rt.reconcile_node(mission_id, node.id, executed=True, reason=reason, principal=principal,
                                           evidence={"kind": "provider_record", "reference": f"{st['app']}: a record carries {st['op_id']} (verified by independent read-back)"})
@@ -603,6 +608,8 @@ class Runner:
         names the step and reports a refusal. Absence is never proof (an application can still process a request it received); the approver accepts
         that residual risk, on the record."""
         self._who(principal, "redispatch")
+        if len(str(reason).strip()) < 8:
+            raise RunnerError("redispatch needs a stated reason")
         self._ensure_live(mission_id, principal)
         self.rt._require_log_integrity(mission_id, "re-sending a step")
         st, node = self._pending_uncertain(mission_id, step)

@@ -177,6 +177,7 @@ def test_without_authority_records_nothing_is_launched(tmp_path):
         guard = None
     r = NoGuard(s.writes, s.conns, tmp_path / "x", tenant=TENANT)
     p = r.preview("lead_followup", s.world.dana, person=LAUNCHER)
+    assert not p["can_launch"] and p["blocked"]
     with pytest.raises(WorkflowError) as e:
         r.launch("lead_followup", s.world.dana, person=LAUNCHER, digest=p["digest"])
     assert e.value.code == "unavailable" and s.writes.list(tenant=TENANT) == []
@@ -190,6 +191,7 @@ def test_an_unknown_outcome_is_held_and_never_repeated(tmp_path):
     assert r["state"] == "needs_attention" and r["stages"][0]["state"] == "outcome_unknown"
     assert w.tw.notes_of("person", w.dana) == []                                                    # the later step was not attempted
     w.cw.fail.clear()
+    assert not s.runner.preview("lead_followup", w.dana, person=LAUNCHER)["can_launch"]
     with pytest.raises(WorkflowError) as e:
         s.launch("lead_followup", w.dana)
     assert e.value.code == "duplicate"
@@ -763,3 +765,37 @@ def test_people_are_one_person_whatever_the_spelling_of_their_name(monkeypatch):
     assert "cannot decide" in people.separation_refusal("operator", "Admin")
     assert people.separation_refusal("operator", "approver:acme") == ""
     assert "second person" in people.another_decider("sam", "acme", only=("approver:acme",))      # only sam decides here
+
+
+@pytest.mark.parametrize("tid", ["lead_followup", "invoice_recovery"])
+def test_preview_follows_the_existing_business_key(tmp_path, tid):
+    s = Setup(tmp_path)
+    subject = s.world.dana if tid == "lead_followup" else f"erpnext:{s.world.invoice}"
+
+    def preview():
+        return s.runner.preview(tid, subject, person=LAUNCHER)
+
+    original = preview()
+    assert original["can_launch"]
+    run = s.launch(tid, subject)
+    busy = preview()
+    assert not busy["can_launch"] and "already proposed" in busy["blocked"][0]
+    with pytest.raises(WorkflowError) as error:
+        s.runner.launch(tid, subject, person=LAUNCHER, digest=original["digest"])
+    assert error.value.code == "duplicate"
+    s.decide(run, approve=False)
+    assert preview()["can_launch"]
+    with pytest.raises(WorkflowError) as error:
+        s.runner.launch(tid, subject, person=LAUNCHER, digest=busy["digest"])
+    assert error.value.code == "conflict"
+    s.decide(s.launch(tid, subject))
+    assert not preview()["can_launch"]
+
+
+def test_preview_holder_is_tenant_scoped_in_a_shared_workflow_database(tmp_path):
+    s = Setup(tmp_path)
+    subject = s.world.dana
+    s.launch("lead_followup", subject)
+    assert not s.runner.preview("lead_followup", subject, person=LAUNCHER)["can_launch"]
+    other = WorkflowRunner(s.writes, s.conns, tmp_path / "a" / "writes", tenant="other", context_store=s.context)
+    assert other.preview("lead_followup", subject, person=LAUNCHER)["can_launch"]

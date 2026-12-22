@@ -67,9 +67,11 @@ def child_address_space_bytes(limits: Limits) -> int:
     return limits.max_child_memory_bytes * 2
 
 
-def build_command(path: str, limits: Limits, timeout: float) -> List[str]:
-    """The child's argument vector (tests replace this to run a fake worker). ``--`` ends the options, so a file named ``--x`` is a path."""
-    tail = ["--limits", json.dumps(limits.to_dict()), "--cpu", str(int(timeout) + 5), "--mem", str(child_address_space_bytes(limits)), "--", path]
+def build_command(path: str, limits: Limits, timeout: float, scan: Any = None) -> List[str]:
+    """The child's argument vector (tests replace this to run a fake worker). ``--`` ends the options, so a file named ``--x`` is a path.
+    ``scan``: the optional document worker (scan_pages.ScanWorker) the child may send a PDF's scanned pages to."""
+    opt = ["--scan", json.dumps(scan.to_dict())] if scan is not None else []
+    tail = ["--limits", json.dumps(limits.to_dict()), *opt, "--cpu", str(int(timeout) + 5), "--mem", str(child_address_space_bytes(limits)), "--", path]
     if getattr(sys, "frozen", False):                          # the PyInstaller sidecar re-executes itself
         return [sys.executable, "extract-text", *tail]
     return [sys.executable, "-m", "agentic_os.knowledge.extract_worker", *tail]
@@ -117,7 +119,12 @@ def _parse(raw: bytes, limits: Limits) -> ExtractResult:
         return skipped("malformed")
     if status == "ok" and len(text) > limits.max_text_chars:
         return skipped("limit_exceeded")
-    return ExtractResult(status, reason, text, loc)
+    unread, scanned = d.get("unread_pages", []), d.get("scanned_pages", [])
+    parser, scan_status = d.get("scan_parser", ""), d.get("scan_status", "")
+    if (not all(isinstance(x, list) and all(isinstance(n, int) and not isinstance(n, bool) and n > 0 for n in x) for x in (unread, scanned))
+            or not isinstance(parser, str) or not isinstance(scan_status, str)):
+        return skipped("malformed")
+    return ExtractResult(status, reason, text, loc, list(unread), list(scanned), parser[:200], scan_status[:64])
 
 
 def _note_child(raw: bytes, job_active: bool, limits: Limits) -> None:
@@ -132,7 +139,7 @@ def _note_child(raw: bytes, job_active: bool, limits: Limits) -> None:
 
 
 def extract_isolated(path: str, limits: Limits = Limits(), timeout: float = DEFAULT_TIMEOUT,
-                     budget: Optional[KillBudget] = None, guard: Optional[ExtractionGuard] = None) -> ExtractResult:
+                     budget: Optional[KillBudget] = None, guard: Optional[ExtractionGuard] = None, scan: Any = None) -> ExtractResult:
     """``extract_text(path, limits)`` in a child process; the same result, or a skip with reason ``limit_exceeded`` / ``malformed``.
 
     ``budget`` (one per indexing run): a child killed for time or memory is counted in it, and once it is used up no further child is
@@ -140,6 +147,9 @@ def extract_isolated(path: str, limits: Limits = Limits(), timeout: float = DEFA
     every caller: it allows at most ``max_children`` children at a time across all runs, refuses every file while too many children were
     killed within its window, and refuses a file that already killed a child until it changes. Each refusal is the same stable reason and is
     counted in ``budget.details`` under its own name.
+
+    ``scan`` (a PDF only): the optional document worker for its scanned pages (scan_pages.py). The child then has longer to finish, by the
+    worker's own bound (``ScanWorker.extra_seconds``); its memory limit is unchanged.
     """
     if budget is not None and budget.exhausted:
         budget.refuse("run_kill_budget")
@@ -152,7 +162,10 @@ def extract_isolated(path: str, limits: Limits = Limits(), timeout: float = DEFA
             budget.refuse(slot.refused)
         return skipped("limit_exceeded")
     try:
-        result, killed = _run_child(path, limits, timeout)
+        if scan is not None and path.lower().endswith(".pdf"):
+            result, killed = _run_child(path, limits, timeout + scan.extra_seconds(), scan)
+        else:
+            result, killed = _run_child(path, limits, timeout)
         if killed:                                              # killed by the parent for time or memory: spend the run's budget and the process's
             guard.record_kill(path, slot)                       # (before the slot is freed, so a queued request for the same file already sees it)
             if budget is not None:
@@ -162,7 +175,7 @@ def extract_isolated(path: str, limits: Limits = Limits(), timeout: float = DEFA
     return result
 
 
-def _run_child(path: str, limits: Limits, timeout: float):
+def _run_child(path: str, limits: Limits, timeout: float, scan: Any = None):
     """Start the child, bound it, collect and validate its answer. Returns (result, killed for time or memory)."""
     path = os.path.abspath(path)                                # the child runs in its own empty directory
     cap = limits.max_text_chars * 4 + (1 << 20)                 # UTF-8 text plus the JSON envelope
@@ -173,7 +186,7 @@ def _run_child(path: str, limits: Limits, timeout: float):
                 kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             else:
                 kwargs["start_new_session"] = True              # own process group: the kill reaches a bootloader's child too
-            proc = subprocess.Popen(build_command(path, limits, timeout), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            proc = subprocess.Popen((build_command(path, limits, timeout, scan) if scan is not None else build_command(path, limits, timeout)), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                     stderr=subprocess.DEVNULL, env=child_env(), cwd=cwd, close_fds=True, shell=False, **kwargs)
             buf = bytearray()
             job_active = False

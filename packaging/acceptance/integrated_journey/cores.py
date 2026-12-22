@@ -54,6 +54,16 @@ def _secret(cfg: Dict[str, Any], key: str) -> str:
     return ""
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def local_opener():
+    """A credentialed probe must reach the selected local core without intermediaries."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+
+
 class Core:
     name = "core"
 
@@ -71,7 +81,7 @@ class Core:
         url = self.base + path + ("?" + urllib.parse.urlencode(params, doseq=True) if params else "")
         req = urllib.request.Request(url, headers={"accept": "application/json", **self.headers()})
         try:
-            with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+            with local_opener().open(req, timeout=TIMEOUT) as r:
                 raw = r.read()
                 status = r.status
         except urllib.error.HTTPError as e:

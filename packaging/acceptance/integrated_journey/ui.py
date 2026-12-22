@@ -177,15 +177,18 @@ class UI:
             self.go("today")
             if not self._visible(box, 5000):
                 raise UiError("no 'Ask Sidekick' box on the screen")
-        before = self.page.locator(".msg.sk").count()
+        # Sidekick's replies, not its "Still working…" notice: that is a .msg.sk too, inside the role=status live region, shown while
+        # the model is still answering (after 8 s). Counting it returned before a slow model had answered.
+        replies = self.page.locator(".msg.sk:not([role=status] .msg.sk)")
+        before = replies.count()
         box.first.fill(question)
         box.first.press("Enter")
         deadline = time.time() + wait_s
-        while time.time() < deadline and self.page.locator(".msg.sk").count() <= before:
+        while time.time() < deadline and replies.count() <= before:
             self.page.wait_for_timeout(500)
         self.page.wait_for_timeout(800)
-        n = self.page.locator(".msg.sk").count()
-        text = self.page.locator(".msg.sk").last.inner_text() if n > before else ""
+        n = replies.count()
+        text = replies.last.inner_text() if n > before else ""
         return {"answered": n > before, "answer_chars": len(text), "shot": self.shot("sidekick answer")}
 
     # ── apps ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -310,14 +313,31 @@ class UI:
                 "token_shown_once": bool(doc.get("token_shown_once")), "shot": shot}
 
     # ── workflow templates and approvals ────────────────────────────────────────────────────────────────────────────────────────
+    def choose_replacement_supplier(self, supplier: str) -> None:
+        self.go("context")
+        if not self.open_tab("Add or edit"):
+            raise UiError("Your context does not offer Add or edit")
+        form = self.page.get_by_role("form", name="Add an entry")
+        form.get_by_label("What would you like to customise").select_option(label="Support escalation")
+        form.get_by_label("The supplier a replacement order").fill(supplier)
+        form.get_by_role("radio", name="This workflow only").check()
+        form.get_by_role("button", name="Save", exact=True).click()
+        self.page.get_by_text("ERPNext name).: saved.", exact=False).first.wait_for(timeout=10000)
+
     def launch_template(self, tpl: Dict[str, Any], subject: str = "") -> Dict[str, Any]:
         """Automations > Workflows: the template's card (``data-template-id``), "Run" (or "Run with sample data" when the seeded record
         is offered only there), the seeded record in "Record to run on", then "Launch" once the preview allows it."""
         tried = []
         kid = tpl.get("kernel_id") or tpl["id"]
-        subj_rx = re.compile(rf"(^|[^0-9A-Za-z]){re.escape(subject)}($|[^0-9A-Za-z])") if subject else None
+        if not subject:
+            raise UiError("the workflow needs a seeded record identifier")
         for section in ("workflows", "automations"):
             self.go(section)
+            # A blocked preview can stay open across hash navigation and hide every Run button.
+            previous = self.page.get_by_test_id("workflow-launcher")
+            if self._visible(previous, 500):
+                previous.get_by_role("button", name="Close", exact=True).click()
+                previous.wait_for(state="hidden", timeout=5000)
             card = self.page.locator(f"[data-template-id='{kid}']")
             if not self._visible(card, 3000):
                 card = self.page.locator(".card").filter(has_text=re.compile("|".join(re.escape(t) for t in tpl["match"]), re.I))
@@ -347,8 +367,8 @@ class UI:
                     opts = sel.first.locator("option")
                     for i in range(opts.count()):
                         txt = opts.nth(i).inner_text()
-                        if subj_rx is None or subj_rx.search(txt):
-                            sel.first.select_option(value=opts.nth(i).get_attribute("value") or "")
+                        if opts.nth(i).get_attribute("value") == subject:
+                            sel.first.select_option(value=subject)
                             picked = txt.strip()
                             break
                 if not picked:
@@ -365,6 +385,8 @@ class UI:
                     said = launcher.inner_text()[:300].replace("\n", " ")
                     self.shot(f"no launch {tpl['id']}")
                     raise UiError(f"the preview for {picked} does not allow a launch: {said}")
+                if sel.first.input_value() != subject:
+                    raise UiError("the selected record changed before launch")
                 go.first.click()
                 self.page.wait_for_timeout(2000)
                 return {"where": section, "title": tpl["title"], "button": run_name.strip("^$"), "subject": picked,

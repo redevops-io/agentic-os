@@ -55,6 +55,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -115,6 +116,61 @@ def compose_pin(repo: Path) -> str:
     return ref if re.fullmatch(r"[a-z0-9./_-]+@sha256:[0-9a-f]{64}", ref) else ""
 
 
+def seed_team_bank(suite, client, tenant, day):
+    """Only the disposable Compose project's own ERP. Do not retry an ambiguous insert."""
+    if (tenant.get("synthetic") is not True or tenant.get("slug") != "summit-roofing"
+            or tenant.get("currency") != "USD" or not suite.project.startswith("isuite-ft-")):
+        raise StepFailed("bank fixture needs the synthetic Summit team suite")
+    cid = subprocess.check_output(["docker", "ps", "-q", "--filter", f"label=com.docker.compose.project={suite.project}",
+                                   "--filter", "label=com.docker.compose.service=erpnext-frontend"],
+                                  env=suite.env, text=True, timeout=15).split()
+    if len(cid) != 1:
+        raise StepFailed("expected one ERP frontend in the test project")
+    mapped = subprocess.check_output(["docker", "port", cid[0], "8080/tcp"], env=suite.env, text=True, timeout=15).strip()
+    if not re.fullmatch(r"127[.]0[.]0[.]1:[0-9]+", mapped) or client.base != "http://" + mapped:
+        raise StepFailed("ERP address does not match the test project")
+
+    opener = cores.local_opener()
+
+    def exchange(path, data, key):
+        request = urllib.request.Request(client.base + path, data=data,
+                                         headers={"Content-Type": "application/json", **client.headers()})
+        try:
+            with opener.open(request, timeout=30) as reply:
+                return json.load(reply)[key]
+        except urllib.error.HTTPError as err:
+            raise StepFailed(f"fixture {path} returned HTTP {err.code}") from None
+
+    def post(path, body, key):
+        return exchange(path, json.dumps(body).encode(), key)
+
+    def accounts_for(filters):
+        path = "/api/resource/Account?" + urllib.parse.urlencode({"filters": json.dumps(filters)})
+        return exchange(path, None, "data")
+
+    # The seeded Payment Entry is the books side only. Reconciliation also reads
+    # Bank Transaction independently of the statement supplied to the approver.
+    accounts = accounts_for([
+        ["company", "=", tenant["name"]], ["account_type", "=", "Bank"], ["is_group", "=", 0]])
+    if not accounts:
+        parents = accounts_for([
+            ["company", "=", tenant["name"]], ["account_name", "=", "Bank Accounts"], ["is_group", "=", 1]])
+        if len(parents) != 1:
+            raise StepFailed("the synthetic chart has no unique Bank Accounts group")
+        accounts = [post("/api/resource/Account", {"account_name": "Summit Test Checking", "account_type": "Bank",
+                         "parent_account": parents[0]["name"], "company": tenant["name"]}, "data")]
+    if len(accounts) != 1:
+        raise StepFailed(f"expected one Summit bank ledger, found {len(accounts)}")
+    bank = post("/api/resource/Bank", {"bank_name": "Summit Test Bank"}, "data")
+    account = post("/api/resource/Bank%20Account", {"account_name": "Summit Test", "bank": bank["name"],
+                   "is_company_account": 1, "account": accounts[0]["name"], "company": tenant["name"]}, "data")
+    row = post("/api/resource/Bank%20Transaction", {"bank_account": account["name"], "date": day, "deposit": 2400,
+               "currency": "USD", "reference_number": "SUITE-PAY-3001", "description": "incoming transfer"}, "data")
+    submitted = post("/api/method/frappe.client.submit", {"doc": row}, "message")
+    if submitted.get("docstatus") != 1 or submitted.get("deposit") != 2400:
+        raise StepFailed("test bank deposit was not submitted")
+
+
 class TeamJourney(journey.Journey):
     def __init__(self, a: argparse.Namespace):  # noqa: D107 - the bookkeeping of journey.Journey, with this gate's steps
         self.a = a
@@ -139,7 +195,7 @@ class TeamJourney(journey.Journey):
         req = urllib.request.Request(self.ctx["projects"] + route, method=method, headers=hdr,
                                      data=None if body is None else json.dumps(body).encode())
         try:
-            with urllib.request.urlopen(req, timeout=180) as r:
+            with cores.local_opener().open(req, timeout=180) as r:
                 return {"status": r.status, "json": json.loads(r.read() or b"null")}
         except urllib.error.HTTPError as e:
             try:
@@ -200,13 +256,19 @@ class TeamJourney(journey.Journey):
         fields = ((erp.get("connection") or {}).get("fields") or {})
         refs = {k: v.get("ref") for k, v in fields.items() if isinstance(v, dict)}
         bp = m.get("bank_payment") or {}
-        if not (bp.get("reference") and bp.get("amount_on_statement")):
-            raise StepFailed("the suite's tenant has no mis-keyed payment to correct (bootstrap/tenant.json)")
+        if tenant != "summit-roofing" or bp.get("reference") != "SUITE-PAY-3001" or bp.get("days_ago") != 5:
+            raise StepFailed("the suite payment does not match the independent Summit bank fixture")
         team = self.out / "team"
         (team / "statements" / tenant).mkdir(parents=True, exist_ok=True)
-        day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 86400 * int(bp.get("days_ago") or 0)))
+        # The bank fixture is independent of the invoice total and of the observed payment.
+        # Its unrelated final transaction covers the settlement window through today.
+        now = time.time()
+        day = time.strftime("%Y-%m-%d", time.gmtime(now - 86400 * 5))
+        today = time.strftime("%Y-%m-%d", time.gmtime(now))
+        seed_team_bank(s, self.ctx["cores"]["erpnext"], raw["tenant"], day)
         (team / "statements" / tenant / "statement.csv").write_text(
-            f"date,amount,reference,description\n{day},{bp['amount_on_statement']},{bp['reference']},incoming transfer\n", encoding="utf-8")
+            f"date,amount,reference,description\n{day},2400.00,SUITE-PAY-3001,incoming transfer\n"
+            f"{today},17.00,INTEREST-OTHER,interest credit\n", encoding="utf-8")
         approver, admin = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         env_file = self.private / "team.env"                          # the admin and approver tokens: 0600, outside the evidence, deleted at cleanup
         old = os.umask(0o077)
@@ -215,7 +277,12 @@ class TeamJourney(journey.Journey):
         finally:
             os.umask(old)
         self.ctx["env_file"], self.ctx["keys"], self.ctx["tenant"] = env_file, keys, tenant
+        # Projects mounts human workflow and write routes alongside the scoped gateway.
+        # An empty registry selects that deployment mode without issuing any agent token.
+        (team / "agents.json").write_text(json.dumps({"schema": "aos.agent-gateway.agents/v1", "agents": []}),
+                                          encoding="utf-8")
         self.ctx["base_env"] = {
+            "AGENT_GATEWAY_AGENTS_FILE": "/run/team-agents.json",
             "PROJECTS_TENANT": tenant, "AGENTIC_OS_PAYMENT_CORRECTIONS": "1", "AGENTIC_OS_BANK_STATEMENTS_DIR": "/statements",
             "AGENTIC_OS_TENANT_LIMITS": json.dumps({tenant: {"policy_refs": ["app:erpnext", "writes:decide", "egress:financial"]}}),
             "AGENTIC_OS_APPROVER_TOKENS": tenant + "=${TEAM_APPROVER_TOKEN:?}",
@@ -249,7 +316,7 @@ class TeamJourney(journey.Journey):
         s, team = self.ctx["suite"], self.out / "team"
         override = {"services": {"projects": {
             "environment": {**self.ctx["base_env"], "AGENTIC_OS_PEOPLE": json.dumps(people)},
-            "volumes": [f"{team / 'statements'}:/statements:ro"],
+            "volumes": [f"{team / 'statements'}:/statements:ro", f"{team / 'agents.json'}:/run/team-agents.json:ro"],
             **({"image": self.a.projects_image} if self.a.projects_image else {})}}}
         ov = team / "compose.team.yml"
         ov.write_text(json.dumps(override, indent=1) + "\n", encoding="utf-8")   # JSON is YAML; the values are references, never keys
@@ -266,7 +333,7 @@ class TeamJourney(journey.Journey):
         deadline = time.time() + 300
         while time.time() < deadline:
             try:
-                with urllib.request.urlopen(self.ctx["projects"] + "/healthz", timeout=5) as h:
+                with cores.local_opener().open(self.ctx["projects"] + "/healthz", timeout=5) as h:
                     if h.status == 200:
                         self._bind_image()
                         return
@@ -449,6 +516,24 @@ class TeamJourney(journey.Journey):
         ev["deltas"] = self.unchanged(self.ctx["before"], self.erp(), "a refused correction changed ERPNext", ev)
         return "refused by the approver (the request is rejected); ERPNext unchanged", ev
 
+    def _confirmed_amendment(self):
+        """Check the submitted amount and lineage directly, independently of the action receipt."""
+        payment = cores.resolve(TEMPLATE["subject"], self.ctx["manifest"])
+        fields = ["name", "docstatus", "amended_from", "reference_no", "paid_amount", "received_amount",
+                  "paid_from_account_currency", "paid_to_account_currency"]
+        rows = self.ctx["cores"]["erpnext"].ok("/api/resource/Payment%20Entry", {
+            "filters": json.dumps([["amended_from", "=", payment]]), "fields": json.dumps(fields),
+            "limit_page_length": 2}).get("data")
+        if not isinstance(rows, list) or len(rows) != 1:
+            raise StepFailed("ERPNext does not show exactly one amendment of the seeded payment")
+        row = rows[0]
+        if not (row.get("name") and row["name"] != payment and row.get("docstatus") == 1
+                and row.get("amended_from") == payment and row.get("reference_no") == "SUITE-PAY-3001"
+                and row.get("paid_amount") == row.get("received_amount") == 2400
+                and row.get("paid_from_account_currency") == row.get("paid_to_account_currency") == "USD"):
+            raise StepFailed("ERPNext amendment does not match the bank reference, amount and currency")
+        return row["name"]
+
     def s_correction_approve(self):
         before = self.erp()
         errs = {k: v for k, v in before.items() if not isinstance(v, int)}
@@ -477,6 +562,8 @@ class TeamJourney(journey.Journey):
         wrong = {k: (d.get(k), v) for k, v in want.items() if d.get(k) != v}
         if wrong:
             raise StepFailed("after approval ERPNext shows " + ", ".join(f"{k}: {g} (want {v})" for k, (g, v) in wrong.items()), ev)
+        self.ctx["confirmed_amendment"] = self._confirmed_amendment()
+        ev["amendment_verified"] = True
         return "approved by the second person; ERPNext: " + ", ".join(f"{k} +{v}" for k, v in d.items()), ev
 
     def s_correction_repeat(self):
@@ -494,6 +581,8 @@ class TeamJourney(journey.Journey):
             out = {"refused": str(e)[:300]}
         time.sleep(journey.SETTLE_S + 15)
         d = self.unchanged(before, self.erp(), "the repeated correction changed ERPNext again", out)
+        if self._confirmed_amendment() != self.ctx["confirmed_amendment"]:
+            raise StepFailed("the repeated correction replaced the verified ERPNext amendment")
         return "a repeated correction " + ("was not offered" if "refused" in out else "changed nothing") + "; ERPNext unchanged", {**out, "deltas": d}
 
     def s_cleanup(self):

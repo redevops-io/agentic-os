@@ -632,7 +632,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        from: [r0prime-v0.1.8, r0prime-v0.1.10, r0prime-v0.1.11]       # app 0.1.7 (earlier GA), app 0.1.9 (prerelease) and app 0.1.10 (current GA)
+        from: [r0prime-v0.1.8, r0prime-v0.1.10, r0prime-v0.1.11, r0prime-v0.1.12]       # app 0.1.7 (earlier GA), app 0.1.9 (prerelease), app 0.1.10 (earlier GA) and app 0.1.11 (current GA)
         variant:
           - {name: macos-arm64 (dmg), kind: dmg, runner: macos-15, artifact: redevops-macos-15, find: "*.dmg", previous: "*_aarch64.dmg"}
           - {name: windows-x64 (msi), kind: msi, runner: windows-2022, artifact: redevops-windows-2022, find: "*.msi", previous: "*_x64_en-US.msi"}
