@@ -13,7 +13,7 @@ The desktop app keeps its own version number.
 
 ## From 0.8.5 to 0.8.6
 
-The community application suite, one model and app configuration, workflow templates and the same functions in every desktop build (the v0.8.6 entry in [CHANGELOG.md](../CHANGELOG.md) lists every change). Before you replace the code or the image:
+The community application suite, one model and app configuration, workflow templates, the same functions in every desktop build, and approvals, delegation and external effects bound to what was reviewed (the v0.8.6 entry in [CHANGELOG.md](../CHANGELOG.md) lists every change). Before you replace the code or the image:
 
 **Hosted Projects deployments**
 
@@ -29,6 +29,14 @@ The community application suite, one model and app configuration, workflow templ
 - A Twenty connected in Connections writes for real unless `TWENTY_WRITE_SHADOW_MODE` is `1`, `true` or `yes`. The environment-configured Twenty keeps its shadow default.
 - Where the agent gateway is served, Projects also serves MCP over Streamable HTTP at `/api/agent-gateway/mcp-http` (POST; GET and DELETE are answered too), with the same bearer tokens and grants as `/api/agent-gateway/mcp`. Add it to any proxy or WAF path list that names the gateway routes.
 - Sidekick's model client no longer follows HTTP redirects, because the request carries the endpoint's key. Configure the final address of the model endpoint.
+
+**Approvals, delegation and recovery (hosted and desktop)**
+
+- A requester credential can no longer decide an approval, even when its tenant has no approver credential and in the development profile (it gets 403). Under 0.8.5 a tenant's requester token could approve while `AGENTIC_OS_APPROVER_TOKENS` named no approver for that tenant. Before you upgrade, give each tenant that approves missions an approver credential in `AGENTIC_OS_APPROVER_TOKENS` (or decide with the administrator token), and update any automation that approved with the requester token.
+- A mission or fork approval is now bound to the resolved inputs, tenant, target and attempt. A fork approval that was pending under 0.8.5 has no recorded inputs digest: deciding it after the upgrade invalidates it with "fork approval expired or inputs changed; run the fork to request fresh approval". Decide pending approvals before you upgrade, or run those forks again afterwards.
+- `missions.delegate_goal` callers need explicit downstream scopes: each permission the delegated mission uses must be in the token scopes, the identity provider's grants and `AGENTIC_OS_MISSION_GRANTS_GATEWAY`. A token that carries only `missions.delegate` can no longer create a mission. Gateway idempotency fingerprints now bind the client, token scopes, effective grants, capabilities and authority origin, and a retry rechecks downstream access before it returns a cached mission.
+- A dispatch whose outcome is unknown stays parked until it is reconciled with an independent read-back; neither a restart nor a released reservation retries it. In the development profile without an authority guard, replay of such a dispatch now parks it too. Check the parked missions after the first start and reconcile them.
+- Shared gateway approvals and idempotency (`InboxApprovalStore(db_path=...)`, `SqliteIdempotencyStore(path)`) are opt-in for a trusted host and need a private directory shared by every worker of one deployment ([NR14_IDEMPOTENCY.md](NR14_IDEMPOTENCY.md)). Without them the gateway keeps its in-process stores, as before.
 
 **Model settings (hosted and desktop)**
 
@@ -48,6 +56,8 @@ The community application suite, one model and app configuration, workflow templ
 - To connect the suite, open Apps > Import suite connections and choose the suite's `connection-manifest.json` and its `keys.env`. The launcher does not run `./suite.sh`; it shows the command and each service's status.
 - Only one copy of the launcher runs. A second copy shows the first one's window and exits.
 - The person's choice in Settings › Models overrides `REDEVOPS_LLM_*` from the environment for the governed apps (an operator's `REDEVOPS_LLM_SETTINGS_FILE` still comes first). A choice that cannot be used now (its key cannot be read, it needs consent again) means no model, with the reason; the environment's endpoint is not used in its place.
+- Desktop builds embed Projects UI v0.5.13. Without `AGENTIC_OS_APPROVAL_SECRET`, the installed app derives its local approval secret from the credential store's key, so business keys written by workflow runs stay recognised only while that store's key is unchanged.
+- "Stop tracking the copies not removed" (Apps, the suite's `model.env`) now drops only the paths it listed. A script that called `DELETE /api/installation-config/suite-env?drop_pending=true` must pass the paths as `?drop_path=<path>` (repeated) instead; `drop_pending` alone is refused with `drop_paths_required`.
 - The desktop app keeps the installation configuration's links in `linked-services.json` in its state folder. Back it up with the app's other data.
 
 **The community suite (`deploy/apps`)**
@@ -64,7 +74,7 @@ The community application suite, one model and app configuration, workflow templ
 - `oci-release.yml` and the new `oci-suite-release.yml` stop before pushing unless GHCR answers 404 for both tags (`X.Y.Z` and `X.Y.Z-<commit12>`). For a package's first publish, GHCR must answer 404 to the job's token; a 401 or 403 stops the run. `oci-suite-release.yml` then requires that a client with no credential can pull the pushed digest: make the six packages public before you pin their digests.
 - A desktop candidate needs the integrated-journey gates in `packaging/acceptance/required_gates.json` ([RELEASING.md](RELEASING.md)). The macOS and Windows signing procedures at this tag sign and verify `rails-mcp`.
 
-Nothing in the logs or ledgers is migrated. The installation configuration (`linked-services.json`), the workflow runs (`workflow-runs.sqlite`) and the people mapping are new, so no earlier record needs converting.
+Nothing in the logs or ledgers is migrated: mission events written by 0.8.5 are read as they are, and the new checks apply to what they record (see the pending fork approvals above). The installation configuration (`linked-services.json`), the workflow runs (`workflow-runs.sqlite`) and the people mapping are new, so no earlier record needs converting.
 
 ## From 0.8.4 to 0.8.5
 
