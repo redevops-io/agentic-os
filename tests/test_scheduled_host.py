@@ -37,8 +37,8 @@ def test_host(tmp_path, monkeypatch):
     assert c.post("/scheduled/tick", headers={"Authorization": "Bearer tenant-test"}).status_code == 403
     path = "/scheduled/whatsapp"
 
-    def callback(sender="1", phone="phone", suffix=b"", headers=auth):
-        msg = {"context": {"id": "out"}, "from": sender, "type": "text", "text": {"body": "reply"}}
+    def callback(sender="1", phone="phone", suffix=b"", headers=auth, kind="text"):
+        msg = {"context": {"id": "out"}, "from": sender, "type": kind, "text": {"body": "reply"}}
         value = {"metadata": {"phone_number_id": phone}, "messages": [msg]}
         change = {"field": "messages", "value": value}
         raw = json.dumps({"object": "whatsapp_business_account", "entry": [{"changes": [change]}]}).encode()
@@ -49,8 +49,20 @@ def test_host(tmp_path, monkeypatch):
     assert callback(suffix=b" ").status_code == 403
     assert callback(phone="foreign").status_code == 403
     assert callback(sender="other").json() == {"stopped": 0}
+    assert callback(kind="audio").json() == {"stopped": 0}
     assert callback().json() == {"stopped": 1}
     assert callback().json() == {"stopped": 0}
+    queue.register(b"also")
+    # A different worker claims the first eligible action after the due snapshot.
+    original = WaitQueue.due
+
+    def race(self, tenant):
+        due = original(self, tenant)
+        if due:
+            assert queue.claim(tenant, due[0])
+        return due
+
+    monkeypatch.setattr(WaitQueue, "due", race)
     assert client().post("/scheduled/tick", headers=auth).json() == {"attempts": 1}
     assert c.post("/scheduled/tick", headers=auth).json() == {"attempts": 0}
     assert sent == ["send"]

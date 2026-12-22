@@ -4,7 +4,7 @@ An internal scheduler ticks with an admin token. A trusted ingress forwards
 the original Meta bytes and signature over an authenticated internal hop.
 Never supply control tokens to a provider. The host maps immutable outbound
 message IDs and expected senders to unique, never-recycled business actions
-for which any direct reply stops the scheduled reminder. No NLP or payload
+for which any direct text reply stops the scheduled reminder. No NLP or payload
 field may choose a recipient, shorten a deadline or authorize a send.
 """
 
@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
 from .api_gate import GATE, admin_only, caller_of
-from .followup import FollowUps
+from .followup import ClaimDenied, FollowUps
 
 
 class ScheduledHost:
@@ -38,7 +38,11 @@ class ScheduledHost:
             if (contact.tenant, contact.action) != (self.tenant, action):
                 raise ValueError("unexpected follow-up scope")
             # Claim verifies the current proof again and survives send failures.
-            self.dispatch.dispatch(contact)
+            try:
+                self.dispatch.dispatch(contact)
+            except ClaimDenied:
+                # Another worker won or a revised wait superseded this snapshot.
+                continue
             attempts += 1
         return {"attempts": attempts}
 
