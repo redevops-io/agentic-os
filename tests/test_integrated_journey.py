@@ -1441,3 +1441,47 @@ def test_saved_key_requires_a_successful_answer_from_the_probe(tmp_path, change,
 def test_model_relay_requires_a_loopback_origin(tmp_path, origin):
     with pytest.raises(ValueError):
         model_server.RecordingFront(origin, "test", "real", tmp_path / "calls")
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("ok", {"matched": 1}), ("missing", {"missing": 1}),
+    ("duplicate", {"duplicate": 1, "additional_bills": 1}),
+    ("wrong_customer", {"identity_review": 1}), ("wrong_ref", {"identity_review": 1}),
+    ("wrong_company", {"identity_review": 1}), ("currency", {"amount_review": 1}),
+    ("amount", {"amount_review": 1}), ("draft", {"status_review": 1}),
+    ("paid", {"collection_review": 1}), ("partial", None),
+])
+def test_lago_vs_erp_billing(case, expected):
+    billing = _load("billing_review")
+    sample = {"accounts": [{"name": "Sample", "key": "a", "invoices": [
+        {"ref": "R", "lago": True, "lines": [{"qty": 2, "rate": 10}]}]}]}
+    tenants = {"erpnext": {"sales_invoice_ids": {"R": "S"}, "company": "Co", "customers": {"a": "C"}},
+               "lago": {"customer_external_ids": {"a": "AC"}, "invoice_ids": {"R": "I"}}}
+    row = {"lago_id": "I", "metadata": [{"key": "suite_ref", "value": "R"}]}
+
+    class Site:
+        def ok(self, path, params=None):
+            if path == "/api/v1/invoices":
+                assert params["external_customer_id"] == "AC"
+                rows = [] if case == "missing" else [row]
+                if case == "duplicate":
+                    rows.append(dict(row, lago_id="J"))
+                return {"invoices": rows, "meta": {"total_count": len(rows) + int(case == "partial")}}
+            if path == "/api/v1/invoices/I":
+                return {"invoice": {**row, "customer": {"external_id": "B" if case == "wrong_customer" else "AC"},
+                                    "metadata": [] if case == "wrong_ref" else row["metadata"],
+                                    "status": "draft" if case == "draft" else "finalized",
+                                    "currency": "EUR" if case == "currency" else "USD",
+                                    "total_amount_cents": 2001 if case == "amount" else 2000,
+                                    "payment_status": "succeeded" if case == "paid" else "pending"}}
+            assert path == "/api/resource/Sales%20Invoice/S"
+            return {"data": {"name": "S", "company": "B" if case == "wrong_company" else "Co",
+                             "customer": "C", "docstatus": 1, "remarks": "R Sample", "currency": "USD",
+                             "grand_total": 20, "outstanding_amount": 20}}
+
+    clients = {"erpnext": Site(), "lago": Site()}
+    if expected is None:
+        with pytest.raises(ValueError, match="incomplete"):
+            billing.review_billing(clients, tenants, sample)
+    else:
+        assert billing.review_billing(clients, tenants, sample) == expected

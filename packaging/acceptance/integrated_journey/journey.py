@@ -56,6 +56,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import billing_review  # noqa: E402
 import cores  # noqa: E402
 import mcp_stdio  # noqa: E402
 import model_server  # noqa: E402
@@ -325,7 +326,15 @@ class Journey:
             bad.append("the synthetic tenant lacks what the templates act on: " + ", ".join(sorted(set(missing))))
         if bad:
             raise StepFailed("; ".join(bad), {"answered": seen})
-        return f"5 cores answered with their credentials; tenant {seeds.get('tenant') or m.get('tenant', {}).get('name', '?')}", {"answered": seen}
+        evidence = {"answered": seen}
+        if m.get("schema") == "converted from aos.suite-manifest/v1":
+            if not m.get("billing_sample"):
+                raise StepFailed("missing billing sample", evidence)
+            review = billing_review.review_billing(cs, *m["billing_sample"])
+            evidence["billing"] = review
+            if set(review) != {"matched"}:
+                raise StepFailed("Lago and ERPNext require billing review", evidence)
+        return f"5 cores answered with their credentials; tenant {seeds.get('tenant') or m.get('tenant', {}).get('name', '?')}", evidence
 
     def s_model_server(self):
         kind, path = pick_model(self.a)
