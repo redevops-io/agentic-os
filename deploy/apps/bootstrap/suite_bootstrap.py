@@ -442,12 +442,19 @@ def seed_erpnext(out: dict) -> None:
 
     group = find("Customer Group", [["is_group", "=", 0]]) or default("Customer Group", "All Customer Groups")
     territory = find("Territory", [["is_group", "=", 0]]) or default("Territory", "All Territories")
+    # A demo replacement supplier. Selecting it remains a workflow-scoped user decision.
+    supplier_name = "Summit Demo Supply"
+    supplier = find("Supplier", [["supplier_name", "=", supplier_name]])
+    if not supplier:
+        supplier_group = find("Supplier Group", [["is_group", "=", 0]]) or default("Supplier Group", "All Supplier Groups")
+        supplier = insert({"doctype": "Supplier", "supplier_name": supplier_name, "supplier_group": supplier_group,
+                           "supplier_type": "Company"})["name"]
     item_group = find("Item Group", [["is_group", "=", 0]]) or default("Item Group", "All Item Groups")
     for item in DATASET["items"]:
         if not find("Item", [["item_code", "=", item["code"]]]):
             insert({"doctype": "Item", "item_code": item["code"], "item_name": item["name"], "item_group": item_group, "stock_uom": "Nos",
                     "is_stock_item": 0, "standard_rate": item["rate"], "description": item["name"]})
-    ids = {"company": company, "site": "frontend", "customers": {}, "sales_invoice_ids": {}, "sales_order_ids": {}, "payment_entry_ids": {}, "lead_ids": {}}
+    ids = {"company": company, "site": "frontend", "replacement_supplier": supplier, "customers": {}, "sales_invoice_ids": {}, "sales_order_ids": {}, "payment_entry_ids": {}, "lead_ids": {}}
     t = today()
     for acct in DATASET["accounts"]:
         if acct.get("lead_only"):

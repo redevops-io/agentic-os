@@ -608,6 +608,10 @@ class Journey:
                 f"as team-only ({TEAM_ONLY_STATUS} {TEAM_ONLY_CODE}: {TEAM_ONLY_TITLE})"), ev
 
     def s_tpl_launch(self, tpl):
+        if tpl["id"] == "support-escalation":
+            supplier = self.ctx["manifest"]["seed"]["erpnext"].get("replacement_supplier")
+            if supplier:
+                self.ctx["ui"].choose_replacement_supplier(supplier)
         before = self._snap(tpl)
         errs = {k: v for k, v in before.items() if not isinstance(v, int)}
         if errs:

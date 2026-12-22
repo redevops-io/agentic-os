@@ -47,7 +47,11 @@ def _managed() -> str:
     variable). Never generates, never raises."""
     try:
         from agentic_os.secrets.bootstrap import managed_secret  # noqa: PLC0415
-        return managed_secret(ENV_SECRET)
+        configured = managed_secret(ENV_SECRET)
+        if configured:
+            return configured
+        from agentic_os.desktop_credentials import CREDENTIALS
+        return CREDENTIALS.local_approval_secret()
     except Exception:  # noqa: BLE001
         return os.environ.get(ENV_SECRET, "")
 
