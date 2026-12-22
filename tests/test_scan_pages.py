@@ -15,8 +15,6 @@ from agentic_os.knowledge.extract import extract_text
 from agentic_os.knowledge.fts_store import FtsStore
 from tests._knowledge_fixtures import make_pdf
 
-pytest.importorskip("pypdf")
-
 
 @dataclass
 class _Conv:
