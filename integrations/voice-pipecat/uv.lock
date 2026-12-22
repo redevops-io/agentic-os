@@ -10,7 +10,7 @@ resolution-markers = [
 
 [[package]]
 name = "agentic-os"
-version = "0.8.6.dev0"
+version = "0.8.6"
 source = { editable = "../../" }
 dependencies = [
     { name = "cryptography" },
