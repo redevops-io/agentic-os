@@ -3,9 +3,17 @@
 <plist version="1.0">
 <dict>
 	<!-- Merged into the bundle's Info.plist by tauri-cli (it looks for Info.plist next to tauri.conf.json).
-	     Pure metadata: nothing reads it at run time. packaging/identity.json is the source of truth and
+	     The release line is pure metadata: nothing reads it at run time. packaging/identity.json is the source of truth and
 	     tests/test_r0prime_identity.py keeps the two equal. -->
 	<key>RedevopsReleaseLine</key>
 	<string>r0-prime</string>
+
+	<!-- macOS 15 and later ask the person before an app reaches devices on the local network, and show this sentence. The app
+	     (its sidecar, a child of this bundle) talks to a model server or an app the person authorized at a private network address
+	     or a .local name; without a usage description macOS may refuse those connections without asking (DMG audit, Local Network).
+	     127.0.0.1 is not the local network and needs nothing. The Mac App Store build replaces this value with its own
+	     (packaging/stores/macos-mas/Info.plist.additions.plist). -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>The app connects to the model servers and apps you choose on your local network.</string>
 </dict>
 </plist>
