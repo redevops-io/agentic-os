@@ -1159,6 +1159,28 @@ def test_the_mas_flavour_shows_no_docker_controls_and_never_calls_a_docker_comma
     ctx.close()
 
 
+def test_the_mas_flavour_does_not_offer_the_agent_runtime_device_report_and_the_desktop_build_still_does(browser, served):
+    # "Check this device" runs `redevops-sidecar bootstrap`: the agent runtime's containment verdicts (always BLOCKED on macOS,
+    # shown as "Error:") and a model line read only from environment variables; no hardware or model discovery (that is the Model
+    # view's "Look for a model server"). The Store build must not show it; the desktop builds keep it (launcher-window gates).
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas"))
+    _wait(page, "() => document.title === 'rAIls Apps'")
+    assert page.locator("#check").count() == 0
+    assert page.locator("#out").inner_text() == "Click \u201cStart & open\u201d to begin."
+    main = page.locator("#view-main").inner_text()
+    assert "Check this device" not in main and "Start & open" in main
+    assert "device_report" not in _calls(page)
+    assert page.locator("#model-detect").count() == 1              # model-server discovery stays, in the Model view
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+    ctx, page, problems, _ = _open(browser, served, _stub())
+    _wait(page, "() => !document.getElementById('open-apps').hidden")
+    assert page.locator("#check").count() == 1 and page.locator("#check").is_visible()
+    assert "Check this device" in page.locator("#out").inner_text()
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
 def test_the_mas_flavour_shows_the_store_name_and_no_candidate_or_docker_wording(browser, served):
     ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas"))
     _wait(page, "() => document.title === 'rAIls Apps'")

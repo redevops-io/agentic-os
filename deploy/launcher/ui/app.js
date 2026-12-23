@@ -102,6 +102,13 @@
     $("tagline").textContent = "Your apps as one governed system, on your Mac.";
     $("release-line").remove();
     $("about-private-note").textContent = "Licence, warranty and source-code information for this version.";
+    // "Check this device" runs the server's agent-runtime readiness report (`redevops-sidecar bootstrap`): containment and
+    // execution-class verdicts for running host processes and containers, which this build never does, plus a model line read
+    // only from environment variables. It does no hardware or model discovery (that is Settings > Models, "Look for a model
+    // server"), and in the Store build it would show a blocked-by-design verdict as an error and a model line that ignores the
+    // model chosen here. The Store build does not offer it.
+    $("check").remove();
+    if (out.textContent.startsWith("Click")) out.textContent = "Click \u201cStart & open\u201d to begin.";   // the initial hint only
   };
   // The Store build's own identifier, version and build number (its Info.plist, read by the launcher): About / Legal shows them
   // instead of the shared record's default-build values. Empty until known, and in every other build.
