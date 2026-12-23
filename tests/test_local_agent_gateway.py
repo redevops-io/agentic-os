@@ -88,7 +88,9 @@ def test_a_revoked_agent_is_nobody_and_an_unreadable_store_admits_nobody(tmp_pat
 def test_discovery_never_returns_an_address_for_a_process_that_is_gone(tmp_path):
     assert discover_gateway(tmp_path)["running"] is False
     publish_gateway(tmp_path, port=8787, version="t")
-    assert discover_gateway(tmp_path) == {"running": True, "url": "http://127.0.0.1:8787", "pid": os.getpid(), "version": "t"}
+    found = discover_gateway(tmp_path)
+    assert isinstance(found.pop("started_at"), float)          # when this run of the app started: the Agents screen's "since"
+    assert found == {"running": True, "url": "http://127.0.0.1:8787", "pid": os.getpid(), "version": "t"}
     dead = subprocess.Popen([sys.executable, "-c", "pass"])
     dead.wait()
     publish_gateway(tmp_path, port=8787, pid=dead.pid)

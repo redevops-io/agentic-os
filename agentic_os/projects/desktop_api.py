@@ -136,7 +136,9 @@ def mount(app: Any, *, center: Optional[ApprovalCenter], pending: Optional[Any] 
             require_local_person(request)
             from agentic_os import local_agents as L  # noqa: PLC0415
             store = agents
-            return {"agents": store.listing(), "clients": list(CLIENTS), "default_days": L.DEFAULT_DAYS,
+            # each agent's health comes from evidence (a request with its token since this run of the app started, its token file, and
+            # whether the settings its client was given still lead here), never from its record alone (release audit SNAP-M1)
+            return {"agents": L.agents_listing(store, since=L.PROCESS_STARTED_AT), "clients": list(CLIENTS), "default_days": L.DEFAULT_DAYS,
                     "max_days": L.MAX_DAYS, "gateway": L.discover_gateway(store.dir),
                     "grantable": [{"grant": g, "meaning": text, "changes": g in L.WRITING} for g, text in grantable().items()]}
 
@@ -178,6 +180,20 @@ def mount(app: Any, *, center: Optional[ApprovalCenter], pending: Optional[Any] 
                 authority.forget_agent(agent_id, "agent_revoked")
             return {"revoked": True, "id": agent_id}
         changing("POST /api/local-agents/{agent_id}/revoke", "desktop.revoke_agent")
+
+        @app.post("/api/local-agents/{agent_id}/reconnect")
+        def _reconnect(agent_id: str, request: Request) -> Dict[str, Any]:
+            """An agent whose token file is gone gets a new token in the same file; it keeps its name, grants and authority. The token is
+            not returned: the settings name the file."""
+            require_local_person(request)
+            from agentic_os import local_agents as L  # noqa: PLC0415
+            if not any(r.id == agent_id and r.active for r in agents.list()):
+                raise HTTPException(404, {"error": "not_found", "detail": "no connected agent with this id"})
+            try:
+                return L.reconnect_agent(agent_id)
+            except L.LocalAgentError as e:
+                raise HTTPException(409, {"error": "not_reconnected", "detail": str(e)}) from None
+        changing("POST /api/local-agents/{agent_id}/reconnect", "desktop.reconnect_agent")
 
         # Which of the person's registered sources a connected agent may read: the person's explicit, per-agent, per-session choice. None by default.
         # The authorization lives on the registration (agentic_os/desktop_sources.py), so it ends with it; nothing here persists it.
