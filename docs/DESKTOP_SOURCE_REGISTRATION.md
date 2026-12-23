@@ -78,7 +78,9 @@ registered with 0 files and called healthy. Now (`agentic_os/folder_access.py`):
   Acceptance: `packaging/acceptance/user_context_acceptance.py` KN-6 registers a mode-000 folder on every POSIX runner, and on a real Mac
   a folder privacy protection refuses (`AOS_ACCEPT_TCC_FOLDER`).
 * **At the scan**, a folder or file inside that the process is refused is counted (`stats.unreadable`) and the source is `degraded`; a root it
-  cannot list is `error`. Never `healthy`.
+  cannot list is `error`. Never `healthy`. The refused parts are reported to the contract facts as not read (`unreadable`, "it could not be
+  opened"), as any document that was not read is: the answer names them, quotes the folders read in full, and withholds the figures they
+  could amend (Windows audit W-1: before, a folder the account was denied made every answer "changed twice … ask again").
 * **At every read** (the listing, the overview, Sidekick, the gateway, connected agents), each registered folder is verified again. One the
   process can no longer read (the portal permission removed, `snap disconnect`, permissions changed, the drive taken out) is listed with
   `health.state` `error` and `access: {"state": "denied", "reason", "message", "remedy"}`; it is not searched and is left out of the
