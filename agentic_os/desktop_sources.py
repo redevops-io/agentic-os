@@ -806,6 +806,10 @@ class DesktopSourceAuthority:
                 grant = self._grants.covering(d.real) or ""          # a folder the user granted in the launcher is a pick of its own
                 if not grant:
                     d = sfp.FolderDecision(False, "not_proposed", d.normalised, d.real)
+            if d.ok and not grant and self._grants.active:
+                # a proposed folder is readable in the App Sandbox only through the launcher's grant that covers it: it is recorded too, so
+                # withdrawing that grant ends this registration and what was indexed from it (_grants_changed), however the folder was added
+                grant = self._grants.covering(d.real) or ""
             if not d.ok:
                 if d.code == "not_proposed" and not self._alive(sess):      # the proposals went with a session that ended while this request ran: that is a 401
                     raise _session_required()

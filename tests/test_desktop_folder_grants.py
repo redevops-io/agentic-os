@@ -250,6 +250,21 @@ def test_withdrawing_a_grant_ends_the_registrations_it_admitted_and_records_why(
     assert r.status_code == 403 and r.json()["detail"]["code"] == "not_proposed"
 
 
+def test_withdrawing_a_grant_also_ends_a_folder_added_through_the_browser_form_inside_it(gw):
+    """Store build 4 functional tests (NEW-D3): a folder proposed and confirmed in the browser's Local files form, inside a granted folder,
+    was readable only through that grant, but recorded none; withdrawing the grant left it registered and searchable by agents."""
+    d = gw.folder("contracts", files=("a.md",))
+    inner = d / "2026"
+    inner.mkdir()
+    (inner / "memo.md").write_text("the memo")
+    gw.grants.replace([str(d)])
+    assert gw.pick(inner).status_code == 200                                     # proposed in the browser, then confirmed
+    assert [x["granted_folder"] for x in gw.audit() if x["action"] == "register"] == [os.path.realpath(d)]
+    gw.grants.replace([])
+    assert gw.mine(inner) == []
+    assert [x["reason"] for x in gw.audit() if x["action"] == "remove"] == ["grant_withdrawn"]
+
+
 def test_in_the_sandbox_a_folder_this_process_cannot_list_is_refused_as_unreadable_before_anything_is_scanned(gw, monkeypatch):
     """The sandbox lets stat() through for a folder that was not granted (or whose grant the launcher no longer holds) but not its
     listing: measured, a record naming a folder the launcher did not hold registered a source that scanned 0 files. Now it is refused."""
