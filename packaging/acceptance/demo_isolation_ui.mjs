@@ -76,6 +76,15 @@ const pageErrors = [];
 const flights = new WeakMap();                           // page -> the API requests it is still waiting for
 const apiPath = (url) => { try { return new URL(url).pathname.startsWith('/api/'); } catch { return false; } };
 ctx.on('response', (r) => { if (apiPath(r.url())) responses += 1; });
+// Sizes this installation measured: Settings > General > Retention lists what the app keeps here with its size on this disk, and a size can be any
+// number, the demo's ones included (run 51226859646: "391 bytes" against the demo's "391 indexed"). Every "bytes" count the app's own settings
+// routes report is recorded; on screen, a size is left out of the judged text only when it is exactly one of these counts written the way the UI
+// writes sizes (bytesWords in Projects UI). Any other number on that screen is still judged.
+const measured = new Set();
+const sizeWords = (n) => { if (n < 1000) return n + ' byte' + (n === 1 ? '' : 's'); const u = ['KB', 'MB', 'GB', 'TB']; let v = n / 1000, i = 0; while (v >= 1000 && i < u.length - 1) { v /= 1000; i += 1; } return (v >= 10 ? Math.round(v) : Math.round(v * 10) / 10) + ' ' + u[i]; };
+const countsOf = (o, out) => { if (Array.isArray(o)) o.forEach((x) => countsOf(x, out)); else if (o && typeof o === 'object') for (const [k, v] of Object.entries(o)) { if (k === 'bytes' && Number.isInteger(v) && v >= 0) out.add(sizeWords(v)); else countsOf(v, out); } };
+ctx.on('response', async (r) => { try { if (/\/api\/desktop\/settings(?:\/clear)?$/.test(new URL(r.url()).pathname) && r.ok()) countsOf(await r.json(), measured); } catch { } });
+const sizesOut = (text) => { let t = text; for (const w of measured) t = t.split(new RegExp('(?<![0-9.])' + esc(w) + '(?![a-z0-9])', 'gi')).join(' '); return t; };
 async function newPage() {
   const page = await ctx.newPage();
   const waiting = new Set(); flights.set(page, waiting);
@@ -153,6 +162,7 @@ async function read(label, page = p, exempt = true) {
   const v = await visible(page, exempt);
   let all = v.text + '\n' + v.aria.join('\n');
   for (const q of typed) all = all.split(new RegExp(esc(q), 'ig')).join(' ');       // the person's own typed question is theirs, not the app's
+  all = sizesOut(all);                                                                // a size this installation measured is its own (see `measured`)
   return { label, chars: v.text.length, chips: [...new Set(v.chips)].slice(0, 20), sentinels: judge(all), wording: ownWords(featureWordsOut(label, all)), exemptCards: v.exempt };
 }
 async function collect(label, page = p) {
