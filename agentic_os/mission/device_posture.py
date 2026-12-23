@@ -395,7 +395,8 @@ def probe_device(runtime_check=None) -> DeviceFacts:
     platform_str = _probe_platform()
     return DeviceFacts(
         platform=platform_str,
-        container_runtime=_probe_container_runtime(runtime_check) if runtime_check is not None else _probe_container_runtime(),
+        # called without an argument when none is given: tests replace this probe with a zero-argument stand-in
+        container_runtime=_probe_container_runtime() if runtime_check is None else _probe_container_runtime(runtime_check),
         secure_credential_store=_probe_secure_credential_store(platform_str),
         gpu=_probe_gpu(),
         tailscale_connected=_probe_tailscale(),
