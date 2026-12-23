@@ -55,6 +55,7 @@ import json
 import os
 import re
 import stat
+import sys
 import threading
 from typing import List, Optional
 
@@ -70,6 +71,32 @@ STORE_WORDS = {
                  "a file that only your user account can read. Anyone who can read your files can read these keys."),
 }
 STORE_KINDS = tuple(STORE_WORDS)
+#: The key file of a strict snap: a keyring may well be running; the snap's confinement does not let it use one (no password-manager-service plug).
+KEY_FILE_SNAP_WORDS = ("Keys you enter are kept encrypted on this computer. This snap is not allowed to use your desktop's keyring, so the key "
+                       "that unlocks them is in a file that only your user account can read. Anyone who can read your files can read these keys.")
+#: Where the key that unlocks the kept keys is, as Settings > Security says it (one sentence per store the launcher may name).
+KEY_PLACE = {
+    "macos-keychain": "The key that unlocks them is in your macOS Keychain, in an item that belongs to this app.",
+    "windows-credential-manager": "The key that unlocks them is in Windows Credential Manager, in an entry that belongs to this app.",
+    "secret-service": "The key that unlocks them is in your desktop's keyring (Secret Service), in an item that belongs to this app.",
+    "key-file": "The key that unlocks them is in a file that only your user account can read: anyone who can read your files can read these keys.",
+}
+KEY_PLACE_UNKNOWN = "The key that unlocks them is kept outside the app's own storage."
+
+
+def snap_confined() -> bool:
+    """Whether this process runs under a strict snap's confinement, asked of the kernel (its AppArmor label ``snap.<name>.<app>``), not read
+    from an environment variable: the launcher starts the sidecar with an allowlisted environment, so SNAP and SNAP_NAME do not reach it."""
+    if not sys.platform.startswith("linux"):
+        return False
+    for path in ("/proc/self/attr/apparmor/current", "/proc/self/attr/current"):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                label = f.read().strip()
+        except OSError:
+            continue
+        return label.startswith("snap.")
+    return False
 KEY_LEN = 32
 #: One record line is small; anything longer is not a key record.
 MAX_LINE = 1024
@@ -328,8 +355,9 @@ class DesktopCredentials:
                 return {"available": False, "store": "", "words": self._words or KEY_MISMATCH, "problem": "key_mismatch"}
             return {"available": False, "store": "", "words": UNAVAILABLE}
         kind = self._kind
-        return {"available": True, "store": kind,
-                "words": STORE_WORDS.get(kind, "Keys you enter are kept encrypted on this computer, with the key that unlocks them outside the app's files.")}
+        words = KEY_FILE_SNAP_WORDS if kind == "key-file" and snap_confined() else STORE_WORDS.get(
+            kind, "Keys you enter are kept encrypted on this computer, with the key that unlocks them outside the app's files.")
+        return {"available": True, "store": kind, "words": words}
 
 
 def _check_value(key: bytes) -> bytes:
@@ -478,5 +506,5 @@ def feed(line: bytes, credentials: Optional[DesktopCredentials] = None) -> bool:
     return True
 
 
-__all__ = ["CREDENTIALS", "CredentialsUnavailable", "DesktopCredentials", "KEY_MISMATCH", "RECORD_KEY", "STORE_FIELD", "STORE_KINDS", "STORE_WORDS", "UNAVAILABLE",
-           "decode_key", "default_root", "feed", "is_record", "parse_record", "parse_store", "store_kind", "valid_name"]
+__all__ = ["CREDENTIALS", "CredentialsUnavailable", "DesktopCredentials", "KEY_FILE_SNAP_WORDS", "KEY_MISMATCH", "KEY_PLACE", "KEY_PLACE_UNKNOWN", "RECORD_KEY", "STORE_FIELD", "STORE_KINDS", "STORE_WORDS", "UNAVAILABLE",
+           "decode_key", "default_root", "feed", "is_record", "parse_record", "parse_store", "snap_confined", "store_kind", "valid_name"]

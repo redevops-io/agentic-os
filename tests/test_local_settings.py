@@ -179,3 +179,35 @@ def test_the_portfolio_dashboard_does_not_contradict_itself_on_an_empty_installa
     notes = {m["id"]: m["note"] for p in d["panels"] for m in p.get("metrics", [])}
     assert "0 of 0" not in notes["healthy"] and notes["healthy"].startswith("No project has reported")
     assert "QA dashboard" not in notes["coverage"] and notes["coverage"] == "No test results have been reported"
+
+
+def test_security_names_the_key_store_that_actually_holds_the_key_on_each_platform(w, monkeypatch):
+    """Settings > Security said "in your macOS Keychain" on every platform (Windows, the Linux deb and AppImage, the snap). It now names the
+    store the launcher reported, and the strict snap's confinement (real-build audit of the 0.1.12 snap, SNAP-M2)."""
+    from agentic_os import desktop_credentials as dc
+    from agentic_os.projects import local_settings
+    monkeypatch.setenv("AGENTIC_OS_DISTRIBUTION", "mas")                           # a build with a key store
+    monkeypatch.setattr(local_settings, "_process_sandboxed", lambda: False)
+    want = {"macos-keychain": "macOS Keychain", "windows-credential-manager": "Windows Credential Manager",
+            "secret-service": "desktop's keyring (Secret Service)", "key-file": "a file that only your user account can read"}
+    for kind, words in want.items():
+        monkeypatch.setattr(dc.CREDENTIALS, "_store", object(), raising=False)
+        monkeypatch.setattr(type(dc.CREDENTIALS), "available", property(lambda self: True))
+        monkeypatch.setattr(dc.CREDENTIALS, "names", lambda: ["model/a"])
+        monkeypatch.setattr(dc.CREDENTIALS, "_kind", kind, raising=False)
+        row = {r["label"]: r for r in settings(w)["security"]["rows"]}["Keys and passwords"]
+        assert words in row["detail"], (kind, row["detail"])
+        others = [v for k, v in want.items() if k != kind and v not in words]
+        assert not any(o in row["detail"] for o in others), (kind, row["detail"])
+        assert row["tone"] == ("warn" if kind == "key-file" else "ok")
+
+
+def test_a_strict_snap_says_it_reads_only_its_own_folder(w, monkeypatch):
+    from agentic_os import desktop_credentials as dc
+    monkeypatch.setattr(dc, "snap_confined", lambda: True)
+    rows = {r["label"]: r for r in settings(w)["security"]["rows"]}
+    assert rows["Access to your files"]["value"] == "Only the snap's own folder"
+    assert "~/snap/railsapps" in rows["Access to your files"]["detail"] and "user account's permissions" not in rows["Access to your files"]["detail"]
+    monkeypatch.setattr(dc, "snap_confined", lambda: False)
+    rows = {r["label"]: r for r in settings(w)["security"]["rows"]}
+    assert rows["Access to your files"]["value"] == "Folders you register"

@@ -461,3 +461,19 @@ def test_local_approval_uses_checked_key_and_respects_configured_secret(tmp_path
     assert approval._managed() == value
     monkeypatch.setattr(bootstrap, "managed_secret", lambda name: "configured")
     assert approval._managed() == "configured"
+
+
+def test_a_strict_snap_says_its_confinement_keeps_it_from_the_keyring_not_that_there_is_none(monkeypatch, tmp_path):
+    """The snap has no password-manager-service plug: a keyring may be running and unlocked, the snap just may not use it (SNAP-m1)."""
+    c = dc.DesktopCredentials(str(tmp_path / "c"))
+    assert c.open(KEY, "key-file")
+    monkeypatch.setattr(dc, "snap_confined", lambda: False)
+    assert "no keyring service" in c.state()["words"]
+    monkeypatch.setattr(dc, "snap_confined", lambda: True)
+    w = c.state()["words"]
+    assert "not allowed to use your desktop's keyring" in w and "no keyring service" not in w and "Anyone who can read your files" in w
+
+
+def test_snap_confinement_is_read_from_the_kernel_label_only_on_linux(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert dc.snap_confined() is False
