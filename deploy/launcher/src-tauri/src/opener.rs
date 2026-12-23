@@ -793,6 +793,57 @@ mod tests {
         }
     }
 
+    /// macOS / Windows default flavour, against the REAL opener and the REAL default browser (the path `main.rs::open_address`
+    /// takes there): a redirect page for a launch-shaped URL with a dummy code, pointing at a throwaway local server, is handed to
+    /// `open` (macOS) / `cmd /C start` (Windows) through `run_opener`. The opener must report success, and the browser must
+    /// arrive at the server without the fragment. It opens a browser tab, so it is ignored; run it by hand:
+    /// `cargo test redirect_open_is_confirmed_by_the_real_opener -- --ignored --nocapture`.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    #[ignore]
+    fn redirect_open_is_confirmed_by_the_real_opener_and_the_browser_arrives() {
+        use std::io::Read;
+        let mut r = [0u8; 16];
+        getrandom::fill(&mut r).unwrap();
+        let code: String = r.iter().map(|b| format!("{b:02x}")).collect();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            l.set_nonblocking(true).unwrap();
+            let end = std::time::Instant::now() + Duration::from_secs(20);
+            let mut first = String::new();
+            while std::time::Instant::now() < end && first.is_empty() {
+                if let Ok((mut c, _)) = l.accept() {
+                    c.set_nonblocking(false).unwrap();
+                    c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                    let mut b = [0u8; 4096];
+                    let n = c.read(&mut b).unwrap_or(0);
+                    first = String::from_utf8_lossy(&b[..n]).lines().next().unwrap_or("").to_string();
+                    let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 31\r\nConnection: close\r\n\r\nlaunch test page: close the tab");
+                } else {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            first
+        });
+        let dir = tmp_dir("real-open");
+        let file = write_redirect(&dir, &format!("http://127.0.0.1:{port}/#lc={code}")).unwrap();
+        let (prog, args) = opener_command(&file);
+        let mut cmd = std::process::Command::new(prog);
+        cmd.args(args);
+        let t0 = std::time::Instant::now();
+        let opened = run_opener(cmd, OPENER_WAIT);
+        let took = t0.elapsed();
+        let first = server.join().unwrap();
+        remove(&file);
+        let _ = std::fs::remove_dir(&dir);
+        eprintln!("opener: {opened:?} after {took:?}; browser request line: {first:?}");
+        assert_eq!(opened, Opened::Confirmed, "the real opener reported success");
+        assert!(took < OPENER_WAIT, "and answered within the wait: {took:?}");
+        assert!(first.starts_with("GET / HTTP/1."), "the browser arrived at the URL: {first:?}");
+        assert!(!first.contains(&code), "the fragment is never sent to the server");
+    }
+
     /// M3 (mas flavour), against the REAL LaunchServices: a launch-shaped URL with a dummy code pointing at a throwaway local
     /// server is handed to `NSWorkspace openURL:` while a poller reads every process's argv. The code must appear in no argv,
     /// and the browser's request must not carry it (the fragment is not sent). It opens a tab in the default browser, so it is

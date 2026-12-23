@@ -415,7 +415,12 @@ fn open_in_browser(file: &std::path::Path) -> opener::Opened {
             cmd.args(args);
             lifecycle::hide_console(&mut cmd);
             if let Ok(child) = opener::spawn_quiet(&mut cmd) {
-                return opener::wait_opener(child, opener::OPENER_WAIT);
+                // Here the "opener" is the browser itself: still running after the wait means it is up with the page (a
+                // fresh Edge stays running), so that counts as confirmed; an exit with an error is still a failure.
+                return match opener::wait_opener(child, opener::OPENER_WAIT) {
+                    opener::Opened::Started => opener::Opened::Confirmed,
+                    other => other,
+                };
             }
         }
     }
