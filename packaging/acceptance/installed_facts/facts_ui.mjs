@@ -291,8 +291,10 @@ const unregister = async (fid) => { const r = await api('POST', '/api/sources/re
 // exactly these folders registered: retrieval and contract families never mix fixtures (they share wording on purpose)
 const use = async (fids) => { for (const f of Object.keys(sourceIds)) if (!fids.includes(f)) { const r = await unregister(f); assert(r.status === 200, `remove ${f}: ${r.status}`); }
   for (const f of fids) if (!sourceIds[f]) await register(f); };
-const authorizeModel = async (url) => { const g = (await api('GET', '/api/model-egress')).json || {}; for (const a of g.authorizations || g.endpoints || []) await api('DELETE', '/api/model-egress/' + a.id);
-  if (!url) return null; const r = await api('POST', '/api/model-egress', { url, categories: ['question', 'knowledge'], model: model.name, note: 'facts acceptance' });
+// anyway: save without the endpoint test (since 0.8.6 a save that fails the test is refused, 422 test_failed, unless save_anyway). Only the
+// deliberately unreachable address of the "model unreachable" row is saved that way; a real endpoint must pass the test.
+const authorizeModel = async (url, { anyway = false } = {}) => { const g = (await api('GET', '/api/model-egress')).json || {}; for (const a of g.authorizations || g.endpoints || []) await api('DELETE', '/api/model-egress/' + a.id);
+  if (!url) return null; const r = await api('POST', '/api/model-egress', { url, categories: ['question', 'knowledge'], model: model.name, note: 'facts acceptance', ...(anyway ? { save_anyway: true } : {}) });
   assert(r.status === 200, 'model authorization: ' + JSON.stringify(r.json).slice(0, 200));
   // the line-choosing prompts come from agentic-os's own answer model (projects_api -> knowledge_model(): the person-authorized model egress
   // endpoint), not from Context Runtime: that path must reach nothing but this proxy, which forwards only to the approved endpoint
@@ -307,7 +309,7 @@ const modelOff = () => authorizeModel(null);
 const NO_PROPOSER = 'release build has no model proposer; confirmation lifecycle covered by library/UI tests with a fake proposer';
 let proposerAbsent = null;
 const probeProposer = async () => { if (proposerAbsent !== null) return proposerAbsent; const f = byId['gen-unread']; await use([f.id]);
-  await authorizeModel('http://127.0.0.1:9'); const facts = factsOf(await ask(f.question)) || []; await modelOff();
+  await authorizeModel('http://127.0.0.1:9', { anyway: true }); const facts = factsOf(await ask(f.question)) || []; await modelOff();
   proposerAbsent = facts.length > 0 && facts.every((x) => reasonsOf(x).includes('model_not_used')); evidence.proposer = proposerAbsent ? 'absent (model_not_used with an endpoint authorized)' : 'present'; return proposerAbsent; };
 const needProposals = async () => { if (MODEL_KIND === 'stub') throw new Unsupported('the stub never answers a reading prompt: run with AA_MODEL=replay (P5 recordings) or live');
   if (await probeProposer()) throw new Unsupported(NO_PROPOSER); };
@@ -480,7 +482,7 @@ try {
 
   // ── R: every incomplete-analysis reason ───────────────────────────────────────────────────────────────────────────────────────
   const reasonRow = async (f, mm, reasons) => {
-    await use([f.id]); if (mm === 'none') await modelOff(); else if (mm === 'unreachable') await authorizeModel('http://127.0.0.1:9'); else { await modelOn(); }
+    await use([f.id]); if (mm === 'none') await modelOff(); else if (mm === 'unreachable') await authorizeModel('http://127.0.0.1:9', { anyway: true }); else { await modelOn(); }
     const r = await ask(f.question); await shot(`reason-${f.id}-${mm}`); needFacts(); if (mm !== 'none') await needProposals();
     const v = view(factsOf(r)); const errs = []; for (const slot of Object.keys(f.slots)) { const got = v[slot]; if (!got) { errs.push(slot + ' missing'); continue; }
       if (got.value) errs.push(`${slot} shows ${got.value}`); for (const rs of reasons) if (!got.reasons.includes(rs)) errs.push(`${slot} lacks ${rs} (has ${got.reasons})`); }

@@ -95,7 +95,8 @@ const healthCase = async (name, extra, finalLabel, { passesThroughChecking = fal
     await check(`health (${name}) :: Deployment health reaches an explicit state within ${LOAD_LIMIT_S} s`, async () => {
       assert(!/^(inspecting live deployment|checking the deployment|loading)/i.test(all), 'still: ' + all.slice(0, 160)); assert(inspection.test(state || all), `expected ${inspection}, shows state '${state}': ${all.slice(0, 220)}`); return state || all.slice(0, 120); });
     await check(`health (${name}) :: nothing on a real installation says simulated, fake or mock`, async () => { const m = (await flat(await p.locator('body').innerText())).match(PRETEND); assert(!m, 'it says: ' + all.slice(Math.max(0, all.search(PRETEND) - 80), all.search(PRETEND) + 120)); return 'none'; });
-    if (name === 'no deployment named') await check('health (no deployment named) :: a deployment nobody named is not called unreachable, and no result is claimed', async () => { assert(!/unreachable|posture is clean|connected/i.test(all.replace(/not connected/gi, '')), all.slice(0, 240)); return 'ok'; });
+    // "No deployment is connected, so nothing is checked here" (Projects UI v0.5.13) says the opposite of a claim, and is not read as one
+    if (name === 'no deployment named') await check('health (no deployment named) :: a deployment nobody named is not called unreachable, and no result is claimed', async () => { assert(!/unreachable|posture is clean|connected/i.test(all.replace(/not connected|no deployment is connected/gi, '')), all.slice(0, 240)); return 'ok'; });
     await shot(p, 'health ' + name);
   } finally { await ctx.close(); await sc.stop(); }
 };

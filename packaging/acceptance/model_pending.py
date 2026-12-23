@@ -146,7 +146,10 @@ def scenario(name: str, sidecar: str, root: str, model_url: str, model_name: str
     app.start()
     try:
         if url:
-            s, authorised = app.person("/api/model-egress", "POST", {"url": url, "categories": ["question", "knowledge"], "model": app.env["SIDEKICK_MODEL_NAME"]})
+            # the unreachable address and the server that cuts every answer off are saved without the endpoint test (since 0.8.6 a failed test
+            # refuses the save unless save_anyway); every other address must pass it
+            s, authorised = app.person("/api/model-egress", "POST", {"url": url, "categories": ["question", "knowledge"], "model": app.env["SIDEKICK_MODEL_NAME"],
+                                                                     **({"save_anyway": True} if name in ("unreachable", "cut") else {})})
             check("the person authorizes the configured model address for questions and documents", s == 200, [s, authorised])
         # a registered document, so that a configured model has passages to be asked about
         docs = os.path.join(app.home, "notes")
