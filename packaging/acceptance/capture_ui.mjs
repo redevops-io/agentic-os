@@ -77,6 +77,7 @@ try {
   assert(await until(async () => (await box().count()) === 1, 30000), 'there is no Quick capture box on a healthy installation: ' + (await body(p)).slice(0, 300));
 
   await check('C0 a healthy installation: the box is there, a reminder is saved and acknowledged, and no line says the notes cannot be read', async () => {
+    const typedOn = new Date(); typedOn.setHours(12, 0, 0, 0); typedOn.setDate(typedOn.getDate() + 1);   // tomorrow's calendar date, as typed
     await box().fill(WORDS); await p.getByRole('button', { name: 'Capture' }).click();
     assert(await until(async () => /Reminder set for/.test(await body(p))), 'the reminder was not acknowledged: ' + (await body(p)).slice(0, 300));
     assert((await p.getByTestId('captures-unavailable').count()) === 0, 'a warning is shown on a healthy installation');
@@ -84,8 +85,8 @@ try {
     assert(Array.isArray(saved) && saved.some((c) => /call John/i.test(c.content)), 'the note is not in the saved list: ' + JSON.stringify(saved).slice(0, 200));
     // the time typed is the time set, on the clock of the browser that typed it (this machine's): tomorrow, 15:30
     const due = (saved.find((c) => /call John/i.test(c.content)).routing || {}).due;
-    const at = new Date((due || 0) * 1000), tomorrow = new Date(Date.now() + 86400000);
-    assert(at.getHours() === 15 && at.getMinutes() === 30 && at.getDate() === tomorrow.getDate(), 'the reminder is not set for tomorrow at 15:30: ' + at.toString());
+    const at = new Date((due || 0) * 1000);
+    assert(at.getHours() === 15 && at.getMinutes() === 30 && at.toDateString() === typedOn.toDateString(), 'the reminder is not set for tomorrow at 15:30: ' + at.toString());
     return 'saved for ' + at.toString();
   });
   await ctx.close();

@@ -110,19 +110,95 @@ def _words(s: str) -> List[str]:
 
 
 # ── deterministic understanding ───────────────────────────────────────────────────────────
-_DAYWORD = rf"(?:today|tonight|tomorrow|next week|{_WEEKDAY_ALT}|{'|'.join(w[:3] for w in _WEEKDAYS)})"
-_AMPM = r"(a\.?\s?m\.?|p\.?\s?m\.?)"
-_CLOCK = re.compile(rf"\b(\d{{1,2}}):(\d{{2}})(?:\s*{_AMPM})?(?![\w:])")             # 15:30, 3:30pm, 3:30 p.m.
-_AT_DOT = re.compile(rf"\bat\s+(\d{{1,2}})\.(\d{{2}})(?:\s*{_AMPM})?(?![\w.])")      # at 3.30 (only after "at": "12.05" may be a date)
-_HOUR_AMPM = re.compile(rf"\b(\d{{1,2}})\s*{_AMPM}(?!\w)")                            # 3pm, 11 am
-_NOON = re.compile(r"\b(?:noon|midday)\b")
-_UNIT_AFTER = r"(?!\s*(?:%|st\b|nd\b|rd\b|th\b|minute|min|hour|hr|day|week|month|year|percent|people|invoice|item|thing|time))"
-_AT_HOUR = re.compile(rf"\bat\s+(\d{{1,2}})(?:\s*o'?clock)?\b(?![:.]?\d){_UNIT_AFTER}")   # at 15, at 9 o'clock
-_DAY_HOUR = re.compile(rf"\b{_DAYWORD}\s+(\d{{1,2}})(?:\s*o'?clock)?(?=\s*(?:$|[,.;!?]|to\b|about\b|that\b))")   # tomorrow 9
-_AT_DIGIT = re.compile(r"\bat\s+\d")
-#: A time was typed and could not be read as one (or is ambiguous): the reminder asks, never a default hour in its place.
+# Every pattern below reads text whose whitespace was collapsed to single spaces (_flat): no pattern can then backtrack over a run of spaces
+# (the review of #1255 measured a capture of "tomorrow 9" + 2000 spaces at 28 s with stacked \s* quantifiers).
+_PART = r"(?:morning|afternoon|evening|night)"
+_DAYABBR = "|".join(w[:3] for w in _WEEKDAYS)
+_DAYWORD = rf"(?:today|tonight(?!')|tomorrow|next week|this {_PART}|{_WEEKDAY_ALT}|{_DAYABBR})"
+_DAY_RX = re.compile(rf"\b{_DAYWORD}\b")
+_REL = re.compile(r"\bin (\d{1,3}) ?(minute|min|hour|hr|day|week)s?\b")
+# which half of the day the words say: "tonight", "this evening", "tomorrow morning", "friday afternoon", "at 7 in the evening", "at 11 at night"
+_PART_OF_DAY = re.compile(rf"\b(?:(tonight)(?!')|(?:this|tomorrow|{_WEEKDAY_ALT}) {_PART.replace('(?:', '(')}|in the (morning|afternoon|evening)|at (night))\b")
+_AMPM = r"(a\.? ?m\.?|p\.? ?m\.?)"
+# what may follow a bare hour for it to be a time: the end, punctuation, a day, a part of the day, or the words that start what the reminder is
+# about. "look at 3 options", "at 5 Main Street", "at 10 Downing Street" are not times.
+_BOUND = rf"(?= ?(?:$|[,.;:!?)]|to\b(?! ?\d)|(?:about|that|and|on|{_DAYWORD}|tomorrow|in the {_PART}|at night)\b))"
+_TIME_FORMS = (
+    ("clock", re.compile(rf"(?<![\d:])\b(\d{{1,2}})(?::|h(?=\d\d))(\d{{2}})(?: ?{_AMPM})?(?![\w:])")),    # 15:30, 3:30pm, 3:30 p.m., 15h30
+    ("dot", re.compile(rf"\b(?:at|by|{_DAYWORD}) (\d{{1,2}})\.(\d{{2}})(?: ?{_AMPM})?(?![\w.])")),   # at 3.30, tomorrow 9.30 (not bare: "12.05" may be a date)
+    ("ampm", re.compile(rf"\b(\d{{1,2}}) ?{_AMPM}(?!\w)")),                                     # 3pm, 11 am
+    ("noon", re.compile(r"\b(?:noon|midday)\b")),
+    ("hour", re.compile(rf"\b(?:at|by|around) (\d{{1,2}})(?![:.h]?\d)(?: ?o'?clock)?{_BOUND}")),             # at 15, at 9 o'clock, at 7 in the evening
+    ("hour", re.compile(rf"\b(?:{_DAYWORD}|tomorrow {_PART}) (\d{{1,2}})(?![:.h]?\d)(?: ?o'?clock)?{_BOUND}")),   # tomorrow 9, monday 10
+    ("hour", re.compile(rf"\b(?:{_DAYWORD}|tomorrow {_PART}),? (?:at|by|around) (\d{{1,2}})(?![:.h]?\d)(?: ?o'?clock)?(?!\w)")),   # friday at 11 with Sam
+)
+_BOUND_RX = re.compile(_BOUND)
+_ANCHOR = re.compile(r"(?:\b(?:at|by|around|before|until)|@) ?$")        # "at 3pm", "by noon": the words say this is when
+# "at" and a number that is none of the forms read ("at 10ish", "at 1500"), or "midnight" (which day's?): asked, never a default hour
+_AT_OTHER = re.compile(rf"\b(?:at|by|around) \d[\w:.']*{_BOUND}|\b(?:at|by|before|until|around) midnight\b"
+                       rf"|\b(?:at|{_DAYWORD}) \d{{1,2}} ?(?:to|-) ?\d{{1,2}}(?:[:.]\d\d)?(?: ?{_AMPM})?{_BOUND}")   # "friday 3 to 4": which?
+_MIDNIGHT = re.compile(r"\bmidnight\b")
+_NUMWORD = r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+# a time written in words ("at five pm", "half past 3", "quarter to 10"): asked, never read and never a default hour
+_WORD_TIME = re.compile(rf"\b(?:at|by|around) {_NUMWORD}(?: ?(?:{_AMPM}|o'?clock))?{_BOUND}|\b(?:half past|quarter (?:past|to)) (?:\d|{_NUMWORD})\b")
+# a range of times ("3-4pm", "10 to 11am", "14:00-15:00", "friday 3 to 4"): which end? asked
+_RANGE = re.compile(rf"(?<![\w:.])(\d{{1,2}}(?:[:.]\d\d)?)(?: ?{_AMPM})? ?(?:-|\u2013|to) ?\d{{1,2}}(?:[:.]\d\d)?(?: ?({_AMPM}))?(?![\w:])")
+# a day this parser does not read ("on the 15th", "Jan 15", "3/15", "in a week", "next month", "the weekend", "every day"): asked when
+_MONTH = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+_OTHER_DAY = re.compile(rf"\b(?:on the \d{{1,2}}(?:st|nd|rd|th)?|\d{{1,2}}(?:st|nd|rd|th)? (?:of )?{_MONTH}|{_MONTH} \d{{1,2}}(?:st|nd|rd|th)?|\d{{1,2}}/\d{{1,2}}"
+                        rf"|in a (?:week|month|fortnight)|next (?:month|year)|(?:the|this|next) weekend|every \w+)\b")
+# a day that is not the reminder's: "prepare for tomorrow's meeting", "buy milk for tomorrow", "plan the trip for next week"
+_SIDE_DAY = re.compile(rf"\b(?:(?:for|before|until|of|by|since) (?:the )?{_DAYWORD}\b|{_DAYWORD}'s?\b)")
+#: A time was typed and could not be read (or is ambiguous): the reminder asks, never a default hour in its place.
 TIME_UNCLEAR = "unclear"
 TIME_QUESTION = "What time should I remind you? I could not read the time you wrote: write it like 15:30, 3:30pm or 3pm."
+
+
+def _flat(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "").lower()).replace("\u2019", "'").strip()        # one space; a typographic apostrophe is "'"
+
+
+def _part_of_day(t: str) -> Optional[str]:
+    """'morning', 'afternoon' or 'evening' when the words say so ("tonight" and "night" are the evening), '?' when they say two."""
+    found = [(m.group(0), p) for m in _PART_OF_DAY.finditer(t) for p in m.groups() if p]
+    if re.search(rf"\b(?:tomorrow|next week|{_WEEKDAY_ALT})\b", t):      # "at 9 tomorrow about the party tonight": tonight is not that day
+        found = [(w, p) for w, p in found if not (w == "tonight" or w.startswith("this "))]
+    parts = {("evening" if p in ("tonight", "night") else p) for _, p in found}
+    return parts.pop() if len(parts) == 1 else "?" if parts else None
+
+
+_DAY_BEFORE = re.compile(rf"\b(?:{_DAYWORD}|tomorrow {_PART}),? $")
+_DAY_AFTER = re.compile(rf"^,? (?:on )?(?:{_DAYWORD}|tomorrow)\b")
+
+
+def _said_when(t: str, s: int, e: int) -> bool:
+    """A time is said to be when: "at"/"by"/"around"/"before"/"until"/"@" stands before it, or a day right next to it ("tomorrow 3pm",
+    "3pm tomorrow", "15h30 tomorrow"). "the 9:45 train tomorrow" and "the meeting moved to 3pm" are not."""
+    return bool(_ANCHOR.search(t[max(0, s - 8):s]) or _DAY_BEFORE.search(t[max(0, s - 24):s]) or _DAY_AFTER.match(t[e:e + 24]))
+
+
+def _mentions(t: str) -> List[tuple]:
+    """Every time of day written in ``t``, in the order of the forms above, overlapping ones once: ``(start, kind, hour text, minute, mark,
+    anchored)``. ``anchored``: "at"/"by"/... or a day stands right before it."""
+    out: List[tuple] = []
+    taken: List[tuple] = []
+    for kind, rx in _TIME_FORMS:
+        for m in rx.finditer(t):
+            s, e = m.span(1) if kind == "hour" else m.span()
+            if any(s < b and a < e for a, b in taken):
+                continue
+            taken.append((s, e))
+            if kind == "noon":
+                out.append((s, kind, "12", 0, "pm", _said_when(t, s, e)))
+            elif kind == "ampm":
+                out.append((s, kind, m.group(1), 0, m.group(2), _said_when(t, s, e)))
+            elif kind == "dot":
+                out.append((s, kind, m.group(1), int(m.group(2)), m.group(3), True))
+            elif kind == "clock":
+                out.append((s, kind, m.group(1), int(m.group(2)), m.group(3), _said_when(t, s, e)))
+            else:
+                out.append((s, kind, m.group(1), 0, None, True))
+    return sorted(out)
 
 
 def _ampm(hour: int, mark: Optional[str]) -> Optional[int]:
@@ -134,78 +210,123 @@ def _ampm(hour: int, mark: Optional[str]) -> Optional[int]:
     return (hour % 12) + (12 if pm else 0)
 
 
-def parse_time_of_day(text: str) -> Any:
-    """The time of day typed in ``text``: ``(hour, minute, bare)``, ``None`` when none was typed, or :data:`TIME_UNCLEAR` when one was typed and
-    cannot be read (25:00, 3:75, 13pm, "at 5th avenue") or is ambiguous (a bare hour from 1 to 6: "at 3" may be 03:00 or 15:00). ``bare``: no am/pm
-    was written, so "tonight" reads the hour in the evening. "at 15:30", "3:30pm", "at 3.30", "at 3pm", "noon", "tomorrow 9", "at 15"."""
-    t = (text or "").lower()
-    m = _CLOCK.search(t) or _AT_DOT.search(t)
-    if m:
-        h, mi = _ampm(int(m.group(1)), m.group(3)), int(m.group(2))
-        if h is None or not 0 <= mi <= 59:
-            return TIME_UNCLEAR
-        if not m.group(3) and len(m.group(1)) == 1 and 1 <= h <= 6:   # "3:30": morning or afternoon? ("03:30" is plain)
-            return (h, mi, True) if re.search(r"\btonight\b", t) else TIME_UNCLEAR
-        return (h, mi, not m.group(3))
-    m = _HOUR_AMPM.search(t)
-    if m:
-        h = _ampm(int(m.group(1)), m.group(2))
-        return (h, 0, False) if h is not None else TIME_UNCLEAR
-    if _NOON.search(t):
-        return (12, 0, False)
-    m = _AT_HOUR.search(t) or _DAY_HOUR.search(t)
-    if m:
-        h = int(m.group(1))
-        if h > 23:
-            return TIME_UNCLEAR
-        if 1 <= h <= 6:
-            return (h, 0, True) if re.search(r"\btonight\b", t) else TIME_UNCLEAR
-        return (h, 0, True)
-    if _AT_DIGIT.search(t) or re.search(r"\bmidnight\b", t):
+def _resolve(digits: str, minute: int, mark: Optional[str], part: Optional[str]) -> Any:
+    """One written time -> ``(hour, minute)`` on a 24-hour clock, or TIME_UNCLEAR. A bare hour from 1 to 6 with nothing saying which half of
+    the day is ambiguous ("at 3"); "this evening at 8" is 20:00; "tonight at 12" and "this morning at 8pm" are asked about."""
+    h = _ampm(int(digits), mark)
+    if h is None or not 0 <= minute <= 59 or part == "?":
         return TIME_UNCLEAR
-    return None
+    if mark:
+        if part == "morning" and h >= 12 or part == "afternoon" and h < 12 or part == "evening" and not 17 <= h <= 23:
+            return TIME_UNCLEAR
+        return (h, minute)
+    padded = len(digits) == 2 and digits[0] == "0"                 # "03:30" is plain
+    if part == "morning":
+        return (h, minute) if h < 12 else TIME_UNCLEAR
+    if part == "afternoon":
+        return (h, minute) if h >= 12 else TIME_UNCLEAR if padded or h > 6 else (h + 12, minute)
+    if part == "evening":
+        return (h, minute) if h >= 17 else TIME_UNCLEAR if padded or not 5 <= h <= 11 else (h + 12, minute)
+    if 1 <= h <= 6 and not padded:
+        return TIME_UNCLEAR
+    return (h, minute)
 
 
-def parse_due(text: str, now: float, tz: Any = None, tz_offset_minutes: Optional[int] = None) -> Optional[float]:
-    """'tuesday', 'tomorrow', 'tonight', 'in 3 days', 'next week', with or without a time of day ('at 15:30', '3pm', 'noon', 'tomorrow 9': see
-    :func:`parse_time_of_day`) -> a timestamp, or None (no day or time given, or a time that cannot be read: the caller asks). A day is the
-    person's own day: the time typed, else 09:00 (17:00 for 'today'/'tonight'), on THEIR wall clock, in ``tz`` (an IANA name or a
-    :class:`agentic_os.local_time.Zone`), else at the fixed ``tz_offset_minutes`` east of UTC, else in this process's local zone
-    (agentic_os.local_time). A time with no day is the next time the clock shows it. 'in N minutes/hours/days' is relative."""
-    t = (text or "").lower()
-    m = re.search(r"\bin\s+(\d{1,3})\s*(minute|min|hour|hr|day|week)s?\b", t)
+def _time_in(t: str, anchored_only: bool) -> Any:
+    """The one time of day ``t`` says: ``(hour, minute)``, None, or TIME_UNCLEAR (unreadable, ambiguous, or two different times)."""
+    for r in _RANGE.finditer(t):           # in the words after a leading phrase, only a range said to be when: "the 2 to 3 pm slot" is not
+        if not anchored_only or _said_when(t, r.start(), r.end()) and (r.group(2) or r.group(3) or ":" in r.group(1) or _BOUND_RX.match(t, r.end())):
+            return TIME_UNCLEAR
+    if _WORD_TIME.search(t):
+        return TIME_UNCLEAR
+    found = [m for m in _mentions(t) if m[5] or not anchored_only]
+    if not found:
+        return TIME_UNCLEAR if _AT_OTHER.search(t) or not anchored_only and _MIDNIGHT.search(t) else None
+    part = _part_of_day(t)
+    read = {_resolve(m[2], m[3], m[4], part) for m in found}
+    return read.pop() if len(read) == 1 else TIME_UNCLEAR
+
+
+def _scopes(t: str, w: str) -> tuple:
+    """Where the day and the time of a reminder are read: ``(days_in, time_in, anchored_only)``. With a leading phrase (``w``: "tomorrow at
+    3pm" in "remind me tomorrow at 3pm to review the 10:30 slides"), its day and its time are THE day and time, and the words after it are what
+    the reminder is about: a time there counts only when said to be when ("remind me tomorrow to call John at 15:30"), never "the 9:45 train";
+    a day there counts only when it is not another day's ("for tomorrow's meeting"). "in 30 minutes" in the leading phrase is the time."""
+    if not w:
+        return t, t, True
+    rel = _REL.search(w)
+    days_in = w if _DAY_RX.search(w) or rel else _SIDE_DAY.sub(" ", t)
+    if rel and rel.group(2) not in ("day", "week") or _time_in(w, False) is not None:
+        return days_in, w, False
+    return days_in, t, True
+
+
+def parse_time_of_day(text: str, when: str = "") -> Any:
+    """The time of day typed: ``(hour, minute)`` on a 24-hour clock, ``None`` when none was typed, or :data:`TIME_UNCLEAR` when one was typed
+    and cannot be read (25:00, 3:75, 13pm, "at 10ish"), is ambiguous (a bare hour from 1 to 6: "at 3" may be 03:00 or 15:00; "tonight at 12"),
+    or two different times were typed. ``when``: the leading phrase of a reminder (see :func:`_scopes`). With no day and no leading phrase, only
+    a time said to be when ("at 3pm", "by noon") is one: "remind me that the meeting moved to 3pm" asks when."""
+    _, scope, anchored_only = _scopes(_flat(text), _flat(when))
+    return _time_in(scope, anchored_only)
+
+
+def resolve_due(text: str, now: float, tz: Any = None, tz_offset_minutes: Optional[int] = None, when: str = "") -> tuple:
+    """:func:`parse_due`, and whether the reason for no due time is a time that was typed and cannot be used: ``(due or None, unclear)``."""
+    days_in, scope, anchored_only = _scopes(_flat(text), _flat(when))
+    tod = _time_in(scope, anchored_only)
+    if tod == TIME_UNCLEAR:
+        return None, True
+    if not (_DAY_RX.search(days_in) or _REL.search(days_in)) and _OTHER_DAY.search(_flat(text)):
+        return None, False                                       # "on the 15th at 3pm": a day not read here: asked when, not today at 15:00
+    m = _REL.search(days_in)
     if m:
         n, unit = int(m.group(1)), m.group(2)
-        return now + n * {"minute": 60, "min": 60, "hour": 3600, "hr": 3600, "day": _DAY, "week": 7 * _DAY}[unit]
-    tod = parse_time_of_day(t)
-    if tod == TIME_UNCLEAR:
-        return None
+        if tod is None:
+            return now + n * {"minute": 60, "min": 60, "hour": 3600, "hr": 3600, "day": _DAY, "week": 7 * _DAY}[unit], False
+        if unit not in ("day", "week"):                           # "in 2 hours at 15:00": which?
+            return None, True
     zone = tz if isinstance(tz, local_time.Zone) else local_time.resolve(tz, tz_offset_minutes)
     today = zone.wall(now)[0]
-    tonight = bool(re.search(r"\btonight\b", t))
+    part = _part_of_day(days_in)
+    by_part = {"morning": 9, "afternoon": 14, "evening": 17}.get(part or "")
 
     def on(days: int, hour: int) -> float:
         if tod is None:
-            return zone.at(today + datetime.timedelta(days=days), hour)
-        h, mi, bare = tod
-        if tonight and h < 12 and bare:                            # "tonight at 8", "tonight 8:30": the evening
-            h += 12
-        return zone.at(today + datetime.timedelta(days=days), h, mi)
-    if re.search(r"\btomorrow\b", t):
-        return on(1, 9)
-    if re.search(r"\b(today|tonight)\b", t):
+            return zone.at(today + datetime.timedelta(days=days), by_part or hour)
+        return zone.at(today + datetime.timedelta(days=days), *tod)
+    if m:
+        return on(n * (7 if m.group(2) == "week" else 1), 9), False
+    if re.search(r"\btomorrow\b", days_in):
+        return on(1, 9), False
+    if re.search(rf"\b(?:today|tonight(?!')|this {_PART})\b", days_in):
         due = on(0, 17)
-        return due if due > now else on(1, 9) if tod is None else on(1, 17)
-    if re.search(r"\bnext week\b", t):
-        return on(7, 9)
+        if due > now:
+            return due, False
+        if tod is None and not re.search(rf"\bthis {_PART}\b", days_in):   # "tonight", typed after 17:00: tomorrow morning, as before
+            return zone.at(today + datetime.timedelta(days=1), 9), False
+        return None, tod is not None                                         # "today at 9", typed at 10: asked, not moved to tomorrow
+    if re.search(r"\bnext week\b", days_in):
+        return on(7, 9), False
     for i, name in enumerate(_WEEKDAYS):
-        if re.search(rf"\b{name}\b", t) or re.search(rf"\b{name[:3]}\b", t):
-            ahead = (i - today.weekday()) % 7 or 7               # strictly in the future
-            return on(ahead, 9)
+        if re.search(rf"\b{name}\b", days_in) or re.search(rf"\b{name[:3]}\b", days_in):
+            ahead = (i - today.weekday()) % 7 or 7               # strictly in the future...
+            if ahead == 7 and tod is not None and zone.at(today, *tod) > now:
+                ahead = 0                                         # ...unless a time today is typed that has not come: "thursday at 15:00" on Thursday
+            return on(ahead, 9), False
     if tod is not None:                                           # a time and no day: the next time the clock shows it
         due = on(0, 9)
-        return due if due > now else on(1, 9)
-    return None
+        return (due if due > now else on(1, 9)), False
+    return None, False
+
+
+def parse_due(text: str, now: float, tz: Any = None, tz_offset_minutes: Optional[int] = None, when: str = "") -> Optional[float]:
+    """'tuesday', 'tomorrow', 'tonight', 'this evening', 'in 3 days', 'next week', with or without a time of day ('at 15:30', '3pm', 'noon',
+    'tomorrow 9', 'at 7 in the evening': see :func:`parse_time_of_day`) -> a timestamp, or None (no day or time given, or a time that cannot be
+    used: the caller asks). A day is the person's own day: the time typed, else 09:00 (17:00 for 'today'/'tonight', or the part of the day
+    named), on THEIR wall clock, in ``tz`` (an IANA name or a :class:`agentic_os.local_time.Zone`), else at the fixed ``tz_offset_minutes`` east
+    of UTC, else in this process's local zone (agentic_os.local_time). A time with no day is the next time the clock shows it; a time today that
+    has passed is asked about. 'in N minutes/hours/days' is relative; 'in N days at 15:00' is that day at 15:00."""
+    return resolve_due(text, now, tz, tz_offset_minutes, when)[0]
 
 
 def _set_in_utc(classification: dict, due: Any) -> bool:
@@ -221,7 +342,7 @@ def _set_in_utc(classification: dict, due: Any) -> bool:
 def classify(text: str, *, now: float, known_entities: Sequence[str] = (), zone: Optional["local_time.Zone"] = None) -> dict:
     """Rule-based intent + entities + due. Returns {intent, confidence, entities, due, topics, reasons, method}; a reminder also carries
     ``tz``, the label of the zone its day and hour were read in (agentic_os.local_time), so that it is shown in that zone again later."""
-    t = (text or "").strip()
+    t = re.sub(r"\s+", " ", text or "").replace("\u2019", "'").strip()        # one space between words: no pattern below can backtrack over a run of spaces
     low = t.lower()
     words = set(_words(low))
     entities = [e for e in known_entities if re.search(rf"\b{re.escape(e.lower())}\b", low)]
@@ -234,15 +355,15 @@ def classify(text: str, *, now: float, known_entities: Sequence[str] = (), zone:
         # the time a reminder is for is not part of its title: "remind me tomorrow to call the bank" is "call the bank", due tomorrow
         # (build-3 audit: the title read "tomorrow to call the bank"). Only a LEADING time phrase followed by to/about/that is taken out,
         # so a title that is nothing but a time, or one where the time is part of the words, stays as typed.
-        clock = r"(?:\d{1,2}(?:[:.]\d{2})?\s*(?:[ap]\.?\s?m\.?)?|noon|midday)"
-        lead = re.match(rf"^(?:(?:on\s+)?(?:tomorrow|today|tonight|next week|in\s+\d{{1,3}}\s*(?:minute|min|hour|hr|day|week)s?|{_WEEKDAY_ALT})"
-                        rf"(?:\s*,?\s*(?:at\s+)?{clock})?|at\s+{clock})"
-                        r"\s*,?\s+(?:to|about|that)\b\s*(.+)$", body, flags=re.I)
+        clock = r"(?:\d{1,2}(?:[:.h]\d{2})?(?: ?[ap]\.? ?m\.?)?(?: ?o'?clock)?|noon|midday|midnight)(?: in the (?:morning|afternoon|evening)| at night)?"
+        day = rf"(?:on )?(?:tomorrow|today|tonight|next week|this {_PART}|in \d{{1,3}} ?(?:minute|min|hour|hr|day|week)s?|{_WEEKDAY_ALT})(?: {_PART})?"
+        # "to 4" after a time is a range ("friday 3 to 4 meeting"), not the start of the title
+        lead = re.match(rf"^({day}(?:,? (?:at )?{clock})?|at {clock}(?:,? {day})?),? (?:to|about|that)\b(?! ?\d) ?(.+)$", body, flags=re.I)
+        when = ""
         if lead:
-            body = lead.group(1).strip()
+            when, body = lead.group(1), lead.group(2).strip()
         zone = zone or local_time.resolve()
-        due = parse_due(low, now, zone)
-        unclear = due is None and parse_time_of_day(low) == TIME_UNCLEAR
+        due, unclear = resolve_due(low, now, zone, when=when)
         out.update(intent="reminder", confidence=0.9 if due else 0.55, due=due, reminder_text=body, tz=zone.label)
         if unclear:
             out["time_unclear"] = True                  # a time was typed and could not be read: asked, never replaced by a default hour
