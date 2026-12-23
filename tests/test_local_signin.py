@@ -463,7 +463,7 @@ def test_a_connection_from_this_account_is_recognised_on_this_system(family, hos
 
 def test_a_real_server_signs_in_a_real_connection_from_this_account(tmp_path):
     """End to end over real sockets: the transaction, the claim (whose connection the service looks up), the verifier."""
-    uvicorn = pytest.importorskip("uvicorn")
+    import uvicorn
     import json
     import urllib.request
     from agentic_os.projects_api import SampleProjectionProvider, mounted_app
