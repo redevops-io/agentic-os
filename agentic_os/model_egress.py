@@ -679,7 +679,10 @@ def probe_chat(url: str, model: str, key: str, *, timeout: float = 20.0) -> Dict
         doc = json.loads(raw.decode("utf-8"))
         msg = ((doc.get("choices") or [None])[0] or {}).get("message") or {}
         content = msg.get("content")
-        answered = (isinstance(content, str) and bool(content.strip())) or bool(msg.get("reasoning_content"))
+        # a reasoning model may still be thinking when the 16 tokens run out: its thinking is its answer so far. Servers name it
+        # "reasoning_content" or, as vLLM does since its reasoning parsers were renamed, "reasoning" (Muse-Glimmer-1.5-30B on vLLM 0.36)
+        answered = (isinstance(content, str) and bool(content.strip())) or any(
+            isinstance(msg.get(k), str) and bool(msg[k].strip()) for k in ("reasoning_content", "reasoning"))
     except (ValueError, UnicodeDecodeError, AttributeError, IndexError, TypeError):
         answered = None
     if answered is None:

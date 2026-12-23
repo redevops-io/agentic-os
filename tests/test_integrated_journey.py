@@ -65,7 +65,7 @@ def test_the_required_platforms_are_registered_with_every_step_of_the_harness():
 
 def test_the_month_end_correction_is_a_team_template_one_desktop_step_and_its_own_required_gate():
     """Owner decision 2026-12-18: template 4 needs a second approver, so it is offered on team deployments only. On a desktop the gate
-    checks that it is shown that way and cannot be run; it is run, approved by a second person and read back on a team deployment."""
+    checks that it is not offered and cannot be run; it is run, approved by a second person and read back on a team deployment."""
     tpls = {t["id"]: t for t in json.loads((IJ / "templates.json").read_text(encoding="utf-8"))["templates"]}
     team = [i for i, t in tpls.items() if t.get("scope") == "team"]
     assert team == ["month-end-payment-correction"] and tpls[team[0]]["approver"] == "second-person"
@@ -1016,37 +1016,30 @@ def test_delta_d4_nothing_after_the_signature_and_no_mode_change(tmp_path):
 
 
 class _TeamOnlyUI:
-    """The UI of a desktop build on which the team-only template has a card without a Run button; the API answers are set per test."""
+    """The UI of an installed desktop build: the Workflows page draws the templates it offers and, since Projects UI v0.5.14 (audit B4-05),
+    no card for the team-only one (``card_shown`` puts one back, which the step must refuse); the API answers are set per test."""
 
-    def __init__(self, preview, launch):
+    def __init__(self, preview, launch, card_shown=False, any_card=True, listed=True):
         self.answers, self.sent = {"preview": preview, "runs": launch}, []
-        ui = self
-
-        class _Runs:
-            def count(self):
-                return 0
+        self.card_shown, self.any_card, self.listed = card_shown, any_card, listed
 
         class _Card:
-            first = None
+            def __init__(self, sel):
+                self.sel, self.first = sel, self
 
             def inner_text(self):
                 return "Needs a second approver \u2014 available on team deployments"
 
-            def get_by_role(self, *a, **k):
-                return _Runs()
-
-        _Card.first = _Card()
-
         class _Page:
             def locator(self, sel):
-                return _Card()
+                return _Card(sel)
 
         self.page = _Page()
-        self._ui = ui
 
     def api(self, method, route, body=None):
         if route == "/api/workflows/templates":
-            return {"status": 200, "json": {"templates": [{"id": "month-end-payment-correction", "availability": "team_only"}]}}
+            rows = [{"id": "payment_correction", "availability": "team_only"}] if self.listed else []    # the kernel id (templates.json kernel_id)
+            return {"status": 200, "json": {"templates": rows}}
         if route.endswith("/preview"):
             return self.answers["preview"]
         if route == "/api/workflows/runs":
@@ -1058,7 +1051,7 @@ class _TeamOnlyUI:
         pass
 
     def _visible(self, loc, ms):
-        return True
+        return self.card_shown if "payment_correction" in loc.sel else self.any_card
 
     def shot(self, name):
         return "screens/team-only.png"
@@ -1092,6 +1085,21 @@ def test_delta_d5_the_team_only_step_needs_the_servers_own_team_only_refusal(tmp
         assert j.run_step(f"{tpl['id']}-team-only", lambda: j.s_tpl_team_only(tpl)) is ok, (name, j.steps[f"{tpl['id']}-team-only"]["detail"])
         if name == "a preview with a plan":
             assert ui.sent and ui.sent[0]["digest"] == "d" * 64, j.steps[f"{tpl['id']}-team-only"]   # a plan's real digest, never a made-up one
+
+
+def test_the_installed_app_must_not_offer_the_team_only_template_and_the_server_must_still_refuse_it(tmp_path):
+    """Projects UI v0.5.14 (audit B4-05): the installed app, one person, shows no card for a template that needs a second approver. The step
+    passes only when the page drew its other templates, the team-only card is absent, the API lists it as team_only and the server
+    refuses its preview and launch for that reason; a card shown, an empty page or a template the API does not list fails."""
+    from agentic_os.workflows import runner as wf_runner
+    tpl = next(t for t in journey.TEMPLATES if t.get("scope") == "team")
+    team_only = _refusal(403, "refused", f"{wf_runner.TEAM_ONLY_TITLE}. {wf_runner.TEAM_ONLY_WHY}")
+    for name, kw, ok in (("absent", {}, True), ("a card shown", {"card_shown": True}, False),
+                         ("an empty page", {"any_card": False}, False), ("not listed", {"listed": False}, False)):
+        j = _journey(tmp_path / name.replace(" ", "-"))
+        j.ctx.update(ui=_TeamOnlyUI(team_only, team_only, **kw), manifest=SEED)
+        j.steps["first-start"]["status"] = "pass"
+        assert j.run_step(f"{tpl['id']}-team-only", lambda: j.s_tpl_team_only(tpl)) is ok, (name, j.steps[f"{tpl['id']}-team-only"]["detail"])
 
 
 def test_delta_d6_the_team_run_qualifies_only_on_the_projects_image_compose_pins(tmp_path):

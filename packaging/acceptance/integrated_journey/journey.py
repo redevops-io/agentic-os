@@ -104,8 +104,8 @@ def step_table() -> List[Dict[str, Any]]:
     for t in TEMPLATES:
         tid = t["id"]
         if t.get("scope") == "team":                      # owner decision 2026-12-18: team deployments only (team_journey.py qualifies it)
-            rows.append({"id": f"{tid}-team-only", "proves": f"{t['title']}: shown as needing a second approver, available on team deployments, "
-                         "and cannot be run here (no Run button; the server refuses its preview and launch as team-only)", "needs": ["first-start"], "template": tid})
+            rows.append({"id": f"{tid}-team-only", "proves": f"{t['title']}: not offered in the installed app, which is one person (no card on its "
+                         "Workflows page), and cannot be run here (the server refuses its preview and launch as team-only)", "needs": ["first-start"], "template": tid})
             continue
         rows += [
             {"id": f"{tid}-launch", "proves": f"{t['title']}: launched from the UI for its seeded record, an approval waits, no effect yet in the real apps", "needs": ["apps-connect"], "template": tid},
@@ -563,8 +563,10 @@ class Journey:
         return r
 
     def s_tpl_team_only(self, tpl):
-        """A desktop is one person: a template that needs a second approver is shown as such and cannot be run (owner decision
-        2026-12-18). The card says so and offers no Run button, and the server refuses its preview and its launch with its own team-only reason."""
+        """A desktop is one person: a template that needs a second approver cannot be run there (owner decision 2026-12-18). The installed
+        app does not offer it at all: no card on its Workflows page (Projects UI v0.5.14, audit B4-05; a hosted deployment keeps the card
+        that says it is for team deployments). The API still lists it as team_only, and the server refuses its preview and its launch with
+        its own team-only reason."""
         ui = self.ctx["ui"]
         kid = tpl.get("kernel_id") or tpl["id"]
         offered = ui.api("GET", "/api/workflows/templates")
@@ -579,20 +581,16 @@ class Journey:
             bad.append(f"the API lists it as {row['availability']!r}, not team_only")
         ui.go("workflows")
         card = ui.page.locator(f"[data-template-id='{kid}']")
-        if ui._visible(card, 4000):
-            text = card.first.inner_text()
-            ev["card"] = text[:400]
-            if not re.search(r"second (person|approver)", text, re.I) or not re.search(r"team", text, re.I):
-                bad.append("its card does not say that it needs a second approver and is available on team deployments")
-            runs = card.first.get_by_role("button", name=re.compile(r"^run( with sample data)?$", re.I))
-            enabled = [i for i in range(runs.count()) if runs.nth(i).is_visible() and not runs.nth(i).is_disabled()]
-            if enabled:
-                bad.append("its card offers a Run button")
-        elif row is not None:
-            bad.append("the template is listed by the API but its card is not on the Workflows page")
+        # the page must have drawn the templates it offers before the card's absence means anything
+        if not ui._visible(ui.page.locator("[data-template-id]"), 15000):
+            bad.append("the Workflows page shows no template card at all, so the absence of this one proves nothing")
+        if ui._visible(card, 2000):
+            ev["card"] = card.first.inner_text()[:400]
+            bad.append("the installed app shows a card for it, where a one-person app does not offer a template that needs a second approver")
         else:
-            ev["card"] = None                                         # not offered at all here is also "cannot be run"; the words are on the card
-            bad.append("the Workflows page has no card for it saying it needs a second approver on team deployments")
+            ev["card"] = None
+        if row is None:
+            bad.append("the API does not list it, so its team-only refusal cannot be what keeps it from running")
         ev["shot"] = ui.shot(f"team only {tpl['id']}")
         subject = str(cores.dig(self.ctx.get("manifest") or {}, tpl["subject"][1:]) or "none") if tpl.get("subject") else "none"
         pv = ui.api("POST", f"/api/workflows/templates/{kid}/preview", {"subject_id": subject})
@@ -619,8 +617,8 @@ class Journey:
             bad.append(f"the API did not refuse the launch as team-only ({ln['status']}: {ev['launch']['said'][:160]})")
         if bad:
             raise StepFailed("; ".join(bad), ev)
-        return ("shown as needing a second approver on team deployments, no Run button, and the server refused the preview and the launch "
-                f"as team-only ({TEAM_ONLY_STATUS} {TEAM_ONLY_CODE}: {TEAM_ONLY_TITLE})"), ev
+        return ("not offered in the installed app (no card on its Workflows page), listed by the API as team_only, and the server refused "
+                f"the preview and the launch as team-only ({TEAM_ONLY_STATUS} {TEAM_ONLY_CODE}: {TEAM_ONLY_TITLE})"), ev
 
     def s_tpl_launch(self, tpl):
         if tpl["id"] == "support-escalation":

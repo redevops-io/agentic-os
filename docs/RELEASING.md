@@ -148,8 +148,8 @@ The journey goes from the installer to cross-app work:
 - the five apps and an MCP agent connected;
 - the three one-person workflow templates run, approved and read back from the real applications, with a refused run and a repeated
   launch that change nothing;
-- the fourth template, the month-end payment correction, shown as needing a second approver and available on team deployments, with
-  no way to run it on the desktop (no Run button, and the server refuses its preview and its launch with its own team-only reason);
+- the fourth template, the month-end payment correction, which needs a second approver: not offered in the installed app (no card on
+  its Workflows page) and no way to run it on the desktop (the server refuses its preview and its launch with its own team-only reason);
 - a restart;
 - the removal.
 
