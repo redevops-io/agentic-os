@@ -101,7 +101,7 @@
     document.querySelector("header h1").textContent = STORE_NAME;
     $("tagline").textContent = "Your apps as one governed system, on your Mac.";
     $("release-line").remove();
-    $("about-private-note").textContent = "This view shows the build's licence information and the state of each legal slot. Nothing in it is a legal statement or clearance.";
+    $("about-private-note").textContent = "Licence, warranty and source-code information for this version.";
   };
   // The Store build's own identifier, version and build number (its Info.plist, read by the launcher): About / Legal shows them
   // instead of the shared record's default-build values. Empty until known, and in every other build.
@@ -707,8 +707,10 @@
       ? where + "Its manifest" + (project ? " (" + project + ")" : "") + " says it was started in " + folder +
         ". There, ./suite.sh up starts it or applies a change, ./suite.sh status shows each service, ./suite.sh down stops it. " +
         "After an up that changes the services, import its connections again."
-      : where + "No suite is imported yet. In the deploy/apps folder of the agentic-os source, ./suite.sh up starts the community suite " +
-        "and prints the folder of its connection manifest; then import its connections below.";
+      : where + "No suite is imported yet. The community suite is a free set of business apps (a CRM, an ERP, a support desk and others) " +
+        "that you run yourself with Docker, on this computer or another one; this app connects to it and does not start it. How to start " +
+        "it is described at github.com/redevops-io/agentic-os, in the folder deploy/apps. Its start command prints the folder of its " +
+        "connection manifest; then import its connections below.";
     $("suite-cmd").textContent = (folder ? "cd " + shellQuote(folder) : "cd deploy/apps") + "\n./suite.sh up\n./suite.sh status";
   };
 
@@ -1067,9 +1069,22 @@
     }
     return "[LEGAL TEXT NOT AVAILABLE IN THIS VIEW]";
   };
+  // The Mac App Store build names each approved text under a plain heading, as the web About page does (agentic_os/about_assets/app.js):
+  // the slot id and its state tag are release-checking aids of the default build, not words for a person reading the Store app's About
+  // (Store build 4 UI audit B4-02). A text that is NOT approved keeps its tag there too, so a missing approval stays visible.
+  const SLOT_LABELS = {
+    "LEGAL.COPYRIGHT_LINE": "Copyright", "LEGAL.LICENCE_STATEMENT": "Licence", "LEGAL.NO_WARRANTY": "Warranty",
+    "LEGAL.CONVEYANCE": "Conveyance", "LEGAL.SECTION13_NOTICE": "Network use", "LEGAL.SOURCE_OFFER": "Source code offer",
+    "DATA.SOURCE_LOCATION": "Source location", "DATA.SOURCE_COMMIT": "Source commit",
+  };
   // The state is a visible text tag (not colour alone) and part of the group's accessible name.
   const slotBlock = (key, slot) => {
     const st = slotState(slot), tag = slotTag(slot);
+    if (isMas && st === "approved-verified" && SLOT_LABELS[key]) {
+      return el("div", { class: "legal-text", role: "group", "aria-label": SLOT_LABELS[key], "data-slot": key },
+        el("h3", { class: "legal-head", text: SLOT_LABELS[key] }),
+        el("span", { class: "slot-text", text: slotText(key, slot) }));
+    }
     return el("div", { class: "slot " + st, role: "group", "aria-label": key + ": " + tag },
       el("span", { class: "slot-id", text: key }),
       el("span", { class: "slot-tag", text: tag }),

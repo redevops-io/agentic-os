@@ -111,7 +111,8 @@ def sentence(pending: Pending, now: Optional[float] = None, zone: Optional[local
 def payload(pending: Pending, now: Optional[float] = None, zone: Optional[local_time.Zone] = None) -> Dict[str, Any]:
     """The same statement as data, for a screen that wants to mark it old: ``state``, whether it is ``authoritative``, the counts, the reason, and when it was read."""
     at = time.time() if now is None else now
-    return {**pending.as_dict(), "read_at": at, "sentence": sentence(pending, at, zone)}
+    # read_at_words: the time label the sentence uses, so a screen's note under it shows the same clock (not a second one in UTC)
+    return {**pending.as_dict(), "read_at": at, "read_at_words": _clock(at, zone), "sentence": sentence(pending, at, zone)}
 
 
 def zone_of(ctx: Optional[Dict[str, Any]]) -> local_time.Zone:
