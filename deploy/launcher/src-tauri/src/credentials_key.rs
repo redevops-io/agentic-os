@@ -312,6 +312,26 @@ impl Cache {
     }
 }
 
+/// errSecMissingEntitlement: a build without a keychain access group asked the data protection keychain.
+pub const SEC_MISSING_ENTITLEMENT: i32 = -34018;
+
+/// The order of a read of the macOS item (pure, so it is tested on every platform). `dp` is the data protection keychain's
+/// answer, `login` asks the login keychain. A found item is used. errSecMissingEntitlement there means a build without the
+/// entitlement: the login keychain holds its item. "Not found" there also leads to the login keychain in a build without
+/// the entitlement (macOS 27 answers a read so, while the add there still gets errSecMissingEntitlement and the item goes to
+/// the login keychain), never in the Store build (`mas`), whose item has always been in the data protection keychain. Any
+/// other status is returned as it is.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub fn keychain_read_order<T>(dp: Result<Option<T>, i32>, login: impl FnOnce() -> Result<Option<T>, i32>, mas: bool) -> Result<Option<T>, i32> {
+    match dp {
+        Ok(Some(v)) => Ok(Some(v)),
+        Ok(None) if !mas => login(),
+        Ok(None) => Ok(None),
+        Err(SEC_MISSING_ENTITLEMENT) => login(),
+        Err(s) => Err(s),
+    }
+}
+
 /// What a Start or an action says when the OS store did not answer in time.
 pub const KEY_TIMEOUT: &str = "The computer's keychain did not answer in time (it may be waiting for you to unlock it), so saved keys \
      cannot be used for now. Answer its prompt, then try again.";
@@ -862,12 +882,16 @@ mod keychain {
     const ERR_ITEM_NOT_FOUND: i32 = -25300;
     const ERR_DUPLICATE_ITEM: i32 = -25299;
     const ERR_INTERACTION_NOT_ALLOWED: i32 = -25308;
-    const ERR_MISSING_ENTITLEMENT: i32 = -34018;
+    const ERR_MISSING_ENTITLEMENT: i32 = super::SEC_MISSING_ENTITLEMENT;
+    const ERR_AUTH_FAILED: i32 = -25293;
+    const ERR_USER_CANCELED: i32 = -128;
 
     fn words(status: i32) -> String {
         match status {
             ERR_INTERACTION_NOT_ALLOWED => "the Keychain is locked".to_string(),
             ERR_MISSING_ENTITLEMENT => "this copy of the app may not use the Keychain".to_string(),
+            ERR_AUTH_FAILED => "the Keychain refused this copy of the app access to the item".to_string(),
+            ERR_USER_CANCELED => "the Keychain prompt was cancelled".to_string(),
             s => format!("Keychain error {s}"),
         }
     }
@@ -875,7 +899,8 @@ mod keychain {
     /// The app's own generic-password item. The data protection keychain (the one Apple recommends; the Store build's
     /// application identifier gives it its own access group) is used first. A build without that entitlement (the
     /// Developer ID build, an ad hoc test build) gets errSecMissingEntitlement there and uses the login keychain instead,
-    /// where the item belongs to this app's code signature.
+    /// where the item belongs to this app's code signature; its reads ask the login keychain whenever the data protection
+    /// keychain has no item (macOS 27 says "not found" there, not errSecMissingEntitlement).
     pub struct KeychainItem {
         service: String,
     }
@@ -942,12 +967,9 @@ mod keychain {
 
     impl KeyItem for KeychainItem {
         fn read(&self) -> Result<Option<Secret>, String> {
-            match copy(&self.service, true) {
-                Ok(v) => Ok(v),
-                Err(ERR_MISSING_ENTITLEMENT) => copy(&self.service, false).map_err(words),
-                Err(s) => Err(words(s)),
-            }
-            .map_err(|w| format!("The credential key could not be read ({w})."))
+            // see keychain_read_order: the build without the entitlement finds its item in the login keychain
+            super::keychain_read_order(copy(&self.service, true), || copy(&self.service, false), cfg!(feature = "mas"))
+                .map_err(|s| format!("The credential key could not be read ({}).", words(s)))
         }
 
         fn create(&self, data: &[u8]) -> Result<bool, String> {
@@ -1723,6 +1745,36 @@ mod tests {
         assert!(take_show_request(&dir));
         assert!(!take_show_request(&dir), "one request shows the window once");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn keychain_read_order_finds_the_items_of_both_builds_and_keeps_the_store_build_to_its_own_keychain() {
+        use std::cell::Cell;
+        let asked = Cell::new(0);
+        let login = |r: Result<Option<u8>, i32>| {
+            let asked = &asked;
+            move || {
+                asked.set(asked.get() + 1);
+                r
+            }
+        };
+        for mas in [false, true] {
+            asked.set(0);
+            assert_eq!(keychain_read_order(Ok(Some(1u8)), login(Ok(Some(2))), mas), Ok(Some(1)), "found: used");
+            assert_eq!(asked.get(), 0, "a found item never leads to the login keychain");
+            assert_eq!(keychain_read_order(Err(SEC_MISSING_ENTITLEMENT), login(Ok(Some(2))), mas), Ok(Some(2)));
+            assert_eq!(asked.get(), 1, "errSecMissingEntitlement: the login keychain, in both flavours");
+            assert_eq!(keychain_read_order(Err(-25308), login(Ok(Some(2))), mas), Err(-25308), "a locked keychain is reported");
+            assert_eq!(asked.get(), 1, "any other status is returned, not swallowed");
+        }
+        asked.set(0);
+        assert_eq!(keychain_read_order(Ok(None), login(Ok(Some(2))), false), Ok(Some(2)), "macOS 27: not found, then the login keychain");
+        assert_eq!(keychain_read_order(Ok(None), login(Ok(None)), false), Ok(None), "no item anywhere: a new key may be made");
+        assert_eq!(keychain_read_order(Ok(None), login(Err(-25293)), false), Err(-25293), "the login keychain's refusal is reported");
+        assert_eq!(asked.get(), 3);
+        asked.set(0);
+        assert_eq!(keychain_read_order(Ok(None), login(Ok(Some(2))), true), Ok(None), "the Store build stays in its own keychain");
+        assert_eq!(asked.get(), 0, "the Store build never asks the login keychain");
     }
 
     /// The real Keychain, with a SCRATCH item only (never one of the app's): run by hand with
