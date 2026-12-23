@@ -94,7 +94,8 @@ class ContextService:
 
 
 def _err(e: ContextError) -> HTTPException:
-    status = 409 if e.code in ("stale", "store_unavailable", "credentials_unavailable") else 422
+    # key_not_kept: the key could not be written now (a scan held the file, a full disk): a passing condition, said and retried, not the input
+    status = 503 if e.code == "key_not_kept" else 409 if e.code in ("stale", "store_unavailable", "credentials_unavailable", "store_busy") else 422
     return HTTPException(status, {"error": e.code, "detail": e.message})
 
 
@@ -342,7 +343,15 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
     def _egress_authorize(request: Request, body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         who = require_local_person(request).principal
         checked = None
+        moved = ""
         try:
+            if isinstance(body.get("key_from_env"), str) and body["key_from_env"]:
+                # an address configured through the environment (an upgrade from 0.1.11): its key is moved into the credential store here,
+                # read where it already is, so that it never passes through the page (Windows audit W-4)
+                if body.get("key") or body.get("key_env") or body.get("keep_key"):
+                    raise ContextError("bad_key", "Give one key: typed, kept, named, or moved from the environment.")
+                body = {**body, "key": egress.key_from_environment(body.get("url"), body["key_from_env"])}
+                moved = str(body["key_from_env"])
             if body.get("save_anyway") is not True:
                 # Save tests first (GET /v1/models, then one short chat request to the named model): a failing endpoint is kept only when the
                 # person chooses "save anyway" (422 test_failed with the result otherwise)
@@ -357,7 +366,11 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
                                  roles=body.get("roles") if isinstance(body.get("roles"), list) else ())
         except ContextError as e:
             raise _err(e) from None
-        return {"authorization": a.public(), "check": checked, **_egress_view()}
+        out = {"authorization": a.public(), "check": checked, **_egress_view()}
+        if moved and a.key_stored:
+            out["moved_from_env"] = {"name": moved, "words": f"The key from {moved} is now kept encrypted by this app. You can remove {moved} from "
+                                                            "your environment variables; this app has not changed them."}
+        return out
     changing("POST /api/model-egress", "model_egress.authorize")
 
     @app.post("/api/model-egress/models")

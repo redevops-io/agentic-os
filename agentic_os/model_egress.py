@@ -68,6 +68,11 @@ CATEGORY_WORDS = {"question": "the words you type to Sidekick", "context": "entr
 MAX_ENDPOINTS = 10
 _KEY_ENV = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 ENV_ENDPOINTS = ("SIDEKICK_MODEL_BASE_URL", "REDEVOPS_LLM_BASE_URL")
+#: For each address variable: the variable that names its model, and the variables that may hold its key, in the order its readers take them
+#: (agentic_os/sidekick_assistant.py, agentic_os/llm_env.py). Only names: a value is read where it is used, never shown.
+ENV_FAMILY = {"SIDEKICK_MODEL_BASE_URL": ("SIDEKICK_MODEL_NAME", ("SIDEKICK_MODEL_API_KEY",)),
+              "REDEVOPS_LLM_BASE_URL": ("REDEVOPS_LLM_MODEL", ("REDEVOPS_LLM_API_KEY", "OPENAI_API_KEY"))}
+_NO_KEY = ("", "EMPTY", "none", "None", "-")          # what some deployments put in a key variable for a keyless server (agentic_os/llm_env.py)
 #: The longest key accepted (real API keys are far shorter).
 MAX_KEY = 4096
 #: Where a model server on this computer listens by default: (name, base address). Loopback only. Several servers share a port (8080: llama.cpp's
@@ -85,6 +90,11 @@ _LOCAL_WAIT = 1.5
 _READ_CAP = 256 * 1024
 _MAX_MODELS = 50
 _MODEL_ID = re.compile(r"^[\x21-\x7e][\x20-\x7e]{0,199}$")
+
+
+#: How long a refused write of a new key file waits before it is tried again (seconds): an antivirus scan of a new file, slow when the scan's
+#: cloud lookup cannot be reached, is the usual holder (Windows audit W-2). About 7 s in all, inside the page's patience for a change.
+KEY_WRITE_WAITS_S = (0.25, 0.5, 1.0, 2.0, 3.5)
 
 
 def credential_name(auth_id: str) -> str:
@@ -364,6 +374,17 @@ class ModelEgress:
             raise ContextError("external_not_allowed", "That address is outside your trust boundary: what you authorize would leave this computer's network. "
                                                       "Confirm that you want this explicitly.")
         files.ensure_private_dir(self.dir)
+        try:
+            a, replaced = self._authorize_locked(u, model, cats, inside, key, key_env, keep_key, note, actor, role_list)
+        except locks.LockTimeout:
+            raise ContextError("store_busy", "Another change to the model settings is still running, so nothing was changed. Try again in a "
+                                             "moment.") from None
+        self.audit("authorize", endpoint=a.id, boundary=a.boundary, categories=",".join(cats), actor=actor, key_stored=a.key_stored, roles=",".join(role_list))
+        self._notify()
+        return a
+
+    def _authorize_locked(self, u: str, model: str, cats: tuple, inside: bool, key: str, key_env: str, keep_key: bool, note: Any, actor: str,
+                          role_list: tuple) -> Tuple["Authorization", list]:
         with locks.file_lock(str(self._lock), timeout=10.0):
             rows, st = self._read()
             if st == "corrupt":
@@ -381,7 +402,7 @@ class ModelEgress:
             a = Authorization("me_" + secrets.token_hex(5), u, model[:100], "inside" if inside else "outside", cats, key_env, str(note)[:200],
                               round(self._clock(), 3), actor, bool(secret), role_list)
             if secret:
-                self.credentials.put(credential_name(a.id), secret)      # the key first: no authorization ever names a key that is not kept
+                self._keep_key(a.id, secret)                              # the key first: no authorization ever names a key that is not kept
             try:
                 self._write(rows + [a])
             except BaseException:
@@ -391,9 +412,30 @@ class ModelEgress:
             for r in replaced:
                 if r.key_stored:
                     self._forget_key(r.id)
-        self.audit("authorize", endpoint=a.id, boundary=a.boundary, categories=",".join(cats), actor=actor, key_stored=a.key_stored, roles=",".join(role_list))
-        self._notify()
-        return a
+        return a, replaced
+
+    def _keep_key(self, auth_id: str, secret: str) -> None:
+        """Write the key into the credential store, or raise ContextError ``key_not_kept`` with words that say so: never a bare error, which the
+        page can only show as "error 500" (Windows audit W-2). A new file that an antivirus scan holds (a sharing violation, refused access) is
+        tried again for a few seconds (KEY_WRITE_WAITS_S): the scan usually ends; a key file half-written is never left (atomic write)."""
+        from agentic_os.desktop_credentials import CredentialsUnavailable
+        waits = list(KEY_WRITE_WAITS_S)
+        while True:
+            try:
+                self.credentials.put(credential_name(auth_id), secret)
+                return
+            except CredentialsUnavailable as e:
+                raise ContextError("credentials_unavailable", str(e)) from None
+            except OSError as e:
+                if isinstance(e, PermissionError) and waits:
+                    time.sleep(waits.pop(0))
+                    continue
+                held = isinstance(e, PermissionError)
+                why = ("another program, often an antivirus scan, held the new key file" if held else
+                       "the key file could not be written (the disk is full or read-only, or the folder cannot be used)")
+                _log.warning("model egress: the key for %s was not kept: %s", auth_id, type(e).__name__)
+                raise ContextError("key_not_kept", f"The key was not kept: {why}. Nothing was authorized and nothing was saved. Authorize "
+                                                   "again to retry; the key you typed is still held for this address.") from None
 
     # ── who is told about a change (the suite's generated environment, agentic_os/installation_config.py) ──────────
     _listeners: List[Callable[["ModelEgress"], None]] = []
@@ -577,11 +619,49 @@ class ModelEgress:
         ok = bool(listed.get("ok")) and (chat is None or bool(chat["ok"]))
         return {"ok": ok, "words": words, "models": listed, "chat": chat}
 
-    def environment(self) -> List[Dict[str, str]]:
+    def _env_key_name(self, address_var: str) -> str:
+        """The variable that holds the key of the address configured in ``address_var`` (its family only), or ""; the name, never the value."""
         env = os.environ if self._environ is None else self._environ
-        authorized = {a.url for a in self.list()}
-        return [{"name": n, "url": normalize_base(env[n]), "state": "authorized" if normalize_base(env[n]) in authorized else "configured, not authorized: nothing is sent to it"}
-                for n in ENV_ENDPOINTS if (env.get(n) or "").strip()]
+        for n in ENV_FAMILY.get(address_var, ("", ()))[1]:
+            if (env.get(n) or "").strip() not in _NO_KEY:
+                return n
+        return ""
+
+    def environment(self) -> List[Dict[str, str]]:
+        """The addresses configured through environment variables (an installation upgraded from 0.1.11 has them): each with its state, the
+        model its family names (``model``), and the NAME of the variable that holds its key (``key_env``), so that Authorize can fill them in
+        and offer to move that key into the credential store (Windows audit W-4). Once a key is kept for that address, ``key_env_words`` says
+        the variable may be removed: this app never changes a person's environment variables itself."""
+        env = os.environ if self._environ is None else self._environ
+        rows = self.list()
+        authorized = {a.url for a in rows}
+        kept = {a.url for a in rows if a.key_stored}
+        out: List[Dict[str, str]] = []
+        for n in ENV_ENDPOINTS:
+            if not (env.get(n) or "").strip():
+                continue
+            url = normalize_base(env[n])
+            e = {"name": n, "url": url, "state": "authorized" if url in authorized else "configured, not authorized: nothing is sent to it",
+                 "model": (env.get(ENV_FAMILY[n][0]) or "").strip()[:200], "key_env": self._env_key_name(n)}
+            if e["key_env"] and url in kept:
+                e["key_env_words"] = (f"The key for this address is now kept encrypted by this app. You can remove the variable {e['key_env']} "
+                                      "from your environment variables; this app never changes them itself.")
+            elif e["key_env"] and self.credentials_state()["available"]:
+                e["key_env_words"] = (f"Its key is in the variable {e['key_env']}. Authorize moves a copy of it into this app's encrypted store; "
+                                      "the variable itself is left as it is.")
+            out.append(e)
+        return out
+
+    def key_from_environment(self, url: Any, name: Any) -> str:
+        """The key held by the variable ``name``, for moving it into the credential store when ``url`` is authorized: only the key variable of an
+        address configured through the environment and equal to ``url`` (never an arbitrary variable). The value goes to the store, never back."""
+        u = _clean_url(url)
+        env = os.environ if self._environ is None else self._environ
+        for n in ENV_ENDPOINTS:
+            if (env.get(n) or "").strip() and normalize_base(env[n]) == u and name and self._env_key_name(n) == name:
+                return (env.get(str(name)) or "").strip()
+        raise ContextError("bad_key_env", "Only the key variable of an address configured for this app can be moved into its store, for that "
+                                          "address.")
 
     # ── the call, audited ─────────────────────────────────────────────────────────────────────────────────
     def chat_model(self, decision: Decision, *, parts: Dict[str, int]):
