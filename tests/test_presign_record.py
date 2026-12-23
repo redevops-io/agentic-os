@@ -542,3 +542,104 @@ def test_results_other_than_the_ones_the_record_was_made_with_are_refused_even_w
     assert make_link(world, windows_pre(world), windows_link(world), "failing", results=failing)[0] == 1
     rc2 = PR.main(["link", "--record", str(world.tmp / "x-pre.json"), "--windows-link", str(lf), "--out", str(world.tmp / "nope.json")])
     assert rc2 == 1 and "--windows-results" in capsys.readouterr().err
+
+
+# ── per-group records: a platform group is qualified and signed on its own ───────────────────────────────────────────────────────────
+LINUX = ["linux-deb", "linux-appimage"]
+LINUX_VARIANTS = ["linux-amd64 (deb)", "linux-arm64 (deb)", "linux-amd64 (AppImage)", "linux-arm64 (AppImage)"]
+
+
+def group_record(world, groups=LINUX, host=None, drop_gate=None):
+    arts = {v: T.ARTIFACTS[v] for v in gr.select_groups(world.manifest, groups)["variants"]}
+    manual = world.manual
+    if drop_gate:
+        manual = world.tmp / "manual-less"
+        if not manual.exists():
+            shutil.copytree(world.manual, manual)
+            shutil.rmtree(manual / drop_gate)
+    report = _evaluate(world.manifest, "presign", world.ev, manual, [], arts, {v: T.SIGNED[v] for v in arts}, groups=groups,
+                       host_artifacts={MAC: T.ARTIFACTS[MAC]} if host is None else host, blackbox_artifacts=T.ARTIFACTS)
+    return report, arts
+
+
+def test_a_linux_group_record_is_made_and_verified_without_the_dmg_or_the_windows_installers(world, capsys):
+    report, arts = group_record(world)
+    assert report["verdict"] == "QUALIFIED", report["blocking"][:5]
+    assert report["groups"] == sorted(LINUX) and "windows-nsis-script-person" in report["not_in_these_groups"]
+    rec = gr.build_record(report, world.manifest, arts, str(world.repo), world.commit, world.tree)
+    assert rec["schema"] == PR.GROUP_SCHEMA and rec["groups"] == sorted(LINUX) and sorted(rec["artifacts"]) == sorted(LINUX_VARIANTS)
+    assert rec["host_artifacts"] == {MAC: T.ARTIFACTS[MAC]} and rec["blackbox"]["artifacts"] == dict(sorted(T.ARTIFACTS.items()))
+    deb = "linux-amd64 (deb)"
+    ok = ["--group", "linux-deb", "--artifact", f"{deb}={T.ARTIFACTS[deb]}", "--require-variant", deb]
+    assert verify(world, rec, extra=ok) == 0
+    assert verify(world, rec, extra=["--group", "windows", "--artifact", f"{deb}={T.ARTIFACTS[deb]}"]) == 1          # it does not qualify the Windows group
+    assert "does not qualify the group windows" in capsys.readouterr().err
+    assert verify(world, rec, extra=["--artifact", f"windows-x64 (msi)={T.ARTIFACTS['windows-x64 (msi)']}"]) == 1   # nor a Windows installer
+    assert verify(world, extra=ok) == 0                                                         # a record of every variant still qualifies every group
+
+
+@pytest.mark.parametrize("name,change,text", [
+    ("a gate the group needs is gone", lambda r: r.update(satisfied_gates=[g for g in r["satisfied_gates"] if g["gate"] != "integrated-journey-linux-deb"]), "integrated-journey-linux-deb"),
+    ("a product-wide gate is gone", lambda r: r.update(satisfied_gates=[g for g in r["satisfied_gates"] if g["gate"] != "realmodel-pack"]), "realmodel-pack"),
+    ("another group's installers", lambda r: r["artifacts"].update({"windows-x64 (msi)": "1" * 64}), "installers"),
+    ("a group the list does not have", lambda r: r.update(groups=["linux-rpm"]), "groups"),
+    ("no host installer for the product-wide gates", lambda r: r.update(host_artifacts={}), "host_artifacts"),
+    ("a black-box package without this installer", lambda r: r["blackbox"]["artifacts"].update({"linux-amd64 (deb)": "2" * 64}), "black-box"),
+    ("the group schema without groups", lambda r: r.pop("groups"), "groups"),
+])
+def test_a_group_record_that_lost_an_element_is_refused(world, name, change, text, capsys):
+    report, arts = group_record(world)
+    rec = gr.build_record(report, world.manifest, arts, str(world.repo), world.commit, world.tree)
+    change(rec)
+    deb = "linux-amd64 (deb)"
+    assert verify(world, rec, extra=["--artifact", f"{deb}={T.ARTIFACTS[deb]}"]) == 1, name
+    assert text in capsys.readouterr().err, name
+
+
+def test_a_group_run_still_requires_every_gate_of_its_variants_and_the_product_wide_ones(world):
+    report, _ = group_record(world, drop_gate="integrated-journey-linux-deb")
+    assert report["verdict"] == "NOT QUALIFIED" and any(b["gate"] == "integrated-journey-linux-deb" for b in report["blocking"])
+    report, _ = group_record(world, host={})                                                   # the real-model gates ran on the dmg: which one must be said
+    assert report["verdict"] == "NOT QUALIFIED" and any(b["gate"].startswith("realmodel") for b in report["blocking"])
+    with pytest.raises(gr.Misconfigured):
+        gr.evaluate(world.manifest, "presign", world.ev, world.manual, [], T.ARTIFACTS, T.SIGNED, groups=["linux-deb"], only_variants=["linux-amd64 (deb)"])
+    with pytest.raises(gr.Misconfigured):
+        gr.select_groups(world.manifest, ["snap"])
+
+
+def test_a_linux_group_is_released_on_its_own_chain_and_the_report_of_another_group_is_refused(world, tmp_path):
+    """presign group record -> post-sign record (a Linux package is not signed: the link is to the bytes published) -> release-scope report on that record, all of
+    the group alone; the publication's gate-report-check accepts it with no Windows link and refuses a report of other groups."""
+    report, arts = group_record(world)
+    pre = gr.build_record(report, world.manifest, arts, str(world.repo), world.commit, world.tree)
+    signed = {v: T.SIGNED[v] for v in arts}
+    lf, prep = tmp_path / "links.json", tmp_path / "pre.json"
+    lf.write_text(json.dumps({v: {"unsigned_sha256": arts[v], "signed_sha256": signed[v]} for v in arts}))
+    prep.write_text(json.dumps(pre, indent=1, sort_keys=True) + "\n")
+    postp = tmp_path / "post.json"
+    assert PR.main(["link", "--record", str(prep), "--links", str(lf), "--out", str(postp)]) == 0
+    post = json.loads(postp.read_text())
+    assert post["groups"] == sorted(LINUX) and post["schema"] == PR.GROUP_SCHEMA
+    recp, recsig = write_signed(world, post, name="postsign-linux.json")
+    rel = _evaluate(world.manifest, "release", world.ev, world.manual, [], arts, signed, world.commit, None, hashlib.sha256(recp.read_bytes()).hexdigest(), post, True,
+                    groups=LINUX, host_artifacts={MAC: T.ARTIFACTS[MAC]}, blackbox_artifacts=T.ARTIFACTS)
+    units = {(g["gate"], g["variant"]) for g in rel["satisfied_gates"]}
+    assert ("appimage-window-close-person-amd64", "linux-amd64 (AppImage)") in units and not any(v.startswith("windows") or v == MAC for _, v in units if _ .startswith("step "))
+    rel_blocking = [b for b in rel["blocking"]]
+    repp = tmp_path / "release-gate-report.json"
+
+    def check(rep):
+        repp.write_text(json.dumps(rep, indent=1) + "\n")
+        sig = Path(str(repp) + ".sig")
+        if sig.exists():
+            sig.unlink()
+        subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(world.key), "-n", PR.REPORT_NAMESPACE, str(repp)], check=True, capture_output=True)
+        return PR.gate_report_problems(str(repp), str(sig), str(world.key) + ".pub", world.fp, str(recp), str(world.repo), world.commit, [])
+
+    (world.repo / "packaging" / "signing").mkdir(parents=True, exist_ok=True)
+    for name in ("nsis_captures.py", "nsis_state_diff.py", "nsis-declared-footprint.json"):          # the tools the report names, as the checkout has them
+        shutil.copy(REPO / "packaging" / "signing" / name, world.repo / "packaging" / "signing" / name)
+    assert rel["verdict"] == "QUALIFIED" and rel_blocking == []
+    assert check(rel) == []
+    assert any("groups" in p for p in check(dict(rel, groups=["windows"])))
+    assert any("release-scope unit not satisfied" in p for p in check(dict(rel, satisfied_gates=[g for g in rel["satisfied_gates"] if not g["gate"].startswith("appimage-window-close")])))

@@ -173,7 +173,11 @@ class Journey:
         elif self.doc.get("harness_dirty") is not False:
             self.non_qualifying("the harness's own checkout has changes or untracked files not in its commit (or they cannot be checked)")
         elif h != self.doc.get("repo_commit"):
-            self.non_qualifying(f"the harness ran from commit {h[:12]}, the repository it ran on is {str(self.doc.get('repo_commit'))[:12]}")
+            # Harness provenance is not artifact provenance: a corrected harness (a clean, known commit) requalifies the SAME installer, which is bound by its sha256
+            # (installer_sha256), without a rebuild of the product. The two revisions are recorded side by side; neither stands in for the other.
+            note = f"the harness ran from commit {h[:12]} (clean), the repository it ran on is {str(self.doc.get('repo_commit'))[:12]}: the installer is bound by its sha256"
+            if note not in self.doc.setdefault("notes", []):
+                self.doc["notes"].append(note)
 
     # ── bookkeeping ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
     def rel(self, p: Any) -> Any:

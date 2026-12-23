@@ -37,6 +37,8 @@ RELEASE_KEY_FINGERPRINT = "SHA256:wUoE8wxKJpmtTH7GqWXMIl9/BW0SH1Isc5/w9HEiwqA"
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 WINDOWS_LINKED = ("windows-x64 (msi)", "windows-x64 (nsis exe)")
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
+#: the record of some platform groups (gate_retention.py --groups): it names its groups; schema /1 is the record of every variant
+GROUP_SCHEMA = "redevops.presign-record/2"
 HERE = Path(__file__).resolve().parent
 
 
@@ -147,15 +149,25 @@ def verify(a: argparse.Namespace) -> List[str]:
         raise Refuse(f"the record is not JSON: {e}")
     gr, gr_path = retention(a.repo)
     manifest_path = Path(a.manifest) if a.manifest else Path(a.repo) / "packaging" / "acceptance" / "required_gates.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    full_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    # a group record (schema /2) qualifies its platform groups only: the expected gates are the repository's list as those groups see it (gate_retention.select_groups),
+    # never the record's own; a record of every variant (schema /1) is the whole list
+    groups = rec.get("groups")
+    try:
+        manifest = gr.select_groups(full_manifest, list(groups)) if rec.get("schema") == GROUP_SCHEMA else full_manifest
+    except (gr.Misconfigured, TypeError) as e:
+        raise Refuse(f"the record's groups are not groups of this list: {e}")
+    for g in getattr(a, "group", None) or []:
+        need(groups is None or g in groups, f"the record does not qualify the group {g} (it is of {groups})", problems)
 
     # schema and origin
-    need(rec.get("schema") == "redevops.presign-record/1", f"schema is {rec.get('schema')!r}", problems)
+    need((rec.get("schema") == "redevops.presign-record/1" and groups is None) or (rec.get("schema") == GROUP_SCHEMA and isinstance(groups, list) and groups == sorted(groups) and groups),
+         f"schema is {rec.get('schema')!r} with groups {groups!r}", problems)
     need(rec.get("stage") == a.stage, f"stage {rec.get('stage')!r} is not the stage asked for ({a.stage})", problems)
     pb = rec.get("produced_by") or {}
     need(pb.get("tool") == "gate_retention.py" and pb.get("scope") == "presign", "the record was not produced by gate_retention.py at scope presign", problems)
     need(pb.get("tool_sha256") == sha256_file(str(gr_path)), "the record was made by another version of gate_retention.py than the one in this checkout", problems)
-    need(pb.get("manifest_sha256") == gr.manifest_digest(manifest), "the record was made against another required_gates.json than the one in this checkout", problems)
+    need(pb.get("manifest_sha256") == gr.manifest_digest(full_manifest), "the record was made against another required_gates.json than the one in this checkout", problems)
     need(rec.get("verdict") == "QUALIFIED" and not rec.get("blocking") and not rec.get("excepted"), "the verdict is not plain QUALIFIED (no blocking finding, no listed exception)", problems)
 
     # identities
@@ -177,7 +189,7 @@ def verify(a: argparse.Namespace) -> List[str]:
 
     # every mandatory gate, from the repository's own list; evidence classes as declared there
     satisfied = {(g.get("gate"), g.get("variant")): g.get("class") for g in rec.get("satisfied_gates", [])}
-    classes = {g["id"]: g.get("class") for k in ("candidate_gates", "upgrade_gates", "manual_gates") for g in manifest[k]}
+    classes = {g["id"]: g.get("class") for k in ("candidate_gates", "upgrade_gates", "manual_gates") for g in full_manifest[k]}
     for unit in gr.expected_units(manifest, "presign"):
         if unit not in satisfied:
             problems.append(f"mandatory gate not satisfied in the record: {unit[0]} on {unit[1]}")
@@ -186,7 +198,7 @@ def verify(a: argparse.Namespace) -> List[str]:
         base = next((i for i in classes if base == i or base.startswith(i + " ")), None)
         want = "installed-test" if unit[0].startswith("step ") else classes.get(base)
         need(satisfied[unit] == want, f"{unit[0]} on {unit[1]}: evidence class {satisfied[unit]!r} where the list declares {want!r}", problems)
-    for cls in sorted({c for c in classes.values() if c}):
+    for cls in sorted({g.get("class") for k in ("candidate_gates", "upgrade_gates", "manual_gates") for g in manifest[k] if g.get("class")}):
         need(rec.get("by_class", {}).get(cls, {}).get("satisfied", 0) > 0 and rec.get("by_class", {}).get(cls, {}).get("blocking", 0) == 0, f"no satisfied evidence of class {cls}, or a blocking one", problems)
 
     # the UI the evidence ran on
@@ -197,9 +209,17 @@ def verify(a: argparse.Namespace) -> List[str]:
     # the independent black-box result, bound to the package and the installers
     bb = rec.get("blackbox") or {}
     arts = rec.get("artifacts") or {}
-    need(sorted(arts) == sorted(manifest["variants"]) and all(HEX64.match(str(v)) for v in arts.values()), "the record does not name a sha256 for each of the seven installers", problems)
-    need(bb.get("package_sha256") == gr.blackbox_package_digest(manifest, arts), "the black-box result is not bound to the package digest of these installers", problems)
-    need(bb.get("artifacts") == arts, "the black-box result names other installers than the record", problems)
+    need(sorted(arts) == sorted(manifest["variants"]) and all(HEX64.match(str(v)) for v in arts.values()), f"the record does not name a sha256 for each of its {len(manifest['variants'])} installers", problems)
+    if groups is None:
+        need(bb.get("package_sha256") == gr.blackbox_package_digest(full_manifest, arts), "the black-box result is not bound to the package digest of these installers", problems)
+        need(bb.get("artifacts") == arts, "the black-box result names other installers than the record", problems)
+    else:                                       # the party's package may hold more than these groups' installers: it holds these exact ones, and its digest is of that package
+        bb_arts = bb.get("artifacts") if isinstance(bb.get("artifacts"), dict) else {}
+        need(bool(bb_arts) and bb.get("package_sha256") == gr.blackbox_package_digest(full_manifest, bb_arts), "the black-box result is not bound to the package digest of the installers it names", problems)
+        need(bool(arts) and all(bb_arts.get(v) == d for v, d in arts.items()), "the black-box package does not hold this record's installers", problems)
+        host = rec.get("host_artifacts") if isinstance(rec.get("host_artifacts"), dict) else {}
+        for v in gr.host_variants(manifest):
+            need(HEX64.match(str(host.get(v))) is not None, f"a product-wide gate ran on {v}, outside these groups: the record names no installer for it (host_artifacts)", problems)
     need(HEX64.match(str(bb.get("result_sha256"))) is not None and rec.get("evidence_files", {}).get("manual/independent-blackbox/result.json") == bb.get("result_sha256"), "the independent black-box result is absent from the record", problems)
 
     # withdrawn evidence
@@ -319,18 +339,27 @@ def gate_report_problems(report_path: str, sig: str, pubkey: str, fingerprint: s
     except ValueError as e:
         raise Refuse(f"the report or the record is not JSON: {e}")
     gr, gr_path = retention(repo)
-    manifest = json.loads((Path(repo) / "packaging" / "acceptance" / "required_gates.json").read_text(encoding="utf-8"))
+    full_manifest = json.loads((Path(repo) / "packaging" / "acceptance" / "required_gates.json").read_text(encoding="utf-8"))
+    groups = rec.get("groups") if rec.get("schema") == GROUP_SCHEMA else None
+    try:
+        manifest = gr.select_groups(full_manifest, list(groups)) if groups else full_manifest
+    except (gr.Misconfigured, TypeError) as e:
+        raise Refuse(f"the record's groups are not groups of this list: {e}")
+    need((rep.get("groups") or None) == (groups or None), f"the report is of the groups {rep.get('groups')}, the record of {groups}", problems)
+    need(rec.get("schema") in ("redevops.presign-record/1", GROUP_SCHEMA) and (rec.get("schema") == GROUP_SCHEMA) == bool(rec.get("groups")), "the record is neither a record of every variant nor a group record", problems)
     need(rep.get("scope") == "release", f"the report is of scope {rep.get('scope')!r}, not release", problems)
     need(rep.get("verdict") in ("QUALIFIED", "QUALIFIED WITH LISTED EXCEPTIONS") and rep.get("blocking") == [], f"the release-scope verdict is {rep.get('verdict')!r} with blocking findings", problems)
     need(rep.get("tool_sha256") == sha256_file(str(gr_path)), "the report was made by another version of gate_retention.py than the one in this checkout", problems)
-    need((rep.get("evidence_record") or {}).get("manifest_sha256") == gr.manifest_digest(manifest), "the report was made against another required_gates.json than the one in this checkout", problems)
+    need((rep.get("evidence_record") or {}).get("manifest_sha256") == gr.manifest_digest(full_manifest), "the report was made against another required_gates.json than the one in this checkout", problems)
     need(rep.get("post_sign_record_sha256") == sha256_file(record_path), "the report was made with another post-sign record than the one this publication verifies", problems)
     need(rep.get("post_sign_authenticated") is True, "the report does not say that the gate verified the post-sign record's owner signature", problems)
     need(rep.get("candidate_commit") == commit and (rec.get("candidate") or {}).get("commit") == commit, "the report or the record is of another commit than the one published", problems)
     links = rec.get("signed_links") or {}
     ev = rep.get("evidence_record") or {}
     need(rec.get("stage") == "postsign", "the record is not a post-sign record", problems)
-    for variant in WINDOWS_LINKED:                       # an empty or partial signed_links must not make the installer match below vacuous
+    # an empty or partial signed_links must not make the installer match below vacuous. A group record links every installer it qualifies (an installer that is not signed,
+    # a Linux package, is linked to itself); the record of every variant links the Windows installers, as before
+    for variant in (manifest["variants"] if groups else WINDOWS_LINKED):
         need(isinstance(links.get(variant), dict) and HEX64.match(str(links[variant].get("signed_sha256"))) is not None, f"the record links no signed {variant}", problems)
     named_tools = rep.get("nsis_tools_sha256")
     need(isinstance(named_tools, dict) and bool(named_tools), "the report does not name the sha256 of the NSIS verification's tools (nsis_tools_sha256)", problems)
@@ -427,6 +456,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     v.add_argument("--inner-key", default="windows_inner", choices=("windows_inner", "windows_arm64_inner"), help="which qualified inner-file set the request list is compared with")
     v.add_argument("--kind", default="x64", choices=("x64", "arm64"), help="arm64: the separate Store-track record, never the seven-variant one")
     v.add_argument("--record-only", action="store_true", help="check the record itself (a fail-fast step before the bytes exist); the step that signs must still name its bytes")
+    v.add_argument("--group", action="append", help="a platform group the record must qualify (a record of every variant qualifies every group)")
     ma = sub.add_parser("make-arm64")
     for n in ("manifest", "presign-checks", "repo", "commit", "tree", "out"):
         ma.add_argument("--" + n, required=True)

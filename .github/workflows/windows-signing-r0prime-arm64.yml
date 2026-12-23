@@ -42,7 +42,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: The pins that name the candidate are set, and agree with freeze.json and the commit
-        run: python3 -I packaging/signing/check_freeze.py --require-frozen
+        run: python3 -I packaging/signing/check_freeze.py --require-frozen --group windows
       - name: Confirm the exact commit phrase was typed
         env:
           CONFIRM: ${{ github.event.inputs.confirm }}

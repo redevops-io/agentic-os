@@ -10,6 +10,35 @@
   "linux-arm64 (deb)",
   "linux-arm64 (AppImage)"
  ],
+ "platform_groups": {
+  "about": "A platform group is published, frozen, signed by the owner and qualified on its own (gate_retention.py --groups, presign_record.py, scripts/release/release_manifest.py). Under --groups the variants are the named groups' variants; a manual gate is required when its variant is one of them or when it is listed in every_group (product-wide evidence, required for any group; when it ran on an installer outside the groups, the record names that installer in host_artifacts). Every other gate belongs to another group and is not required. Changing a group's variants or every_group is a decision, like loosening any other entry.",
+  "groups": {
+   "macos-dmg": [
+    "macos-arm64 (dmg)"
+   ],
+   "windows": [
+    "windows-x64 (msi)",
+    "windows-x64 (nsis exe)"
+   ],
+   "linux-deb": [
+    "linux-amd64 (deb)",
+    "linux-arm64 (deb)"
+   ],
+   "linux-appimage": [
+    "linux-amd64 (AppImage)",
+    "linux-arm64 (AppImage)"
+   ]
+  },
+  "every_group": [
+   "independent-blackbox",
+   "integrated-journey-team-template4",
+   "realmodel-public",
+   "realmodel-pack",
+   "realmodel-pack2",
+   "realmodel-pack3",
+   "model-pending-real"
+  ]
+ },
  "upgrade_from": [
   "r0prime-v0.1.8",
   "r0prime-v0.1.10",

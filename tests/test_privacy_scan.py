@@ -560,9 +560,13 @@ def test_release_publish_scans_exactly_what_it_publishes_before_it_publishes():
     create = next(i for i, r in enumerate(runs) if "gh release create" in r)
     assert gate < create and "--require-open" in runs[gate] and "||" not in runs[gate]
     assert not any(s.get("continue-on-error") or s.get("if") for s in (steps[gate], steps[create]))
-    scanned = set(re.findall(r"signed/\S+", runs[gate]))
-    published = set(re.findall(r"^\s*(signed/\S+?)(?:\s*\\)?$", runs[create], re.M))
-    assert published and scanned == published
+    scan_line = next(line for line in runs[gate].splitlines() if "privacy_scan.py scan" in line)
+    scanned = set(re.findall(r"publish/\S+", scan_line))
+    hashed = set(re.findall(r"publish/\S+", next(line for line in runs[gate].splitlines() if "scanned.sha256" in line)))
+    published = set(re.findall(r"\s(publish/\S+?)(?:\s*\\)?$", runs[create], re.M))
+    # one staged directory is scanned, hashed for the after-publication proof, and uploaded whole, whether the run creates the release or adds groups to it
+    assert published == scanned == hashed == {"publish/*"}
+    assert "gh release upload" in runs[create] and "--clobber" not in runs[create]
     assert sum("gh release create" in r or "gh release upload" in r for r in runs) == 1
 
 

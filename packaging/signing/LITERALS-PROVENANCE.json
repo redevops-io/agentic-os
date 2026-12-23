@@ -116,7 +116,7 @@
       "value": "0c419c1780a6d38c99bdbe61f9bf0466de1b58b2",
       "kind": "git-commit",
       "meaning": "build_commit of the 0.1.12 candidate named at freeze (2026-12-23): the merge commit of pull request #1235 into main (the model Test accepts a reasoning model whose thinking the server names reasoning, as vLLM now does; the hand-run gates follow the 0.8.6 app), after #1233 (approvals carried over an update are asked again; app connections across processes; folder grants in the Store build; model Test reads refusals as Sidekick does; Projects UI v0.5.15; the acceptance gates), #1227, #1229, #1231 and the #1234 freeze of 2febb5eb, which it supersedes. Its tree is the tree desktop candidate acceptance passed on (run 51293741286, at b79b0710, all 36 jobs)",
-      "source": "this repository's git objects; the freeze pull request set it in freeze.json and as BUILD_COMMIT in the five workflows listed in check_freeze.py; release/0.6.0 is fast-forwarded to that pull request's merge commit",
+      "source": "this repository's git objects; the freeze pull request set it in freeze.json and as BUILD_COMMIT in the Windows workflows listed in check_freeze.py (the per-group freeze.json names it for every platform group; release-publish names no commit); release/0.6.0 is fast-forwarded to that pull request's merge commit",
       "check": [
         {
           "type": "git_commit_tree",
@@ -130,7 +130,7 @@
             ".github/workflows/windows-prebuild-r0prime-arm64.yml",
             ".github/workflows/windows-signing-r0prime.yml",
             ".github/workflows/windows-signing-r0prime-arm64.yml",
-            ".github/workflows/release-publish.yml"
+            "packaging/signing/freeze.json"
           ]
         }
       ]

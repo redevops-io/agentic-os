@@ -120,7 +120,9 @@ def test_every_stage_checks_what_it_is_given_before_it_uses_it(arch):
 def frozen_values():
     """The values freeze.json names, or None while the repository holds placeholders (before the freeze)."""
     fz = json.loads((SIGN_DIR / "freeze.json").read_text(encoding="utf-8"))
-    return None if any(fz.get(k) == "__SET_AT_FREEZE__" for k in ("build_commit", "tree", "tree_prefix", "product_slug", "product_version")) else fz
+    win = (fz.get("groups") or {}).get("windows") or {}            # the Windows workflows carry the windows group's pins
+    flat = {"build_commit": win.get("commit"), "tree": win.get("tree"), "tree_prefix": win.get("tree_prefix"), "product_slug": fz.get("product_slug"), "product_version": fz.get("product_version")}
+    return None if any(v in (None, "__SET_AT_FREEZE__") for v in flat.values()) else flat
 
 
 def no_commit_ids(t, allowed=()):
@@ -140,8 +142,8 @@ def test_the_pins_that_name_the_candidate_are_placeholders_before_the_freeze_and
         assert not re.search(r"Type EXACTLY: (sign|prebuild)( arm64)? [0-9a-f]{7,}", t), name     # the confirmation phrases are derived at run time
         assert "026e03b4" not in t and "dc2b1544" not in t and "0.1.9" not in t.replace("windows-signing", ""), name
     rp = text("release-publish.yml")
-    want_rp = fz["build_commit"] if fz else "__SET_AT_FREEZE__"
-    assert re.search(rf"(?m)^ +BUILD_COMMIT: {want_rp}$", rp) and not no_commit_ids(rp, [fz["build_commit"]] if fz else [])
+    # the publication names no commit: one BUILD_COMMIT for every group would couple the groups again; it reads each published group's pin from freeze.json
+    assert not re.search(r"(?m)^ +(BUILD_COMMIT|TREE_PREFIX):", rp) and not no_commit_ids(rp) and "check_freeze.py --print-group" in rp
     if fz:   # after the freeze the version the pins name is the version of this tree
         ident = json.loads((REPO / "packaging" / "identity.json").read_text(encoding="utf-8"))["r0prime"]
         assert fz["product_version"] == ident["version"] and fz["product_slug"] == f"{ident['product_name']}_{ident['version']}" and fz["tree"].startswith(fz["tree_prefix"])
@@ -192,12 +194,16 @@ def load_freeze():
 def frozen_repo(tmp_path):
     (tmp_path / ".github" / "workflows").mkdir(parents=True)
     (tmp_path / "packaging" / "signing").mkdir(parents=True)
+    (tmp_path / "packaging" / "acceptance").mkdir(parents=True)
+    shutil.copy(REPO / "packaging" / "acceptance" / "required_gates.json", tmp_path / "packaging" / "acceptance" / "required_gates.json")
     for name in PIN_WORKFLOWS:   # the pins are put back to placeholders: these tests are about the mechanism, not about the values the repository holds after its freeze
         t = re.sub(r"(?m)^( +(?:BUILD_COMMIT|TREE_PREFIX|PRODUCT_SLUG|PRODUCT_VERSION)): .*$", r"\1: __SET_AT_FREEZE__", text(name))
         (tmp_path / ".github" / "workflows" / name).write_text(t, encoding="utf-8")
     shutil.copy(SIGN_DIR / "freeze.json", tmp_path / "packaging" / "signing" / "freeze.json")
     fj = tmp_path / "packaging" / "signing" / "freeze.json"
-    fj.write_text(json.dumps({k: ("__SET_AT_FREEZE__" if k != "_comment" else v) for k, v in json.loads(fj.read_text(encoding="utf-8")).items()}), encoding="utf-8")
+    def placeholders(v):
+        return {k: placeholders(x) for k, x in v.items()} if isinstance(v, dict) else "__SET_AT_FREEZE__"
+    fj.write_text(json.dumps({k: (placeholders(v) if k != "_comment" else v) for k, v in json.loads(fj.read_text(encoding="utf-8")).items()}), encoding="utf-8")
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     subprocess.run(["git", "-C", str(tmp_path), "-c", "user.email=t@example.invalid", "-c", "user.name=t", "add", "-A"], check=True)
     subprocess.run(["git", "-C", str(tmp_path), "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "c"], check=True)
@@ -215,7 +221,9 @@ def freeze_at(repo, commit, tree, slug="Agentic Apps R0-prime_9.9.9", version="9
         for k, v in values.items():
             t = re.sub(rf"(?m)^( +{k}): *__SET_AT_FREEZE__", lambda m: f'{m.group(1)}: "{v}"' if " " in v else f"{m.group(1)}: {v}", t)
         p.write_text(t)
-    (repo / "packaging" / "signing" / "freeze.json").write_text(json.dumps({"build_commit": commit, "tree": tree, "tree_prefix": prefix, "product_slug": slug, "product_version": version}))
+    groups = {g: {"commit": commit, "tree": tree} for g in ("macos-dmg", "linux-deb", "linux-appimage")}
+    groups["windows"] = {"commit": commit, "tree": tree, "tree_prefix": prefix}
+    (repo / "packaging" / "signing" / "freeze.json").write_text(json.dumps({"product_slug": slug, "product_version": version, "groups": groups}))
 
 
 def test_a_run_is_refused_while_the_pins_are_placeholders_and_the_pull_request_checks_pass_without_a_freeze(frozen_repo):
@@ -254,8 +262,8 @@ def test_a_tree_that_is_not_the_frozen_one_and_a_commit_that_is_not_in_the_repos
 def test_a_frozen_candidates_commit_and_tree_have_a_provenance_entry_that_git_confirms():
     """The literal gate lives in tests/test_signing_procedure_r0prime.py, which runs on macOS only, so a freeze that forgot these two entries
     passed CI. This holds on every system: when freeze.json names a candidate, both literals are listed and the repository's own objects agree."""
-    freeze = json.loads((SIGN_DIR / "freeze.json").read_text(encoding="utf-8"))
-    if freeze["build_commit"] == "__SET_AT_FREEZE__":
+    freeze = frozen_values()
+    if freeze is None:
         pytest.skip("not frozen: freeze.json holds placeholders")
     spec = importlib.util.spec_from_file_location("_literals", SIGN_DIR / "tools" / "check_literals_against_sources.py")
     chk = importlib.util.module_from_spec(spec)
@@ -263,6 +271,9 @@ def test_a_frozen_candidates_commit_and_tree_have_a_provenance_entry_that_git_co
     entries = {e["value"]: e for e in json.loads((SIGN_DIR / "LITERALS-PROVENANCE.json").read_text(encoding="utf-8"))["entries"]}
     for key in ("build_commit", "tree"):
         assert freeze[key] in entries, f"freeze.json {key} {freeze[key]} has no entry in LITERALS-PROVENANCE.json"
+    for group, pin in json.loads((SIGN_DIR / "freeze.json").read_text(encoding="utf-8"))["groups"].items():   # every group's pin, not only the windows group's
+        for key in ("commit", "tree"):
+            assert pin[key] == "__SET_AT_FREEZE__" or pin[key] in entries, f"freeze.json {group}.{key} {pin[key]} has no entry in LITERALS-PROVENANCE.json"
     mine = [entries[freeze["build_commit"]], entries[freeze["tree"]]]
     if not Path("/usr/bin/git").exists():
         pytest.skip("the source check runs /usr/bin/git, as the signer's gate does")
@@ -278,3 +289,54 @@ def test_every_workflow_that_names_the_candidate_runs_the_freeze_check_first():
         assert "check_freeze.py --require-frozen" in text(name), name
     cf = load_freeze()
     assert set(cf.WORKFLOWS) == set(PIN_WORKFLOWS) and cf.check(REPO, False) == []
+    for name in PIN_WORKFLOWS[:4]:                                # the Windows workflows serve the windows group only
+        assert "check_freeze.py --require-frozen --group windows" in text(name), name
+
+
+# ── per-group freeze: a group is frozen, and re-frozen, on its own ─────────────────────────────────────────────────────────────────
+def test_a_linux_group_can_be_frozen_and_published_while_the_windows_group_is_not_frozen(frozen_repo):
+    cf, (repo, commit, tree) = load_freeze(), frozen_repo
+    fj = repo / "packaging" / "signing" / "freeze.json"
+    doc = json.loads(fj.read_text())
+    doc.update(product_slug="Agentic Apps R0-prime_9.9.9", product_version="9.9.9")
+    for g in ("linux-deb", "linux-appimage"):
+        doc["groups"][g] = {"commit": commit, "tree": tree}
+    fj.write_text(json.dumps(doc))
+    for name in PIN_WORKFLOWS[:4]:                                                      # the release's product pins; the Windows commit stays a placeholder
+        w = repo / ".github" / "workflows" / name
+        w.write_text(w.read_text().replace("PRODUCT_SLUG: __SET_AT_FREEZE__", 'PRODUCT_SLUG: "Agentic Apps R0-prime_9.9.9"').replace("PRODUCT_VERSION: __SET_AT_FREEZE__", 'PRODUCT_VERSION: "9.9.9"'))
+    assert cf.check(repo, True, require_groups=["linux-deb", "linux-appimage"]) == []
+    assert cf.main(["--repo", str(repo), "--print-group", "linux-deb"]) == 0
+    problems = cf.check(repo, True, require_groups=["windows"])                       # the Windows workflows still refuse to run
+    assert problems and "windows.commit" in problems[0]
+    assert cf.check(repo, True)                                                         # without --group, every group must be frozen
+    assert cf.main(["--repo", str(repo), "--print-group", "windows"]) == 1
+
+
+def test_re_freezing_one_group_leaves_the_others_pins_and_the_windows_workflows_follow_the_windows_group_only(frozen_repo):
+    cf, (repo, commit, tree) = load_freeze(), frozen_repo
+    freeze_at(repo, commit, tree)
+    assert cf.check(repo, True) == []
+    fj = repo / "packaging" / "signing" / "freeze.json"
+    doc = json.loads(fj.read_text())
+    doc["groups"]["linux-deb"] = {"commit": "3" * 40, "tree": "4" * 40}                  # another group moves: the Windows pins are untouched and still agree
+    fj.write_text(json.dumps(doc))
+    assert not [p for p in cf.check(repo, False) if "windows" in p.split(":")[0] or ".yml" in p]
+    assert any(p.startswith("linux-deb:") and "not in this repository" in p for p in cf.check(repo, True, require_groups=["linux-deb"]))
+    assert cf.check(repo, True, require_groups=["windows"]) == []
+    doc["groups"]["windows"]["commit"] = "3" * 40                                        # the windows group moves without its workflows: refused
+    fj.write_text(json.dumps(doc))
+    assert any("BUILD_COMMIT" in p for p in cf.check(repo, False))
+
+
+def test_a_pin_in_release_publish_is_refused_and_the_earlier_one_commit_freeze_is_read_as_every_group(frozen_repo):
+    cf, (repo, commit, tree) = load_freeze(), frozen_repo
+    freeze_at(repo, commit, tree)
+    rp = repo / ".github" / "workflows" / "release-publish.yml"
+    rp.write_text(rp.read_text().replace("      TAG: ${{ inputs.release_tag }}\n", f"      TAG: ${{{{ inputs.release_tag }}}}\n      BUILD_COMMIT: {commit}\n", 1))
+    assert any("release-publish.yml" in p for p in cf.check(repo, False))
+    rp.write_text(text("release-publish.yml"))
+    fj = repo / "packaging" / "signing" / "freeze.json"
+    fj.write_text(json.dumps({"build_commit": commit, "tree": tree, "tree_prefix": tree[:8], "product_slug": "Agentic Apps R0-prime_9.9.9", "product_version": "9.9.9"}))
+    assert cf.check(repo, True) == []
+    assert cf.group_pins(json.loads(fj.read_text()), cf.known_groups(repo))["linux-deb"]["commit"] == commit

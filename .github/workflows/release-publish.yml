@@ -1,34 +1,41 @@
-# Publishes the signed R0-prime Windows installers (produced by windows-signing-r0prime.yml, uploaded there as
-# the short-lived "signed-containers-final" artifact) as a GitHub Release. Manual dispatch only, from the
-# protected branch release/0.6.0: a person types the confirmation and names the exact signing run to publish
-# from. Narrow, owner-approved reversal of decision pins-05 (tests/test_workflow_no_publish.py
-# PUBLISH_ALLOWED_WORKFLOWS) - every other workflow in this tree is still refused the ability to publish.
+# Publishes one or more PLATFORM GROUPS of a desktop release (windows, linux-deb, linux-appimage) to a GitHub Release. Each group is built, frozen, qualified, signed by the
+# owner and published on its own: a Linux-only publication needs no Windows signing run, and a group corrected later is added to the same release through the same gates.
+# Manual dispatch only, from the protected branch release/0.6.0: a person types the confirmation, names the groups and, for the windows group only, the signing run to
+# publish from. Narrow, owner-approved reversal of decision pins-05 (tests/test_workflow_no_publish.py PUBLISH_ALLOWED_WORKFLOWS) - every other workflow in this tree is
+# still refused the ability to publish.
 #
-# Hard gates, in order, any of which refuses the release outright:
-#   1. packaging/check-distribution-gate.py --platform all --distribution --about-slots must pass (every
-#      distribution-blocking legal decision DECIDED with a valid signature, every About legal slot filled).
-#   2. packaging/projects_ui.lock.json's source_commit_published must be true - the gate tool only checks that
-#      the legal DECISION is made, not that this specific UI build's source has actually been published, which
-#      is the separate, concrete fact decisions pins-04/pins-10/D-LIC-12 are about (see that file's own
-#      _comment). Owner decision (2026-11-19 session): this blocks distribution until it is.
-#   3. the named signing run must be a completed, successful windows-signing-r0prime.yml run on this exact
-#      branch, whose BUILD_COMMIT matches this workflow's own pin - the artifact must be of the commit this
-#      release claims, not an unrelated or stale run.
-#   4. the privacy scan of exactly the files to be published must pass, with every installer container opened.
-# The files added to a release by hand afterwards (the macOS dmg and evidence, the Linux packages, the manifest and SBOMs) go through the same
-# scan with `scripts/release/privacy_scan.py stage` - see "Publishing what was signed" in packaging/signing/SIGNING-PROCEDURE-R0PRIME.md.
+# What names each file is the release's per-artifact manifest, packaging/release/manifests/<release_tag>.json (scripts/release/release_manifest.py, schema
+# redevops.release-manifest/2): per group its source commit and tree, its build run, and per file its sha256, size and the qualification records bound to that sha256,
+# among them a real-build UI audit with no open Blocker or Major finding.
+# Hard gates, in order, any of which refuses the publication outright:
+#   0. the freeze pins of the named groups are set and agree with freeze.json and their commits (each group has its own pin; no single BUILD_COMMIT).
+#   1. packaging/check-distribution-gate.py --platform all --distribution --about-slots must pass (every distribution-blocking legal decision DECIDED with a valid
+#      signature, every About legal slot filled).
+#   2. packaging/projects_ui.lock.json's source_commit_published must be true (decisions pins-04/pins-10/D-LIC-12; owner decision 2026-11-19).
+#   3. the manifest is complete for every named group and agrees with the freeze; each group's files come from a completed, successful run of the workflow the manifest names,
+#      of the group's commit (the windows group: the named windows-signing-r0prime.yml run on release/0.6.0, whose evidence names the windows group's commit); every
+#      downloaded file has the manifest's sha256 and size; each group's owner-signed post-sign record and release-scope report (release key) bind these exact files.
+#   4. the privacy scan of exactly the files to be published, and of the notes, must pass, with every installer container opened.
+#   5. nothing already on the release is replaced (an existing asset or group refuses the run; a replacement is the owner's own decision, outside this workflow), and what
+#      became public is exactly what was scanned.
+# The notarized macOS dmg is signed on the owner's machine, so it is not fetched from a run: it is staged by hand with the same manifest and privacy gates (see "Publishing
+# what was signed" in packaging/signing/SIGNING-PROCEDURE-R0PRIME.md). The Store build and the snap are distributed through their own channels and named in the manifest only.
 name: release-publish
 on:
   workflow_dispatch:
     inputs:
-      signing_run_id:
-        description: "The windows-signing-r0prime.yml run ID whose signed-containers-final artifact to publish"
-        required: true
       release_tag:
-        description: "GitHub Release tag to create, for example r0prime-v0.1.1"
+        description: "GitHub Release tag, for example r0prime-v0.1.13 (created by its first publication; later groups are added to it)"
         required: true
+      groups:
+        description: "Platform groups to publish in this run, comma-separated: windows, linux-deb, linux-appimage"
+        required: true
+      signing_run_id:
+        description: "Only when the windows group is published: the windows-signing-r0prime.yml run ID whose signed-containers-final artifact to publish"
+        required: false
+        default: ""
       confirm:
-        description: "Type exactly: PUBLISH <release_tag>"
+        description: "Type exactly: PUBLISH <release_tag> <groups>"
         required: true
 
 permissions:
@@ -44,28 +51,38 @@ jobs:
     # Publishing credentials are reachable only through the protected `release` environment: its deployment policy admits
     # main, release/* and v* tags, so a run dispatched from any other branch stops before this job starts.
     environment: release
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: write
       actions: read
     env:
       TAG: ${{ inputs.release_tag }}
       CONFIRM: ${{ inputs.confirm }}
+      GROUPS: ${{ inputs.groups }}
       RUN_ID: ${{ inputs.signing_run_id }}
-      BUILD_COMMIT: 0c419c1780a6d38c99bdbe61f9bf0466de1b58b2
     steps:
-      - name: Check the confirmation and the branch
+      - name: Check the confirmation, the branch and the groups
         run: |
-          [ "$CONFIRM" = "PUBLISH $TAG" ] || { echo "the confirmation does not match: type PUBLISH $TAG"; exit 1; }
+          [ "$CONFIRM" = "PUBLISH $TAG $GROUPS" ] || { echo "the confirmation does not match: type PUBLISH $TAG $GROUPS"; exit 1; }
           [ "$GITHUB_REF" = "refs/heads/release/0.6.0" ] || { echo "dispatch from the protected branch release/0.6.0 only (got $GITHUB_REF)"; exit 1; }
+          [[ "$TAG" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "release_tag: letters, digits, dot, dash and underscore only"; exit 1; }
+          [[ "$GROUPS" =~ ^(windows|linux-deb|linux-appimage)(,(windows|linux-deb|linux-appimage))*$ ]] || { echo "groups: a comma-separated list of windows, linux-deb, linux-appimage"; exit 1; }
+          case ",$GROUPS," in
+            *,windows,*) [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "the windows group is published from a signing run: give signing_run_id"; exit 1; } ;;
+            *) [ -z "$RUN_ID" ] || { echo "signing_run_id is for the windows group only, which this run does not publish"; exit 1; } ;;
+          esac
 
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: The pins that name the candidate are set and agree with freeze.json and the commit
-        run: python3 -I packaging/signing/check_freeze.py --require-frozen
+      - name: The pins of the groups to publish are set and agree with freeze.json and their commits
+        run: |
+          ARGS=()
+          IFS=, read -ra NAMED <<< "$GROUPS"
+          for g in "${NAMED[@]}"; do ARGS+=(--group "$g"); done
+          python3 -I packaging/signing/check_freeze.py --require-frozen "${ARGS[@]}"
 
       - name: Gate 1 - the distribution gate must pass (every legal decision DECIDED and signed, every About slot filled)
         run: python3 -I packaging/check-distribution-gate.py --platform all --distribution --about-slots
@@ -84,56 +101,98 @@ jobs:
           print("source_commit_published: true")
           '
 
-      - name: Gate 3 - the named signing run is a real, completed, successful run of this exact commit
+      - name: Gate 3 - the manifest gives every file of these groups its provenance and qualification, and agrees with the freeze
+        run: |
+          python3 -I scripts/release/release_manifest.py validate --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --repo . --freeze packaging/signing/freeze.json
+
+      - name: Gate 3 - each group's build run is a real, completed, successful run of its workflow and commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          STATUS="$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json status,conclusion,headBranch,workflowName -q '.status + " " + .conclusion + " " + .headBranch + " " + .workflowName')"
-          echo "run $RUN_ID: $STATUS"
-          case "$STATUS" in
-            "completed success release/0.6.0 windows-signing-r0prime") ;;
-            *) echo "run $RUN_ID is not a completed, successful windows-signing-r0prime.yml run on release/0.6.0 ($STATUS)"; exit 1 ;;
-          esac
+          python3 -I scripts/release/release_manifest.py sources --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" > "$RUNNER_TEMP/sources.tsv"
+          while IFS=$'\t' read -r group workflow run artifact; do
+            PIN="$(python3 -I packaging/signing/check_freeze.py --print-group "$group" </dev/null)"
+            read -r ST CO BR SHA WFPATH <<< "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '[.status, .conclusion, .head_branch, .head_sha, .path] | join(" ")' </dev/null)"
+            echo "$group: $artifact from run $run: $ST $CO $BR $SHA $WFPATH"
+            [ "$ST $CO $WFPATH" = "completed success .github/workflows/$workflow" ] || { echo "run $run is not a completed, successful $workflow run"; exit 1; }
+            if [ "$workflow" = "windows-signing-r0prime.yml" ]; then
+              [ "$group" = "windows" ] && [ "$run" = "$RUN_ID" ] && [ "$BR" = "release/0.6.0" ] || { echo "the signed Windows installers come from the named signing run on release/0.6.0 ($RUN_ID), not $run"; exit 1; }
+            else
+              [ "$SHA" = "${PIN%% *}" ] || { echo "run $run built $SHA; the $group group is frozen at ${PIN%% *}"; exit 1; }
+            fi
+          done < "$RUNNER_TEMP/sources.tsv"
 
-      - name: Download the signed installers from that run
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
-        with:
-          name: signed-containers-final
-          run-id: ${{ inputs.signing_run_id }}
-          github-token: ${{ github.token }}
-          path: signed
-
-      - name: Verify the evidence names this exact BUILD_COMMIT and the signature check passed
+      - name: Download each group's files from its build run, and stage exactly the files the manifest names
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          grep -q "build commit $BUILD_COMMIT" signed/EVIDENCE.txt || { echo "EVIDENCE.txt does not name BUILD_COMMIT=$BUILD_COMMIT"; exit 1; }
-          grep -q "RESULT: signify verification PASS" signed/EVIDENCE.txt || { echo "EVIDENCE.txt does not record a PASS verification"; exit 1; }
-          cd signed && sha256sum --check --strict SHA256SUMS
+          cut -f3,4 "$RUNNER_TEMP/sources.tsv" | sort -u | while IFS=$'\t' read -r run artifact; do
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" -n "$artifact" -D "dl/$artifact" </dev/null
+          done
+          python3 -I scripts/release/release_manifest.py stage --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --from dl --into publish
 
-      - name: Pre-sign qualification record - each signed installer is linked, by a record signed by the release key, to the qualified unsigned installer of this commit and tree
+      - name: The windows group only - the signing run's evidence names the windows group's commit and the signature check passed
         run: |
-          TREE="$(git rev-parse "${BUILD_COMMIT}^{tree}")"
-          MSI=(signed/*_x64_en-US.msi); EXE=(signed/*_x64-setup.exe)
+          case ",$GROUPS," in *,windows,*) ;; *) echo "the windows group is not published in this run: no signing run is read"; exit 0 ;; esac
+          WIN_COMMIT="$(python3 -I packaging/signing/check_freeze.py --print-group windows | cut -d' ' -f1)"
+          grep -q "build commit $WIN_COMMIT" dl/signed-containers-final/EVIDENCE.txt || { echo "EVIDENCE.txt does not name the windows group's commit $WIN_COMMIT"; exit 1; }
+          grep -q "RESULT: signify verification PASS" dl/signed-containers-final/EVIDENCE.txt || { echo "EVIDENCE.txt does not record a PASS verification"; exit 1; }
+          cd dl/signed-containers-final && sha256sum --check --strict SHA256SUMS
+
+      - name: The windows group only - each signed installer is linked, by the post-sign record signed by the release key, to the qualified unsigned installer of the windows group's commit and tree
+        run: |
+          case ",$GROUPS," in *,windows,*) ;; *) echo "the windows group is not published in this run"; exit 0 ;; esac
+          read -r WIN_COMMIT TREE <<< "$(python3 -I packaging/signing/check_freeze.py --print-group windows)"
+          MSI=(publish/*_x64_en-US.msi); EXE=(publish/*_x64-setup.exe)
           [ -f "${MSI[0]}" ] && [ -f "${EXE[0]}" ] || { echo "the signed installers are not where this step expects them"; exit 1; }
           python3 -I packaging/signing/presign_record.py verify --record packaging/signing/presign/postsign-record.json --sig packaging/signing/presign/postsign-record.json.sig \
-            --pubkey packaging/signing/release-signing-key.pub --repo . --commit "$BUILD_COMMIT" --tree "$TREE" --stage postsign \
+            --pubkey packaging/signing/release-signing-key.pub --repo . --commit "$WIN_COMMIT" --tree "$TREE" --stage postsign --group windows \
             --file "windows-x64 (msi)=${MSI[0]}" --file "windows-x64 (nsis exe)=${EXE[0]}" \
             --require-variant "windows-x64 (msi)" --require-variant "windows-x64 (nsis exe)"
 
-      - name: The post-signing qualification of these installers (signatures, the content against the qualified payloads, unsigned to signed to installer) is the one the post-sign record names
+      - name: The windows group only - the post-signing qualification of these installers (signatures, the content against the qualified payloads, unsigned to signed to installer) is the one the post-sign record names
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          case ",$GROUPS," in *,windows,*) ;; *) echo "the windows group is not published in this run"; exit 0 ;; esac
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n post-sign-qualification -D post-sign
           python3 -I packaging/signing/presign_record.py windows-link-check --record packaging/signing/presign/postsign-record.json --link post-sign/signing-link.json --results post-sign/post-sign-results.json
 
-      - name: The release-scope gate ran on THIS post-sign record - its report is signed by the release key, names this record's sha256, this commit and these installers, and holds every release gate (the NSIS manual verification included)
+      - name: The windows group only - the release-scope gate ran on THIS post-sign record - its report is signed by the release key, names this record's sha256, this commit and these installers, and holds every release gate (the NSIS manual verification included)
         run: |
+          case ",$GROUPS," in *,windows,*) ;; *) echo "the windows group is not published in this run"; exit 0 ;; esac
+          WIN_COMMIT="$(python3 -I packaging/signing/check_freeze.py --print-group windows | cut -d' ' -f1)"
           python3 -I packaging/signing/presign_record.py gate-report-check --report packaging/signing/presign/release-gate-report.json --sig packaging/signing/presign/release-gate-report.json.sig \
-            --pubkey packaging/signing/release-signing-key.pub --repo . --commit "$BUILD_COMMIT" --record packaging/signing/presign/postsign-record.json \
+            --pubkey packaging/signing/release-signing-key.pub --repo . --commit "$WIN_COMMIT" --record packaging/signing/presign/postsign-record.json \
             --require-gate windows-nsis-script-person --require-gate windows-signing-link --require-gate windows-signed-qualification
+
+      - name: Every group - its owner-signed post-sign record binds the staged installers to its commit and tree, and its release-scope report was made on that record
+        run: |
+          python3 -I scripts/release/release_manifest.py verify-records --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --staged publish --repo . \
+            --pubkey packaging/signing/release-signing-key.pub
+          python3 -I scripts/release/release_manifest.py validate --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --repo . --files publish
 
       - name: Gate 4 (tools) - what opens the installers
         run: sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools squashfs-tools
+
+      - name: Gate 5 (before) - what is already on the release; nothing of it is replaced
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > "$RUNNER_TEMP/before.json"
+          else
+            : > "$RUNNER_TEMP/before.json"
+          fi
+          python3 -I - "$RUNNER_TEMP/before.json" <<'PY'
+          import json, os, sys
+          raw = open(sys.argv[1]).read()
+          existing = {a["name"] for a in (json.loads(raw)["assets"] if raw.strip() else [])}
+          clash = sorted(existing & set(os.listdir("publish")))
+          if clash:
+              raise SystemExit(f"already on the release: {clash}. Nothing published is replaced by this workflow; a replacement is the owner's own decision")
+          print(f"{len(existing)} assets already on the release; none is touched")
+          PY
 
       # Nothing is published with a finding: exactly the files the publish step uploads are scanned first for account names, home paths,
       # credentials, private addresses and personal data (scripts/release/privacy_scan.py; it never prints a matched value). The two file
@@ -144,44 +203,43 @@ jobs:
           PRIVACY_DENYLIST: ${{ secrets.PRIVACY_DENYLIST }}
           PRIVACY_PUBLIC_EMAILS: ${{ vars.PRIVACY_PUBLIC_EMAILS }}
         run: |
-          printf 'Signed Windows installers for Agentic Apps R0-prime, build commit `%s`. Real Azure Trusted Signing (private-candidate; see EVIDENCE.txt and docs/release/ for distribution-channel status). Source signing run: %s/%s/actions/runs/%s.\n' \
-            "$BUILD_COMMIT" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$RUN_ID" > release-notes.md
-          python3 -I scripts/release/privacy_scan.py scan --require-open --require-denylist signed/EVIDENCE.txt signed/SHA256SUMS signed/*.msi signed/*.exe release-notes.md
-          sha256sum signed/EVIDENCE.txt signed/SHA256SUMS signed/*.msi signed/*.exe | awk '{print $1}' | sort > "$RUNNER_TEMP/scanned.sha256"
+          python3 -I scripts/release/release_manifest.py notes --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --published-assets "$RUNNER_TEMP/before.json" > release-notes.md
+          python3 -I scripts/release/privacy_scan.py scan --require-open --require-denylist publish/* release-notes.md
+          sha256sum publish/* | awk '{print $1}' | sort > "$RUNNER_TEMP/scanned.sha256"
 
-      - name: Refuse to overwrite an existing release
+      - name: Create the GitHub Release with these groups, or add them to it (marked prerelease - private-candidate signing, not a cleared distribution)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && { echo "release $TAG already exists; tags are never moved"; exit 1; } || true
+          if [ -s "$RUNNER_TEMP/before.json" ]; then
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" publish/*
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
+          else
+            gh release create "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target release/0.6.0 \
+              --title "Agentic Apps R0-prime ($TAG)" \
+              --prerelease \
+              --notes-file release-notes.md \
+              publish/*
+          fi
 
-      - name: Create the GitHub Release (marked prerelease - private-candidate signing, not a cleared distribution)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$TAG" \
-            --repo "$GITHUB_REPOSITORY" \
-            --target release/0.6.0 \
-            --title "Agentic Apps R0-prime ($TAG)" \
-            --prerelease \
-            --notes-file release-notes.md \
-            signed/EVIDENCE.txt \
-            signed/SHA256SUMS \
-            signed/*.msi \
-            signed/*.exe
-
-      - name: Gate 5 - what became public is exactly what was scanned
+      - name: Gate 5 - what became public is exactly what was scanned, and what was there before is unchanged
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > published.json
-          python3 -I - "$RUNNER_TEMP/scanned.sha256" <<'PY'
+          python3 -I - "$RUNNER_TEMP/scanned.sha256" "$RUNNER_TEMP/before.json" <<'PY'
           import json, sys
           release = json.load(open("published.json"))
           scanned = sorted(open(sys.argv[1]).read().split())
-          public = sorted((a.get("digest") or "missing").removeprefix("sha256:") for a in release["assets"])
+          raw = open(sys.argv[2]).read()
+          before = {a["name"]: a.get("digest") for a in (json.loads(raw)["assets"] if raw.strip() else [])}
+          after = {a["name"]: a.get("digest") for a in release["assets"]}
+          kept = all(after.get(n) == d for n, d in before.items())
+          public = sorted((after[n] or "missing").removeprefix("sha256:") for n in after if n not in before)
           notes = open("release-notes.md").read().strip() == (release.get("body") or "").replace("\r\n", "\n").strip()
-          if public != scanned or not notes:
+          if public != scanned or not notes or not kept:
               raise SystemExit("THE PUBLIC RELEASE IS NOT WHAT WAS SCANNED: tell the owner now; do not announce it")
-          print(f"{len(public)} public assets and the notes are the scanned bytes")
+          print(f"{len(public)} new public assets and the notes are the scanned bytes; {len(before)} earlier assets unchanged")
           PY

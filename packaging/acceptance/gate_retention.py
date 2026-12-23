@@ -4,6 +4,7 @@
   gate_retention.py --scope ci            --evidence DIR [--exceptions FILE] [--out FILE]
   gate_retention.py --scope qualification --evidence DIR --manual DIR [--exceptions FILE] [--out FILE]
   gate_retention.py --scope release       --evidence DIR --manual DIR [--exceptions FILE] [--out FILE]
+  ... --groups linux-deb,linux-appimage [--host-artifacts F] [--blackbox-artifacts F]   one or more platform groups, qualified on their own (select_groups)
 
   ci             what the candidate acceptance workflow itself produces: the seven installer variants and the upgrade runs
   qualification  ci + what is run by hand on the frozen candidate (real model, installed MCP, native approval, the checks only a person can do)
@@ -882,6 +883,32 @@ def manifest_digest(manifest: Dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(manifest, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+def select_groups(manifest: Dict[str, Any], groups: List[str]) -> Dict[str, Any]:
+    """The list as one or more platform groups see it (required_gates.json platform_groups): a QUALIFYING partial run, unlike --only-variants. The variants are the groups'
+    variants; every candidate gate, step and upgrade gate still applies to each of them; a manual gate is kept when its variant is one of them or it is listed in every_group
+    (product-wide evidence), at every scope it has. Gates of the other groups' variants, and of the Store and snap builds, are not required: each group qualifies on its own."""
+    spec = manifest.get("platform_groups") or {}
+    known = spec.get("groups") or {}
+    if not groups or len(set(groups)) != len(groups):
+        raise Misconfigured("--groups names no group, or one twice")
+    unknown = [g for g in groups if g not in known]
+    if unknown:
+        raise Misconfigured(f"--groups names groups the list does not have: {unknown} (known: {sorted(known)})")
+    variants = [v for v in manifest["variants"] if any(v in known[g] for g in groups)]
+    every = set(spec.get("every_group") or [])
+    missing = sorted(every - {g["id"] for g in manifest["manual_gates"]})
+    if missing:
+        raise Misconfigured(f"platform_groups.every_group names gates the list does not have: {missing}")
+    return {**manifest, "all_variants": list(manifest["variants"]), "variants": variants, "selected_groups": sorted(groups),
+            "manual_gates": [g for g in manifest["manual_gates"] if g.get("variant") in variants or g["id"] in every]}
+
+
+def host_variants(selected: Dict[str, Any]) -> List[str]:
+    """The candidate variants outside the selected groups that a kept (every_group) gate ran on, bound to an unsigned installer: the record names those installers (host_artifacts)."""
+    all_v = selected.get("all_variants", selected["variants"])
+    return sorted({g["variant"] for g in selected["manual_gates"] if g.get("variant") in all_v and g["variant"] not in selected["variants"] and g.get("binds") == "unsigned-installer"})
+
+
 def git_show_sha(repo: str, commit: str, path: str) -> str:
     import subprocess
     blob = subprocess.run(["git", "-C", repo, "show", f"{commit}:{path}"], capture_output=True, check=True).stdout
@@ -890,10 +917,17 @@ def git_show_sha(repo: str, commit: str, path: str) -> str:
 
 def build_record(report: Dict[str, Any], manifest: Dict[str, Any], artifacts: Dict[str, str], repo: str, commit: str, tree: str, windows_inner: Optional[Dict[str, str]] = None, windows_arm64_inner: Optional[Dict[str, str]] = None,
                  windows_manifest: Optional[Dict[str, Any]] = None, windows_manifest_sha256: str = "") -> Dict[str, Any]:
-    """The pre-sign qualification record: what gate_retention found at scope presign, with the identities it was found for. Only a QUALIFIED report at that scope makes one."""
+    """The pre-sign qualification record: what gate_retention found at scope presign, with the identities it was found for. Only a QUALIFIED report at that scope makes one.
+    A report of some platform groups (--groups) makes a group record (schema /2): it names its groups, the installers outside them that product-wide gates ran on
+    (host_artifacts) and the whole package the black-box party was given; ``manifest`` is always the repository's whole list."""
     import subprocess
     if report["scope"] != "presign" or report["verdict"] != "QUALIFIED":
         raise Misconfigured(f"no record is made from a {report['scope']} report that is {report['verdict']}")
+    groups = report.get("groups")
+    if groups:
+        want = select_groups(manifest, groups)["variants"]
+        if sorted(artifacts) != sorted(want):
+            raise Misconfigured(f"a record of {groups} names exactly their installers {want}, not {sorted(artifacts)}")
     real_tree = subprocess.run(["git", "-C", repo, "rev-parse", f"{commit}^{{tree}}"], capture_output=True, text=True, check=True).stdout.strip()
     if real_tree != tree:
         raise Misconfigured(f"the tree of {commit} is {real_tree}, not {tree}")
@@ -909,7 +943,9 @@ def build_record(report: Dict[str, Any], manifest: Dict[str, Any], artifacts: Di
         win = {"windows_inner": {p["name"]: p["sha256"] for p in m["payloads"]}, "windows_payloads": [{"role": p["role"], "sha256": p["sha256"]} for p in m["payloads"]],
                "windows_prebuild": {"run_id": m["workflow"]["run_id"], "manifest_sha256": windows_manifest_sha256}}
         windows_inner = win.pop("windows_inner")   # the prebuild's payloads ARE the qualified inner files; the key is written once, below (a **win entry would be overwritten there)
-    return {**win, "schema": "redevops.presign-record/1", "stage": "presign",
+    bb_arts = dict(sorted((report.get("blackbox_artifacts") or artifacts).items())) if groups else dict(sorted(artifacts.items()))
+    grp = {"groups": sorted(groups), "host_artifacts": dict(sorted((report.get("host_artifacts") or {}).items()))} if groups else {}
+    return {**win, **grp, "schema": "redevops.presign-record/2" if groups else "redevops.presign-record/1", "stage": "presign",
             "produced_by": {"tool": "gate_retention.py", "tool_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), "scope": "presign",
                             "manifest_sha256": manifest_digest(manifest), "created": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")},
             "candidate": {"commit": commit, "tree": tree, "ui_asset_sha256": lock["sha256"], "ui_source_commit": lock["source_commit"],
@@ -918,7 +954,7 @@ def build_record(report: Dict[str, Any], manifest: Dict[str, Any], artifacts: Di
             "artifacts": dict(sorted(artifacts.items())), "windows_inner": dict(sorted((windows_inner or {}).items())), "windows_arm64_inner": dict(sorted((windows_arm64_inner or {}).items())),
             "verdict": report["verdict"], "satisfied_gates": [{"gate": g["gate"], "variant": g["variant"], "class": g["class"]} for g in report["satisfied_gates"]],
             "blocking": [], "excepted": [], "ui": report["ui"],
-            "blackbox": {"package_sha256": blackbox_package_digest(manifest, artifacts), "result_sha256": bb, "artifacts": dict(sorted(artifacts.items()))},
+            "blackbox": {"package_sha256": blackbox_package_digest(manifest, bb_arts), "result_sha256": bb, "artifacts": bb_arts},
             "invalid_evidence": {"listed": len(manifest.get("invalid_evidence", [])), "files_checked": len(report["evidence_files"])},
             "evidence_files": dict(sorted(report["evidence_files"].items())), "by_class": report["evidence_record"]["by_class"]}
 
@@ -1086,9 +1122,17 @@ def post_sign_record_rows(manifest: Dict[str, Any], record: Optional[Dict[str, A
 def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], manual: Optional[Path], exceptions: List[Dict[str, str]],
              artifacts: Optional[Dict[str, str]] = None, signed: Optional[Dict[str, str]] = None, candidate_commit: Optional[str] = None,
              only_variants: Optional[List[str]] = None, post_sign_record_sha256: Optional[str] = None, post_sign_record: Optional[Dict[str, Any]] = None,
-             post_sign_authentic: Optional[bool] = None, journey_artifacts: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+             post_sign_authentic: Optional[bool] = None, journey_artifacts: Optional[Dict[str, str]] = None, groups: Optional[List[str]] = None,
+             host_artifacts: Optional[Dict[str, str]] = None, blackbox_artifacts: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """``journey_artifacts``: {variant: sha256} of the installers a hand-run gate binds that are not candidate variants (the snap the
-    integrated journey runs): a gate with ``binds: journey-installer`` must have run on the one named here, at presign and release."""
+    integrated journey runs): a gate with ``binds: journey-installer`` must have run on the one named here, at presign and release.
+    ``groups``: qualify these platform groups only (select_groups). ``host_artifacts``: {variant: sha256} of the installers outside the groups that a
+    product-wide gate ran on. ``blackbox_artifacts``: the whole package the independent party was given, when it held more than the groups' installers."""
+    full_manifest = manifest
+    if groups and only_variants:
+        raise Misconfigured("--groups and --only-variants are different runs: a group run is qualifying, an --only-variants run is not")
+    if groups:
+        manifest = select_groups(manifest, groups)
     if only_variants:                      # a run on some variants only (the signed Windows installers): the others are neither required nor looked at
         unknown = [v for v in only_variants if v not in manifest["variants"]]
         if unknown:
@@ -1107,8 +1151,14 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
     for gate in manifest["candidate_gates"] + manifest["upgrade_gates"] + manifest["manual_gates"]:
         add(gate["id"] + " (expectation)", "-", [{"status": "fail", "check": "", "detail": p} for p in expectation_problems(gate)])
     invalid = manifest.get("invalid_evidence", [])
-    package = blackbox_package_digest(manifest, artifacts) if artifacts else None
-    package_file = blackbox_package_file_digest(manifest, artifacts) if artifacts else None
+    package_artifacts = artifacts
+    if groups and artifacts and blackbox_artifacts:
+        # the party may have been given more installers than these groups' (the seven of one build): its package is that whole set, and it holds these exact installers
+        disagree = sorted(v for v in artifacts if blackbox_artifacts.get(v) != artifacts[v])
+        add("blackbox package", "-", [{"status": "fail", "check": v, "detail": f"the black-box package names {str(blackbox_artifacts.get(v))[:12]} for {v}; this group's installer is {artifacts[v][:12]}"} for v in disagree])
+        package_artifacts = blackbox_artifacts
+    package = blackbox_package_digest(full_manifest, package_artifacts) if package_artifacts else None
+    package_file = blackbox_package_file_digest(full_manifest, package_artifacts) if package_artifacts else None
     touched: Dict[str, str] = {}
     ui_seen: List[Dict[str, Any]] = []
 
@@ -1128,6 +1178,8 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
             add("artifacts", "-", [{"status": "fail", "check": name, "detail": f"{scope} scope needs the sha256 of every variant's {'frozen unsigned candidate installer (--artifacts)' if name == 'artifacts' else 'signed installer (--signed-artifacts)'}: the evidence has to name the bytes it ran on"}])
     if scope == "release":
         add("post-sign record", "-", post_sign_record_rows(manifest, post_sign_record, post_sign_record_sha256, post_sign_authentic, artifacts, signed))
+        if post_sign_record is not None and (post_sign_record.get("groups") or None) != (sorted(groups) if groups else None):
+            add("post-sign record", "-", [{"status": "fail", "check": "groups", "detail": f"the post-sign record is of the groups {post_sign_record.get('groups')}, this run of {sorted(groups) if groups else 'every variant'}"}])
     all_gates = manifest["candidate_gates"] + manifest["upgrade_gates"]
     jobs, problems = jobs_of(evidence) if evidence else ({}, ["no --evidence"])
     for key, directory in jobs.items():
@@ -1201,6 +1253,8 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
                             rows = rows + [{"status": "fail", "check": "installer_sha256", "detail": f"this ran on installer {str(tested.get('installer_sha256'))[:12]}; the candidate {variant} given with --journey-artifacts is {str(want)[:12]}"}]
                 elif bind and (scope == "release" or (scope == "presign" and bind != "signed-installer")):
                     want = ((signed if bind == "signed-installer" else artifacts) or {}).get(variant)
+                    if groups and variant not in manifest["variants"] and bind == "unsigned-installer":
+                        want = (host_artifacts or {}).get(variant)        # a product-wide gate that ran on another group's installer: the one named in host_artifacts
                     if tested.get("installer_sha256") != want or not want:
                         rows = rows + [{"status": "fail", "check": "installer_sha256", "detail": f"this ran on installer {str(tested.get('installer_sha256'))[:12]}; the {'signed' if bind == 'signed-installer' else 'frozen unsigned'} candidate is {str(want)[:12]}"}]
                 if scope == "release" and gate.get("bound_hashes"):
@@ -1243,7 +1297,8 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
         if len(seen) > 1:
             add("one sidecar", variant_, [{"status": "fail", "check": "", "detail": f"the hand-run gates of {variant_} started different sidecar binaries: { {k[:12]: v for k, v in seen.items()} }"}])
     if manual and scope != "ci" and manual.is_dir():
-        known_dirs = {g["dir"] for g in manifest["manual_gates"]} | set(manifest.get("manual_inputs", []))
+        # a group run is given the same evidence tree as everyone: another group's gates are declared (by the whole list) and not judged here
+        known_dirs = {g["dir"] for g in (full_manifest if groups else manifest)["manual_gates"]} | set(manifest.get("manual_inputs", []))
         extra = sorted(e.name for e in manual.iterdir() if e.name not in known_dirs)
         add("declared manual evidence", "-", [{"status": "fail", "check": e, "detail": "evidence that no gate declares an expectation for"} for e in extra])
 
@@ -1277,17 +1332,21 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
         cls = "installed-test" if item.startswith("step ") else classes.get(next((i for i in classes if item == i or item.startswith(i + " ")), ""), "retention-meta")
         by_class.setdefault(cls, {"satisfied": 0, "blocking": 0, "excepted": 0})[key] += 1
     record = {"schema": "redevops.evidence-record/1", "scope": scope, "candidate_artifacts": artifacts, "signed_artifacts": signed,
-              "manifest_sha256": hashlib.sha256(json.dumps(manifest, sort_keys=True).encode("utf-8")).hexdigest(),
+              # a group run is judged against the repository's whole list (the groups are a view of it), so it names that list's digest
+              "manifest_sha256": hashlib.sha256(json.dumps(full_manifest if groups else manifest, sort_keys=True).encode("utf-8")).hexdigest(),
               "evidence_classes_never_substitute": "a fixture is not a real service, a source test is not an installed test, a person's step stays pending until a person records it; the counts below are per class",
               "by_class": by_class, "negative_controls_expected": manifest.get("negative_controls", []), "negative_controls_deferred": manifest.get("negative_controls_deferred", []),
               "negative_controls_detected": "not known to this check: they are tests of the merge gate (tests/); a release record cites the merge-gate run that executed them",
               "limitations": manifest["never_covered"] + ["independence: the team's own sessions are all Claude; only the independent-black-box class could be independent, and its independence is the party's own statement"]}
     for item in satisfied:
         item["class"] = "installed-test" if item["gate"].startswith("step ") else classes.get(next((i for i in classes if item["gate"] == i or item["gate"].startswith(i + " ")), ""), "retention-meta")
-    return {"scope": scope, "verdict": verdict, "candidate_commit": candidate_commit, "post_sign_record_sha256": post_sign_record_sha256, "post_sign_authenticated": bool(post_sign_authentic) if post_sign_record_sha256 else None,
+    return {"scope": scope, "verdict": verdict, "groups": sorted(groups) if groups else None, "host_artifacts": dict(sorted((host_artifacts or {}).items())) if groups else None,
+            "blackbox_artifacts": dict(sorted((package_artifacts or {}).items())) if groups else None,
+            "candidate_commit": candidate_commit, "post_sign_record_sha256": post_sign_record_sha256, "post_sign_authenticated": bool(post_sign_authentic) if post_sign_record_sha256 else None,
             "tool_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), "nsis_tools_sha256": nsis_tools_sha256(), "satisfied_gates": satisfied, "ui": ui_seen, "evidence_files": touched, "evidence_record": record, "candidate_run_ids": sorted(run_ids), "satisfied": len(satisfied), "blocking": blocking, "excepted": excepted,
             "unused_exceptions": unused, "standing_unsupported": standing,
-            "not_in_this_scope": [g["id"] for g in manifest["manual_gates"] if g not in wanted_manual], "never_covered": manifest["never_covered"]}
+            "not_in_this_scope": [g["id"] for g in manifest["manual_gates"] if g not in wanted_manual], "never_covered": manifest["never_covered"],
+            "not_in_these_groups": sorted({g["id"] for g in full_manifest["manual_gates"]} - {g["id"] for g in manifest["manual_gates"]}) if groups else None}
 
 
 def render(report: Dict[str, Any]) -> str:
@@ -1337,8 +1396,14 @@ def main(argv=None) -> int:
     ap.add_argument("--signed-artifacts", help="JSON {variant: sha256} of the signed installers (required for release)")
     ap.add_argument("--journey-artifacts", help="JSON {variant: sha256} of the candidate installers a hand-run gate binds that are not candidate "
                                                 "variants (the integrated journey's snap; required for presign and release)")
+    ap.add_argument("--groups", help="comma-separated platform groups (required_gates.json platform_groups): qualify only their installers, with every gate of their variants and the "
+                                     "product-wide ones (a qualifying partial run; --record-out then writes a group record)")
+    ap.add_argument("--host-artifacts", help="with --groups: JSON {variant: sha256} of the installers outside the groups that a product-wide gate ran on")
+    ap.add_argument("--blackbox-artifacts", help="with --groups: JSON {variant: sha256} of the whole package the independent black-box party was given, when it held more than these groups' installers")
     ap.add_argument("--out")
     a = ap.parse_args(argv)
+    if (a.host_artifacts or a.blackbox_artifacts) and not a.groups:
+        ap.error("--host-artifacts and --blackbox-artifacts go with --groups")
     if a.print_blackbox_package:
         if not a.artifacts:
             ap.error("--print-blackbox-package needs --artifacts")
@@ -1368,7 +1433,8 @@ def main(argv=None) -> int:
                           [v.strip() for v in a.only_variants.split(",")] if a.only_variants else None,
                           hashlib.sha256(Path(a.post_sign_record).read_bytes()).hexdigest() if a.post_sign_record else None,
                           json.loads(Path(a.post_sign_record).read_text(encoding="utf-8")) if a.post_sign_record else None, authentic,
-                          load(a.journey_artifacts))
+                          load(a.journey_artifacts), [g.strip() for g in a.groups.split(",") if g.strip()] if a.groups else None,
+                          load(a.host_artifacts), load(a.blackbox_artifacts))
     except (Misconfigured, OSError, ValueError, KeyError) as e:
         print(f"gate retention is misconfigured: {type(e).__name__}: {e}", file=sys.stderr)
         return 2

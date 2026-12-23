@@ -1,0 +1,628 @@
+#!/usr/bin/env python3
+"""The per-artifact release manifest (schema redevops.release-manifest/2): what each published file is, where it was built and what qualified it. Standard library only.
+
+    release_manifest.py validate --manifest M [--groups G,..] [--repo DIR] [--evidence DIR ...] [--freeze FILE] [--files DIR] [--draft]
+    release_manifest.py sources  --manifest M --groups G,..                   one line per build run artifact to fetch: group, workflow, run id, artifact
+    release_manifest.py stage    --manifest M --groups G,.. --from DIR --into NEWDIR
+    release_manifest.py verify-records --manifest M --groups G,.. --staged DIR --repo DIR [--pubkey K]
+    release_manifest.py notes    --manifest M --groups G,.. [--published-assets FILE]
+
+A release is made of PLATFORM GROUPS (macos-dmg, mas, windows, linux-deb, linux-appimage, snap). Each group is built, frozen, qualified, signed by the owner and published
+on its own, so a defect in one group neither holds back nor rebuilds another, and the groups of one release may come from different source commits. That is allowed
+only with complete provenance, and the release notes say so. For each group the manifest names:
+
+  status       pending (nothing of it is published) | qualified (ready to publish) | published (on its channel, not yet verified there) |
+               released (published AND verified after publication: each artifact's post_publication names the channel, the downloaded sha256,
+               equal to the manifest's, and a passing operational journey on an install of that download)
+  channel      github-release | app-store-connect | snap-store
+  source       {commit, tree}: the commit the group's files were built from
+  build        [{workflow, run_id, artifacts: [CI artifact names]}] or [{local_build: {builder, record, record_sha256}}] (the Store build is made on the owner's machine)
+  records      github-release groups: {postsign: {path, sha256}, release_gate_report: {path, sha256}}, the owner-signed chain of THIS group
+               (packaging/signing/presign_record.py verifies it at publication)
+  artifacts    [{file, asset, role (installer|sbom|evidence|checksums), variant (installers), sha256, size, build_artifact,
+                qualification: [{kind, path, sha256, harness}], post_publication (released only)}]
+
+`validate` refuses: a group or file without provenance; an installer without a qualification record; a record whose sha256 is not the one named; a record that does not
+bind THIS installer's sha256 and THIS group's commit (presign-record, postsign-record, release-gate-report, integrated-journey and real-build-audit bind both;
+blackbox-result binds the sha256 only, so it never qualifies an installer alone); an installer without a REAL-BUILD AUDIT (below); with --files, any file missing,
+extra, or of another sha256 or size. Record paths are relative (to --repo, then to each --evidence root): a manifest names no machine's paths.
+
+REAL-BUILD AUDIT (kind real-build-audit, schema redevops.real-build-audit/1). Green test suites missed every user-facing defect of two months of releases; only an
+independent agent or person driving the actual installed build through its real UI, on the current OS, with the real OS credential store, caught them. So every
+installer needs such a record, opened and checked here (it is never "bound by another record"): artifact_sha256 (this installer), source_commit (this group's),
+os_version, auditor, real_build/real_ui/real_credential_store true and scratch_instance false (fakes and scratch instances do not count), findings_by_severity,
+report_sha256, and findings [{id, severity, status, evidence}]. A Blocker or Major finding refuses the installer unless its status is fixed-in-this-artifact with
+evidence. The audit itself is not automated here: the record is what the auditor writes.
+
+HARNESS PROVENANCE is kept apart from artifact provenance. Every qualification reference names the harness revision that produced the record
+(git:<40-hex commit> of a clean checkout, or sha256:<64-hex> of the driver scripts of a hand-run audit), and an opened record must carry the same one.
+A corrected harness re-qualifies the SAME installer sha256 under its new revision: the harness commit need not be the source commit, the product is
+not rebuilt. A dirty or unrecorded harness is refused, and so is a record of another sha256.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+SCHEMA = "redevops.release-manifest/2"
+AUDIT_SCHEMA = "redevops.real-build-audit/1"
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parents[1]
+GROUPS = ("macos-dmg", "mas", "windows", "linux-deb", "linux-appimage", "snap")
+GITHUB_GROUPS = ("macos-dmg", "windows", "linux-deb", "linux-appimage")
+CHANNELS = {"macos-dmg": "github-release", "windows": "github-release", "linux-deb": "github-release", "linux-appimage": "github-release",
+            "mas": "app-store-connect", "snap": "snap-store"}
+#: what release-publish fetches from a workflow run by itself; the notarized dmg is made on the owner's machine and is staged by hand (SIGNING-PROCEDURE-R0PRIME.md)
+WORKFLOW_PUBLISHABLE = ("windows", "linux-deb", "linux-appimage")
+#: pending: nothing of it is out; qualified: ready to publish; published: on its channel, not yet verified there; released: published AND verified after publication
+#: (the file downloaded back from the channel has the manifest's sha256, and a basic operational journey passed on an install of that download)
+STATUSES = ("pending", "qualified", "published", "released")
+POST_PUBLICATION_WORKFLOW = "published-artifacts-acceptance.yml"
+ROLES = ("installer", "sbom", "evidence", "checksums")
+KINDS = ("presign-record", "postsign-record", "release-gate-report", "integrated-journey", "blackbox-result", "real-build-audit")
+SEVERITIES = ("blocker", "major", "minor", "cosmetic")
+BLOCKING_SEVERITIES = ("blocker", "major")
+FIXED = "fixed-in-this-artifact"
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
+HEX40 = re.compile(r"^[0-9a-f]{40}$")
+#: a harness revision: the clean commit of the harness checkout, or the sha256 of the driver scripts of a hand-run audit
+HARNESS = re.compile(r"^(git:[0-9a-f]{40}|sha256:[0-9a-f]{64})$")
+SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+ ()-]*$")
+WINDOWS_SIGNING_WORKFLOW = "windows-signing-r0prime.yml"
+
+
+class Refused(Exception):
+    pass
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def asset_name(artifact: dict) -> str:
+    """The name the file has on the release: GitHub turns spaces into dots, so the manifest names it that way from the start."""
+    return artifact.get("asset") or str(artifact.get("file", "")).replace(" ", ".")
+
+
+def parse_groups(text: str) -> list:
+    groups = [g.strip() for g in (text or "").split(",") if g.strip()]
+    if not groups or len(set(groups)) != len(groups) or any(g not in GROUPS for g in groups):
+        raise Refused(f"--groups must name one or more of {', '.join(GROUPS)}, each once (got {text!r})")
+    return groups
+
+
+def load(path) -> dict:
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise Refused(f"{Path(path).name}: not readable JSON ({type(e).__name__})")
+    if not isinstance(doc, dict) or doc.get("schema") != SCHEMA:
+        raise Refused(f"the manifest is not {SCHEMA}")
+    return doc
+
+
+def platform_variants(repo: Path) -> dict:
+    spec = json.loads((repo / "packaging" / "acceptance" / "required_gates.json").read_text(encoding="utf-8")).get("platform_groups") or {}
+    return spec.get("groups") or {}
+
+
+# ── what a qualification record binds ────────────────────────────────────────────────────────────────────────────────────────────────
+
+def audit_problems(doc) -> list:
+    """What makes a real-build audit record count, besides naming the installer and the commit: the real build, UI and credential store; an auditor and an OS; a report;
+    findings counted by severity; and no open Blocker or Major finding (fixed-in-this-artifact needs its evidence)."""
+    out = []
+    if not isinstance(doc, dict) or doc.get("schema") != AUDIT_SCHEMA:
+        return [f"not a {AUDIT_SCHEMA} record"]
+    if not (doc.get("real_build") is True and doc.get("real_ui") is True and doc.get("real_credential_store") is True and doc.get("scratch_instance") is False):
+        out.append("not an audit of the real installed build through its real UI with the real OS credential store (fakes and scratch instances do not count)")
+    for key in ("os_version", "auditor"):
+        if not str(doc.get(key) or "").strip():
+            out.append(f"no {key}")
+    if not HEX64.match(str(doc.get("report_sha256"))):
+        out.append("no report_sha256")
+    findings = doc.get("findings")
+    counts = doc.get("findings_by_severity")
+    if not isinstance(findings, list) or not isinstance(counts, dict) or set(counts) != set(SEVERITIES):
+        out.append(f"findings and findings_by_severity ({', '.join(SEVERITIES)}) are required")
+        return out
+    tally = {s: 0 for s in SEVERITIES}
+    for f in findings:
+        sev = str((f or {}).get("severity", "")).lower()
+        if sev not in tally:
+            out.append(f"finding {f.get('id')!r}: severity {f.get('severity')!r} is not one of {SEVERITIES}")
+            continue
+        tally[sev] += 1
+        if sev in BLOCKING_SEVERITIES and not (f.get("status") == FIXED and str(f.get("evidence") or "").strip()):
+            out.append(f"open {sev} finding {f.get('id')!r} (status {f.get('status')!r}): only {FIXED} with evidence lets the installer through")
+    if tally != {s: counts.get(s) for s in SEVERITIES}:
+        out.append(f"findings_by_severity {counts} does not count the findings listed {tally}")
+    return out
+
+
+def harness_of(kind: str, doc) -> tuple:
+    """(the harness revision a record carries, why it does not count). Harness provenance is kept apart from artifact provenance: a record binds the ARTIFACT by its
+    sha256 and names the HARNESS that judged it, so a corrected harness requalifies the same artifact without a rebuild. A dirty or unknown harness does not count."""
+    if not isinstance(doc, dict):
+        return None, "not a JSON object"
+    if kind in ("presign-record", "postsign-record"):
+        tool = (doc.get("produced_by") or {}).get("tool_sha256")
+        return (f"sha256:{tool}", "") if HEX64.match(str(tool)) else (None, "the record names no gate tool sha256 (produced_by.tool_sha256)")
+    if kind == "release-gate-report":
+        tool = doc.get("tool_sha256")
+        return (f"sha256:{tool}", "") if HEX64.match(str(tool)) else (None, "the report names no gate tool sha256 (tool_sha256)")
+    if kind == "integrated-journey":
+        h = doc.get("harness_commit")
+        if not HEX40.match(str(h)) or doc.get("harness_dirty") is not False:
+            return None, "the journey's harness commit is unknown or its checkout was dirty"
+        return f"git:{h}", ""
+    h = doc.get("harness") if isinstance(doc.get("harness"), dict) else {}           # real-build-audit, blackbox-result
+    if HEX40.match(str(h.get("commit"))) and h.get("dirty") is False:
+        return f"git:{h['commit']}", ""
+    if HEX64.match(str(h.get("scripts_sha256"))):
+        return f"sha256:{h['scripts_sha256']}", ""
+    return None, "no harness revision (harness: {commit, dirty: false} or {scripts_sha256})"
+
+
+def binding(kind: str, doc, group: str, variant: str, sha: str, commit: str) -> tuple:
+    """(binds the sha256, binds the commit, why not) of one record for one installer."""
+    if not isinstance(doc, dict):
+        return False, False, "not a JSON object"
+    if kind in ("presign-record", "postsign-record"):
+        if doc.get("schema") not in ("redevops.presign-record/1", "redevops.presign-record/2") or doc.get("verdict") != "QUALIFIED":
+            return False, False, "not a QUALIFIED pre-sign or post-sign record"
+        if doc.get("groups") is not None and group not in doc["groups"]:
+            return False, False, f"a record of the groups {doc.get('groups')}, not of {group}"
+        want_stage = kind.split("-")[0]
+        if doc.get("stage") != want_stage:
+            return False, False, f"stage {doc.get('stage')!r}, not {want_stage}"
+        if want_stage == "presign":
+            named = (doc.get("artifacts") or {}).get(variant)
+        else:
+            named = ((doc.get("signed_links") or {}).get(variant) or {}).get("signed_sha256")
+        return named == sha, (doc.get("candidate") or {}).get("commit") == commit, f"names {str(named)[:12]} for {variant}"
+    if kind == "release-gate-report":
+        if doc.get("scope") != "release" or doc.get("verdict") not in ("QUALIFIED", "QUALIFIED WITH LISTED EXCEPTIONS") or doc.get("blocking"):
+            return False, False, "not a qualified release-scope report"
+        if doc.get("groups") is not None and group not in doc["groups"]:
+            return False, False, f"a report of the groups {doc.get('groups')}, not of {group}"
+        named = ((doc.get("evidence_record") or {}).get("signed_artifacts") or {}).get(variant)
+        return named == sha, doc.get("candidate_commit") == commit, f"names {str(named)[:12]} for {variant}"
+    if kind == "integrated-journey":
+        if doc.get("schema") != "redevops.integrated-journey/1" or doc.get("verdict") != "PASS" or doc.get("qualifying") is not True or doc.get("repo_dirty") is not False:
+            return False, False, "not a passed, qualifying journey on a clean checkout"
+        if doc.get("variant") not in (None, variant):
+            return False, False, f"a journey on {doc.get('variant')}, not {variant}"
+        return doc.get("installer_sha256") == sha, doc.get("repo_commit") == commit, f"ran on {str(doc.get('installer_sha256'))[:12]}"
+    if kind == "blackbox-result":
+        if doc.get("schema") != "redevops.blackbox-result/1":
+            return False, False, "not a black-box result"
+        named = {a.get("variant"): a.get("sha256") for a in doc.get("artifacts", []) if isinstance(a, dict)}
+        return named.get(variant) == sha, False, f"names {str(named.get(variant))[:12]} for {variant}"
+    if kind == "real-build-audit":
+        why = audit_problems(doc)
+        if why:
+            return False, False, "; ".join(why)
+        return doc.get("artifact_sha256") == sha, doc.get("source_commit") == commit, f"audited {str(doc.get('artifact_sha256'))[:12]}"
+    return False, False, f"unknown kind {kind}"
+
+
+def open_ref(path: str, roots: list):
+    """The record file, looked up under each root in turn (the repository first). An absolute path or one that leaves its root is refused: a manifest names no machine."""
+    p = Path(path)
+    if not path or p.is_absolute() or ".." in p.parts:
+        raise Refused(f"record path {path!r} must be relative, inside the repository or an evidence root")
+    for root in roots:
+        if root and (Path(root) / p).is_file():
+            return Path(root) / p
+    return None
+
+
+# ── validate ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def installer_problems(label: str, a: dict, name: str, commit: str, records: dict, roots: list, draft: bool, gh: bool) -> list:
+    out = []
+    refs = a.get("qualification")
+    if not isinstance(refs, list) or not refs:
+        return [f"{label}: no qualification record"]
+    bound_commit = audited = False
+    for ref in refs:
+        kind, path, digest = (ref or {}).get("kind"), (ref or {}).get("path"), (ref or {}).get("sha256")
+        if kind not in KINDS or not HEX64.match(str(digest)):
+            out.append(f"{label}: a qualification reference needs a kind of {KINDS} and a sha256")
+            continue
+        if not HARNESS.match(str(ref.get("harness"))):
+            out.append(f"{label}: {path}: the reference names no harness revision (harness: git:<commit> of a clean checkout, or sha256:<driver scripts>)")
+            continue
+        try:
+            found = open_ref(str(path or ""), roots)
+        except Refused as e:
+            out.append(f"{label}: {e}")
+            continue
+        if found is None:
+            if kind == "real-build-audit":
+                out.append(f"{label}: the real-build audit record {path} cannot be opened: it is checked here, never taken on trust")
+            elif not draft and kind in ("postsign-record", "release-gate-report"):
+                out.append(f"{label}: the owner-signed {kind} {path} is not in the repository")
+            continue                                     # bound, if at all, by another record that is opened here
+        if sha256_file(found) != digest:
+            out.append(f"{label}: {path} is not the record named (sha256 {digest[:12]})")
+            continue
+        try:
+            doc = json.loads(found.read_text(encoding="utf-8"))
+        except ValueError:
+            out.append(f"{label}: {path} is not JSON")
+            continue
+        harness, why_not = harness_of(kind, doc)
+        if harness is None or harness != ref.get("harness"):
+            out.append(f"{label}: {path}: harness revision {harness or why_not} is not the one the reference names ({ref.get('harness')})")
+            continue
+        by_sha, by_commit, why = binding(kind, doc, name, str(a.get("variant")), str(a.get("sha256")), commit)
+        if not by_sha:
+            out.append(f"{label}: {path} does not qualify this installer's sha256 ({why})")
+        elif kind != "blackbox-result" and not by_commit:
+            out.append(f"{label}: {path} is of another commit than the group's {commit[:12]}")
+        bound_commit = bound_commit or (by_sha and by_commit)
+        audited = audited or (kind == "real-build-audit" and by_sha and by_commit)
+    if not bound_commit:
+        out.append(f"{label}: no qualification record opened here binds both this sha256 and the commit {commit[:12]}")
+    if not audited:
+        out.append(f"{label}: no real-build UI audit and functional test record bound to this exact sha256 and commit, with no open Blocker or Major finding")
+    if gh and not draft:
+        post = records.get("postsign") or {}
+        if not any((r or {}).get("kind") == "postsign-record" and r.get("path") == post.get("path") and r.get("sha256") == post.get("sha256") for r in refs):
+            out.append(f"{label}: the group's owner-signed post-sign record is not among its qualification records")
+    return out
+
+
+def group_problems(name: str, g: dict, repo, roots: list, draft: bool, freeze: dict, variants_of: dict) -> list:
+    out = []
+    bad = out.append
+    if g.get("channel") != CHANNELS[name]:
+        bad(f"{name}: channel {g.get('channel')!r}, expected {CHANNELS[name]}")
+    src = g.get("source") or {}
+    commit, tree = str(src.get("commit")), str(src.get("tree"))
+    if not (HEX40.match(commit) and HEX40.match(tree)):
+        bad(f"{name}: no source commit and tree (provenance)")
+    elif repo is not None:
+        r = subprocess.run(["git", "-C", str(repo), "rev-parse", f"{commit}^{{tree}}"], capture_output=True, text=True)
+        if r.returncode != 0:
+            bad(f"{name}: the source commit {commit[:12]} is not in the repository")
+        elif r.stdout.strip() != tree:
+            bad(f"{name}: the tree of {commit[:12]} is {r.stdout.strip()[:12]}, the manifest says {tree[:12]}")
+    pin = (freeze.get("groups") or {}).get(name) if freeze else None
+    if pin and (pin.get("commit"), pin.get("tree")) != (commit, tree):
+        bad(f"{name}: freeze.json pins {str(pin.get('commit'))[:12]}, the manifest names {commit[:12]}: a group is published from the commit it was frozen at")
+    build = g.get("build")
+    ci_artifacts = set()
+    if not isinstance(build, list) or not build:
+        bad(f"{name}: no build provenance (build: a workflow run or a local build record)")
+    else:
+        for b in build:
+            if not isinstance(b, dict):
+                bad(f"{name}: a build entry is not an object")
+            elif "local_build" in b:
+                lb = b.get("local_build") or {}
+                if not (lb.get("builder") and lb.get("record") and HEX64.match(str(lb.get("record_sha256")))):
+                    bad(f"{name}: a local build names its builder script, its record and the record's sha256")
+            elif not (str(b.get("workflow", "")).endswith(".yml") and re.fullmatch(r"[0-9]+", str(b.get("run_id", ""))) and b.get("artifacts")):
+                bad(f"{name}: a workflow build names the workflow file, the run id and the CI artifacts it took")
+            else:
+                ci_artifacts |= set(b["artifacts"])
+    arts = g.get("artifacts")
+    if not isinstance(arts, list) or not arts:
+        bad(f"{name}: no artifacts")
+        arts = []
+    installers = [a for a in arts if isinstance(a, dict) and a.get("role") == "installer"]
+    if not installers:
+        bad(f"{name}: no installer")
+    gh = name in GITHUB_GROUPS
+    want_variants = sorted(variants_of.get(name) or []) if gh else []
+    if gh and sorted(str(a.get("variant")) for a in installers) != want_variants:
+        bad(f"{name}: the installers are of {sorted(str(a.get('variant')) for a in installers)}; the group is {want_variants}")
+    records = g.get("records") or {}
+    if gh and not draft:
+        for key in ("postsign", "release_gate_report"):
+            r = records.get(key) or {}
+            if not (r.get("path") and HEX64.match(str(r.get("sha256")))):
+                bad(f"{name}: no owner-signed {key} record (path and sha256)")
+    for a in arts:
+        if not isinstance(a, dict):
+            bad(f"{name}: an artifact is not an object")
+            continue
+        label = f"{name}/{a.get('file')}"
+        if not (a.get("file") and SAFE_NAME.match(str(a["file"]))):
+            bad(f"{label}: no plain file name")
+        if a.get("role") not in ROLES:
+            bad(f"{label}: role {a.get('role')!r} is not one of {ROLES}")
+        if not HEX64.match(str(a.get("sha256"))) or not (isinstance(a.get("size"), int) and a["size"] > 0):
+            bad(f"{label}: no sha256 and size")
+        if ci_artifacts and a.get("build_artifact") not in ci_artifacts:
+            bad(f"{label}: build_artifact {a.get('build_artifact')!r} is not an artifact of the group's build runs")
+        if a.get("role") == "installer":
+            out += installer_problems(label, a, name, commit, records, roots, draft, gh)
+            if g.get("status") == "released":
+                out += post_publication_problems(label, a, g.get("channel"))
+    return out
+
+
+def post_publication_problems(label: str, a: dict, channel: str) -> list:
+    """A group is released only once each installer was downloaded back from its channel, had the manifest's sha256, and passed a basic operational journey on an
+    install of THAT download: post_publication {channel, downloaded_sha256, journey: {workflow, run_id, job, result} (published-artifacts-acceptance) or
+    {record, record_sha256, result} for a channel that workflow does not reach (the Snap Store revision, the App Store)}."""
+    pp = a.get("post_publication") if isinstance(a.get("post_publication"), dict) else None
+    if pp is None:
+        return [f"{label}: released, but there is no post-publication record (download from {channel}, sha256, operational journey on that download)"]
+    out = []
+    if pp.get("channel") != channel:
+        out.append(f"{label}: the post-publication download is from {pp.get('channel')!r}, not the group's channel {channel}")
+    if pp.get("downloaded_sha256") != a.get("sha256"):
+        out.append(f"{label}: the file downloaded from {channel} has sha256 {str(pp.get('downloaded_sha256'))[:12]}, the manifest {str(a.get('sha256'))[:12]}")
+    j = pp.get("journey") if isinstance(pp.get("journey"), dict) else {}
+    by_run = j.get("workflow") == POST_PUBLICATION_WORKFLOW and re.fullmatch(r"[0-9]+", str(j.get("run_id", ""))) and j.get("job")
+    by_record = j.get("record") and HEX64.match(str(j.get("record_sha256")))
+    if not (by_run or by_record) or j.get("result") != "pass" or j.get("installed_sha256") != a.get("sha256"):
+        out.append(f"{label}: no passed operational journey on an install of the downloaded file (journey: {POST_PUBLICATION_WORKFLOW} run and job, or a record; "
+                   f"installed_sha256 = the manifest's; result pass)")
+    return out
+
+
+def validate(doc: dict, groups=None, repo=None, evidence=(), draft=False, freeze=None, files=None) -> dict:
+    problems = []
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", str(doc.get("release_tag") or "")):
+        problems.append("no release_tag")
+    gs = doc.get("groups")
+    if not isinstance(gs, dict) or not gs:
+        raise Refused("the manifest names no groups")
+    unknown = sorted(set(gs) - set(GROUPS))
+    if unknown:
+        problems.append(f"unknown groups {unknown}")
+    wanted = list(groups) if groups else [n for n, g in gs.items() if n in GROUPS and (g or {}).get("status") != "pending"]
+    roots = ([str(repo)] if repo else []) + [str(e) for e in evidence]
+    variants_of = platform_variants(Path(repo) if repo else REPO_ROOT)
+    for name in wanted:
+        g = gs.get(name)
+        if not isinstance(g, dict):
+            problems.append(f"{name}: not in the manifest")
+            continue
+        if g.get("status") not in STATUSES:
+            problems.append(f"{name}: status {g.get('status')!r}")
+        if groups and g.get("status") != "qualified":
+            problems.append(f"{name}: status {g.get('status')!r}: only a qualified group is published")
+        if g.get("status") == "pending":
+            continue
+        problems += group_problems(name, g, repo, roots, draft, freeze or {}, variants_of)
+    names = [asset_name(a) for g in gs.values() if isinstance(g, dict) and g.get("channel") == "github-release" for a in g.get("artifacts") or [] if isinstance(a, dict)]
+    dup = sorted({n for n in names if names.count(n) > 1})
+    if dup:
+        problems.append(f"two files would have the same name on the release: {dup}")
+    if files is not None:
+        problems += file_problems(doc, wanted, Path(files))
+    commits: dict = {}
+    for name, g in gs.items():
+        if isinstance(g, dict) and g.get("status") != "pending":
+            commits.setdefault(str((g.get("source") or {}).get("commit")), []).append(name)
+    return {"problems": problems, "groups": wanted, "commits": commits}
+
+
+def file_problems(doc: dict, groups: list, directory: Path) -> list:
+    """The directory holds exactly the files of these groups, under their release names, with the manifest's sha256 and size (and the groups' manifest slices)."""
+    want = {asset_name(a): a for n in groups for a in (doc["groups"].get(n) or {}).get("artifacts") or []}
+    slices = {f"release-manifest.{n}.json" for n in groups}
+    have = {p.name: p for p in directory.iterdir()} if directory.is_dir() else {}
+    out = [f"{n}: not among the files to be published" for n in sorted(set(want) - set(have))]
+    out += [f"{n}: a file the manifest does not name (every published file needs its provenance)" for n in sorted(set(have) - set(want) - slices)]
+    for n in sorted(set(want) & set(have)):
+        p = have[n]
+        if not p.is_file() or p.is_symlink():
+            out.append(f"{n}: not a regular file")
+        elif p.stat().st_size != want[n]["size"] or sha256_file(p) != want[n]["sha256"]:
+            out.append(f"{n}: sha256 or size differs from the manifest")
+    return out
+
+
+# ── the publication steps ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def sources(doc: dict, groups: list) -> list:
+    """(group, workflow, run id, CI artifact) of every file to fetch; a group release-publish cannot fetch is refused here."""
+    out = []
+    for n in groups:
+        if n not in WORKFLOW_PUBLISHABLE:
+            raise Refused(f"{n}: not published by the workflow ({'the notarized dmg is staged by hand' if n == 'macos-dmg' else 'distributed through ' + CHANNELS[n]})")
+        g = doc["groups"][n]
+        runs = {art: (b["workflow"], str(b["run_id"])) for b in g["build"] if "workflow" in b for art in b["artifacts"]}
+        mine = [(n, *runs[art], art) for art in sorted({a["build_artifact"] for a in g["artifacts"]})]
+        if n == "windows" and not any(wf == WINDOWS_SIGNING_WORKFLOW for _, wf, _, _ in mine):
+            raise Refused("windows: the signed installers come from a windows-signing-r0prime.yml run")
+        if n != "windows" and any(wf == WINDOWS_SIGNING_WORKFLOW for _, wf, _, _ in mine):
+            raise Refused(f"{n}: takes files from a Windows signing run")
+        out += mine
+    seen: dict = {}
+    for _, _, run, art in out:
+        if seen.setdefault(art, run) != run:
+            raise Refused(f"two runs give an artifact called {art}: the download of one would hide the other")
+    return out
+
+
+def sbom_commit(path: Path):
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        return None
+    if not isinstance(doc, dict) or doc.get("bomFormat") != "CycloneDX" or not doc.get("components"):
+        return None
+    for pr in ((doc.get("metadata") or {}).get("component") or {}).get("properties") or []:
+        if pr.get("name") == "redevops:source-commit":
+            return pr.get("value")
+    return None
+
+
+def stage(doc: dict, groups: list, src: Path, into: Path) -> list:
+    """Copy each file of these groups from the downloaded CI artifacts (src/<artifact>/...) to into/<release name>, refusing a file that is missing, found twice or
+    differs from the manifest, and an SBOM of another commit; add each group's slice of the manifest (release-manifest.<group>.json)."""
+    if into.exists() and any(into.iterdir()):
+        raise Refused(f"{into.name} is not empty")
+    into.mkdir(parents=True, exist_ok=True)
+    staged = []
+    for n in groups:
+        g = doc["groups"][n]
+        for a in g["artifacts"]:
+            base = src / a["build_artifact"]
+            found = [p for p in base.rglob("*") if p.name == a["file"] and p.is_file() and not p.is_symlink()] if base.is_dir() else []
+            if len(found) != 1:
+                raise Refused(f"{n}/{a['file']}: found {len(found)} times in the CI artifact {a['build_artifact']}")
+            if found[0].stat().st_size != a["size"] or sha256_file(found[0]) != a["sha256"]:
+                raise Refused(f"{n}/{a['file']}: the downloaded file is not the one the manifest names (sha256 or size)")
+            if a["role"] == "sbom" and sbom_commit(found[0]) != g["source"]["commit"]:
+                raise Refused(f"{n}/{a['file']}: not a CycloneDX SBOM of the group's commit")
+            dest = into / asset_name(a)
+            if dest.exists():
+                raise Refused(f"{dest.name}: two files of this publication have that name")
+            shutil.copyfile(found[0], dest)
+            staged.append(dest.name)
+        name = f"release-manifest.{n}.json"
+        piece = {"schema": SCHEMA, "release_tag": doc["release_tag"], "product": doc.get("product"), "groups": {n: g}}
+        (into / name).write_text(json.dumps(piece, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        staged.append(name)
+    return staged
+
+
+def verify_records(doc: dict, groups: list, staged: Path, repo: Path, pubkey: Path) -> list:
+    """Each group's owner-signed chain, by the same tool the signing workflows use: the post-sign record (signature, group, commit and tree, every staged installer's sha256)
+    and the release-scope report made on that record. Returns the failures."""
+    tool = repo / "packaging" / "signing" / "presign_record.py"
+    failures = []
+    for n in groups:
+        g = doc["groups"][n]
+        commit, tree = g["source"]["commit"], g["source"]["tree"]
+        post, report = g["records"]["postsign"], g["records"]["release_gate_report"]
+        bad = [r["path"] for r in (post, report) if open_ref(r["path"], [str(repo)]) is None or sha256_file(repo / r["path"]) != r["sha256"]]
+        if bad:
+            failures += [f"{n}: {p} is not the record the manifest names" for p in bad]
+            continue
+        files = []
+        for a in g["artifacts"]:
+            if a["role"] == "installer":
+                files += ["--file", f"{a['variant']}={staged / asset_name(a)}", "--require-variant", a["variant"]]
+        verify = [sys.executable, "-I", str(tool), "verify", "--record", str(repo / post["path"]), "--sig", str(repo / post["path"]) + ".sig", "--pubkey", str(pubkey),
+                  "--repo", str(repo), "--commit", commit, "--tree", tree, "--stage", "postsign", "--group", n, *files]
+        check = [sys.executable, "-I", str(tool), "gate-report-check", "--report", str(repo / report["path"]), "--sig", str(repo / report["path"]) + ".sig",
+                 "--pubkey", str(pubkey), "--record", str(repo / post["path"]), "--repo", str(repo), "--commit", commit]
+        for cmd in (verify, check):
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            sys.stdout.write(r.stdout)
+            sys.stderr.write(r.stderr)
+            if r.returncode != 0:
+                failures.append(f"{n}: presign_record.py {cmd[3]} refused")
+    return failures
+
+
+def notes(doc: dict, groups: list, published: list) -> str:
+    """The release text, from the manifest alone: every group published so far with its source commit and build, and, when they were built from more than one commit, a
+    sentence that says so."""
+    gs = doc["groups"]
+    shown = [n for n in GROUPS if n in set(published) | set(groups)]
+    product = doc.get("product") or {}
+    lines = [f"{product.get('name', 'Agentic Apps R0-prime')} {product.get('version', '')} ({doc['release_tag']}). Each platform group below was built, qualified and signed "
+             f"on its own; release-manifest.<group>.json names every file's sha256, source commit, build run and qualification records.", "",
+             "| Group | Source commit | Built by |", "|---|---|---|"]
+    for n in shown:
+        g = gs[n]
+        built = "; ".join(f"{b['workflow']} run {b['run_id']}" if "workflow" in b else f"local build ({b['local_build']['builder']})" for b in g["build"])
+        lines.append(f"| {n} | `{g['source']['commit']}` | {built} |")
+    commits: dict = {}
+    for n in shown:
+        commits.setdefault(gs[n]["source"]["commit"], []).append(n)
+    if len(commits) > 1:
+        lines += ["", f"Mixed source commits: the groups on this page were built from {len(commits)} commits: " +
+                  "; ".join(f"`{c[:12]}` ({', '.join(ns)})" for c, ns in commits.items()) + ". Each group is qualified on its own commit."]
+    others = [f"{n} ({gs[n].get('channel')}, {gs[n].get('status')})" for n in GROUPS if n in gs and n not in shown]
+    if others:
+        lines += ["", "Not on this page: " + ", ".join(others) + "."]
+    if "windows" in shown:
+        lines += ["", "The Windows installers are signed with Azure Trusted Signing (private-candidate; see EVIDENCE-windows.txt and docs/release/ for distribution-channel status)."]
+    return "\n".join(lines) + "\n"
+
+
+def published_groups(assets_json) -> list:
+    """The groups already on the release: one release-manifest.<group>.json asset each."""
+    if not assets_json or not Path(assets_json).is_file() or not Path(assets_json).stat().st_size:
+        return []
+    names = [a.get("name", "") for a in (json.loads(Path(assets_json).read_text(encoding="utf-8")).get("assets") or [])]
+    return [m.group(1) for n in names for m in [re.fullmatch(r"release-manifest\.([a-z0-9-]+)\.json", n)] if m]
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    v = sub.add_parser("validate")
+    v.add_argument("--manifest", required=True)
+    v.add_argument("--groups")
+    v.add_argument("--repo")
+    v.add_argument("--evidence", action="append", default=[])
+    v.add_argument("--freeze")
+    v.add_argument("--files")
+    v.add_argument("--draft", action="store_true", help="the owner-signed group records may not exist yet; every other check applies")
+    for name in ("sources", "notes", "stage", "verify-records"):
+        p = sub.add_parser(name)
+        p.add_argument("--manifest", required=True)
+        p.add_argument("--groups", required=True)
+        if name == "notes":
+            p.add_argument("--published-assets", help="the existing release (gh api .../releases/tags/TAG), if there is one: its groups are named too")
+        if name == "stage":
+            p.add_argument("--from", dest="src", required=True)
+            p.add_argument("--into", required=True)
+        if name == "verify-records":
+            p.add_argument("--staged", required=True)
+            p.add_argument("--repo", required=True)
+            p.add_argument("--pubkey", default=str(REPO_ROOT / "packaging" / "signing" / "release-signing-key.pub"))
+    a = ap.parse_args(argv)
+    try:
+        doc = load(a.manifest)
+        if a.cmd == "validate":
+            freeze = json.loads(Path(a.freeze).read_text(encoding="utf-8")) if a.freeze else None
+            res = validate(doc, parse_groups(a.groups) if a.groups else None, Path(a.repo) if a.repo else None, a.evidence, a.draft, freeze, a.files)
+            for p in res["problems"]:
+                print("RELEASE MANIFEST REFUSED: " + p, file=sys.stderr)
+            if res["problems"]:
+                return 1
+            print(f"release manifest valid for {', '.join(res['groups'])}" + (f"; mixed source commits: {res['commits']}" if len(res["commits"]) > 1 else ""))
+            return 0
+        groups = parse_groups(a.groups)
+        missing = [n for n in groups if n not in doc["groups"]]
+        if missing:
+            raise Refused(f"the manifest has no group {missing}")
+        if a.cmd == "sources":
+            for row in sources(doc, groups):
+                print("\t".join(row))
+        elif a.cmd == "stage":
+            for name in stage(doc, groups, Path(a.src), Path(a.into)):
+                print(name)
+        elif a.cmd == "verify-records":
+            failures = verify_records(doc, groups, Path(a.staged), Path(a.repo), Path(a.pubkey))
+            for f in failures:
+                print("GROUP RECORD REFUSED: " + f, file=sys.stderr)
+            return 1 if failures else 0
+        elif a.cmd == "notes":
+            sys.stdout.write(notes(doc, groups, published_groups(a.published_assets)))
+        return 0
+    except Refused as e:
+        print(f"RELEASE MANIFEST REFUSED: {e}", file=sys.stderr)
+        return 1
+    except (KeyError, TypeError, OSError) as e:
+        print(f"RELEASE MANIFEST REFUSED: incomplete manifest ({type(e).__name__}: {e})", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
