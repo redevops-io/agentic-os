@@ -683,7 +683,7 @@ def connect_agent(name: str, *, grants: Iterable[str] = DEFAULT_GRANTS, client: 
     # what the client was given, so the Agents screen can check later that it still leads to this app (``agent_health``). Paths only. A
     # failure here loses no credential: the paths are then inferred like those of an agent connected before they were kept.
     handed = {"command": str(server.get("command") or "")}
-    if not store_build:
+    if token_file is not None:                                   # the Store build writes none
         handed.update(token_file=str(token_file), agents_dir=str(node["env"]["RAILS_AGENTS_DIR"]))
     try:
         store.set_settings(rec.id, _settings_of(handed))
@@ -1154,7 +1154,7 @@ def current_settings(store: LocalAgentStore, rec: AgentRecord, *, gateway: Optio
             "settings": {"token_file": token_file, "agents_dir": str(node["env"]["RAILS_AGENTS_DIR"]), "command": command}}
 
 
-def _health(store: LocalAgentStore, rec: AgentRecord, *, env: Dict[str, str], since: Optional[float], store_build: bool,
+def _health(store: LocalAgentStore, rec: AgentRecord, *, env: Dict[str, str], since: Optional[float],
             gateway: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[Dict[str, str]]]:
     """(what the screen shows, the settings to keep for the record or None)."""
     if not rec.active:
@@ -1165,8 +1165,21 @@ def _health(store: LocalAgentStore, rec: AgentRecord, *, env: Dict[str, str], si
     keep = settings if rec.settings is None and not unknown else None
     seen = rec.last_used_at is not None and since is not None and rec.last_used_at >= since
     out: Dict[str, Any] = {"last_seen_at": rec.last_used_at if seen else None}
+    command = settings.get("command") or ""
+    helper_gone = command if os.path.isabs(command) and not os.path.isfile(command) else ""
+    from agentic_os.distribution import is_mac_app_store  # noqa: PLC0415
+    if is_mac_app_store():
+        # the token is kept only in the client's own settings: there is no token file to check and no folder of the app's that the
+        # settings name, and new settings come with a new token
+        if helper_gone and not seen:
+            out.update(state="needs_settings", action="connect_again",
+                       detail=(f"Its client's settings start the helper at {helper_gone}, which is no longer there, so the client cannot "
+                               "start it. In this build the token is kept only in the client's own settings, so new settings come with a "
+                               "new token: revoke this agent and connect it again."))
+            return out, keep
+        return _confirmed(out, seen, since), keep
     token = store.dir / "tokens" / f"{rec.id}.token"
-    if not store_build and not token.is_file():
+    if not token.is_file():
         if seen:
             # its client read the token before the file went (the helper reads it once, as it starts): it works until it restarts
             out.update(state="connected", action="reconnect",
@@ -1178,27 +1191,14 @@ def _health(store: LocalAgentStore, rec: AgentRecord, *, env: Dict[str, str], si
                            "file; the agent keeps its name and permissions, and settings that name that file work again."))
         return out, keep
     wrong: List[str] = []
-    helper_gone = ""
-    if not store_build:
-        for key, target in (("token_file", token), ("agents_dir", store.dir)):
-            p = settings.get(key)
-            if p and not _same(p, target):
-                wrong.append(_where(p, env))
-    command = settings.get("command") or ""
-    if os.path.isabs(command) and not os.path.isfile(command):
-        helper_gone = command
+    for key, target in (("token_file", token), ("agents_dir", store.dir)):
+        p = settings.get(key)
+        if p and not _same(p, target):
+            wrong.append(_where(p, env))
     if (wrong or helper_gone) and seen:
         # it reached this run of the app, which the settings it was given cannot do: its client has newer ones (those handed out now)
         out.update(state="connected", detail="It reached the app since the app started.")
-        if not store_build:
-            keep = current_settings(store, rec, gateway=gateway, env=env)["settings"]
-        return out, keep
-    if helper_gone and store_build:
-        out.update(state="needs_settings", action="connect_again",
-                   detail=(f"Its client's settings start the helper at {helper_gone}, which is no longer there, so the client cannot start "
-                           "it. In this build the token is kept only in the client's own settings, so new settings come with a new token: "
-                           "revoke this agent and connect it again."))
-        return out, keep
+        return out, current_settings(store, rec, gateway=gateway, env=env)["settings"]
     if wrong or helper_gone:
         made = current_settings(store, rec, gateway=gateway, env=env)
         why = (f"Its client was given settings that point to {sorted(set(wrong))[0]}, so the client says the app is not running." if wrong
@@ -1206,7 +1206,7 @@ def _health(store: LocalAgentStore, rec: AgentRecord, *, env: Dict[str, str], si
         out.update(state="needs_settings", action="copy_settings", setup=made["setup"], setup_notes=made["notes"],
                    detail=why + " Copy the new settings below into the client and restart it. The agent keeps its name, permissions and token.")
         return out, keep
-    if unknown and not seen and not store_build:
+    if unknown and not seen:
         # connected before this version kept the paths it hands out, in a revision that is gone: say so, and offer the settings
         made = current_settings(store, rec, gateway=gateway, env=env)
         out.update(state="not_seen", action="copy_settings", setup=made["setup"], setup_notes=made["notes"],
@@ -1214,8 +1214,13 @@ def _health(store: LocalAgentStore, rec: AgentRecord, *, env: Dict[str, str], si
                             "its client says the app is not running, copy the new settings below into the client and restart it. The agent "
                             "keeps its name, permissions and token."))
         return out, keep
-    if unknown and seen and not store_build:
+    if unknown and seen:
         keep = current_settings(store, rec, gateway=gateway, env=env)["settings"]      # it works: it has the paths handed out now
+    return _confirmed(out, seen, since), keep
+
+
+def _confirmed(out: Dict[str, Any], seen: bool, since: Optional[float]) -> Dict[str, Any]:
+    """Settings that lead to this app: connected when its client reached this run of the app, otherwise not confirmed yet."""
     if seen:
         out.update(state="connected", detail="It reached the app since the app started.")
     elif since is None:
@@ -1223,11 +1228,11 @@ def _health(store: LocalAgentStore, rec: AgentRecord, *, env: Dict[str, str], si
     else:
         out.update(state="not_seen", detail=("Its settings lead to this app, but it has not reached the app since the app started, so the "
                                               "connection is not confirmed yet. It is confirmed when its client next uses it."))
-    return out, keep
+    return out
 
 
 def agent_health(store: LocalAgentStore, rec: AgentRecord, *, env: Optional[Dict[str, str]] = None, since: Optional[float] = None,
-                 store_build: Optional[bool] = None, gateway: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                 gateway: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Whether a connected agent can reach this app, from evidence, never from its record alone: ``state`` is
 
     * ``connected``: a request with its token reached the app since ``since`` (when this run of the app started);
@@ -1239,11 +1244,7 @@ def agent_health(store: LocalAgentStore, rec: AgentRecord, *, env: Optional[Dict
 
     ``detail`` says it in a sentence. Nothing is written here (``agents_listing`` keeps what it learns)."""
     e = dict(os.environ if env is None else env)
-    if store_build is None:
-        from agentic_os.distribution import is_mac_app_store  # noqa: PLC0415
-        store_build = is_mac_app_store()
-    return _health(store, rec, env=e, since=since, store_build=store_build,
-                   gateway=gateway if gateway is not None else discover_gateway(store.dir))[0]
+    return _health(store, rec, env=e, since=since, gateway=gateway if gateway is not None else discover_gateway(store.dir))[0]
 
 
 def agents_listing(store: LocalAgentStore, *, env: Optional[Dict[str, str]] = None, since: Optional[float] = None,
@@ -1254,8 +1255,6 @@ def agents_listing(store: LocalAgentStore, *, env: Optional[Dict[str, str]] = No
     they were kept, and the new paths of an agent seen working with them. One agent whose check fails is shown as not checked; the others
     and the list itself are still shown."""
     e = dict(os.environ if env is None else env)
-    from agentic_os.distribution import is_mac_app_store  # noqa: PLC0415
-    store_build = is_mac_app_store()
     gateway = discover_gateway(store.dir)
     if since is None and gateway.get("running"):
         since = gateway.get("started_at")
@@ -1264,7 +1263,7 @@ def agents_listing(store: LocalAgentStore, *, env: Optional[Dict[str, str]] = No
     out = []
     for r in records:
         try:
-            health, keep = _health(store, r, env=e, since=since, store_build=store_build, gateway=gateway)
+            health, keep = _health(store, r, env=e, since=since, gateway=gateway)
         except Exception as exc:  # noqa: BLE001 - this agent only: said, not hidden, and the list (and Revoke) stays reachable
             health, keep = {"state": "revoked" if not r.active else "not_seen", "last_seen_at": None,
                             "detail": f"Its connection could not be checked ({type(exc).__name__})."}, None
@@ -1310,7 +1309,7 @@ def reconnect_agent(agent_id: str, *, env: Optional[Dict[str, str]] = None) -> D
     made = current_settings(store, rec, gateway=gateway, env=e)
     since = gateway.get("started_at") if gateway.get("running") else None
     return {"agent": rec.public(), "reissued": True, "token_file": made["settings"]["token_file"], "setup": made["setup"],
-            "setup_notes": made["notes"], "health": agent_health(store, rec, env=e, since=since, store_build=False, gateway=gateway)}
+            "setup_notes": made["notes"], "health": agent_health(store, rec, env=e, since=since, gateway=gateway)}
 
 
 def cli(argv: List[str], *, env: Optional[Dict[str, str]] = None, out=None) -> int:
