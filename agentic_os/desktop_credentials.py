@@ -55,6 +55,7 @@ import json
 import os
 import re
 import stat
+import sys
 import threading
 from typing import List, Optional
 
@@ -158,10 +159,13 @@ def parse_store(line: bytes) -> str:
 def default_root(env=None, home: Optional[str] = None, platform: Optional[str] = None) -> str:
     """``<per-user application state>/<app id>/credentials``: beside ``authority`` (agentic_os/desktop_profile.py)."""
     from .desktop_profile import state_dir
+    # The platform in effect, as state_dir decides it: with ``platform`` left out on Windows, ``(platform or "")`` chose posixpath, whose
+    # dirname of a backslash path is "", so the store's root was the RELATIVE path "credentials" in the process's working directory.
+    platform = sys.platform if platform is None else platform
     d = state_dir(env, home, platform)
     import ntpath
     import posixpath
-    path = ntpath if (platform or "").startswith("win") else posixpath
+    path = ntpath if platform.startswith("win") else posixpath
     return path.join(path.dirname(d), SUBDIR)
 
 

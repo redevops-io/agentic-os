@@ -70,8 +70,17 @@ def _watch_stdin(folder_grants: bool = False, credentials: bool = False) -> None
 
             def _line(line: bytes) -> None:
                 # a key record is never handed to the folder grants (a record they do not know would empty them), and never logged
-                if credentials and desktop_credentials.feed(line):
-                    return
+                if credentials:
+                    try:
+                        if desktop_credentials.feed(line):
+                            return
+                    except Exception as e:  # noqa: BLE001 - a store that cannot be opened stays closed; it never ends the tether
+                        # (an OSError here used to reach the read loop's "broken pipe is EOF" handler and stop the server seconds after it
+                        # started). The screens say the store is not open; the line held a key, so neither it nor the error text is logged.
+                        sys.stderr.write(f"redevops-sidecar: the credential store could not be opened ({type(e).__name__}); "
+                                         "keys cannot be kept until the app is started again\n")
+                        sys.stderr.flush()
+                        return
                 if folder_grants:
                     desktop_folder_grants.feed(line)
             desktop_folder_grants.read_records(lambda n: os.read(0, n), on_line=_line)
