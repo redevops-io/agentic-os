@@ -6,8 +6,10 @@
 
 A distribution build is one with --distribution or ANY value of the environment variable REDEVOPS_DISTRIBUTION_BUILD other than
 the empty string or exactly `0` (fail closed, no trimming: `1`, `true`, `yes`, `on`, `y`, `false`, `no`, `0 ` (with a space), ` `
-all mean distribution). A PRIVATE candidate build (neither set) prints the open decisions and exits 0: private candidates stay
-on the owner's machine and are not distribution.
+all mean distribution). A build whose release state (REDEVOPS_RELEASE_STATE, packaging/release_state.py) is anything but empty or
+exactly `private-candidate` is a distribution build too: a release candidate or a release is never built past an open decision. A
+PRIVATE candidate build (none of them set) prints the open decisions and exits 0: private candidates are for internal testing and
+are not distribution.
 
 Exit codes: 0 = allowed (private build, or every applicable blocker is DECIDED, complete and signed); 1 = distribution build
 refused (a blocker is OPEN, a DECIDED entry is incomplete, or a signature is missing or invalid); 2 = the gate file itself is
@@ -132,8 +134,11 @@ RELEASE_KEY_FPR = "SHA256:wUoE8wxKJpmtTH7GqWXMIl9/BW0SH1Isc5/w9HEiwqA"
 def is_distribution(flag: bool, env=None) -> bool:
     env = os.environ if env is None else env
     # fail closed, NO trimming: only the empty string or exactly "0" means "private candidate"; every other value (including
-    # whitespace-only, "0 " and " 0") is a distribution build
-    return flag or str(env.get("REDEVOPS_DISTRIBUTION_BUILD", "")) not in ("", "0")
+    # whitespace-only, "0 " and " 0") is a distribution build. The release state (REDEVOPS_RELEASE_STATE, packaging/release_state.py) is
+    # the same switch: a release candidate or a release is a distribution build, and so is any value that is not exactly empty or
+    # private-candidate (generate_about.py then refuses the value itself).
+    return (flag or str(env.get("REDEVOPS_DISTRIBUTION_BUILD", "")) not in ("", "0")
+            or str(env.get("REDEVOPS_RELEASE_STATE", "")) not in ("", "private-candidate"))
 
 
 SEPARATION_MSG = ("the published RELEASE key fingerprint is listed as a legal-decision signer. The owner's ssh-agent signs any namespace, so a "

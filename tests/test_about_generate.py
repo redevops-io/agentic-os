@@ -86,7 +86,8 @@ def test_top_level_and_section_fields_are_exactly_the_allowlist(env):
     run_generate(root, notices)
     doc = _record(notices)
     assert set(doc) == {"schema", "product", "build", "licence_files", "notices", "legal", "source_access", "ui"}
-    assert set(doc["build"]) == {"mode", "platform", "source", "ui_bundle", "inputs"}
+    assert set(doc["build"]) == {"mode", "release_state", "platform", "source", "ui_bundle", "inputs"}
+    assert doc["build"]["mode"] == "private-candidate" and doc["build"]["release_state"] == "private-candidate"   # the default build input
     assert set(doc["build"]["inputs"]) == {"sbom_sha256", "gate_file_sha256"}          # no hash of the containing artifact
     assert set(doc["notices"]["components"][0]) == {"n", "name", "version", "declared", "type", "status", "offset", "length", "files"}
     assert set(doc["legal"]["slots"]) == set(SLOTS)

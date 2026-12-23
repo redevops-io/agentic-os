@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""The release state of a desktop build: one build input, and the publication check that pairs it with a channel.
+
+A build says what it is on the launcher's first screen ("Private candidate, release line r0-prime.") and in About. That label is
+fixed when the build is made, but whether the build qualifies is only known afterwards. So the label is set by ONE explicit build
+input, and the tools that publish refuse every build whose label does not match where it is going:
+
+  REDEVOPS_RELEASE_STATE   private-candidate (the default: unset or empty)   internal testing
+                           release-candidate                                 public pre-release testing
+                           release                                           qualified production distribution
+
+Any other value is refused (exit 2); nothing is trimmed or guessed. The state is written into the About record
+(about.json, build.release_state) by packaging/notices/generate_about.py, and the launcher and the web About page show what the
+record says. Rules at build time (generate_about.py refuses the record, exit 3):
+  * a release candidate or a release is a DISTRIBUTION build: the distribution gate is enforced exactly as with
+    REDEVOPS_DISTRIBUTION_BUILD=1 (check-distribution-gate.py treats the state as that switch), so every legal decision is DECIDED and
+    signed and every About slot is filled;
+  * it is built from a clean checkout (no changed file);
+  * it is built by a GitHub Actions run of this repository, started by a push or a manual dispatch, on main or a release/* branch.
+    A local build, a pull-request build or a build on any other branch can only be a private candidate. (The context is read from the
+    runner's environment variables: a tripwire against mistakes, not an authentication. What a person cannot fake is the
+    publication check below: the publishing workflows take their files only from runs they verify themselves.)
+
+Rules at publication (`check`): every installer about to go to a public channel carries an About record whose state is the one that
+channel takes. A private candidate goes to no public channel, and a release candidate or a release goes to no channel but its own:
+
+  github-prerelease, snap-edge, snap-beta, snap-candidate   release-candidate
+  github-release, snap-stable, microsoft-store              release
+
+So a GitHub prerelease pairs with a release candidate and a release that is not a prerelease pairs with a release. Promoting a
+prerelease to a release does not change its files: a release-candidate build is refused there and the release is built again as
+`release`, from the same commit, and qualified as that build. A build made as a release that then fails qualification is simply
+never published.
+
+  release_state.py get                                print the state of this environment (exit 2 if the value is not allowed)
+  release_state.py check-build                        the state of this environment may be built here (CI context; exit 3 if not)
+  release_state.py check --channel CH FILE|DIR...     every installer (dmg, msi, exe, deb, AppImage, snap) or about.json given has the
+                                                      state CH takes (exit 3 if not, 2 if a file cannot be read)
+
+Standard library only; the installers are opened with the same code and tools as scripts/release/privacy_scan.py (7-Zip, msiextract,
+unsquashfs, hdiutil). The Mac App Store build is not checked here: it has its own identity and goes only through App Store Connect.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import io
+import os
+import re
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+ENV = "REDEVOPS_RELEASE_STATE"
+REPOSITORY = "redevops-io/agentic-os"
+BUILD_EVENTS = ("push", "workflow_dispatch")
+_BUILD_REF = re.compile(r"^refs/heads/(main|release/[A-Za-z0-9._-]+)$")
+
+
+def _load(path: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# The three states, their labels and the default are the About record's (agentic_os/about_record.py, the one definition).
+_REC = _load(ROOT / "agentic_os" / "about_record.py", "_release_state_record")
+STATES = _REC.RELEASE_STATES
+DEFAULT = _REC.DEFAULT_RELEASE_STATE
+LABELS = _REC.RELEASE_STATE_LABELS
+
+#: public channel -> the one state it takes
+CHANNELS = {
+    "github-prerelease": "release-candidate",
+    "snap-edge": "release-candidate",
+    "snap-beta": "release-candidate",
+    "snap-candidate": "release-candidate",
+    "github-release": "release",
+    "snap-stable": "release",
+    "microsoft-store": "release",
+}
+INSTALLERS = (".dmg", ".msi", ".exe", ".deb", ".appimage", ".snap")
+
+
+class Refused(Exception):
+    def __init__(self, code: int, msg: str):
+        super().__init__(msg)
+        self.code = code
+
+
+def state_from_env(env=None) -> str:
+    """The state this build input names. Unset or empty: the default. Anything but the three exact values raises Refused(2)."""
+    env = os.environ if env is None else env
+    raw = env.get(ENV, "")
+    if raw == "":
+        return DEFAULT
+    if raw not in STATES:
+        raise Refused(2, f"{ENV} must be exactly one of {', '.join(STATES)} (or unset for {DEFAULT}); the value given is not one of them")
+    return raw
+
+
+def build_context_problems(state: str, env=None) -> list[str]:
+    """Why `state` may not be built in this environment ([] = it may). A private candidate may be built anywhere."""
+    if state == DEFAULT:
+        return []
+    env = os.environ if env is None else env
+    out = []
+    if env.get("GITHUB_ACTIONS") != "true":
+        out.append("it is not a GitHub Actions build: a local build is a private candidate")
+    if env.get("GITHUB_REPOSITORY") != REPOSITORY:
+        out.append(f"it is not a build of {REPOSITORY}")
+    if env.get("GITHUB_EVENT_NAME") not in BUILD_EVENTS:
+        out.append("it was not started by a push or a manual dispatch (a pull-request build is a private candidate)")
+    if not _BUILD_REF.match(env.get("GITHUB_REF", "")):
+        out.append("it is not a build of main or a release/* branch")
+    return [f"a {LABELS[state].lower()} build is refused here: {p}" for p in out]
+
+
+def channel_problem(state: str, channel: str) -> str | None:
+    """Why a build of `state` must not go to `channel` (None: it may)."""
+    want = CHANNELS.get(channel)
+    if want is None:
+        return f"unknown channel {channel!r} (known: {', '.join(sorted(CHANNELS))})"
+    if state == want:
+        return None
+    return f"the build is a {LABELS[state].lower()} and channel {channel} takes only a {LABELS[want].lower()}"
+
+
+# ------------------------------------------------------------------------------------------------------------------- reading
+def _deb_records(data: bytes) -> list[bytes]:
+    """about.json files under a Licenses folder of a .deb (an ar archive whose data.tar.* holds the files)."""
+    if data[:8] != b"!<arch>\n":
+        raise Refused(2, "not a deb (no ar header)")
+    out, at = [], 8
+    while at + 60 <= len(data):
+        head = data[at:at + 60]
+        name, size = head[:16].decode("ascii", "replace").strip().rstrip("/"), int(head[48:58].decode("ascii").strip() or 0)
+        body = data[at + 60:at + 60 + size]
+        at += 60 + size + (size & 1)
+        if name.startswith("data.tar"):
+            try:
+                with tarfile.open(fileobj=io.BytesIO(body), mode="r:*") as t:
+                    for m in t:
+                        if m.isfile() and _is_record_path(m.name):
+                            out.append(t.extractfile(m).read())
+            except (tarfile.TarError, EOFError, OSError) as e:
+                raise Refused(2, f"the deb's {name} cannot be read: {e.__class__.__name__}")
+    return out
+
+
+def _is_record_path(path: str) -> bool:
+    parts = [p for p in re.split(r"[\\/]", path) if p not in ("", ".")]
+    return len(parts) >= 2 and parts[-1] == "about.json" and parts[-2] == "Licenses"
+
+
+def records_in(path: Path) -> list[bytes]:
+    """The bytes of every About record in an installer (or of the about.json given). Refused(2) when it cannot be opened."""
+    leaf = path.name.lower()
+    if leaf == "about.json":
+        return [path.read_bytes()]
+    data = path.read_bytes()
+    if leaf.endswith(".deb"):
+        return _deb_records(data)
+    scan = _load(ROOT / "scripts" / "release" / "privacy_scan.py", "_release_state_open")
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp) / "w"
+        work.mkdir()
+        src = work / "input"
+        src.symlink_to(path.resolve())
+        out = work / "out"
+        out.mkdir()
+        if scan.extract_installer(src, out, leaf, data, []) is None:
+            raise Refused(2, f"{path.name}: the installer could not be opened (7-Zip, msiextract, unsquashfs or hdiutil is needed)")
+        found = []
+        for d, _, files in os.walk(out):
+            for f in files:
+                p = Path(d) / f
+                if _is_record_path(str(p.relative_to(out))) and p.is_file() and not p.is_symlink():
+                    found.append(p.read_bytes())
+        return found
+
+
+def state_of(path: Path) -> str:
+    """The release state the installer (or about.json) states. Refused(2) when no valid About record is found, or when two disagree."""
+    raws = records_in(path)
+    if not raws:
+        raise Refused(2, f"{path.name}: no About record (Licenses/about.json) was found in it")
+    states = set()
+    for raw in raws:
+        doc, errs = _REC.parse_record(raw)
+        if doc is None or errs:
+            raise Refused(2, f"{path.name}: its About record is not valid ({(errs or ['unreadable'])[0]})")
+        states.add(_REC.release_state(doc))
+    if len(states) != 1:
+        raise Refused(2, f"{path.name}: its About records state different release states {sorted(states)}")
+    return states.pop()
+
+
+def _targets(items: list[str]) -> list[Path]:
+    out = []
+    for it in items:
+        p = Path(it)
+        if p.is_dir():
+            out += sorted(q for q in p.rglob("*") if q.is_file() and (q.name.lower().endswith(INSTALLERS) or q.name == "about.json"))
+        elif p.name.lower().endswith(INSTALLERS) or p.name == "about.json":
+            out.append(p)
+    return out
+
+
+def check(channel: str, items: list[str]) -> list[tuple[int, str]]:
+    """Problems for publishing these files to `channel`, as (exit code, message): 3 for a state the channel does not take, 2 for a file
+    whose state cannot be read. [] = every installer may go there. Files that are not installers (evidence, checksum lists, manifests,
+    SBOMs) carry no label and are passed over; at least one installer must be named."""
+    if channel not in CHANNELS:
+        return [(2, channel_problem(DEFAULT, channel))]
+    files = _targets(items)
+    if not files:
+        return [(2, "no installer or about.json was given: nothing says what these files are")]
+    out = []
+    for f in files:
+        try:
+            st = state_of(f)
+        except Refused as r:
+            out.append((r.code, str(r)))
+            continue
+        p = channel_problem(st, channel)
+        print(f"{f.name}: {LABELS[st].lower()}{'' if p is None else ' - REFUSED'}")
+        if p:
+            out.append((3, f"{f.name}: {p}"))
+    return out
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("get", help="print the state this environment's REDEVOPS_RELEASE_STATE names")
+    sub.add_parser("check-build", help="refuse a release candidate or a release outside a CI build of main or release/*")
+    c = sub.add_parser("check", help="refuse installers whose release state does not match the channel")
+    c.add_argument("--channel", required=True, choices=sorted(CHANNELS))
+    c.add_argument("files", nargs="+")
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd == "get":
+            print(state_from_env())
+            return 0
+        if a.cmd == "check-build":
+            st = state_from_env()
+            probs = build_context_problems(st)
+            for p in probs:
+                print("RELEASE STATE:", p, file=sys.stderr)
+            if probs:
+                return 3
+            print(f"release state: {st} ({LABELS[st]})")
+            return 0
+        probs = check(a.channel, a.files)
+    except Refused as r:
+        print("RELEASE STATE:", r, file=sys.stderr)
+        return r.code
+    for _, p in probs:
+        print("RELEASE STATE: REFUSED:", p, file=sys.stderr)
+    if probs:
+        return max(code for code, _ in probs)
+    print(f"every installer given is a {LABELS[CHANNELS[a.channel]].lower()}, as channel {a.channel} requires")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

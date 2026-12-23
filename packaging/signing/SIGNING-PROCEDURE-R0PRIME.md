@@ -70,7 +70,7 @@ Signing is not publication, a signature is not a licence, and a notarization tic
 | G10 The evidence set matches the identity | the evidence set that describes the dmg being signed is for the R0-prime identity (see 3.3) | owner |
 | G13 Pre-sign qualification record | `python3 -I packaging/acceptance/gate_retention.py --scope presign ... --record-out presign-record.json` reports plain QUALIFIED, and the owner signs the record (`ssh-keygen -Y sign -n redevops-presign@v1`) with the release key. The macOS script (`--presign-record`, `--presign-sig`, `--real`), both Windows signing workflows and `release-publish` run `packaging/signing/presign_record.py verify` and refuse without a record for this commit, tree and these artifact hashes, with every mandatory gate, an independent black-box result bound to the package and the seven installer hashes, and no invalid evidence (`PRESIGN-RECORD.md`). A rebuilt installer is a different artifact and is refused. **Enforced by code, not by this table**; what stays procedural: who may change the verifier and the workflows (branch protection and review), the owner's key, and the black-box party's independence. | signer, reviewer |
 
-### 3.2 Private candidate versus DISTRIBUTION candidate
+### 3.2 Private candidate versus DISTRIBUTION candidate, and the release state a build shows
 
 * **Signing a private candidate** (the signed dmg/installers stay on the owner's machines; nothing is published, uploaded to a release, linked, mirrored or sent to a
   third party) needs gates G1 to G10. The licence decisions of `packaging/distribution-gate.json` may be OPEN. The signature states origin of the bytes
@@ -79,11 +79,32 @@ Signing is not publication, a signature is not a licence, and a notarization tic
 * **A signed DISTRIBUTION candidate** (anything that leaves the owner's control: download page, release asset, package index, customer, public repo, store) needs, in addition,
   `python3 -I packaging/check-distribution-gate.py --platform <macos|windows> --distribution` to exit 0, i.e. every distribution-blocking decision DECIDED in writing
   (`docs/legal/OWNER_DECISION_FORM.md`, recorded in `packaging/distribution-gate.json` with hash, decider and date, counsel reference where counsel decides).
-  At the date of this document (checked on the integration tip) the gate REFUSES both platforms:
-  * macOS: 15 OPEN: D-LIC-1, -2, -3, -4, -5, -6, -8, -10, -11, -12, -13, -15, -18, pins-03, pins-04.
-  * Windows: 16 OPEN: D-LIC-1, -2, -3, -4, -5, -6, -8, -9, -10, -11, -12, -13, -15, pins-03, pins-04, pins-08.
+  When this section was first written the gate refused both platforms (macOS 15 OPEN, Windows 16 OPEN). Checked on `main` on 2026-12-23, all 18 distribution-blocking
+  decisions are DECIDED (decision dates 2026-11-12 and 2026-11-28) with a written record and a valid detached signature, and
+  `--platform all --distribution --about-slots` exits 0. Run it again before every signing: the answer is the gate file's and can change.
   The gate does not judge licences; it checks that written decisions exist. Nothing in this procedure, in a signature, in a notarization ticket or in a passing
   script says that anything is cleared, compliant or permitted.
+* **The release state the build says it is** (owner decision D1, 2026-12-23). Every desktop build except the Mac App Store build shows one of three states on the
+  launcher's first screen ("<state>, release line r0-prime."), in the About note and as the About "Build" value. It is fixed when the build is made, by ONE build
+  input, `REDEVOPS_RELEASE_STATE` (the `release_state` input of `native-packaging.yml` and both `windows-prebuild-r0prime` workflows; `snap-railsapps.yml` always
+  builds `release-candidate`, because it uploads to edge only), and written into the About record (`build.release_state`) by `generate_about.py`:
+
+  | State | Value | Meaning | Where it may be published |
+  |---|---|---|---|
+  | Private candidate | `private-candidate` (the default: unset or empty) | internal testing | nowhere public |
+  | Release candidate | `release-candidate` | public pre-release testing | a GitHub prerelease; the snap's edge, beta or candidate channel |
+  | Release | `release` | qualified production distribution | a GitHub release that is not a prerelease; the snap's stable channel; the Microsoft Store |
+
+  No gate moves with the label. A release candidate or a release is a DISTRIBUTION build (the gate above is enforced at build time, as with
+  `REDEVOPS_DISTRIBUTION_BUILD=1`), is built from a clean checkout, and only by a push or dispatch run of `main` or `release/*` in this repository; a local or
+  pull-request build can only be a private candidate (`packaging/release_state.py`; any other value is refused). Every qualification, signing and publication gate of
+  this procedure applies to it unchanged: a label says what a build was made to be, not that it qualified. Before anything is published,
+  `python3 -I packaging/release_state.py check --channel <channel> <files>` reads the About record inside every installer and refuses a build whose state is not the
+  one that channel takes: a private candidate goes to no public channel, and a release candidate or a release to no channel but its own. `release-publish` runs it with
+  `--channel github-prerelease` on exactly the files it uploads, and `snap-railsapps` with `--channel snap-edge`. Run it by hand with `--channel github-prerelease`
+  on a DMG staged for a prerelease, with `--channel github-release` on every asset before a prerelease is promoted to a release, and with `--channel snap-stable`
+  before `snapcraft release` to stable. Promotion does not change the files: a release-candidate build is refused there, and the release is built again as
+  `release` from the same commit and qualified as that build. A build made as a release that then fails qualification is simply never published.
 * **Signing a private candidate does not imply permission to distribute it.** Notarization uploads the signed dmg to Apple (an Apple-held copy); that is not a distribution
   to users but it is a disclosure to a third party, so it needs its own approval (A-05 of `SIGNING_REQUEST.md`).
 * The scripts are distribution-neutral: they never publish, tag, release or upload except the one explicit notarization submission.

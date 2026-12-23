@@ -3,7 +3,7 @@
 
     release_manifest.py validate --manifest M --repo DIR --freeze FILE [--groups G,..] [--tag T] [--evidence DIR ...] [--files DIR] [--draft]
     release_manifest.py sources  --manifest M --groups G,..                   one line per build run artifact to fetch: group, workflow, run id, artifact
-    release_manifest.py stage    --manifest M --groups G,.. --from DIR --into NEWDIR
+    release_manifest.py stage    --manifest M --groups G,.. --from DIR --into NEWDIR --channel CH   CH: github-prerelease (what release-publish makes) or github-release
     release_manifest.py verify-records --manifest M --groups G,.. --staged DIR --repo DIR [--pubkey K]
     release_manifest.py notes    --manifest M --groups G,.. [--published-assets FILE]
     release_manifest.py check-run --group G --workflow W --run-id N --run-json FILE --pin COMMIT [--signing-run-id N] --repo DIR
@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import re
 import shutil
@@ -708,9 +709,24 @@ def sbom_commit(path: Path):
     return None
 
 
-def stage(doc: dict, groups: list, src: Path, into: Path) -> list:
+def release_state_problem(path: Path, channel: str):
+    """Why this installer may not go to `channel` by the release state its About record states (packaging/release_state.py, owner decision D1: a prerelease takes
+    only a release candidate, a release only a release, and a private candidate goes to no public channel); None: it may."""
+    spec = importlib.util.spec_from_file_location("_release_manifest_release_state", REPO_ROOT / "packaging" / "release_state.py")
+    rs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rs)
+    if channel not in rs.CHANNELS:
+        return f"unknown channel {channel!r}"
+    try:
+        return rs.channel_problem(rs.state_of(path), channel)
+    except rs.Refused as r:
+        return f"its release state cannot be read ({r})"
+
+
+def stage(doc: dict, groups: list, src: Path, into: Path, channel: str | None = None) -> list:
     """Copy each file of these groups from the downloaded CI artifacts (src/<artifact>/...) to into/<release name>, refusing a file that is missing, found twice or
-    differs from the manifest, and an SBOM of another commit; add each group's slice of the manifest (release-manifest.<group>.json)."""
+    differs from the manifest, and an SBOM of another commit; add each group's slice of the manifest (release-manifest.<group>.json). With `channel` (the command
+    always gives one), an installer whose release state is not the one that channel takes is refused too."""
     if into.exists() and any(into.iterdir()):
         raise Refused(f"{into.name} is not empty")
     into.mkdir(parents=True, exist_ok=True)
@@ -728,6 +744,11 @@ def stage(doc: dict, groups: list, src: Path, into: Path) -> list:
                 raise Refused(f"{n}/{a['file']}: the downloaded file is not the one the manifest names (sha256 or size)")
             if a["role"] == "sbom" and sbom_commit(found[0]) != g["source"]["commit"]:
                 raise Refused(f"{n}/{a['file']}: not a CycloneDX SBOM of the group's commit")
+            if channel is not None and a["role"] == "installer":
+                problem = release_state_problem(found[0], channel)
+                if problem:
+                    shutil.rmtree(into, ignore_errors=True)
+                    raise Refused(f"{n}/{a['file']}: release state: {problem}")
             dest = into / asset_name(a)
             if dest.exists():
                 raise Refused(f"{dest.name}: two files of this publication have that name")
@@ -840,7 +861,8 @@ def notes(doc: dict, groups: list, published: list) -> str:
     gs = doc["groups"]
     shown = [n for n in GROUPS if n in set(published) | set(groups)]
     product = doc.get("product") or {}
-    lines = [f"{product.get('name', 'Agentic Apps R0-prime')} {product.get('version', '')} ({doc['release_tag']}). Each platform group below was built, qualified and signed "
+    lines = [f"{product.get('name', 'Agentic Apps R0-prime')} {product.get('version', '')} ({doc['release_tag']}). Release candidate, for public pre-release testing: "
+             f"every installer on this page says so on its first screen and in About. Each platform group below was built, qualified and signed "
              f"on its own; release-manifest.<group>.json names every file's sha256, source commit, build run and qualification records.", "",
              "| Group | Source commit | Built by |", "|---|---|---|"]
     for n in shown:
@@ -857,7 +879,7 @@ def notes(doc: dict, groups: list, published: list) -> str:
     if others:
         lines += ["", "Not on this page: " + ", ".join(others) + "."]
     if "windows" in shown:
-        lines += ["", "The Windows installers are signed with Azure Trusted Signing (private-candidate; see EVIDENCE-windows.txt and docs/release/ for distribution-channel status)."]
+        lines += ["", "The Windows installers are signed with Azure Trusted Signing (see EVIDENCE-windows.txt and docs/release/ for distribution-channel status)."]
     return "\n".join(lines) + "\n"
 
 
@@ -930,6 +952,8 @@ def main(argv=None) -> int:
         if name == "stage":
             p.add_argument("--from", dest="src", required=True)
             p.add_argument("--into", required=True)
+            p.add_argument("--channel", required=True, choices=("github-prerelease", "github-release"),
+                           help="where the staged files go: each installer must carry the release state that channel takes (packaging/release_state.py)")
         if name == "verify-records":
             p.add_argument("--staged", required=True)
             p.add_argument("--repo", required=True)
@@ -956,7 +980,7 @@ def main(argv=None) -> int:
             for row in sources(doc, groups):
                 print("\t".join(row))
         elif a.cmd == "stage":
-            for name in stage(doc, groups, Path(a.src), Path(a.into)):
+            for name in stage(doc, groups, Path(a.src), Path(a.into), a.channel):
                 print(name)
         elif a.cmd == "verify-records":
             failures = verify_records(doc, groups, Path(a.staged), Path(a.repo), Path(a.pubkey))

@@ -1,0 +1,371 @@
+"""The release state a desktop build says it is (owner decision D1): one build input, three values, and a publication check that pairs it
+with the channel (packaging/release_state.py, generate_about.py, agentic_os/about_record.py, the launcher page and the web About page).
+
+Offline. The generator runs against a synthetic repository root (tests/about_fixture.py); installers are made up here (a .deb is an ar
+archive with a data.tar.gz), so no 7-Zip, msiextract or unsquashfs is needed.
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import re
+import subprocess
+import tarfile
+from pathlib import Path
+
+import pytest
+
+from .about_fixture import (ALL_SLOT_DECISIONS, ROOT, about_record, decide, gate, gen_about, load, make_notices, make_root, run_generate,
+                            signer, trust)  # noqa: F401  (signer is a fixture)
+
+RS = load(ROOT / "packaging" / "release_state.py", "_t_release_state")
+FIXTURE = ROOT / "tests" / "fixtures" / "launcher_about" / "Licenses" / "about.json"
+WF = ROOT / ".github" / "workflows"
+CI = {"GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "redevops-io/agentic-os", "GITHUB_EVENT_NAME": "workflow_dispatch",
+      "GITHUB_REF": "refs/heads/release/0.6.0"}
+CONTEXT_VARS = ("REDEVOPS_RELEASE_STATE", "REDEVOPS_DISTRIBUTION_BUILD", *CI)
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_context(monkeypatch):
+    """A CI runner sets GITHUB_*; every test here says exactly which context it means."""
+    for v in CONTEXT_VARS:
+        monkeypatch.delenv(v, raising=False)
+
+
+def _ci(monkeypatch, **change):
+    for k, v in {**CI, **change}.items():
+        monkeypatch.setenv(k, v)
+
+
+# ------------------------------------------------------------------------------------------------------ the build input
+def test_exactly_three_states_and_private_candidate_is_the_default():
+    assert RS.STATES == about_record.RELEASE_STATES == ("private-candidate", "release-candidate", "release")
+    assert RS.DEFAULT == about_record.DEFAULT_RELEASE_STATE == "private-candidate"
+    assert RS.LABELS == {"private-candidate": "Private candidate", "release-candidate": "Release candidate", "release": "Release"}
+    assert RS.state_from_env({}) == "private-candidate"
+    assert RS.state_from_env({"REDEVOPS_RELEASE_STATE": ""}) == "private-candidate"
+    for st in RS.STATES:
+        assert RS.state_from_env({"REDEVOPS_RELEASE_STATE": st}) == st
+
+
+@pytest.mark.parametrize("value", ["Release", "RELEASE", " release", "release ", "rc", "release_candidate", "distribution", "1", "0",
+                                   "private", "stable", "release-candidate\n"])
+def test_any_other_value_is_refused_not_trimmed_or_guessed(value):
+    with pytest.raises(RS.Refused) as e:
+        RS.state_from_env({"REDEVOPS_RELEASE_STATE": value})
+    assert e.value.code == 2
+
+
+@pytest.mark.parametrize("value,dist", [("", False), ("private-candidate", False), ("release-candidate", True), ("release", True),
+                                        ("Release", True), ("nonsense", True), (" ", True)])
+def test_a_release_candidate_or_release_or_any_unknown_value_enforces_the_distribution_gate(value, dist):
+    assert gate.is_distribution(False, {"REDEVOPS_RELEASE_STATE": value}) is dist
+    assert gate.is_distribution(False, {"REDEVOPS_RELEASE_STATE": value, "REDEVOPS_DISTRIBUTION_BUILD": "1"}) is True
+
+
+def test_a_private_candidate_may_be_built_anywhere():
+    assert RS.build_context_problems("private-candidate", {}) == []
+
+
+@pytest.mark.parametrize("state", ["release-candidate", "release"])
+def test_a_release_candidate_or_release_is_built_only_by_a_push_or_dispatch_run_of_main_or_release(state):
+    assert RS.build_context_problems(state, CI) == []
+    assert RS.build_context_problems(state, {**CI, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "push"}) == []
+    for change, words in ((None, "local build"),
+                          ({"GITHUB_EVENT_NAME": "pull_request"}, "pull-request"),
+                          ({"GITHUB_EVENT_NAME": "pull_request_target"}, "pull-request"),
+                          ({"GITHUB_REF": "refs/heads/feature/x"}, "main or a release/*"),
+                          ({"GITHUB_REF": "refs/pull/12/merge"}, "main or a release/*"),
+                          ({"GITHUB_REF": "refs/tags/v1"}, "main or a release/*"),
+                          ({"GITHUB_REPOSITORY": "someone/agentic-os"}, "not a build of"),
+                          ({"GITHUB_ACTIONS": "false"}, "local build")):
+        env = {} if change is None else {**CI, **change}
+        probs = RS.build_context_problems(state, env)
+        assert probs and any(words in p for p in probs), (change, probs)
+
+
+def test_the_build_context_check_command(monkeypatch):
+    assert RS.main(["check-build"]) == 0
+    monkeypatch.setenv("REDEVOPS_RELEASE_STATE", "release")
+    assert RS.main(["check-build"]) == 3
+    _ci(monkeypatch)
+    assert RS.main(["check-build"]) == 0
+    monkeypatch.setenv("REDEVOPS_RELEASE_STATE", "Release")
+    assert RS.main(["check-build"]) == 2
+
+
+# ------------------------------------------------------------------------------------------------------ channels
+@pytest.mark.parametrize("channel,state", sorted(RS.CHANNELS.items()))
+def test_each_public_channel_takes_exactly_one_state(channel, state):
+    for st in RS.STATES:
+        assert (RS.channel_problem(st, channel) is None) == (st == state), (channel, st)
+    assert RS.channel_problem("private-candidate", channel) is not None          # a private candidate goes to no public channel
+
+
+def test_a_prerelease_pairs_with_a_release_candidate_and_a_release_with_a_release():
+    assert RS.CHANNELS["github-prerelease"] == "release-candidate" and RS.CHANNELS["github-release"] == "release"
+    assert RS.CHANNELS["snap-edge"] == "release-candidate" and RS.CHANNELS["snap-stable"] == "release"
+    assert RS.channel_problem("release", "nowhere")
+
+
+# ------------------------------------------------------------------------------------------------------ the record
+def _record(state: str | None, mode: str | None = None) -> dict:
+    """The fixture record made into a valid record of `state` (a distribution record with every legal text approved, when not private)."""
+    doc = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    if state not in (None, "private-candidate") or mode == "distribution":
+        doc["build"]["mode"] = "distribution"
+        for sid, s in doc["legal"]["slots"].items():
+            text = f"Approved fixture text for {sid}."
+            doc["legal"]["slots"][sid] = {"state": "approved-verified", "tag": about_record.SLOT_TAGS["approved-verified"],
+                                          "decisions": s["decisions"], "pending": [], "text": text,
+                                          "text_sha256": hashlib.sha256(text.encode()).hexdigest()}
+        doc["source_access"] = {"state": "offer-recorded"}
+    if state is not None:
+        doc["build"]["release_state"] = state
+    return doc
+
+
+def _raw(doc: dict) -> bytes:
+    return about_record.canonical_bytes(doc)
+
+
+def test_the_validator_accepts_each_state_and_a_record_without_one_is_a_private_candidate():
+    assert "release_state" not in json.loads(FIXTURE.read_text())["build"]
+    for st in (None, *RS.STATES):
+        doc = _record(st)
+        assert about_record.validate_record(doc) == [], st
+        assert about_record.release_state(doc) == (st or "private-candidate")
+    assert about_record.validate_record(_record("private-candidate", mode="distribution")) == []   # a label may claim less than its gate
+
+
+@pytest.mark.parametrize("mutate,words", [
+    (lambda d: d["build"].__setitem__("release_state", "Release"), "must be one of"),
+    (lambda d: d["build"].__setitem__("release_state", ""), "must be one of"),
+    (lambda d: d["build"].__setitem__("mode", "private-candidate"), "distribution build"),
+    (lambda d: d["build"]["source"].__setitem__("dirty_files", 2), "clean checkout"),
+])
+def test_the_validator_refuses_a_state_that_claims_more_than_its_build(mutate, words):
+    doc = _record("release-candidate")
+    mutate(doc)
+    probs = about_record.validate_record(doc)
+    assert any(words in p for p in probs), probs
+
+
+# ------------------------------------------------------------------------------------------------------ the generator
+def _commit_all(root: Path) -> None:
+    env = {"PATH": "/usr/bin:/bin:/opt/homebrew/bin", "HOME": str(root), "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
+    for args in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "decided"]):
+        subprocess.run(["git", "-C", str(root), *args], check=True, env=env, capture_output=True)
+
+
+@pytest.fixture()
+def decided(tmp_path, signer):  # noqa: F811
+    """A synthetic repository where every legal decision is DECIDED and signed, committed: a distribution build passes the gate."""
+    root = make_root(tmp_path)
+    decide(root, ALL_SLOT_DECISIONS)
+    trust(root, signer)
+    _commit_all(root)
+    return root, make_notices(tmp_path)
+
+
+def _generated(notices: Path) -> dict:
+    return json.loads((notices / "about.json").read_bytes())
+
+
+def test_the_default_build_is_a_private_candidate(tmp_path):
+    root, notices = make_root(tmp_path), make_notices(tmp_path)
+    assert run_generate(root, notices) == 0
+    b = _generated(notices)["build"]
+    assert b["release_state"] == "private-candidate" and b["mode"] == "private-candidate"
+
+
+@pytest.mark.parametrize("state", ["release-candidate", "release"])
+def test_a_ci_build_of_a_release_branch_past_the_gate_writes_its_state(decided, monkeypatch, state):
+    root, notices = decided
+    monkeypatch.setenv("REDEVOPS_RELEASE_STATE", state)
+    _ci(monkeypatch)
+    assert run_generate(root, notices) == 0                            # no --distribution: the state itself makes it a distribution build
+    doc = _generated(notices)
+    assert doc["build"]["release_state"] == state and doc["build"]["mode"] == "distribution"
+    assert about_record.validate_record(doc) == []
+
+
+def test_a_release_candidate_is_refused_outside_ci_and_no_record_is_left(decided, monkeypatch):
+    root, notices = decided
+    assert run_generate(root, notices) == 0 and (notices / "about.json").exists()
+    monkeypatch.setenv("REDEVOPS_RELEASE_STATE", "release-candidate")
+    assert run_generate(root, notices) == 3
+    assert not (notices / "about.json").exists()
+    _ci(monkeypatch, GITHUB_EVENT_NAME="pull_request")
+    assert run_generate(root, notices) == 3 and not (notices / "about.json").exists()
+
+
+def test_a_value_that_is_not_allowed_is_refused(decided, monkeypatch):
+    root, notices = decided
+    monkeypatch.setenv("REDEVOPS_RELEASE_STATE", "Release")
+    _ci(monkeypatch)
+    assert run_generate(root, notices) == 2 and not (notices / "about.json").exists()
+
+
+def test_a_release_candidate_never_passes_an_open_decision(tmp_path, monkeypatch):
+    root, notices = make_root(tmp_path), make_notices(tmp_path)          # the shipped policy: every decision OPEN
+    assert run_generate(root, notices) == 0                                # a private candidate is built past open decisions
+    monkeypatch.setenv("REDEVOPS_RELEASE_STATE", "release-candidate")
+    _ci(monkeypatch)
+    assert run_generate(root, notices) == 3 and not (notices / "about.json").exists()
+
+
+def test_a_release_candidate_is_built_from_a_clean_checkout(decided, monkeypatch):
+    root, notices = decided
+    (root / "README-local.txt").write_text("changed\n")
+    monkeypatch.setenv("REDEVOPS_RELEASE_STATE", "release-candidate")
+    _ci(monkeypatch)
+    assert run_generate(root, notices) == 3 and not (notices / "about.json").exists()
+
+
+def test_build_record_refuses_a_release_state_without_the_distribution_gate(tmp_path):
+    root, notices = make_root(tmp_path), make_notices(tmp_path)
+    for st in ("release-candidate", "release", "Release"):
+        with pytest.raises(gen_about.Refused) as e:
+            gen_about.build_record(notices_dir=notices, root=root, platform="macos-arm64", distribution=False, release_state=st)
+        assert e.value.code == 2
+
+
+# ------------------------------------------------------------------------------------------------------ publication check
+def _deb(path: Path, about: bytes | None) -> Path:
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w:gz") as t:
+        files = {"./usr/bin/agentic-r0prime": b"\x7fELF"}
+        if about is not None:
+            files["./usr/lib/Agentic Apps R0-prime/Licenses/about.json"] = about
+        for name, body in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(body)
+            t.addfile(info, io.BytesIO(body))
+    out = b"!<arch>\n"
+    for name, body in (("debian-binary", b"2.0\n"), ("control.tar.gz", b""), ("data.tar.gz", data.getvalue())):
+        out += f"{name + '/':<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{len(body):<10}`\n".encode() + body + (b"\n" if len(body) % 2 else b"")
+    path.write_bytes(out)
+    return path
+
+
+def _about(tmp: Path, state: str | None) -> Path:
+    d = tmp / (state or "none")
+    d.mkdir(exist_ok=True)
+    p = d / "about.json"
+    p.write_bytes(_raw(_record(state)))
+    return p
+
+
+@pytest.mark.parametrize("channel", sorted(RS.CHANNELS))
+def test_publication_refuses_every_mismatched_label_and_channel(tmp_path, channel):
+    want = RS.CHANNELS[channel]
+    for st in (None, *RS.STATES):
+        f = _about(tmp_path, st)
+        deb = _deb(tmp_path / f"App_{st}_amd64.deb", f.read_bytes())
+        for item in (f, deb):
+            probs = RS.check(channel, [str(item)])
+            if (st or "private-candidate") == want:
+                assert probs == [], (channel, st, item.name, probs)
+            else:
+                assert len(probs) == 1 and probs[0][0] == 3, (channel, st, item.name, probs)
+
+
+def test_a_private_candidate_goes_to_no_public_channel(tmp_path):
+    deb = _deb(tmp_path / "App_amd64.deb", _raw(_record("private-candidate")))
+    old = _deb(tmp_path / "Old_amd64.deb", FIXTURE.read_bytes())          # a record made before the field existed
+    for channel in RS.CHANNELS:
+        assert [c for c, _ in RS.check(channel, [str(deb), str(old)])] == [3, 3], channel
+
+
+def test_the_command_exit_codes(tmp_path):
+    rc = _deb(tmp_path / "App_rc_amd64.deb", _raw(_record("release-candidate")))
+    (tmp_path / "SHA256SUMS").write_text("x\n")                          # not an installer: carries no label and is passed over
+    assert RS.main(["check", "--channel", "github-prerelease", str(rc), str(tmp_path / "SHA256SUMS")]) == 0
+    assert RS.main(["check", "--channel", "github-release", str(rc)]) == 3
+    assert RS.main(["check", "--channel", "github-prerelease", str(tmp_path / "SHA256SUMS")]) == 2    # nothing says what the files are
+    assert RS.main(["check", "--channel", "github-prerelease", str(_deb(tmp_path / "Bare_amd64.deb", None))]) == 2   # no About record
+    bad = _record("release-candidate")
+    bad["build"]["mode"] = "private-candidate"                           # an invalid record is never read as any state
+    assert RS.main(["check", "--channel", "github-prerelease", str(_deb(tmp_path / "Bad_amd64.deb", json.dumps(bad).encode()))]) == 2
+    assert RS.main(["check", "--channel", "github-prerelease", str(tmp_path)]) == 2      # a directory: every installer in it
+
+
+def test_two_records_in_one_installer_must_agree(tmp_path, monkeypatch):
+    a, b = _raw(_record("release-candidate")), _raw(_record("release"))
+    monkeypatch.setattr(RS, "records_in", lambda p: [a, b])
+    with pytest.raises(RS.Refused) as e:
+        RS.state_of(tmp_path / "x.msi")
+    assert e.value.code == 2
+
+
+# ------------------------------------------------------------------------------------------------------ what the pages show
+def test_the_launcher_page_and_the_web_about_page_use_the_same_three_labels():
+    js = (ROOT / "deploy" / "launcher" / "ui" / "app.js").read_text(encoding="utf-8")
+    m = re.search(r"const RELEASE_STATE_LABELS = (\{[^}]*\});", js)
+    assert m and json.loads(m.group(1)) == RS.LABELS
+    web = (ROOT / "agentic_os" / "about_assets" / "app.js").read_text(encoding="utf-8")
+    m = re.search(r"var RELEASE_TAGS = (\{[^}]*\});", web)
+    assert m and json.loads(m.group(1)) == {k: v.lower() for k, v in RS.LABELS.items()}
+    # the page's own words are the least a build can claim: what shows when the record cannot be read
+    html = (ROOT / "deploy" / "launcher" / "ui" / "index.html").read_text(encoding="utf-8")
+    assert '<p class="sub" id="release-line">Private candidate, release line r0-prime.</p>' in html
+    assert '<p class="note" id="about-private-note">Private candidate. ' in html
+    # a release candidate or a release is shown only from a distribution record
+    label = js.split("const releaseLabel = (rec) => {")[1].split("\n  };")[0]
+    assert 'st !== "private-candidate" && b.mode !== "distribution"' in label
+    assert 'st !== "private-candidate" && b.mode !== "distribution"' in web
+
+
+def test_a_public_build_shows_its_legal_texts_like_the_store_build_without_the_slot_machinery():
+    """B4-02 for the desktop download: a release candidate or a release shows each approved text under a plain heading (the Store
+    build's rendering), not the slot ids, review tags and checking note of a private candidate."""
+    js = (ROOT / "deploy" / "launcher" / "ui" / "app.js").read_text(encoding="utf-8")
+    block = js.split("const slotBlock = (key, slot) => {")[1].split("\n  };")[0]
+    assert 'if ((isMas || publicBuild) && st === "approved-verified" && SLOT_LABELS[key]) {' in block
+    show = js.split("const showReleaseState = (rec) => {")[1].split("\n  };")[0]
+    assert 'publicBuild = label !== RELEASE_STATE_LABELS["private-candidate"];' in show
+    assert '(publicBuild ? PUBLIC_NOTE : PRIVATE_NOTE)' in show
+    render = js.split("const renderAbout = (rec) => {")[1].split("\n  };")[0]
+    assert render.index("showReleaseState(rec);") < render.index("legalBlock(rec)")       # decided before the slots are drawn
+    web = (ROOT / "agentic_os" / "about_assets" / "app.js").read_text(encoding="utf-8")
+    assert 'function plainLegal() { return !!STORE || releaseState() !== "private-candidate"; }' in web
+    assert "if (plainLegal() && approved) {" in web and 'if (!plainLegal()) { box.appendChild(el("small", { text: "Slot " + id + "." })); }' in web
+
+
+# ------------------------------------------------------------------------------------------------------ the workflows
+def _input_block(text: str) -> str:
+    return text.split("      release_state:\n")[1].split("\n\n")[0]
+
+
+@pytest.mark.parametrize("name", ["native-packaging.yml", "windows-prebuild-r0prime.yml", "windows-prebuild-r0prime-arm64.yml"])
+def test_the_build_workflows_take_the_state_as_one_input_defaulting_to_private_candidate(name):
+    text = (WF / name).read_text(encoding="utf-8")
+    block = _input_block(text)
+    assert "type: choice" in block and "options: [private-candidate, release-candidate, release]" in block
+    assert "default: private-candidate" in block
+    assert "REDEVOPS_RELEASE_STATE: ${{ inputs.release_state" in text
+    assert "packaging/release_state.py check-build" in text
+
+
+def test_the_snap_workflow_builds_a_release_candidate_and_checks_it_before_edge():
+    text = (WF / "snap-railsapps.yml").read_text(encoding="utf-8")
+    assert "REDEVOPS_RELEASE_STATE: release-candidate" in text
+    assert "--preserve-env=REDEVOPS_RELEASE_STATE,GITHUB_ACTIONS,GITHUB_REPOSITORY,GITHUB_EVENT_NAME,GITHUB_REF snapcraft pack" in text
+    publish = text.split("\n  publish:\n")[1]
+    assert publish.index("packaging/release_state.py check --channel snap-edge snaps") < publish.index("snapcraft upload")
+    payload = (ROOT / "snap" / "local" / "build-payload.sh").read_text(encoding="utf-8")
+    assert "for v in REDEVOPS_RELEASE_STATE GITHUB_ACTIONS GITHUB_REPOSITORY GITHUB_EVENT_NAME GITHUB_REF; do" in payload
+
+
+def test_release_publish_refuses_anything_but_a_release_candidate_before_it_publishes():
+    text = (WF / "release-publish.yml").read_text(encoding="utf-8")
+    steps = text.split("\n      - name: ")[1:]                         # the steps of the job, not the header comment
+    gate = [s for s in steps if "packaging/release_state.py check --channel github-prerelease" in s]
+    assert len(gate) == 1
+    create = [i for i, s in enumerate(steps) if "gh release create" in s or "gh release upload" in s]
+    assert create and steps.index(gate[0]) < min(create)
+    assert steps.index(gate[0]) > [i for i, s in enumerate(steps) if "apt-get install" in s and "msitools" in s][0]   # the tools that open them
+    assert "--prerelease" in text                                       # the channel the gate names is the one the release is made as

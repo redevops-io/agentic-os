@@ -18,8 +18,11 @@
 #   4. the privacy scan of exactly the files to be published, and of the notes, must pass, with every installer container opened.
 #   5. a release that exists is still a prerelease and nothing on it is replaced (an existing asset refuses the run; a replacement is the owner's own decision, outside
 #      this workflow), and what became public is exactly what was scanned (checked also after a failed upload).
-# The notarized macOS dmg is signed on the owner's machine, so it is not fetched from a run: it is staged by hand with the same manifest and privacy gates (see "Publishing
-# what was signed" in packaging/signing/SIGNING-PROCEDURE-R0PRIME.md). The Store build and the snap are distributed through their own channels and named in the manifest only.
+#   6. owner decision D1: every installer is a release candidate, the one release state a prerelease takes (packaging/release_state.py reads the About record inside
+#      each installer; the state is fixed when it is built). The manifest's stage step refuses any other, and Gate 6 checks exactly the staged files again.
+# The notarized macOS dmg is signed on the owner's machine, so it is not fetched from a run: it is staged by hand with the same manifest, privacy and release-state gates
+# (`privacy_scan.py stage --channel github-prerelease`; see "Publishing what was signed" in packaging/signing/SIGNING-PROCEDURE-R0PRIME.md). After every change to the
+# release page, release-state-check.yml checks every installer on it against the page. The Store build and the snap are distributed through their own channels and named in the manifest only.
 name: release-publish
 on:
   workflow_dispatch:
@@ -119,6 +122,9 @@ jobs:
               --pin "${PIN%% *}" --signing-run-id "$RUN_ID" --repo . </dev/null
           done < "$RUNNER_TEMP/sources.tsv"
 
+      - name: Gate 4 (tools) - what opens the installers (the stage step reads each installer's release state, Gate 4 scans inside them)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools squashfs-tools
+
       - name: Download each group's files from its build run, and stage exactly the files the manifest names
         env:
           GH_TOKEN: ${{ github.token }}
@@ -126,7 +132,7 @@ jobs:
           cut -f3,4 "$RUNNER_TEMP/sources.tsv" | sort -u | while IFS=$'\t' read -r run artifact; do
             gh run download "$run" --repo "$GITHUB_REPOSITORY" -n "$artifact" -D "dl/$artifact" </dev/null
           done
-          python3 -I scripts/release/release_manifest.py stage --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --from dl --into publish
+          python3 -I scripts/release/release_manifest.py stage --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --from dl --into publish --channel github-prerelease
 
       - name: The windows group only - the signing run's evidence names the windows group's commit and the signature check passed
         run: |
@@ -169,8 +175,10 @@ jobs:
             --pubkey packaging/signing/release-signing-key.pub
           python3 -I scripts/release/release_manifest.py validate --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --tag "$TAG" --repo . --freeze packaging/signing/freeze.json --files publish
 
-      - name: Gate 4 (tools) - what opens the installers
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools squashfs-tools
+      # Owner decision D1: a GitHub prerelease takes only a release candidate. The state is read from the About record inside each installer
+      # (build.release_state, fixed when it was built): a private candidate goes to no public channel, and a release goes out only as a release.
+      - name: Gate 6 - release state - every installer about to be published is a release candidate, the one state a prerelease takes
+        run: python3 -I packaging/release_state.py check --channel github-prerelease publish/*
 
       - name: Gate 5 (before) - what is already on the release; it is still a prerelease and nothing of it is replaced
         env:
@@ -196,7 +204,7 @@ jobs:
           python3 -I scripts/release/privacy_scan.py scan --require-open --require-denylist publish/* release-notes.md
           sha256sum publish/* | awk '{print $1}' | sort > "$RUNNER_TEMP/scanned.sha256"
 
-      - name: Create the GitHub Release with these groups, or add them to it (marked prerelease - private-candidate signing, not a cleared distribution)
+      - name: Create the GitHub Release with these groups, or add them to it (marked prerelease - a release candidate, for public pre-release testing; Gate 6 checked every installer)
         id: publish
         env:
           GH_TOKEN: ${{ github.token }}

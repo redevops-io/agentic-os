@@ -151,7 +151,7 @@ def test_the_page_script_shows_the_store_identity_instead_of_the_records_default
     # the release line and the candidate tag are in the non-Store branch only
     store_branch, default_branch = render.split("if (STORE) {")[1].split("} else {")[:2]
     assert "release_line" not in store_branch and "private candidate" not in store_branch
-    assert '"private candidate"' in default_branch.split("\n    }\n")[0]
+    assert 'rl.appendChild(el("span", { "class": "tag", text: RELEASE_TAGS[releaseState()] }));' in default_branch.split("\n    }\n")[0]
     assert 'STORE ? "Source access for this build is not published yet." : "Source access for this build is not published yet (private candidate)."' in js
 
 

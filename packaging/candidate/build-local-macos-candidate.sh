@@ -40,7 +40,7 @@ if [ -z "${RDO_CANDIDATE_CLEAN_ENV:-}" ]; then
   CH="${CARGO_HOME:-$HOME/.cargo}"
   keep=(PATH="$PATH" HOME="$W/home" TMPDIR="$W/tmp" USER="${USER:-}" LANG=en_US.UTF-8 TERM=dumb RDO_CANDIDATE_CLEAN_ENV=1
         UV_PYTHON_INSTALL_DIR="$UVPY" UV_CACHE_DIR="$UVC" CARGO_HOME="$CH" PYINSTALLER_CONFIG_DIR="$W/pyinstaller")
-  for v in RUSTUP_HOME ALLOW_DIRTY REDEVOPS_DISTRIBUTION_BUILD; do [ -n "${!v+x}" ] && keep+=("$v=${!v}"); done
+  for v in RUSTUP_HOME ALLOW_DIRTY REDEVOPS_DISTRIBUTION_BUILD REDEVOPS_RELEASE_STATE; do [ -n "${!v+x}" ] && keep+=("$v=${!v}"); done
   exec env -i "${keep[@]}" bash "$0" "$OUT"
 fi
 cleanup() { # temp dirs of this run and a possibly still mounted dmg (N-06)
