@@ -723,10 +723,19 @@ def release_state_problem(path: Path, channel: str):
         return f"its release state cannot be read ({r})"
 
 
+def evidence_problem(path: Path):
+    """Signing evidence that records private-candidate signing (signed without --distribution) goes to no public channel (packaging/release_state.py)."""
+    spec = importlib.util.spec_from_file_location("_release_manifest_release_state", REPO_ROOT / "packaging" / "release_state.py")
+    rs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rs)
+    return "it records private-candidate signing (signed without --distribution)" if rs.PRIVATE_SIGNING.search(path.read_bytes()) else None
+
+
 def stage(doc: dict, groups: list, src: Path, into: Path, channel: str | None = None) -> list:
     """Copy each file of these groups from the downloaded CI artifacts (src/<artifact>/...) to into/<release name>, refusing a file that is missing, found twice or
     differs from the manifest, and an SBOM of another commit; add each group's slice of the manifest (release-manifest.<group>.json). With `channel` (the command
-    always gives one), an installer whose release state is not the one that channel takes is refused too."""
+    always gives one), an installer whose release state is not the one that channel takes is refused too, and so is signing evidence that
+    records private-candidate signing."""
     if into.exists() and any(into.iterdir()):
         raise Refused(f"{into.name} is not empty")
     into.mkdir(parents=True, exist_ok=True)
@@ -744,8 +753,8 @@ def stage(doc: dict, groups: list, src: Path, into: Path, channel: str | None = 
                 raise Refused(f"{n}/{a['file']}: the downloaded file is not the one the manifest names (sha256 or size)")
             if a["role"] == "sbom" and sbom_commit(found[0]) != g["source"]["commit"]:
                 raise Refused(f"{n}/{a['file']}: not a CycloneDX SBOM of the group's commit")
-            if channel is not None and a["role"] == "installer":
-                problem = release_state_problem(found[0], channel)
+            if channel is not None and a["role"] in ("installer", "evidence"):
+                problem = release_state_problem(found[0], channel) if a["role"] == "installer" else evidence_problem(found[0])
                 if problem:
                     shutil.rmtree(into, ignore_errors=True)
                     raise Refused(f"{n}/{a['file']}: release state: {problem}")

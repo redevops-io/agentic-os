@@ -19,7 +19,8 @@
 #   5. a release that exists is still a prerelease and nothing on it is replaced (an existing asset refuses the run; a replacement is the owner's own decision, outside
 #      this workflow), and what became public is exactly what was scanned (checked also after a failed upload).
 #   6. owner decision D1: every installer is a release candidate, the one release state a prerelease takes (packaging/release_state.py reads the About record inside
-#      each installer; the state is fixed when it is built). The manifest's stage step refuses any other, and Gate 6 checks exactly the staged files again.
+#      each installer; the state is fixed when it is built). The manifest's stage step refuses any other, and Gate 6 checks exactly the staged files again,
+#      and every installer already on the release. Signing evidence that records private-candidate signing (signed without --distribution) is refused too.
 # The notarized macOS dmg is signed on the owner's machine, so it is not fetched from a run: it is staged by hand with the same manifest, privacy and release-state gates
 # (`privacy_scan.py stage --channel github-prerelease`; see "Publishing what was signed" in packaging/signing/SIGNING-PROCEDURE-R0PRIME.md). After every change to the
 # release page, release-state-check.yml checks every installer on it against the page. The Store build and the snap are distributed through their own channels and named in the manifest only.
@@ -190,6 +191,20 @@ jobs:
             : > "$RUNNER_TEMP/before.json"
           fi
           python3 -I scripts/release/release_manifest.py existing --before "$RUNNER_TEMP/before.json" --publish publish
+
+      # A group is added only to a page whose installers are all release candidates: an installer uploaded to it by hand (which GitHub reports
+      # to no workflow) is checked here, at the latest, before anything else goes onto that page (packaging/release_state.py check-release).
+      - name: Gate 6 (before) - every installer already on the release is a release candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -s "$RUNNER_TEMP/before.json" ] || { echo "the release does not exist yet: nothing is on it"; exit 0; }
+          python3 -I packaging/release_state.py installers --release-json "$RUNNER_TEMP/before.json" > "$RUNNER_TEMP/before-installers.txt"
+          mkdir -p before-assets
+          args=()
+          while IFS= read -r name; do [ -n "$name" ] && args+=(-p "$name"); done < "$RUNNER_TEMP/before-installers.txt"
+          if [ "${#args[@]}" -gt 0 ]; then bash packaging/acceptance/gh_release_download.sh "$TAG" -R "$GITHUB_REPOSITORY" -D before-assets "${args[@]}"; fi
+          python3 -I packaging/release_state.py check-release --release-json "$RUNNER_TEMP/before.json" before-assets
 
       # Nothing is published with a finding: exactly the files the publish step uploads are scanned first for account names, home paths,
       # credentials, private addresses and personal data (scripts/release/privacy_scan.py; it never prints a matched value). The two file

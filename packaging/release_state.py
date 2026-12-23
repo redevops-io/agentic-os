@@ -37,6 +37,7 @@ never published.
   release_state.py check-build                        the state of this environment may be built here (CI context; exit 3 if not)
   release_state.py check --channel CH FILE|DIR...     every installer (dmg, pkg, msi, msix, exe, deb, rpm, AppImage, snap) or about.json
                                                       given has the state CH takes (exit 3 if not, 2 if a file cannot be read or opened)
+  release_state.py installers --release-json J        the installer assets of that page that check-release reads (to download them)
   release_state.py check-release --release-json J DIR...   the same for a published GitHub release, the channel taken from its page
                                                       (prerelease or not): run after publication and after every promotion
 
@@ -239,16 +240,45 @@ def _targets(items: list[str]) -> list[Path]:
         if not p.exists():
             raise Refused(2, f"{p.name}: no such file or directory (an unmatched pattern?)")
         if p.is_dir():
-            out += sorted(q for q in p.rglob("*") if q.is_file() and (q.name.lower().endswith(INSTALLERS) or q.name == "about.json"))
-        elif p.name.lower().endswith(INSTALLERS) or p.name == "about.json":
+            out += sorted(q for q in p.rglob("*") if q.is_file() and (is_installer_name(q.name) or q.name == "about.json"))
+        elif is_installer_name(p.name) or p.name == "about.json":
             out.append(p)
+    return out
+
+
+#: what a signing run writes into its EVIDENCE.txt when it ran without --distribution (signing-common.sh, sign_windows_r0prime_v3.sh,
+#: sign_and_notarize_r0prime_macos_v3.sh): the distribution gate and the distribution About check did not run at signing
+PRIVATE_SIGNING = re.compile(rb"PRIVATE-CANDIDATE signing", re.I)
+
+
+def _evidence(items: list[str]) -> list[Path]:
+    out = []
+    for it in items:
+        p = Path(it)
+        cands = sorted(q for q in p.rglob("*") if q.is_file()) if p.is_dir() else [p] if p.is_file() else []
+        out += [q for q in cands if "evidence" in q.name.lower() and q.name.lower().endswith(".txt")]
+    return out
+
+
+def evidence_problems(items: list[str]) -> list[tuple[int, str]]:
+    """A release candidate or a release is signed in distribution mode (--distribution): an evidence file that records private-candidate
+    signing goes to no public channel, so a label is never published with the evidence of a less-gated signing run (exit 3)."""
+    out = []
+    for f in _evidence(items):
+        try:
+            if PRIVATE_SIGNING.search(f.read_bytes()):
+                out.append((3, f"{f.name}: records private-candidate signing (signed without --distribution); a public channel takes only "
+                               "evidence of distribution-mode signing"))
+        except OSError as e:
+            out.append((2, f"{f.name}: cannot be read ({e.__class__.__name__})"))
     return out
 
 
 def check(channel: str, items: list[str]) -> list[tuple[int, str]]:
     """Problems for publishing these files to `channel`, as (exit code, message): 3 for a state the channel does not take, 2 for a file
     whose state cannot be read. [] = every installer may go there. Files that are not installers (evidence, checksum lists, manifests,
-    SBOMs) carry no label and are passed over; at least one installer must be named."""
+    SBOMs) carry no label and are passed over, except that an EVIDENCE*.txt recording private-candidate signing is refused; at least one
+    installer must be named."""
     if channel not in CHANNELS:
         return [(2, channel_problem(DEFAULT, channel))]
     try:
@@ -257,7 +287,7 @@ def check(channel: str, items: list[str]) -> list[tuple[int, str]]:
         return [(r.code, str(r))]
     if not files:
         return [(2, "no installer or about.json was given: nothing says what these files are")]
-    out = []
+    out = evidence_problems(items)
     for f in files:
         try:
             st = state_of(f)
@@ -279,7 +309,7 @@ def release_channel(release: dict) -> str:
 def installer_assets(release: dict) -> list[str]:
     """The names of the release's assets that are installers (the release API's own list, not what was downloaded)."""
     return sorted(a["name"] for a in release.get("assets") or [] if isinstance(a, dict) and isinstance(a.get("name"), str)
-                  and a["name"].lower().endswith(INSTALLERS))
+                  and is_installer_name(a["name"]))
 
 
 def check_release(release: dict, items: list[str]) -> list[tuple[int, str]]:
@@ -317,6 +347,8 @@ def main(argv=None) -> int:
     c = sub.add_parser("check", help="refuse installers whose release state does not match the channel")
     c.add_argument("--channel", required=True, choices=sorted(CHANNELS))
     c.add_argument("files", nargs="+")
+    i = sub.add_parser("installers", help="the installer assets of a release page that check-release reads (none for a release before the state)")
+    i.add_argument("--release-json", required=True, type=Path)
     r = sub.add_parser("check-release", help="check a published GitHub release's assets against the channel its page states")
     r.add_argument("--release-json", required=True, type=Path, help="gh api repos/OWNER/REPO/releases/tags/TAG")
     r.add_argument("files", nargs="+")
@@ -333,6 +365,17 @@ def main(argv=None) -> int:
             if probs:
                 return 3
             print(f"release state: {st} ({LABELS[st]})")
+            return 0
+        if a.cmd == "installers":
+            try:
+                release = json.loads(a.release_json.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as e:
+                raise Refused(2, f"the release JSON cannot be read ({e.__class__.__name__})")
+            if not isinstance(release, dict):
+                raise Refused(2, "the release JSON is not an object")
+            if release.get("tag_name") not in PRE_STATE_TAGS:
+                for name in installer_assets(release):
+                    print(name)
             return 0
         if a.cmd == "check-release":
             try:

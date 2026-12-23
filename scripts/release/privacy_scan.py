@@ -1198,19 +1198,30 @@ def print_report(s: Scanner) -> int:
 
 def _release_state_refusal(channel: str | None, plan: list[tuple[str, Path]]) -> int:
     """An installer is staged only for a named public channel whose release state it carries (packaging/release_state.py): a private
-    candidate is never staged for publication, and a release candidate never for a release. Files that are not installers need no
-    channel. Prints why and returns the exit code (0: nothing refused)."""
+    candidate is never staged for publication, and a release candidate never for a release; with a channel, signing evidence that records
+    private-candidate signing is refused too. Files that are not installers need no channel. Prints why and returns the exit code."""
     spec = importlib.util.spec_from_file_location("_privacy_scan_release_state", ROOT / "packaging" / "release_state.py")
     rs = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(rs)
     installers = [(name, src) for name, src in plan if rs.is_installer_name(name) or rs.is_installer_name(src.name)]
-    if not installers:
-        return 0
+    evidence = [(name, src) for name, src in plan if "evidence" in name.lower() and name.lower().endswith(".txt")]
+    if not installers and (not evidence or channel is None):
+        return 0                               # signing evidence alone is checked whenever a channel is named; an installer needs one
     if channel not in rs.CHANNELS:
         print(f"privacy scan: an installer is staged: --channel must name the public channel it goes to ({', '.join(sorted(rs.CHANNELS))})",
               file=sys.stderr)
         return 2
     code = 0
+    for name, src in evidence:                 # a public label is never published with the evidence of private-candidate signing
+        try:
+            private = bool(rs.PRIVATE_SIGNING.search(src.read_bytes()))
+        except OSError:
+            print(f"privacy scan: {name}: cannot be read", file=sys.stderr)
+            code = max(code, 2)
+            continue
+        if private:
+            print(f"release state: {name}: REFUSED: records private-candidate signing (signed without --distribution)")
+            code = max(code, 3)
     for name, src in installers:
         try:
             state = rs.state_of(src)

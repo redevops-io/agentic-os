@@ -536,7 +536,49 @@ def test_the_release_page_is_checked_after_every_change_to_it():
     on = text.split("\non:\n")[1].split("\npermissions:")[0]
     assert "types: [published, prereleased, released, edited]" in on and "workflow_dispatch:" in on
     assert "\npermissions:\n  contents: read\n" in text and "write" not in text.split("\njobs:")[1].split("steps:")[0]
-    assert "packaging/release_state.py check-release --release-json release.json assets" in text
-    assert "${{ github.event.release.tag_name" not in text.split("steps:")[1]      # the tag reaches the shell only through env
+    assert 'packaging/release_state.py check-release --release-json "check/$tag/release.json" "check/$tag/assets"' in text
+    assert "${{" not in text.split("steps:")[1]                                     # the tag reaches the shell only through env
     for verb in ("gh release create", "gh release edit", "gh release upload", "gh release delete"):
         assert verb not in text
+
+
+# ------------------------------------------------------------------------------------------------ review round 3
+def test_signing_evidence_of_a_private_candidate_run_goes_to_no_public_channel(tmp_path):
+    rc = _deb(tmp_path / "App_amd64.deb", _raw(_record("release-candidate")))
+    ev = tmp_path / "EVIDENCE-windows.txt"
+    ev.write_text("distribution:    PRIVATE-CANDIDATE signing: signing does NOT imply permission to distribute\n")
+    assert RS.main(["check", "--channel", "github-prerelease", str(rc), str(ev)]) == 3
+    assert RS.main(["check", "--channel", "github-prerelease", str(tmp_path)]) == 3          # found in a directory too
+    ev.write_text("distribution:    gate enforced (--distribution) and passed\n")
+    assert RS.main(["check", "--channel", "github-prerelease", str(rc), str(ev)]) == 0
+    up = tmp_path / "up"
+    ev.write_text("*** PRIVATE-CANDIDATE SIGNING: signing and notarization do NOT imply permission to distribute.\n")
+    q = _stage(tmp_path, "--channel", "github-prerelease", str(rc), f"EVIDENCE-macos.txt={ev}")
+    assert q.returncode == 3 and "nothing was staged" in q.stdout and not (tmp_path / "upload").exists(), q.stdout + q.stderr
+    assert _stage(tmp_path, f"EVIDENCE-macos.txt={ev}").returncode == 0            # no channel, no installer: not a publication step
+
+
+def test_every_tool_agrees_on_what_an_installer_is(tmp_path):
+    rel = {"tag_name": "r0prime-v0.1.13", "prerelease": True, "assets": [{"name": "App.app.tar.gz"}, {"name": "App.app.tar.gz.sig"}]}
+    assert RS.installer_assets(rel) == ["App.app.tar.gz"]
+    (tmp_path / "App.app.tar.gz").write_bytes(b"x")
+    assert [p.name for p in RS._targets([str(tmp_path)])] == ["App.app.tar.gz"]
+
+
+def test_the_installers_command_lists_what_check_release_reads(tmp_path, capsys):
+    j = tmp_path / "r.json"
+    j.write_text(json.dumps({"tag_name": "r0prime-v0.1.13", "assets": [{"name": "A.dmg"}, {"name": "SHA256SUMS"}, {"name": "B.msi"}]}))
+    assert RS.main(["installers", "--release-json", str(j)]) == 0
+    assert capsys.readouterr().out.split() == ["A.dmg", "B.msi"]
+    j.write_text(json.dumps({"tag_name": "r0prime-v0.1.12", "assets": [{"name": "A.dmg"}]}))
+    assert RS.main(["installers", "--release-json", str(j)]) == 0 and capsys.readouterr().out == ""   # before the state: nothing to fetch
+
+
+def test_release_pages_are_checked_daily_and_before_a_group_is_added():
+    text = (WF / "release-state-check.yml").read_text(encoding="utf-8")
+    assert "schedule:" in text.split("\npermissions:")[0] and "gh api --paginate \"repos/$GITHUB_REPOSITORY/releases\"" in text
+    pub = (WF / "release-publish.yml").read_text(encoding="utf-8")
+    steps = pub.split("\n      - name: ")[1:]
+    before = [i for i, s in enumerate(steps) if "check-release --release-json \"$RUNNER_TEMP/before.json\" before-assets" in s]
+    upload = [i for i, s in enumerate(steps) if "gh release create" in s]
+    assert len(before) == 1 and before[0] < upload[0]

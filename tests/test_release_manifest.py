@@ -657,6 +657,30 @@ def test_stage_refuses_an_installer_whose_release_state_is_not_the_channels(tmp_
         assert not out.exists()                                         # nothing is left staged
 
 
+def test_stage_refuses_signing_evidence_of_a_private_candidate_run(tmp_path, world):
+    from .test_release_state import _deb, _raw, _record
+    doc = copy.deepcopy(world.doc)
+    g = doc["groups"]["linux-deb"]
+    src = tmp_path / "dl" / "redevops-ubuntu-24.04" / "deploy" / "bundle"
+    src.mkdir(parents=True)
+    g["artifacts"].append({**g["artifacts"][-1], "file": "EVIDENCE-linux.txt", "asset": "EVIDENCE-linux.txt", "role": "evidence"})
+    for i, a in enumerate(g["artifacts"]):
+        if a["role"] == "installer":
+            a["file"] = a["asset"] = f"App_0.1.12_{i}.deb"
+            body = _deb(tmp_path / "deb.tmp", _raw(_record("release-candidate"))).read_bytes()
+        elif a["role"] == "sbom":
+            body = json.dumps({"bomFormat": "CycloneDX", "components": [{"name": "x"}], "metadata": {"component": {"properties": [{"name": "redevops:source-commit", "value": A}]}}}).encode()
+        elif a["role"] == "evidence":
+            body = b"distribution:    PRIVATE-CANDIDATE signing: signing does NOT imply permission to distribute\n"
+        else:
+            body = b"x"
+        a["sha256"], a["size"] = hashlib.sha256(body).hexdigest(), len(body)
+        (src / a["file"]).write_bytes(body)
+    with pytest.raises(RM.Refused, match="private-candidate signing"):
+        RM.stage(doc, ["linux-deb"], tmp_path / "dl", tmp_path / "publish", "github-prerelease")
+    assert not (tmp_path / "publish").exists()
+
+
 def test_the_command_always_names_the_channel_and_release_publish_stages_for_a_prerelease():
     with pytest.raises(SystemExit):
         RM.main(["stage", "--manifest", "m.json", "--groups", "linux-deb", "--from", "dl", "--into", "publish"])
