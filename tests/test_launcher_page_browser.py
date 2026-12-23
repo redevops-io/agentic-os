@@ -141,11 +141,17 @@ STUB = """
     if (name === "signin_requests") window.__polls += 1; else window.__calls.push({name, args: args || {}});
     const mode = fixture.mode;
     switch (name) {
-      case "signin_requests": return Promise.resolve(JSON.stringify({running: true, requests: fixture.signinRequests || []}));
-      case "signin_decide": {
+      case "signin_requests": {
+        const w = fixture.signinRequests || {codes: [], contested: false};
+        return Promise.resolve(JSON.stringify({running: true, waiting: w.codes.length, contested: w.contested}));
+      }
+      case "signin_decide": {           // the control plane's answer: how many waiting requests that code (or "*") decided
         window.__decisions.push(args);
-        fixture.signinRequests = (fixture.signinRequests || []).filter((w) => w.request !== args.request);
-        return Promise.resolve(args.approve ? "approved" : "denied");
+        const w = fixture.signinRequests || {codes: [], contested: false};
+        const before = w.codes.length;
+        w.codes = args.code === "*" ? [] : w.codes.filter((c) => c !== args.code);
+        if (!w.codes.length) w.contested = false;
+        return Promise.resolve(JSON.stringify({decided: before - w.codes.length}));
       }
       case "device_report": return Promise.resolve("device report: ok");
       case "start_native": return Promise.resolve("http://127.0.0.1:55555/");
@@ -381,7 +387,7 @@ def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choo
                                           "appsUnavailable": apps_unavailable, "appsFail": apps_fail,
                                           "appsListDelayMs": apps_list_delay_ms,
                                           "openUi": None if open_ui is None else json.dumps(open_ui),
-                                          "openUiDelayMs": open_ui_delay_ms, "signinRequests": signin_requests or []})}
+                                          "openUiDelayMs": open_ui_delay_ms, "signinRequests": signin_requests or {"codes": [], "contested": False}})}
 
 
 @pytest.fixture(scope="module")
@@ -482,16 +488,20 @@ LINK = "http://127.0.0.1:55555/"
     ({"opened": "failed", "detail": "the desktop could not open it (exit status 4)", "link": LINK},
      "your browser could not be opened: the desktop could not open it (exit status 4)."),
     ({"opened": "started", "detail": "", "link": LINK}, "Your browser was asked to open it, but did not confirm."),
+    ({"opened": "failed", "detail": "no browser", "link": LINK, "revoke_failed": True},
+     "The app could not cancel the link it tried to open. If a sign-in request appears that you did not make, press “Deny all waiting”."),
 ])
 def test_snap_b1_start_and_open_never_claims_an_open_the_opener_did_not_report(browser, served, answer, said):
-    """SNAP-B1: "opened in your browser" only when open_ui says the opener confirmed it; otherwise the reason and a one-time
-    sign-in link to open by hand (the plain address alone reaches only the sign-in page)."""
+    """SNAP-B1: "opened in your browser" only when open_ui says the opener confirmed it; otherwise the reason and the app's plain
+    address to open by hand, whose page the person then signs in by typing its code here (4.3); and, when the failed open's
+    transaction could not be revoked, a word about that."""
     ctx, page, problems, _ = _open(browser, served, _stub(open_ui=answer))
     assert page.locator("#signin-link").is_hidden()
     page.click("#start")
     _wait(page, "(t) => document.getElementById('out').textContent.includes(t)", said)
     out = page.locator("#out").inner_text()
-    assert "opened in your browser" not in out and "approve its sign-in request in this window." in out
+    assert "opened in your browser" not in out and "then type the code it shows into this window." in out
+    assert ("could not cancel the link" in out) is bool(answer.get("revoke_failed"))
     assert page.locator("#signin-link").is_visible() and page.locator("#signin-link-url").input_value() == LINK
     page.click("#start")                                                     # a new attempt clears the old link first
     _wait(page, "(t) => document.getElementById('signin-link-url').value === t", LINK)
@@ -518,28 +528,37 @@ def test_a_late_open_answer_never_overwrites_stopped_and_a_double_click_opens_on
     ctx.close()
 
 
-def test_a_waiting_sign_in_request_is_shown_with_its_code_and_approved_or_denied_here(browser, served):
-    """docs/LOCAL_API_SECURITY.md 4.3: a page that could not be signed in by itself waits in this window with the code its page shows;
-    Approve and Deny go to the control plane by request id; what the window says about the request's origin is plain."""
-    waiting = [
-        {"request": "R" * 32, "code": "ABC-DEF", "age": 3, "opened_by_app": True, "same_user": None, "contested": False},
-        {"request": "S" * 32, "code": "XYZ-234", "age": 1, "opened_by_app": False, "same_user": False, "contested": True},
-    ]
+def test_waiting_sign_in_requests_are_counted_never_shown_and_approved_by_the_code_the_person_types(browser, served):
+    """docs/LOCAL_API_SECURITY.md 4.3: the window says how many pages wait and never shows their codes (so nobody else's request
+    can be put in front of the person to approve); the person types the code their own page shows; Deny all clears the rest."""
+    waiting = {"codes": ["ABC-DEF", "XYZ-234"], "contested": True}
     ctx, page, problems, _ = _open(browser, served, _stub(signin_requests=waiting))
     assert page.locator("#signin-requests").is_hidden()                   # nothing runs yet: nothing is asked for
     page.click("#start")
-    _wait(page, "() => document.querySelectorAll('#signin-requests-list li').length === 2")
+    _wait(page, "() => !document.getElementById('signin-requests').hidden")
     text = page.locator("#signin-requests").inner_text()
-    assert "ABC-DEF" in text and "could not confirm that it came from your account" in text
-    assert "did not come from your account on this computer" in text and "More than one page used the same link" in text
-    page.click("text=Approve ABC-DEF")
+    assert "2 browser pages are waiting to be signed in." in text and "one of them is not yours" in text
+    assert "ABC-DEF" not in text and "XYZ-234" not in text                 # codes are never shown here
+    page.fill("#signin-code", "abc def0")                                    # not a code: refused here, nothing is sent
+    page.click("#signin-approve")
+    _wait(page, "() => document.getElementById('signin-requests-msg').textContent.includes('not a sign-in code')")
+    assert page.evaluate("window.__decisions.length") == 0
+    page.fill("#signin-code", "zzz-999")                                     # a code no page shows: nothing is signed in
+    page.press("#signin-code", "Enter")
     _wait(page, "() => window.__decisions.length === 1")
-    assert page.evaluate("window.__decisions[0]") == {"request": "R" * 32, "approve": True}
-    _wait(page, "() => document.querySelectorAll('#signin-requests-list li').length === 1")
-    page.locator("#signin-requests-list li button", has_text="Deny").click()
+    assert page.evaluate("window.__decisions[0]") == {"code": "ZZZ-999", "approve": True}
+    _wait(page, "() => document.getElementById('signin-requests-msg').textContent.includes('No waiting page shows ZZZ-999')")
+    page.fill("#signin-code", " abc def ")                                   # typed loosely, sent canonical
+    page.click("#signin-approve")
     _wait(page, "() => window.__decisions.length === 2")
-    assert page.evaluate("window.__decisions[1]") == {"request": "S" * 32, "approve": False}
-    _wait(page, "() => document.getElementById('signin-requests').hidden")
+    assert page.evaluate("window.__decisions[1]") == {"code": "ABC-DEF", "approve": True}
+    _wait(page, "() => document.getElementById('signin-requests-msg').textContent.includes('Signed in: the page that shows ABC-DEF')")
+    assert page.locator("#signin-code").input_value() == ""
+    _wait(page, "() => document.getElementById('signin-requests-count').textContent.startsWith('1 browser page is waiting')")
+    page.click("#signin-deny-all")
+    _wait(page, "() => window.__decisions.length === 3")
+    assert page.evaluate("window.__decisions[2]") == {"code": "*", "approve": False}
+    _wait(page, "() => document.getElementById('signin-requests-msg').textContent === 'Denied 1 waiting request.'")
     polls = page.evaluate("window.__polls")
     assert polls >= 1
     page.click("#stop")                                                        # stopped: no more asking

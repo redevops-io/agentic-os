@@ -150,37 +150,46 @@ How the page is signed in (`agentic_os/local_capability.py`, `agentic_os/local_c
    `X-Launcher-Proof = HMAC(secret, "agentic-os-signin-v1\n" + port + "\n" + server_nonce)` and gets
    `{"tx": "<22 chars>", "expires_in": 60}`. Only the holder of the launch secret can open one. At most 8 live transactions.
 2. **The launcher opens the URL** with the id in the fragment (4.3.1 says how, per platform). If the OS opener reports a
-   failure, the launcher revokes the transaction at once (`POST /api/local/signin/revoke`, proof bound to the id): a copy of the
-   id in a log can then never be approved by its connection. A `Started` open (no answer) is left alone: the browser may be on
-   its way.
+   failure, the launcher revokes the transaction at once (`POST /api/local/signin/revoke`, proof bound to the id): no request
+   can be approved through it any more, and every request that already named it is denied (after a failed launch no browser of
+   the person's got the address). If the revoke itself does not get through (3 attempts, 4.7), the window says so and points
+   at **Deny all waiting**. A `Started` open (no answer) is left alone: the browser may be on its way.
 3. **The page commits to a secret of its own.** The shim removes the fragment from the address bar first
    (`history.replaceState`), then makes a 256-bit random **verifier** with `crypto.getRandomValues`, keeps it in a closure
    variable (never in storage, a URL or the DOM), and sends `POST /api/local/claim {"tx": id, "challenge":
    base64url(SHA-256(verifier))}` (PKCE S256; `http://127.0.0.1` is a secure context, so Web Crypto is available).
-4. **The sidecar decides whether the request can be approved without asking.** Only when ALL hold:
+4. **The sidecar looks up every request's connection** (`agentic_os/local_peer.py`, below). A request whose TCP connection
+   belongs to **another** OS account is refused outright (403 `another_account`): it is not stored, does not count as a request
+   for the transaction and never reaches the person. The request is approved without asking only when ALL hold:
    * the transaction is live (60 s) and not revoked;
    * this is the first request that names it;
-   * the request's TCP connection belongs to the same OS account as the sidecar (`agentic_os/local_peer.py`, below).
+   * the connection belongs to the same OS account as the sidecar.
 
-   Otherwise the request **waits for the person**. The answer is `{"claim": "<id>", "state": "approved"|"pending",
-   "code": "ABC-DEF", "expires_in": 120}`. `code` is a 6-character display code (alphabet without 0/O/1/I/L), unique among the
-   waiting requests.
+   Otherwise (the lookup cannot tell, the transaction was used, expired or revoked, or the page has none) the request **waits for
+   the person**. The answer is `{"claim": "<id>", "state": "approved"|"pending", "code": "ABC-DEF", "expires_in": 120}`. `code` is
+   a 6-character display code (alphabet without 0/O/1/I/L, about 8.9 × 10^8 values), unique among the waiting requests, and is
+   shown **only by the page that made the request**.
 5. **Concurrent requests fail closed.** A second request that names the same transaction is never approved by its connection,
    and it takes the first request's automatic approval away if that one has not been collected yet: both then wait for the
-   person, both are listed, and the launcher window says that more than one page used the same link. The sidecar never silently
-   picks one. (A first request that was approved and collected before the second arrived keeps its session: at that moment it
-   was the only request, from this account.)
+   person, and the launcher window says that more than one page used the link it opened. The sidecar never silently picks one.
+   (A first request that was approved and collected before the second arrived keeps its session: at that moment it was the only
+   request, and from this account.) A transaction takes at most 4 requests.
 6. **The page collects the session with its verifier**: `POST /api/local/claim/redeem {"claim", "verifier"}`. The sidecar checks
    `SHA-256(verifier)` against the commitment in constant time. 200 gives the session of 4.5 (the same body as the launch-code
    exchange); 202 `{"state":"pending"}` means the person has not decided yet (the page asks again every 1.5 s while the request
    lives, 120 s); 401 `sign_in_denied` / `sign_in_invalid` ends it. A wrong verifier burns the request. A request is collected
    at most once (the check and the removal happen under one lock: of concurrent redemptions, one wins).
-7. **The person decides in the launcher window.** While its control plane runs, the launcher asks
-   `POST /api/local/signin/requests` every 2 s (launcher proof, context `agentic-os-signin-list-v1`) and lists each waiting request
-   with its display code and what is known about it (opened by the app or not; from this account, another account, or not
-   confirmed; contested). The person approves only the request whose code their own page shows; Approve / Deny is
-   `POST /api/local/signin/decide {"request", "decision"}` with a proof bound to the request id and the decision
-   (context `agentic-os-signin-decide-v1`). The page then collects its session as in 6.
+7. **The person approves by typing their page's code into the launcher window (device-flow style).** While its control plane
+   runs, the launcher asks `POST /api/local/signin/requests` every 2 s (launcher proof, context `agentic-os-signin-list-v1`); the
+   answer is only `{"waiting": n, "contested": bool}`: **no codes and no request ids**. The window says how many pages wait (and,
+   when contested, that one of them is not the person's) and offers a field "Code shown on your browser page", **Sign in** and
+   **Deny all waiting**. Sign in is `POST /api/local/signin/decide {"code": "ABC-DEF", "decision": "approve"}`, normalised on both
+   sides (case, spaces and the dash do not matter), with a proof bound to the code and the decision (context
+   `agentic-os-signin-decide-v1`); it approves the waiting request whose page shows that code, or nothing (`decided: 0`).
+   Deny all is `{"code": "*", "decision": "deny"}`; there is no approve-all. Because the window never shows a code, nobody else's
+   request can be put in front of the person to approve: another party would have to make the person's own page show its code.
+   A denied request leaves the waiting set at once (it no longer takes a slot); its page learns it was denied. The page then
+   collects its session as in 6.
 8. **A page without a transaction** (the plain address typed or pasted, a bookmark, a new tab, a page opened after the
    transaction expired) shows the sign-in panel with "Ask the app window to sign this page in". The button sends a claim without
    `tx`, which always waits for the person (7). This replaces the earlier "one-time sign-in link": the launcher window shows the
@@ -198,18 +207,23 @@ or `None` (could not tell). Only `True` approves anything; it never raises, and 
 
 | Threat | What it gets |
 |---|---|
-| Another OS account (including a member of `adm` / `systemd-journal` reading the id from a log) | Its connection is not this account's, so its request waits for the person and shows a code the person's own page does not show. If it arrives first, the transaction is contested: the person's own page also waits, and the window says two pages used the link. Never a session without the person's approval. |
+| Another OS account (including a member of `adm` / `systemd-journal` reading the id from a log, or `/proc/<pid>/cmdline` of the opener) | Where the lookup names its account (deb, AppImage, Windows): refused outright, and the person's page is unaffected. Where it cannot (strict snap; macOS lists only this account's processes, so another account's connection is "cannot tell"): its request waits, but the window never shows its code, so the person cannot be steered into approving it; if it named the transaction, the person's own page also waits and the window says that one of the pages is not theirs. It can never collect a session without the person typing its code, which only its own page shows. |
 | The id replayed later, from a log or history, even by this account | The transaction was used (or expired, or was revoked): the request waits for the person. |
 | A request without the verifier, or with a wrong one | Nothing; a wrong verifier burns the request. The verifier never leaves the page except in the one redeem request, over loopback, in a POST body. |
 | A web page on another origin | Refused before any of this: Origin, `Sec-Fetch-Site`, JSON-only bodies, no CORS (section 3). |
 | Delayed browser start | Fine while the transaction lives (60 s). Later, the page's request waits for the person (8). |
-| Failed browser launch | The transaction is revoked at once (2). |
-| Too many waiting requests (any local process can make them) | At most 8 wait at a time (120 s each); a further one is refused (429), except a request that is the first for a live transaction, which pushes out the oldest waiting one, so a flood cannot keep the page the app just opened out. The person can Deny each one. |
+| Failed browser launch | The transaction is revoked and every request that named it is denied (2); a revoke that does not get through is reported in the window. |
+| Too many waiting requests (any local process the lookup cannot name can make them) | At most 8 wait at a time (120 s each). A request for a live transaction always gets in (up to 4 per transaction) by pushing out the oldest request of other transactions or of none, so a flood can neither keep the page the app just opened out nor stop it from contesting a request that raced it. A page without a transaction is refused (429, and told to press **Deny all waiting**) while 8 wait; Deny all frees every slot at once. |
+| The window's list changing under the pointer | Nothing to click on: the window shows a count and a text field, never per-request buttons. |
 | Same-user malware | Out of scope (section 2): it can read the launcher's memory and the browser's storage, and its connections are this account's. |
 
 Residuals: the transaction id is in logs and history by design (not a credential). A process of the same account that sees
 the id in time can claim it first; it is then the only request and its connection is this account's, so it is approved: that is
-the same-user boundary of section 2. Nothing else is accepted.
+the same-user boundary of section 2. The same holds for a forwarder of this account that another account can reach (`socat`,
+`ssh -L` with `GatewayPorts`, a development proxy): its connection is this account's, so a replayed id that arrives through it
+first is approved; running such a forwarder is running code that acts for this account. A web page on another origin could
+draw something that looks like the sign-in panel and show a code of its author's request; typing a code from any page other
+than the app's own `127.0.0.1` page approves whoever made that request. Nothing else is accepted.
 
 ### 4.3.1 How the URL reaches the browser, per platform
 
@@ -262,12 +276,14 @@ Pinned test vectors (key = bytes `00 01 ... 1f`, port 8787):
 (both base64url, no padding; asserted in `test_proof_test_vector_for_the_rust_side`).
 
 The sign-in operations of 4.3 use the same construction, one context per operation and the operation's target on extra lines:
-`HMAC(context + "\n" + port + "\n" + server_nonce [+ "\n" + tx] [+ "\n" + request + "\n" + decision])`. Pinned vectors (same key,
+`HMAC(context + "\n" + port + "\n" + server_nonce [+ "\n" + tx] [+ "\n" + code + "\n" + decision])`. A target that is not
+well formed (a `tx` that is not 1-64 base64url characters, a code that is not a display code or `*`, `*` with `approve`, any
+other decision) is refused as a failed proof before any HMAC is computed. Pinned vectors (same key,
 port 8787, `server_nonce` = 22 × `C`):
 `agentic-os-signin-v1` = `Dt_l4nkRFVv6jMT6NQt6w104CsJnNWxWOdExn7QmIdY`,
 `agentic-os-signin-list-v1` = `xQgotXBO4LBIiRX_hsLEqYExIDL12raEXVNhKFzTTTE`,
 `agentic-os-signin-revoke-v1` with tx = 22 × `T`: `8isUNorzXT13NKOiIkcpzgt2zCMwBlDAgBtohe4OPGs`,
-`agentic-os-signin-decide-v1` with request = 32 × `R` and `approve`: `jjCuujUJRi3Kz7NPBw5XrOpYMDlzyEjPc3qxoGkEpUE`
+`agentic-os-signin-decide-v1` with code `ABC-DEF` and `approve`: `znmPFvDUbpQIp49v4qxlksXZadVnESFKq7S5GmJ0ass`
 (asserted in `tests/test_local_signin.py` and `capability.rs::pinned_signin_vectors`).
 
 ### 4.5 Session endpoints (used by the UI script; the launcher normally does not call them)
@@ -277,7 +293,7 @@ port 8787, `server_nonce` = 22 × `C`):
 | `POST /api/local/session`, `Content-Type: application/json`, `{"code": "<launch code>"}` | 200 `{"v":1,"session_token":"...","session_header":"X-Agentic-Session","csrf_token":"...","csrf_header":"X-Agentic-CSRF","expires_in":86400}`. No `Set-Cookie`. |
 | `GET /api/local/session` (header `X-Agentic-Session`) | 200 `{"v":1,"csrf_token":"...","expires_in":N}` (so a reload of the same tab recovers the CSRF token). Without a valid session header: 401, nothing is handed out. |
 | `DELETE /api/local/session` (session header + CSRF header) | 200, session dropped |
-| `POST /api/local/claim`, `{"tx": "<id or empty>", "challenge": "<base64url SHA-256 of the page's verifier, 43 chars>"}` | 200 `{"v":1,"claim":"<32 chars>","state":"approved"\|"pending","code":"ABC-DEF","expires_in":120}`; 429 `too_many_requests` when the challenge is malformed or 8 requests already wait (4.3). |
+| `POST /api/local/claim`, `{"tx": "<id or empty>", "challenge": "<base64url SHA-256 of the page's verifier, 43 chars>"}` | 200 `{"v":1,"claim":"<32 chars>","state":"approved"\|"pending","code":"ABC-DEF","expires_in":120}`; 400 `bad_request` when the challenge is malformed; 403 `another_account` when the connection belongs to another OS account; 429 `too_many_requests` when 8 requests already wait (or the transaction already has 4) (4.3). |
 | `POST /api/local/claim/redeem`, `{"claim": "...", "verifier": "<43-128 base64url chars>"}` | 200 with the same body as the launch-code exchange above; 202 `{"v":1,"state":"pending"}`; 401 `sign_in_denied` (the person denied it) or `sign_in_invalid` (unknown, expired, already collected, or a wrong verifier, which also burns the request). |
 
 The session is a header credential, not a cookie. The server never sets a cookie and never reads one.
@@ -313,7 +329,8 @@ All errors are `{"error":{"code":"...","message":"..."}}` with `Cache-Control: n
 | 403 | `csrf_invalid` | state-changing request without the right `X-Agentic-CSRF` |
 | 405 | `method_not_allowed` | wrong method on a `/api/local/*` path |
 | 415 | `unsupported_media_type` | `/api/local/*` POST without `Content-Type: application/json` (a cross-site form cannot send it) |
-| 429 | `too_many_requests` | `POST /api/local/claim`: malformed challenge, or 8 sign-in requests already wait |
+| 403 | `another_account` | `POST /api/local/claim`: the browser's connection belongs to another OS account |
+| 429 | `too_many_requests` | `POST /api/local/claim`: 8 sign-in requests already wait, or the transaction already has 4 |
 | 429 | `rate_limited` | the failure budget of that endpoint is spent (10 failures in 60 s) and the attempt did not present a correct credential; `Retry-After` seconds. See 4.7. |
 
 Failures counted for the limit are only those that pass the Host/Origin/fetch-site checks, so a web page
@@ -327,7 +344,7 @@ Two failure budgets of 10 FAILED attempts per rolling 60 s each (global: loopbac
 |---|---|---|
 | `POST /api/local/session` (the UI script's exchange) | wrong/expired/used code, malformed body | a request with a correct, unexpired, unused code is still served; a failing one gets 429 (and is not counted again) until the window passes |
 | `POST /api/local/claim/redeem` (shares the exchange's budget) | unknown request or wrong verifier | pending, approved and denied answers are never throttled; a failing one gets 429 |
-| `POST /api/local/launch-code` (the launcher's mint) and the four sign-in operations (share one budget) | wrong proof, unknown/expired challenge, a decision other than `approve`/`deny`, malformed body | a request whose proof is **correct** is still served; a failing one gets 429 (and is not counted again) |
+| `POST /api/local/launch-code` (the launcher's mint) and the four sign-in operations (share one budget) | wrong proof, unknown/expired challenge, a malformed target (4.4), malformed body | a request whose proof is **correct** is still served; a failing one gets 429 (and is not counted again) |
 
 `POST /api/local/handshake` is not rate limited (it has no secret to guess; its state is capped at 16
 live challenges of 30 s, oldest evicted). The budgets are independent: noise on the exchange endpoint
@@ -452,18 +469,21 @@ Folder registration on the desktop uses an authority of the sidecar's own that t
    `_CMDLINE` field on Ubuntu) and browser history; it is not a credential. Approval without asking rests on the peer check:
    (a) where the check cannot answer (the strict snap; a sandboxed Mac App Store build) every sign-in needs the person's
    approval in the launcher window, which is a usability cost, not a gap; (b) a process of the same account that reads the id
-   in time can claim it first and be approved, which is the same-user boundary of item 1; (c) the person must compare the
-   display code with the one their own page shows: approving a code without looking approves whoever asked, which is why the
-   window says whether a request came from another account, could not be confirmed, or shares its link with another request.
+   in time can claim it first and be approved, which is the same-user boundary of item 1; (c) the person approves by typing the code
+   their own page shows, and the window never shows a code (4.3, step 7), so it cannot be steered into approving another
+   party's request; typing a code shown by anything other than the app's own `127.0.0.1` page (a lookalike page on another
+   origin) approves whoever made that request; (d) a forwarder of this account reachable by another account makes that
+   account's connections look like this one's (4.3, residuals).
    Launch codes (`#lc=`, 43 characters, single use) remain only where no launcher holds the secret: `serve` prints one on
    stderr (item 10) and tools mint them (4.4). A launch code IS a credential for 300 s (or 60 s) and until used: that path is
    unchanged by the transaction design and is outside the owner's 0.1.12 rule for the desktop apps.
 8. **Availability, not secrecy.** A local process cannot lock the user out of signing in (a correct code
    is served while the failure budget is spent, 4.7) and cannot block the launcher's mint or sign-in operations (4.7), but it
    can flood `/handshake` to evict a live challenge, which the launcher handles by retrying (4.7). It can also keep 8 sign-in
-   requests waiting (any local process can make one): a page the launcher just opened still gets in (it pushes the oldest
-   out), a page without a transaction is refused until one expires (120 s) or the person denies them, and the person sees
-   every request listed. A
+   requests waiting (any local process the lookup cannot name can make one): a page the launcher just opened still gets in
+   (it pushes the oldest out), a page without a transaction is refused (and told to press **Deny all waiting**) until one
+   expires (120 s) or the person denies them all, which frees every slot at once. The window's 2 s list request can be
+   starved by the same `/handshake` flood (one attempt per poll); the count then lags, typing a code still works (3 attempts). A
    client that stalls mid-request is cut off: a request body that stops for 10 s is aborted, `serve` waits
    at most 2 s for in-flight requests on shutdown (`timeout_graceful_shutdown`, so the launcher's 3 s grace
    is enough and the PyInstaller bootloader is not left to a SIGKILL), idle or half-sent connections are

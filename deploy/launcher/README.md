@@ -79,8 +79,9 @@ owns `127.0.0.1:8787`. The launcher therefore treats it as one unit:
   system browser (Linux: the URL itself; macOS and Windows: a private redirect page, a 0600 file in a 0700
   per-user directory, deleted after 60 s and on exit). The id is not a credential: the page signs in with
   a verifier it keeps in memory, approved at once only when its connection belongs to the same OS account,
-  otherwise by the person under **Sign-in requests** in this window (`docs/LOCAL_API_SECURITY.md` 4.3).
-  A failed open revokes the transaction. The launcher window stays the control panel and never loads the
+  otherwise by the person, who types the code the page shows under **Sign-in requests** in this window (the
+  window never shows codes; `docs/LOCAL_API_SECURITY.md` 4.3). A failed open revokes the transaction and denies
+  any request that already named it. The launcher window stays the control panel and never loads the
   sidecar origin. A leftover v0.3.2 sidecar on port 8787 is only reported as a warning.
 - **Stop** and **quit** (`RunEvent::Exit`) close the sidecar's stdin pipe and send SIGTERM to the
   process group, wait up to 3 s, then SIGKILL the group / terminate the job.

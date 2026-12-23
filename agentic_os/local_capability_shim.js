@@ -4,14 +4,14 @@
  *    (#tx=...). The id is not a secret (it may be in a system log or the browser's history), so it signs nothing in by itself:
  *    the page removes it from the address bar at once, makes a random verifier that stays in this script's memory, and asks
  *    for a sign-in with the verifier's SHA-256 (POST /api/local/claim). The service approves the request at once only when
- *    this browser's connection belongs to the same OS account as the service; otherwise the page shows a short code and the
- *    app window shows the same request for the person to approve. The page then collects the session with its verifier
+ *    this browser's connection belongs to the same OS account as the service; otherwise the page shows a short code that the
+ *    person types into the app window (the window never shows codes). The page then collects the session with its verifier
  *    (POST /api/local/claim/redeem). A page without a transaction offers the same request with a button.
  *    A server started by hand (`serve`, a container) still prints a one-time launch code (#lc=...), exchanged as before.
  *    The response body carries a session token and a CSRF token. No cookie is set: cookies are not port-scoped, so a hostile
  *    server on another 127.0.0.1 port would receive one.
  * 2. The session token is kept in sessionStorage (per tab, per origin including the port), so a reload
- *    of the same tab resumes the session; a new tab or a bookmark needs a fresh launch code.
+ *    of the same tab resumes the session; a new tab or a bookmark signs in again as in (1).
  * 3. Wrap window.fetch so same-origin /api/ requests wait for (1)/(2) and carry the X-Agentic-Session
  *    and X-Agentic-CSRF headers.
  * 4. Tell the user when the local service is gone or failing: the vendored bundle has no error state and shows
@@ -231,8 +231,8 @@
   }
   var POLL_MS = 1500;
   function waiting(j) {
-    setAsk("Waiting for the Agentic Apps R0-prime window. It shows a sign-in request with the code " + j.code +
-      ". Approve it there only if it shows this same code.", null);
+    setAsk("To sign this page in, type this code in the Agentic Apps R0-prime window and press \"Sign in\". " +
+      "Do not type a code there that this page does not show:", null);
     if (askText) {
       var code = el("span", { "class": "ao-code" }, " " + j.code);
       askText.appendChild(code);
@@ -256,8 +256,11 @@
       var j = r.body;
       if (r.status !== 200 || !j || !j.claim) {
         signInPanel();
-        setAsk("The sign-in request was not accepted (too many requests are waiting). Wait a minute, then ask again.",
-          "Ask the app window to sign this page in");
+        var err = r.body && r.body.error && r.body.error.code;
+        setAsk(err === "another_account" ?
+          "This browser runs under another user account of this computer, so the app cannot sign it in. Open the address in a browser of the account that runs the app." :
+          "The sign-in request was not accepted: too many requests are waiting. In the Agentic Apps R0-prime window press \"Deny all waiting\", then ask again.",
+          err === "another_account" ? null : "Ask the app window to sign this page in");
         return;
       }
       if (j.state !== "approved") { signInPanel(j); }

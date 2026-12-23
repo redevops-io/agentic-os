@@ -17,8 +17,8 @@
 
   // Native-first: start the control plane from the frozen sidecar (no Docker), then open it. The window says "opened in your
   // browser" only when the system's opener reported success (open_ui's answer). Otherwise it says what happened and shows the
-  // app's plain address to open by hand: it carries no secret; the page that opens it asks to be signed in, and the request
-  // appears under "Sign-in requests" for the person to approve (docs/LOCAL_API_SECURITY.md 4.3).
+  // app's plain address to open by hand: it carries no secret; the page that opens it asks to be signed in and shows a code,
+  // which the person types under "Sign-in requests" (docs/LOCAL_API_SECURITY.md 4.3).
   // Every Start & open, address request and Stop takes a new generation; an answer that arrives after a newer action (a late
   // open after Stop, the first of a double click) is dropped instead of overwriting what the window says now.
   let openGen = 0, starting = false, linkGen = -1;   // linkGen: the generation an address request is in flight for
@@ -58,50 +58,47 @@
     return { opened: "failed", detail: "the launcher gave an unexpected answer", link: "" };
   };
 
-  // Sign-in requests: asked for every SIGNIN_POLL_MS while the control plane this window started runs. A request shows the code
-  // its page shows; Approve or Deny goes to the control plane over the launcher's authenticated channel.
+  // Sign-in requests (docs/LOCAL_API_SECURITY.md 4.3): while the control plane this window started runs, it is asked every
+  // SIGNIN_POLL_MS how many browser pages wait to be signed in. This window never shows their codes: the person types the code
+  // their own page shows, so nobody else's request can be put in front of them to approve. Sign in and Deny all go to the
+  // control plane over the launcher's authenticated channel.
   const SIGNIN_POLL_MS = 2000;
-  let signinTimer = null, signinShown = "";
-  const SAME_USER_NOTE = {
-    true: "",
-    false: " It did not come from your account on this computer: approve it only if you opened that page yourself.",
-    null: " This app could not confirm that it came from your account on this computer.",
+  const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  let signinTimer = null;
+  const normaliseCode = (typed) => {
+    const raw = String(typed || "").toUpperCase().replace(/[\s-]/g, "");
+    if (raw.length !== 6 || [...raw].some((c) => !CODE_ALPHABET.includes(c))) return "";
+    return raw.slice(0, 3) + "-" + raw.slice(3);
   };
-  const renderRequests = (list) => {
-    const rows = Array.isArray(list) ? list : [];
-    const key = JSON.stringify(rows.map((w) => [w.request, w.contested]));
-    $("signin-requests").hidden = rows.length === 0;
-    if (key === signinShown) return;     // unchanged: keep focus and the buttons where they are
-    signinShown = key;
-    const ul = $("signin-requests-list");
-    ul.replaceChildren();
-    for (const w of rows) {
-      const li = document.createElement("li");
-      li.className = "signin-request";
-      const p = document.createElement("p");
-      const code = document.createElement("span");
-      code.className = "signin-code";
-      code.textContent = String(w.code || "");
-      p.append(w.opened_by_app ? "A browser page this window opened asks to be signed in. Its code: " : "A browser page asks to be signed in. Its code: ",
-        code, "." + (SAME_USER_NOTE[String(w.same_user)] || SAME_USER_NOTE.null) +
-        (w.contested ? " More than one page used the same link: approve only the one whose code your browser shows." : ""));
-      const yes = document.createElement("button");
-      yes.type = "button"; yes.className = "primary"; yes.textContent = "Approve " + String(w.code || "");
-      const no = document.createElement("button");
-      no.type = "button"; no.textContent = "Deny";
-      const decide = async (approve) => {
-        yes.disabled = no.disabled = true;
-        try { await invoke("signin_decide", { request: String(w.request), approve }); $("signin-requests-msg").textContent = approve ? "Approved: the page signs in now." : "Denied."; }
-        catch (e) { $("signin-requests-msg").textContent = String(e); }
-        signinShown = "";
-        pollRequests();
-      };
-      yes.onclick = () => decide(true);
-      no.onclick = () => decide(false);
-      li.append(p, yes, no);
-      ul.append(li);
-    }
+  const renderRequests = (r) => {
+    const waiting = r && Number.isInteger(r.waiting) && r.waiting > 0 ? r.waiting : 0;
+    $("signin-requests-count").textContent = waiting === 1 ? "1 browser page is waiting to be signed in." :
+      waiting + " browser pages are waiting to be signed in.";
+    $("signin-requests-contested").hidden = !(waiting && r.contested);
+    // stays in view while there is something to say about the last decision
+    $("signin-requests").hidden = waiting === 0 && !$("signin-requests-msg").textContent;
   };
+  const decideSignin = async (code, approve) => {
+    $("signin-approve").disabled = $("signin-deny-all").disabled = true;
+    const msg = $("signin-requests-msg");
+    try {
+      const n = Number(JSON.parse(await invoke("signin_decide", { code, approve })).decided) || 0;
+      msg.textContent = code === "*" ? (n === 1 ? "Denied 1 waiting request." : "Denied " + n + " waiting requests.") :
+        n ? "Signed in: the page that shows " + code + " opens in a moment." :
+        "No waiting page shows " + code + ". Check the code on your browser page; it is valid for two minutes.";
+      if (n && code !== "*") $("signin-code").value = "";
+    } catch (e) { msg.textContent = String(e); }
+    $("signin-approve").disabled = $("signin-deny-all").disabled = false;
+    pollRequests();
+  };
+  const approveTyped = () => {
+    const code = normaliseCode($("signin-code").value);
+    if (!code) { $("signin-requests-msg").textContent = "That is not a sign-in code: a code has six letters and digits, like ABC-DEF."; return; }
+    decideSignin(code, true);
+  };
+  $("signin-approve").addEventListener("click", approveTyped);
+  $("signin-code").addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); approveTyped(); } });
+  $("signin-deny-all").addEventListener("click", () => decideSignin("*", false));
   const pollRequests = async () => {
     clearTimeout(signinTimer);
     signinTimer = null;
@@ -109,11 +106,11 @@
     let r = null;
     try { r = JSON.parse(await invoke("signin_requests")); } catch (e) { r = null; }
     if (gen !== openGen) return;
-    if (r && r.running === false) { renderRequests([]); return; }      // stopped: nothing to ask about, no more polling
-    if (r) renderRequests(r.requests);
+    if (r && r.running === false) { renderRequests(null); return; }    // stopped: nothing to ask about, no more polling
+    if (r) renderRequests(r);
     signinTimer = setTimeout(pollRequests, SIGNIN_POLL_MS);
   };
-  const stopRequests = () => { clearTimeout(signinTimer); signinTimer = null; signinShown = ""; renderRequests([]); $("signin-requests-msg").textContent = ""; };
+  const stopRequests = () => { clearTimeout(signinTimer); signinTimer = null; $("signin-requests-msg").textContent = ""; $("signin-code").value = ""; renderRequests(null); };
 
   $("start").onclick = async () => {
     if (starting) return;                  // a double click starts and opens once
@@ -138,7 +135,8 @@
     if (!current()) return;
     if (r.opened === "confirmed") { say("Running at " + url + " — opened in your browser." + note); return; }
     const linked = showLink(r.link);
-    const next = linked ? "\nOpen the address below in your browser, then approve its sign-in request in this window." : "\nPress “Start & open” to try again.";
+    const next = (linked ? "\nOpen the address below in your browser, then type the code it shows into this window." : "\nPress “Start & open” to try again.") +
+      (r.revoke_failed ? "\nThe app could not cancel the link it tried to open. If a sign-in request appears that you did not make, press “Deny all waiting”." : "");
     if (r.opened === "started") {
       say("Running at " + url + ". Your browser was asked to open it, but did not confirm. If no browser window shows the app:" + next + note);
     } else {

@@ -281,22 +281,25 @@ async fn open_ui(app: tauri::AppHandle, server: State<'_, Server>, link_only: Op
         .await
         .map_err(|e| format!("could not open the browser: {e}"))??;
     // A failed hand-off: no browser will come for this transaction, so nobody else may use it either (a copy of its id may be
-    // in a system log). A Started one is on its way to a browser and is left alone.
+    // in a system log); the sidecar also denies every request that already named it. A Started one is on its way to a browser
+    // and is left alone. When the revoke itself does not get through, the window says so.
+    let mut revoke_failed = false;
     if matches!(opened, opener::Opened::Failed(_)) {
-        let _ = tauri::async_runtime::spawn_blocking(move || capability::revoke_signin(port, &secret, &signin)).await;
+        let r = tauri::async_runtime::spawn_blocking(move || capability::revoke_signin(port, &secret, &signin)).await;
+        revoke_failed = !matches!(r, Ok(Ok(_)));
     }
-    Ok(open_answer(&opened, &page))
+    Ok(open_answer(&opened, &page, revoke_failed))
 }
 
 /// The JSON answer of `open_ui` (see there).
-fn open_answer(opened: &opener::Opened, link: &str) -> String {
+fn open_answer(opened: &opener::Opened, link: &str, revoke_failed: bool) -> String {
     let (state, detail) = match opened {
         opener::Opened::Confirmed => ("confirmed", ""),
         opener::Opened::Started => ("started", ""),
         opener::Opened::Failed(why) => ("failed", why.as_str()),
     };
     let link = if matches!(opened, opener::Opened::Confirmed) { "" } else { link };
-    serde_json::json!({ "opened": state, "detail": detail, "link": link }).to_string()
+    serde_json::json!({ "opened": state, "detail": detail, "link": link, "revoke_failed": revoke_failed }).to_string()
 }
 
 /// The port and secret of the control plane this launcher started, when it still runs.
@@ -306,30 +309,34 @@ fn live_params(server: &State<'_, Server>) -> Option<(u16, String, capability::S
     guard.as_ref().filter(|_| alive).map(|r| r.open_params())
 }
 
-/// The sign-in requests waiting for the person (docs/LOCAL_API_SECURITY.md 4.3): a browser page that could not be signed in by
-/// itself (its connection could not be matched to this OS account, its transaction was used, revoked or expired, or two pages
-/// claimed the same one). JSON `{"running":bool,"requests":[{request, code, age, opened_by_app, same_user, contested}]}`.
+/// How many sign-in requests wait for the person (docs/LOCAL_API_SECURITY.md 4.3): browser pages that could not be signed in
+/// by themselves (the connection could not be matched to this OS account, the transaction was used, revoked or expired, or two
+/// pages claimed the same one). JSON `{"running":bool,"waiting":n,"contested":bool}`. No codes: the person types the code
+/// their own page shows (`signin_decide`).
 #[tauri::command]
 async fn signin_requests(server: State<'_, Server>) -> Result<String, String> {
     let Some((port, _base, secret)) = live_params(&server) else {
-        return Ok(serde_json::json!({ "running": false, "requests": [] }).to_string());
+        return Ok(serde_json::json!({ "running": false, "waiting": 0, "contested": false }).to_string());
     };
     match tauri::async_runtime::spawn_blocking(move || capability::signin_requests(port, &secret)).await {
-        Ok(Ok(list)) => Ok(serde_json::json!({ "running": true, "requests": list }).to_string()),
+        Ok(Ok(v)) => Ok(serde_json::json!({ "running": true, "waiting": v["waiting"], "contested": v["contested"] }).to_string()),
         Ok(Err(e)) => Err(format!("Could not read the sign-in requests: {e}")),
         Err(e) => Err(format!("Could not read the sign-in requests: {e}")),
     }
 }
 
-/// The person's Approve (`approve: true`) or Deny of one waiting sign-in request, by the id `signin_requests` gave.
+/// The person's decision: sign in (`approve: true`) the waiting page that shows `code` (as typed), or deny every waiting
+/// request (`code: "*"`, `approve: false`). JSON `{"decided": n}`; 0 means no waiting page shows that code.
 #[tauri::command]
-async fn signin_decide(server: State<'_, Server>, request: String, approve: bool) -> Result<String, String> {
+async fn signin_decide(server: State<'_, Server>, code: String, approve: bool) -> Result<String, String> {
     let Some((port, _base, secret)) = live_params(&server) else {
         return Err("The control plane is not running.".to_string());
     };
-    match tauri::async_runtime::spawn_blocking(move || capability::decide_signin(port, &secret, &request, approve)).await {
-        Ok(Ok(true)) => Ok(if approve { "approved" } else { "denied" }.to_string()),
-        Ok(Ok(false)) => Err("That request is no longer waiting: it expired or was already decided.".to_string()),
+    if !(code == "*" && !approve) && capability::normalise_code(&code).is_none() {
+        return Err("That is not a sign-in code: a code has six letters and digits, like ABC-DEF.".to_string());
+    }
+    match tauri::async_runtime::spawn_blocking(move || capability::decide_signin(port, &secret, &code, approve)).await {
+        Ok(Ok(n)) => Ok(serde_json::json!({ "decided": n }).to_string()),
         Ok(Err(e)) => Err(format!("Could not record the decision: {e}")),
         Err(e) => Err(format!("Could not record the decision: {e}")),
     }

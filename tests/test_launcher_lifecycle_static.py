@@ -146,7 +146,8 @@ def test_snap_b1_the_window_says_opened_only_when_the_opener_confirmed():
     assert start.count("opened in your browser") == 1
     assert 'if (r.opened === "confirmed") { say("Running at " + url + " — opened in your browser."' in start
     assert "showLink(r.link)" in start                                     # otherwise: the app's plain address to open by hand
-    assert "approve its sign-in request in this window" in start
+    assert "type the code it shows into this window" in start
+    assert "r.revoke_failed" in start
     assert "console." not in js
     html = (LAUNCHER / "ui" / "index.html").read_text(encoding="utf-8")
     assert 'id="signin-link" hidden' in html and 'id="signin-link-url"' in html and "readonly" in html
@@ -160,8 +161,10 @@ def test_snap_b1_the_window_says_opened_only_when_the_opener_confirmed():
     assert ui.index("if link_only == Some(true)") < ui.index("capability::open_signin")
     assert 'let page = capability::plain_url(port, &base_path) + "/";' in ui
     # a failed hand-off revokes the transaction; a started one is left alone
-    revoke = ui.split("if matches!(opened, opener::Opened::Failed(_)) {")[1].split("}")[0]
+    revoke = ui.split("if matches!(opened, opener::Opened::Failed(_)) {")[1].split("\n    }")[0]
     assert "capability::revoke_signin(port, &secret, &signin)" in revoke
+    assert "revoke_failed = !matches!(r, Ok(Ok(_)));" in revoke                # and says so when the revoke did not get through
+    assert "Ok(open_answer(&opened, &page, revoke_failed))" in ui
 
 
 def test_snap_b1_the_snap_stages_no_xdg_open_of_its_own():

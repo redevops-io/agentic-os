@@ -36,7 +36,7 @@
         <pre id="out" role="status" aria-live="polite" aria-label="Result">Click “Check this device” to begin.</pre>
 
         <!-- After a start: the app's plain address on request (the browser may fail to show what it was handed). It carries no secret:
-             a browser that opens it asks to be signed in, and the request appears below for the person to approve. -->
+             a browser that opens it asks to be signed in and shows a code, which the person types below. -->
         <button id="signin-link-get" type="button" class="link" hidden>Didn't see the app? Show its address</button>
         <div class="signin-link" id="signin-link" hidden>
           <label for="signin-link-url">The app's address. Open it in your browser; the page asks this window to sign it in, and the request appears below.</label>
@@ -47,11 +47,18 @@
           <p class="note" id="signin-link-msg" role="status" aria-live="polite"></p>
         </div>
 
-        <!-- Sign-in requests (docs/LOCAL_API_SECURITY.md 4.3): a browser page that could not be signed in by itself waits here. -->
+        <!-- Sign-in requests (docs/LOCAL_API_SECURITY.md 4.3): how many browser pages wait to be signed in (never their codes);
+             the person types the code their own page shows. -->
         <section class="signin-requests" id="signin-requests" aria-labelledby="signin-requests-title" hidden>
           <h2 id="signin-requests-title">Sign-in requests</h2>
-          <p class="note">A browser page asks to be signed in to the app. Approve a request only if your browser shows the same code.</p>
-          <ul class="rows" id="signin-requests-list"></ul>
+          <p class="note" id="signin-requests-count"></p>
+          <p class="note signin-warning" id="signin-requests-contested" hidden>More than one page used the link this window opened: one of them is not yours. Type only the code your own browser page shows.</p>
+          <div class="signin-form" id="signin-form">
+            <label for="signin-code">Code shown on your browser page</label>
+            <input id="signin-code" name="code" type="text" maxlength="12" spellcheck="false" autocapitalize="characters" autocomplete="off" placeholder="ABC-DEF" aria-describedby="signin-requests-msg">
+            <button type="button" class="primary" id="signin-approve">Sign in</button>
+            <button type="button" id="signin-deny-all">Deny all waiting</button>
+          </div>
           <p class="note" id="signin-requests-msg" role="status" aria-live="polite"></p>
         </section>
 

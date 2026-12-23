@@ -16,8 +16,9 @@ How each system answers, without any extra privilege:
   snap may not read them (its AppArmor profile denies it unless ``network-observe`` is connected): ``None``.
 * macOS: libproc lists the processes of this account and their sockets. Another account's processes are not visible, so a peer
   that is not found is ``None``. A sandboxed build (Mac App Store) cannot inspect other processes: ``None``.
-* Windows: ``GetExtendedTcpTable`` names the process that owns the peer socket; its token's user SID is compared with this
-  process's. A process that cannot be opened is ``None``.
+* Windows: ``GetExtendedTcpTable`` names the process that owns the peer socket and when the socket was made; its token's user
+  SID is compared with this process's. A process that cannot be opened, or that started after the socket was made (its id was
+  reused after the socket's creator exited), is ``None``.
 """
 from __future__ import annotations
 
@@ -168,40 +169,47 @@ def _windows(peer: Addr, server: Addr) -> Optional[bool]:
         return None
     v6 = want_l[0].version == 6
     af = socket.AF_INET6 if v6 else socket.AF_INET
-    TCP_TABLE_OWNER_PID_CONNECTIONS = 4
+    # TCP_TABLE_OWNER_MODULE_CONNECTIONS: like ..._OWNER_PID, plus liCreateTimestamp (FILETIME units), so a process id that was
+    # reused after the socket's creator exited is not taken for the owner.
+    TCP_TABLE_OWNER_MODULE_CONNECTIONS = 7
     get = iphlpapi.GetExtendedTcpTable
     get.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL, wintypes.ULONG, ctypes.c_int, wintypes.ULONG]
     get.restype = wintypes.DWORD
     size = wintypes.DWORD(0)
-    get(None, ctypes.byref(size), False, af, TCP_TABLE_OWNER_PID_CONNECTIONS, 0)
+    get(None, ctypes.byref(size), False, af, TCP_TABLE_OWNER_MODULE_CONNECTIONS, 0)
     buf = None
     for _ in range(4):
-        buf = ctypes.create_string_buffer(size.value + 4096)
+        buf = ctypes.create_string_buffer(size.value + 8192)
         size = wintypes.DWORD(len(buf))
-        if get(buf, ctypes.byref(size), False, af, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) == 0:
+        if get(buf, ctypes.byref(size), False, af, TCP_TABLE_OWNER_MODULE_CONNECTIONS, 0) == 0:
             break
         buf = None
     if buf is None:
         return None
     raw = buf.raw
     count = struct.unpack_from("I", raw, 0)[0]
-    pid = None
+    pid = created = None
+    # the rows hold a LARGE_INTEGER, so the array starts 8-aligned (offset 8) after the DWORD count
     for i in range(count):
-        if v6:          # MIB_TCP6ROW_OWNER_PID: 16s I I 16s I I I I (56 bytes)
-            off = 4 + i * 56
-            laddr, _ls, lport, raddr, _rs, rport, _st, owner = struct.unpack_from("16sII16sIIII", raw, off)
+        if v6:          # MIB_TCP6ROW_OWNER_MODULE: 16s I I 16s I I I I q 16Q (192 bytes)
+            off = 8 + i * 192
+            if off + 64 > len(raw):
+                break
+            laddr, _ls, lport, raddr, _rs, rport, _st, owner, stamp = struct.unpack_from("<16sII16sIIIIq", raw, off)
             la, ra = ipaddress.ip_address(laddr), ipaddress.ip_address(raddr)
             la = la.ipv4_mapped or la
             ra = ra.ipv4_mapped or ra
-        else:           # MIB_TCPROW_OWNER_PID: I 4s I 4s I I (24 bytes)
-            off = 4 + i * 24
-            _st, laddr, lport, raddr, rport, owner = struct.unpack_from("I4sI4sII", raw, off)
+        else:           # MIB_TCPROW_OWNER_MODULE: I 4s I 4s I I q 16Q (160 bytes)
+            off = 8 + i * 160
+            if off + 32 > len(raw):
+                break
+            _st, laddr, lport, raddr, rport, owner, stamp = struct.unpack_from("<I4sI4sIIq", raw, off)
             la, ra = ipaddress.ip_address(laddr), ipaddress.ip_address(raddr)
         if (socket.ntohs(lport & 0xFFFF) == want_l[1] and socket.ntohs(rport & 0xFFFF) == want_r[1]
                 and _same(la, want_l[0]) and _same(ra, want_r[0])):
-            pid = owner
+            pid, created = owner, stamp
             break
-    if pid is None:
+    if pid is None or not created:
         return None
 
     PROCESS_QUERY_LIMITED_INFORMATION, TOKEN_QUERY, TokenUser = 0x1000, 0x0008, 1
@@ -237,6 +245,13 @@ def _windows(peer: Addr, server: Addr) -> Optional[bool]:
     if not h:
         return None
     try:
+        ft = [wintypes.FILETIME() for _ in range(4)]
+        kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+        if not kernel32.GetProcessTimes(h, *(ctypes.byref(f) for f in ft)):
+            return None
+        started = (ft[0].dwHighDateTime << 32) | ft[0].dwLowDateTime
+        if started > created:            # this process started after the socket was made: the id was reused
+            return None
         theirs_buf, theirs = user_sid(h)
         if not theirs:
             return None

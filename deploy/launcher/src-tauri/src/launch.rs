@@ -598,7 +598,7 @@ mod tests {
         let as_code = format!("{{\"code\":\"{}\"}}", tx.tx());
         assert_eq!(http_request(port, "POST", "/api/local/session", &[], Some(&as_code), Duration::from_secs(5)).unwrap().status, 401);
         let bare = format!("{{\"tx\":\"{}\"}}", tx.tx());
-        assert_eq!(http_request(port, "POST", "/api/local/claim", &[], Some(&bare), Duration::from_secs(5)).unwrap().status, 429);
+        assert_eq!(http_request(port, "POST", "/api/local/claim", &[], Some(&bare), Duration::from_secs(5)).unwrap().status, 400);
 
         // what the page's script does: claim with its commitment, redeem with its verifier. This connection is this account's.
         let (claim, verifier) = page_claims(port, Some(tx.tx()));
@@ -636,16 +636,17 @@ mod tests {
         let (late, v3) = page_claims(port, Some(tx2.tx()));
         assert_eq!(late["state"], "pending");
 
-        // the window lists what waits (with the code the page shows) and the person's approval signs that page in
+        // the window learns how many pages wait, never their codes; the person types the code their page shows
         let waiting = capability::signin_requests(port, running.secret()).unwrap();
-        let row = waiting.as_array().unwrap().iter().find(|w| w["code"] == late["code"]).expect("listed").clone();
-        assert_eq!(row["opened_by_app"], true);
-        assert_eq!(capability::decide_signin(port, running.secret(), row["request"].as_str().unwrap(), true), Ok(true));
+        // (the replay named the used transaction after its page: two pages used that link, and the window says so)
+        assert_eq!(waiting, serde_json::json!({ "waiting": 2, "contested": true }));
+        let miss = if late["code"] == "ZZZ-999" || replay["code"] == "ZZZ-999" { "YYY-999" } else { "ZZZ-999" };
+        assert_eq!(capability::decide_signin(port, running.secret(), miss, true), Ok(0), "a code no page shows signs nothing in");
+        let typed = late["code"].as_str().unwrap().to_lowercase().replace('-', " ");
+        assert_eq!(capability::decide_signin(port, running.secret(), &typed, true), Ok(1));
         assert_eq!(page_redeems(port, &late, &v3).status, 200);
-        // and a denial: the replayed one gets nothing
-        let row = capability::signin_requests(port, running.secret()).unwrap().as_array().unwrap().iter()
-            .find(|w| w["code"] == replay["code"]).expect("still waiting").clone();
-        assert_eq!(capability::decide_signin(port, running.secret(), row["request"].as_str().unwrap(), false), Ok(true));
+        // and Deny all: the replayed one gets nothing
+        assert_eq!(capability::decide_signin(port, running.secret(), "*", false), Ok(1));
         assert_eq!(page_redeems(port, &replay, &v2).status, 401);
 
         // a launcher that does not hold this launch's secret cannot open, list or decide: it cannot even handshake

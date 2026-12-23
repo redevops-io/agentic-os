@@ -15,12 +15,12 @@ Nothing is broken and no data was lost. The service only talks to a browser tab 
 Either:
 
 * press **Ask the app window to sign this page in** on the panel. The panel shows a short code such as `ABC-DEF`. Go to the
-  **Agentic Apps R0-prime** window (the small launcher window on your desktop): it lists the request with the same code. Press
-  **Approve** only if the code matches the one on your page. The page signs in by itself a moment later; or
+  **Agentic Apps R0-prime** window (the small launcher window on your desktop): under **Sign-in requests**, type the code your
+  page shows and press **Sign in**. The page signs in by itself a moment later; or
 * in the **Agentic Apps R0-prime** window press **Start & open**. A new browser tab opens and is signed in, usually without a
-  question. (In the Linux snap, and in some other cases, the window asks you to approve the new tab's code first.) Close the old tab.
+  question. (In the Linux snap, and in some other cases, the new tab shows a code that you type into the window first.) Close the old tab.
 
-Never approve a code you do not see on your own page: it would sign in somebody else's page.
+Only type a code that your own browser page shows. The window never shows codes itself, and **Deny all waiting** clears requests you did not make.
 
 If you started the service yourself from a terminal (the `serve` command) or in a container, the service printed a one-time address that starts with
 `http://127.0.0.1:` and contains `#lc=`. Open that exact address in your browser within five minutes. If the five minutes are over, or you already used it, stop the service and
@@ -29,18 +29,18 @@ start it again to get a new one.
 ## Why it works this way
 
 Any web page you visit could try to talk to a service running on your computer. To stop that, each browser tab has to be signed in, either by the launcher
-(**Start & open**) or by you approving its code in the launcher window. The address the launcher opens contains no password: copying it does not let anybody
+(**Start & open**) or by you typing its code into the launcher window. The address the launcher opens contains no password: copying it does not let anybody
 else in. The sign-in lives only in that one tab; it is not saved in a cookie or a file.
 
 ## Things that do not sign you in (by design)
 
 | What you did | What happens | What to do |
 |---|---|---|
-| Opened a **bookmark** of the app address | the sign-in panel, or the page cannot be reached (the port changes every time the launcher starts) | press the panel's **Ask the app window** button and approve its code, or **Start & open**; do not bookmark |
+| Opened a **bookmark** of the app address | the sign-in panel, or the page cannot be reached (the port changes every time the launcher starts) | press the panel's **Ask the app window** button and type its code into the launcher window, or **Start & open**; do not bookmark |
 | Reopened a tab after restarting the browser | the sign-in panel | ask the app window from the panel, or close it and press **Start & open** |
-| **Typed or pasted** the address from the launcher window | the sign-in panel | press **Ask the app window to sign this page in** and approve the code in the launcher window |
+| **Typed or pasted** the address from the launcher window | the sign-in panel | press **Ask the app window to sign this page in** and type its code into the launcher window |
 | Opened a **second tab** by hand | the second tab shows the sign-in panel; the first still works | ask the app window from that tab, or press **Start & open** again |
-| Used an address the launcher opened a second time, or after a minute | the page waits for you to approve its code in the launcher window | approve it if the code matches, or press **Start & open** |
+| Used an address the launcher opened a second time, or after a minute | the page shows a code and waits | type that code into the launcher window, or press **Start & open** |
 | Used the one-time `serve` address a second time, or after it expired | the sign-in panel | restart `serve` |
 | Started the service in a **container** | the one-time address is in the container log; a different published port gives a "not allowed" answer | read the address from the log; map the same port, or ask the person who runs it to list the address you use |
 | Signed in to an app with a **provider's "connect" page** that redirects back to Agentic Apps | the provider's last page shows an error instead of "Connected" | not supported in R0-prime; use a connection that takes a key or token you enter in the app |

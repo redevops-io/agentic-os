@@ -782,6 +782,11 @@ const fetchImpl = (u, o) => { log.push(['fetch', String(u), (o && o.method) || '
   if (mode === 'neterr' && !String(u).endsWith('/api/local/session') && !String(u).includes('/api/sidekick')) return Promise.reject(new TypeError('Failed to fetch'));
   if (mode === 'e500' && String(u).endsWith('/api/projects')) return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) });
   if (String(u).endsWith('/api/local/claim')) {
+    if (mode === 'txbusy' || mode === 'txother') {
+      const status = mode === 'txbusy' ? 429 : 403;
+      const code = mode === 'txbusy' ? 'too_many_requests' : 'another_account';
+      return Promise.resolve({ ok: false, status, json: () => Promise.resolve({ error: { code, message: '' } }) });
+    }
     const state = mode === 'tx' ? 'approved' : 'pending';
     return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ v: 1, claim: 'C'.repeat(32), state, code: 'ABC-DEF', expires_in: 120 }) });
   }
@@ -967,7 +972,8 @@ def test_shim_shows_the_code_while_the_app_window_decides_then_signs_in(tmp_path
     assert r["banner"] == 1
     status = [n for n in _walk(r["panels"][0]) if n["attrs"].get("id") == "agentic-signin-status"][0]
     text = " ".join(n["text"] for n in _walk(status))
-    assert "ABC-DEF" in text and "Approve it there only if it shows this same code" in text
+    assert "ABC-DEF" in text and "type this code in the Agentic Apps R0-prime window" in text
+    assert "Do not type a code there that this page does not show" in text
     redeems = [e for e in r["log"] if e[0] == "fetch" and e[1].endswith("/claim/redeem")]
     assert len(redeems) == 3                                                         # 202, 202, then the session
     assert ["reload"] in r["log"] and r["store"] == {"agentic_os.session": "SESSIONTOKEN"}
@@ -981,6 +987,19 @@ def test_shim_says_when_the_request_was_denied_and_offers_to_ask_again(tmp_path)
     assert "denied in the app window" in status["text"]
     button = [n for n in nodes if n["attrs"].get("id") == "agentic-signin-ask"][0]
     assert "hidden" not in button["attrs"] and r["store"] == {}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize("mode,expect,ask", [("txbusy", "Deny all waiting", True), ("txother", "another user account", False)])
+def test_shim_says_why_a_sign_in_request_was_refused(tmp_path, mode, expect, ask):
+    """A full waiting set (429) tells the person how to clear it and offers to ask again; another OS account's browser (403) is
+    told that this app cannot sign it in, with nothing to press."""
+    r = _run_shim(tmp_path, mode)
+    nodes = list(_walk(r["panels"][0]))
+    status = [n for n in nodes if n["attrs"].get("id") == "agentic-signin-status"][0]
+    assert expect in status["text"]
+    button = [n for n in nodes if n["attrs"].get("id") == "agentic-signin-ask"][0]
+    assert ("hidden" not in button["attrs"]) is ask and r["store"] == {}
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")

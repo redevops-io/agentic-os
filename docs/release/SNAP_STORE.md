@@ -94,7 +94,7 @@ native default. Inside a strict snap there is no `docker` binary and no docker s
   was denied"), and without a desktop portal the staged `xdg-open` aborted. The window now says "opened in your browser" only when
   the opener reported success; otherwise it shows the app's plain address. The strict snap cannot read `/proc/net/tcp` (AppArmor,
   measured), so the sidecar cannot confirm that the browser's connection is the user's own: every sign-in from the snap waits for
-  the person to approve its display code in the launcher window. `network-observe` would remove that step; it is not plugged.
+  the person to type the code the page shows into the launcher window. `network-observe` would remove that step; it is not plugged.
 * The sidecar is a PyInstaller one-file executable: on every start it unpacks about 80 MB into `TMPDIR` (inside a snap, the
   snap-private `/tmp`) and removes it on a clean exit. A force-kill of the bootloader leaks that directory until the private `/tmp`
   is cleared (same as on the `.deb`). The unpacked libraries are executed from `/tmp`, which strict confinement allows.

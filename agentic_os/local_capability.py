@@ -120,7 +120,7 @@ def mint_proof(secret: bytes, port: int, server_nonce: str) -> str:
 
 def op_proof(secret: bytes, context: str, port: int, server_nonce: str, *binding: str) -> str:
     """HMAC the launcher sends with a sign-in operation (``_LAUNCHER_OPS``): domain-separated per operation, bound to the port,
-    to a single-use server challenge, and to what the operation acts on (a transaction id, a request id and the decision)."""
+    to a single-use server challenge, and to what the operation acts on (a transaction id; a display code and the decision)."""
     msg = "\n".join([context, str(int(port)), server_nonce, *binding]).encode("ascii")
     return b64url(hmac.new(secret, msg, hashlib.sha256).digest())
 
@@ -193,6 +193,8 @@ class LocalCapability:
     MAX_CHALLENGES = 16
     MAX_TXS = 8
     MAX_CLAIMS = 8
+    MAX_PER_TX = 4
+    MAX_DENIED = 32
 
     def __init__(self, *, port: Optional[int] = None, extra_hosts: Iterable[str] = (),
                  launch_code_ttl: float = 60.0, session_ttl: float = 86400.0,
@@ -211,6 +213,7 @@ class LocalCapability:
         self.claim_ttl = float(claim_ttl)
         self._txs: Dict[str, _Tx] = {}
         self._claims: Dict[str, _Claim] = {}
+        self._denied: Dict[str, Tuple[str, Tuple[float, float]]] = {}   # request id -> (challenge, expiry)
         self._clock = clock
         self._wall = wall_clock
         self._lock = threading.Lock()
@@ -452,6 +455,7 @@ class LocalCapability:
         """Caller holds the lock."""
         self._txs = {k: t for k, t in self._txs.items() if self._alive(t.expires)}
         self._claims = {k: c for k, c in self._claims.items() if self._alive(c.expires)}
+        self._denied = {k: d for k, d in self._denied.items() if self._alive(d[1])}
 
     def open_transaction(self) -> Dict[str, Any]:
         """A new sign-in transaction (call only after ``launcher_op_ok``). Its id is NOT a secret: it goes into the URL the browser
@@ -465,58 +469,77 @@ class LocalCapability:
         return {"v": 1, "tx": tx, "expires_in": int(self.tx_ttl)}
 
     def revoke_transaction(self, tx: str) -> bool:
-        """The browser could not be opened: no request can be approved through this transaction any more (call only after
-        ``launcher_op_ok``). A request already approved through it and not yet collected goes back to waiting for the person."""
+        """The browser could not be opened (call only after ``launcher_op_ok``): no request can be approved through this
+        transaction any more, and every request that already named it and was not collected is denied. After a failed launch a
+        request for its transaction is not the person's page: the opener said no browser got the address."""
         with self._lock:
             self._purge_signin()
-            t = self._txs.get(tx)
+            t = self._txs.get(tx) if isinstance(tx, str) else None
             if t is None:
                 return False
             t.revoked = True
             for cid in t.claims:
-                c = self._claims.get(cid)
-                if c is not None and c.auto and c.state == "approved":
-                    c.state, c.auto = "pending", False
+                self._deny(cid)
             return True
 
-    def tx_wants_peer_check(self, tx: str) -> bool:
-        """Whether a request naming ``tx`` could be approved by its connection (so the peer lookup is worth doing)."""
-        with self._lock:
-            self._purge_signin()
-            t = self._txs.get(tx) if isinstance(tx, str) else None
-            return t is not None and not t.revoked and not t.claims
+    def _deny(self, cid: str) -> bool:
+        """Caller holds the lock. A denied request leaves the waiting set at once (it no longer takes a slot) and is remembered
+        only so that its page learns it was denied."""
+        c = self._claims.pop(cid, None)
+        if c is None:
+            return False
+        self._denied[cid] = (c.challenge, c.expires)
+        while len(self._denied) > self.MAX_DENIED:
+            self._denied.pop(next(iter(self._denied)))
+        return True
 
-    def claim(self, tx: str, challenge: str, same_user: Optional[bool]) -> Optional[Dict[str, Any]]:
-        """A page asks to be signed in (``tx``: the transaction its URL carried, or ""). Approved at once only when ALL hold: the
-        transaction is live and not revoked, this is the first and only request that named it, and its connection provably belongs to
-        this OS account (``same_user is True``). Anything else waits for the person in the app window. A second request for the same
-        transaction takes the first one's automatic approval away (if not yet collected) and both wait: one is never silently picked.
-        None when the challenge is malformed or too many requests are waiting."""
+    def claim(self, tx: str, challenge: str, same_user: Optional[bool]) -> Tuple[Optional[Dict[str, Any]], str]:
+        """A page asks to be signed in (``tx``: the transaction its URL carried, or ""). Returns (answer, "") or (None, error code).
+
+        * A request whose connection belongs to ANOTHER OS account (``same_user is False``) is refused outright: this app never
+          signs in another account's browser (``another_account``).
+        * It is approved at once only when ALL hold: the transaction is live and not revoked, this is the first request that
+          named it, and its connection provably belongs to this OS account (``same_user is True``).
+        * Anything else waits for the person, who approves it by typing in the app window the code THIS page shows (the window
+          never shows codes, so it cannot be steered into approving somebody else's request).
+        * A second request for the same transaction takes the first one's automatic approval away (if not yet collected) and both
+          wait: one is never silently picked.
+        * At most ``MAX_CLAIMS`` requests wait. A request for a live transaction always gets in (up to ``MAX_PER_TX`` per
+          transaction) by pushing out the oldest request of other transactions or of none, so a flood can neither keep the page
+          the app just opened out nor stop it from contesting a request that raced it."""
         if not (isinstance(challenge, str) and _B64URL.match(challenge) and len(challenge) == 43):
-            return None
+            return None, "bad_request"
+        if same_user is False:
+            return None, "another_account"
         tx = tx if isinstance(tx, str) and _B64URL.match(tx or "-") and len(tx) <= 64 else ""
         cid = secrets.token_urlsafe(24)
         with self._lock:
             self._purge_signin()
             t = self._txs.get(tx) if tx else None
-            first_of_live_tx = t is not None and not t.revoked and not t.claims
+            live = t is not None and not t.revoked
+            if t is not None and len(t.claims) >= self.MAX_PER_TX:
+                return None, "too_many_requests"
             if len(self._claims) >= self.MAX_CLAIMS:
-                if not first_of_live_tx:
-                    return None
-                # a page the launcher just opened is never kept out by other requests: the oldest waiting one makes room
-                waiting = [k for k, c in self._claims.items() if c.state == "pending"] or list(self._claims)
-                self._claims.pop(waiting[0])
+                if not live:
+                    return None, "too_many_requests"
+                others = [k for k, c in self._claims.items() if c.tx != tx]
+                pending = [k for k in others if self._claims[k].state == "pending"]
+                victim = (pending or others or [None])[0]
+                if victim is None:
+                    return None, "too_many_requests"
+                self._claims.pop(victim)
             codes = {c.code for c in self._claims.values()}
             code = ""
             while not code or code in codes:
                 raw = "".join(secrets.choice(_DISPLAY_ALPHABET) for _ in range(6))
                 code = raw[:3] + "-" + raw[3:]
-            c = _Claim(challenge=challenge, code=code, tx=tx if t is not None else "", expires=self._deadline(self.claim_ttl),
+            c = _Claim(challenge=challenge, code=code, tx=tx if live else "", expires=self._deadline(self.claim_ttl),
                        state="pending", same_user=same_user, age_from=self._clock())
             if t is not None:
                 t.claims.append(cid)
+            if live:
                 if len(t.claims) == 1:
-                    if not t.revoked and same_user is True:
+                    if same_user is True:
                         c.state, c.auto = "approved", True
                 else:
                     c.contested = True
@@ -527,17 +550,20 @@ class LocalCapability:
                             if o.auto and o.state == "approved":
                                 o.state, o.auto = "pending", False
             self._claims[cid] = c
-            return {"v": 1, "claim": cid, "state": c.state, "code": c.code, "expires_in": int(self.claim_ttl)}
+            return {"v": 1, "claim": cid, "state": c.state, "code": c.code, "expires_in": int(self.claim_ttl)}, ""
 
     def redeem(self, claim_id: str, verifier: str) -> Tuple[str, Optional[str]]:
-        """The page collects its session: (``"ok"``, claim's host is the caller's job), ``"pending"``, ``"denied"``, ``"invalid"``
-        (unknown request, or a verifier that does not match: the request is then burned) or ``"expired"``. Atomic: of two
-        concurrent redemptions at most one gets ``"ok"``."""
+        """The page collects its session: (``"ok"``, claim's host is the caller's job), ``"pending"``, ``"denied"`` or
+        ``"invalid"`` (unknown or expired request, or a verifier that does not match: the request is then burned). Atomic: of
+        two concurrent redemptions at most one gets ``"ok"``."""
         if not (isinstance(claim_id, str) and _B64URL.match(claim_id or "-") and len(claim_id) <= 64
                 and isinstance(verifier, str) and _B64URL.match(verifier or "-") and 43 <= len(verifier) <= 128):
             return "invalid", None
         with self._lock:
             self._purge_signin()
+            d = self._denied.pop(claim_id, None)
+            if d is not None:
+                return ("denied" if _ct_equal(verifier_challenge(verifier), d[0]) else "invalid"), None
             c = self._claims.get(claim_id)
             if c is None:
                 return "invalid", None
@@ -547,26 +573,44 @@ class LocalCapability:
             if c.state == "pending":
                 return "pending", None
             self._claims.pop(claim_id, None)
-            return ("ok" if c.state == "approved" else "denied"), None
+            return "ok", None
 
-    def waiting_requests(self) -> List[Dict[str, Any]]:
-        """The requests waiting for the person (call only after ``launcher_op_ok``): what the app window shows."""
-        now = self._clock()
+    def waiting_requests(self) -> Dict[str, Any]:
+        """What the app window shows (call only after ``launcher_op_ok``): how many requests wait for the person and whether two
+        pages used the same link. No codes and no request ids: the person approves by typing the code their own page shows."""
         with self._lock:
             self._purge_signin()
-            return [{"request": k, "code": c.code, "age": max(0, int(now - c.age_from)),
-                     "opened_by_app": bool(c.tx), "same_user": c.same_user, "contested": c.contested}
-                    for k, c in self._claims.items() if c.state == "pending"]
+            pending = [c for c in self._claims.values() if c.state == "pending"]
+            return {"waiting": len(pending), "contested": any(c.contested for c in pending)}
 
-    def decide(self, request: str, approve: bool) -> bool:
-        """The person's decision on a waiting request (call only after ``launcher_op_ok``)."""
+    @staticmethod
+    def normalise_code(code: Any) -> str:
+        """``abc def`` / ``ABC-DEF`` / ``abcdef`` -> ``ABC-DEF``; "" when it is not a display code."""
+        if not isinstance(code, str) or len(code) > 32:
+            return ""
+        raw = "".join(ch for ch in code.upper() if ch not in " -\t")
+        if len(raw) != 6 or any(ch not in _DISPLAY_ALPHABET for ch in raw):
+            return ""
+        return raw[:3] + "-" + raw[3:]
+
+    def decide(self, code: str, approve: bool) -> int:
+        """The person's decision (call only after ``launcher_op_ok``): approve or deny the waiting request whose page shows
+        ``code`` (already normalised); ``code == "*"`` with ``approve=False`` denies every waiting request. Returns how many
+        requests it decided (0 when no waiting request shows that code)."""
         with self._lock:
             self._purge_signin()
-            c = self._claims.get(request)
-            if c is None or c.state != "pending":
-                return False
-            c.state = "approved" if approve else "denied"
-            return True
+            if code == "*":
+                if approve:
+                    return 0
+                ids = [k for k, c in self._claims.items() if c.state == "pending"]
+                return sum(1 for k in ids if self._deny(k))
+            for k, c in list(self._claims.items()):
+                if c.state == "pending" and _ct_equal(c.code, code):
+                    if approve:
+                        c.state = "approved"
+                        return 1
+                    return 1 if self._deny(k) else 0
+            return 0
 
 
 # ====================================================================== ASGI middleware
@@ -975,14 +1019,18 @@ class LocalCapabilityMiddleware:
             proof = hdrs.get("x-launcher-proof", [""])[0]
             retry = cap.mint_limiter.retry_after()
             sn = str(data.get("server_nonce", ""))
-            tx, req = str(data.get("tx", "")), str(data.get("request", ""))
-            decision = data.get("decision")
+            tx, decision = data.get("tx", ""), data.get("decision")
+            raw_code = data.get("code", "")
+            code = "*" if raw_code == "*" else cap.normalise_code(raw_code)
             binding: Tuple[str, ...] = ()
+            well_formed = True
             if rel == SIGNIN_REVOKE_PATH:
-                binding = (tx,)
+                well_formed = isinstance(tx, str) and bool(_B64URL.match(tx or "-")) and len(tx) <= 64
+                binding = (tx if well_formed else "",)
             elif rel == SIGNIN_DECIDE_PATH:
-                binding = (req, decision if decision in ("approve", "deny") else "")
-            if (rel == SIGNIN_DECIDE_PATH and decision not in ("approve", "deny")) or not cap.launcher_op_ok(rel, sn, proof, *binding):
+                well_formed = decision in ("approve", "deny") and bool(code) and not (code == "*" and decision == "approve")
+                binding = (code, decision if well_formed else "")
+            if not well_formed or not cap.launcher_op_ok(rel, sn, proof, *binding):
                 if retry:
                     await self._reply(send, 429, "rate_limited", "too many failed attempts",
                                       extra=[(b"retry-after", str(retry).encode("ascii"))])
@@ -995,26 +1043,28 @@ class LocalCapabilityMiddleware:
             elif rel == SIGNIN_REVOKE_PATH:
                 out = {"v": 1, "revoked": cap.revoke_transaction(tx)}
             elif rel == SIGNIN_LIST_PATH:
-                out = {"v": 1, "requests": cap.waiting_requests()}
+                out = {"v": 1, **cap.waiting_requests()}
             else:
-                out = {"v": 1, "decided": cap.decide(req, decision == "approve")}
+                out = {"v": 1, "decided": cap.decide(code, decision == "approve")}
             await self._reply(send, 200, "", "", body=out)
             return
 
         if rel == CLAIM_PATH:
             tx = data.get("tx", "")
             tx = tx if isinstance(tx, str) else ""
-            same_user: Optional[bool] = None
-            if tx and cap.tx_wants_peer_check(tx):
-                from .local_peer import peer_is_same_user
-                sc = scope or {}
-                client, server = sc.get("client"), sc.get("server")
-                same_user = await asyncio.get_running_loop().run_in_executor(
-                    None, peer_is_same_user, tuple(client) if client else None, tuple(server) if server else None)
-            out = cap.claim(tx, data.get("challenge", ""), same_user)
+            # Every request's connection is looked up: another account's is refused, only this account's can be approved without
+            # the person, and anything that cannot be told waits for the person (agentic_os/local_peer.py).
+            from .local_peer import peer_is_same_user
+            sc = scope or {}
+            client, server = sc.get("client"), sc.get("server")
+            same_user: Optional[bool] = await asyncio.get_running_loop().run_in_executor(
+                None, peer_is_same_user, tuple(client) if client else None, tuple(server) if server else None)
+            out, err = cap.claim(tx, data.get("challenge", ""), same_user)
             if out is None:
-                await self._reply(send, 429, "too_many_requests",
-                                  "too many sign-in requests are waiting, or the request is malformed")
+                status, message = {"bad_request": (400, "the challenge must be 43 base64url characters"),
+                                   "another_account": (403, "this page runs under another user account of this computer"),
+                                   }.get(err, (429, "too many sign-in requests are waiting"))
+                await self._reply(send, status, err, message)
                 return
             await self._reply(send, 200, "", "", body=out)
             return

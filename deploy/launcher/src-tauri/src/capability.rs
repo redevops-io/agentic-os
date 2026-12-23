@@ -738,28 +738,50 @@ pub fn revoke_signin(port: u16, secret: &Secret, signin: &SignIn) -> Result<bool
     m.get("revoked").and_then(Value::as_bool).ok_or(OpenError::Refused("answer has no revoked flag"))
 }
 
-/// The sign-in requests waiting for the person (4.3): a JSON array of `{request, code, age, opened_by_app, same_user, contested}`.
-/// One attempt: the window asks again in a moment.
+/// How many sign-in requests wait for the person, and whether two pages used the same link (4.3): `{waiting, contested}`.
+/// Deliberately no codes and no request ids: the person approves by typing the code their own page shows, so this window can
+/// never be steered into approving a request somebody else made. One attempt: the window asks again in a moment.
 pub fn signin_requests(port: u16, secret: &Secret) -> Result<Value, OpenError> {
     let op = LauncherOp { path: "/api/local/signin/requests", context: SIGNIN_LIST_CONTEXT, binding: vec![], fields: vec![] };
     let m = launcher_op_with(port, secret, &op, 1, &|_| ())?;
-    m.get("requests").filter(|v| v.is_array()).cloned().ok_or(OpenError::Refused("answer has no requests"))
+    let waiting = m.get("waiting").and_then(Value::as_u64).ok_or(OpenError::Refused("answer has no waiting count"))?;
+    let contested = m.get("contested").and_then(Value::as_bool).unwrap_or(false);
+    Ok(serde_json::json!({ "waiting": waiting, "contested": contested }))
 }
 
-/// The person's decision on a waiting request (4.3). Ok(true) when it was still waiting.
-pub fn decide_signin(port: u16, secret: &Secret, request: &str, approve: bool) -> Result<bool, OpenError> {
-    if !is_b64url(request, 16, 64) {
-        return Err(OpenError::Refused("not a request id"));
+/// The display-code alphabet of 4.3 (no 0/O, 1/I/L).
+const CODE_ALPHABET: &str = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+/// What the person typed (`abc def`, `ABC-DEF`, `abcdef`) as the canonical `ABC-DEF`, or None when it is not a display code.
+pub fn normalise_code(typed: &str) -> Option<String> {
+    if typed.len() > 32 {
+        return None;
     }
+    let raw: String = typed.chars().filter(|c| !matches!(c, ' ' | '-' | '\t')).map(|c| c.to_ascii_uppercase()).collect();
+    if raw.chars().count() != 6 || !raw.chars().all(|c| CODE_ALPHABET.contains(c)) {
+        return None;
+    }
+    Some(format!("{}-{}", &raw[..3], &raw[3..]))
+}
+
+/// The person's decision (4.3): approve or deny the waiting request whose page shows `code` (as typed; normalised here), or,
+/// with `code == "*"` and `approve == false`, deny every waiting request. Ok(n): how many requests it decided (0: no waiting
+/// request shows that code).
+pub fn decide_signin(port: u16, secret: &Secret, code: &str, approve: bool) -> Result<u64, OpenError> {
+    let code = if code == "*" && !approve {
+        "*".to_string()
+    } else {
+        normalise_code(code).ok_or(OpenError::Refused("not a sign-in code"))?
+    };
     let decision = if approve { "approve" } else { "deny" };
     let op = LauncherOp {
         path: "/api/local/signin/decide",
         context: SIGNIN_DECIDE_CONTEXT,
-        binding: vec![request, decision],
-        fields: vec![("request", request), ("decision", decision)],
+        binding: vec![&code, decision],
+        fields: vec![("code", &code), ("decision", decision)],
     };
     let m = launcher_op_with(port, secret, &op, MAX_OPEN_ATTEMPTS, &std::thread::sleep)?;
-    m.get("decided").and_then(Value::as_bool).ok_or(OpenError::Refused("answer has no decided flag"))
+    m.get("decided").and_then(Value::as_u64).ok_or(OpenError::Refused("answer has no decided count"))
 }
 
 /// 4.3: the page's address with the transaction id in the fragment (not a secret; the browser never sends a fragment).
@@ -805,8 +827,8 @@ pub(crate) mod tests {
         assert_eq!(op_proof(&k, SIGNIN_LIST_CONTEXT, 8787, &c, &[]), "xQgotXBO4LBIiRX_hsLEqYExIDL12raEXVNhKFzTTTE");
         assert_eq!(op_proof(&k, SIGNIN_REVOKE_CONTEXT, 8787, &c, &[&"T".repeat(22)]), "8isUNorzXT13NKOiIkcpzgt2zCMwBlDAgBtohe4OPGs");
         assert_eq!(
-            op_proof(&k, SIGNIN_DECIDE_CONTEXT, 8787, &c, &[&"R".repeat(32), "approve"]),
-            "jjCuujUJRi3Kz7NPBw5XrOpYMDlzyEjPc3qxoGkEpUE"
+            op_proof(&k, SIGNIN_DECIDE_CONTEXT, 8787, &c, &["ABC-DEF", "approve"]),
+            "znmPFvDUbpQIp49v4qxlksXZadVnESFKq7S5GmJ0ass"
         );
     }
 
@@ -1311,16 +1333,28 @@ pub(crate) mod tests {
                     let ok = req.contains(&format!("X-Launcher-Proof: {want}")) && req.contains(&format!("\"tx\":\"{}\"", "T".repeat(22)));
                     let _ = s.write_all(&json_200(&format!("{{\"v\":1,\"revoked\":{ok}}}")));
                 } else {
-                    let want = op_proof(&key, SIGNIN_DECIDE_CONTEXT, port, &"S".repeat(22), &[&"R".repeat(32), "deny"]);
+                    let want = op_proof(&key, SIGNIN_DECIDE_CONTEXT, port, &"S".repeat(22), &["ABC-DEF", "deny"]);
                     let ok = req.starts_with("POST /api/local/signin/decide ")
                         && req.contains(&format!("X-Launcher-Proof: {want}"))
+                        && req.contains("\"code\":\"ABC-DEF\"")
                         && req.contains("\"decision\":\"deny\"");
-                    let _ = s.write_all(&json_200(&format!("{{\"v\":1,\"decided\":{ok}}}")));
+                    let _ = s.write_all(&json_200(&format!("{{\"v\":1,\"decided\":{}}}", u8::from(ok))));
                 }
             }
         });
         assert_eq!(revoke_signin(port, &vector_key(), &SignIn("T".repeat(22))), Ok(true));
-        assert_eq!(decide_signin(port, &vector_key(), &"R".repeat(32), false), Ok(true));
-        assert!(decide_signin(port, &vector_key(), "not a request!", true).is_err(), "checked before anything is sent");
+        assert_eq!(decide_signin(port, &vector_key(), " abc def", false), Ok(1), "typed codes are normalised before the proof");
+        assert!(decide_signin(port, &vector_key(), "ABC-DE0", true).is_err(), "checked before anything is sent");
+        assert!(decide_signin(port, &vector_key(), "*", true).is_err(), "approve-all does not exist");
+    }
+
+    #[test]
+    fn typed_codes_are_normalised_and_anything_else_is_refused() {
+        assert_eq!(normalise_code("abc-def").as_deref(), Some("ABC-DEF"));
+        assert_eq!(normalise_code(" ab c\tdef ").as_deref(), Some("ABC-DEF"));
+        assert_eq!(normalise_code("Z23456").as_deref(), Some("Z23-456"));
+        for bad in ["", "ABCDE", "ABCDEFG", "ABC-DE1", "OOO-OOO", "ABC-DEÉ", "ABC_DEF", &"A".repeat(40)] {
+            assert_eq!(normalise_code(bad), None, "{bad}");
+        }
     }
 }

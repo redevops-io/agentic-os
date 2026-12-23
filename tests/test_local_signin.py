@@ -57,14 +57,16 @@ def redeem(c, cid, v):
     return c.post("/api/local/claim/redeem", json={"claim": cid, "verifier": v})
 
 
-def requests_waiting(c, secret):
+def waiting(c, secret):
     r = launcher(c, secret, "list")
     assert r.status_code == 200
-    return r.json()["requests"]
+    body = r.json()
+    assert set(body) == {"v", "waiting", "contested"}          # never a code or a request id: the person types their page's code
+    return body
 
 
-def decide(c, secret, req, decision):
-    return launcher(c, secret, "decide", req, decision, body={"request": req, "decision": decision})
+def decide(c, secret, code, decision):
+    return launcher(c, secret, "decide", code, decision, body={"code": code, "decision": decision})
 
 
 @pytest.fixture
@@ -81,12 +83,17 @@ def peer(monkeypatch):
 
 @pytest.fixture
 def env(peer):
-    app, cap, hand, clock = make()
+    app, cap, hand, clock = make(max_failures=100)       # deliberate failures below: keep them 401 (a spent budget answers 429)
     return client(app), cap, b64url_decode(hand["secret"]), clock, peer
 
 
 def signed_in(c, token):
     return c.get("/api/local/session", headers={"X-Agentic-Session": token}).status_code == 200
+
+
+def bare_claim(c, v):
+    """A page without a transaction (typed address, bookmark, second tab) presses "Ask the app window"."""
+    return c.post("/api/local/claim", json={"challenge": verifier_challenge(v)})
 
 
 # --------------------------------------------------------------------------------------------------------- the happy path
@@ -100,35 +107,62 @@ def test_the_browser_the_app_opened_signs_in_without_a_question_and_nothing_rede
     assert s.status_code == 200 and "set-cookie" not in s.headers
     assert signed_in(c, s.json()["session_token"])
     assert s.json()["expires_in"] == 86400
-    assert requests_waiting(c, secret) == []
+    assert waiting(c, secret)["waiting"] == 0
     # the request can be collected once
     assert redeem(c, r.json()["claim"], v).status_code == 401
 
 
 # ------------------------------------------------------------------------------------------------------------ interception
-def test_another_account_with_the_transaction_id_only_reaches_the_person_who_says_no(env):
-    """A log reader in adm / systemd-journal, or any other local account, sees the transaction id. Its request is never approved by
-    the connection; it waits in the app window, showing a code the person's own page does not show."""
+def test_another_account_with_the_transaction_id_is_refused_and_changes_nothing(env):
+    """A log reader in adm / systemd-journal, or any other local account, sees the transaction id. Where the system can tell that
+    its connection is another account's, the request is refused outright: nothing waits, and the person's own page still signs in."""
     c, cap, secret, _, peer = env
     tx = open_tx(c, secret)
     peer["v"] = False
+    r = claim(c, tx, verifier())
+    assert r.status_code == 403 and r.json()["error"]["code"] == "another_account"
+    assert waiting(c, secret)["waiting"] == 0
+    peer["v"] = True
     v = verifier()
-    r = claim(c, tx, v)
-    assert r.json()["state"] == "pending"
-    assert redeem(c, r.json()["claim"], v).status_code == 202
-    [w] = requests_waiting(c, secret)
-    assert w["code"] == r.json()["code"] and w["same_user"] is False and w["opened_by_app"] is True
-    assert decide(c, secret, w["request"], "deny").json() == {"v": 1, "decided": True}
-    d = redeem(c, r.json()["claim"], v)
+    mine = claim(c, tx, v).json()
+    assert mine["state"] == "approved"                                  # still the first request: the refused one never counted
+    assert redeem(c, mine["claim"], v).status_code == 200
+
+
+def test_an_account_the_system_cannot_name_reaches_only_the_person_who_never_sees_its_code(env):
+    """The reviewer's attack (strict snap, where every lookup is None): another account claims the logged id first and fills the
+    remaining slots. The person's page still gets in, both are marked contested, the window shows a count and no code, and the
+    person's typed code approves their own page only."""
+    c, cap, secret, _, peer = env
+    peer["v"] = None
+    tx = open_tx(c, secret)
+    va = verifier()
+    attacker = claim(c, tx, va).json()
+    assert attacker["state"] == "pending"
+    for _ in range(cap.MAX_CLAIMS - 1):
+        assert bare_claim(c, verifier()).status_code == 200
+    assert bare_claim(c, verifier()).status_code == 429                 # full for pages without a transaction
+    vp = verifier()
+    page = claim(c, tx, vp)
+    assert page.status_code == 200 and page.json()["state"] == "pending"
+    w = waiting(c, secret)
+    assert w["waiting"] == cap.MAX_CLAIMS and w["contested"] is True
+    assert decide(c, secret, page.json()["code"], "approve").json() == {"v": 1, "decided": 1}
+    s = redeem(c, page.json()["claim"], vp)
+    assert s.status_code == 200 and signed_in(c, s.json()["session_token"])
+    assert redeem(c, attacker["claim"], va).status_code == 202            # never approved
+    assert decide(c, secret, "*", "deny").json()["decided"] == cap.MAX_CLAIMS - 1
+    d = redeem(c, attacker["claim"], va)
     assert d.status_code == 401 and d.json()["error"]["code"] == "sign_in_denied"
 
 
-def test_an_unknown_account_is_treated_like_another_one(env):
+def test_an_unknown_account_waits_for_the_person(env):
     c, cap, secret, _, peer = env
     tx = open_tx(c, secret)
     peer["v"] = None                    # the lookup is not possible here (a strict snap), or the socket was not found
     r = claim(c, tx, verifier())
     assert r.json()["state"] == "pending"
+    assert waiting(c, secret) == {"v": 1, "waiting": 1, "contested": False}
 
 
 def test_the_transaction_id_replayed_from_a_log_after_the_browser_used_it_signs_nobody_in(env):
@@ -155,8 +189,8 @@ def test_a_request_without_the_verifier_gets_nothing_and_loses_the_request(env):
     # the wrong verifier burned the request: even the right one is refused now
     assert redeem(c, r["claim"], v).status_code == 401
     # and a request must carry a well-formed commitment at all
-    assert c.post("/api/local/claim", json={"tx": tx}).status_code == 429
-    assert c.post("/api/local/claim", json={"tx": tx, "challenge": "short"}).status_code == 429
+    assert c.post("/api/local/claim", json={"tx": tx}).status_code == 400
+    assert c.post("/api/local/claim", json={"tx": tx, "challenge": "short"}).status_code == 400
 
 
 def test_the_challenge_is_sha256_of_the_verifier():
@@ -164,45 +198,57 @@ def test_the_challenge_is_sha256_of_the_verifier():
     assert verifier_challenge(v) == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
 
 
-def test_the_person_approves_the_request_of_their_page_and_only_that_page_collects_it(env):
+def test_the_person_types_their_pages_code_and_only_that_page_is_signed_in(env):
     c, cap, secret, _, peer = env
     peer["v"] = None
     v = verifier()
-    r = c.post("/api/local/claim", json={"challenge": verifier_challenge(v)}).json()   # a page without a transaction
-    [w] = requests_waiting(c, secret)
-    assert w["opened_by_app"] is False and w["code"] == r["code"] and len(r["code"]) == 7 and r["code"][3] == "-"
-    assert decide(c, secret, w["request"], "approve").json()["decided"] is True
+    r = bare_claim(c, v).json()
+    assert len(r["code"]) == 7 and r["code"][3] == "-" and all(ch in "ABCDEFGHJKMNPQRSTUVWXYZ23456789" for ch in r["code"][:3] + r["code"][4:])
+    other = bare_claim(c, verifier()).json()
+    assert decide(c, secret, "ZZZ-999" if r["code"] != "ZZZ-999" else "YYY-999", "approve").json()["decided"] == 0
+    typed = r["code"].lower().replace("-", " ")                     # typed loosely: normalised by the service as by the window
+    assert decide(c, secret, cap.normalise_code(typed), "approve").json()["decided"] == 1
+    assert redeem(c, other["claim"], verifier()).status_code == 401     # the other page was not approved (and a wrong verifier burns)
     assert redeem(c, r["claim"], verifier()).status_code == 401           # somebody else's verifier: nothing (and it is burned)
     v2 = verifier()
-    r2 = c.post("/api/local/claim", json={"challenge": verifier_challenge(v2)}).json()
-    [w2] = requests_waiting(c, secret)
-    decide(c, secret, w2["request"], "approve")
+    r2 = bare_claim(c, v2).json()
+    decide(c, secret, r2["code"], "approve")
     s = redeem(c, r2["claim"], v2)
     assert s.status_code == 200 and signed_in(c, s.json()["session_token"])
 
 
+def test_codes_are_normalised_and_anything_else_is_not_a_code():
+    n = LocalCapability.normalise_code
+    assert n("abc-def") == n(" ab c\tdef ") == n("ABCDEF") == "ABC-DEF"
+    for bad in ("", "ABCDE", "ABCDEFG", "ABC-DE1", "OOO-OOO", "ABC-DEÉ", "ABC_DEF", "A" * 40, None, 7):
+        assert n(bad) == "", bad
+
+
 # ------------------------------------------------------------------------------------------------- the launcher's operations
-def test_only_the_launcher_can_open_revoke_list_and_decide(peer):
-    app, cap, hand, _ = make(max_failures=100)        # many deliberate failures: keep them all 401 (a spent budget answers 429)
-    c, secret = client(app), b64url_decode(hand["secret"])
+def test_only_the_launcher_can_open_revoke_list_and_decide(env):
+    c, cap, secret, _, peer = env
     other = os.urandom(32)
     for op, binding, body in (("open", (), {}), ("revoke", ("t" * 22,), {"tx": "t" * 22}), ("list", (), {}),
-                              ("decide", ("r" * 32, "approve"), {"request": "r" * 32, "decision": "approve"})):
+                              ("decide", ("ABC-DEF", "approve"), {"code": "ABC-DEF", "decision": "approve"})):
         assert launcher(c, other, op, *binding, body=body).status_code == 401, op
         assert launcher(c, secret, op, *binding, body=body, proof="A" * 43).status_code == 401, op
         sn = _nonce(c)        # a mint proof (another operation's context) is not a sign-in proof
         path = CTX[op][0]
         assert c.post(path, json={"server_nonce": sn, **body}, headers={"X-Launcher-Proof": mint_proof(secret, PORT, sn)}).status_code == 401
-    # the decision is bound into the proof: a proof for "deny" cannot approve
+    # the code and the decision are bound into the proof: a proof for "deny" cannot approve, one for a code cannot decide another
     peer["v"] = None
-    v = verifier()
-    c.post("/api/local/claim", json={"challenge": verifier_challenge(v)})
-    [w] = requests_waiting(c, secret)
-    sn = _nonce(c)
-    forged = c.post("/api/local/signin/decide", json={"server_nonce": sn, "request": w["request"], "decision": "approve"},
-                    headers={"X-Launcher-Proof": op_proof(secret, CTX["decide"][1], PORT, sn, w["request"], "deny")})
-    assert forged.status_code == 401
-    assert len(requests_waiting(c, secret)) == 1
+    r = bare_claim(c, verifier()).json()
+    for code, decision, signed in ((r["code"], "approve", (r["code"], "deny")), (r["code"], "approve", ("ZZZ-999", "approve"))):
+        sn = _nonce(c)
+        forged = c.post("/api/local/signin/decide", json={"server_nonce": sn, "code": code, "decision": decision},
+                        headers={"X-Launcher-Proof": op_proof(secret, CTX["decide"][1], PORT, sn, *signed)})
+        assert forged.status_code == 401
+    assert waiting(c, secret)["waiting"] == 1
+    # there is no approve-all, and malformed targets are refused before any proof is computed (never a 500)
+    assert decide(c, secret, "*", "approve").status_code == 401
+    assert decide(c, secret, "not a code", "approve").status_code == 401
+    assert launcher(c, secret, "revoke", body={"tx": "tx-é"}, proof="A" * 43).status_code == 401
+    assert launcher(c, secret, "revoke", "", body={"tx": ["list"]}).status_code == 401
     # and the page's own endpoints never accept a launcher operation
     assert c.get("/api/local/signin/requests").status_code == 405
 
@@ -213,12 +259,19 @@ def test_the_proof_is_bound_to_the_operation_and_its_target():
     assert base == VECTOR_SIGNIN_REVOKE
     assert base != op_proof(secret, "agentic-os-signin-revoke-v1", 8787, "C" * 22, "U" * 22)
     assert base != op_proof(secret, "agentic-os-signin-v1", 8787, "C" * 22, "T" * 22)
-    assert op_proof(secret, "agentic-os-signin-decide-v1", 8787, "C" * 22, "R" * 32, "approve") == VECTOR_SIGNIN_DECIDE
+    assert op_proof(secret, "agentic-os-signin-decide-v1", 8787, "C" * 22, "ABC-DEF", "approve") == VECTOR_SIGNIN_DECIDE
 
 
-# key = bytes 0..31; computed independently of agentic_os (hmac-sha256 over "\n".join(fields)), pinned for the Rust side too
+# key = bytes 0..31; hmac-sha256 over "\n".join(fields), pinned for the Rust side too (capability.rs::pinned_signin_vectors)
 VECTOR_SIGNIN_REVOKE = "8isUNorzXT13NKOiIkcpzgt2zCMwBlDAgBtohe4OPGs"
-VECTOR_SIGNIN_DECIDE = "jjCuujUJRi3Kz7NPBw5XrOpYMDlzyEjPc3qxoGkEpUE"
+VECTOR_SIGNIN_DECIDE = "znmPFvDUbpQIp49v4qxlksXZadVnESFKq7S5GmJ0ass"
+
+
+def test_the_pinned_vectors_are_plain_hmac_sha256():
+    import hmac as _hmac
+    key = bytes(range(32))
+    raw = _hmac.new(key, b"agentic-os-signin-decide-v1\n8787\n" + b"C" * 22 + b"\nABC-DEF\napprove", hashlib.sha256).digest()
+    assert b64url(raw) == VECTOR_SIGNIN_DECIDE
 
 
 # ---------------------------------------------------------------------------------------------------- concurrent redemption
@@ -230,10 +283,22 @@ def test_two_requests_for_one_transaction_are_never_settled_by_picking_the_first
     assert r1["state"] == "approved"
     r2 = claim(c, tx, v2).json()                 # arrives before the first one was collected
     assert r2["state"] == "pending"
-    # the first one's automatic approval is gone too: both wait for the person, both shown
+    # the first one's automatic approval is gone too: both wait for the person, who is told that two pages used the link
     assert redeem(c, r1["claim"], v1).status_code == 202
-    waiting = requests_waiting(c, secret)
-    assert {w["code"] for w in waiting} == {r1["code"], r2["code"]} and all(w["contested"] for w in waiting)
+    assert waiting(c, secret) == {"v": 1, "waiting": 2, "contested": True}
+    # the person types the code their own page shows: that page, and only that page, is signed in
+    assert decide(c, secret, r1["code"], "approve").json()["decided"] == 1
+    assert redeem(c, r1["claim"], v1).status_code == 200
+    assert redeem(c, r2["claim"], v2).status_code == 202
+
+
+def test_a_transaction_takes_a_bounded_number_of_requests(env):
+    c, cap, secret, _, peer = env
+    peer["v"] = None
+    tx = open_tx(c, secret)
+    for _ in range(cap.MAX_PER_TX):
+        assert claim(c, tx, verifier()).status_code == 200
+    assert claim(c, tx, verifier()).status_code == 429
 
 
 def test_concurrent_redemptions_of_one_approved_request_give_one_session(env):
@@ -257,15 +322,22 @@ def test_a_browser_that_starts_late_is_signed_in_while_the_transaction_lives_the
     clock.t += 61
     late = claim(c, tx2, v).json()
     assert late["state"] == "pending"            # too late for the transaction: the page asks the person instead
-    assert requests_waiting(c, secret)[0]["opened_by_app"] is False
+    assert waiting(c, secret)["waiting"] == 1
 
 
-def test_a_failed_browser_launch_revokes_the_transaction_at_once(env):
+def test_a_failed_browser_launch_revokes_the_transaction_and_denies_what_already_named_it(env):
     c, cap, secret, _, peer = env
+    peer["v"] = None
     tx = open_tx(c, secret)
+    v0 = verifier()
+    early = claim(c, tx, v0).json()                                # a request that raced the failed launch (nobody's browser got it)
     assert launcher(c, secret, "revoke", tx, body={"tx": tx}).json() == {"v": 1, "revoked": True}
+    d = redeem(c, early["claim"], v0)
+    assert d.status_code == 401 and d.json()["error"]["code"] == "sign_in_denied"
+    assert waiting(c, secret)["waiting"] == 0
+    peer["v"] = True
     r = claim(c, tx, verifier()).json()
-    assert r["state"] == "pending"
+    assert r["state"] == "pending"                                  # never approved through a revoked transaction
     assert launcher(c, secret, "revoke", tx, body={"tx": tx}).json()["revoked"] is True      # idempotent while it lives
     # a revoke proof for one transaction cannot revoke another
     tx2 = open_tx(c, secret)
@@ -279,20 +351,35 @@ def test_requests_expire_and_cannot_be_approved_or_collected_afterwards(env):
     c, cap, secret, clock, peer = env
     peer["v"] = None
     v = verifier()
-    r = c.post("/api/local/claim", json={"challenge": verifier_challenge(v)}).json()
-    [w] = requests_waiting(c, secret)
+    r = bare_claim(c, v).json()
+    assert waiting(c, secret)["waiting"] == 1
     clock.t += 121
-    assert requests_waiting(c, secret) == []
-    assert decide(c, secret, w["request"], "approve").json()["decided"] is False
+    assert waiting(c, secret)["waiting"] == 0
+    assert decide(c, secret, r["code"], "approve").json()["decided"] == 0
     assert redeem(c, r["claim"], v).status_code == 401
+
+
+def test_denied_requests_leave_the_waiting_set_at_once(env):
+    """A flood of requests can be cleared by the person: Deny all frees every slot, and each denied page learns it was denied."""
+    c, cap, secret, _, peer = env
+    peer["v"] = None
+    flood = [(v, bare_claim(c, v).json()) for v in (verifier() for _ in range(cap.MAX_CLAIMS))]
+    assert bare_claim(c, verifier()).status_code == 429
+    assert decide(c, secret, "*", "deny").json()["decided"] == cap.MAX_CLAIMS
+    v = verifier()
+    assert bare_claim(c, v).status_code == 200                          # room again
+    v0, r0 = flood[0]
+    d = redeem(c, r0["claim"], v0)
+    assert d.status_code == 401 and d.json()["error"]["code"] == "sign_in_denied"
+    assert redeem(c, flood[1][1]["claim"], verifier()).json()["error"]["code"] == "sign_in_invalid"   # a denied one needs its verifier too
 
 
 def test_waiting_requests_are_capped_but_a_page_the_app_just_opened_is_never_kept_out(env):
     c, cap, secret, _, peer = env
     peer["v"] = None
     for _ in range(cap.MAX_CLAIMS):
-        assert c.post("/api/local/claim", json={"challenge": verifier_challenge(verifier())}).status_code == 200
-    assert c.post("/api/local/claim", json={"challenge": verifier_challenge(verifier())}).status_code == 429
+        assert bare_claim(c, verifier()).status_code == 200
+    assert bare_claim(c, verifier()).status_code == 429
     peer["v"] = True
     tx = open_tx(c, secret)
     v = verifier()
@@ -306,9 +393,9 @@ def test_stop_ends_every_transaction_and_request():
     a, b = LocalCapability(port=PORT), LocalCapability(port=PORT)
     tx = a.open_transaction()["tx"]
     v = verifier()
-    cid = a.claim(tx, verifier_challenge(v), True)["claim"]
+    cid = a.claim(tx, verifier_challenge(v), True)[0]["claim"]
     assert b.redeem(cid, v) == ("invalid", None)
-    assert b.claim(tx, verifier_challenge(v), True)["state"] == "pending"
+    assert b.claim(tx, verifier_challenge(v), True)[0]["state"] == "pending"
 
 
 def test_cross_site_pages_cannot_ask_for_a_sign_in(env):
@@ -318,6 +405,7 @@ def test_cross_site_pages_cannot_ask_for_a_sign_in(env):
     assert c.post("/api/local/claim", json=body, headers={"Origin": "https://evil.example"}).status_code == 403
     assert c.post("/api/local/claim", json=body, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
     assert c.post("/api/local/claim", content=b"tx=1", headers={"Content-Type": "application/x-www-form-urlencoded"}).status_code == 415
+
 
 
 # ----------------------------------------------------------------------------------------- the real connection lookup
