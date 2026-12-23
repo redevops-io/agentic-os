@@ -54,3 +54,21 @@ def test_the_rehearsal_reads_check_15_from_the_fields_and_check_18_from_the_gate
     src = (ACC / "rehearse_native_approval.py").read_text(encoding="utf-8")
     assert "NA.decision_outcomes(" in src and '"approved" in sa' not in src
     assert "refused in (401, 403)" in src and "tested.json" in src
+
+
+def test_the_agent_is_started_exactly_as_the_apps_connect_answer_says(tmp_path):
+    """Since 0.8.6 every desktop build hands an agent its bundled helper rails-mcp, the token in RAILS_TOKEN (RAILS_TOKEN_FILE set and
+    empty). The rehearsal read RAILS_AGENTS_DIR from the answer (the Node bridge of earlier builds) and stopped with a KeyError."""
+    helper = {"command": "/Applications/X.app/Contents/MacOS/rails-mcp", "args": [], "env": {"RAILS_TOKEN": "tok", "RAILS_TOKEN_FILE": ""}}
+    cmd, env = na.server_command(helper, home=str(tmp_path))
+    assert cmd == [helper["command"]] and env["RAILS_TOKEN"] == "tok" and env["RAILS_TOKEN_FILE"] == "" and env["HOME"] == str(tmp_path)
+    assert set(env) == {"PATH", "HOME", "RAILS_TOKEN", "RAILS_TOKEN_FILE"}           # nothing of this process's environment
+    assert na.server_token(helper) == "tok"
+    tf = tmp_path / "token"
+    tf.write_text("from-file\n")
+    old = na.bridge_server(str(tmp_path / "agents"), str(tf))
+    assert na.server_command(old)[0] == ["node", na.bridge_path(str(tmp_path / "agents"))] and na.server_token(old) == "from-file"
+    with pytest.raises(SystemExit):
+        na.server_token({"command": "x", "env": {"RAILS_TOKEN": "", "RAILS_TOKEN_FILE": ""}})
+    src = (ACC / "rehearse_native_approval.py").read_text(encoding="utf-8")
+    assert '"--server", SERVER' in src and "RAILS_AGENTS_DIR" not in src and "0o600" in src

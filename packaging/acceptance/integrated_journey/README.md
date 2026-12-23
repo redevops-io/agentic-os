@@ -181,12 +181,14 @@ Template notes (from the templates' own real-service run):
 - The month-end correction cancels the original Payment Entry and submits its amendment. The count of submitted entries does not grow,
   so the probes are the original's cancellation and one submitted amendment (`amended_from`).
 - The correction needs a second approver, so it is offered on team deployments only (owner decision, 2026-12-18). On the desktop,
-  `month-end-payment-correction-team-only` checks that its card says it needs a second approver and is available on team
-  deployments. The card must have no enabled Run button. The preview and `POST /api/workflows/runs` must both be refused with the
+  `month-end-payment-correction-team-only` checks that the installed app does not offer it: its Workflows page draws the other
+  templates and has no card for this one (Projects UI v0.5.14, audit B4-05: a one-person app does not show a template that needs a
+  second approver; a hosted deployment still shows its card, which says it is for team deployments). The API must still list it,
+  as `team_only`. The preview and `POST /api/workflows/runs` must both be refused with the
   server's own team-only reason: 403, `refused`, and the words "Needs a second approver — available on team deployments". A refusal
   for any other cause fails the step. The server refuses the template before it plans anything, in the preview and in the launch, so
   there is no plan digest to send. A digest that is not the plan's would be a 409 `conflict`, which fails. If the preview does show a
-  plan, the step fails, and the launch is sent with that plan's real digest. Where the API lists the template's `availability`, it
+  plan, the step fails, and the launch is sent with that plan's real digest. Where the API gives the template's `availability`, it
   must be `team_only`.
 
 The apps are connected the way the launcher connects them. Every build whose `serve` takes `--credentials-key-on-stdin` receives a

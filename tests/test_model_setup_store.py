@@ -65,6 +65,12 @@ class Server:
                     return None
                 if m == "empty":
                     return self._send(200, {"choices": [{"message": {"content": ""}}]})
+                if m in ("thinking", "thinking_content"):           # still thinking when max_tokens ran out: no answer text yet
+                    field = "reasoning" if m == "thinking" else "reasoning_content"
+                    return self._send(200, {"choices": [{"message": {"content": None, field: "We need to reply with one word"},
+                                                         "finish_reason": "length"}]})
+                if m == "thinking_blank":
+                    return self._send(200, {"choices": [{"message": {"content": None, "reasoning": "  "}, "finish_reason": "length"}]})
                 if m == "own_temperature":         # Kimi K2.6: only its own temperature is accepted
                     if "temperature" in json.loads(body):
                         return self._send(400, {"error": {"message": "invalid temperature: only 1 is allowed for this model"}})
@@ -237,13 +243,26 @@ def test_test_says_in_words_whether_the_model_answered(egress, srv):
 
 
 @pytest.mark.parametrize("mode,words", [("unauthorized", "refused the key"), ("missing", "no such model"), ("garbage", "not like an OpenAI-compatible"),
-                                        ("empty", "gave no text")])
+                                        ("empty", "gave no text"), ("thinking_blank", "gave no text")])
 def test_test_failures_are_plain_words(egress, mode, words):
     s = Server(mode=mode)
     try:
         a = egress.authorize(s.url, categories=["question"], model="m", key=KEY)
         t = egress.test(a.id)
         assert t["ok"] is False and words in t["words"] and KEY not in t["words"]
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize("mode", ["thinking", "thinking_content"])
+def test_a_reasoning_model_still_thinking_when_the_test_tokens_run_out_passes_the_test(egress, mode):
+    """vLLM names a reasoning model's thinking "reasoning" (it was "reasoning_content"): the Test refused Muse-Glimmer-1.5-30B on vLLM 0.36,
+    so the person could not save the model the qualification uses."""
+    s = Server(mode=mode)
+    try:
+        a = egress.authorize(s.url, categories=["question"], model="glimmer", key=KEY)
+        t = egress.test(a.id)
+        assert t["ok"] is True and t["words"].startswith("The model answered"), t
     finally:
         s.close()
 

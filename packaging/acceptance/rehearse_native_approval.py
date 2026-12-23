@@ -50,7 +50,7 @@ def check(name, ok, detail=""):
 
 
 def agent(*cmd):
-    p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "native_approval_agent.py"), "--agents-dir", AGENTS, "--token-file", TOKEN, "--log", LOGF, *cmd],
+    p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "native_approval_agent.py"), "--server", SERVER, "--log", LOGF, *cmd],
                        capture_output=True, text=True, timeout=120, env={"PATH": "/usr/bin:/bin:/opt/homebrew/bin", "HOME": home})
     last = [json.loads(l) for l in open(LOGF) if l.strip()][-1]
     return last
@@ -73,7 +73,11 @@ try:
     s, d = http("GET", "/api/approvals"); check("2 a fresh install has nothing waiting", s == 200 and d["waiting"] == [] and d["recent"] == [])
     s, d = http("POST", "/api/local-agents", {"name": "Native approval test", "grants": ["projects.read", "apps.use", "apps.install"], "days": 1, "client": "generic"})
     check("3 the person connects an agent that may PROPOSE applications", s == 200, s)
-    cfg = d["mcp_server"]; AGENTS, TOKEN = cfg["env"]["RAILS_AGENTS_DIR"], cfg["env"]["RAILS_TOKEN_FILE"]
+    # the agent is started exactly as the app's connect answer says (since 0.8.6: the bundled rails-mcp helper, the token in its env);
+    # the answer holds the token, so it is kept in the rehearsal's private home (mkdtemp, 0700), never in the evidence
+    SERVER = os.path.join(home, "agent-server.json")
+    with open(os.open(SERVER, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(d["mcp_server"], f)
     t = agent("tools")["tools"]
     check("4 the agent is offered request/status tools and NO install/approve/decide tool", "apps_request_install" in t and "apps_request_status" in t and not any(("approve" in x or "decide" in x or x in ("apps_install",)) for x in t), t)
     ra = agent("propose", "A")["result"]; rb = agent("propose", "B")["result"]
@@ -107,7 +111,7 @@ try:
     check("15 the agent sees A as executed and verified and B as rejected and not executed (read from the state fields)", not problems, "; ".join(problems) or json.dumps([ra_status.get("output", {}).get("state"), rb_status.get("output", {}).get("state")]))
     s, d = http("GET", "/api/approvals"); check("16 nothing is waiting any more; both decisions are in the record", s == 200 and d["waiting"] == [] and len(d["recent"]) >= 2, len(d.get("recent", [])))
     s, d = http("GET", "/api/local-agents"); aid = d["agents"][0]["id"]
-    agent_token = open(TOKEN).read().strip() if os.path.exists(TOKEN) else ""
+    agent_token = NA.server_token(json.load(open(SERVER)))
     s, d = http("POST", f"/api/local-agents/{aid}/revoke", {}); check("17 the person revokes the agent", s == 200, s)
     t2 = agent("tools")
     # An empty tool list is what a crashed bridge gives too, so the refusal itself is read: the revoked credential, sent to the gateway, is answered 401 or 403.
