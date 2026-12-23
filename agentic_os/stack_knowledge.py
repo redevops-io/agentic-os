@@ -1167,7 +1167,7 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "managed block in ~/.bashrc. macOS: the same file, loaded from ~/.zshrc, plus the Keychain. "
             "Windows: %APPDATA%\\redevops\\secrets.env plus user-level environment variables and Credential "
             "Manager. With VAULT_ADDR and VAULT_TOKEN set they go to Vault KV v2 at "
-            "KV v2 mount vibexgen, path agentic-os/stack instead (VAULT_MOUNT / REDEVOPS_VAULT_PATH to change); `agentic-os secrets push` copies locally exported secrets into it (add-only). Containers: pass "
+            "the KV v2 mount VAULT_MOUNT names, path agentic-os/stack instead (REDEVOPS_VAULT_PATH to change); `agentic-os secrets push` copies locally exported secrets into it (add-only). Containers: pass "
             "`docker compose --env-file ~/.config/redevops/secrets.env up -d`. Run `agentic-os secrets where` "
             "to see the exact paths on this machine."),
         source="docs/SECRETS.md · agentic_os/secrets/bootstrap.py"),
@@ -1185,7 +1185,7 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "Use `agentic-os secrets get NAME` (add `--decode` to base64-decode *_B64 values or to split "
             "OUTREACH_BASIC_AUTH into user and password; `--as-header` prints the Authorization: Basic header). "
             "Raw equivalents: Linux/macOS `grep '^NAME=' ~/.config/redevops/secrets.env`; Vault "
-            "`vault kv get -mount=vibexgen -field=NAME agentic-os/stack`; macOS Keychain "
+            "`vault kv get -mount=$VAULT_MOUNT -field=NAME agentic-os/stack`; macOS Keychain "
             "`security find-generic-password -s redevops -a NAME -w`; Windows PowerShell "
             "`[Environment]::GetEnvironmentVariable('NAME','User')` or Credential Manager (service redevops). "
             "Treat the output as sensitive: do not paste it into chats or tickets."),
@@ -1203,7 +1203,7 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "Either export it before the first start (a secret already in your environment is respected and "
             "never replaced), or edit the NAME=value line in your secrets file (Linux/macOS "
             "~/.config/redevops/secrets.env; Windows %APPDATA%\\redevops\\secrets.env; Vault: "
-            "`vault kv patch -mount=vibexgen agentic-os/stack NAME=value`). Requirements: approval and Twenty "
+            "`vault kv patch -mount=$VAULT_MOUNT agentic-os/stack NAME=value`). Requirements: approval and Twenty "
             "secrets at least 32 characters (Twenty must not contain 'demo-only'); OUTREACH_BASIC_AUTH as "
             "user:password with a 20+ character password. Then restart the services that use it. "
             "`agentic-os secrets list` shows whether your value is accepted."),
@@ -1298,10 +1298,44 @@ def server_only(e: KnowledgeEntry) -> bool:
     return any(SERVER_ONLY_TERMS.search(t or "") for t in (e.question, e.answer, e.detail, e.source))
 
 
+#: Entries the Mac App Store build does not serve although they have a part about this app: how the other edition is installed (a
+#: download outside the Store, on other platforms).
+STORE_LEAVES_OUT = frozenset({"install-editions"})
+#: The part about this app as the Mac App Store build says it, where the shared wording also describes the other edition or platforms.
+STORE_TEXT: Dict[str, str] = {
+    "connect-agent": (
+        "Open Connections, then Agents. Give the agent a name, choose its client (Claude Desktop, Claude Code, Cursor, Gemini CLI or another "
+        "MCP client), tick what it may do, and press Connect. Copy the settings shown, once, into that client's own configuration: they start "
+        "a small helper that comes with this app, which checks that it is talking to this app before it hands over the agent's token. The "
+        "agent can then read what you allowed, for example your projects and dashboard figures. Whatever it proposes that would change "
+        "something waits for you in Approvals; no agent can approve. Press Revoke under Agents to disconnect it."),
+    "credentials": (
+        "You enter each key yourself: a model's API key under Settings, Models, and an application's key under Connections, Apps, Connect & "
+        "verify. The app keeps each one as an encrypted file (AES-256-GCM) in the sandboxed folder macOS gives it. The key that unlocks those "
+        "files is not kept beside them: it is an item in your Keychain that the app created on its first start. A key is never shown back to "
+        "you, written to a log, or returned to any page; the screens say only whether one is kept. It is used only for the address you "
+        "entered it for, at the moment the app calls that address. Nothing of it goes to ReDevOps."),
+}
+
+
+def _store_entry(e: KnowledgeEntry) -> KnowledgeEntry:
+    """``e`` as the Mac App Store build serves it: its part about this app only, with no server or stack part after a lead."""
+    detail = "" if SERVER_ONLY_TERMS.search(e.detail or "") else e.detail
+    return KnowledgeEntry(id=e.id, topic=e.topic, keywords=e.keywords, question=e.question, answer=STORE_TEXT.get(e.id, e.here),
+                          source=e.source, detail=detail)
+
+
+#: What the Mac App Store build serves (Store build 4 UI audit B4-01): every entry with a part about this app, as that part alone. An entry
+#: only about the stack elsewhere (its architecture, its roadmap, licensing and commercial terms) and the parts after a SERVER or STACK lead
+#: (server operations, secret managers, Kubernetes, the other edition's downloads) are not offered to a person of a Store app.
+STORE_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = tuple(_store_entry(e) for e in STACK_KNOWLEDGE if e.here and e.id not in STORE_LEAVES_OUT)
+
+
 def knowledge() -> Tuple[KnowledgeEntry, ...]:
-    """The curated entries, for the answers, the "what can I ask" menu and the model's choice. The same in every build: the Mac App
-    Store build and the desktop download differ only in deployment mechanics, which the entries themselves describe (docs/EDITIONS.md)."""
-    return STACK_KNOWLEDGE
+    """The curated entries, for the answers, the "what can I ask" menu and the model's choice. One set, written once (docs/EDITIONS.md):
+    the desktop download serves every entry whole; the Mac App Store build serves each entry's part about this app (``STORE_KNOWLEDGE``)."""
+    from agentic_os.projects.local_settings import store_build   # noqa: PLC0415 - the pages' own answer to "is this the Store build?"
+    return STORE_KNOWLEDGE if store_build() else STACK_KNOWLEDGE
 
 
 def help_questions() -> Tuple[dict, ...]:

@@ -67,6 +67,9 @@ dl.facts dd { margin: 0; }
 .slot.unverified-draft { border-style: dashed; border-width: 3px; border-color: var(--danger); }
 .slot.unverified-draft .slot-tag { border-color: var(--danger); color: var(--danger); }
 .slot.unknown { border-style: dotted; }
+.legal-text { margin: 0 0 12px; }
+.legal-text .legal-head { font-size: 14px; margin: 0 0 4px; }
+.legal-text .slot-text { display: block; white-space: pre-wrap; }
 ul.rows { list-style: none; margin: 0 0 12px; padding: 0; }
 ul.rows li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 4px 0; border-bottom: 1px solid var(--line); }
 ul.rows li .name { flex: 1 1 12em; }

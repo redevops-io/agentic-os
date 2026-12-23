@@ -632,21 +632,37 @@ def probe_chat(url: str, model: str, key: str, *, timeout: float = 20.0) -> Dict
                             "stream": False}
     if model:
         body["model"] = model
-    req = urllib.request.Request(base + "/v1/chat/completions", data=json.dumps(body).encode("utf-8"), method="POST",
-                                 headers={"Content-Type": "application/json", "Accept": "application/json"})
-    if key:
-        req.add_header("Authorization", f"Bearer {key}")
+    # the same reading of a refusal as Sidekick's (agentic_os/sidekick_assistant.py): a model that accepts only its own temperature is asked
+    # once more without one, as Sidekick does, and a key refused with a 400 is named as a key problem
+    from agentic_os.sidekick_assistant import _BAD_KEY, _BAD_TEMPERATURE, _error_text
     t0 = time.monotonic()
     status: Optional[int] = None
-    try:
-        with _opener().open(req, timeout=timeout) as resp:
-            status = resp.status
-            raw = resp.read(_READ_CAP + 1)
-    except urllib.error.HTTPError as e:
+    said = ""
+    while True:
+        req = urllib.request.Request(base + "/v1/chat/completions", data=json.dumps(body).encode("utf-8"), method="POST",
+                                     headers={"Content-Type": "application/json", "Accept": "application/json"})
+        if key:
+            req.add_header("Authorization", f"Bearer {key}")
+        try:
+            with _opener().open(req, timeout=timeout) as resp:
+                status = resp.status
+                raw = resp.read(_READ_CAP + 1)
+            break
+        except urllib.error.HTTPError as e:
+            said = _error_text(e) if e.code in (400, 422) else ""
+            if "temperature" in body and _BAD_TEMPERATURE.search(said) and not _BAD_KEY.search(said):
+                del body["temperature"]
+                continue
+            err = e
+            break
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            return {"ok": False, "words": _why_not(e, timeout), "status": None, "ms": int((time.monotonic() - t0) * 1000)}
+    if status is None:
+        e = err
         ms = int((time.monotonic() - t0) * 1000)
         if 300 <= e.code < 400:
             words = f"The server sent the request elsewhere (HTTP {e.code}); that was not followed. Use the address it serves the API at."
-        elif e.code in (401, 403):
+        elif e.code in (401, 403) or (e.code == 400 and _BAD_KEY.search(said)):
             words = (f"The server refused the key (HTTP {e.code}). Check the key." if key else f"The server asks for a key (HTTP {e.code}). Add the key.")
         elif e.code == 404:
             words = "The server has no such model, or no OpenAI-compatible chat endpoint at this address (HTTP 404). Check the model name and the address."
@@ -655,8 +671,6 @@ def probe_chat(url: str, model: str, key: str, *, timeout: float = 20.0) -> Dict
         else:
             words = f"The server answered with an error (HTTP {e.code})."
         return {"ok": False, "words": words, "status": e.code, "ms": ms}
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        return {"ok": False, "words": _why_not(e, timeout), "status": None, "ms": int((time.monotonic() - t0) * 1000)}
     ms = int((time.monotonic() - t0) * 1000)
     answered: Optional[bool]
     try:

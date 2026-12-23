@@ -185,7 +185,7 @@ const mendStore = () => { if (header) writeHeader(header); header = null; };
 
 // ── what an open screen shows ───────────────────────────────────────────────────────────────────────────────────
 const badge = async (p, name) => text(nav(p, name).locator('.badge'));
-const NOTHING = /nothing needs (you|a person)|no items need you|nothing is waiting\.|nothing is waiting for a decision|(?<!\d)0 item\(s\) waiting|waiting for a person\s+0(?!\d)|nothing needs a person/i;
+const NOTHING = /nothing needs (you|a person)|no items need you|nothing is waiting\.|nothing is waiting for a decision|(?<!\d)0 item\(s\) waiting|nothing is waiting for a person|waiting for a person\s+0(?!\d)|nothing needs a person/i;
 const CANNOT = /cannot (tell|confirm|show|be read)|can't tell|can’t tell|out of date/i;
 // only what is on the screen: innerText also returns the text of a hidden element, and the gate's sign-in panel hides the whole app
 const content = async (p) => (await p.evaluate(() => !!document.querySelector('#root[hidden]'))) ? '[the app is hidden: ' + flat(await p.locator('body').innerText()).slice(0, 200) + ']' : text(p.locator('section.content'));
@@ -264,7 +264,8 @@ const screens = {
   async dashboards(p, x) {
     const bad = [], all = await content(p);
     if (x.answered) {
-      const n = x.waiting.length, s = all.match(/(\d+) item\(s\) waiting for a person/), tile = all.match(/Waiting for a person\s*(\d+)/);
+      // the summary's own words (#1163): "nothing is waiting for a person", "1 item waiting…", "2 items waiting…" ("N item(s)" before it)
+      const n = x.waiting.length, s = all.match(/(\d+) items?(?:\(s\))? waiting for a person/) || (/\bnothing is waiting for a person\b/.test(all) ? [null, '0'] : null), tile = all.match(/Waiting for a person\s*(\d+)/);
       if (!s || Number(s[1]) !== n) bad.push(`summary says ${s ? s[1] : 'nothing about waiting'}, expected ${n}`);
       if (!tile || Number(tile[1]) !== n) bad.push(`tile says ${tile ? tile[1] : '?'}, expected ${n}`);
       for (const t of x.decided) if (all.includes(t)) bad.push('still shows the decided ' + t);

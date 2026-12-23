@@ -612,10 +612,10 @@ class InstallationConfig:
         """The Mac App Store build's answer instead of writing model.env (it writes nothing outside its container; review R3-1/R3-7)."""
         lines, configured = self.suite_env_lines()
         return {"path": "", "written": False, "store_build": True, "model": configured, "lines": lines,
-                "words": ("This version of the app (from the Mac App Store) cannot write outside its own folder. Put these lines in model.env "
-                          "in the folder ./suite.sh up printed, then restart the suite's services." if configured else
-                          "No model is allowed for your apps yet, so there is nothing to put in the suite's model.env. Allow one in "
-                          "Settings > Models for \"your apps and the suite services\".")}
+                "words": ("This app, from the Mac App Store, cannot write outside its own folder. Put these lines in the file model.env in "
+                          "the suite's folder (the one its start command printed), then restart the suite's services." if configured else
+                          "No model is allowed for your apps yet, so the suite's services have none to use. In the app, open Settings › "
+                          "Models and allow a model for \"your apps and the suite services\".")}
 
     def write_suite_env(self, path: Any = None) -> Dict[str, Any]:
         """Write the generated environment to ``path`` (a ``model.env`` in a suite state folder, see :meth:`_check_suite_target`) and to every

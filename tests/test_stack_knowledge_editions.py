@@ -31,19 +31,44 @@ def _served(monkeypatch, flavour):
     return sk.knowledge(), sk.help_questions(), build_user_prompt("anything")
 
 
-def test_the_store_build_and_the_desktop_download_serve_the_same_entries_menu_and_model_prompt(monkeypatch):
-    store = _served(monkeypatch, "mas")
+#: what a person of a Store app must never read in Sidekick (Store build 4 UI audit B4-01): server operations, internal commands, the
+#: owner's own infrastructure, the other edition's downloads and platforms, and what the stack plans or validated only in simulation
+NOT_FOR_THE_STORE = re.compile(r"vault kv|agentic-os secrets|security find-generic|docker compose|kubectl|powershell|vibexgen|secrets\.env|"
+                               r"download|windows|linux|not shipped|in simulation|roadmap", re.IGNORECASE)
+
+
+def test_the_store_build_serves_the_part_about_this_app_and_the_desktop_download_the_whole_set(monkeypatch):
+    store, menu, prompt = _served(monkeypatch, "mas")
     desktop = _served(monkeypatch, "")
-    assert store == desktop
-    assert store[0] is sk.STACK_KNOWLEDGE and len(store[0]) >= 50          # the whole set, not the 5 answers the Store used to have
+    assert desktop[0] is sk.STACK_KNOWLEDGE and len(desktop[0]) >= 50
+    assert store is sk.STORE_KNOWLEDGE
+    assert [e.id for e in store] == [e.id for e in sk.STACK_KNOWLEDGE if e.here and e.id not in sk.STORE_LEAVES_OUT]
+    for e in store:
+        assert e.answer == sk.STORE_TEXT.get(e.id, BY_ID[e.id].here) and not e.server, e.id
+        for text in (e.answer, e.detail):
+            assert not any(lead in text for lead in sk.LEADS), e.id
+            assert not sk.SERVER_ONLY_TERMS.search(text) and not SERVER_WORDS.search(text), e.id
+            assert not NOT_FOR_THE_STORE.search(text), (e.id, NOT_FOR_THE_STORE.search(text).group(0))
+    assert {q["id"] for q in menu} <= {e.id for e in store} and "install-editions" not in {q["id"] for q in menu}
+    assert not any(lead in prompt for lead in sk.LEADS) and not NOT_FOR_THE_STORE.search(prompt)
 
 
-def test_every_question_gets_the_same_answer_in_both_editions(monkeypatch):
+def test_the_owners_internal_vault_mount_is_named_in_no_answer_of_any_edition():
+    for e in sk.STACK_KNOWLEDGE:
+        assert "vibexgen" not in f"{e.answer} {e.detail}", e.id
+
+
+def test_a_question_gets_in_the_store_build_the_part_about_this_app_of_the_same_entry(monkeypatch):
     questions = [t for e in sk.STACK_KNOWLEDGE for t in (e.question, *e.keywords)]
     monkeypatch.setenv("AGENTIC_OS_DISTRIBUTION", "mas")
-    store = [(sk.answer_stack_question(q) or None) for q in questions]
+    store = [sk.answer_stack_question(q) for q in questions]
     monkeypatch.delenv("AGENTIC_OS_DISTRIBUTION")
-    assert store == [(sk.answer_stack_question(q) or None) for q in questions]
+    served = {e.id for e in sk.STORE_KNOWLEDGE}
+    for q, got in zip(questions, store):
+        whole = sk.answer_stack_question(q)
+        if whole is not None and whole.id in served:                   # the Store set keeps the order: the same entry wins
+            assert got is not None and got.id == whole.id and got.answer == sk.STORE_TEXT.get(whole.id, whole.here), q
+        assert got is None or got.id in served, q
 
 
 def test_no_part_about_this_app_uses_a_word_of_the_server_product():
@@ -163,7 +188,7 @@ def test_an_entry_for_a_screen_this_version_does_not_have_is_not_served():
     assert sk.answer_stack_question("how do I run a workflow template?") is None or sk.answer_stack_question("how do I run a workflow template?").id not in pending
 
 
-def test_the_model_chooses_among_the_same_entries_in_both_editions(monkeypatch):
+def test_the_model_chooses_among_the_entries_of_its_edition(monkeypatch):
     class Model:
         def __init__(self, ids):
             self.reply, self.user = json.dumps({"topics": ids}), ""
@@ -178,9 +203,11 @@ def test_the_model_chooses_among_the_same_entries_in_both_editions(monkeypatch):
         else:
             monkeypatch.delenv("AGENTIC_OS_DISTRIBUTION", raising=False)
         m = Model(["vault-sealed"])
-        got = GroundedSidekick(model=m, context_window=65536, help_tokens=65536).answer("the safe thing is locked, what now?")   # every entry fits: the editions offer the same
-        assert got is not None and got.text == BY_ID["vault-sealed"].answer and got.text.startswith("This app has no separate secret store")
+        got = GroundedSidekick(model=m, context_window=65536, help_tokens=65536).answer("the safe thing is locked, what now?")   # every entry fits
+        assert got is not None and got.text.startswith("This app has no separate secret store")
+        assert got.text == (BY_ID["vault-sealed"].here if flavour else BY_ID["vault-sealed"].answer)      # the Store build: the part about this app
         assert "[set-up-model]" in m.user and "[credentials]" in m.user
+        assert ("[arch-overview]" in m.user) is (not flavour)            # an entry only about the stack is not offered in the Store build
 
 
 def test_a_session_variable_cannot_select_the_store_build_through_another_build_s_launcher():

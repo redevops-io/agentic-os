@@ -115,7 +115,9 @@ const readAll = async (label) => {
   await says(/waiting for a person/); await settle();
   const pt = (await p.locator('main, section.content').first().innerText().catch(() => '')).replace(/\s+/g, ' ');
   U.portfolioText = pt.slice(0, 600);
-  const pm = pt.match(/(\d+) item\(s\) waiting for a person/); U.portfolioSummary = pm ? Number(pm[1]) : null;
+  // the summary's own words (#1163): "nothing is waiting for a person", "1 item waiting…", "2 items waiting…" ("N item(s)" before it).
+  // "I cannot tell what is waiting" is no number and stays null, so it fails.
+  const pm = pt.match(/(\d+) items?(?:\(s\))? waiting for a person/); U.portfolioSummary = pm ? Number(pm[1]) : /\bnothing is waiting for a person\b/.test(pt) ? 0 : null;
   const tile = pt.match(/Waiting for a person\s*(\d+)/); U.portfolioTile = tile ? Number(tile[1]) : null;
   await shot(label + ' portfolio');
   await nav('Today').click(); await settle();

@@ -610,6 +610,8 @@ class AppConnections:
         self._clock = clock
         self._lock = threading.RLock()
         self._listeners: List[Callable[[str], None]] = [on_change] if on_change else []
+        #: the records file as this process last read or wrote it: another process (the launcher's Apps view) writes the same file
+        self._seen: Optional[Tuple[int, int, int]] = None
         self._data = self._load()
 
     # records
@@ -617,6 +619,7 @@ class AppConnections:
         empty: Dict[str, Any] = {"schema": "aos.app-connections/v1", "apps": {}, "events": []}
         if not self._path:
             return empty
+        self._seen = self._stamp()
         try:
             with open(self._path, "r", encoding="utf-8") as fh:
                 raw = json.load(fh)
@@ -644,6 +647,31 @@ class AppConnections:
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, self._path)
+        self._seen = self._stamp()
+
+    def _stamp(self) -> Optional[Tuple[int, int, int]]:
+        try:
+            st = os.stat(self._path)
+        except (OSError, TypeError):
+            return None
+        return (st.st_ino, st.st_size, st.st_mtime_ns)
+
+    def _refresh_locked(self) -> List[str]:
+        """Read the records file again when another process changed it since this one last read or wrote it (the launcher's Apps view and
+        the browser are two processes on one file). Before every read and every change: a change made elsewhere is seen at once, and a save
+        here never brings back what was removed elsewhere. The providers whose record changed; the caller tells the listeners."""
+        if not self._path or self._stamp() == self._seen:
+            return []
+        old = self._data["apps"]
+        self._data = self._load()
+        new = self._data["apps"]
+        return sorted(p for p in set(old) | set(new) if old.get(p) != new.get(p))
+
+    def _refresh(self) -> None:
+        with self._lock:
+            changed = self._refresh_locked()
+        for p in changed:
+            self._changed(p)
 
     def add_listener(self, fn: Callable[[str], None]) -> None:
         self._listeners.append(fn)
@@ -667,15 +695,18 @@ class AppConnections:
         return list(self._specs.values())
 
     def has(self, provider: str) -> bool:
+        self._refresh()
         with self._lock:
             return provider in self._data["apps"]
 
     def record(self, provider: str) -> Optional[Dict[str, Any]]:
+        self._refresh()
         with self._lock:
             r = self._data["apps"].get(provider)
             return dict(r) if r else None
 
     def events(self) -> List[Dict[str, Any]]:
+        self._refresh()
         with self._lock:
             return [dict(e) for e in self._data.get("events") or []]
 
@@ -754,6 +785,7 @@ class AppConnections:
         hidden = _secret_values(spec, fields)
         account = self._scrub(v.account, hidden)
         with self._lock:
+            elsewhere = self._refresh_locked()
             # the address the app was reached at (a non-secret field), for the installation's configuration view; never a secret field
             public = {f.name for f in spec.fields if not f.secret}
             address = next((fields[k] for k in _ADDRESS_FIELDS if k in public and fields.get(k)), "")
@@ -762,7 +794,8 @@ class AppConnections:
                                             "ref": {"provider": kept_in, "path": provider}, "address": self._scrub(address, hidden)[:300]}
             self._event(provider, f"{spec.display_name} connected" + (f" ({account})" if account else ""))
             self._save()
-        self._changed(provider)
+        for p in {*elsewhere, provider}:
+            self._changed(p)
         return self._outcome(spec, True, account=account,
                              detail=f"Connected to {spec.display_name}" + (f" as {account}" if account else "") + ". The key was checked and saved.")
 
@@ -792,6 +825,7 @@ class AppConnections:
         fields = self.fields(provider)
         if fields is None:
             with self._lock:
+                self._refresh_locked()
                 rec = self._data["apps"].get(provider)
                 if rec is not None:
                     rec.update(last_check="missing", checked_at=self._clock())
@@ -800,6 +834,7 @@ class AppConnections:
         v = spec.check(dict(fields))
         now = self._clock()
         with self._lock:
+            elsewhere = self._refresh_locked()       # disconnected elsewhere while the check ran: nothing is written back
             rec = self._data["apps"].get(provider)
             if rec is not None:
                 if v.ok:
@@ -808,7 +843,8 @@ class AppConnections:
                     rec.update(checked_at=now, last_check="failed", failure=self._plain(spec, v, fields))
                 self._event(provider, f"{spec.display_name} checked: " + ("the key works" if v.ok else "the check failed"))
                 self._save()
-        self._changed(provider)
+        for p in {*elsewhere, provider}:
+            self._changed(p)
         if v.ok:
             return self._outcome(spec, True, account=(self.record(provider) or {}).get("account", ""), detail=f"{spec.display_name} accepted the saved key.")
         return self._outcome(spec, False, connected_record=True, detail=self._plain(spec, v, fields))
@@ -830,11 +866,13 @@ class AppConnections:
         if not removed_secret:
             raise ConnectionsError(409, f"The saved key for {spec.display_name} could not be deleted, so it is still connected. Try again.")
         with self._lock:
+            elsewhere = self._refresh_locked()
             was = self._data["apps"].pop(provider, None)
             if was is not None:
                 self._event(provider, f"{spec.display_name} disconnected; its key was deleted")
             self._save()
-        self._changed(provider)
+        for p in {*elsewhere, provider}:
+            self._changed(p)
         return self._outcome(spec, False, detail=f"{spec.display_name} is disconnected and its saved key was deleted.")
 
     # projections

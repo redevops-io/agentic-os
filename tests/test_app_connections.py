@@ -220,6 +220,26 @@ def test_disconnect_deletes_the_stored_key_and_the_record(env, fake):
     assert env.service().has("slack") is False
 
 
+def test_the_launcher_and_the_browser_see_each_others_changes_and_never_undo_them(env, fake):
+    """Store build 4 audits (NEW-D1, B4-03): the launcher's Apps view and the running app are two processes on one records file. The
+    running app read it once: it did not see what the launcher connected or disconnected, and its next save brought back a connection
+    the launcher had removed (with no key)."""
+    browser = env.service()                              # the running app
+    heard = []
+    browser.add_listener(heard.append)
+    launcher = env.service()                             # the launcher's Apps view, another process
+    launcher.connect("slack", {"access_token": GOOD})
+    assert browser.has("slack") and "slack" in heard     # seen at once, and the listeners (dashboards) are told
+    browser.check("slack")
+    launcher_again = env.service()
+    launcher_again.disconnect("slack")
+    with pytest.raises(ac.ConnectionsError) as gone:     # removed elsewhere: a check here does not bring it back
+        browser.check("slack")
+    assert gone.value.status == 404
+    assert "slack" not in json.loads(env.records.read_text())["apps"] and browser.has("slack") is False
+    assert not any(r["provider"] == "slack" and r.get("connected") for r in browser.rows())
+
+
 def test_check_again_uses_the_stored_key_and_reports_a_revoked_one(env, fake):
     svc = env.service()
     svc.connect("slack", {"access_token": GOOD})

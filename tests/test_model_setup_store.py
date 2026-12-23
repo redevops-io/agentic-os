@@ -65,6 +65,14 @@ class Server:
                     return None
                 if m == "empty":
                     return self._send(200, {"choices": [{"message": {"content": ""}}]})
+                if m == "own_temperature":         # Kimi K2.6: only its own temperature is accepted
+                    if "temperature" in json.loads(body):
+                        return self._send(400, {"error": {"message": "invalid temperature: only 1 is allowed for this model"}})
+                    return self._send(200, {"choices": [{"message": {"content": "ready"}, "finish_reason": "stop"}]})
+                if m == "bad_key_400":             # xAI: a refused key is a 400
+                    return self._send(400, {"error": "Incorrect API key provided: xa***. You can obtain an API key from the console."})
+                if m == "bad_request":
+                    return self._send(400, {"error": {"message": "max_tokens is too large"}})
                 return self._raw(200, b"<html>hello</html>")
 
             def _send(self, code, obj):
@@ -236,6 +244,29 @@ def test_test_failures_are_plain_words(egress, mode, words):
         a = egress.authorize(s.url, categories=["question"], model="m", key=KEY)
         t = egress.test(a.id)
         assert t["ok"] is False and words in t["words"] and KEY not in t["words"]
+    finally:
+        s.close()
+
+
+def test_a_model_that_takes_only_its_own_temperature_passes_the_test_as_sidekick_uses_it(egress):
+    s = Server(mode="own_temperature")
+    try:
+        a = egress.authorize(s.url, categories=["question"], model="kimi-k2.6", key=KEY)
+        t = egress.test(a.id)
+        assert t["ok"] is True, t
+        sent = [json.loads(p[2]) for p in s.posts]
+        assert len(sent) == 2 and "temperature" in sent[0] and "temperature" not in sent[1]      # asked once more, without one, and only once
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize("mode,words,tries", [("bad_key_400", "refused the key (HTTP 400)", 1), ("bad_request", "an error (HTTP 400)", 1)])
+def test_a_400_is_named_a_key_problem_only_when_the_server_says_so(egress, mode, words, tries):
+    s = Server(mode=mode)
+    try:
+        a = egress.authorize(s.url, categories=["question"], model="m", key=KEY)
+        t = egress.test(a.id)
+        assert t["ok"] is False and words in t["words"] and KEY not in t["words"] and len(s.posts) == tries, t
     finally:
         s.close()
 

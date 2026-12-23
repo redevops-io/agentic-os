@@ -213,13 +213,14 @@ TIME = re.compile(r"From this app, at \d\d:\d\d:\d\d(?: (?:UTC[+-]\d\d:\d\d|[A-Z
 
 
 def norm(reply):
-    """The reply with the time the app read its state replaced (the one thing that differs between two asks)."""
+    """The reply with the time the app read its state replaced (the one thing that differs between two asks): ``read_at``, the same time in words
+    (``read_at_words``, the label the sentence uses) and the time in the sentence."""
     return _strip_time(reply)
 
 
 def _strip_time(o):
     if isinstance(o, dict):
-        return {k: (0 if k == "read_at" else _strip_time(v)) for k, v in o.items()}
+        return {k: (0 if k in ("read_at", "read_at_words") else _strip_time(v)) for k, v in o.items()}
     if isinstance(o, list):
         return [_strip_time(v) for v in o]
     if isinstance(o, str):
@@ -445,7 +446,9 @@ def scenario_transport(w: World, model: Model):
     dead = Model()
     url = dead.url
     dead.close()
-    w.app.person("/api/model-egress", "POST", {"url": url, "categories": ["question", "knowledge"]})
+    # saved without the endpoint test: since 0.8.6 a save that fails the test is refused (422 test_failed) unless save_anyway
+    s, saved = w.app.person("/api/model-egress", "POST", {"url": url, "categories": ["question", "knowledge"], "save_anyway": True})
+    check("transport unreachable: the person saves the address that does not answer, without the test", s == 200, [s, saved])
     s, eg = w.app.person("/api/model-egress")
     for e in eg.get("endpoints", []):
         if e["url"] == model.url:
@@ -534,8 +537,13 @@ def scenario_help(w: World, model: Model):
         model.text = json.dumps({"topics": []})
         r = w.ask(q)
         text = str(r.get("text", ""))
-        check(f"help '{q[:30]}': nothing picked: the app says it did not guess and what it can answer", "Nothing was guessed" in text and "set up a model" in text
-              and "connect an app" in text and "From this app," not in text, text[:240])
+        # this world has a registered folder (World.start), so the reply says the documents were searched and points to the list of what it can answer
+        # (NOTHING_MATCHED, the list itself, is the reply where no folder is registered)
+        check(f"help '{q[:30]}': nothing picked: the app says it did not guess and what it can answer", "Nothing was guessed" in text
+              and "documents you registered" in text and 'Ask "what can I ask?"' in text and "From this app," not in text, text[:240])
+    # the sentence leads a help entry the model picked (with nothing picked the reply abstains with no sentence, by design: the question's words alone
+    # are too broad a test to add one, tests/test_sidekick_intent_routing.py), so the model picks one here
+    model.mode, model.text = "json", chooser()
     s, r = w.app.person("/api/sidekick", "POST", {"ctx": {"project": "main", "tz": "Asia/Kolkata", "tz_offset_minutes": 330}, "text": MODEL_QUESTIONS[1]})
     first = str((r or {}).get("text", "")).split("\n")[0]
     check("help: a question about what waits still gets the app's sentence first, at the person's own time (the zone the browser sent), not UTC",

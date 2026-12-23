@@ -310,6 +310,13 @@ def test_the_sentence_names_the_time_on_the_persons_own_clock():
         assert app_state.zone_of(bad).label == "local"
 
 
+def test_the_record_carries_the_sentences_own_time_label_for_the_note_under_it():
+    """Store build 4 audit NEW-2: the screen's note under the answer formatted read_at in UTC beside a sentence on the person's clock."""
+    zone = app_state.zone_of({"tz": "Asia/Kolkata"})
+    rec = app_state.payload(states()["ok0"], NOW, zone)
+    assert rec["read_at_words"] == "03:43:20 IST" and rec["sentence"].startswith(f"From this app, at {rec['read_at_words']}: ")
+
+
 def test_without_a_zone_from_the_browser_the_computers_own_clock_is_used_not_utc(monkeypatch):
     monkeypatch.setenv("TZ", "Asia/Tokyo")
     import time as _time

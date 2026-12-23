@@ -55,6 +55,12 @@ function judge(text) {
   return [...new Set(hits)];
 }
 const ownWords = (text) => own.filter((r) => r.test(text)).map((r) => 'wording:' + r.source);
+// The one feature whose own name says "sample": Automations > Workflows offers "Run with sample data", a run on the synthetic records (addresses under
+// reserved example domains) inside the person's OWN connected apps, and says so beside a template that cannot run yet (Projects UI v0.5.13, v0.5.14).
+// Only these phrases, only on the Automations screens, are left out before the wording is judged: "sample" anywhere else there, or on any other screen,
+// is still a finding.
+const FEATURE_PHRASES = [/"?run with sample data"?/gi, /\bthe sample records in (?:those apps|that app|them)\b/gi];
+const featureWordsOut = (label, text) => (/^Automations\b/.test(label) ? FEATURE_PHRASES.reduce((t, r) => t.replace(r, ' '), text) : text);
 
 // Findings in the pinned UI bundle that the backend cannot prevent (the UI is a separate repository; see docs/FUNCTIONAL_GATE.md). Each is {screen, hit}: the screen's label and the
 // hit the sweep reports there. They are REPORTED (result.knownUiFindings), never silently passed, and a new one fails the sweep. When the UI no longer shows one, the sweep says so.
@@ -70,6 +76,15 @@ const pageErrors = [];
 const flights = new WeakMap();                           // page -> the API requests it is still waiting for
 const apiPath = (url) => { try { return new URL(url).pathname.startsWith('/api/'); } catch { return false; } };
 ctx.on('response', (r) => { if (apiPath(r.url())) responses += 1; });
+// Sizes this installation measured: Settings > General > Retention lists what the app keeps here with its size on this disk, and a size can be any
+// number, the demo's ones included (run 51226859646: "391 bytes" against the demo's "391 indexed"). Every "bytes" count the app's own settings
+// routes report is recorded; on screen, a size is left out of the judged text only when it is exactly one of these counts written the way the UI
+// writes sizes (bytesWords in Projects UI). Any other number on that screen is still judged.
+const measured = new Set();
+const sizeWords = (n) => { if (n < 1000) return n + ' byte' + (n === 1 ? '' : 's'); const u = ['KB', 'MB', 'GB', 'TB']; let v = n / 1000, i = 0; while (v >= 1000 && i < u.length - 1) { v /= 1000; i += 1; } return (v >= 10 ? Math.round(v) : Math.round(v * 10) / 10) + ' ' + u[i]; };
+const countsOf = (o, out) => { if (Array.isArray(o)) o.forEach((x) => countsOf(x, out)); else if (o && typeof o === 'object') for (const [k, v] of Object.entries(o)) { if (k === 'bytes' && Number.isInteger(v) && v >= 0) out.add(sizeWords(v)); else countsOf(v, out); } };
+ctx.on('response', async (r) => { try { if (/\/api\/desktop\/settings(?:\/clear)?$/.test(new URL(r.url()).pathname) && r.ok()) countsOf(await r.json(), measured); } catch { } });
+const sizesOut = (text) => { let t = text; for (const w of measured) t = t.split(new RegExp('(?<![0-9.])' + esc(w) + '(?![a-z0-9])', 'gi')).join(' '); return t; };
 async function newPage() {
   const page = await ctx.newPage();
   const waiting = new Set(); flights.set(page, waiting);
@@ -107,6 +122,10 @@ async function settled(label, { page = p, loadingExpected = false, ignoreInFligh
 // what the person can see. With `exempt`, the cards that are EXACTLY a shipped guide, not connected, are hidden while the text is read, and then restored.
 async function visible(page, exempt = true) {
   return await page.evaluate((cards) => {
+    // what a person can unfold is read too (Connections > Apps folds the connect-only connectors since Projects UI v0.5.12): every closed <details>
+    // is opened while the text is read, and closed again after
+    const folded = [...document.querySelectorAll('details:not([open])')];
+    folded.forEach((d) => { d.open = true; });
     const flat = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
     const guide = new Map(cards.map((c) => [flat(c.name), flat(c.used_for)]));
     const lines = (e) => (e.innerText || '').split('\n').map(flat).filter(Boolean);
@@ -135,6 +154,7 @@ async function visible(page, exempt = true) {
     const chips = [...document.querySelectorAll('.chip,.badge,.demoflag,.pill,[class*="sample"],[class*="demo"]')].map((e) => (e.innerText || '').trim()).filter(Boolean);
     const text = document.body.innerText;
     shown.forEach((e, i) => { e.style.display = before[i]; e.removeAttribute('data-demoiso-exempt'); });
+    folded.forEach((d) => { d.open = false; });
     return { text, aria, chips, exempt: shown.length };
   }, exempt ? CATALOGUE : []);
 }
@@ -142,7 +162,8 @@ async function read(label, page = p, exempt = true) {
   const v = await visible(page, exempt);
   let all = v.text + '\n' + v.aria.join('\n');
   for (const q of typed) all = all.split(new RegExp(esc(q), 'ig')).join(' ');       // the person's own typed question is theirs, not the app's
-  return { label, chars: v.text.length, chips: [...new Set(v.chips)].slice(0, 20), sentinels: judge(all), wording: ownWords(all), exemptCards: v.exempt };
+  all = sizesOut(all);                                                                // a size this installation measured is its own (see `measured`)
+  return { label, chars: v.text.length, chips: [...new Set(v.chips)].slice(0, 20), sentinels: judge(all), wording: ownWords(featureWordsOut(label, all)), exemptCards: v.exempt };
 }
 async function collect(label, page = p) {
   if (process.env.DEMOISO_TRACE) console.error(new Date().toISOString().slice(11, 23) + ' ' + label);

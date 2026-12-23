@@ -426,6 +426,14 @@ def verify_upgraded(app: "dp.App", old: dict) -> None:
     status, again = app.agent(old["token"], "projects.list")
     check("upgrade: the agent's token still works", status == 200 and again.get("status") == "ok", [status, again])
     s, done = decide(app, ids["waiting"], "approve")
+    asked = s == 200 and done.get("waiting") is True and done.get("title") == w0["title"] and any(
+        c.get("label") == "Note" and str(c.get("value", "")).startswith("approve it again") for c in done.get("changes") or [])
+    if asked:
+        # An approval left waiting by a version before kernel 0.8.6 lacks the binding to target and attempt: the first yes is recorded,
+        # invalidated, and asked again (UPGRADING, 0.8.5 to 0.8.6). The card must wait again, say why, and change nothing until decided.
+        check("upgrade: the carried-over approval made before 0.8.6 is asked again, says why, and nothing is installed yet",
+              snapshot(app, ids)["apps"] == ["upgrade-approved"], done)
+        s, done = decide(app, ids["waiting"], "approve")
     check("upgrade: the carried-over approval can be decided in the candidate and runs", s == 200 and done.get("state") == "executed_verified", [s, done])
     s, twice = decide(app, ids["waiting"], "approve")
     check("upgrade: it cannot run twice", s == 409, [s, twice])

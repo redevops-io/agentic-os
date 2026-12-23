@@ -1207,6 +1207,24 @@ def test_the_mas_about_view_shows_the_store_identity_and_no_default_build_or_can
     ctx.close()
 
 
+def test_the_mas_about_view_shows_an_approved_text_under_a_plain_heading_and_keeps_the_tag_of_one_not_approved(browser, served):
+    """Store build 4 UI audit B4-02: the Store window's About showed LEGAL.* slot ids and "Approved text, signature verified" badges, and a
+    note about "the state of each legal slot ... clearance". As on the web About page, an approved text is plain legal text under its
+    heading; a text that is not approved keeps its tag, so a missing approval stays visible."""
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas", record_override=_all_states))
+    _wait(page, "() => document.title === 'rAIls Apps'")
+    page.click("#open-about")
+    page.wait_for_selector("#about-body .legal-text")
+    ok = page.locator(".legal-text[data-slot='LEGAL.COPYRIGHT_LINE']")
+    assert ok.locator("h3").inner_text() == "Copyright" and ok.locator(".slot-text").inner_text() == "Approved fixture text."
+    body = page.locator("#about-body").inner_text()
+    assert "LEGAL.COPYRIGHT_LINE" not in body and "signature verified" not in body.lower()
+    assert page.locator(".slot.unverified-draft .slot-tag").inner_text() == "Unverified draft, not an approved text"
+    assert page.locator("#about-private-note").inner_text() == "Licence, warranty and source-code information for this version."
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
 def test_the_mas_about_view_leaves_out_what_the_bundle_does_not_state(browser, served):
     """A Store identity that is missing (the command failed or gave empty values): no version, build or identifier row, and still
     none of the default build's values."""
@@ -1289,6 +1307,9 @@ def test_the_apps_screen_is_the_same_in_both_builds_the_suite_from_its_manifest_
         # the default build's Apply (Docker profiles) is on the same screen: the words do not contradict it (review of #1200, F-5)
         assert how.startswith("This app does not run ./suite.sh") and "does not start or stop" not in how
         assert "Apply, above, only starts or stops the checked domain suites' containers" in how
+    # the commands are folded under "Show the commands" (Store build 4 UI audit B4-04): there, and shown when opened
+    assert page.text_content("#suite-cmd") == "cd '/Users/example/agentic-os/deploy/apps'\n./suite.sh up\n./suite.sh status"
+    page.click("#suite-cmd-box summary")
     assert page.inner_text("#suite-cmd") == "cd '/Users/example/agentic-os/deploy/apps'\n./suite.sh up\n./suite.sh status"
     assert not [c for c in _calls(page) if c.startswith("linked_apps") or c in ("linked_app_open", "apply_selected_apps")]
     # check again: the same probe
@@ -1316,8 +1337,9 @@ def test_without_an_imported_suite_the_apps_screen_says_how_to_start_one(browser
     page.click("#open-apps")
     _wait(page, "() => document.getElementById('suite-how').textContent.length > 0")
     how = page.inner_text("#suite-how")
-    assert "No suite is imported yet" in how and "./suite.sh up" in how and "deploy/apps" in how
-    assert page.inner_text("#suite-cmd") == "cd deploy/apps\n./suite.sh up\n./suite.sh status"
+    # said in words (Store build 4 UI audit B4-04): what the suite is, that it runs with Docker, where its guide is; the commands are folded
+    assert "No suite is imported yet" in how and "Docker" in how and "deploy/apps" in how and "github.com/redevops-io/agentic-os" in how
+    assert page.text_content("#suite-cmd") == "cd deploy/apps\n./suite.sh up\n./suite.sh status"
     assert page.evaluate("document.getElementById('suite-env').hidden") is True, "no model.env copy: no Forget control"
     assert _viol(page) == [] and problems == []
     ctx.close()

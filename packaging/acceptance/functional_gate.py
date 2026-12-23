@@ -958,7 +958,11 @@ def robustness(binary: str, root: str, pack: str, cases, timeout_s: float):
         sc.start()
         folder = stage(pack, home, probe)
         register(sc, folder)
-        sc.http("POST", "/api/model-egress", {"url": ep.url, "categories": ["question", "knowledge"], "model": "gate-model"})
+        # the endpoint misbehaves on purpose, so its save test fails: keep it as a person does with "save anyway" (422 test_failed otherwise,
+        # and no question would reach it). A save that is refused anyway fails here, not as a dozen unexplained misbehaving-model checks.
+        s, saved = sc.http("POST", "/api/model-egress", {"url": ep.url, "categories": ["question", "knowledge"], "model": "gate-model", "save_anyway": True})
+        check("RB the misbehaving model is saved with save anyway (its failing test shown, kept by the person's choice)",
+              s == 200 and (saved.get("check") is None or saved["check"].get("ok") is False) and saved.get("authorization"), [s, str(saved)[:300]])
         before_entries = sc.http("GET", "/api/context/entries")[1]
         for name, fn in scripts.items():
             ep.reply = fn
@@ -988,7 +992,8 @@ def robustness(binary: str, root: str, pack: str, cases, timeout_s: float):
         dead.bind(("127.0.0.1", 0))
         port = dead.getsockname()[1]
         dead.close()
-        sc.http("POST", "/api/model-egress", {"url": f"http://127.0.0.1:{port}", "categories": ["question", "knowledge"]})
+        s, saved = sc.http("POST", "/api/model-egress", {"url": f"http://127.0.0.1:{port}", "categories": ["question", "knowledge"], "save_anyway": True})
+        check("RB an address that cannot be reached is saved only with save anyway", s == 200 and saved.get("authorization"), [s, str(saved)[:300]])
         r = ask(sc, probe["question"])
         check("RB an address that cannot be reached: the answer says so and is still the quoted passages", r.get("extractive") is True and re.search(r"could not be reached|did not answer", r.get("text", "")), r.get("text", "")[-120:])
         check("RB nothing in the person's context changed while the model misbehaved", sc.http("GET", "/api/context/entries")[1] == before_entries, "")
