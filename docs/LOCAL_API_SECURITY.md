@@ -222,13 +222,15 @@ So on Linux the launcher (`opener.rs` `url_opener_command`, `main.rs::open_addre
    the launcher's own output can be a log (the user journal for a desktop launch);
 5. waits up to 5 s for the opener's exit status (every platform, 4.3 included). The window says "opened in your browser" only
    when the opener reported success. If it failed, or gave no answer, the window says so and shows a one-time sign-in link
-   (another fresh code, the same URL form) to paste into a browser. The link is taken off the screen when it expires (60 s).
+   (another fresh code, the same URL form) to paste into a browser. After any start the window also offers "Get a one-time
+   sign-in link" (`open_ui` with `linkOnly`: mints a code, opens nothing), because a browser can fail to show a page the opener
+   handed over. The link is taken off the screen when it expires (60 s) and when the service is stopped.
 
 | Property | Linux, loopback URL |
 |---|---|
 | The code reaches a server or a log | No. It is in the fragment, which a browser never sends; the opener's output is discarded; the launcher writes no log. |
 | The code in a process argument list | Yes, briefly: in `snapctl` / `xdg-open` / `gio` until they exit, and in the browser's argv when the browser was not running. Another OS user who reads `/proc/<pid>/cmdline` in that moment and uses the code BEFORE the browser does gets one session; the person's own browser then shows the sign-in page and the window offers a new link. The code works once and only for 60 s, so the argv copy is dead once the browser has used it. Accepted by the owner for Linux (release 0.1.12 qualification); hardening option: `hidepid=2` on `/proc`, or a same-user check of the loopback peer (not done). |
-| The code on disk | No file is written. |
+| The code on disk | No file is written by the launcher. The browser's own command line can be recorded by the system: observed on Ubuntu 24.04, the system bus logs it when Firefox activates a system service, and journald attaches it (`_CMDLINE`) to any line the browser logs. Those copies are of a code that was used at once (a replay answered 401); the user journal is readable by the user, the system journal by administrators. |
 | Browser history, session restore | As 4.3.1: the landing URL can stay in history, but the page removes the fragment at once (`history.replaceState`) and the code is dead after one use or 60 s. |
 | Another app of the same user | Can see the D-Bus call or the argv: same-user malware stays out of scope (section 2). |
 | Lifetime and use | Unchanged: single use, 60 s, at most 8 outstanding codes, a new code per click (and one more for a shown link). |

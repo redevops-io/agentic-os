@@ -35,7 +35,9 @@
 
         <pre id="out" role="status" aria-live="polite" aria-label="Result">Click “Check this device” to begin.</pre>
 
-        <!-- Shown only when the browser did not confirm that it opened the app: a one-time sign-in link to open by hand. -->
+        <!-- After a start: a fresh one-time sign-in link on request (the browser may fail to show what it was handed). -->
+        <button id="signin-link-get" type="button" class="link" hidden>Didn't see the app? Get a one-time sign-in link</button>
+        <!-- Shown when the browser did not confirm that it opened the app, or on request: a one-time sign-in link to open by hand. -->
         <div class="signin-link" id="signin-link" hidden>
           <label for="signin-link-url">One-time sign-in link. Paste it into your browser's address bar. It works once, within 60 seconds; for a new one, press “Start &amp; open” again.</label>
           <div class="signin-link-row">

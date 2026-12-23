@@ -43,7 +43,7 @@ Both architectures are now built by `.github/workflows/snap-railsapps.yml`, and 
 * `bin/agentic-apps-snap` (from `snap/local/agentic-apps-snap`): sets `AGENTIC_OS_HOME` and `REDEVOPS_SECRET_DIR` to directories
   under `$SNAP_USER_COMMON` and runs the launcher. No permission is requested by it.
 * `snap/gui/` desktop file and icon (the icon is the existing neutral temporary artwork).
-* stage packages: `libwebkit2gtk-4.1-0`, `libayatana-appindicator3-1`, `xdg-utils`; GTK comes from the `gnome` extension
+* stage packages: `libwebkit2gtk-4.1-0`, `libayatana-appindicator3-1`; GTK comes from the `gnome` extension (`xdg-utils` is no longer staged: its `xdg-open` shadowed the base's snap-aware one, SNAP-B1)
   (content snap `gnome-46-2404`).
 
 ## 2. Confinement and interfaces
@@ -87,10 +87,11 @@ native default. Inside a strict snap there is no `docker` binary and no docker s
 
 ### Other store-relevant behaviours of this app
 
-* Opening the UI: the launcher writes a private redirect page (0600, in a 0700 directory) under the app cache directory and hands
-  its **path** to `xdg-open`. In a snap, `xdg-open` goes through the desktop portal; whether the user's default browser (itself
-  possibly a snap) can open a file from `$SNAP_USER_DATA` depends on the portal's document handling. Section 6 records what the test
-  VM showed.
+* Opening the UI (SNAP-B1, `docs/LOCAL_API_SECURITY.md` 4.3.2): the launcher hands the loopback URL with the one-time code to
+  `/usr/bin/snapctl user-open`; snapd's user session agent opens it with the host's default browser. Until 0.1.12 it handed
+  `xdg-open` the path of a redirect page under `$SNAP_USER_COMMON/.cache`, which the Firefox snap may not read ("Access to the file
+  was denied"), and without a desktop portal the staged `xdg-open` aborted. The window now says "opened in your browser" only when
+  the opener reported success; otherwise it shows a one-time sign-in link to paste.
 * The sidecar is a PyInstaller one-file executable: on every start it unpacks about 80 MB into `TMPDIR` (inside a snap, the
   snap-private `/tmp`) and removes it on a clean exit. A force-kill of the bootloader leaks that directory until the private `/tmp`
   is cleared (same as on the `.deb`). The unpacked libraries are executed from `/tmp`, which strict confinement allows.

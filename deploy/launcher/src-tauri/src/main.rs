@@ -234,8 +234,10 @@ async fn stop_native(server: State<'_, Server>) -> Result<String, String> {
 /// The answer (JSON) says what the OS opener reported, never more: `{"opened":"confirmed"}` when it reported success;
 /// otherwise `"started"` (it gave no answer) or `"failed"` with a `detail`, and a `link`: the address with ANOTHER fresh
 /// one-time code, for the person to open by hand (empty when none could be made). The window shows that link; nothing logs it.
+/// With `link_only`, nothing is opened: the answer is `{"opened":"link","link":...}`, a fresh link for the window's "Get a
+/// one-time sign-in link" (always offered after a start, because a browser can fail to show a page the opener handed over).
 #[tauri::command]
-async fn open_ui(app: tauri::AppHandle, server: State<'_, Server>) -> Result<String, String> {
+async fn open_ui(app: tauri::AppHandle, server: State<'_, Server>, link_only: Option<bool>) -> Result<String, String> {
     let (port, base_path, secret) = {
         let mut guard = server.lock();
         let alive = guard.as_mut().map(|r| r.child.is_running()).unwrap_or(false);
@@ -260,6 +262,10 @@ async fn open_ui(app: tauri::AppHandle, server: State<'_, Server>) -> Result<Str
         }
         Err(e) => return Err(format!("Could not get a launch code: {e}. Try again, or Stop and Start.")),
     };
+    if link_only == Some(true) {
+        let link = capability::launch_url(port, &base_path, &code);
+        return Ok(serde_json::json!({ "opened": "link", "detail": "", "link": link }).to_string());
+    }
     // Mac App Store flavour: the browser cannot read a file in the app's container; LaunchServices gets the URL.
     #[cfg(feature = "mas")]
     return open_with_launch_services(&app, capability::launch_url(port, &base_path, &code), true)

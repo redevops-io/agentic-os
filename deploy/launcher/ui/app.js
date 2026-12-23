@@ -32,6 +32,8 @@
     if (!link) return false;
     $("signin-link-url").value = link;
     $("signin-link").hidden = false;
+    // the window is short (640 px): bring the link into view under the status text
+    try { $("signin-link").scrollIntoView({ block: "nearest" }); } catch (e) { /* not essential */ }
     // the code is dead after its lifetime: take it off the screen then
     linkTimer = setTimeout(() => {
       $("signin-link-url").value = "";
@@ -45,6 +47,12 @@
     try { await navigator.clipboard.writeText(v); $("signin-link-msg").textContent = "Copied. Paste it into your browser's address bar."; }
     catch (e) { $("signin-link-url").select(); $("signin-link-msg").textContent = "Could not copy: the link is selected, copy it with the keyboard."; }
   };
+  $("signin-link-get").onclick = async () => {
+    try {
+      const r = openAnswer(await invoke("open_ui", { linkOnly: true }));
+      if (!showLink(r.link)) say("No sign-in link could be made. Press “Start & open” to try again.");
+    } catch (e) { hideLink(); say("Could not get a sign-in link:\n" + e); }
+  };
   const openAnswer = (raw) => {
     try { const r = JSON.parse(raw); if (r && typeof r.opened === "string") return r; } catch (e) { /* below */ }
     return { opened: "failed", detail: "the launcher gave an unexpected answer", link: "" };
@@ -54,6 +62,7 @@
     say("Starting the control plane…");
     let url;
     try { url = await invoke("start_native"); } catch (e) { say("Error:\n" + e); return; }
+    $("signin-link-get").hidden = false;
     say("Running at " + url + ". Opening your browser…");
     let r;
     try { r = openAnswer(await invoke("open_ui")); } catch (e) { say("Running at " + url + ", but the app was not opened.\nError:\n" + e); return; }
@@ -67,7 +76,7 @@
       say("Running at " + url + ", but your browser could not be opened: " + (r.detail || "no reason given") + "." + next + note);
     }
   };
-  $("stop").onclick = run("stop_native");
+  $("stop").onclick = async () => { hideLink(); $("signin-link-get").hidden = true; await run("stop_native")(); };
 
   // Advanced Docker controls appear only when Docker is actually present.
   $("docker-up").onclick = run("advanced_docker_up");

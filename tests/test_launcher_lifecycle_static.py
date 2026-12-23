@@ -150,6 +150,11 @@ def test_snap_b1_the_window_says_opened_only_when_the_opener_confirmed():
     main = _src("main.rs")
     answer = main.split("fn open_answer(")[1].split("\n}\n")[0]
     assert 'if matches!(opened, opener::Opened::Confirmed) { "" } else { link }' in answer
+    # a fresh link on request mints a code and opens nothing (no opener between the check and the answer)
+    ui = main.split("async fn open_ui")[1].split("\n}\n")[0]
+    link_only = ui.split("if link_only == Some(true) {")[1].split("}")[0]
+    assert "capability::launch_url(port, &base_path, &code)" in link_only and "open_" not in link_only.replace('"opened"', "")
+    assert ui.index("capability::fresh_launch_code") < ui.index("if link_only == Some(true)")
 
 
 def test_snap_b1_the_snap_stages_no_xdg_open_of_its_own():

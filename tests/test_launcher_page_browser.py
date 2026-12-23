@@ -141,7 +141,8 @@ STUB = """
     switch (name) {
       case "device_report": return Promise.resolve("device report: ok");
       case "start_native": return Promise.resolve("http://127.0.0.1:55555/");
-      case "open_ui": return Promise.resolve(fixture.openUi || JSON.stringify({opened: "confirmed", detail: "", link: ""}));
+      case "open_ui": return Promise.resolve(args && args.linkOnly ? JSON.stringify({opened: "link", detail: "", link: "http://127.0.0.1:55555/#lc=" + "B".repeat(43)})
+                                             : fixture.openUi || JSON.stringify({opened: "confirmed", detail: "", link: ""}));
       case "stop_native": return Promise.resolve("Stopped.");
       case "legacy_service_warning": return Promise.resolve(null);
       case "flavour": return Promise.resolve(fixture.flavour || "default");
@@ -484,11 +485,21 @@ def test_snap_b1_start_and_open_never_claims_an_open_the_opener_did_not_report(b
     ctx.close()
 
 
-def test_snap_b1_a_confirmed_open_shows_no_link(browser, served):
+def test_snap_b1_a_confirmed_open_shows_no_link_but_offers_one(browser, served):
     ctx, page, problems, _ = _open(browser, served, _stub())
+    assert page.locator("#signin-link-get").is_hidden()                     # nothing runs yet: nothing to sign in to
     page.click("#start")
     _wait(page, "(t) => document.getElementById('out').textContent.includes(t)", "opened in your browser.")
     assert page.locator("#signin-link").is_hidden() and page.locator("#signin-link-url").input_value() == ""
+    # the fallback is always offered after a start: a browser can fail to show a page the opener handed over
+    page.evaluate("window.__calls.length = 0")
+    page.click("#signin-link-get")
+    _wait(page, "() => document.getElementById('signin-link-url').value.startsWith('http://127.0.0.1:55555/#lc=')")
+    assert _calls(page) == ["open_ui"] and page.evaluate("window.__calls[0].args") == {"linkOnly": True}
+    assert page.locator("#signin-link").is_visible()
+    page.click("#stop")                                                      # stopped: the link and the offer go away
+    _wait(page, "() => document.getElementById('signin-link').hidden && document.getElementById('signin-link-get').hidden")
+    assert page.locator("#signin-link-url").input_value() == ""
     assert _viol(page) == [] and problems == []
     ctx.close()
 
