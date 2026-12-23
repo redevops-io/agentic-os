@@ -117,11 +117,19 @@ async fn start_native(app: tauri::AppHandle, server: State<'_, Server>) -> Resul
     if let Some(url) = already {
         // OUR authenticated child. If it started without the credential store's key (a locked keyring, a cancelled Keychain
         // prompt), this Start reads the key again and hands it over: unlocking and pressing Start & open is enough, no restart.
+        // The read runs on its own task, so the window is opened at once and never waits for a keychain prompt.
         if app.state::<KeylessStart>().0.load(std::sync::atomic::Ordering::SeqCst) {
-            let key = credentials_master_key_async(&app).await;
-            if let Some(running) = server.lock().as_mut() {
-                hand_key_to_keyless(&app, running, &key);
-            }
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let key = credentials_master_key_async(&app).await;
+                if key.is_ok() {
+                    let server = app.state::<Server>();
+                    let mut guard = server.lock();
+                    if let Some(running) = guard.as_mut() {
+                        hand_key_to_keyless(&app, running, &key);
+                    }
+                }
+            });
         }
         return Ok(url);
     }

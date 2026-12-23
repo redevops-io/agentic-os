@@ -114,20 +114,24 @@ UNAVAILABLE = ("This app's credential store is not open, so a key cannot be kept
 #: key again when Start & open is pressed in its window while the app runs (or its Model view acts), and hands it to the running app, so the
 #: way back needs no restart: the computer's secret store has to answer that time. Shown after :data:`UNAVAILABLE`.
 UNAVAILABLE_REMEDY = {
-    "darwin": ("To keep a key: press Start & open in the app's window again. When macOS asks whether the app may use its key in your keychain, "
-               "enter your password and choose Always Allow (Deny or Cancel leaves the store closed). If nothing asks, your login keychain may "
-               "be locked: unlock it in Keychain Access, then press Start & open again."),
+    "darwin": ("To keep a key: press Start & open in the app's window again. If macOS asks whether the app may use its key in your keychain, "
+               "enter your password and choose Always Allow (Deny or Cancel leaves the store closed). If this stays, quit the app and open it "
+               "again."),
     "win32": ("To keep a key: press Start & open in the app's window again. If this stays, Windows Credential Manager did not give the app its "
               "key: quit the app and open it again."),
     "linux": ("If your desktop's keyring is locked (or its unlock prompt was cancelled), unlock it, then press Start & open in the app's window "
-              "again: the running app then gets its key, with no restart. If this stays, the keyring (or, without one, the app's key file) "
-              "did not give the app its key: quit the app and open it again."),
+              "again: the running app then gets its key, with no restart. If this stays, quit the app and open it again."),
+    # the strict snap keeps the key in a file in its own folder (KEY_FILE_SNAP_WORDS): no keyring to unlock
+    "snap": ("To keep a key: press Start & open in the app's window again. If this stays, the app's key file could not be read: the app's "
+             "window says why when you open its Model view."),
 }
 
 
 def unavailable_remedy(platform: Optional[str] = None) -> str:
     """:data:`UNAVAILABLE_REMEDY` for ``platform`` (``sys.platform`` by default); "" for a platform without a desktop build."""
     p = sys.platform if platform is None else platform
+    if p.startswith("linux") and platform is None and snap_confined():
+        return UNAVAILABLE_REMEDY["snap"]
     return UNAVAILABLE_REMEDY.get("win32" if p.startswith("win") else "linux" if p.startswith("linux") else p, "")
 
 
@@ -238,6 +242,13 @@ class DesktopCredentials:
         self._kind = ""
         self._mismatch = False
         self._words = ""                                     # why the store stays closed, when it is not the plain mismatch
+        self.launcher = False                                # a desktop launcher hands this process its key (expect_launcher)
+
+    def expect_launcher(self) -> None:
+        """This process was started by a desktop launcher that hands it the store's key (``serve --credentials-key-on-stdin``, or its
+        ``model`` command): a closed store is then the launcher's key that did not arrive, and the screens say what to do about it. A
+        server or a container (which may be a packaged build too) never calls this."""
+        self.launcher = True
 
     @property
     def available(self) -> bool:

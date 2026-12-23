@@ -75,9 +75,11 @@ def srv():
 
 def egress(tmp_path, *, packaged: bool, store_open: bool = False, env=None):
     creds = dc.DesktopCredentials(root=str(tmp_path / "credentials"))
+    if packaged:
+        creds.expect_launcher()                                   # an installed app: its launcher hands over the key
     if store_open:
         assert creds.open(bytes(range(1, 33)), "macos-keychain")
-    environ = {**({"AGENTIC_OS_PACKAGED": "1"} if packaged else {}), **(env or {})}
+    environ = {"AGENTIC_OS_PACKAGED": "1", **(env or {})}         # a server image is a packaged build too: that alone is not a desktop
     return ModelEgress(tmp_path / "egress", environ=environ, credentials=creds, in_boundary=lambda u: True)
 
 
@@ -182,11 +184,48 @@ def test_settings_security_says_the_store_is_closed_and_what_to_do_in_every_inst
     monkeypatch.setattr(sys, "platform", "darwin")
     from agentic_os.projects import local_settings
     monkeypatch.setattr(local_settings, "_process_sandboxed", lambda: False)
-    w = DesktopWorld(tmp_path, monkeypatch, env={"AGENTIC_OS_PACKAGED": "1", "AGENTIC_OS_PROFILE": "development"})
+    monkeypatch.setattr(dc.CREDENTIALS, "launcher", True)                 # started by the launcher, and no key arrived
+    w = DesktopWorld(tmp_path, monkeypatch)
     rows = {r["label"]: r for r in w.get("/api/desktop/settings").json()["security"]["rows"]}
     row = rows["Keys and passwords"]
     assert row["value"] == "Not available" and dc.unavailable_remedy("darwin") in row["detail"]
     assert row["detail"].endswith("Nothing you entered before is lost.")
+    # a key that arrived and was refused (another key): its own words, never "did not arrive" or "press Start & open"
+    monkeypatch.setattr(dc.CREDENTIALS, "_mismatch", True)
+    monkeypatch.setattr(dc.CREDENTIALS, "_words", dc.KEY_MISMATCH)
+    row = {r["label"]: r for r in w.get("/api/desktop/settings").json()["security"]["rows"]}["Keys and passwords"]
+    assert dc.KEY_MISMATCH in row["detail"] and "did not arrive" not in row["detail"] and "Start & open" not in row["detail"]
+
+
+def test_a_server_image_is_not_a_desktop(tmp_path, monkeypatch, srv):
+    """AGENTIC_OS_PACKAGED=1 is set in the server images too: without a launcher handing over a key, no desktop words and no refusal."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    e = egress(tmp_path, packaged=False)
+    cs = e.credentials_state()
+    assert "remedy" not in cs and cs["env_keys"] is True and "Start & open" not in cs["env_words"]
+    assert e.authorize(srv.url, categories=["question"], model="m", key_env="LATER_KEY").key_env == "LATER_KEY"
+
+
+def test_the_strict_snap_gets_no_keyring_advice(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(dc, "snap_confined", lambda: True)
+    assert dc.unavailable_remedy() == dc.UNAVAILABLE_REMEDY["snap"] and "keyring" not in dc.unavailable_remedy()
+
+
+def test_the_launchers_model_view_is_pointed_at_its_own_key_field_never_a_variable(tmp_path, monkeypatch, srv):
+    """The launcher's Model view has an API key field and no variable name field: its 401 words never ask for a variable."""
+    from agentic_os import desktop_model_cli as cli
+    monkeypatch.setattr(sys, "platform", "linux")
+    creds = dc.DesktopCredentials(root=str(tmp_path / "credentials"))
+    eg = ModelEgress(tmp_path / "egress", environ={}, credentials=creds, in_boundary=lambda u: True)
+    out = cli.handle({"op": "models", "url": srv.url}, egress=eg, credentials=creds)
+    assert out["ok"] is False and "environment variable" not in out["words"] and "cannot keep a key right now" in out["words"]
+    creds2 = dc.DesktopCredentials(root=str(tmp_path / "c2"))
+    eg2 = ModelEgress(tmp_path / "egress2", environ={}, credentials=creds2, in_boundary=lambda u: True)
+    import base64
+    out = cli.handle({"op": "models", "url": srv.url, "credentials_key": base64.urlsafe_b64encode(bytes(range(1, 33))).rstrip(b"=").decode()},
+                     egress=eg2, credentials=creds2)
+    assert out["words"] == "The server asks for a key (HTTP 401). Enter its key in the API key field, then try again."
 
 
 def test_a_key_handed_over_after_a_keyless_start_opens_the_store_without_a_restart(tmp_path, monkeypatch, srv):
@@ -201,7 +240,8 @@ def test_a_key_handed_over_after_a_keyless_start_opens_the_store_without_a_resta
     first = egress(tmp_path, packaged=True, store_open=True)                  # an earlier run kept a key
     a = first.authorize(srv.url, categories=["question"], model="m", key=KEY)
     creds = dc.DesktopCredentials(root=str(tmp_path / "credentials"))         # this run: started keyless
-    running = ModelEgress(tmp_path / "egress", environ={"AGENTIC_OS_PACKAGED": "1"}, credentials=creds, in_boundary=lambda u: True)
+    creds.expect_launcher()
+    running = ModelEgress(tmp_path / "egress", environ={}, credentials=creds, in_boundary=lambda u: True)
     assert running.credentials_state()["available"] is False and running.test(a.id)["ok"] is False
     line = _json.dumps({"credentials_key": base64.urlsafe_b64encode(store_key).rstrip(b"=").decode(),
                         "credentials_store": "secret-service"}).encode() + b"\n"

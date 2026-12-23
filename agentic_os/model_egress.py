@@ -202,6 +202,8 @@ class ModelEgress:
         self._clock, self._in_boundary = clock, in_boundary
         self._environ = environ
         self._credentials = credentials
+        #: whether the screen this answers can name an environment variable (the web Models page); the launcher's Model view cannot
+        self.env_field = True
 
     @property
     def credentials(self):
@@ -242,9 +244,9 @@ class ModelEgress:
         return os.environ if self._environ is None else self._environ          # type: ignore[return-value]
 
     def _packaged(self) -> bool:
-        """An installed desktop build (the frozen sidecar marks itself: agentic_os/desktop_profile.py), whose launcher starts it with an
-        allowlisted environment (deploy/launcher/src-tauri/src/sidecar_env.rs)."""
-        return (self._env().get("AGENTIC_OS_PACKAGED") or "").strip() == "1"
+        """An installed desktop app: a launcher hands this process the store's key (DesktopCredentials.expect_launcher) and starts it with an
+        allowlisted environment (deploy/launcher/src-tauri/src/sidecar_env.rs). Not a server image, which is a packaged build too."""
+        return bool(getattr(self.credentials, "launcher", False))
 
     def env_keys_reach(self) -> bool:
         """Whether naming an environment variable is a way a key can reach this app. Not in an installed macOS build: an app opened from Finder,
@@ -270,7 +272,7 @@ class ModelEgress:
         name = str(key_env or "")
         if name and _KEY_ENV.match(name) and not self._env().get(name):
             return f"No key was sent: the variable {name} is not set for this app. {cs['env_words']}"
-        if cs["env_keys"]:
+        if cs["env_keys"] and self.env_field:
             return f"Name the environment variable that holds its key (the name, not the key). {cs['env_words']}"
         return ("This app cannot keep a key right now, so a server that needs one cannot be used yet. "
                 + (cs.get("remedy") or cs.get("words") or "")).strip()
