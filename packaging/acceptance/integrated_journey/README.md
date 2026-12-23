@@ -225,10 +225,11 @@ in `OS_STORE_CHECK_TEXT` in [`journey.py`](journey.py):
 - 7.x: a start over SSH with no session bus;
 - 8.x: the strict snap's key file. The snap declares no `password-manager-service` plug (by design, `snap/snapcraft.yaml`), so it
   cannot reach a keyring even when one runs, and its supported store is the key file under `SNAP_USER_DATA`. 8.3 checks that store as
-  shipped, with a Secret Service running and unlocked: the confinement denies the keyring call; the key file and records are the
-  user's (files 0600, folders 0700); saved keys survive an app restart and a snap refresh; removing a key in the app deletes its
-  record, and removing the last one leaves the store set up; and the screens (Settings > Security and the Models form) say, in the
-  text they show, that anyone who can read your files can read these keys;
+  shipped, with a Secret Service running and unlocked: the keyring call is denied and no keyring item is made; the key file, marker
+  and records are the user's (files 0600, their folders 0700); saved keys survive an app restart and a snap refresh; removing a key
+  in the app deletes its record, and removing the last one leaves the store set up; and the screens, in the text they show, say the
+  key is in a file that anyone who can read your files can read: Settings > Security names no other key store, and the Model view
+  says the snap is not allowed to use the desktop's keyring (never that the computer has none);
 - 9.x: key-file crash recovery;
 - 10.1: a key mismatch, with and without saved records.
 

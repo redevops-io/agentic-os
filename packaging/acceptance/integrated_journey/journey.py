@@ -927,12 +927,17 @@ class Journey:
         "8.1": "Strict snap with no password-manager connection: a key file in SNAP_USER_DATA (0600), the marker says key-file, the key reads back",
         "8.2": "Strict snap: after snap refresh the key reads back",
         "8.3": "Strict snap, its supported store: it declares no password-manager-service plug (by design, snap/snapcraft.yaml), so even with "
-               "a Secret Service running and unlocked the confinement denies the keyring call, no keyring item is made and the key is in its key "
-               "file. Storage: the key file and the records are the user's, files 0600 and folders 0700, under SNAP_USER_DATA. Saved keys read "
-               "back after an app restart and after a snap refresh. Removing a key in the app deletes its record; removing the last one leaves "
-               "the key file, marker and key-check as they were, and a new key saves under the same key file. Disclosure, as shown on screen: "
-               "Settings > Security (Keys and passwords) and the Models form say the key is in a file that anyone who can read your files can "
-               "read, and name no other key store",
+               "a Secret Service running and unlocked the keyring call is denied (an AppArmor DBus DENIED line for org.freedesktop.secrets in "
+               "the journal), no keyring item with the app's attributes is made, and the key is in the key file. Storage, in the current "
+               "revision's SNAP_USER_DATA: .local/share/<app id>/credentials-key (32 bytes) and credentials-key.where (key-file), and "
+               ".local/state/<sidecar id>/credentials/ (key-check and one .enc per saved key); those files 0600, the key file's folder and "
+               "the credentials folder and its subfolders 0700, all the user's. Saved keys read back after an app restart and after a snap "
+               "refresh (look in the new revision's folder). Removing a key in the Model view deletes exactly its .enc; removing the last one "
+               "leaves the key file, marker and key-check as they were, and a new key saves under the same key file. Disclosure, as shown on "
+               "screen: Settings > Security (Keys and passwords) says the key is in a file that only your user account can read and that "
+               "anyone who can read your files can read these keys, naming no Keychain, Credential Manager or Secret Service as holding it; "
+               "the Model view (Models form) says this snap is not allowed to use your desktop's keyring and that anyone who can read your "
+               "files can read these keys, and never that the computer has no keyring service",
         "9.1": "Linux, empty key file and no saved keys: it is replaced by a 32-byte key and the start works",
         "9.2": "Linux, saved keys and a truncated key file: the words say it is empty and saved keys exist; nothing is changed",
         "10.1": "Any OS, the OS item replaced by another key, with and without saved records: the mismatch words, a Save with a key refused, the key-check "
