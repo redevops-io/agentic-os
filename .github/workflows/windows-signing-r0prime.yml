@@ -25,8 +25,8 @@ permissions:
 
 env:
   # Set at FREEZE, together with packaging/signing/freeze.json (checklist: SIGNING-PROCEDURE-R0PRIME.md). Placeholders in the repository: check_freeze.py refuses a run that has any.
-  BUILD_COMMIT: 31de4badb13eecf57730bef91b8f2d78ed4d4d67
-  TREE_PREFIX: 4207a2f3
+  BUILD_COMMIT: 2febb5eb6e4a0a43382ca2a3c1b0841255bd21cc
+  TREE_PREFIX: bc3f70fa
   PRODUCT_SLUG: "Agentic Apps R0-prime_0.1.12"
   PRODUCT_VERSION: "0.1.12"
 
