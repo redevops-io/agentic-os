@@ -67,8 +67,11 @@ registered with 0 files and called healthy. Now (`agentic_os/folder_access.py`):
 * **At confirm**, after the policy, the sidecar lists the folder and reads one byte of a file in it (up to three files are tried), as its own
   process. A folder it cannot read is refused with `not_readable` (403) before anything is scanned. The body carries `remedy`, a list of
   `{"kind": "choose_folder"}` (the app window's Folders view), `{"kind": "command", "command": "snap connect <snap>:removable-media"}` or
-  `{"kind": "permissions"}` (the operating system's own), and the message says the same in words. In the Mac App Store build the codes
-  `not_granted` / `grant_unreadable` keep their wording.
+  `{"kind": "open_settings", "url": "x-apple.systempreferences:…Privacy_FilesAndFolders"}` or `{"kind": "permissions"}` (the operating
+  system's own), and the message says the same in words, for the platform: on macOS (the DMG) a refusal by its privacy protection
+  (TCC, `EPERM`; release finding DMG-i1) names System Settings › Privacy & Security › Files and Folders, or Full Disk Access, and a file
+  permission refusal (`EACCES`) the folder's permissions; on Windows, the folder's Properties › Security. In the Mac App Store build the
+  codes `not_granted` / `grant_unreadable` keep their wording.
 * **At the scan**, a folder or file inside that the process is refused is counted (`stats.unreadable`) and the source is `degraded`; a root it
   cannot list is `error`. Never `healthy`.
 * **At every read** (the listing, the overview, Sidekick, the gateway, connected agents), each registered folder is verified again. One the

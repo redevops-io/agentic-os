@@ -10,13 +10,18 @@ What the remedy is depends on the build:
   (XDG Desktop Portal), is readable; a removable drive (``/media``, ``/run/media``, ``/mnt``) is readable once the person allowed the
   optional ``removable-media`` interface (``snap connect <snap>:removable-media``); nothing else of the home folder is;
 * the Mac App Store build: see ``desktop_sources._sandbox_refusals`` (the launcher's Folders view);
-* every other build runs with the user account's permissions: the operating system's file permissions decide.
+* every other build runs with the user account's permissions: the operating system's file permissions decide, and on macOS also its
+  privacy protection (TCC: Desktop, Documents, Downloads, removable and network volumes, other apps' data), which refuses with EPERM
+  where file permissions refuse with EACCES; the words name System Settings › Privacy & Security for it, and the folder's Security
+  tab on Windows.
 """
 from __future__ import annotations
 
+import errno
 import os
 import re
 import stat
+import sys
 from typing import Dict, Mapping, Optional
 
 #: How many entries of the folder are looked at for a file to read (the proof needs one).
@@ -30,16 +35,27 @@ _REMOVABLE = re.compile(r"^/(media|run/media|mnt)(/|$)")
 _PORTAL_DOC = re.compile(r"^/run/user/\d+/doc/[^/]+(/|$)")
 
 
-def verify(path: str) -> Optional[str]:
+#: macOS privacy protection (TCC) refuses with EPERM ("Operation not permitted"); file permissions refuse with EACCES.
+PRIVACY = "privacy"
+
+
+def _refused(e: OSError, platform: str) -> str:
+    return PRIVACY if platform == "darwin" and e.errno == errno.EPERM else "denied"
+
+
+def verify(path: str, platform: Optional[str] = None) -> Optional[str]:
     """None when this process can list ``path`` and read a file in it (or the folder has no file at its top level to read); otherwise
-    ``"denied"`` (the listing or every file tried was refused) or ``"missing"`` (gone)."""
+    ``"denied"`` (the listing or every file tried was refused), ``"privacy"`` (on macOS, refused by its privacy protection) or
+    ``"missing"`` (gone)."""
+    plat = sys.platform if platform is None else platform
     try:
         it = os.scandir(path)
     except FileNotFoundError:
         return "missing"
-    except OSError:
-        return "denied"
+    except OSError as e:
+        return _refused(e, plat)
     tried = 0
+    refused = "denied"
     with it:
         for n, entry in enumerate(it):
             if n >= PROBE_ENTRIES or tried >= PROBE_FILES:
@@ -52,7 +68,8 @@ def verify(path: str) -> Optional[str]:
             tried += 1
             try:
                 fd = os.open(entry.path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
-            except OSError:
+            except OSError as e:
+                refused = _refused(e, plat)
                 continue
             try:
                 if stat.S_ISREG(os.fstat(fd).st_mode):
@@ -62,7 +79,7 @@ def verify(path: str) -> Optional[str]:
                 continue
             finally:
                 os.close(fd)
-    return "denied" if tried else None
+    return refused if tried else None
 
 
 def snap_name(env: Optional[Mapping[str, str]] = None) -> str:
@@ -81,10 +98,16 @@ def is_portal_document(path: str) -> bool:
     return bool(_PORTAL_DOC.match(path or ""))
 
 
-def explain(path: str, code: str = "denied", env: Optional[Mapping[str, str]] = None) -> Dict[str, object]:
+#: System Settings › Privacy & Security › Files and Folders (macOS 13 and later open it from this URL).
+MACOS_PRIVACY_SETTINGS = "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
+
+
+def explain(path: str, code: str = "denied", env: Optional[Mapping[str, str]] = None, platform: Optional[str] = None) -> Dict[str, object]:
     """What the person is told about a folder this process cannot read: ``{"message", "remedy": [...]}``. Each remedy is
     ``{"kind": "choose_folder"}`` (the app window's Folders view, the desktop's file chooser) or ``{"kind": "command", "command": ...}``
-    (exact instructions where the app itself cannot change the permission) or ``{"kind": "permissions"}`` (the operating system's own)."""
+    (exact instructions where the app itself cannot change the permission), ``{"kind": "open_settings", "url": ...}`` (macOS privacy
+    settings) or ``{"kind": "permissions"}`` (the operating system's own)."""
+    plat = sys.platform if platform is None else platform
     window = "the Agentic Apps window"
     choose = (f"In {window}, choose Folders, then Choose folder…, and pick this folder (or a folder that holds it). "
               "Then press Connect & scan again.")
@@ -106,6 +129,16 @@ def explain(path: str, code: str = "denied", env: Optional[Mapping[str, str]] = 
                     "remedy": [{"kind": "command", "command": cmd}, {"kind": "choose_folder"}]}
         return {"message": ("This app is a confined snap: it can read only the folders you choose for it, not your whole home folder. " + choose),
                 "remedy": [{"kind": "choose_folder"}]}
+    if code == PRIVACY:
+        return {"message": ("macOS privacy protection stopped the app from reading this folder. Open System Settings › Privacy & Security › "
+                            "Files and Folders and turn on access for Agentic Apps (for a folder outside Desktop, Documents and Downloads, "
+                            "or on another drive: Full Disk Access). Then quit and reopen the app and press Connect & scan again."),
+                "remedy": [{"kind": "open_settings", "url": MACOS_PRIVACY_SETTINGS}]}
+    if plat.startswith("win"):
+        return {"message": ("The app cannot read this folder: Windows denied your user account access to it. In File Explorer, right-click "
+                            "the folder, choose Properties › Security and give your account Read permission (or ask the folder's owner or "
+                            "an administrator), or choose another folder. Then press Connect & scan again."),
+                "remedy": [{"kind": "permissions"}]}
     return {"message": ("The app cannot read this folder: your operating system denied it access (the folder or its files are not readable "
                         "by your user account). Change the folder's permissions, or choose another folder. Then press Connect & scan again."),
             "remedy": [{"kind": "permissions"}]}

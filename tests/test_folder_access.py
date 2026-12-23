@@ -16,8 +16,11 @@ Permission checks need a non-root user (root reads a mode-000 folder); they are 
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
+import sys
+import types
 
 import pytest
 
@@ -98,9 +101,75 @@ def test_the_words_name_the_remedy_the_build_allows():
     assert folder_access.explain("/run/user/1000/doc/1a2b3c4d/qa-docs", "missing", snap) == revoked
     parallel = folder_access.explain("/media/user/x", "denied", {"SNAP": "/snap/railsapps_b/x1", "SNAP_NAME": "railsapps", "SNAP_INSTANCE_NAME": "railsapps_b"})
     assert parallel["remedy"][0]["command"] == "snap connect railsapps_b:removable-media"
-    plain = folder_access.explain("/home/user/Documents/qa-docs", "denied", {})
+    plain = folder_access.explain("/home/user/Documents/qa-docs", "denied", {}, platform="linux")
     assert plain["remedy"] == [{"kind": "permissions"}] and "snap" not in plain["message"] and "permissions" in plain["message"]
     assert "no longer exists" in folder_access.explain("/x", "missing", snap)["message"]
+
+
+def refusing(monkeypatch, target, err):
+    """os.scandir refuses ``target`` with ``err`` (what macOS privacy protection or Windows does), everything else is untouched."""
+    real = os.scandir
+
+    def scandir(p="."):
+        if os.path.realpath(os.fspath(p)) == os.path.realpath(target):
+            raise PermissionError(err, os.strerror(err), os.fspath(p))
+        return real(p)
+    monkeypatch.setattr(folder_access.os, "scandir", scandir)
+
+
+def test_macos_privacy_protection_is_told_apart_from_file_permissions_and_names_system_settings(tmp_path, monkeypatch):
+    """Release finding DMG-i1: on the DMG a folder macOS privacy protection (TCC) refuses was "Added: 0 indexed · 0 skipped" and Healthy.
+    TCC refuses with EPERM, file permissions with EACCES; only the first is fixed in System Settings."""
+    d = tmp_path / "Desktop"
+    d.mkdir()
+    refusing(monkeypatch, d, errno.EPERM)
+    assert folder_access.verify(str(d), platform="darwin") == "privacy"
+    assert folder_access.verify(str(d), platform="linux") == "denied"      # EPERM elsewhere is a plain refusal
+    refusing(monkeypatch, d, errno.EACCES)
+    assert folder_access.verify(str(d), platform="darwin") == "denied"
+    tcc = folder_access.explain(str(d), "privacy", {}, platform="darwin")
+    assert "System Settings › Privacy & Security › Files and Folders" in tcc["message"] and "Full Disk Access" in tcc["message"]
+    assert tcc["remedy"] == [{"kind": "open_settings", "url": folder_access.MACOS_PRIVACY_SETTINGS}]
+    assert "Change the folder's permissions" not in tcc["message"]
+    win = folder_access.explain("C:\\Users\\user\\Documents\\qa-docs", "denied", {}, platform="win32")
+    assert "Properties › Security" in win["message"] and "Windows" in win["message"] and win["remedy"] == [{"kind": "permissions"}]
+
+
+def test_a_folder_macos_privacy_protection_refuses_is_refused_with_the_settings_to_change_not_registered(gw, monkeypatch):
+    d = gw.folder("Documents", files=("contract.md",))
+    assert gw.propose(d).status_code == 200
+    monkeypatch.setattr(folder_access, "sys", types.SimpleNamespace(platform="darwin"))
+    refusing(monkeypatch, d, errno.EPERM)
+    r = gw.confirm(d)
+    body = r.json()["detail"]
+    assert r.status_code == 403 and body["code"] == "not_readable", r.text
+    assert "Privacy & Security" in body["message"] and body["remedy"][0]["kind"] == "open_settings"
+    assert mine(gw) == [] and [(x["action"], x["reason"]) for x in gw.audit()] == [("refuse", "not_readable")]
+
+
+def _tcc_protected():
+    """A folder this macOS account has but this process may not list because of privacy protection (no Full Disk Access), or None."""
+    for rel in ("Library/Safari", "Library/Mail", "Library/Messages"):
+        p = os.path.join(os.path.expanduser("~"), rel)
+        try:
+            with os.scandir(p):
+                pass
+        except PermissionError as e:
+            if e.errno == errno.EPERM:
+                return p
+        except OSError:
+            pass
+    return None
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS privacy protection")
+def test_on_this_mac_a_folder_privacy_protection_refuses_is_found_by_verify():
+    """The real thing, where the test runs without Full Disk Access: no mock between the check and macOS."""
+    p = _tcc_protected()
+    if p is None:
+        pytest.skip("this process has Full Disk Access (or no protected folder exists)")
+    assert folder_access.verify(p) == "privacy"
+    assert "Privacy & Security" in folder_access.explain(p, folder_access.verify(p), {})["message"]
 
 
 # ----------------------------------------------------------------------------------------------------------------------------------

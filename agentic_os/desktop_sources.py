@@ -306,9 +306,10 @@ def _listable(path: str) -> bool:
 
 def _verify(path: str) -> Optional[str]:
     """None when THIS process can list ``path`` and read a file in it; otherwise ``folder_access.verify``'s code. Asked on every build."""
-    if not _listable(path):
-        return "missing" if not os.path.lexists(path) else "denied"
-    return folder_access.verify(path)
+    why = folder_access.verify(path)
+    if why is None and not _listable(path):                       # the hook the sandbox tests use
+        why = "missing" if not os.path.lexists(path) else "denied"
+    return why
 
 
 def _real_for_audit(normalised: str) -> str:
@@ -571,7 +572,10 @@ class DesktopSourceAuthority:
             self._audit_best_effort(self._receipt("access", "lost" if why else "restored", why or "ok", r.project, r.path, r.real, r.source_id))
 
     def _lost_projection(self, r: _Registration) -> Dict[str, Any]:
-        words = folder_access.explain(r.real, r.access_lost, self._env_map())
+        if self._sandboxed() and not folder_access.snap_name(self._env_map()) and r.access_lost != "missing":   # the App Sandbox: its own words
+            words: Dict[str, Any] = {"message": _sandbox_refusals()["grant_unreadable"][1], "remedy": [{"kind": "choose_folder"}]}
+        else:
+            words = folder_access.explain(r.real, r.access_lost, self._env_map())
         proj = dict(r.projection)
         proj["health"] = {"state": "error", "detail": "The app cannot read this folder now. " + str(words["message"]),
                           "last_observed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
