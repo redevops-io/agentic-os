@@ -1737,7 +1737,16 @@ mod tests {
         assert!(matches!(first, Instance::Only(_)));
         assert!(matches!(instance_lock(&dir), Instance::Another));
         drop(first);
-        assert!(matches!(instance_lock(&dir), Instance::Only(_)));
+        // as in two_starts_take_the_key_lock_one_after_the_other: another test's child process can hold a copy of the lock's
+        // descriptor between its fork and exec, so the lock is free again within a short while, not at once
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut again = instance_lock(&dir);
+        while matches!(again, Instance::Another) && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            again = instance_lock(&dir);
+        }
+        assert!(matches!(again, Instance::Only(_)));
+        drop(again);
         // review N7: the second copy leaves a show request, the first one takes it once
         assert!(!take_show_request(&dir));
         assert!(request_show(&dir));
