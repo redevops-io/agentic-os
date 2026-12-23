@@ -7,7 +7,7 @@ Starts the installed control plane natively (no Docker), then exercises it as a 
 feed loads, a note is captured and turns up, an approval-gated item waits and is approved, the process stops cleanly, and unknown commands start
 nothing. Every check is recorded with its duration; a check that cannot run on this platform is recorded as `unsupported`, never as passed.
 """
-import json, os, platform, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+import json, os, platform, re, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 side, out_path = sys.argv[1], sys.argv[2]
 home = tempfile.mkdtemp(prefix="aa-home-")
@@ -57,9 +57,20 @@ def t_unknown():
     r = subprocess.run([side, "definitely-not-a-command"], capture_output=True, text=True, timeout=60, env=env)
     assert r.returncode == 2, r.returncode
 def t_bootstrap():
+    # What the launcher's "Check this device" shows. The report exits 0 whatever it says (the window shows any other exit as "Error:"), names
+    # a verdict, gives the container line a state with a reason, and shows no check as denied: a check it did not run reads "not checked" or
+    # "not verified", and only an engine that answered reads "verified" (NEW-B5-1, SNAP-m2: this check used to pass on any exit code).
     r = subprocess.run([side, "bootstrap"], capture_output=True, text=True, timeout=180, env=env)
-    assert r.stdout.strip(), "no readiness report"
-    return f"exit {r.returncode}: {r.stdout.strip().splitlines()[-1][:120]}"
+    out = r.stdout
+    assert r.returncode == 0, f"exit {r.returncode} (the window would show 'Error:'): {(out + r.stderr).strip()[-200:]}"
+    assert "Traceback" not in out + r.stderr, r.stderr[-200:]
+    verdict = re.search(r"^\s*device\s*:\s*(verified|not verified)\b", out, re.M)
+    assert verdict, f"no verdict line: {out[:200]}"
+    deny = re.findall(r"^\s+(\w+)\s+deny\s*$", out, re.M)
+    assert not deny, f"checks shown as denied: {deny}"
+    containers = re.search(r"^\s+containers\s+(verified|not verified|not checked|not found): (.+)$", out, re.M)
+    assert containers and containers.group(2).strip(), f"no container line with a reason: {out[:300]}"
+    return f"exit 0: device {verdict.group(1)}; containers {containers.group(1)}"
 
 check("the sidecar explains itself (--help exits 0)", t_help)
 check("an unknown command starts nothing (exit 2)", t_unknown)

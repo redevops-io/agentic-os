@@ -83,7 +83,7 @@ def test_a_verified_posture_still_installs_what_it_always_did():
 KNOWN_READERS = {
     "agentic_os/mission/device_posture.py": "defines the rule (decision/issuable/ceiling/require_verified)",
     "agentic_os/mission/provisioning.py": "resolve() uses posture.decision and adds a device-level block for a non-verified verdict",
-    "agentic_os/mission/bootstrap.py": "bootstrap() goes through require_verified; device_report only prints and exits 1 unless verified",
+    "agentic_os/mission/bootstrap.py": "bootstrap() goes through require_verified; device_report only prints the verdict (it grants nothing and exits 0)",
     "agentic_os/mission/membrane.py": "admit() (decision-based) clamps or refuses",
     "deploy/launcher/acceptance_check.py": "compares the verdict with VERIFIED",
 }

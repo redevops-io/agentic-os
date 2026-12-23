@@ -44,7 +44,7 @@ makes that link for you when you press **Start & open**. The sign-in lives only 
 * **Contract-figure answers are a preview.** A figure is shown only when every sentence that could change it has been read and the document's membership in the contract is known. Otherwise it is withheld, with the reason. On a sealed blind set of unseen agreements and amendments (47 cases, scored by a separate scorer), this release showed no wrong figures. It also showed no answered figures: all 39 answer cases were withheld, mainly because amendment wording was unread or membership in the contract was unknown, and all 8 cases that should abstain did. Expect most real-world amendment wording to be withheld today. Document passages, Sidekick, agents and the rest of the app are unaffected. See [CONTRACT_FACTS.md](CONTRACT_FACTS.md).
 * **Leftover `_MEI...` folders.** If the service is force-killed (for example `kill -9` on `redevops-sidecar`), one folder named `_MEI...` (about 80 MB) can stay in your temporary folder (`/var/folders/.../T`). It is safe to delete when no `redevops-sidecar` process is running. A normal **Stop**, quitting the launcher or a normal shutdown leaves nothing.
 * **The Docker buttons (Enable / Disable / Remove local containers)** do not work when the app is opened from Finder or the Dock; they are for development setups started from a terminal. You can ignore that section.
-* **No containment backend on macOS.** Capabilities that need the rootless containment backend (the agent gateway's `sandbox.execute`, sandboxed mission capabilities) are refused with `containment_unsupported`, and "Check this device" reports BLOCKED. See "Platform support: containment" below.
+* **No containment backend on macOS.** Capabilities that need the rootless containment backend (the agent gateway's `sandbox.execute`, sandboxed mission capabilities) are refused with `containment_unsupported`, and "Check this device" says the step limits are "not supported on this system" and the device is "not verified". See "Platform support: containment" below.
 * **The app is not signed.** macOS will refuse the first launch of the unsigned `.app` (Gatekeeper), and `codesign --verify --strict` fails on it until it is signed inside-out. A copy made out of a quarantined disk image carries the quarantine flag.
 
 ## Platform support: containment
@@ -63,8 +63,10 @@ rootless containment backend (`agentic_os/mission/membrane.py`). It is used by t
 Where there is no backend, the product **fails closed**: the capability is not started, and the caller gets
 `containment_unsupported:<platform and reason>` (the agent gateway returns it as the error of `sandbox.execute`).
 It is never run without its limits, and it is never run with only the limits that happen to work. The device
-report ("Check this device") also says so: on macOS the device is reported BLOCKED with the reason
-"containment unsupported on this platform ... not macOS", and every execution class is denied.
+report ("Check this device") also says so: on macOS its "step limits" line reads "not supported on this system: macOS does not let
+an app cap a process's memory (RLIMIT_AS)", and the device is "not verified". Its "containers" line is "verified" only when a Docker or
+Podman engine answered on its socket; otherwise it says why not (not running, no permission, the snap's docker interface not connected)
+and what to do. What the report does not read (disk encryption, network exposure) is "not checked", never "denied".
 
 What this means for the macOS app in this private build: the launcher, the local service and the UI do not use the
 containment backend, so starting, signing in and using the app are not affected. Not available on macOS:

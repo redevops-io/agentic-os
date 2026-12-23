@@ -102,7 +102,7 @@ commands:
                                 (--exit-on-stdin-eof: stop cleanly when standard input reaches end of file;
                                 --folder-grants-on-stdin: also read the granted-folder records sent on it;
                                 --credentials-key-on-stdin: also read the credential store's key record sent on it)
-  bootstrap                     print the device-readiness report (exit 0 = verified)
+  bootstrap                     print the device-readiness report (exit 0 once it is printed; the report says verified or not)
   agent connect|list|disconnect|status
                                 connect an external agent (Claude Desktop, Gemini CLI, a local model) to this installation with
                                 its own scoped, expiring credential; list or revoke them (agent --help for the options)

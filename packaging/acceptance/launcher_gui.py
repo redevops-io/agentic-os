@@ -143,11 +143,14 @@ def t_check():
     driver.find_element(By.ID, "check").click()
     WebDriverWait(driver, 120).until(lambda d: text("out") and "Working" not in text("out"))
     t = text("out")
-    # The report ends with a verdict. "blocked" is a verdict, not a failure of the button (Windows has no containment layer, and the report
-    # says so); the window shows it under "Error:" because the command exits 1. What must hold: the report itself is shown.
-    assert "device readiness" in t and re.search(r"device\s*:\s*(verified|blocked|degraded)", t), t[:300].replace("\n", " / ")
-    verdict = re.search(r"device\s*:\s*(\w+)", t).group(1)
-    return f"verdict {verdict}" + (" (shown under 'Error:' because the report exits 1)" if t.startswith("Error") else "")
+    # The report states "verified" or "not verified" with each check's reason. A device that is not verified is an answer, not a failure: the
+    # report exits 0 and the window must not show it under "Error:", and no check it did not run may read "deny" (NEW-B5-1, SNAP-m2).
+    assert not t.startswith("Error"), t[:300].replace("\n", " / ")
+    m = re.search(r"device\s*:\s*(verified|not verified)\b", t)
+    assert "device readiness" in t and m, t[:300].replace("\n", " / ")
+    assert not re.search(r"^\s+\w+\s+deny\s*$", t, re.M), t[:300].replace("\n", " / ")
+    assert re.search(r"^\s+containers\s+(verified|not verified|not checked|not found):", t, re.M), t[:300].replace("\n", " / ")
+    return f"verdict {m.group(1)}"
 
 
 def t_start():
