@@ -140,11 +140,11 @@ ENTRIES.update({
         "sidecar are byte-identical to c/Redist/10.0.26100.0/ucrt/DLLs/x64 of that package (all 43 compared 2026-12-23). "
         "UNVERIFIED that the Windows SDK installed on the build image shows the same text",
         "rtf"),
-    "Microsoft-Windows-SDK-redist-lists.md": (
+    "Microsoft-Windows-SDK-redist-lists.txt": (
         "https://learn.microsoft.com/en-us/legal/windows-sdk/redist",
         "Windows SDK redist lists (the REDIST.TXT list that the Windows SDK licence's Distributable Code section points to via "
-        "http://go.microsoft.com/fwlink/?LinkId=524842), page 'UPDATED 10/21/2024', updated_at 2026-12-03, as Markdown served by "
-        "learn.microsoft.com. It lists Redist\\ucrt\\DLLs\\x64\\ucrtbase.dll and 38 of the 42 api-ms-win-*.dll the sidecar "
+        "http://go.microsoft.com/fwlink/?LinkId=524842), page 'UPDATED 10/21/2024', updated_at 2026-12-03, as the Markdown "
+        "learn.microsoft.com serves (stored unchanged: front matter, Markdown escapes such as \\_ and entities such as &lt; as served). It lists Redist\\ucrt\\DLLs\\x64\\ucrtbase.dll and 38 of the 42 api-ms-win-*.dll the sidecar "
         "ships; api-ms-win-core-fibers-l1-1-0, api-ms-win-core-fibers-l1-1-1, api-ms-win-core-kernel32-legacy-l1-1-1 and "
         "api-ms-win-core-sysinfo-l1-2-0 are NOT on it (they are in the SDK's ucrt redist folder)",
         "markdown"),
@@ -153,18 +153,22 @@ ENTRIES.update({
         "MICROSOFT SOFTWARE LICENSE TERMS - MICROSOFT VISUAL STUDIO COMMUNITY 2022 (EULAID VS_Comm_2022_ENU.1033), the document "
         "https://visualstudio.microsoft.com/license-terms/vs2022-ga-community/ embeds (fetched 2026-12-23); section DISTRIBUTABLE "
         "CODE points to the Distributable List https://aka.ms/vs/17/redistribution. One of the two VS 2022 licence texts: the "
-        "edition under which the shipped VCRUNTIME140 copies were redistributed upstream is UNVERIFIED",
+        "edition under which the shipped VCRUNTIME140 copies were redistributed upstream is UNVERIFIED. Word's automatic "
+        "numbering of sections and items is not text in the .docx and is not reproduced (the text calls DISTRIBUTABLE CODE "
+        "'Section 4')",
         "docx"),
     "Microsoft-Visual-Studio-2022-Enterprise-Professional-license-terms.txt": (
         "https://visualstudio.microsoft.com/wp-content/uploads/2026/07/Visual-Studio-2022-Enterprise-Professional-License-EN-2-1.docx",
         "MICROSOFT SOFTWARE LICENSE TERMS - MICROSOFT VISUAL STUDIO ENTERPRISE 2022, VISUAL STUDIO PROFESSIONAL 2022, AND TRIAL "
         "EDITION (EULAID VS_EntPro_2022_ENU.1033), the document https://visualstudio.microsoft.com/license-terms/vs2022-ga-"
-        "proenterprise/ embeds (fetched 2026-12-23); see the Community entry for why both are kept",
+        "proenterprise/ embeds (fetched 2026-12-23); see the Community entry for why both are kept. Word's automatic "
+        "numbering is not reproduced (the text calls DISTRIBUTABLE CODE 'Section 5')",
         "docx"),
-    "Microsoft-Visual-Studio-2022-redistribution.md": (
+    "Microsoft-Visual-Studio-2022-redistribution.txt": (
         "https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution",
         "Distributable Code for Visual Studio 2022 (the Distributable List https://aka.ms/vs/17/redistribution redirects here), "
-        "updated_at 2025-09-11, as Markdown served by learn.microsoft.com on 2026-12-23. Section 'Visual C++ Runtime Files' "
+        "updated_at 2025-09-11, as the Markdown learn.microsoft.com served on 2026-12-23 (stored unchanged: front matter and "
+        "Markdown escapes such as \\_ as served). Section 'Visual C++ Runtime Files' "
         "covers [VisualStudioFolder]\\VC\\redist; VCRUNTIME140.dll and VCRUNTIME140_1.dll 14.42.34438.0 are MSVC 14.42 "
         "(Visual Studio 2022 17.12) runtime files",
         "markdown"),
@@ -253,6 +257,8 @@ def docx_to_text(data: bytes) -> str:
                 parts.append(el.text or "")
             elif el.tag == _W + "tab":
                 parts.append("\t")
+            elif el.tag == _W + "noBreakHyphen":
+                parts.append("\u2011")
             elif el.tag in (_W + "br", _W + "cr"):
                 parts.append("\n")
         lines.append("".join(parts).rstrip())
@@ -280,8 +286,10 @@ def rtf_to_text(data: bytes) -> str:
         word, arg, hexc, sym, brace, newline, txt = m.groups()
         if brace == b"{":
             stack.append((skip, uc))
+            pending = 0
         elif brace == b"}":
             skip, uc = stack.pop() if stack else (False, 1)
+            pending = 0
         elif newline:
             continue
         elif word is not None:
@@ -312,7 +320,7 @@ def rtf_to_text(data: bytes) -> str:
             elif not skip and ch == "~":
                 out.append("\u00a0")
             elif not skip and ch == "_":
-                out.append("\u2011")
+                out.append("\u2011")          # RTF's non-breaking hyphen
         elif txt is not None:
             if pending:
                 k = min(pending, len(txt))
@@ -325,7 +333,11 @@ def rtf_to_text(data: bytes) -> str:
 
 def extract(spec: str | None, data: bytes) -> tuple[bytes, str]:
     """(stored bytes, how they were obtained) for an ENTRIES extraction spec."""
-    if spec is None or spec == "markdown":
+    if spec is None:
+        return data, ""
+    if spec == "markdown":
+        if data.lstrip()[:1] == b"<":
+            raise ValueError("asked for Markdown, the server sent HTML")
         return data, ""
     if spec.startswith("zip:"):
         member = spec[4:]

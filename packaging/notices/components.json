@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "comment": "Static knowledge for components that no package metadata describes. Presence of a text is not a clearance; 'unverified' strings are shown in THIRD_PARTY_NOTICES.txt. Keys: <purltype>:<normalised name>[@version].",
+ "comment": "Static knowledge for components that no package metadata describes. Presence of a text is not a clearance; 'unverified' strings are shown in THIRD_PARTY_NOTICES.txt. Keys: <purltype>:<normalised name>[@version]. An entry with 'for_versions' applies only to those component versions; any other version is reported as missing, so its evidence is re-checked.",
  "entries": {
   "pypi:certifi": {
    "decision": "D-LIC-4",
@@ -248,11 +248,14 @@
    "texts": [
     "Microsoft-Visual-Studio-2022-Community-license-terms.txt",
     "Microsoft-Visual-Studio-2022-Enterprise-Professional-license-terms.txt",
-    "Microsoft-Visual-Studio-2022-redistribution.md",
+    "Microsoft-Visual-Studio-2022-redistribution.txt",
     "CPython-3.12.10-Windows-binary-LICENSE.txt"
    ],
    "note": "MSVC 14.42 runtime (Visual Studio 2022 17.12), file version 14.42.34438.0, inside the sidecar archive. OBSERVED in native-packaging run 51438372691 (windows-2022, 2026-12-23): byte-identical to tools/vcruntime140.dll of the PSF's NuGet package python 3.12.10, the copy that comes with the python.org Windows build the sidecar is frozen with (actions/setup-python 3.12.10). Texts: the Visual Studio 2022 licence terms (Community; Enterprise/Professional), whose DISTRIBUTABLE CODE section points to the Distributable List (section 'Visual C++ Runtime Files'), and the PSF's Windows-build LICENSE.txt with its 'Additional Conditions for this Windows binary build'.",
-   "unverified": "Which Visual Studio edition's terms governed the upstream redistribution, and which Microsoft terms govern these copies (Visual Studio Distributable Code or the separate Visual C++ 2015-2022 Runtime licence), is for counsel (pins-08). The texts are the versions Microsoft and the PSF publish now (fetched 2026-12-23), not versions dated to the 14.42 release; the version is that of native-packaging run 51438372691 (windows-2022, 2026-12-23)."
+   "unverified": "Which Visual Studio edition's terms governed the upstream redistribution, and which Microsoft terms govern these copies (Visual Studio Distributable Code or the separate Visual C++ 2015-2022 Runtime licence), is for counsel (pins-08). The texts are the versions Microsoft and the PSF publish now (fetched 2026-12-23), not versions dated to the 14.42 release; the version is that of native-packaging run 51438372691 (windows-2022, 2026-12-23). Word's automatic numbering of the two Visual Studio licence documents is not reproduced in the texts: the DISTRIBUTABLE CODE section is the one the texts call Section 4 (Community) and Section 5 (Enterprise/Professional).",
+   "for_versions": [
+    "14.42.34438.0"
+   ]
   },
   "key:ms-dll:vcruntime140_1.dll": {
    "declared": "Microsoft proprietary (texts below: Visual Studio 2022 licence terms and Distributable List; the PSF's Windows-build conditions)",
@@ -260,31 +263,40 @@
    "texts": [
     "Microsoft-Visual-Studio-2022-Community-license-terms.txt",
     "Microsoft-Visual-Studio-2022-Enterprise-Professional-license-terms.txt",
-    "Microsoft-Visual-Studio-2022-redistribution.md",
+    "Microsoft-Visual-Studio-2022-redistribution.txt",
     "CPython-3.12.10-Windows-binary-LICENSE.txt"
    ],
    "note": "MSVC 14.42 runtime (Visual Studio 2022 17.12), file version 14.42.34438.0, inside the sidecar archive. OBSERVED in native-packaging run 51438372691 (windows-2022, 2026-12-23): byte-identical to tools/vcruntime140_1.dll of the PSF's NuGet package python 3.12.10, the copy that comes with the python.org Windows build the sidecar is frozen with (actions/setup-python 3.12.10). Texts: the Visual Studio 2022 licence terms (Community; Enterprise/Professional), whose DISTRIBUTABLE CODE section points to the Distributable List (section 'Visual C++ Runtime Files'), and the PSF's Windows-build LICENSE.txt with its 'Additional Conditions for this Windows binary build'.",
-   "unverified": "Which Visual Studio edition's terms governed the upstream redistribution, and which Microsoft terms govern these copies (Visual Studio Distributable Code or the separate Visual C++ 2015-2022 Runtime licence), is for counsel (pins-08). The texts are the versions Microsoft and the PSF publish now (fetched 2026-12-23), not versions dated to the 14.42 release; the version is that of native-packaging run 51438372691 (windows-2022, 2026-12-23)."
+   "unverified": "Which Visual Studio edition's terms governed the upstream redistribution, and which Microsoft terms govern these copies (Visual Studio Distributable Code or the separate Visual C++ 2015-2022 Runtime licence), is for counsel (pins-08). The texts are the versions Microsoft and the PSF publish now (fetched 2026-12-23), not versions dated to the 14.42 release; the version is that of native-packaging run 51438372691 (windows-2022, 2026-12-23). Word's automatic numbering of the two Visual Studio licence documents is not reproduced in the texts: the DISTRIBUTABLE CODE section is the one the texts call Section 4 (Community) and Section 5 (Enterprise/Professional).",
+   "for_versions": [
+    "14.42.34438.0"
+   ]
   },
   "key:ms-dll:ucrtbase.dll": {
    "declared": "Microsoft proprietary (texts below: Windows SDK licence terms and REDIST.TXT list)",
    "decision": "D-LIC-6",
    "texts": [
     "Microsoft-Windows-SDK-license-terms-WIN10SDK.txt",
-    "Microsoft-Windows-SDK-redist-lists.md"
+    "Microsoft-Windows-SDK-redist-lists.txt"
    ],
    "note": "Universal C Runtime, file version 10.0.26100.1742, inside the sidecar archive. OBSERVED in native-packaging run 51438372691 (windows-2022, 2026-12-23): byte-identical to c/Redist/10.0.26100.0/ucrt/DLLs/x64/ucrtbase.dll of Microsoft's NuGet package Microsoft.Windows.SDK.CPP 10.0.26100.1742 (the UCRT redistributable folder of Windows SDK 10.0.26100). Texts: the licence that package names (Windows SDK for Windows 10 terms; its Distributable Code section points to the REDIST.TXT list) and that list, which names Redist\\ucrt\\DLLs\\x64\\ucrtbase.dll.",
-   "unverified": "The licence text is the one the 10.0.26100.1742 NuGet package names (EULAID WIN10SDK.RTM.AUG_2018); UNVERIFIED that the Windows SDK installed on the build image presents the same text. Which terms govern these copies is for counsel (pins-08)."
+   "unverified": "The licence text is the one the 10.0.26100.1742 NuGet package names (EULAID WIN10SDK.RTM.AUG_2018); UNVERIFIED that the Windows SDK installed on the build image presents the same text. Which terms govern these copies is for counsel (pins-08).",
+   "for_versions": [
+    "10.0.26100.1742"
+   ]
   },
   "key:ms-apiset": {
    "declared": "Microsoft proprietary (texts below: Windows SDK licence terms and REDIST.TXT list)",
    "decision": "D-LIC-6",
    "texts": [
     "Microsoft-Windows-SDK-license-terms-WIN10SDK.txt",
-    "Microsoft-Windows-SDK-redist-lists.md"
+    "Microsoft-Windows-SDK-redist-lists.txt"
    ],
    "note": "42 Universal CRT API-set forwarders (api-ms-win-*.dll), file version 10.0.26100.1742, inside the sidecar archive. OBSERVED in native-packaging run 51438372691 (windows-2022, 2026-12-23): all 42 byte-identical to c/Redist/10.0.26100.0/ucrt/DLLs/x64 of Microsoft's NuGet package Microsoft.Windows.SDK.CPP 10.0.26100.1742. Texts: as for ucrtbase.dll. The REDIST.TXT list (as fetched 2026-12-23, 'UPDATED 10/21/2024') names 38 of them under Redist\\ucrt\\DLLs\\x64; api-ms-win-core-fibers-l1-1-0, api-ms-win-core-fibers-l1-1-1, api-ms-win-core-kernel32-legacy-l1-1-1 and api-ms-win-core-sysinfo-l1-2-0 are not named on it.",
-   "unverified": "The licence text is the one the 10.0.26100.1742 NuGet package names (EULAID WIN10SDK.RTM.AUG_2018); UNVERIFIED that the Windows SDK installed on the build image presents the same text. Which terms govern these copies is for counsel (pins-08). The four forwarders the list does not name are an open item for counsel too."
+   "unverified": "The licence text is the one the 10.0.26100.1742 NuGet package names (EULAID WIN10SDK.RTM.AUG_2018); UNVERIFIED that the Windows SDK installed on the build image presents the same text. Which terms govern these copies is for counsel (pins-08). The four forwarders the list does not name are an open item for counsel too.",
+   "for_versions": [
+    "10.0.26100.1742"
+   ]
   },
   "key:platform:webview2": {
    "declared": "Microsoft proprietary (text below: Microsoft Software License Terms, Microsoft Edge WebView2 Runtime)",
@@ -292,8 +304,8 @@
    "texts": [
     "Microsoft-Edge-WebView2-Runtime-license-terms-en-us.txt"
    ],
-   "note": "Microsoft Edge WebView2 Runtime Evergreen Standalone Installer, embedded in the Windows NSIS/MSI installers via tauri.conf.json bundle.windows.webviewInstallMode=offlineInstaller (previously downloadBootstrapper, which did not redistribute it and needed no notice here). OBSERVED in native-packaging run 51438372691 (windows-2022, 2026-12-23): both installers carry MicrosoftEdgeWebView2RuntimeInstallerX64.exe (Microsoft Edge Update Setup 1.3.329.19, whose payload names WebView2 Runtime 159.0.4402.78). Microsoft's WebView2 Runtime license terms, section 9(a): if Microsoft Defender SmartScreen is not disabled, the distributing application must give end users notice that the software includes Microsoft Defender SmartScreen. This application does not disable SmartScreen. The text below is Microsoft's own, as served on 2026-12-23 to the Standalone Installer download dialog of developer.microsoft.com/microsoft-edge/webview2.",
-   "unverified": "The text carries no version or date; it is the one Microsoft serves now, not one read from the embedded installer. tauri-bundler downloads the installer at bundle time from a moving Microsoft link, so another build can embed another Runtime version. The SBOM's own record of this component (packaging/sbom/generate_sbom.py) still says that it is not bundled; that record predates offlineInstaller."
+   "note": "Microsoft Edge WebView2 Runtime Evergreen Standalone Installer, embedded in the Windows NSIS/MSI installers via tauri.conf.json bundle.windows.webviewInstallMode=offlineInstaller (previously downloadBootstrapper, which did not redistribute it). OBSERVED in native-packaging run 51438372691 (windows-2022, 2026-12-23): both installers carry MicrosoftEdgeWebView2RuntimeInstallerX64.exe (Microsoft Edge Update Setup 1.3.329.19, whose payload names WebView2 Runtime 159.0.4402.78). The text below is Microsoft's own, as served on 2026-12-23 to the Standalone Installer download dialog of developer.microsoft.com/microsoft-edge/webview2; see its section 2 (DISTRIBUTABLE CODE) and section 9 (REQUIRED NOTICES TO END USERS).",
+   "unverified": "The text carries no version or date; it is the one Microsoft serves now, not one read from the embedded installer. tauri-bundler downloads the installer at bundle time from a moving Microsoft link, so another build can embed another Runtime version. Whether the application disables Microsoft Defender SmartScreen, and whether and where the product gives the notices of section 9, were not established here (owner/counsel: D-LIC-9, D-LIC-10). The SBOM's own record of this component (packaging/sbom/generate_sbom.py) still says that it is not bundled; that record predates offlineInstaller."
   },
   "cargo:webview2-com-sys@0.38.2": {
    "decision": "D-LIC-9",
@@ -301,7 +313,8 @@
     "Microsoft.Web.WebView2-1.0.3650.58-LICENSE.txt"
    ],
    "note": "The crate statically links Microsoft's WebView2 loader (WebView2LoaderStatic.lib of WebView2 SDK 1.0.3650.58) into the launcher on the MSVC target (src/lib.rs: link(name = \"WebView2LoaderStatic\", kind = \"static\")). Its x64/WebView2LoaderStatic.lib is byte-identical to build/native/x64/WebView2LoaderStatic.lib of Microsoft's NuGet package Microsoft.Web.WebView2 1.0.3650.58 (compared 2026-12-23). The first text is that package's LICENSE.txt; the crate's own licence texts follow it.",
-   "unverified": "The loader's presence in the launcher is OBSERVED by its strings in the binary of native-packaging run 51438372691 (windows-2022, 2026-12-23) (the EmbeddedBrowserWebView.dll path and the WebView2 client GUIDs), not by a symbol-level comparison. The package's NOTICE.txt (Antlr3.Runtime, StringTemplate4) is not shown: whether any of that code is in the static loader was not established."
+   "unverified": "The loader's presence in the launcher is OBSERVED by its strings in the binary of native-packaging run 51438372691 (windows-2022, 2026-12-23) (the EmbeddedBrowserWebView.dll path and the WebView2 client GUIDs), not by a symbol-level comparison. The package's NOTICE.txt (Antlr3.Runtime, StringTemplate4) is not shown: whether any of that code is in the static loader was not established. The comparison is of the x64 library, the architecture the Windows installers are built for.",
+   "declared": "MIT (the crate); the statically linked Microsoft WebView2 loader: the WebView2 SDK licence (first text below)"
   }
  },
  "static_components": [

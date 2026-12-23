@@ -5,7 +5,8 @@
 * every new text is recorded in texts/MANIFEST.json with its source and, where it was taken out of a container, the
   extraction and the sha256 of the fetched bytes;
 * the extractions (zip member, HTML in JSON, .docx, RTF) reproduce the words of the source and add none;
-* the entry for webview2-com-sys follows the locked crate version (a bump must revisit the WebView2 SDK version).
+* the entry for webview2-com-sys follows the locked crate version (a bump must revisit the WebView2 SDK version);
+* the DLL entries carry for_versions: another shipped version is reported missing instead of reusing stale evidence.
 """
 from __future__ import annotations
 
@@ -39,10 +40,10 @@ MS_TEXTS = {
     "Microsoft.Web.WebView2-1.0.3650.58-LICENSE.txt": "Copyright (C) Microsoft Corporation. All rights reserved.",
     "Microsoft-Edge-WebView2-Runtime-license-terms-en-us.txt": "MICROSOFT EDGE WEBVIEW2 RUNTIME",
     "Microsoft-Windows-SDK-license-terms-WIN10SDK.txt": "EULAID:WIN10SDK.RTM.AUG_2018_en-US",
-    "Microsoft-Windows-SDK-redist-lists.md": "Redist\\ucrt\\DLLs\\x64\\ucrtbase.dll",
+    "Microsoft-Windows-SDK-redist-lists.txt": "Redist\\ucrt\\DLLs\\x64\\ucrtbase.dll",
     "Microsoft-Visual-Studio-2022-Community-license-terms.txt": "EULAID: VS_Comm_2022_ENU.1033",
     "Microsoft-Visual-Studio-2022-Enterprise-Professional-license-terms.txt": "EULAID: VS_EntPro_2022_ENU.1033",
-    "Microsoft-Visual-Studio-2022-redistribution.md": "### Visual C++ Runtime Files",
+    "Microsoft-Visual-Studio-2022-redistribution.txt": "### Visual C++ Runtime Files",
     "CPython-3.12.10-Windows-binary-LICENSE.txt": "Additional Conditions for this Windows binary build",
 }
 
@@ -83,8 +84,8 @@ def test_the_microsoft_components_of_the_windows_build_get_microsofts_texts(tmp_
     labels = lambda n: [f["label"] for f in by[n]["files"]]
     vc = ["texts/Microsoft-Visual-Studio-2022-Community-license-terms.txt",
           "texts/Microsoft-Visual-Studio-2022-Enterprise-Professional-license-terms.txt",
-          "texts/Microsoft-Visual-Studio-2022-redistribution.md", "texts/CPython-3.12.10-Windows-binary-LICENSE.txt"]
-    sdk = ["texts/Microsoft-Windows-SDK-license-terms-WIN10SDK.txt", "texts/Microsoft-Windows-SDK-redist-lists.md"]
+          "texts/Microsoft-Visual-Studio-2022-redistribution.txt", "texts/CPython-3.12.10-Windows-binary-LICENSE.txt"]
+    sdk = ["texts/Microsoft-Windows-SDK-license-terms-WIN10SDK.txt", "texts/Microsoft-Windows-SDK-redist-lists.txt"]
     assert labels("VCRUNTIME140.dll") == vc and labels("VCRUNTIME140_1.dll") == vc
     assert labels("ucrtbase.dll") == sdk and labels("Windows Universal CRT API-set forwarders (api-ms-win-*.dll)") == sdk
     assert labels("Microsoft Edge WebView2 Runtime") == ["texts/Microsoft-Edge-WebView2-Runtime-license-terms-en-us.txt"]
@@ -102,13 +103,16 @@ def test_the_dead_webview2_key_is_gone_and_the_entries_name_versions_and_evidenc
     e = COMPONENTS["entries"]
     assert "key:platform:webview2-standalone" not in e          # the SBOM never emitted it, so it never printed
     assert "159.0.4402.78" in e["key:platform:webview2"]["note"] and "offlineInstaller" in e["key:platform:webview2"]["note"]
+    # no paraphrase of Microsoft's obligations in our own words: the note points to the sections of the quoted text
+    assert "must" not in e["key:platform:webview2"]["note"] and "section 9" in e["key:platform:webview2"]["note"]
+    assert "SmartScreen" in e["key:platform:webview2"]["unverified"]
     for k in ("key:ms-dll:vcruntime140.dll", "key:ms-dll:vcruntime140_1.dll"):
         assert "14.42.34438.0" in e[k]["note"] and "python 3.12.10" in e[k]["note"], k
     for k in ("key:ms-dll:ucrtbase.dll", "key:ms-apiset"):
         assert "10.0.26100.1742" in e[k]["note"] and "Microsoft.Windows.SDK.CPP" in e[k]["note"], k
     for f in ("fibers-l1-1-0", "fibers-l1-1-1", "kernel32-legacy-l1-1-1", "sysinfo-l1-2-0"):
         assert f"api-ms-win-core-{f}" in e["key:ms-apiset"]["note"]
-        assert f"api-ms-win-core-{f}.dll" not in (TEXTS / "Microsoft-Windows-SDK-redist-lists.md").read_text(encoding="utf-8")
+        assert f"api-ms-win-core-{f}.dll" not in (TEXTS / "Microsoft-Windows-SDK-redist-lists.txt").read_text(encoding="utf-8")
     static = {s["name"]: s for s in COMPONENTS["static_components"]}
     assert static["microsoft-vc-runtime"]["unverified"].startswith("SUPERSEDED")
 
@@ -165,3 +169,45 @@ def test_extractions_keep_the_words_and_add_none():
 def test_fetch_only_refuses_an_unknown_name_without_network(monkeypatch):
     monkeypatch.setattr(fetch, "get", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no network")))
     assert fetch.main(["--only", "no-such-text.txt"]) == 2
+
+
+def test_a_dll_of_another_version_is_reported_missing_not_given_the_old_evidence(tmp_path):
+    sb = tmp_path / "s.json"
+    sb.write_text(json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.5", "components": [
+        {"type": "library", "name": "ucrtbase.dll", "version": "10.0.26100.9999",
+         "purl": "pkg:generic/microsoft-ucrtbase@10.0.26100.9999", "properties": _prop("ms-dll:ucrtbase.dll")},
+        {"type": "library", "name": "VCRUNTIME140.dll", "version": "14.42.34438.0",
+         "purl": "pkg:generic/microsoft-vcruntime140@14.42.34438.0", "properties": _prop("ms-dll:vcruntime140.dll")}]}))
+    records, missing = gen.run(sb, [], [], TEXTS, NOTICES / "components.json", tmp_path / "o", "t", [])
+    assert [m["name"] for m in missing] == ["ucrtbase.dll"]
+    assert missing[0]["files"] == [] and missing[0]["decision"] == "D-LIC-6"
+    assert "written for version 10.0.26100.1742; this build ships 10.0.26100.9999" in missing[0]["reasons"][0]
+    assert {r["name"]: r["status"] for r in records}["VCRUNTIME140.dll"] == "text-found"
+
+
+def test_fetch_only_rewrites_just_the_named_entries(tmp_path, monkeypatch):
+    texts = tmp_path / "texts"
+    texts.mkdir()
+    (texts / "MANIFEST.json").write_text(json.dumps({"schema": 1, "files": {"keep.txt": {"sha256": "k"}}}))
+    rtf = rb"{\rtf1\ansi{\fonttbl{\f0 T;}}LICENSE TERMS\par}"
+    calls = []
+
+    def fake_get(url, tries=6, accept=None):
+        calls.append((url, accept))
+        return rtf
+    monkeypatch.setattr(fetch, "TEXTS", texts)
+    monkeypatch.setattr(fetch, "get", fake_get)
+    assert fetch.main(["--only", "Microsoft-Windows-SDK-license-terms-WIN10SDK.txt"]) == 0
+    assert calls == [(fetch.ENTRIES["Microsoft-Windows-SDK-license-terms-WIN10SDK.txt"][0], None)]
+    man = json.loads((texts / "MANIFEST.json").read_text())["files"]
+    assert set(man) == {"keep.txt", "Microsoft-Windows-SDK-license-terms-WIN10SDK.txt"} and man["keep.txt"] == {"sha256": "k"}
+    rec = man["Microsoft-Windows-SDK-license-terms-WIN10SDK.txt"]
+    assert (texts / "Microsoft-Windows-SDK-license-terms-WIN10SDK.txt").read_bytes() == b"LICENSE TERMS\n"
+    assert rec["extracted"].startswith("visible text of the fetched RTF") and rec["source_sha256"] == fetch.sha256(rtf)
+
+
+def test_a_markdown_entry_refuses_an_html_answer():
+    import pytest
+    with pytest.raises(ValueError):
+        fetch.extract("markdown", b"<!DOCTYPE html><html>...</html>")
+    assert fetch.extract("markdown", b"---\ntitle: x\n---\n# T\n") == (b"---\ntitle: x\n---\n# T\n", "")

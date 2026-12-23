@@ -51,7 +51,7 @@
     },
     "Microsoft-Visual-Studio-2022-Community-license-terms.txt": {
       "source": "https://visualstudio.microsoft.com/wp-content/uploads/2026/07/Visual-Studio-2022-Community-License-EN-3-1.docx",
-      "description": "MICROSOFT SOFTWARE LICENSE TERMS - MICROSOFT VISUAL STUDIO COMMUNITY 2022 (EULAID VS_Comm_2022_ENU.1033), the document https://visualstudio.microsoft.com/license-terms/vs2022-ga-community/ embeds (fetched 2026-12-23); section DISTRIBUTABLE CODE points to the Distributable List https://aka.ms/vs/17/redistribution. One of the two VS 2022 licence texts: the edition under which the shipped VCRUNTIME140 copies were redistributed upstream is UNVERIFIED",
+      "description": "MICROSOFT SOFTWARE LICENSE TERMS - MICROSOFT VISUAL STUDIO COMMUNITY 2022 (EULAID VS_Comm_2022_ENU.1033), the document https://visualstudio.microsoft.com/license-terms/vs2022-ga-community/ embeds (fetched 2026-12-23); section DISTRIBUTABLE CODE points to the Distributable List https://aka.ms/vs/17/redistribution. One of the two VS 2022 licence texts: the edition under which the shipped VCRUNTIME140 copies were redistributed upstream is UNVERIFIED. Word's automatic numbering of sections and items is not text in the .docx and is not reproduced (the text calls DISTRIBUTABLE CODE 'Section 4')",
       "sha256": "44b2d354b1ffc2aecc2510db8648788a3969f727017ce9a344f7cc99089f4a84",
       "bytes": 18968,
       "extracted": "paragraph text of word/document.xml of the fetched .docx",
@@ -59,15 +59,15 @@
     },
     "Microsoft-Visual-Studio-2022-Enterprise-Professional-license-terms.txt": {
       "source": "https://visualstudio.microsoft.com/wp-content/uploads/2026/07/Visual-Studio-2022-Enterprise-Professional-License-EN-2-1.docx",
-      "description": "MICROSOFT SOFTWARE LICENSE TERMS - MICROSOFT VISUAL STUDIO ENTERPRISE 2022, VISUAL STUDIO PROFESSIONAL 2022, AND TRIAL EDITION (EULAID VS_EntPro_2022_ENU.1033), the document https://visualstudio.microsoft.com/license-terms/vs2022-ga-proenterprise/ embeds (fetched 2026-12-23); see the Community entry for why both are kept",
+      "description": "MICROSOFT SOFTWARE LICENSE TERMS - MICROSOFT VISUAL STUDIO ENTERPRISE 2022, VISUAL STUDIO PROFESSIONAL 2022, AND TRIAL EDITION (EULAID VS_EntPro_2022_ENU.1033), the document https://visualstudio.microsoft.com/license-terms/vs2022-ga-proenterprise/ embeds (fetched 2026-12-23); see the Community entry for why both are kept. Word's automatic numbering is not reproduced (the text calls DISTRIBUTABLE CODE 'Section 5')",
       "sha256": "d3d800622bd7df884fdee165cdac9090a9a5e6d70ef5a2a6b122c2127dd0318f",
       "bytes": 26989,
       "extracted": "paragraph text of word/document.xml of the fetched .docx",
       "source_sha256": "9c0cd52b20db9d081854c75bd1b50c75514b8f8cb09c8cad15e89d90b97b5bf3"
     },
-    "Microsoft-Visual-Studio-2022-redistribution.md": {
+    "Microsoft-Visual-Studio-2022-redistribution.txt": {
       "source": "https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution",
-      "description": "Distributable Code for Visual Studio 2022 (the Distributable List https://aka.ms/vs/17/redistribution redirects here), updated_at 2025-09-11, as Markdown served by learn.microsoft.com on 2026-12-23. Section 'Visual C++ Runtime Files' covers [VisualStudioFolder]\\VC\\redist; VCRUNTIME140.dll and VCRUNTIME140_1.dll 14.42.34438.0 are MSVC 14.42 (Visual Studio 2022 17.12) runtime files",
+      "description": "Distributable Code for Visual Studio 2022 (the Distributable List https://aka.ms/vs/17/redistribution redirects here), updated_at 2025-09-11, as the Markdown learn.microsoft.com served on 2026-12-23 (stored unchanged: front matter and Markdown escapes such as \\_ as served). Section 'Visual C++ Runtime Files' covers [VisualStudioFolder]\\VC\\redist; VCRUNTIME140.dll and VCRUNTIME140_1.dll 14.42.34438.0 are MSVC 14.42 (Visual Studio 2022 17.12) runtime files",
       "sha256": "55f2ece3131d660c767d8adb63887fd9bede6ed23919f5d0165c86d3a5eaa6f1",
       "bytes": 23162
     },
@@ -79,9 +79,9 @@
       "extracted": "visible text of the fetched RTF (control words removed)",
       "source_sha256": "dd07eb178e00c6bba4148457fc00ff77cd4887eb521d504186fe59c9ec8bbe62"
     },
-    "Microsoft-Windows-SDK-redist-lists.md": {
+    "Microsoft-Windows-SDK-redist-lists.txt": {
       "source": "https://learn.microsoft.com/en-us/legal/windows-sdk/redist",
-      "description": "Windows SDK redist lists (the REDIST.TXT list that the Windows SDK licence's Distributable Code section points to via http://go.microsoft.com/fwlink/?LinkId=524842), page 'UPDATED 10/21/2024', updated_at 2026-12-03, as Markdown served by learn.microsoft.com. It lists Redist\\ucrt\\DLLs\\x64\\ucrtbase.dll and 38 of the 42 api-ms-win-*.dll the sidecar ships; api-ms-win-core-fibers-l1-1-0, api-ms-win-core-fibers-l1-1-1, api-ms-win-core-kernel32-legacy-l1-1-1 and api-ms-win-core-sysinfo-l1-2-0 are NOT on it (they are in the SDK's ucrt redist folder)",
+      "description": "Windows SDK redist lists (the REDIST.TXT list that the Windows SDK licence's Distributable Code section points to via http://go.microsoft.com/fwlink/?LinkId=524842), page 'UPDATED 10/21/2024', updated_at 2026-12-03, as the Markdown learn.microsoft.com serves (stored unchanged: front matter, Markdown escapes such as \\_ and entities such as &lt; as served). It lists Redist\\ucrt\\DLLs\\x64\\ucrtbase.dll and 38 of the 42 api-ms-win-*.dll the sidecar ships; api-ms-win-core-fibers-l1-1-0, api-ms-win-core-fibers-l1-1-1, api-ms-win-core-kernel32-legacy-l1-1-1 and api-ms-win-core-sysinfo-l1-2-0 are NOT on it (they are in the SDK's ucrt redist folder)",
       "sha256": "2ee07e37e3b35b519d4ece36b86368f11a92ccf06b0dc34c0282a9916a6efe5b",
       "bytes": 18168
     },
