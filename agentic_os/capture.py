@@ -110,31 +110,101 @@ def _words(s: str) -> List[str]:
 
 
 # ── deterministic understanding ───────────────────────────────────────────────────────────
+_DAYWORD = rf"(?:today|tonight|tomorrow|next week|{_WEEKDAY_ALT}|{'|'.join(w[:3] for w in _WEEKDAYS)})"
+_AMPM = r"(a\.?\s?m\.?|p\.?\s?m\.?)"
+_CLOCK = re.compile(rf"\b(\d{{1,2}}):(\d{{2}})(?:\s*{_AMPM})?(?![\w:])")             # 15:30, 3:30pm, 3:30 p.m.
+_AT_DOT = re.compile(rf"\bat\s+(\d{{1,2}})\.(\d{{2}})(?:\s*{_AMPM})?(?![\w.])")      # at 3.30 (only after "at": "12.05" may be a date)
+_HOUR_AMPM = re.compile(rf"\b(\d{{1,2}})\s*{_AMPM}(?!\w)")                            # 3pm, 11 am
+_NOON = re.compile(r"\b(?:noon|midday)\b")
+_UNIT_AFTER = r"(?!\s*(?:%|st\b|nd\b|rd\b|th\b|minute|min|hour|hr|day|week|month|year|percent|people|invoice|item|thing|time))"
+_AT_HOUR = re.compile(rf"\bat\s+(\d{{1,2}})(?:\s*o'?clock)?\b(?![:.]?\d){_UNIT_AFTER}")   # at 15, at 9 o'clock
+_DAY_HOUR = re.compile(rf"\b{_DAYWORD}\s+(\d{{1,2}})(?:\s*o'?clock)?(?=\s*(?:$|[,.;!?]|to\b|about\b|that\b))")   # tomorrow 9
+_AT_DIGIT = re.compile(r"\bat\s+\d")
+#: A time was typed and could not be read as one (or is ambiguous): the reminder asks, never a default hour in its place.
+TIME_UNCLEAR = "unclear"
+TIME_QUESTION = "What time should I remind you? I could not read the time you wrote: write it like 15:30, 3:30pm or 3pm."
+
+
+def _ampm(hour: int, mark: Optional[str]) -> Optional[int]:
+    if not mark:
+        return hour if 0 <= hour <= 23 else None
+    if not 1 <= hour <= 12:
+        return None
+    pm = mark.replace(".", "").replace(" ", "").startswith("p")
+    return (hour % 12) + (12 if pm else 0)
+
+
+def parse_time_of_day(text: str) -> Any:
+    """The time of day typed in ``text``: ``(hour, minute, bare)``, ``None`` when none was typed, or :data:`TIME_UNCLEAR` when one was typed and
+    cannot be read (25:00, 3:75, 13pm, "at 5th avenue") or is ambiguous (a bare hour from 1 to 6: "at 3" may be 03:00 or 15:00). ``bare``: no am/pm
+    was written, so "tonight" reads the hour in the evening. "at 15:30", "3:30pm", "at 3.30", "at 3pm", "noon", "tomorrow 9", "at 15"."""
+    t = (text or "").lower()
+    m = _CLOCK.search(t) or _AT_DOT.search(t)
+    if m:
+        h, mi = _ampm(int(m.group(1)), m.group(3)), int(m.group(2))
+        if h is None or not 0 <= mi <= 59:
+            return TIME_UNCLEAR
+        if not m.group(3) and len(m.group(1)) == 1 and 1 <= h <= 6:   # "3:30": morning or afternoon? ("03:30" is plain)
+            return (h, mi, True) if re.search(r"\btonight\b", t) else TIME_UNCLEAR
+        return (h, mi, not m.group(3))
+    m = _HOUR_AMPM.search(t)
+    if m:
+        h = _ampm(int(m.group(1)), m.group(2))
+        return (h, 0, False) if h is not None else TIME_UNCLEAR
+    if _NOON.search(t):
+        return (12, 0, False)
+    m = _AT_HOUR.search(t) or _DAY_HOUR.search(t)
+    if m:
+        h = int(m.group(1))
+        if h > 23:
+            return TIME_UNCLEAR
+        if 1 <= h <= 6:
+            return (h, 0, True) if re.search(r"\btonight\b", t) else TIME_UNCLEAR
+        return (h, 0, True)
+    if _AT_DIGIT.search(t) or re.search(r"\bmidnight\b", t):
+        return TIME_UNCLEAR
+    return None
+
+
 def parse_due(text: str, now: float, tz: Any = None, tz_offset_minutes: Optional[int] = None) -> Optional[float]:
-    """'tuesday', 'tomorrow', 'tonight', 'in 3 days', 'next week' -> a timestamp, or None. A day is the person's own day: 09:00 (17:00 for
-    'today'/'tonight') on THEIR wall clock, in ``tz`` (an IANA name or a :class:`agentic_os.local_time.Zone`), else at the fixed
-    ``tz_offset_minutes`` east of UTC, else in this process's local zone (agentic_os.local_time). 'in N minutes/hours/days' is relative."""
+    """'tuesday', 'tomorrow', 'tonight', 'in 3 days', 'next week', with or without a time of day ('at 15:30', '3pm', 'noon', 'tomorrow 9': see
+    :func:`parse_time_of_day`) -> a timestamp, or None (no day or time given, or a time that cannot be read: the caller asks). A day is the
+    person's own day: the time typed, else 09:00 (17:00 for 'today'/'tonight'), on THEIR wall clock, in ``tz`` (an IANA name or a
+    :class:`agentic_os.local_time.Zone`), else at the fixed ``tz_offset_minutes`` east of UTC, else in this process's local zone
+    (agentic_os.local_time). A time with no day is the next time the clock shows it. 'in N minutes/hours/days' is relative."""
     t = (text or "").lower()
     m = re.search(r"\bin\s+(\d{1,3})\s*(minute|min|hour|hr|day|week)s?\b", t)
     if m:
         n, unit = int(m.group(1)), m.group(2)
         return now + n * {"minute": 60, "min": 60, "hour": 3600, "hr": 3600, "day": _DAY, "week": 7 * _DAY}[unit]
+    tod = parse_time_of_day(t)
+    if tod == TIME_UNCLEAR:
+        return None
     zone = tz if isinstance(tz, local_time.Zone) else local_time.resolve(tz, tz_offset_minutes)
     today = zone.wall(now)[0]
+    tonight = bool(re.search(r"\btonight\b", t))
 
     def on(days: int, hour: int) -> float:
-        return zone.at(today + datetime.timedelta(days=days), hour)
+        if tod is None:
+            return zone.at(today + datetime.timedelta(days=days), hour)
+        h, mi, bare = tod
+        if tonight and h < 12 and bare:                            # "tonight at 8", "tonight 8:30": the evening
+            h += 12
+        return zone.at(today + datetime.timedelta(days=days), h, mi)
     if re.search(r"\btomorrow\b", t):
         return on(1, 9)
     if re.search(r"\b(today|tonight)\b", t):
         due = on(0, 17)
-        return due if due > now else on(1, 9)
+        return due if due > now else on(1, 9) if tod is None else on(1, 17)
     if re.search(r"\bnext week\b", t):
         return on(7, 9)
     for i, name in enumerate(_WEEKDAYS):
         if re.search(rf"\b{name}\b", t) or re.search(rf"\b{name[:3]}\b", t):
             ahead = (i - today.weekday()) % 7 or 7               # strictly in the future
             return on(ahead, 9)
+    if tod is not None:                                           # a time and no day: the next time the clock shows it
+        due = on(0, 9)
+        return due if due > now else on(1, 9)
     return None
 
 
@@ -164,14 +234,19 @@ def classify(text: str, *, now: float, known_entities: Sequence[str] = (), zone:
         # the time a reminder is for is not part of its title: "remind me tomorrow to call the bank" is "call the bank", due tomorrow
         # (build-3 audit: the title read "tomorrow to call the bank"). Only a LEADING time phrase followed by to/about/that is taken out,
         # so a title that is nothing but a time, or one where the time is part of the words, stays as typed.
-        lead = re.match(rf"^(?:on\s+)?(?:tomorrow|today|tonight|next week|in\s+\d{{1,3}}\s*(?:minute|min|hour|hr|day|week)s?|{_WEEKDAY_ALT})"
+        clock = r"(?:\d{1,2}(?:[:.]\d{2})?\s*(?:[ap]\.?\s?m\.?)?|noon|midday)"
+        lead = re.match(rf"^(?:(?:on\s+)?(?:tomorrow|today|tonight|next week|in\s+\d{{1,3}}\s*(?:minute|min|hour|hr|day|week)s?|{_WEEKDAY_ALT})"
+                        rf"(?:\s*,?\s*(?:at\s+)?{clock})?|at\s+{clock})"
                         r"\s*,?\s+(?:to|about|that)\b\s*(.+)$", body, flags=re.I)
         if lead:
             body = lead.group(1).strip()
         zone = zone or local_time.resolve()
         due = parse_due(low, now, zone)
+        unclear = due is None and parse_time_of_day(low) == TIME_UNCLEAR
         out.update(intent="reminder", confidence=0.9 if due else 0.55, due=due, reminder_text=body, tz=zone.label)
-        reasons.append('starts with "remind me"' + ("" if due else "; no time given"))
+        if unclear:
+            out["time_unclear"] = True                  # a time was typed and could not be read: asked, never replaced by a default hour
+        reasons.append('starts with "remind me"' + ("" if due else "; the time could not be read" if unclear else "; no time given"))
     elif re.match(r"^\s*(please\s+)?(send|email|text|message|whatsapp|forward)\b", low):
         out.update(intent="draft_action", confidence=0.8)
         reasons.append("an instruction to send something")
@@ -614,7 +689,7 @@ class Intake:
         now = self.clock()
         if intent == "reminder":
             if cl.get("due") is None:
-                return self._ask(item, "When should I remind you?", [], "reminder", who)
+                return self._ask(item, TIME_QUESTION if cl.get("time_unclear") else "When should I remind you?", [], "reminder", who)
             r = self.today.add_reminder(capture_id=item.id, text=cl.get("reminder_text") or item.content, due=cl["due"], tz=cl.get("tz"))
             item.status, item.linked_entity_refs = "classified", [r["item_id"]]
             item.suggested_action = {"kind": "reminder", "due": cl["due"]}
