@@ -401,7 +401,7 @@
     "NSIS-trunk-COPYING.txt",
     "WiX3-LICENSE.txt"
    ],
-   "unverified": "No Windows installer was built here: which NSIS or WiX files end up inside an installer, the NSIS version and the compression used are UNVERIFIED (tauri-bundler 2.10.4 downloads NSIS 3.13 and WiX 3.14.1 and defaults to LZMA). The NSIS text is the trunk COPYING of 2026-11-04."
+   "unverified": "SUPERSEDED as the source of the Windows notices by the reference notice windows-installer-tools (below): this static entry matches no SBOM component, so it never printed (the 0.1.12 installers built from 0c419c17 carried no NSIS or WiX text). Versions per tauri-cli 2.11.4 -> tauri-bundler 2.9.4: NSIS 3.11, WiX 3.14.1, LZMA compression observed. The NSIS text is the trunk COPYING of 2026-11-04."
   }
  ],
  "reference_notices": [

@@ -5,6 +5,7 @@ THIRD_PARTY_NOTICES.txt). Everything between TEMPLATE-ONLY:BEGIN and TEMPLATE-ON
 How the file is produced: packaging/notices/build-licenses.sh runs
   python3 -I packaging/sbom/generate_source_offer.py --sbom <SBOM of the built sidecar> --platform <macos|windows|linux>
       --out packaging/notices/out/SOURCE-OFFER.md [--build-manifest packaging/dist/build-manifest.json]
+      [--flavour mas] [--host-packages auto (Linux)]
 and packaging/notices/stage_licenses.py stages the result with the other licence files (LICENSES-MANIFEST.json lists it).
 
 Inputs: the SBOM of the built artifact, packaging/git-pins.json (first-party tags/commits), packaging/ui-bundle-source.json,
@@ -53,8 +54,8 @@ The declared licences below come from package metadata; they are listed, not ver
 
 ## 5. Rebuilding from the pinned inputs
 
-1. `git clone https://github.com/redevops-io/agentic-os && git checkout <agentic-os commit in section 1>`
+1. `git clone https://github.com/redevops-io/agentic-os && git checkout <!-- GENERATED:commit -->`
 2. Toolchain: the versions in `packaging/toolchain.env` of that commit (CPython, PyInstaller, Rust, tauri-cli, uv).
-3. `./packaging/build-all.sh` (Python wheels are installed with `--require-hashes`, the launcher is built with `cargo --locked`).
+3. <!-- GENERATED:rebuild --> (Python wheels are installed with `--require-hashes`, the launcher is built with `cargo --locked`).
 4. `./packaging/build-sbom.sh` regenerates and verifies the component list; `./packaging/verify-reproducible.sh`
    reports which outputs are byte-identical across two clean builds.

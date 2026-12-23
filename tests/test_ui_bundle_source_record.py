@@ -49,7 +49,8 @@ def test_the_record_says_the_source_commit_is_published():
 
 
 def test_the_source_offer_row_names_the_commit_and_states_publication(tmp_path):
-    sbom = {"serialNumber": "urn:uuid:test", "specVersion": "1.5", "metadata": {"component": {"properties": []}},
+    sbom = {"serialNumber": "urn:uuid:test", "specVersion": "1.5",
+            "metadata": {"component": {"properties": [{"name": "redevops:source-commit", "value": "a" * 40}]}},
             "components": [{"type": "data", "name": "Projects UI bundle", "properties": [{"name": "redevops:key", "value": "ui-bundle"}]}]}
     (tmp_path / "sbom.json").write_text(json.dumps(sbom))
     out = tmp_path / "out.md"

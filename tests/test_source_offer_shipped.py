@@ -148,7 +148,8 @@ def test_every_copyleft_component_of_the_sbom_is_listed_with_a_source_place(tmp_
     assert {c["name"] for c in cl} >= {"agentic-os", "redevops-connectors", "certifi", "cssparser", "selectors", "r-efi", "self_cell", "not-in-refs",
                                        "PyInstaller (bootloader + runtime modules + runtime hooks)"}
     for c in cl:
-        hit = [l for l in rows if c["name"] in l and c["version"] in l]
+        hit = [l for l in rows if [x.strip() for x in l.strip("|").split(" | ")][:2] in ([c["name"], c["version"]],)
+               or l.startswith(f"| {c['name']} {c['version']}")]
         assert hit, f"{c['name']} {c['version']} is not listed"
         assert any(re.search(r"https://|git clone", l) for l in hit), f"{c['name']}: no source place"
     # a crate absent from the committed references gets the crates.io package of its exact version and the SBOM checksum
@@ -234,3 +235,39 @@ def test_every_installer_takes_the_whole_staged_folder():
     assert (res.get("licenses/") if isinstance(res, dict) else None) == "Licenses/", res
     snap = (ROOT / "snap" / "local" / "build-payload.sh").read_text(encoding="utf-8")
     assert "dpkg-deb" in snap
+
+
+def test_a_copyleft_component_without_a_source_stops_the_build_and_nothing_partial_is_shipped(tmp_path):
+    """The GCC runtime of the Linux sidecar carries its licence only in a licence note; without the build machine's package
+    (--host-packages auto) it has no source place, and that must stop the build instead of a "no source" line."""
+    bom = json.loads(_sbom(tmp_path).read_text(encoding="utf-8"))
+    gcc = _c("gcc-runtime:libstdc++.so.6", "libstdc++.so.6", None)
+    gcc["properties"].append({"name": "redevops:licence-note", "value": "none asserted (the GCC runtime libraries are published under "
+                              "GPL-3.0-or-later with the GCC Runtime Library Exception; not read from the file)"})
+    bom["components"].append(gcc)
+    (tmp_path / "s3.json").write_text(json.dumps(bom), encoding="utf-8")
+    assert gcc in offer_mod.copyleft_components(bom)
+    r, out = _run(tmp_path, "--platform", "linux", sbom=tmp_path / "s3.json")
+    assert r.returncode == 1 and "libstdc++.so.6 belongs to a copyleft" in r.stdout
+    assert not out.exists() and out.with_name("SOURCE-OFFER.md.partial").exists()
+
+
+def test_an_sbom_without_the_source_commit_is_refused(tmp_path):
+    bom = json.loads(_sbom(tmp_path).read_text(encoding="utf-8"))
+    bom["metadata"]["component"]["properties"] = []
+    (tmp_path / "s4.json").write_text(json.dumps(bom), encoding="utf-8")
+    r, out = _run(tmp_path, sbom=tmp_path / "s4.json")
+    assert r.returncode == 1 and "source commit" in r.stdout and not out.exists()
+
+
+def test_the_store_app_names_itself_and_its_own_build_command(tmp_path):
+    mas = json.loads((ROOT / "deploy" / "launcher" / "src-tauri" / "tauri.mas.conf.json").read_text(encoding="utf-8"))
+    r, out = _run(tmp_path, "--platform", "macos", "--flavour", "mas")
+    text = out.read_text(encoding="utf-8")
+    assert r.returncode == 0 and f"# Source code of {mas['productName']} " in text and f"`{mas['identifier']}`" in text
+    assert "./packaging/macos/build-mas.sh" in text and "build-all.sh" not in text
+    assert f"git checkout {'a' * 40}`" in text                                   # the rebuild step names the commit
+    r, out = _run(tmp_path, "--platform", "macos")
+    assert "./packaging/build-all.sh" in out.read_text(encoding="utf-8")
+    sh = (PK / "notices" / "build-licenses.sh").read_text(encoding="utf-8")
+    assert "OFFER_ARGS=(--flavour mas)" in sh and '[ "$PLATFORM" = linux ] && OFFER_ARGS+=(--host-packages auto)' in sh

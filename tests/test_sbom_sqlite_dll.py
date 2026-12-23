@@ -186,7 +186,8 @@ def test_collect_source_refs_gives_sqlite_an_honest_unresolved_entry_and_the_off
     r = run_script("packaging/sbom/generate_source_offer.py", "--sbom", str(tmp_path / "sbom.json"), "--sources", str(tmp_path / "refs.json"), "--out", str(out),
                    "--template", str(ROOT / "packaging/SOURCE-OFFER.md"), cwd=tmp_path)
     # CPython/libffi/Microsoft entries are not in this synthetic refs file: only the SQLite row is under test
-    assert "SQLite" in out.read_text() and "sqlite:sqlite3.dll" not in (r.stdout.split("NO source-reference entry for:")[1] if "NO source-reference entry for:" in r.stdout else "")
+    text = (out if out.exists() else out.with_name(out.name + ".partial")).read_text()   # incomplete offers go to <out>.partial
+    assert "SQLite" in text and "sqlite:sqlite3.dll" not in (r.stdout.split("NO source-reference entry for:")[1] if "NO source-reference entry for:" in r.stdout else "")
 
 
 def test_the_offer_generator_still_refuses_a_shipped_component_with_no_reference(tmp_path):

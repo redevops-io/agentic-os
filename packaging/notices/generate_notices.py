@@ -337,10 +337,15 @@ def render_reference(refs: list[dict], printed: dict[str, str]) -> list[str]:
            "the binary. Each text is the upstream text of the version named in its note; whether that exact version is",
            "the one linked is UNVERIFIED unless stated. A text listed here is not a statement that the library is",
            "cleared. Items without a text are listed in NOTICES_MISSING.md.", ""]
+    if any(r["limitation"].startswith("platform:") for r in refs):
+        out[-1:-1] = ["Entries marked 'Added by the installer tools' are not linked into a shipped binary: the installer tools of",
+                      "that platform put them into the installer, and the SBOM of the sidecar and the launcher does not list them."]
     for i, r in enumerate(refs, 1):
         out.append("=" * 72)
         out.append(f"[R{i:02d}] {r['title']}")
-        out.append(f"Declared licence: {r['declared'] or '(not recorded)'}   Register item: {r['decision'] or '-'}   SBOM limitation: {r['limitation']}")
+        where = (f"Added by the installer tools: {r['limitation'].split(':', 1)[1]}" if r["limitation"].startswith("platform:")
+                 else f"SBOM limitation: {r['limitation']}")
+        out.append(f"Declared licence: {r['declared'] or '(not recorded)'}   Register item: {r['decision'] or '-'}   {where}")
         if r["note"]:
             out.append(f"Note: {r['note']}")
         if r["unverified"]:

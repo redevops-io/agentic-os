@@ -5,24 +5,34 @@
       [--platform macos|windows|linux] [--template packaging/SOURCE-OFFER.md] [--git-pins packaging/git-pins.json] \
       [--sources packaging/source-offer/third-party-sources.json] \
       [--installer-components packaging/source-offer/installer-components.json] \
-      [--gate packaging/distribution-gate.json] [--build-manifest packaging/dist/build-manifest.json]
+      [--gate packaging/distribution-gate.json] [--build-manifest packaging/dist/build-manifest.json] \
+      [--flavour default|mas] [--host-packages auto]
 
 packaging/notices/build-licenses.sh runs it for every build and stage_licenses.py ships the file in the Licenses folder.
 
 Wording: the only legal wording in the file is the owner-approved text of each `<!-- APPROVED:<slot> -->` marker, copied byte for
-byte from docs/legal/approved/ and only when its sha256 equals the slot_texts entry of a DECIDED decision in the distribution
-gate. Everything else is generated fact. It never says a licence is cleared.
+byte from docs/legal/approved/ (without its final newline) and only when its sha256 equals the slot_texts entry of a DECIDED
+decision in the distribution gate. Everything else is generated fact. It never says a licence is cleared.
 
-Exit codes: 0 written; 1 a shipped component has no source reference (so the offer cannot silently shrink), or the Projects UI
-bundle's source commit is not recorded as published; 3 an approved text is missing or does not match the gate, or the output
-would still hold a bracketed placeholder or an unfilled marker (nothing is written in that case).
+--host-packages auto (Linux builds, packaging/notices/build-licenses.sh): the GCC runtime libraries that PyInstaller copies from
+the build machine are matched, by sha256 against the SBOM's archive-attribution.json, to the Ubuntu package that installed them
+(dpkg), and its source package is named.
+
+Exit codes: 0 written; 1 a shipped component has no source reference (so the offer cannot silently shrink), a component of a
+copyleft or source-obligation licence family would be listed without a source, the agentic-os commit is unknown, or the Projects
+UI bundle's source commit is not recorded as published (the incomplete text goes to <out>.partial, never to <out>); 3 an approved
+text is missing or does not match the gate, or the output would still hold a bracketed placeholder or an unfilled marker (nothing
+is written).
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -79,6 +89,42 @@ def approved_text(slot: str, gate: dict, root: Path) -> str:
     raise Refused(f"{slot}: no DECIDED gate entry carries an approved text for this slot")
 
 
+GCC_PACKAGES = {"libstdc++.so.6": "libstdc++6", "libgcc_s.so.1": "libgcc-s1"}   # soname -> Ubuntu binary package
+
+
+def host_package_sources(sbom_path: Path, comps: list[dict]) -> dict[str, dict]:
+    """For each GCC runtime component: the Ubuntu package of the build machine whose file has the same sha256 as the copy in the
+    archive (archive-attribution.json next to the SBOM), with its source package and version. Components that cannot be matched
+    are left out (and stay unresolved)."""
+    out: dict[str, dict] = {}
+    att_path = sbom_path.parent / "archive-attribution.json"
+    if not shutil.which("dpkg-query") or not att_path.is_file():
+        return out
+    att = json.loads(att_path.read_text(encoding="utf-8")).get("entries", {})
+    for c in comps:
+        key = props(c).get("redevops:key", "")
+        if not key.startswith("gcc-runtime:"):
+            continue
+        soname = key.split(":", 1)[1]
+        want = next((e.get("sha256") for e in att.values() if e.get("component") == key), None)
+        pkgs = [GCC_PACKAGES[soname]] if soname in GCC_PACKAGES else []
+        for pkg in pkgs:
+            q = subprocess.run(["dpkg-query", "-W", "-f", "${Package}\t${Version}\t${source:Package}\t${source:Version}\t${Architecture}\n", pkg],
+                               capture_output=True, text=True)
+            files = subprocess.run(["dpkg-query", "-L", pkg], capture_output=True, text=True)
+            if q.returncode or files.returncode or not q.stdout.strip():
+                continue
+            name, ver, src, srcver, arch = q.stdout.strip().splitlines()[0].split("\t")
+            for f in files.stdout.splitlines():
+                if os.path.basename(f) == soname and os.path.exists(f):
+                    h = hashlib.sha256(Path(os.path.realpath(f)).read_bytes()).hexdigest()
+                    if want and h == want:
+                        out[key] = {"package": name, "version": ver, "arch": arch, "source": src or name, "source_version": srcver or ver,
+                                    "sha256": h}
+                        break
+    return out
+
+
 def approved_text_facts(offer: str, comps: list[dict], pins: dict) -> list[str]:
     """Facts that set the tags named in the approved text beside the first-party packages this build contains."""
     shipped = {}
@@ -125,16 +171,22 @@ def render(a, bom: dict, root: Path, here: Path) -> tuple[str, list[str], int]:
     # --- build identity ---------------------------------------------------------------------
     meta_props = {p["name"]: p["value"] for p in bom["metadata"].get("component", {}).get("properties", [])}
     src = manifest.get("source", {})
-    line = identity.get("r0prime") or {}
+    line = dict(identity.get("r0prime") or {})
+    if a.flavour == "mas":      # the Mac App Store app names itself as its App Store record does (tauri.mas.conf.json)
+        mas = json.loads((root / "deploy" / "launcher" / "src-tauri" / "tauri.mas.conf.json").read_text(encoding="utf-8"))
+        line["product_name"], line["bundle_identifier"] = mas["productName"], mas["identifier"]
     product = f"{line.get('product_name', 'Agentic Apps')} {line.get('version', '')}".strip()
-    commit = meta_props.get("redevops:source-commit", "unknown")
+    commit = meta_props.get("redevops:source-commit", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        problems.append("the SBOM does not name the agentic-os source commit (metadata property redevops:source-commit)")
+        commit = "unknown"
     ident = [f"- product: {product}" + (f", release line `{identity['release_line']}`" if identity.get("release_line") else "")
              + (f", bundle identifier `{line['bundle_identifier']}`" if line.get("bundle_identifier") else "")]
     if a.platform:
         ident.append(f"- platform: {a.platform}")
     ident += [f"- agentic-os source commit: `{commit}` (tree `{meta_props.get('redevops:source-tree', 'unknown')}`)",
-              f"- component list: CycloneDX SBOM sha256 `{hashlib.sha256(Path(a.sbom).read_bytes()).hexdigest()}` "
-              f"({len(comps)} components); THIRD_PARTY_NOTICES.txt in this folder is generated from the same SBOM"]
+              f"- component list: {len(comps)} components of the CycloneDX SBOM with sha256 `{hashlib.sha256(Path(a.sbom).read_bytes()).hexdigest()}`, "
+              f"the SBOM that THIRD_PARTY_NOTICES.txt in this folder names in its header"]
     if src.get("dirty_files"):
         ident.append(f"- WARNING: the build tree had {src['dirty_files']} uncommitted/untracked files: the commit above does not fully describe the build")
     tc = manifest.get("toolchain", {})
@@ -190,6 +242,7 @@ def render(a, bom: dict, root: Path, here: Path) -> tuple[str, list[str], int]:
     groups: dict[str, list[list[str]]] = {"Python (PyPI) distributions": [], "JavaScript (UI bundle)": [], "Native libraries and runtimes": [], "Rust crates (launcher)": [],
                                           "Rust crates statically linked into Python wheels (upstream-declared)": []}
     nosrc: list[str] = []
+    host = host_package_sources(Path(a.sbom), comps) if a.host_packages == "auto" else {}
     for c in sorted(comps, key=lambda c: (c["name"].lower(), c.get("version", ""))):
         p = props(c)
         key = p.get("redevops:key", "")
@@ -200,6 +253,12 @@ def render(a, bom: dict, root: Path, here: Path) -> tuple[str, list[str], int]:
         if key in ("ui-bundle", "licenses-folder") or key.startswith("asset:"):
             continue
         ent = srcs.get(key) or srcs.get(c.get("purl", ""))
+        if key in host:
+            hp = host[key]
+            ent = {"source": {"type": "ubuntu-source-package", "url": f"https://launchpad.net/ubuntu/+source/{hp['source']}/{hp['source_version']}",
+                              "sha256": "", "note": f"Ubuntu source package {hp['source']} {hp['source_version']}; the shipped file is byte-identical "
+                                                     f"(sha256 {hp['sha256'][:16]}...) to the one in the build machine's package {hp['package']} "
+                                                     f"{hp['version']} ({hp['arch']})"}}
         if ent is None and key.startswith(("cargo:", "embedded:")) and c.get("version"):
             # a crate's source is the crates.io package of that exact version; the checksum is the one Cargo.lock (or the
             # wheel's embedded SBOM) records, carried on the SBOM component
@@ -210,12 +269,16 @@ def render(a, bom: dict, root: Path, here: Path) -> tuple[str, list[str], int]:
             missing.append(key or c["name"])
             continue
         if "unresolved" in ent or ent.get("source", {}).get("type") in ("none", None):
+            if COPYLEFT.search(lic(c) + " " + p.get("redevops:licence-note", "")):
+                problems.append(f"{c['name']} belongs to a copyleft or source-obligation licence family and has no source reference")
             nosrc.append(f"- {c['name']} {c.get('version') or '(version unknown)'} ({lic(c)}): " + (ent.get("unresolved") or ent["source"].get("note", "")))
             continue
         s = ent["source"]
         ref = s.get("url") or s.get("project_url", "")
         h = s.get("sha256") or s.get("integrity") or s.get("sha1") or ""
-        row = [c["name"], c.get("version", ""), lic(c), ref, h or ("not recorded" if not s.get("note") else s["note"])]
+        row = [c["name"], c.get("version") or (host[key]["version"] if key in host else ""), lic(c) if lic(c) != "none read" or key not in host
+               else "GPL-3.0-or-later WITH GCC-exception-3.1 (published licence of the GCC runtime; not read from the file)",
+               ref, h or ("not recorded" if not s.get("note") else s["note"])]
         if key.startswith("pypi:") or key in ("certifi-bundle", "pyinstaller-runtime"):
             g = "Python (PyPI) distributions"
         elif key.startswith("npm:"):
@@ -255,7 +318,8 @@ def render(a, bom: dict, root: Path, here: Path) -> tuple[str, list[str], int]:
     for slot in sorted(set(APPROVED.findall(text))):
         text = text.replace(f"<!-- APPROVED:{slot} -->", approved_text(slot, gate, root))
     offer = approved_text("LEGAL.SOURCE_OFFER", gate, root)
-    for marker, body in (("product", [product]), ("approved-text-facts", approved_text_facts(offer, comps, pins)), ("build-inputs", ident),
+    rebuild = "`./packaging/macos/build-mas.sh`" if a.flavour == "mas" else "`./packaging/build-all.sh`"
+    for marker, body in (("product", [product]), ("commit", [commit]), ("rebuild", [rebuild]), ("approved-text-facts", approved_text_facts(offer, comps, pins)), ("build-inputs", ident),
                          ("first-party", fp), ("third-party", tp), ("installer", ins), ("no-source", nosrc or ["(none)"])):
         text = text.replace(f"<!-- GENERATED:{marker} -->", "\n".join(body))
     text = re.sub(r"\n{3,}", "\n\n", text)
@@ -267,9 +331,11 @@ def render(a, bom: dict, root: Path, here: Path) -> tuple[str, list[str], int]:
 
 
 def copyleft_components(bom: dict) -> list[dict]:
-    """The SBOM components whose declared licence belongs to a family with a source or source-location obligation (any
-    alternative of an OR-expression counts): tests/test_source_offer_shipped.py checks that SOURCE-OFFER.md lists each one."""
-    return [c for c in bom["components"] if c.get("scope") != "excluded" and COPYLEFT.search(lic(c))]
+    """The SBOM components whose declared licence, or licence note, belongs to a family with a source or source-location
+    obligation (any alternative of an OR-expression counts): tests/test_source_offer_shipped.py checks that SOURCE-OFFER.md
+    lists each one."""
+    return [c for c in bom["components"] if c.get("scope") != "excluded"
+            and COPYLEFT.search(lic(c) + " " + props(c).get("redevops:licence-note", ""))]
 
 
 def main(argv=None) -> int:
@@ -283,6 +349,9 @@ def main(argv=None) -> int:
     ap.add_argument("--installer-components", default=str(HERE / "source-offer" / "installer-components.json"))
     ap.add_argument("--gate", default=str(HERE / "distribution-gate.json"))
     ap.add_argument("--build-manifest")
+    ap.add_argument("--flavour", choices=("default", "mas"), default="default", help="mas: the Mac App Store app (its own name and build command)")
+    ap.add_argument("--host-packages", choices=("none", "auto"), default="none",
+                    help="auto: name the Ubuntu source package of the GCC runtime libraries copied from this build machine (Linux)")
     a = ap.parse_args(argv)
     bom = json.loads(Path(a.sbom).read_text(encoding="utf-8"))
     try:
@@ -290,9 +359,13 @@ def main(argv=None) -> int:
     except Refused as e:
         print(f"REFUSED: {e}; no SOURCE-OFFER.md written", file=sys.stderr)
         return 3
-    Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(a.out).write_text(text, encoding="utf-8", newline="\n")
-    print(f"wrote {a.out}: {nrefs} third-party source references")
+    out = Path(a.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    partial = out.with_name(out.name + ".partial")
+    partial.unlink(missing_ok=True)
+    out.unlink(missing_ok=True)
+    (partial if missing else out).write_text(text, encoding="utf-8", newline="\n")
+    print(f"wrote {partial if missing else out}: {nrefs} third-party source references")
     if missing:
         probs = [m for m in missing if m.startswith("PROBLEM: ")]
         keys = sorted({m for m in missing if not m.startswith("PROBLEM: ")})
