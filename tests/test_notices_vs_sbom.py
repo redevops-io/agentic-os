@@ -31,6 +31,7 @@ def build(tmp: Path, comps):
     pass1 = sbom(tmp / "pass1.json", comps)
     out = tmp / "out"
     gen.run(pass1, [], [], gen.HERE / "texts", None, out, "t", [])
+    (out / "SOURCE-OFFER.md").write_text("offer\n")              # build-licenses.sh writes it from the same SBOM
     dest = tmp / "licenses"
     assert stage.stage(out, dest) == []
     return out, dest

@@ -415,6 +415,7 @@ def make_notices(tmp: Path, gen_notices) -> Path:
                                                         "declared": "MIT", "texts": ["REF.txt"], "decision": "D-LIC-6"}]}), encoding="utf-8")
     out = tmp / "notices-baseline"
     gen_notices.run(sbom, [site], [], texts, comps, out, "DEV FIXTURE", [])
+    (out / "SOURCE-OFFER.md").write_text("DEV FIXTURE - NOT LEGAL TEXT\n", encoding="utf-8")   # build-licenses.sh generates it for a build
     return out
 
 

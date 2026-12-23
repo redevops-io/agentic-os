@@ -79,8 +79,7 @@ L="$ROOT/deploy/launcher/src-tauri/licenses"
 cp "$L"/THIRD_PARTY_NOTICES.txt "$L"/NOTICES_MISSING.md "$L"/NOTICES_MISSING.json "$L"/about.json "$L"/LICENSES-MANIFEST.json "$OUT/notices/"
 cp "$PK/notices/out/notices-report.json" "$OUT/notices/"; cp "$PK/notices/out/crate-sources/fetch-report.json" "$OUT/notices/crate-fetch-report.json"
 cp "$PK/macos/sidecar.entitlements.plist" "$OUT/signing-inputs/"
-python3 -I "$PK/sbom/generate_source_offer.py" --sbom "$PK/dist/sbom/sbom.cdx.json" --out "$OUT/SOURCE-OFFER.md" --template "$PK/SOURCE-OFFER.md" \
-  --git-pins "$PK/git-pins.json" --sources "$PK/source-offer/third-party-sources.json" --build-manifest "$PK/dist/build-manifest.json"
+cp "$L/SOURCE-OFFER.md" "$OUT/SOURCE-OFFER.md"   # the file the bundle ships (packaging/notices/build-licenses.sh generated it)
 
 echo "== 3b. the bundle must be consistently AD-HOC sealed (never Developer ID, never hardened runtime, no entitlements) =="
 # An unsealed bundle (only the linker signature on the launcher) makes Gatekeeper say "is damaged" for a quarantined download;

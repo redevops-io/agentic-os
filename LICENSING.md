@@ -223,6 +223,7 @@ meanwhile, in [docs/legal/DECISION_PACKAGES.md](docs/legal/DECISION_PACKAGES.md)
 by `packaging/check-distribution-gate.py` while any applicable decision is OPEN. A private candidate build is not a distribution.
 None of these documents says that any component or distribution is cleared.
 
-Two facts changed since section 6 was written, and are stated here rather than interpreted: the artifacts carry no source and no
-source offer inside the application or the disk image (the `SOURCE-OFFER.md` template is a separate file), and the pinned
+Two facts changed since section 6 was written, and are stated here rather than interpreted: the artifacts carry no source inside the
+application or the disk image (from the desktop 0.1.12 rebuilds on, each artifact carries the `SOURCE-OFFER.md` generated for
+that build in its Licenses folder), and the pinned
 `redevops-connectors` tag still has no licence file (D-LIC-2).

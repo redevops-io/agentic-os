@@ -235,7 +235,10 @@ def run_generate(root: Path, notices: Path, *, distribution: bool = False, out: 
 
 
 def stage_folder(root: Path, notices: Path, dest: Path) -> Path:
-    """Stage like build-licenses.sh does: product files from `root`, generated files from `notices`."""
+    """Stage like build-licenses.sh does: product files from `root`, generated files from `notices` (build-licenses.sh also
+    writes SOURCE-OFFER.md there with packaging/sbom/generate_source_offer.py; tests/test_source_offer_shipped.py covers it)."""
+    if not (notices / "SOURCE-OFFER.md").exists():
+        (notices / "SOURCE-OFFER.md").write_text("# Source code of the fixture build\n", encoding="utf-8")
     assert stage.stage(notices, dest, root) == []
     return dest
 

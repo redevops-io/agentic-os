@@ -226,6 +226,26 @@
    "declared": "MIT OR Apache-2.0 OR LGPL-2.1-or-later (Cargo.toml)",
    "note": "The crate package (and the upstream repository at the packaged commit db87f6c8, tag v5.2.0) holds no LICENSE file. The licence statement of the project is in its AUTHORS file, which is shown here verbatim: it says the project is triple-licensed (MIT, Apache-2.0, LGPL-2.1-or-later) and reproduces the MIT permission notice and the Apache-2.0 and LGPL-2.1+ notice headers, with the copyright lines of Red Hat, Microsoft and David Rheinsberg. The full Apache-2.0 and LGPL-2.1 texts are not part of the package. The crate is in the dependency graph of the Windows launcher build and in the macOS set as a transitive dependency; the choice among the three licences is the redistributor's (register item D-LIC-13).",
    "unverified": "AUTHORS is the package's own file (sha256 recorded in notices-report.json) and was compared with AUTHORS at upstream commit db87f6c8 (identical); a licence statement in AUTHORS rather than in a LICENSE file is a fact about this crate, not a clearance."
+  },
+  "key:gcc-runtime:libgcc_s.so.1": {
+   "decision": "D-LIC-6",
+   "declared": "GPL-3.0-or-later WITH GCC-exception-3.1",
+   "texts": [
+    "GCC-14.2.0-COPYING3.txt",
+    "GCC-14.2.0-COPYING.RUNTIME.txt"
+   ],
+   "note": "GCC runtime library that PyInstaller copies from the Linux build machine into the sidecar archive. Published by the GCC project under GPL-3.0-or-later with the GCC Runtime Library Exception 3.1; the Ubuntu package and its source package are named in SOURCE-OFFER.md.",
+   "unverified": "The licence is the one the GCC project publishes for these libraries; it is not read from the shipped file."
+  },
+  "key:gcc-runtime:libstdc++.so.6": {
+   "decision": "D-LIC-6",
+   "declared": "GPL-3.0-or-later WITH GCC-exception-3.1",
+   "texts": [
+    "GCC-14.2.0-COPYING3.txt",
+    "GCC-14.2.0-COPYING.RUNTIME.txt"
+   ],
+   "note": "GCC runtime library that PyInstaller copies from the Linux build machine into the sidecar archive. Published by the GCC project under GPL-3.0-or-later with the GCC Runtime Library Exception 3.1; the Ubuntu package and its source package are named in SOURCE-OFFER.md.",
+   "unverified": "The licence is the one the GCC project publishes for these libraries; it is not read from the shipped file."
   }
  },
  "static_components": [
@@ -401,7 +421,7 @@
     "NSIS-trunk-COPYING.txt",
     "WiX3-LICENSE.txt"
    ],
-   "unverified": "No Windows installer was built here: which NSIS or WiX files end up inside an installer, the NSIS version and the compression used are UNVERIFIED (tauri-bundler 2.10.4 downloads NSIS 3.13 and WiX 3.14.1 and defaults to LZMA). The NSIS text is the trunk COPYING of 2026-11-04."
+   "unverified": "SUPERSEDED as the source of the Windows notices by the reference notice windows-installer-tools (below): this static entry matches no SBOM component, so it never printed (the 0.1.12 installers built from 0c419c17 carried no NSIS or WiX text). Versions per tauri-cli 2.11.4 -> tauri-bundler 2.9.4: NSIS 3.11, WiX 3.14.1, LZMA compression observed. The NSIS text is the trunk COPYING of 2026-11-04."
   }
  ],
  "reference_notices": [
@@ -486,6 +506,21 @@
    ],
    "note": "Texts of the DuckDB source tree at tag v1.5.5 (commit d8cdaa33): the root LICENSE and every third_party/*/LICENSE (and tdigest NOTICES).",
    "unverified": "Which of these third-party libraries are linked into the shipped _duckdb extension was NOT established; the whole tree's licence files are shown so that none is missing."
+  },
+  {
+   "id": "windows-installer-tools",
+   "platforms": [
+    "windows"
+   ],
+   "title": "NSIS 3.11 and WiX Toolset 3.14.1 parts inside the Windows installers (.exe: NSIS stub, LZMA decompressor and plug-ins; .msi: WiX UI custom action, bitmaps and icons)",
+   "declared": "NSIS: zlib/libpng, bzip2 (bzip2 module), CPL-1.0 (LZMA module); WiX Toolset v3: MS-RL",
+   "decision": "D-LIC-9",
+   "texts": [
+    "NSIS-trunk-COPYING.txt",
+    "WiX3-LICENSE.txt"
+   ],
+   "note": "These files are added by the installer tools (tauri-bundler 2.9.4 of tauri-cli 2.11.4) and are not in the SBOM of the sidecar and the launcher. Where their source is: SOURCE-OFFER.md, section 3.",
+   "unverified": "The NSIS text is the NSIS trunk COPYING of 2026-11-04, not read from the 3.11 release; the NSIS and WiX versions are those tauri-bundler 2.9.4 downloads, not read from the installers."
   }
  ]
 }

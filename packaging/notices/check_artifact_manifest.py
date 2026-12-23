@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 REQUIRED = ("LICENSE", "LICENSE-COMMONS-CLAUSE", "LICENSE.md", "LICENSING.md",
-            "THIRD_PARTY_NOTICES.txt", "NOTICES_MISSING.md", "LICENSES-MANIFEST.json")
+            "THIRD_PARTY_NOTICES.txt", "NOTICES_MISSING.md", "SOURCE-OFFER.md", "LICENSES-MANIFEST.json")
 
 
 def check_paths(paths: list[str]) -> list[str]:

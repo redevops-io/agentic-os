@@ -119,7 +119,7 @@ else rec WARN C-02 "no Applications -> /Applications symlink at the dmg root (dr
 # ---------------------------------------------------------------- 3. licences and notices
 LIC="$APP/Contents/Resources/Licenses"
 if [ -d "$LIC" ]; then rec PASS L-01 "Contents/Resources/Licenses/ present"; else rec FAIL L-01 "Contents/Resources/Licenses/ missing"; fi
-for f in THIRD_PARTY_NOTICES.txt LICENSE LICENSE-COMMONS-CLAUSE LICENSE.md LICENSING.md LICENSES-MANIFEST.json NOTICES_MISSING.md; do
+for f in THIRD_PARTY_NOTICES.txt LICENSE LICENSE-COMMONS-CLAUSE LICENSE.md LICENSING.md LICENSES-MANIFEST.json NOTICES_MISSING.md SOURCE-OFFER.md; do
   if [ -s "$LIC/$f" ]; then rec PASS "L-02:$f" "present, $(stat -f %z "$LIC/$f") bytes"; else rec FAIL "L-02:$f" "missing or empty in Licenses/"; fi
 done
 # every file listed in LICENSES-MANIFEST.json must have the listed sha256 (awk over the pretty-printed JSON)

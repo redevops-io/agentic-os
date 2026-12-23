@@ -15,6 +15,18 @@
       "sha256": "3b2f81fe21d181c499c59a256c8e1968455d6689d269aa85373bfb6af41da3bf",
       "bytes": 13936
     },
+    "GCC-14.2.0-COPYING.RUNTIME.txt": {
+      "source": "https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-14.2.0/COPYING.RUNTIME",
+      "description": "GCC Runtime Library Exception 3.1 (COPYING.RUNTIME of the GCC source tree, tag releases/gcc-14.2.0), the exception under which libgcc and libstdc++ are published",
+      "sha256": "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74",
+      "bytes": 3324
+    },
+    "GCC-14.2.0-COPYING3.txt": {
+      "source": "https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-14.2.0/COPYING3",
+      "description": "GNU GPL version 3 (COPYING3 of the GCC source tree, tag releases/gcc-14.2.0). The Linux sidecar carries libgcc_s.so.1 and libstdc++.so.6 copied from the build machine (Ubuntu 24.04: gcc-14 packages); the exact package is named in SOURCE-OFFER.md",
+      "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+      "bytes": 35147
+    },
     "MPL-2.0.txt": {
       "source": "https://www.mozilla.org/media/MPL/2.0/index.txt",
       "description": "Mozilla Public License Version 2.0 as published by the Mozilla Foundation (plain text). certifi's wheel carries only the MPL notice header (989 bytes), not this text",

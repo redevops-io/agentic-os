@@ -301,13 +301,15 @@ def sbom_limitations(sbom: Path) -> set[str]:
     return out
 
 
-def resolve_reference_notices(refs: list[dict], limitations: set[str], texts_dir: Path, flavour: str = "default") -> list[dict]:
-    """Texts for libraries that the SBOM can only name as a LIMITATION (linked in, not enumerable from the binary).
-    The Mac App Store build (``flavour`` mas) uses an entry's ``title_mas`` / ``note_mas`` when it has them: the same facts,
-    worded for that build (its About view lists these titles)."""
+def resolve_reference_notices(refs: list[dict], limitations: set[str], texts_dir: Path, flavour: str = "default",
+                              platform: str | None = None) -> list[dict]:
+    """Texts for libraries that the SBOM can only name as a LIMITATION (linked in, not enumerable from the binary), and for
+    parts that the installer tools of one platform add (an entry with ``platforms``, e.g. NSIS and WiX on Windows; the SBOM of
+    the sidecar and the launcher cannot see them). The Mac App Store build (``flavour`` mas) uses an entry's ``title_mas`` /
+    ``note_mas`` when it has them: the same facts, worded for that build (its About view lists these titles)."""
     out = []
     for r in refs:
-        if r.get("limitation") not in limitations:
+        if r.get("limitation") not in limitations and not (platform and platform in r.get("platforms", [])):
             continue
         files, reasons = [], []
         for t in r.get("texts", []):
@@ -318,7 +320,7 @@ def resolve_reference_notices(refs: list[dict], limitations: set[str], texts_dir
             else:
                 raise SystemExit(f"reference notice {r['id']}: text file texts/{t} named in components.json is missing")
         mas = flavour == "mas"
-        out.append({"id": r["id"], "limitation": r["limitation"], "title": r.get("title_mas", r["title"]) if mas else r["title"],
+        out.append({"id": r["id"], "limitation": r.get("limitation") or "platform:" + ",".join(r.get("platforms", [])), "title": r.get("title_mas", r["title"]) if mas else r["title"],
                     "declared": r.get("declared", ""), "decision": r.get("decision", ""),
                     "note": r.get("note_mas", r.get("note", "")) if mas else r.get("note", ""), "unverified": r.get("unverified", ""),
                     "status": "text-found" if files and not reasons else "text-not-found", "reasons": reasons,
@@ -335,10 +337,15 @@ def render_reference(refs: list[dict], printed: dict[str, str]) -> list[str]:
            "the binary. Each text is the upstream text of the version named in its note; whether that exact version is",
            "the one linked is UNVERIFIED unless stated. A text listed here is not a statement that the library is",
            "cleared. Items without a text are listed in NOTICES_MISSING.md.", ""]
+    if any(r["limitation"].startswith("platform:") for r in refs):
+        out[-1:-1] = ["Entries marked 'Added by the installer tools' are not linked into a shipped binary: the installer tools of",
+                      "that platform put them into the installer, and the SBOM of the sidecar and the launcher does not list them."]
     for i, r in enumerate(refs, 1):
         out.append("=" * 72)
         out.append(f"[R{i:02d}] {r['title']}")
-        out.append(f"Declared licence: {r['declared'] or '(not recorded)'}   Register item: {r['decision'] or '-'}   SBOM limitation: {r['limitation']}")
+        where = (f"Added by the installer tools: {r['limitation'].split(':', 1)[1]}" if r["limitation"].startswith("platform:")
+                 else f"SBOM limitation: {r['limitation']}")
+        out.append(f"Declared licence: {r['declared'] or '(not recorded)'}   Register item: {r['decision'] or '-'}   {where}")
         if r["note"]:
             out.append(f"Note: {r['note']}")
         if r["unverified"]:
@@ -371,7 +378,7 @@ def missing_md(missing: list[dict]) -> str:
 
 
 def run(sbom: Path, site_dirs, crate_dirs, texts_dir: Path, components: Path | None, out: Path, title: str,
-        exclude: list[str], flavour: str = "default") -> tuple[list[dict], list[dict]]:
+        exclude: list[str], flavour: str = "default", platform: str | None = None) -> tuple[list[dict], list[dict]]:
     entries = {}
     if components and components.is_file():
         doc = json.loads(components.read_text(encoding="utf-8"))
@@ -383,7 +390,7 @@ def run(sbom: Path, site_dirs, crate_dirs, texts_dir: Path, components: Path | N
     ref_defs = []
     if components and components.is_file():
         ref_defs = list(json.loads(components.read_text(encoding="utf-8")).get("reference_notices", []))
-    refs = resolve_reference_notices(ref_defs, sbom_limitations(sbom), texts_dir, flavour)
+    refs = resolve_reference_notices(ref_defs, sbom_limitations(sbom), texts_dir, flavour, platform)
     comps = [c for c in load_components(sbom) if norm(c["name"]) not in {norm(e) for e in exclude}]
     records = [resolve(c, entries, site_dirs, crate_dirs, texts_dir) for c in comps]
     missing = [r for r in records if r["status"] == "text-not-found"]
@@ -419,11 +426,13 @@ def main(argv=None) -> int:
     ap.add_argument("--exclude", action="append", default=[], help="component name to leave out (repeatable)")
     ap.add_argument("--flavour", choices=("default", "mas"), default="default",
                     help="mas: the Mac App Store build (reference notices worded for it: title_mas / note_mas)")
+    ap.add_argument("--platform", choices=("macos", "windows", "linux"),
+                    help="adds the reference notices of the parts this platform's installer tools put into the installer")
     ap.add_argument("--fail-on-missing", action="store_true",
                     help="exit 1 if any component has no licence text (the release gate)")
     a = ap.parse_args(argv)
     records, missing = run(a.sbom, a.site_packages, a.crates_dir, a.texts_dir, a.components, a.out, a.title,
-                           a.exclude, a.flavour)
+                           a.exclude, a.flavour, a.platform)
     ntp = sum(1 for r in records if r["status"] == "not-third-party")
     print(f"components: {len(records)}  text found: {len(records) - len(missing) - ntp}  "
           f"not third-party (listed): {ntp}  text NOT found: {len(missing)}  -> {a.out}")

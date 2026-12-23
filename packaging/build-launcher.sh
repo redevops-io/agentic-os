@@ -33,7 +33,7 @@ if cargo tauri --version >/dev/null 2>&1; then TAURI=(cargo tauri); elif command
 # src-tauri/licenses as Licenses/ and stops without it) and the staged sidecar must be the pass-2 binary that
 # embeds the SAME Licenses folder.
 LIC="$ROOT/deploy/launcher/src-tauri/licenses"
-[ -f "$LIC/THIRD_PARTY_NOTICES.txt" ] && [ -f "$LIC/LICENSES-MANIFEST.json" ] || {
+[ -f "$LIC/THIRD_PARTY_NOTICES.txt" ] && [ -f "$LIC/SOURCE-OFFER.md" ] && [ -f "$LIC/LICENSES-MANIFEST.json" ] || {
   echo "ERROR: $LIC is missing or incomplete: run packaging/build-notices.sh (build-all.sh does) before the launcher"; exit 1; }
 LICSHA="$("${MANIFEST_PYTHON:-$(command -v python3 || command -v python)}" -I -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$LIC/LICENSES-MANIFEST.json" | strip_cr)"
 [ -f "$PK/dist/sidecar-licenses.sha256" ] && [ "$(strip_cr < "$PK/dist/sidecar-licenses.sha256")" = "$LICSHA" ] || {
