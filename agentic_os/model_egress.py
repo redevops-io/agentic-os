@@ -43,6 +43,7 @@ import re
 import secrets
 import socket
 import ssl
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -224,7 +225,55 @@ class ModelEgress:
                 out["words"] = said["words"]
             if said.get("problem") == "key_mismatch" and not available:
                 out["problem"] = "key_mismatch"                     # the screens say why no key can be kept, and the save refuses with it
+        if not available:
+            # what the person can do about it (a desktop build: a new start with the computer's secret store answering), and whether a key
+            # named by an environment variable can reach this app at all, so that a screen offers only the way that works (DMG audit MJ-5)
+            if self._packaged() and out.get("problem") != "key_mismatch":
+                from agentic_os.desktop_credentials import unavailable_remedy
+                remedy = unavailable_remedy()
+                if remedy:
+                    out["remedy"] = remedy
+            out["env_keys"] = self.env_keys_reach()
+            out["env_words"] = self._env_words()
         return out
+
+    # ── a key named by an environment variable: where it can reach this app ──────────────────────────────────────
+    def _env(self) -> Dict[str, str]:
+        return os.environ if self._environ is None else self._environ          # type: ignore[return-value]
+
+    def _packaged(self) -> bool:
+        """An installed desktop build (the frozen sidecar marks itself: agentic_os/desktop_profile.py), whose launcher starts it with an
+        allowlisted environment (deploy/launcher/src-tauri/src/sidecar_env.rs)."""
+        return (self._env().get("AGENTIC_OS_PACKAGED") or "").strip() == "1"
+
+    def env_keys_reach(self) -> bool:
+        """Whether naming an environment variable is a way a key can reach this app. Not in an installed macOS build: an app opened from Finder,
+        the Dock or the Mac App Store gets launchd's environment, not a shell's, so no variable a person sets reaches it. Elsewhere it can:
+        a server or a command started from a shell, an AppImage, deb or snap started from a shell, Windows user variables; the launcher
+        passes on only the names the runtime reads and those listed in AGENTIC_OS_SIDECAR_ENV."""
+        return not (self._packaged() and sys.platform == "darwin")
+
+    def _env_words(self) -> str:
+        if not self._packaged():
+            return "The variable must be set in the environment this service is started with."
+        if sys.platform == "darwin":
+            return "An app opened from Finder, the Dock or the App Store does not receive variables set in a shell, so a key cannot be named that way here."
+        return ("The variable must be set where the app is started, and its name listed in AGENTIC_OS_SIDECAR_ENV there too (a name the app reads "
+                "itself, such as OPENAI_API_KEY, needs no listing); then quit the app and open it again.")
+
+    def key_help(self, key_env: str = "") -> str:
+        """Where the key of a server that asks for one can be given in this app now (it follows "The server asks for a key"): the API key field
+        when the credential store is open; else a named variable, when one can reach this app; else what to do to open the store."""
+        cs = self.credentials_state()
+        if cs["available"]:
+            return "Enter its key in the API key field, then try again."
+        name = str(key_env or "")
+        if name and _KEY_ENV.match(name) and not self._env().get(name):
+            return f"No key was sent: the variable {name} is not set for this app. {cs['env_words']}"
+        if cs["env_keys"]:
+            return f"Name the environment variable that holds its key (the name, not the key). {cs['env_words']}"
+        return ("This app cannot keep a key right now, so a server that needs one cannot be used yet. "
+                + (cs.get("remedy") or cs.get("words") or "")).strip()
 
     # ── the person's authorizations ───────────────────────────────────────────────────────────────────────
     def _read(self) -> Tuple[List[Authorization], str]:
@@ -283,6 +332,10 @@ class ModelEgress:
                                                 + ", ".join(CATEGORY_WORDS[c] for c in missing) + ".")
         if key_env and not _KEY_ENV.match(str(key_env)):
             raise ContextError("bad_key_env", "Name the environment variable that holds the key (upper-case letters, digits and underscores), not the key itself.")
+        if key_env and self._packaged() and not self._env().get(str(key_env)):
+            # an installed app's environment was fixed when it started: a variable that is not set now never will be in this run, so an
+            # endpoint saved with it would send no key (DMG audit MJ-5). A server or command keeps the old behaviour (set it, start again).
+            raise ContextError("key_env_unset", f"The variable {key_env} is not set for this app, so no key can be read from it. {self._env_words()}")
         if key is not None and not isinstance(key, str):
             raise ContextError("bad_key", "The key must be text.")
         key = (key or "").strip()
@@ -452,7 +505,8 @@ class ModelEgress:
         never shown, logged or returned by a route."""
         return self._key_for(a)
 
-    def list_models(self, *, url: Any = None, key: Any = None, auth_id: str = "", allow_external: bool = False, timeout: float = 10.0) -> Dict[str, Any]:
+    def list_models(self, *, url: Any = None, key: Any = None, auth_id: str = "", allow_external: bool = False, timeout: float = 10.0,
+                    no_key_words: str = "") -> Dict[str, Any]:
         """The models an address serves (``GET /v1/models``), for a screen that lets the person pick one. ``auth_id``: an authorized endpoint
         (its address and its key). Else ``url`` and an optional ``key`` that is used for this one request and not kept. An address outside the
         person's trust boundary is asked only with ``allow_external`` (the person confirmed that this address is outside and may be asked), the
@@ -465,8 +519,8 @@ class ModelEgress:
                 return {"ok": False, "models": [], "words": NEEDS_CONSENT}
             k = self._key_for(a)
             if k is None:
-                return {"ok": False, "models": [], "words": "The key kept for this address cannot be read on this computer. Enter the key again."}
-            return list_models(a.url, k, timeout=timeout)
+                return {"ok": False, "models": [], "words": self._kept_key_unreadable()}
+            return list_models(a.url, k, timeout=timeout, no_key_words=self.key_help(a.key_env))
         u = _clean_url(url)
         if key is not None and not isinstance(key, str):
             raise ContextError("bad_key", "The key must be text.")
@@ -481,7 +535,15 @@ class ModelEgress:
         if allow_external is not True and not self._in_boundary(u):
             raise ContextError("external_not_allowed", "That address is outside your trust boundary. Confirm that it may be asked (the same "
                                                        "confirmation as for authorizing it), then list its models.")
-        return list_models(u, k, timeout=timeout)
+        return list_models(u, k, timeout=timeout, no_key_words=no_key_words or self.key_help())
+
+    def _kept_key_unreadable(self) -> str:
+        """A key is kept for this endpoint and cannot be read now: while the store is closed, entering it again is not possible either."""
+        cs = self.credentials_state()
+        if cs["available"]:
+            return "The key kept for this address cannot be read on this computer. Enter the key again."
+        return ("The key kept for this address cannot be read now: " + (cs.get("words") or "this app's credential store is not open.")
+                + (" " + cs["remedy"] if cs.get("remedy") else ""))
 
     def check_before_save(self, url: Any, *, model: str = "", key: Any = None, key_env: str = "", keep_key: bool = False,
                           allow_external: bool = False, timeout: float = 15.0) -> Dict[str, Any]:
@@ -499,8 +561,9 @@ class ModelEgress:
             elif key_env:
                 env = os.environ if self._environ is None else self._environ
                 k = env.get(str(key_env), "") if _KEY_ENV.match(str(key_env)) else ""
-        listed = self.list_models(url=u, key=k, allow_external=allow_external, timeout=timeout)
-        chat = probe_chat(u, str(model), k, timeout=timeout) if model else None
+        help_words = self.key_help(str(key_env or ""))
+        listed = self.list_models(url=u, key=k, allow_external=allow_external, timeout=timeout, no_key_words=help_words)
+        chat = probe_chat(u, str(model), k, timeout=timeout, no_key_words=help_words) if model else None
         if not listed.get("ok"):
             words = "The address did not answer like a model server: " + listed["words"]
         elif chat is not None and not chat["ok"]:
@@ -575,8 +638,8 @@ class ModelEgress:
             return {"ok": False, "words": NEEDS_CONSENT, "status": None, "ms": 0}
         key = self._key_for(a)
         if key is None:
-            return {"ok": False, "words": "The key kept for this address cannot be read on this computer. Enter the key again.", "status": None, "ms": 0}
-        out = probe_chat(a.url, a.model, key, timeout=timeout)
+            return {"ok": False, "words": self._kept_key_unreadable(), "status": None, "ms": 0}
+        out = probe_chat(a.url, a.model, key, timeout=timeout, no_key_words=self.key_help(a.key_env))
         self.audit("test", endpoint=a.id, ok=bool(out["ok"]), status=int(out["status"] or 0), ms=int(out["ms"]), actor=actor)
         return out
 
@@ -625,7 +688,11 @@ def _why_not(e: BaseException, timeout: float) -> str:
     return "The server could not be reached. Check the address and your network connection."
 
 
-def probe_chat(url: str, model: str, key: str, *, timeout: float = 20.0) -> Dict[str, Any]:
+#: After "The server asks for a key (HTTP 401)." when no key was sent and the caller does not say where one can be given (ModelEgress.key_help does).
+ADD_KEY = "Add the key."
+
+
+def probe_chat(url: str, model: str, key: str, *, timeout: float = 20.0, no_key_words: str = ADD_KEY) -> Dict[str, Any]:
     """One minimal ``/v1/chat/completions`` request. Plain words for each outcome; the reply text itself is never returned."""
     base = normalize_base(url)
     body: Dict[str, Any] = {"messages": [{"role": "user", "content": "Reply with the single word: ready"}], "max_tokens": 16, "temperature": 0,
@@ -663,7 +730,7 @@ def probe_chat(url: str, model: str, key: str, *, timeout: float = 20.0) -> Dict
         if 300 <= e.code < 400:
             words = f"The server sent the request elsewhere (HTTP {e.code}); that was not followed. Use the address it serves the API at."
         elif e.code in (401, 403) or (e.code == 400 and _BAD_KEY.search(said)):
-            words = (f"The server refused the key (HTTP {e.code}). Check the key." if key else f"The server asks for a key (HTTP {e.code}). Add the key.")
+            words = (f"The server refused the key (HTTP {e.code}). Check the key." if key else f"The server asks for a key (HTTP {e.code}). {no_key_words or ADD_KEY}")
         elif e.code == 404:
             words = "The server has no such model, or no OpenAI-compatible chat endpoint at this address (HTTP 404). Check the model name and the address."
         elif e.code == 429:
@@ -717,7 +784,7 @@ def _models_of(raw: bytes, *, strict: bool = False) -> Optional[List[str]]:
     return out
 
 
-def list_models(url: str, key: str = "", *, timeout: float = 10.0) -> Dict[str, Any]:
+def list_models(url: str, key: str = "", *, timeout: float = 10.0, no_key_words: str = ADD_KEY) -> Dict[str, Any]:
     """``GET <base>/v1/models`` once: ``{"ok", "models", "words"}``. No redirect is followed (a key must not travel elsewhere); a loopback address is
     asked directly, never through a proxy. Nothing the server says is shown back except the model ids, checked one by one."""
     base = normalize_base(url)
@@ -736,7 +803,7 @@ def list_models(url: str, key: str = "", *, timeout: float = 10.0) -> Dict[str, 
         if 300 <= e.code < 400:
             words = f"The server sent the request elsewhere (HTTP {e.code}); that was not followed. Use the address it serves the API at."
         elif e.code in (401, 403):
-            words = (f"The server refused the key (HTTP {e.code}). Check the key." if key else f"The server asks for a key (HTTP {e.code}). Add the key.")
+            words = (f"The server refused the key (HTTP {e.code}). Check the key." if key else f"The server asks for a key (HTTP {e.code}). {no_key_words or ADD_KEY}")
         elif e.code == 404:
             words = "No OpenAI-compatible model list at this address (HTTP 404). Check the address, or type the model name."
         else:

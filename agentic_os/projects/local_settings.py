@@ -227,10 +227,14 @@ def mount(app: Any, *, provider: Any, capability: Any, agents: Optional[Any], co
                          "detail": ("A key you give the app (a model's key, an app connection) is kept encrypted in the app's own storage. "
                                     + KEY_PLACE.get(cred["store"], KEY_PLACE_UNKNOWN) + " "
                                     "A kept key is never shown again, written to a log or given to a model.")})
-        elif ident["store"]:
+        elif ident["store"] or (os.environ.get("AGENTIC_OS_PACKAGED") or "").strip() == "1":
+            # every installed build (the Store app, the DMG, Windows, Linux): a closed store is said, with what to do (DMG audit MJ-5)
+            from agentic_os.desktop_credentials import unavailable_remedy  # noqa: PLC0415
+            remedy = unavailable_remedy()
             rows.append({"label": "Keys and passwords", "value": "Not available", "tone": "warn",
                          "detail": ("The app could not open its encrypted key store this time (the key that unlocks it did not arrive from the computer's key store), "
-                                    "so no key can be kept now. Quit the app and open it again; if this stays, nothing you entered before is lost.")})
+                                    "so no key can be kept now. " + (remedy + " " if remedy else "Quit the app and open it again. ")
+                                    + "Nothing you entered before is lost.")})
         if ident["store"]:
             rows.append({"label": "Network", "value": "Only what you set up", "tone": "ok",
                          "detail": "The app contacts no service on its own. It connects only to the model addresses and apps you set up."})
