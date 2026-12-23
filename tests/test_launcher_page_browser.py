@@ -287,7 +287,7 @@ STUB = """
       case "linked_urls_status":
         if (window.__holdProbe) return new Promise((resolve) => { (window.__held = window.__held || []).push({urls: args.urls, resolve}); });
         return Promise.resolve(JSON.stringify(args.urls.map((u) => ({url: u, ...((fixture.urlStatus || {})[u] || {state: "up", text: "Running."})}))));
-      case "linked_url_open": return Promise.resolve(null);
+      case "linked_url_open": return Promise.resolve("confirmed");
       case "model_list": {
         if (/^https:/.test(args.url) && args.url.indexOf("outside-list") >= 0 && !args.allowExternal) return Promise.resolve(JSON.stringify({ok: false,
           error: "external_not_allowed", words: "That address is outside your trust boundary: what you authorize would leave this computer's network. Confirm that you want this explicitly."}));
