@@ -180,6 +180,20 @@ jobs:
         run: |
           chmod +x "$ASSET" && "./$ASSET" --appimage-extract >/dev/null
           echo "SIDECAR=$(find "$PWD/squashfs-root" -name redevops-sidecar -type f | head -1)" >> "$GITHUB_ENV"
+      # installed_sha256: the file the steps above installed, hashed again after the install, so the post-publication record (release_manifest.py post_publication
+      # journey.installed_sha256) is read from this run, not typed by hand.
+      - name: Record the file that was installed
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib, json, os
+          doc = json.load(open("downloaded.json"))
+          doc["installed_sha256"] = hashlib.sha256(open(os.environ["ASSET"], "rb").read()).hexdigest()
+          doc["installed_as"] = os.path.basename(os.environ["ASSET"])
+          open("downloaded.json", "w").write(json.dumps(doc) + "\n")
+          if doc["installed_sha256"] != doc["downloaded_sha256"]:
+              raise SystemExit("the installed file is not the file downloaded from the release")
+          PY
       - name: Native checks of the installed app
         shell: bash
         env:

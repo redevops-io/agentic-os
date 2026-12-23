@@ -1169,6 +1169,9 @@ def test_delta_d9_untracked_files_and_the_harness_checkout_count(tmp_path, monke
     j4u = _journey(tmp_path / "j4u", repo=repo).doc                                            # a clean checkout of a local commit proves nothing
     assert j4u["qualifying"] is False and any("not reachable from origin/main" in w for w in j4u["non_qualifying"])
     import subprocess
+    subprocess.run(["git", "-C", str(harness), "tag", "origin/main", "HEAD"], check=True)                 # a TAG named like the branch publishes nothing
+    j4t = _journey(tmp_path / "j4t", repo=repo).doc
+    assert j4t["qualifying"] is False and any("not reachable from origin/main" in w for w in j4t["non_qualifying"])
     subprocess.run(["git", "-C", str(harness), "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
     j4 = _journey(tmp_path / "j4", repo=repo).doc                                              # published: a corrected harness requalifies the same installer
     assert j4["qualifying"] is True and j4["harness_commit"] != j4["repo_commit"] and any("harness ran from commit" in n for n in j4["notes"])

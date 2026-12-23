@@ -173,7 +173,7 @@ class Journey:
         elif self.doc.get("harness_dirty") is not False:
             self.non_qualifying("the harness's own checkout has changes or untracked files not in its commit (or they cannot be checked)")
         elif h != self.doc.get("repo_commit") and not published_commit(HARNESS_ROOT, h):
-            self.non_qualifying(f"the harness ran from commit {h[:12]}, which is not reachable from {', '.join(PUBLISHED_REFS)}: an unpublished harness cannot qualify a run")
+            self.non_qualifying(f"the harness ran from commit {h[:12]}, which is not reachable from {', '.join(r.removeprefix('refs/remotes/') for r in PUBLISHED_REFS)}: an unpublished harness cannot qualify a run")
         elif h != self.doc.get("repo_commit"):
             # Harness provenance is not artifact provenance: a corrected harness (a clean commit, published on a reviewed branch) requalifies the SAME installer, which is
             # bound by its sha256 (installer_sha256), without a rebuild of the product. The two revisions are recorded side by side; neither stands in for the other.
@@ -1193,7 +1193,8 @@ def checkout_identity(repo: Path, out: Path, archive_ok: bool = False) -> Dict[s
 
 
 #: the reviewed branches a harness commit other than the product's must be reachable from (the same rule as gate_retention.py and release_manifest.py)
-PUBLISHED_REFS = ("origin/main", "origin/release/0.6.0")
+#: fully qualified: a TAG named origin/main would be resolved before the remote branch (and checkouts fetch every tag)
+PUBLISHED_REFS = ("refs/remotes/origin/main", "refs/remotes/origin/release/0.6.0")
 
 
 def published_commit(repo: Path, commit: str) -> bool:

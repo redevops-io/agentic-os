@@ -40,11 +40,12 @@ os_version, auditor, real_build/real_ui/real_credential_store true and scratch_i
 report_path and report_sha256 (the report is opened and hashed), and findings [{id, severity, status, evidence}]. Every audit of an installer lives at
 audits/<installer sha256>/*.json, and ALL of them are read, so an audit with an open finding cannot be left out of the manifest. A Blocker or Major finding refuses
 the installer unless its status is fixed-in-this-artifact (or harness-defect) and its evidence is {path, sha256} of a redevops.audit-retest/1 record {artifact_sha256:
-this installer, finding: its id, result: pass}, opened and checked. The audit itself is not automated here: the record is what the auditor writes.
+this installer, finding: its id, audit: the path of the audit it answers, result: pass}, opened and checked (a re-test cannot name the audit's
+sha256, which names the re-test's; the path is unique per installer and audit, so it never clears the same id in another audit). The audit itself is not automated here: the record is what the auditor writes.
 
 HARNESS PROVENANCE is kept apart from artifact provenance. Every qualification reference names the harness revision that produced the record
 (git:<40-hex commit> of a clean checkout, or sha256:<64-hex> of the driver scripts of a hand-run audit), and an opened record must carry the same one.
-The repository confirms it (--repo is required): a git commit must be reachable from origin/main or origin/release/0.6.0; a hand-run harness names its scripts
+The repository confirms it (--repo is required): a git commit must be reachable from refs/remotes/origin/main or refs/remotes/origin/release/0.6.0 (fully qualified: a tag of that name is not the branch); a hand-run harness names its scripts
 and their commit (harness: {scripts_sha256, scripts_commit, scripts}), which must be such a commit and hold those scripts with that digest (harness-digest prints
 it); an owner-signed record's gate tool sha256 must be this checkout's gate_retention.py. A corrected, published harness re-qualifies the SAME installer sha256
 under its new revision: the harness commit need not be the source commit, the product is not rebuilt. A dirty, unrecorded or unpublished harness is refused, and
@@ -94,7 +95,8 @@ BUILD_WORKFLOWS = {"linux-deb": ("native-packaging.yml",), "linux-appimage": ("n
 #: the events a build run may come from: a pull_request run builds a merge commit that is on no branch
 RUN_EVENTS = ("push", "workflow_dispatch")
 #: a harness revision, and a build workflow's definition, count only at a commit reachable from one of these reviewed branches
-PUBLISHED_REFS = ("origin/main", "origin/release/0.6.0")
+#: fully qualified: a TAG named origin/main would otherwise be resolved first (refs/tags before refs/remotes), and the publication checkout fetches every tag
+PUBLISHED_REFS = ("refs/remotes/origin/main", "refs/remotes/origin/release/0.6.0")
 #: the gate tool whose sha256 the owner-signed records name as their harness (presign_record.py verify compares it with the checkout's)
 GATE_TOOL = "packaging/acceptance/gate_retention.py"
 #: every real-build audit of an installer lives at audits/<installer sha256>/*.json (in the repository or an evidence root): ALL of them are read
@@ -104,11 +106,14 @@ RETEST_SCHEMA = "redevops.audit-retest/1"
 #: UI audit drivers (the agenticqa pack; none is committed yet) are committed under packaging/acceptance/ui_audit/ to be named as a harness.
 HARNESS_SCRIPT_DIRS = ("packaging/acceptance/integrated_journey/", "packaging/acceptance/functional_pack/", "packaging/acceptance/ui_audit/")
 HARNESS_SCRIPT_FILES = re.compile(r"^packaging/acceptance/[a-z0-9_]+_ui\.mjs$")
+#: the drivers' own modules beside them, named one by one (a closed list: a new file in packaging/acceptance/ is never a harness by default, so a gate tool added there
+#: cannot be named as one; tests/test_release_manifest.py checks that every relative import of an allowed driver is allowed)
+HARNESS_SCRIPT_HELPERS = ("packaging/acceptance/waits.mjs", "packaging/acceptance/sqlite_busy.mjs", "packaging/acceptance/ui_workflow.mjs")
 #: the Windows group's owner-signed records are where the Windows-only publication steps read them
 WINDOWS_RECORDS = {"postsign": "packaging/signing/presign/postsign-record.json", "release_gate_report": "packaging/signing/presign/release-gate-report.json"}
 #: a build run counts only from these branches: the Actions cache is scoped to the branch, not the commit, so a run on an unprotected branch can restore a cache
 #: that branch saved, even when it builds the reviewed commit
-RUN_BRANCH = re.compile(r"^(main|release/[A-Za-z0-9._-]+)$")
+RUN_BRANCH = re.compile(r"^(main|release/0\.6\.0)$")       # the branches that change only through review and fast-forward
 #: a Blocker or Major finding passes only with one of these statuses AND a re-test record on this very installer (a harness defect is re-run, never waived)
 CLEARED = (FIXED, "harness-defect")
 
@@ -139,11 +144,27 @@ class Git:
         if not HEX40.match(str(commit)) or self.repo is None:
             return False
         if commit not in self._pub:
-            self._pub[commit] = any(self._run("merge-base", "--is-ancestor", commit, ref) is not None for ref in self.refs)
+            is_commit = self._run("cat-file", "-t", commit) == "commit"
+            self._pub[commit] = is_commit and any(self._run("merge-base", "--is-ancestor", commit, ref) is not None for ref in self.refs)
         return self._pub[commit]
 
+    def names(self) -> str:
+        """The reviewed branches, as a person reads them."""
+        return ", ".join(r.removeprefix("refs/remotes/") for r in self.refs)
+
     def blob_sha256(self, commit: str, path: str):
-        blob = self._run("show", f"{commit}:{path}", binary=True)
+        """The sha256 of a REGULAR file at a commit (mode 100644 or 100755): a directory (a tree) or a symbolic link (120000) is not a script."""
+        if not HEX40.match(str(commit)):
+            return None
+        listing = self._run("ls-tree", "-z", "--full-tree", commit, "--", path, binary=True)
+        entries = [e for e in (listing or b"").split(b"\0") if e]
+        if len(entries) != 1:
+            return None
+        meta, _, name = entries[0].partition(b"\t")
+        mode, kind, oid = (meta.decode().split() + ["", "", ""])[:3]
+        if name.decode() != path or kind != "blob" or mode not in ("100644", "100755") or not HEX40.match(oid):
+            return None
+        blob = self._run("cat-file", "blob", oid, binary=True)
         return hashlib.sha256(blob).hexdigest() if blob is not None else None
 
 
@@ -196,7 +217,7 @@ def platform_variants(repo: Path) -> dict:
 
 # ── what a qualification record binds ────────────────────────────────────────────────────────────────────────────────────────────────
 
-def audit_problems(doc, sha: str, roots: list) -> list:
+def audit_problems(doc, sha: str, roots: list, where: str = "") -> list:
     """What makes a real-build audit record count, besides naming the installer and the commit: the real build, UI and credential store; an auditor and an OS; the report,
     opened and of the sha256 named; findings counted by severity; and no open Blocker or Major finding. A Blocker or Major counts as cleared only as fixed-in-this-artifact
     (or harness-defect) with a re-test record of THIS installer (evidence: {path, sha256} of a redevops.audit-retest/1 record that passed), opened and checked here."""
@@ -233,7 +254,7 @@ def audit_problems(doc, sha: str, roots: list) -> list:
             continue
         tally[sev] += 1
         if sev in BLOCKING_SEVERITIES:
-            why = retest_problems(f, sha, roots) if f.get("status") in CLEARED else [f"status {f.get('status')!r}"]
+            why = retest_problems(f, sha, roots, where) if f.get("status") in CLEARED else [f"status {f.get('status')!r}"]
             if why:
                 out.append(f"open {sev} finding {f.get('id')!r} ({'; '.join(why)}): only {' or '.join(CLEARED)} with a passed re-test record of this installer lets it through")
     if any(type(counts[s]) is not int for s in SEVERITIES) or tally != {s: counts.get(s) for s in SEVERITIES}:
@@ -255,7 +276,9 @@ def opened_problems(what: str, path, digest, roots: list) -> list:
     return []
 
 
-def retest_problems(finding: dict, sha: str, roots: list) -> list:
+def retest_problems(finding: dict, sha: str, roots: list, where: str = "") -> list:
+    """A re-test answers ONE finding of ONE audit: it names the installer, the finding id and the audit's path (audits/<sha256>/<name>.json). It cannot name the audit's
+    sha256, because the audit names the re-test's: the path is unique per installer and per audit, so the same id in another audit is not cleared by it."""
     ev = finding.get("evidence") if isinstance(finding.get("evidence"), dict) else {}
     out = opened_problems("re-test record", ev.get("path"), ev.get("sha256"), roots)
     if out:
@@ -268,6 +291,8 @@ def retest_problems(finding: dict, sha: str, roots: list) -> list:
         return [f"the re-test record is not {RETEST_SCHEMA}"]
     if rec.get("artifact_sha256") != sha or rec.get("finding") != finding.get("id") or rec.get("result") != "pass":
         return [f"the re-test record is not a passed re-test of finding {finding.get('id')!r} on this installer"]
+    if not where or rec.get("audit") != where:
+        return [f"the re-test record answers the audit {rec.get('audit')!r}, not {where or 'this one'} (a re-test names the audit whose finding it clears)"]
     return []
 
 
@@ -297,13 +322,19 @@ def harness_of(kind: str, doc) -> tuple:
     return None, "no harness revision (harness: {commit, dirty: false} or {scripts_sha256, scripts_commit, scripts})"
 
 
+def harness_script_allowed(path: str) -> bool:
+    if ".." in path.split("/") or path.startswith("/"):
+        return False
+    return path.startswith(HARNESS_SCRIPT_DIRS) or bool(HARNESS_SCRIPT_FILES.match(path)) or path in HARNESS_SCRIPT_HELPERS
+
+
 def harness_problems(kind: str, doc: dict, revision: str, git: Git, repo) -> list:
     """A harness revision counts only if the repository confirms it: a git commit reachable from a reviewed branch; a gate tool sha256 that is the checkout's gate tool
     (presign_record.py verifies the same at publication); a hand-run harness's scripts committed at such a commit, with the sha256 the record names."""
     if repo is None:
         return ["the harness revision is checked against the repository: give --repo"]
     if revision.startswith("git:"):
-        return [] if git.published(revision[4:]) else [f"harness commit {revision[4:16]} is not reachable from {', '.join(git.refs)}: an unpublished harness does not qualify"]
+        return [] if git.published(revision[4:]) else [f"harness commit {revision[4:16]} is not reachable from {git.names()}: an unpublished harness does not qualify"]
     digest = revision[7:]
     if kind in ("presign-record", "postsign-record", "release-gate-report"):
         tool = Path(repo) / GATE_TOOL
@@ -312,19 +343,19 @@ def harness_problems(kind: str, doc: dict, revision: str, git: Git, repo) -> lis
     commit, scripts = h.get("scripts_commit"), h.get("scripts")
     if not (isinstance(scripts, list) and scripts and all(isinstance(s, str) and s for s in scripts)):
         return ["a hand-run harness names its scripts (harness.scripts: paths in the repository) and their commit (harness.scripts_commit)"]
-    outside = sorted(s for s in scripts if ".." in s.split("/") or not (s.startswith(HARNESS_SCRIPT_DIRS) or HARNESS_SCRIPT_FILES.match(s)))
+    outside = sorted(s for s in scripts if not harness_script_allowed(s))
     if outside:
-        return [f"the harness scripts {outside} are not acceptance drivers ({', '.join(HARNESS_SCRIPT_DIRS)}, packaging/acceptance/*_ui.mjs)"]
+        return [f"the harness scripts {outside} are not acceptance drivers ({', '.join(HARNESS_SCRIPT_DIRS)}, packaging/acceptance/*_ui.mjs, {', '.join(HARNESS_SCRIPT_HELPERS)})"]
     if not git.published(str(commit)):
-        return [f"the harness scripts' commit {str(commit)[:12]} is not reachable from {', '.join(git.refs)}"]
+        return [f"the harness scripts' commit {str(commit)[:12]} is not reachable from {git.names()}"]
     blobs = {s: git.blob_sha256(commit, s) for s in scripts}
     missing = sorted(s for s, b in blobs.items() if b is None)
     if missing:
-        return [f"the harness scripts {missing} are not in commit {commit[:12]}"]
+        return [f"the harness scripts {missing} are not regular files in commit {commit[:12]} (a directory or a symbolic link is not a script)"]
     return [] if scripts_digest(blobs) == digest else [f"the harness scripts at {commit[:12]} have the digest {scripts_digest(blobs)[:12]}, not {digest[:12]}"]
 
 
-def binding(kind: str, doc, group: str, variant: str, sha: str, commit: str, roots: list = ()) -> tuple:
+def binding(kind: str, doc, group: str, variant: str, sha: str, commit: str, roots: list = (), where: str = "") -> tuple:
     """(binds the sha256, binds the commit, why not) of one record for one installer."""
     if not isinstance(doc, dict):
         return False, False, "not a JSON object"
@@ -360,7 +391,7 @@ def binding(kind: str, doc, group: str, variant: str, sha: str, commit: str, roo
         named = {a.get("variant"): a.get("sha256") for a in doc.get("artifacts", []) if isinstance(a, dict)}
         return named.get(variant) == sha, False, f"names {str(named.get(variant))[:12]} for {variant}"
     if kind == "real-build-audit":
-        why = audit_problems(doc, sha, list(roots))
+        why = audit_problems(doc, sha, list(roots), where)
         if why:
             return False, False, "; ".join(why)
         return doc.get("artifact_sha256") == sha, doc.get("source_commit") == commit, f"audited {str(doc.get('artifact_sha256'))[:12]}"
@@ -424,7 +455,7 @@ def installer_problems(label: str, a: dict, name: str, commit: str, records: dic
         if kind == "real-build-audit" and not re.fullmatch(rf"{AUDITS_DIR}/{a.get('sha256')}/[^/]+\.json", str(path)):
             out.append(f"{label}: the real-build audit {path} is not under {AUDITS_DIR}/<this installer's sha256>/, where every audit of it is read")
             continue
-        by_sha, by_commit, why = binding(kind, doc, name, str(a.get("variant")), str(a.get("sha256")), commit, roots)
+        by_sha, by_commit, why = binding(kind, doc, name, str(a.get("variant")), str(a.get("sha256")), commit, roots, str(path))
         if not by_sha:
             out.append(f"{label}: {path} does not qualify this installer's sha256 ({why})")
         elif kind != "blackbox-result" and not by_commit:
@@ -460,7 +491,7 @@ def every_audit_problems(label: str, sha: str, roots: list) -> list:
             except ValueError:
                 out.append(f"{label}: {AUDITS_DIR}/{sha[:12]}.../{f.name} is not JSON")
                 continue
-            why = audit_problems(doc, sha, roots)
+            why = audit_problems(doc, sha, roots, f"{AUDITS_DIR}/{sha}/{f.name}")
             if why:
                 out.append(f"{label}: the audit {AUDITS_DIR}/{sha[:12]}.../{f.name} refuses this installer: {'; '.join(why)}")
     return out
@@ -493,7 +524,7 @@ def group_problems(name: str, g: dict, repo, roots: list, draft: bool, freeze: d
         elif real != tree:
             bad(f"{name}: the tree of {commit[:12]} is {real[:12]}, the manifest says {tree[:12]}")
         elif not (git or Git(repo)).published(commit):
-            bad(f"{name}: the source commit {commit[:12]} is not reachable from {', '.join((git or Git(repo)).refs)}: only a reviewed commit is released")
+            bad(f"{name}: the source commit {commit[:12]} is not reachable from {(git or Git(repo)).names()}: only a reviewed commit is released")
     else:
         bad(f"{name}: the source commit is checked against the repository: give --repo")
     pin = freeze_pins(freeze, variants_of).get(name)
@@ -741,7 +772,7 @@ def verify_records(doc: dict, groups: list, staged: Path, repo: Path, pubkey: Pa
 
 def run_problems(group: str, workflow: str, run_id: str, run: dict, pin: str, signing_run_id: str, git: Git) -> list:
     """Is this GitHub Actions run (gh api repos/R/actions/runs/ID) the build the manifest names? A completed, successful push or workflow_dispatch run of an allowed
-    workflow. The Windows signing run is the one the person named, on release/0.6.0. Any other run ran on main or release/* (the Actions cache is scoped to the branch,
+    workflow. The Windows signing run is the one the person named, on release/0.6.0. Any other run ran on main or release/0.6.0 (the Actions cache is scoped to the branch,
     so a run on an unprotected branch can restore what that branch saved), built the group's frozen commit, and that commit is reachable from a reviewed branch."""
     out = []
     if not isinstance(run, dict):
@@ -759,12 +790,12 @@ def run_problems(group: str, workflow: str, run_id: str, run: dict, pin: str, si
             out.append(f"the signed Windows installers come from the named signing run on release/0.6.0 ({signing_run_id or 'none named'}), not run {run_id} on {run.get('head_branch')}")
     else:
         if not RUN_BRANCH.match(str(run.get("head_branch"))):
-            out.append(f"run {run_id} ran on {run.get('head_branch')}: a build counts only from main or release/* (the Actions cache is per branch: an unprotected branch can "
+            out.append(f"run {run_id} ran on {run.get('head_branch')}: a build counts only from main or release/0.6.0 (the Actions cache is per branch: an unprotected branch can "
                        f"restore a cache it saved, whatever commit it builds)")
         if run.get("head_sha") != pin:
             out.append(f"run {run_id} built {str(run.get('head_sha'))[:12]}; the {group} group is frozen at {str(pin)[:12]}")
         elif not git.published(pin):
-            out.append(f"the {group} group's commit {str(pin)[:12]} is not reachable from {', '.join(git.refs)}: the workflow that built it was never reviewed")
+            out.append(f"the {group} group's commit {str(pin)[:12]} is not reachable from {git.names()}: the workflow that built it was never reviewed")
     return out
 
 

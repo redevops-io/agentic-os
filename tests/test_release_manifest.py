@@ -18,6 +18,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import re
+
 import pytest
 import yaml
 
@@ -64,6 +66,9 @@ def _make_repo():
     (repo / "product-b.txt").write_text("b\n")
     b, tb = commit_all(repo, "product B")
     (repo / DRIVER).write_text("print('audit the installed build, corrected')\n")
+    (repo / DRIVER).parent.joinpath("lib").mkdir()
+    (repo / DRIVER).parent.joinpath("lib", "helper.py").write_text("x = 1\n")
+    (repo / DRIVER).parent.joinpath("link.py").symlink_to("drive.py")                         # a symbolic link is not a script
     hh, _ = commit_all(repo, "harness correction")
     git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     unpublished = git(repo, *GIT, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "a local harness commit")
@@ -125,8 +130,10 @@ class World:
         kw.setdefault("report", self.report(sha))
         return self.ref("real-build-audit", f"audits/{sha}/{name}", audit(sha, commit, **kw), AUDIT_HARNESS)
 
-    def retest(self, sha, finding, result="pass"):
-        return self.put(f"retests/{sha[:8]}-{finding}-{result}.json", {"schema": RM.RETEST_SCHEMA, "artifact_sha256": sha, "finding": finding, "result": result})
+    def retest(self, sha, finding, result="pass", audit=None):
+        """A re-test of one finding of one audit (audit: that audit's path)."""
+        name = f"retests/{sha[:8]}-{finding}-{result}-{h(str(audit))[:6]}.json"
+        return self.put(name, {"schema": RM.RETEST_SCHEMA, "artifact_sha256": sha, "finding": finding, "result": result, "audit": audit})
 
     def group(self, name, commit, tree, workflow="native-packaging.yml", run="51302906003"):
         variants = GROUP_VARIANTS[name]
@@ -356,15 +363,26 @@ def test_the_release_build_workflows_restore_no_actions_cache():
     """The Actions cache is per branch, not per commit: a release build takes nothing from it."""
     for name in ("native-packaging.yml", "snap-railsapps.yml", "windows-prebuild-r0prime.yml", "windows-prebuild-r0prime-arm64.yml", "windows-signing-r0prime.yml",
                  "windows-signing-r0prime-arm64.yml"):
-        doc = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text())
+        text = (ROOT / ".github" / "workflows" / name).read_text()
+        doc = yaml.safe_load(text)
+        assert "type=gha" not in text and "SCCACHE_GHA_ENABLED" not in text and "ACTIONS_CACHE" not in text, name
         for job in doc["jobs"].values():
             for step in job.get("steps") or []:
                 uses = str(step.get("uses", ""))
-                assert not uses.startswith(("actions/cache", "Swatinem/rust-cache", "mozilla-actions/sccache")), (name, uses)
+                if uses:
+                    assert uses.split("@")[0] in CACHE_FREE_ACTIONS, f"{name}: {uses} is not on the list of actions known to take nothing from the Actions cache"
+                with_ = step.get("with") or {}
                 if uses.startswith("astral-sh/setup-uv@"):
-                    assert (step.get("with") or {}).get("enable-cache") is False, name
+                    assert with_.get("enable-cache") is False, name                               # on by default
                 if uses.startswith(("actions/setup-python@", "actions/setup-node@")):
-                    assert not (step.get("with") or {}).get("cache"), name
+                    assert not with_.get("cache"), name                                            # off unless asked
+                assert not re.search(r"\b(docker (buildx )?build|buildx)\b.*--cache-from", str(step.get("run", ""))), name
+
+
+#: the actions a release build may use; each takes nothing from the Actions cache as configured above. A new action (setup-go and setup-java cache by default,
+#: docker/build-push-action, any cache action) fails the test until it is added here with its cache off.
+CACHE_FREE_ACTIONS = {"actions/checkout", "actions/upload-artifact", "actions/download-artifact", "actions/setup-python", "astral-sh/setup-uv", "dtolnay/rust-toolchain",
+                      "azure/login"}
 
 
 def test_the_manifest_is_of_the_tag_being_published_and_every_asset_name_is_one_publish_star_sees(world):
@@ -392,7 +410,7 @@ def set_audit(world, doc, **kw):
     if kw.pop("absent", False):
         return a
     sha = kw.pop("sha", a["sha256"])
-    name = f"audit-{h(json.dumps(kw, sort_keys=True, default=str))[:8]}.json"
+    name = kw.pop("name", None) or f"audit-{h(json.dumps(kw, sort_keys=True, default=str))[:8]}.json"
     a["qualification"].append(world.audit_ref(sha, kw.pop("commit", A), name=name, **kw))
     return a
 
@@ -426,6 +444,7 @@ def test_an_installer_without_a_real_build_audit_bound_to_its_exact_sha256_is_re
     ({"id": "F5b", "severity": "blocker", "status": "fixed-in-this-artifact"}, "retest-of-another-build", False),
     ({"id": "F5c", "severity": "blocker", "status": "fixed-in-this-artifact"}, "retest-failed", False),
     ({"id": "F5d", "severity": "blocker", "status": "fixed-in-this-artifact"}, "retest-of-another-finding", False),
+    ({"id": "F5f", "severity": "blocker", "status": "fixed-in-this-artifact"}, "retest-of-another-audit", False),
     ({"id": "F5e", "severity": "blocker", "status": "harness-defect"}, "retest", True),            # a harness defect: corrected and re-run on the same installer
     ({"id": "F6", "severity": "minor", "status": "open"}, None, True),                             # documented and scheduled
     ({"id": "F7", "severity": "cosmetic", "status": "open"}, None, True),
@@ -439,9 +458,11 @@ def test_an_open_blocker_or_major_finding_refuses_the_installer_unless_cleared_b
     elif evidence == "unopenable":
         finding["evidence"] = {"path": "retests/nowhere.json", "sha256": "0" * 64}
     elif evidence:
+        where = f"audits/{sha}/audit-{finding['id']}.json"
         finding["evidence"] = world.retest({"retest-of-another-build": "6" * 64}.get(evidence, sha),
-                                           {"retest-of-another-finding": "F0"}.get(evidence, finding["id"]), "fail" if evidence == "retest-failed" else "pass")
-    set_audit(world, doc, findings=[finding])
+                                           {"retest-of-another-finding": "F0"}.get(evidence, finding["id"]), "fail" if evidence == "retest-failed" else "pass",
+                                           {"retest-of-another-audit": f"audits/{sha}/another.json"}.get(evidence, where))
+    set_audit(world, doc, findings=[finding], name=f"audit-{finding['id']}.json")
     found = problems(world, doc)
     assert (found == []) == ok, found
     if not ok:
@@ -507,7 +528,7 @@ def test_a_hand_run_harness_is_its_scripts_as_committed_at_a_published_commit(wo
     sha = first_installer(world.doc)["sha256"]
     for change, text in ((lambda hh: hh.update(scripts_sha256="8" * 64), "have the digest"),     # a self-declared digest
                          (lambda hh: hh.update(scripts_commit=UNPUBLISHED), "is not reachable"),
-                         (lambda hh: hh.update(scripts=["packaging/acceptance/ui_audit/missing.py"]), "are not in commit"),
+                         (lambda hh: hh.update(scripts=["packaging/acceptance/ui_audit/missing.py"]), "are not regular files in commit"),
                          (lambda hh: hh.pop("scripts"), "names its scripts")):
         doc = copy.deepcopy(world.doc)
         a = first_installer(doc)
@@ -639,8 +660,10 @@ def run_doc(**over):
 @pytest.mark.parametrize("group,workflow,over,pin,signing,text", [
     ("linux-deb", "native-packaging.yml", {}, A, "", None),                                         # a dispatch run of a reviewed commit on main
     ("linux-deb", "native-packaging.yml", {"head_branch": "release/0.6.0"}, A, "", None),
-    ("linux-deb", "native-packaging.yml", {"head_branch": "qual/desktop-0.1.12-candidate"}, A, "", "a build counts only from main or release/*"),   # its cache is its own
-    ("linux-deb", "native-packaging.yml", {"head_branch": "release/0.6.0;x"}, A, "", "a build counts only from main or release/*"),
+    ("linux-deb", "native-packaging.yml", {"head_branch": "qual/desktop-0.1.12-candidate"}, A, "", "a build counts only from main or release/0.6.0"),   # its cache is its own
+    ("linux-deb", "native-packaging.yml", {"head_branch": "release/0.6.0;x"}, A, "", "a build counts only from main or release/0.6.0"),
+    ("linux-deb", "native-packaging.yml", {"head_branch": "release/0.7.0"}, A, "", "a build counts only from main or release/0.6.0"),   # not a reviewed-only branch
+    ("linux-deb", "native-packaging.yml", {"event": "push", "head_branch": "v0.8.6"}, A, "", "a build counts only from main or release/0.6.0"),  # a tag build
     ("linux-deb", "native-packaging.yml", {"event": "push", "head_branch": "main"}, A, "", None),
     ("linux-deb", "native-packaging.yml", {"head_sha": B}, A, "", "is frozen at"),                  # built another commit than the pin
     ("linux-deb", "native-packaging.yml", {"head_sha": UNPUBLISHED}, UNPUBLISHED, "", "never reviewed"),
@@ -792,8 +815,88 @@ def test_a_finding_that_is_not_an_object_is_refused_cleanly(world):
 def test_one_retest_does_not_clear_two_findings_with_the_same_id(world):
     doc = copy.deepcopy(world.doc)
     sha = first_installer(doc)["sha256"]
-    ev = world.retest(sha, "F1")
+    ev = world.retest(sha, "F1", audit=f"audits/{sha}/dup.json")
     f1 = {"id": "F1", "severity": "blocker", "status": "fixed-in-this-artifact", "evidence": ev}
     f2 = {"id": "F1", "severity": "major", "status": "fixed-in-this-artifact", "evidence": ev}
-    set_audit(world, doc, findings=[f1, f2])
+    set_audit(world, doc, findings=[f1, f2], name="dup.json")
     assert any("finding ids ['F1'] are used twice" in p for p in problems(world, doc))
+
+
+# ── the third review ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_a_tag_named_like_the_reviewed_branch_does_not_make_a_commit_published():
+    """git resolves refs/tags/origin/main before refs/remotes/origin/main, and the publication checkout fetches every tag: the refs are fully qualified."""
+    gr = _load("gate_retention_for_rm", ROOT / "packaging" / "acceptance" / "gate_retention.py")
+    assert RM.PUBLISHED_REFS == gr.PUBLISHED_REFS == ("refs/remotes/origin/main", "refs/remotes/origin/release/0.6.0")
+    journey_text = (ROOT / "packaging" / "acceptance" / "integrated_journey" / "journey.py").read_text()
+    assert 'PUBLISHED_REFS = ("refs/remotes/origin/main", "refs/remotes/origin/release/0.6.0")' in journey_text
+    git(REPO, "tag", "origin/main", UNPUBLISHED)
+    git(REPO, "tag", "origin/release/0.6.0", UNPUBLISHED)
+    try:
+        assert RM.Git(REPO, ("origin/main",)).published(UNPUBLISHED)                                # what an unqualified name would have accepted
+        assert not RM.Git(REPO).published(UNPUBLISHED)
+        assert not gr.published_commit(UNPUBLISHED, REPO)
+        assert RM.Git(REPO).published(HARNESS) and gr.published_commit(HARNESS, REPO)
+    finally:
+        git(REPO, "tag", "-d", "origin/main")
+        git(REPO, "tag", "-d", "origin/release/0.6.0")
+
+
+def test_a_retest_clears_the_finding_of_the_audit_it_names_and_no_other(world):
+    """Two auditors report F1 on the same installer; the re-test of the first audit's F1 does not clear the second's (the same id, qualified by its audit)."""
+    sha = first_installer(world.doc)["sha256"]
+    ev = world.retest(sha, "F1", audit=f"audits/{sha}/first.json")
+    fixed = {"id": "F1", "severity": "blocker", "status": "fixed-in-this-artifact", "evidence": ev}
+    doc = copy.deepcopy(world.doc)
+    set_audit(world, doc, findings=[fixed], name="first.json")
+    assert problems(world, doc) == []
+    world.put(f"audits/{sha}/second.json", audit(sha, A, findings=[dict(fixed, severity="major")], report=world.report(sha)))   # another audit, the same retest
+    found = problems(world, doc)
+    assert any("second.json refuses this installer" in p and "answers the audit" in p for p in found), found
+
+
+@pytest.mark.parametrize("script,text", [
+    ("packaging/acceptance/ui_audit/lib", "not regular files"),                                     # a directory (a tree)
+    ("packaging/acceptance/ui_audit/link.py", "not regular files"),                                 # a symbolic link (120000)
+    ("packaging/acceptance/ui_audit/", "not regular files"),
+])
+def test_a_harness_script_is_a_regular_file(world, script, text):
+    sha = first_installer(world.doc)["sha256"]
+    blobs = {DRIVER: RM.Git(REPO).blob_sha256(HARNESS, DRIVER)}
+    harness = {"scripts_commit": HARNESS, "scripts": [DRIVER, script], "scripts_sha256": RM.scripts_digest(blobs)}
+    doc = copy.deepcopy(world.doc)
+    a = first_installer(doc)
+    a["qualification"] = [r for r in a["qualification"] if r["kind"] != "real-build-audit"]
+    a["qualification"].append(world.ref("real-build-audit", f"audits/{sha}/s.json", audit(sha, A, report=world.report(sha), harness=harness), "sha256:" + harness["scripts_sha256"]))
+    assert any(text in p for p in problems(world, doc))
+    assert RM.Git(REPO).blob_sha256(HARNESS, script) is None and RM.Git(REPO).blob_sha256(HARNESS, DRIVER)
+
+
+def test_the_harness_allowlist_is_closed_and_holds_every_module_its_drivers_import():
+    for ok in (DRIVER, "packaging/acceptance/context_ui.mjs", "packaging/acceptance/waits.mjs", "packaging/acceptance/sqlite_busy.mjs", "packaging/acceptance/ui_workflow.mjs",
+               "packaging/acceptance/integrated_journey/journey.py"):
+        assert RM.harness_script_allowed(ok), ok
+    for bad in (RM.GATE_TOOL, "packaging/acceptance/required_gates.json", "packaging/acceptance/safety_findings.json", "packaging/signing/presign_record.py",
+                "packaging/acceptance/a_new_gate.py", "packaging/acceptance/ui_audit/../gate_retention.py", "/etc/passwd"):
+        assert not RM.harness_script_allowed(bad), bad
+    acceptance = ROOT / "packaging" / "acceptance"
+    for f in sorted(acceptance.rglob("*.mjs")):
+        rel = f.relative_to(ROOT).as_posix()
+        if not RM.harness_script_allowed(rel):
+            continue
+        for spec in re.findall(r"""(?:from\s+|import\s*\(\s*)['"](\.{1,2}/[^'"]+)['"]""", f.read_text()):
+            target = (f.parent / spec).resolve().relative_to(ROOT.resolve()).as_posix()
+            assert RM.harness_script_allowed(target), f"{rel} imports {target}, which a harness cannot name"
+
+
+def test_the_windows_signing_runs_take_a_prebuild_only_from_a_reviewed_branch():
+    for name in ("windows-signing-r0prime.yml", "windows-signing-r0prime-arm64.yml"):
+        text = (ROOT / ".github" / "workflows" / name).read_text()
+        assert "--json headBranch -q .headBranch > prebuild-branch.txt" in text and "grep -Eqx 'main|release/0\\.6\\.0' prebuild-branch.txt" in text, name
+
+
+def test_the_post_publication_run_records_the_installed_file():
+    text = (ROOT / ".github" / "workflows" / "published-artifacts-acceptance.yml").read_text()
+    record = text.index("Record the file that was installed")
+    assert text.index("Linux - unpack the AppImage") < record < text.index("Native checks of the installed app")
+    assert 'doc["installed_sha256"] = hashlib.sha256(open(os.environ["ASSET"], "rb").read()).hexdigest()' in text

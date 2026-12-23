@@ -37,7 +37,8 @@ from typing import Any, Dict, List, Optional, Tuple
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 #: a harness at another commit than the product qualifies only if that commit was published: reachable from one of these (the reviewed branches)
-PUBLISHED_REFS = ("origin/main", "origin/release/0.6.0")
+#: fully qualified: a TAG named origin/main would be resolved before the remote branch (and checkouts fetch every tag)
+PUBLISHED_REFS = ("refs/remotes/origin/main", "refs/remotes/origin/release/0.6.0")
 SCOPES = ("ci", "qualification", "presign", "release")
 #: what a result is evidence OF. One class never stands in for another: a fixture is not a real service, a source test is not an installed test, a person's step stays pending until a
 #: person records it. A gate declares its class; the report groups by it.
@@ -1102,7 +1103,7 @@ def journey_harness_rows(path: Path, repo: Path) -> List[Dict[str, str]]:
     if h is None or h == r:
         return []
     if not published_commit(str(h), repo):
-        return [{"status": "fail", "check": "harness_commit", "detail": f"the harness ran from {str(h)[:12]}, which is not reachable from {', '.join(PUBLISHED_REFS)}: an unpublished harness does not qualify"}]
+        return [{"status": "fail", "check": "harness_commit", "detail": f"the harness ran from {str(h)[:12]}, which is not reachable from {', '.join(r.removeprefix('refs/remotes/') for r in PUBLISHED_REFS)}: an unpublished harness does not qualify"}]
     return []
 
 

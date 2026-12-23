@@ -63,6 +63,9 @@ jobs:
           gh run view "$PREBUILD_RUN_ID" --repo "$GITHUB_REPOSITORY" --json status,conclusion,workflowName,event -q '.status + " " + .conclusion + " " + .workflowName + " " + .event' | tee prebuild.txt
           gh run view "$PREBUILD_RUN_ID" --repo "$GITHUB_REPOSITORY" --json headSha -q .headSha > prebuild-head.txt
           grep -qx "completed success windows-prebuild-r0prime workflow_dispatch" prebuild.txt || { echo "::error::run $PREBUILD_RUN_ID is not a successful windows-prebuild-r0prime dispatch"; exit 1; }
+          # the Actions cache is per branch: a prebuild run counts only from the branches that change through review and fast-forward
+          gh run view "$PREBUILD_RUN_ID" --repo "$GITHUB_REPOSITORY" --json headBranch -q .headBranch > prebuild-branch.txt
+          grep -Eqx 'main|release/0\.6\.0' prebuild-branch.txt || { echo "::error::run $PREBUILD_RUN_ID ran on $(cat prebuild-branch.txt), not main or release/0.6.0"; exit 1; }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
           name: prebuild-manifest
