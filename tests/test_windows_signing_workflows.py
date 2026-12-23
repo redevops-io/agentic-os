@@ -313,6 +313,20 @@ def test_a_linux_group_can_be_frozen_and_published_while_the_windows_group_is_no
     assert cf.main(["--repo", str(repo), "--print-group", "windows"]) == 1
 
 
+def test_a_half_finished_windows_re_freeze_does_not_hold_back_a_linux_publication(frozen_repo):
+    """The owner's direction: a Windows defect does not prevent distribution of a qualified Linux package. A Linux-only run reads only the Linux pins."""
+    cf, (repo, commit, tree) = load_freeze(), frozen_repo
+    freeze_at(repo, commit, tree)
+    fj = repo / "packaging" / "signing" / "freeze.json"
+    doc = json.loads(fj.read_text())
+    doc["groups"]["windows"] = {"commit": "3" * 40, "tree": "4" * 40, "tree_prefix": "444444"}   # freeze.json moved, the Windows workflows not yet (and the commit is not here)
+    fj.write_text(json.dumps(doc))
+    assert cf.check(repo, True, require_groups=["linux-deb", "linux-appimage"]) == []
+    win = cf.check(repo, True, require_groups=["windows"])
+    assert any("BUILD_COMMIT" in p for p in win) and any("not in this repository" in p for p in win)
+    assert cf.check(repo, False)                                                          # the pull-request check (every group) still sees the disagreement
+
+
 def test_re_freezing_one_group_leaves_the_others_pins_and_the_windows_workflows_follow_the_windows_group_only(frozen_repo):
     cf, (repo, commit, tree) = load_freeze(), frozen_repo
     freeze_at(repo, commit, tree)

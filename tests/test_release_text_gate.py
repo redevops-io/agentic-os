@@ -56,7 +56,7 @@ def test_the_installer_publisher_publishes_exactly_the_notes_file_it_scanned():
     write = only(i for i, r in enumerate(runs) if re.search(r">\s*release-notes\.md\b", r))
     scan = only(i for i, r in enumerate(runs) if "privacy_scan.py scan" in r and "release-notes.md" in r)
     publish = only(i for i, r in enumerate(runs) if "gh release create" in r)
-    verify = only(i for i, r in enumerate(runs) if 'release.get("body")' in r and "release-notes.md" in r)
+    verify = only(i for i, r in enumerate(runs) if "release_manifest.py published-check" in r and "--notes release-notes.md" in r)   # release_manifest.published_problems
     assert write <= scan < publish < verify
     # written once, and in that step before the scan reads it: nothing changes the text between the scan and the publication
     assert sum(len(re.findall(r">>?\s*release-notes\.md\b", r)) for r in runs) == 1
@@ -72,7 +72,11 @@ def test_the_installer_publisher_publishes_exactly_the_notes_file_it_scanned():
     # a later group is added to an existing release: its page text is the notes file just scanned, set in the publish step and proven after it; nothing else edits it
     edits = [line.strip() for r in runs for line in r.splitlines() if "gh release edit" in line]
     assert edits == ['gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md'] and "gh release edit" in create
-    assert not any(s.get("continue-on-error") or s.get("if") for s in steps) and not publish_job().get("continue-on-error")
+    # one condition only, and it can only ADD a run: the comparison after publication also runs when the upload failed half-way (a partial upload is public too)
+    conditional = [s for s in steps if s.get("if")]
+    assert [s.get("if") for s in conditional] == ["${{ always() && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure') }}"]
+    assert conditional[0]["name"].startswith("Gate 5 - what became public") and "published-check" in conditional[0]["run"]
+    assert not any(s.get("continue-on-error") for s in steps) and not publish_job().get("continue-on-error")
     # the checkout comes before the download of what is published: a later checkout would clear the workspace that was scanned
     checkout = only(i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("actions/checkout@"))
     download = only(i for i, r in enumerate(runs) if 'gh run download "$run"' in r)

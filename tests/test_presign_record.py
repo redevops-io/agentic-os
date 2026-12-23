@@ -557,7 +557,7 @@ def group_record(world, groups=LINUX, host=None, drop_gate=None):
         if not manual.exists():
             shutil.copytree(world.manual, manual)
             shutil.rmtree(manual / drop_gate)
-    report = _evaluate(world.manifest, "presign", world.ev, manual, [], arts, {v: T.SIGNED[v] for v in arts}, groups=groups,
+    report = _evaluate(world.manifest, "presign", world.ev, manual, [], arts, {v: T.SIGNED[v] for v in arts}, world.commit, groups=groups,
                        host_artifacts={MAC: T.ARTIFACTS[MAC]} if host is None else host, blackbox_artifacts=T.ARTIFACTS)
     return report, arts
 
@@ -586,6 +586,8 @@ def test_a_linux_group_record_is_made_and_verified_without_the_dmg_or_the_window
     ("no host installer for the product-wide gates", lambda r: r.update(host_artifacts={}), "host_artifacts"),
     ("a black-box package without this installer", lambda r: r["blackbox"]["artifacts"].update({"linux-amd64 (deb)": "2" * 64}), "black-box"),
     ("the group schema without groups", lambda r: r.pop("groups"), "groups"),
+    ("a host installer of another commit", lambda r: r["host_bindings"][MAC].update(candidate_head_sha="f" * 40), "host_bindings"),
+    ("a host installer without its binding", lambda r: r.pop("host_bindings"), "host_bindings"),
 ])
 def test_a_group_record_that_lost_an_element_is_refused(world, name, change, text, capsys):
     report, arts = group_record(world)
@@ -643,3 +645,46 @@ def test_a_linux_group_is_released_on_its_own_chain_and_the_report_of_another_gr
     assert check(rel) == []
     assert any("groups" in p for p in check(dict(rel, groups=["windows"])))
     assert any("release-scope unit not satisfied" in p for p in check(dict(rel, satisfied_gates=[g for g in rel["satisfied_gates"] if not g["gate"].startswith("appimage-window-close")])))
+
+
+def test_a_product_wide_gate_on_an_installer_of_another_commit_does_not_qualify_a_group(world):
+    """The real-model packs ran on the dmg: that dmg counts for the Linux groups only if it is of THIS build (its candidate job ran on it, built from this commit, in
+    this candidate run). A dmg of another commit, or another dmg than the candidate job's, refuses the group record."""
+    report, _ = group_record(world)
+    assert report["verdict"] == "QUALIFIED" and report["host_bindings"][MAC]["candidate_head_sha"] == world.commit
+    vj = next(p for p in world.ev.rglob("variant.json") if json.loads(p.read_text()).get("variant") == MAC and json.loads(p.read_text()).get("job") == "candidate")
+    saved = vj.read_text()
+    vj.write_text(json.dumps(dict(json.loads(saved), candidate_head_sha="f" * 40)))                  # the dmg was built from another commit
+    report, _ = group_record(world)
+    assert report["verdict"] == "NOT QUALIFIED" and any(b["gate"] == "host installer" and b["check"] == "candidate_head_sha" for b in report["blocking"])
+    vj.write_text(saved)
+    report, _ = group_record(world, host={MAC: "9" * 64})                                             # another dmg than this build's
+    assert report["verdict"] == "NOT QUALIFIED" and any(b["gate"] == "host installer" and b["check"] == "installer_sha256" for b in report["blocking"])
+    vj.write_text(json.dumps(dict(json.loads(saved), candidate_run_id="2")))                         # same commit, another build run
+    report, _ = group_record(world)
+    assert any(b["gate"] == "host installer" and b["check"] == "candidate_run_id" for b in report["blocking"])
+    vj.write_text(saved)
+
+
+def test_a_journey_whose_harness_commit_is_not_published_does_not_qualify(world, tmp_path):
+    """A journey judged by a harness at another commit than the product counts only if that harness commit is reachable from a reviewed branch."""
+    jdir = next(world.manual / g["dir"] for g in world.manifest["manual_gates"] if g["id"] == "integrated-journey-linux-deb")
+    jp = jdir / "journey.json"
+    saved = jp.read_text()
+    pub = tmp_path / "harness-repo"
+    pub.mkdir()
+    git(pub, "init", "-q")
+    (pub / "h.txt").write_text("h")
+    git(pub, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "add", "-A")
+    git(pub, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "harness")
+    published = git(pub, "rev-parse", "HEAD")
+    jp.write_text(json.dumps(dict(json.loads(saved), repo_commit=world.commit, harness_commit="d" * 40)))   # a made-up, never published harness
+    report = _evaluate(world.manifest, "presign", world.ev, world.manual, [], T.ARTIFACTS, T.SIGNED, world.commit, harness_repo=pub)
+    assert any(b["gate"] == "integrated-journey-linux-deb" and b["check"] == "harness_commit" for b in report["blocking"])
+    jp.write_text(json.dumps(dict(json.loads(saved), repo_commit=world.commit, harness_commit=published)))  # a real commit, not on a reviewed branch
+    report = _evaluate(world.manifest, "presign", world.ev, world.manual, [], T.ARTIFACTS, T.SIGNED, world.commit, harness_repo=pub)
+    assert any(b["check"] == "harness_commit" for b in report["blocking"])
+    git(pub, "update-ref", "refs/remotes/origin/main", "HEAD")                                         # published
+    report = _evaluate(world.manifest, "presign", world.ev, world.manual, [], T.ARTIFACTS, T.SIGNED, world.commit, harness_repo=pub)
+    assert not any(b["check"] == "harness_commit" for b in report["blocking"]) and report["verdict"] == "QUALIFIED", report["blocking"][:3]
+    jp.write_text(saved)

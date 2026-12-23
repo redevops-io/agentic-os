@@ -9,7 +9,9 @@ names the commit and tree of each group, so a group that is not rebuilt keeps it
 WINDOWS group only: BUILD_COMMIT and TREE_PREFIX of their top-level env are the windows group's commit and tree prefix, PRODUCT_SLUG and PRODUCT_VERSION the release's. (The
 confirmation phrases are derived from BUILD_COMMIT at run time and are not written anywhere.) release-publish.yml names no commit: it reads each published group's pin here.
 In the repository the pins may be placeholders. A guard job runs this with --require-frozen and the groups it serves: it refuses when one of their pins is still a placeholder,
-when the workflows and freeze.json do not agree, when a commit is not in the repository or its tree is not the frozen one. Without --group, --require-frozen requires every group.
+when the workflows and freeze.json do not agree, when a commit is not in the repository or its tree is not the frozen one. Only the named groups' pins are read: a run for
+the Linux groups does not read the Windows workflows, so a Windows re-freeze in progress does not hold it back. Without --group every group is checked. The arm64 Store-track
+workflows build the same Windows correction as the x64 ones and carry the same windows pin (one Windows freeze, one commit for both architectures).
 Without --require-frozen it checks only that the pins agree with each other and that a value that is not a placeholder is well formed (what the unit tests and the pull-request
 checks run). A freeze.json of the earlier shape (one build_commit, tree, tree_prefix for everything) is read as every group at that commit."""
 import argparse
@@ -51,9 +53,12 @@ def check(repo: Path, require_frozen: bool, names=WORKFLOWS, require_groups=None
     pins = group_pins(freeze, groups)
     if sorted(pins) != groups:
         problems.append(f"freeze.json pins the groups {sorted(pins)}; the platform groups are {groups}")
+    required = list(require_groups) if require_groups else groups
     win = pins.get(WINDOWS_GROUP) or {}
     want = {"BUILD_COMMIT": win.get("commit"), "TREE_PREFIX": win.get("tree_prefix"), "PRODUCT_SLUG": freeze.get("product_slug"), "PRODUCT_VERSION": freeze.get("product_version")}
     for name in names:
+        if name != "release-publish.yml" and WINDOWS_GROUP not in required:
+            continue                                    # a run that serves other groups only: a Windows re-freeze in progress does not hold it back
         path = repo / ".github" / "workflows" / name
         if not path.is_file():
             problems.append(f"{name}: the workflow does not exist")
@@ -69,7 +74,6 @@ def check(repo: Path, require_frozen: bool, names=WORKFLOWS, require_groups=None
                 problems.append(f"{name}: no {env_name} pin")
             elif got[env_name] != value:
                 problems.append(f"{name}: {env_name} is {got[env_name]!r}, freeze.json ({WINDOWS_GROUP} group) says {value!r}")
-    required = list(require_groups) if require_groups else groups
     unknown = [g for g in required if g not in groups]
     if unknown:
         problems.append(f"no such platform group: {unknown}")
@@ -80,6 +84,8 @@ def check(repo: Path, require_frozen: bool, names=WORKFLOWS, require_groups=None
         if open_:
             problems.append("the pins are still placeholders (" + ", ".join(open_) + "): this candidate is not frozen")
     for g, p in sorted(pins.items()):
+        if g not in required:
+            continue                                    # only the pins of the groups this run serves (all of them without --group)
         commit, tree, prefix = p.get("commit"), p.get("tree"), p.get("tree_prefix")
         if commit != PLACEHOLDER and not re.fullmatch(r"[0-9a-f]{40}", str(commit)):
             problems.append(f"{g}: commit is not a 40-hex commit")
@@ -92,7 +98,7 @@ def check(repo: Path, require_frozen: bool, names=WORKFLOWS, require_groups=None
         if commit != PLACEHOLDER and re.fullmatch(r"[0-9a-f]{40}", str(commit)):
             r = subprocess.run(["git", "-C", str(repo), "rev-parse", f"{commit}^{{tree}}"], capture_output=True, text=True)
             if r.returncode != 0:
-                if require_frozen and g in required:
+                if require_frozen:
                     problems.append(f"{g}: the build commit {commit[:12]} is not in this repository")
             elif r.stdout.strip() != tree:
                 problems.append(f"{g}: the tree of {commit[:12]} is {r.stdout.strip()[:12]}, freeze.json says {str(tree)[:12]}")

@@ -35,6 +35,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parents[1]
+#: a harness at another commit than the product qualifies only if that commit was published: reachable from one of these (the reviewed branches)
+PUBLISHED_REFS = ("origin/main", "origin/release/0.6.0")
 SCOPES = ("ci", "qualification", "presign", "release")
 #: what a result is evidence OF. One class never stands in for another: a fixture is not a real service, a source test is not an installed test, a person's step stays pending until a
 #: person records it. A gate declares its class; the report groups by it.
@@ -903,6 +906,20 @@ def select_groups(manifest: Dict[str, Any], groups: List[str]) -> Dict[str, Any]
             "manual_gates": [g for g in manifest["manual_gates"] if g.get("variant") in variants or g["id"] in every]}
 
 
+def published_commit(commit: str, repo: Path = REPO_ROOT, refs=PUBLISHED_REFS) -> bool:
+    """The commit exists in ``repo`` and is reachable from one of the reviewed branches: a harness that was never published (a local or made-up commit) does not
+    count, whatever its record says about being clean."""
+    if not re.fullmatch(r"[0-9a-f]{40}", str(commit or "")):
+        return False
+    for ref in refs:
+        try:
+            if subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", commit, ref], capture_output=True, timeout=30).returncode == 0:
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+    return False
+
+
 def host_variants(selected: Dict[str, Any]) -> List[str]:
     """The candidate variants outside the selected groups that a kept (every_group) gate ran on, bound to an unsigned installer: the record names those installers (host_artifacts)."""
     all_v = selected.get("all_variants", selected["variants"])
@@ -944,7 +961,8 @@ def build_record(report: Dict[str, Any], manifest: Dict[str, Any], artifacts: Di
                "windows_prebuild": {"run_id": m["workflow"]["run_id"], "manifest_sha256": windows_manifest_sha256}}
         windows_inner = win.pop("windows_inner")   # the prebuild's payloads ARE the qualified inner files; the key is written once, below (a **win entry would be overwritten there)
     bb_arts = dict(sorted((report.get("blackbox_artifacts") or artifacts).items())) if groups else dict(sorted(artifacts.items()))
-    grp = {"groups": sorted(groups), "host_artifacts": dict(sorted((report.get("host_artifacts") or {}).items()))} if groups else {}
+    grp = {"groups": sorted(groups), "host_artifacts": dict(sorted((report.get("host_artifacts") or {}).items())),
+           "host_bindings": dict(sorted((report.get("host_bindings") or {}).items()))} if groups else {}
     return {**win, **grp, "schema": "redevops.presign-record/2" if groups else "redevops.presign-record/1", "stage": "presign",
             "produced_by": {"tool": "gate_retention.py", "tool_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), "scope": "presign",
                             "manifest_sha256": manifest_digest(manifest), "created": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")},
@@ -1071,6 +1089,23 @@ def exception_refusal(e: Dict[str, Any], scope: str, candidate_commit: Optional[
     return ""
 
 
+def journey_harness_rows(path: Path, repo: Path) -> List[Dict[str, str]]:
+    """A journey whose harness ran from another commit than the product it ran on qualifies only with a PUBLISHED harness commit (reachable from a reviewed
+    branch): a clean checkout of a local or made-up commit says nothing about what judged the installer."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []                                                   # the gate itself reports an unreadable journey
+    if not isinstance(doc, dict):
+        return []
+    h, r = doc.get("harness_commit"), doc.get("repo_commit")
+    if h is None or h == r:
+        return []
+    if not published_commit(str(h), repo):
+        return [{"status": "fail", "check": "harness_commit", "detail": f"the harness ran from {str(h)[:12]}, which is not reachable from {', '.join(PUBLISHED_REFS)}: an unpublished harness does not qualify"}]
+    return []
+
+
 def jobs_of(evidence: Path) -> Tuple[Dict[Tuple[str, str, str], Path], List[str]]:
     jobs: Dict[Tuple[str, str, str], Path] = {}
     problems = []
@@ -1123,11 +1158,13 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
              artifacts: Optional[Dict[str, str]] = None, signed: Optional[Dict[str, str]] = None, candidate_commit: Optional[str] = None,
              only_variants: Optional[List[str]] = None, post_sign_record_sha256: Optional[str] = None, post_sign_record: Optional[Dict[str, Any]] = None,
              post_sign_authentic: Optional[bool] = None, journey_artifacts: Optional[Dict[str, str]] = None, groups: Optional[List[str]] = None,
-             host_artifacts: Optional[Dict[str, str]] = None, blackbox_artifacts: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+             host_artifacts: Optional[Dict[str, str]] = None, blackbox_artifacts: Optional[Dict[str, str]] = None, harness_repo: Optional[Path] = None) -> Dict[str, Any]:
     """``journey_artifacts``: {variant: sha256} of the installers a hand-run gate binds that are not candidate variants (the snap the
     integrated journey runs): a gate with ``binds: journey-installer`` must have run on the one named here, at presign and release.
     ``groups``: qualify these platform groups only (select_groups). ``host_artifacts``: {variant: sha256} of the installers outside the groups that a
-    product-wide gate ran on. ``blackbox_artifacts``: the whole package the independent party was given, when it held more than the groups' installers."""
+    product-wide gate ran on; each must be the installer of THIS build (a candidate job of the same commit and run names it), so a product-wide gate run on an
+    installer of another commit never qualifies a group. ``blackbox_artifacts``: the whole package the independent party was given, when it held more than the groups'
+    installers. ``harness_repo``: where a journey's harness commit is looked up (default: this checkout) when it is not the product commit."""
     full_manifest = manifest
     if groups and only_variants:
         raise Misconfigured("--groups and --only-variants are different runs: a group run is qualifying, an --only-variants run is not")
@@ -1227,6 +1264,30 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
         add("one UI", "-", [{"status": "fail", "check": "", "detail": f"the variants served different UI bytes: {[(k[:12], v) for k, v in uis.items()]}"}])
     if len(run_ids) > 1:
         add("one candidate", "-", [{"status": "fail", "check": "", "detail": f"the variants tested installers of different builds: {sorted(run_ids)}"}])
+    host_bindings: Dict[str, Dict[str, str]] = {}
+    if groups and scope in ("presign", "release"):
+        # A product-wide gate that ran on another group's installer counts for these groups only if that installer is of THIS build: the candidate job of its variant
+        # ran on it, was built from this commit, and belongs to the same candidate run. An installer of another commit carries its own evidence.
+        for v in host_variants(manifest):
+            want_h = (host_artifacts or {}).get(v)
+            hdir = jobs.get(("candidate", v, ""))
+            hmeta: Dict[str, Any] = json.loads((hdir / "variant.json").read_text(encoding="utf-8")) if hdir else {}
+            hrows: List[Dict[str, str]] = []
+            if not want_h:
+                hrows.append({"status": "fail", "check": "host_artifacts", "detail": f"a product-wide gate ran on {v}: name that installer (--host-artifacts)"})
+            elif not hdir:
+                hrows.append({"status": "missing", "check": "candidate job", "detail": f"no candidate job of this build for {v}: the installer {want_h[:12]} is not shown to be of this commit"})
+            else:
+                if hmeta.get("installer_sha256") != want_h:
+                    hrows.append({"status": "fail", "check": "installer_sha256", "detail": f"the candidate job of {v} ran on {str(hmeta.get('installer_sha256'))[:12]}; --host-artifacts names {want_h[:12]}"})
+                if not candidate_commit or hmeta.get("candidate_head_sha") != candidate_commit:
+                    hrows.append({"status": "fail", "check": "candidate_head_sha", "detail": f"the host installer of {v} was built from {str(hmeta.get('candidate_head_sha'))[:12]}; these groups' commit is "
+                                  f"{str(candidate_commit)[:12]}: a product-wide gate on an installer of another commit is run again for this commit"})
+                if run_ids and str(hmeta.get("candidate_run_id", "")) not in run_ids:
+                    hrows.append({"status": "fail", "check": "candidate_run_id", "detail": f"the host installer of {v} is of run {hmeta.get('candidate_run_id')}, these groups' installers of {sorted(run_ids)}"})
+            add("host installer", v, hrows)
+            if not hrows:
+                host_bindings[v] = {"sha256": want_h, "candidate_head_sha": str(hmeta["candidate_head_sha"]), "candidate_run_id": str(hmeta.get("candidate_run_id", ""))}
 
     wanted_manual = [g for g in manifest["manual_gates"] if scope != "ci" and RANK[g["scope"]] <= RANK[scope]]
     # One sidecar PER PLATFORM: every hand-run gate of a variant (its installer, or the Store build, or the team image) started the same
@@ -1292,6 +1353,8 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
                         rows = rows + [{"status": "fail", "check": bound, "detail": f"the result names {(result or {}).get(bound) if isinstance(result, dict) else None!r}; tested.json names {tested['sha256']}"}]
             except (OSError, ValueError, AssertionError, AttributeError):
                 rows = rows + [{"status": "fail", "check": "tested.json", "detail": "the bytes this ran on are not named (artifact, sha256)"}]
+        if directory and gate.get("file") == "journey.json" and (directory / "journey.json").is_file():
+            rows = rows + journey_harness_rows(directory / "journey.json", harness_repo or REPO_ROOT)
         add(gate["id"], variant, rows)
     for variant_, seen in sorted(sidecars.items()):
         if len(seen) > 1:
@@ -1341,6 +1404,7 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
     for item in satisfied:
         item["class"] = "installed-test" if item["gate"].startswith("step ") else classes.get(next((i for i in classes if item["gate"] == i or item["gate"].startswith(i + " ")), ""), "retention-meta")
     return {"scope": scope, "verdict": verdict, "groups": sorted(groups) if groups else None, "host_artifacts": dict(sorted((host_artifacts or {}).items())) if groups else None,
+            "host_bindings": dict(sorted(host_bindings.items())) if groups else None,
             "blackbox_artifacts": dict(sorted((package_artifacts or {}).items())) if groups else None,
             "candidate_commit": candidate_commit, "post_sign_record_sha256": post_sign_record_sha256, "post_sign_authenticated": bool(post_sign_authentic) if post_sign_record_sha256 else None,
             "tool_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), "nsis_tools_sha256": nsis_tools_sha256(), "satisfied_gates": satisfied, "ui": ui_seen, "evidence_files": touched, "evidence_record": record, "candidate_run_ids": sorted(run_ids), "satisfied": len(satisfied), "blocking": blocking, "excepted": excepted,

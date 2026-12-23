@@ -172,9 +172,11 @@ class Journey:
             self.non_qualifying("the commit of the harness's own checkout is not known")
         elif self.doc.get("harness_dirty") is not False:
             self.non_qualifying("the harness's own checkout has changes or untracked files not in its commit (or they cannot be checked)")
+        elif h != self.doc.get("repo_commit") and not published_commit(HARNESS_ROOT, h):
+            self.non_qualifying(f"the harness ran from commit {h[:12]}, which is not reachable from {', '.join(PUBLISHED_REFS)}: an unpublished harness cannot qualify a run")
         elif h != self.doc.get("repo_commit"):
-            # Harness provenance is not artifact provenance: a corrected harness (a clean, known commit) requalifies the SAME installer, which is bound by its sha256
-            # (installer_sha256), without a rebuild of the product. The two revisions are recorded side by side; neither stands in for the other.
+            # Harness provenance is not artifact provenance: a corrected harness (a clean commit, published on a reviewed branch) requalifies the SAME installer, which is
+            # bound by its sha256 (installer_sha256), without a rebuild of the product. The two revisions are recorded side by side; neither stands in for the other.
             note = f"the harness ran from commit {h[:12]} (clean), the repository it ran on is {str(self.doc.get('repo_commit'))[:12]}: the installer is bound by its sha256"
             if note not in self.doc.setdefault("notes", []):
                 self.doc["notes"].append(note)
@@ -1188,6 +1190,21 @@ def checkout_identity(repo: Path, out: Path, archive_ok: bool = False) -> Dict[s
         h = repo_identity(HARNESS_ROOT, (out,), archive_ok)
         hid = {"harness_commit": h["repo_commit"], "harness_dirty": h["repo_dirty"], "harness_checkout": "another checkout"}
     return {**rid, **hid}
+
+
+#: the reviewed branches a harness commit other than the product's must be reachable from (the same rule as gate_retention.py and release_manifest.py)
+PUBLISHED_REFS = ("origin/main", "origin/release/0.6.0")
+
+
+def published_commit(repo: Path, commit: str) -> bool:
+    import subprocess  # noqa: PLC0415
+    for ref in PUBLISHED_REFS:
+        try:
+            if subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", commit, ref], capture_output=True, timeout=30).returncode == 0:
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+    return False
 
 
 def _git(repo: Path, *args: str) -> str:

@@ -220,6 +220,9 @@ def verify(a: argparse.Namespace) -> List[str]:
         host = rec.get("host_artifacts") if isinstance(rec.get("host_artifacts"), dict) else {}
         for v in gr.host_variants(manifest):
             need(HEX64.match(str(host.get(v))) is not None, f"a product-wide gate ran on {v}, outside these groups: the record names no installer for it (host_artifacts)", problems)
+            hb = (rec.get("host_bindings") or {}).get(v) if isinstance(rec.get("host_bindings"), dict) else None
+            need(isinstance(hb, dict) and hb.get("sha256") == host.get(v) and hb.get("candidate_head_sha") == (rec.get("candidate") or {}).get("commit"),
+                 f"the installer of {v} that product-wide gates ran on is not bound to this record's commit (host_bindings): a gate on an installer of another commit does not qualify these groups", problems)
     need(HEX64.match(str(bb.get("result_sha256"))) is not None and rec.get("evidence_files", {}).get("manual/independent-blackbox/result.json") == bb.get("result_sha256"), "the independent black-box result is absent from the record", problems)
 
     # withdrawn evidence

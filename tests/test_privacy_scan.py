@@ -658,10 +658,13 @@ def test_release_publish_proves_that_what_became_public_is_what_was_scanned():
     runs = [str(s.get("run", "")) for s in steps]
     gate = next(i for i, r in enumerate(runs) if "privacy_scan.py scan" in r)
     create = next(i for i, r in enumerate(runs) if "gh release create" in r)
-    proof = next(i for i, r in enumerate(runs) if "THE PUBLIC RELEASE IS NOT WHAT WAS SCANNED" in r)
-    assert gate < create < proof and "scanned.sha256" in runs[gate] and "release-notes.md" in runs[gate]
+    proof = next(i for i, r in enumerate(runs) if "release_manifest.py published-check" in r)          # the comparison itself: release_manifest.published_problems
+    assert gate < create < proof and "scanned.sha256" in runs[gate] and "release-notes.md" in runs[gate] and "scanned.sha256" in runs[proof]
     assert "--notes-file release-notes.md" in runs[create] and '--notes "' not in runs[create]
-    assert not steps[proof].get("continue-on-error") and not steps[proof].get("if")
+    assert "THE PUBLIC RELEASE IS NOT WHAT WAS SCANNED" in (ROOT / "scripts" / "release" / "release_manifest.py").read_text()
+    # it is never skipped when the upload ran, also when the upload failed half-way
+    assert not steps[proof].get("continue-on-error") and steps[proof].get("if") == "${{ always() && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure') }}"
+    assert steps[create].get("id") == "publish"
 
 
 IMAGE_WORKFLOWS = [p.name for p in sorted((ROOT / ".github/workflows").glob("oci-*.yml"))
