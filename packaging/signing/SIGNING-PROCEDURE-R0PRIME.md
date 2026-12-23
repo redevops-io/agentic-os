@@ -101,10 +101,22 @@ Signing is not publication, a signature is not a licence, and a notarization tic
   this procedure applies to it unchanged: a label says what a build was made to be, not that it qualified. Before anything is published,
   `python3 -I packaging/release_state.py check --channel <channel> <files>` reads the About record inside every installer and refuses a build whose state is not the
   one that channel takes: a private candidate goes to no public channel, and a release candidate or a release to no channel but its own. `release-publish` runs it with
-  `--channel github-prerelease` on exactly the files it uploads, and `snap-railsapps` with `--channel snap-edge`. Run it by hand with `--channel github-prerelease`
-  on a DMG staged for a prerelease, with `--channel github-release` on every asset before a prerelease is promoted to a release, and with `--channel snap-stable`
-  before `snapcraft release` to stable. Promotion does not change the files: a release-candidate build is refused there, and the release is built again as
-  `release` from the same commit and qualified as that build. A build made as a release that then fails qualification is simply never published.
+  `--channel github-prerelease` on exactly the files it uploads, and `snap-railsapps` with `--channel snap-edge`; every file added to a release by hand (the DMG,
+  the Linux packages) is staged with `privacy_scan.py stage --channel <channel>`, which refuses an installer without a channel or with the wrong state ("Publishing
+  what was signed" below). Run `check --channel github-release` on every asset before a prerelease is promoted to a release, and `check --channel snap-stable`
+  before `snapcraft release` to stable. After publication and after every promotion, `published-artifacts-acceptance` runs `release_state.py check-release` on
+  the live release page and fails when an installer's state is not the one the page states (prerelease: release candidate; release: release); the desktop
+  releases published before this existed (r0prime-v0.1.2 to r0prime-v0.1.12, all private-candidate builds) are listed in `PRE_STATE_TAGS` and reported, not
+  refused. Promotion does not change the files: a release-candidate build is refused there, and the release is built again as `release` from the same commit and
+  qualified as that build. A build made as a release that then fails qualification is simply never published.
+  Where a public build comes from: a DMG, deb or AppImage that is published is the artifact of a `native-packaging` dispatch on `main` or a `release/*` branch
+  with the `release_state` input set (a local build, including `build-local-macos-candidate.sh`, can only be a private candidate); the Windows installers come
+  from a `windows-prebuild-r0prime` dispatch with the same input; the snap from `snap-railsapps` (edge). No workflow builds a `release` snap yet: stable takes
+  none until one does.
+  Open point (signing, for the owner): `windows-signing-r0prime(-arm64).yml` write `distribution=no` into their scope files, so a release-candidate build signed
+  there still carries the "PRIVATE-CANDIDATE signing" line in its `EVIDENCE.txt`, although the build itself was made with the distribution gate enforced. Signing
+  in distribution mode (`--distribution`, `distribution=yes`) for a build whose state is not `private-candidate` is the consistent setting; it changes the signing
+  run and is left to the owner.
 * **Signing a private candidate does not imply permission to distribute it.** Notarization uploads the signed dmg to Apple (an Apple-held copy); that is not a distribution
   to users but it is a disclosure to a third party, so it needs its own approval (A-05 of `SIGNING_REQUEST.md`).
 * The scripts are distribution-neutral: they never publish, tag, release or upload except the one explicit notarization submission.
@@ -314,8 +326,11 @@ Every file added to a release by hand, and the release notes, are staged through
 
 ```sh
 # after the two named files, list every other file to be published (here: everything in a directory that holds exactly those)
-python3 -I scripts/release/privacy_scan.py stage --into "$BASE/upload" "EVIDENCE-macos.txt=$BASE/out-macos/EVIDENCE.txt" "release-notes.md=$BASE/release-notes.md" "$BASE/to-publish"/*
+python3 -I scripts/release/privacy_scan.py stage --into "$BASE/upload" --channel github-prerelease "EVIDENCE-macos.txt=$BASE/out-macos/EVIDENCE.txt" "release-notes.md=$BASE/release-notes.md" "$BASE/to-publish"/*
 ```
+
+`--channel` names where the files go (`github-prerelease` for a prerelease, `github-release` for a release; §3.2). It is required as soon as an installer is staged,
+and an installer whose About record states another release state (a private candidate, or a release candidate staged for a release) stages nothing.
 
 Run it on the operator's machine (the running account name is then checked too) with `PRIVACY_DENYLIST_FILE` naming a private list of terms kept outside the repository, if there is one. The same gate runs in `verify_signed.py release-manifest`, in `release-publish` before anything is published, and in `published-artifacts-acceptance` over the live release. A finding on a file that is already published is reported to the owner; published files are not replaced without the owner's decision.
 

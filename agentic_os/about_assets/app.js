@@ -24,7 +24,7 @@
   function releaseState() {
     var b = (doc && doc.build) || {};
     var st = b.release_state === undefined ? "private-candidate" : b.release_state;
-    if (!RELEASE_TAGS.hasOwnProperty(st) || (st !== "private-candidate" && b.mode !== "distribution")) { st = "private-candidate"; }
+    if (typeof st !== "string" || !Object.prototype.hasOwnProperty.call(RELEASE_TAGS, st) || (st !== "private-candidate" && b.mode !== "distribution")) { st = "private-candidate"; }
     return st;
   }
   // A release candidate or a release is a public build: like the Store build (B4-02), its legal texts are shown as plain text under plain

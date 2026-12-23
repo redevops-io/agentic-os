@@ -1256,7 +1256,7 @@
   };
   flavourKnown.then(async () => {
     try { showReleaseState(JSON.parse(await readRecord(false))); }
-    catch (e) { /* the page keeps its own words: "Private candidate" */ }
+    catch (e) { recordRead = null; /* the page keeps its own words ("Private candidate"); About / Legal reads the record anew */ }
   });
   let noticesBytes = null; // THIRD_PARTY_NOTICES.txt as UTF-8 bytes, once loaded
   let viewerOpener = null; // the button that opened the viewer (focus returns there)

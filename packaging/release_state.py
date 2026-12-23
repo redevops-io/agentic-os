@@ -34,8 +34,10 @@ never published.
 
   release_state.py get                                print the state of this environment (exit 2 if the value is not allowed)
   release_state.py check-build                        the state of this environment may be built here (CI context; exit 3 if not)
-  release_state.py check --channel CH FILE|DIR...     every installer (dmg, msi, exe, deb, AppImage, snap) or about.json given has the
-                                                      state CH takes (exit 3 if not, 2 if a file cannot be read)
+  release_state.py check --channel CH FILE|DIR...     every installer (dmg, pkg, msi, msix, exe, deb, rpm, AppImage, snap) or about.json
+                                                      given has the state CH takes (exit 3 if not, 2 if a file cannot be read or opened)
+  release_state.py check-release --release-json J DIR...   the same for a published GitHub release, the channel taken from its page
+                                                      (prerelease or not): run after publication and after every promotion
 
 Standard library only; the installers are opened with the same code and tools as scripts/release/privacy_scan.py (7-Zip, msiextract,
 unsquashfs, hdiutil). The Mac App Store build is not checked here: it has its own identity and goes only through App Store Connect.
@@ -45,6 +47,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import io
+import json
 import os
 import re
 import sys
@@ -84,7 +87,12 @@ CHANNELS = {
     "snap-stable": "release",
     "microsoft-store": "release",
 }
-INSTALLERS = (".dmg", ".msi", ".exe", ".deb", ".appimage", ".snap")
+# every installer format this project publishes or might: one this tool cannot open is refused (exit 2), never passed over
+#: desktop releases published before the release state existed: their installers say "private candidate" whatever the release page
+#: says (r0prime-v0.1.12 was promoted from prerelease to release without a rebuild). `check-release` names them and does not refuse them.
+#: This list is closed: no tag is added to it.
+PRE_STATE_TAGS = frozenset(f"r0prime-v0.1.{n}" for n in range(2, 13))
+INSTALLERS = (".dmg", ".pkg", ".msi", ".msix", ".appx", ".exe", ".deb", ".rpm", ".appimage", ".snap")
 
 
 class Refused(Exception):
@@ -139,7 +147,12 @@ def _deb_records(data: bytes) -> list[bytes]:
     out, at = [], 8
     while at + 60 <= len(data):
         head = data[at:at + 60]
-        name, size = head[:16].decode("ascii", "replace").strip().rstrip("/"), int(head[48:58].decode("ascii").strip() or 0)
+        field = head[48:58].strip()
+        if head[58:60] != b"`\n" or not field.isdigit():                      # a malformed member header: no guessing past it
+            raise Refused(2, "the deb is not a well-formed ar archive")
+        name, size = head[:16].decode("ascii", "replace").strip().rstrip("/"), int(field)
+        if at + 60 + size > len(data):
+            raise Refused(2, "the deb is truncated")
         body = data[at + 60:at + 60 + size]
         at += 60 + size + (size & 1)
         if name.startswith("data.tar"):
@@ -161,9 +174,12 @@ def _is_record_path(path: str) -> bool:
 def records_in(path: Path) -> list[bytes]:
     """The bytes of every About record in an installer (or of the about.json given). Refused(2) when it cannot be opened."""
     leaf = path.name.lower()
+    try:
+        data = path.read_bytes()
+    except OSError as e:
+        raise Refused(2, f"{path.name}: cannot be read ({e.__class__.__name__})")
     if leaf == "about.json":
-        return [path.read_bytes()]
-    data = path.read_bytes()
+        return [data]
     if leaf.endswith(".deb"):
         return _deb_records(data)
     scan = _load(ROOT / "scripts" / "release" / "privacy_scan.py", "_release_state_open")
@@ -205,6 +221,8 @@ def _targets(items: list[str]) -> list[Path]:
     out = []
     for it in items:
         p = Path(it)
+        if not p.exists():
+            raise Refused(2, f"{p.name}: no such file or directory (an unmatched pattern?)")
         if p.is_dir():
             out += sorted(q for q in p.rglob("*") if q.is_file() and (q.name.lower().endswith(INSTALLERS) or q.name == "about.json"))
         elif p.name.lower().endswith(INSTALLERS) or p.name == "about.json":
@@ -218,7 +236,10 @@ def check(channel: str, items: list[str]) -> list[tuple[int, str]]:
     SBOMs) carry no label and are passed over; at least one installer must be named."""
     if channel not in CHANNELS:
         return [(2, channel_problem(DEFAULT, channel))]
-    files = _targets(items)
+    try:
+        files = _targets(items)
+    except Refused as r:
+        return [(r.code, str(r))]
     if not files:
         return [(2, "no installer or about.json was given: nothing says what these files are")]
     out = []
@@ -235,6 +256,26 @@ def check(channel: str, items: list[str]) -> list[tuple[int, str]]:
     return out
 
 
+def release_channel(release: dict) -> str:
+    """The channel a GitHub release is: a prerelease takes a release candidate, any other release (draft or published) a release."""
+    return "github-prerelease" if release.get("prerelease") is True else "github-release"
+
+
+def check_release(release: dict, items: list[str]) -> list[tuple[int, str]]:
+    """`check` for the assets of a published GitHub release (`gh api repos/O/R/releases/tags/TAG`), with the channel the release page
+    itself states. Catches a promotion (prerelease -> release) of files built as release candidates, and a hand upload of a private
+    candidate. Releases in PRE_STATE_TAGS are reported and passed."""
+    tag = release.get("tag_name")
+    if not isinstance(tag, str) or not tag:
+        return [(2, "the release JSON has no tag_name")]
+    channel = release_channel(release)
+    if tag in PRE_STATE_TAGS:
+        print(f"{tag}: published before the release state existed; its installers are not checked against channel {channel}")
+        return []
+    print(f"{tag}: channel {channel}")
+    return check(channel, items)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -243,6 +284,9 @@ def main(argv=None) -> int:
     c = sub.add_parser("check", help="refuse installers whose release state does not match the channel")
     c.add_argument("--channel", required=True, choices=sorted(CHANNELS))
     c.add_argument("files", nargs="+")
+    r = sub.add_parser("check-release", help="check a published GitHub release's assets against the channel its page states")
+    r.add_argument("--release-json", required=True, type=Path, help="gh api repos/OWNER/REPO/releases/tags/TAG")
+    r.add_argument("files", nargs="+")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "get":
@@ -257,7 +301,18 @@ def main(argv=None) -> int:
                 return 3
             print(f"release state: {st} ({LABELS[st]})")
             return 0
-        probs = check(a.channel, a.files)
+        if a.cmd == "check-release":
+            try:
+                release = json.loads(a.release_json.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as e:
+                raise Refused(2, f"the release JSON cannot be read ({e.__class__.__name__})")
+            if not isinstance(release, dict):
+                raise Refused(2, "the release JSON is not an object")
+            probs = check_release(release, a.files)
+            channel = release_channel(release)
+        else:
+            probs = check(a.channel, a.files)
+            channel = a.channel
     except Refused as r:
         print("RELEASE STATE:", r, file=sys.stderr)
         return r.code
@@ -265,7 +320,9 @@ def main(argv=None) -> int:
         print("RELEASE STATE: REFUSED:", p, file=sys.stderr)
     if probs:
         return max(code for code, _ in probs)
-    print(f"every installer given is a {LABELS[CHANNELS[a.channel]].lower()}, as channel {a.channel} requires")
+    if a.cmd == "check-release" and release.get("tag_name") in PRE_STATE_TAGS:
+        return 0
+    print(f"every installer given is a {LABELS[CHANNELS[channel]].lower()}, as channel {channel} requires")
     return 0
 
 

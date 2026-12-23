@@ -11,6 +11,7 @@ import io
 import json
 import re
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -369,3 +370,119 @@ def test_release_publish_refuses_anything_but_a_release_candidate_before_it_publ
     assert create and steps.index(gate[0]) < min(create)
     assert steps.index(gate[0]) > [i for i, s in enumerate(steps) if "apt-get install" in s and "msitools" in s][0]   # the tools that open them
     assert "--prerelease" in text                                       # the channel the gate names is the one the release is made as
+
+
+# ------------------------------------------------------------------------------------------------ what cannot be read is refused
+@pytest.mark.parametrize("size", [b"-120      ", b"abc       ", b"\xff\xfe        ", b"99999999  "])
+def test_a_malformed_deb_is_refused_at_once_not_looped_over(tmp_path, size):
+    good = _deb(tmp_path / "Good_amd64.deb", _raw(_record("release-candidate"))).read_bytes()
+    bad = good[:8 + 48] + size + good[8 + 58:]                          # the size field of the first member
+    with pytest.raises(RS.Refused) as e:
+        RS._deb_records(bad)
+    assert e.value.code == 2
+    p = tmp_path / "Bad_amd64.deb"
+    p.write_bytes(bad)
+    assert RS.main(["check", "--channel", "github-prerelease", str(p)]) == 2
+
+
+def test_a_missing_file_or_an_unmatched_pattern_is_refused_with_2_not_a_traceback(tmp_path):
+    assert RS.main(["check", "--channel", "github-prerelease", str(tmp_path / "signed" / "*.msi")]) == 2
+
+
+@pytest.mark.parametrize("leaf", ["App.rpm", "App.msix", "App.pkg", "App.appx"])
+def test_an_installer_format_that_is_not_opened_is_refused_not_passed_over(tmp_path, leaf, monkeypatch):
+    p = tmp_path / leaf
+    p.write_bytes(b"not an archive")
+    assert p in RS._targets([str(tmp_path)])
+    monkeypatch.setattr(RS, "records_in", lambda path: [])               # opened, but no About record in it
+    assert RS.main(["check", "--channel", "github-prerelease", str(p)]) == 2
+
+
+# ------------------------------------------------------------------------------------------------ the published release page
+def _release(tmp: Path, tag: str, prerelease: bool) -> Path:
+    p = tmp / f"release-{tag}-{prerelease}.json"
+    p.write_text(json.dumps({"tag_name": tag, "prerelease": prerelease, "draft": False, "assets": []}))
+    return p
+
+
+@pytest.mark.parametrize("prerelease,state,code", [
+    (True, "release-candidate", 0), (True, "release", 3), (True, "private-candidate", 3), (True, None, 3),
+    (False, "release", 0), (False, "release-candidate", 3), (False, "private-candidate", 3),
+])
+def test_a_published_release_is_checked_against_what_its_page_states(tmp_path, prerelease, state, code):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    _deb(assets / "App_amd64.deb", _raw(_record(state)))
+    (assets / "SHA256SUMS").write_text("x\n")
+    rel = _release(tmp_path, "r0prime-v0.1.13", prerelease)
+    assert RS.main(["check-release", "--release-json", str(rel), str(assets)]) == code
+
+
+def test_a_prerelease_promoted_without_a_rebuild_fails_the_check(tmp_path):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    _deb(assets / "App_amd64.deb", _raw(_record("release-candidate")))
+    assert RS.main(["check-release", "--release-json", str(_release(tmp_path, "r0prime-v0.1.13", True)), str(assets)]) == 0
+    assert RS.main(["check-release", "--release-json", str(_release(tmp_path, "r0prime-v0.1.13", False)), str(assets)]) == 3
+
+
+def test_only_the_releases_published_before_the_state_existed_are_passed_over(tmp_path):
+    assert RS.PRE_STATE_TAGS == {f"r0prime-v0.1.{n}" for n in range(2, 13)}   # closed: r0prime-v0.1.13 and later are checked
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    _deb(assets / "App_amd64.deb", _raw(_record("private-candidate")))
+    for tag in ("r0prime-v0.1.5", "r0prime-v0.1.12"):
+        assert RS.main(["check-release", "--release-json", str(_release(tmp_path, tag, False)), str(assets)]) == 0
+    assert RS.main(["check-release", "--release-json", str(_release(tmp_path, "r0prime-v0.1.13", True)), str(assets)]) == 3
+    bad = tmp_path / "bad.json"
+    bad.write_text("[]")
+    assert RS.main(["check-release", "--release-json", str(bad), str(assets)]) == 2
+    bad.write_text(json.dumps({"prerelease": True}))
+    assert RS.main(["check-release", "--release-json", str(bad), str(assets)]) == 2
+    assert RS.main(["check-release", "--release-json", str(tmp_path / "missing.json"), str(assets)]) == 2
+
+
+def test_the_published_release_acceptance_checks_the_state_after_the_privacy_scan():
+    text = (WF / "published-artifacts-acceptance.yml").read_text(encoding="utf-8")
+    assert "      - packaging/release_state.py\n" in text.split("permissions:")[0]   # a change to the check runs it
+    privacy = text.split("\n  privacy:\n")[1].split("\n  native:\n")[0]
+    steps = privacy.split("\n      - ")[1:]
+    check = [i for i, s in enumerate(steps) if "packaging/release_state.py check-release --release-json release.json published/assets" in s]
+    download = [i for i, s in enumerate(steps) if "releases/tags/$TAG\" > release.json" in s]
+    assert len(check) == 1 and download and download[0] < check[0]
+    assert "if: ${{ !cancelled() }}" in steps[check[0]]                 # runs whether the privacy scan passed or not
+
+
+# ------------------------------------------------------------------------------------------------ files staged by hand
+def _stage(tmp: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-I", str(ROOT / "scripts/release/privacy_scan.py"), "stage", "--into", str(tmp / "upload"), *args],
+                          capture_output=True, text=True)
+
+
+def test_staging_an_installer_by_hand_needs_the_channel_and_the_matching_state(tmp_path):
+    rc = _deb(tmp_path / "App_0.1.12_amd64.deb", _raw(_record("release-candidate")))
+    pc = _deb(tmp_path / "Old_0.1.12_amd64.deb", _raw(_record("private-candidate")))
+    sums = tmp_path / "SHA256SUMS"
+    sums.write_text("0" * 64 + "  App_0.1.12_amd64.deb\n")
+    q = _stage(tmp_path, str(sums))                                      # no installer: no channel needed
+    assert q.returncode == 0, q.stdout + q.stderr
+    for args, code in (([str(rc)], 2),                                   # an installer without --channel
+                       (["--channel", "github-release", str(rc)], 3),    # a release candidate staged for a release
+                       (["--channel", "github-prerelease", str(pc)], 3), # a private candidate staged for a prerelease
+                       (["--channel", "github-prerelease", f"App.deb={sums}"], 2)):   # published as an installer, but no record in it
+        up = tmp_path / f"u{code}{len(args)}"
+        q = subprocess.run([sys.executable, "-I", str(ROOT / "scripts/release/privacy_scan.py"), "stage", "--into", str(up), *args],
+                           capture_output=True, text=True)
+        assert q.returncode == code and "nothing was staged" in q.stdout and not up.exists(), (args, q.stdout, q.stderr)
+    up = tmp_path / "ok"
+    q = subprocess.run([sys.executable, "-I", str(ROOT / "scripts/release/privacy_scan.py"), "stage", "--into", str(up),
+                        "--channel", "github-prerelease", str(rc), str(sums)], capture_output=True, text=True)
+    assert q.returncode == 0, q.stdout + q.stderr
+    assert sorted(p.name for p in up.iterdir()) == ["App_0.1.12_amd64.deb", "SHA256SUMS"]
+
+
+def test_release_publish_names_what_it_publishes_a_release_candidate():
+    text = (WF / "release-publish.yml").read_text(encoding="utf-8")
+    body = text.split("\nname: release-publish\n")[1]
+    assert "private-candidate" not in body.lower().replace("private candidate goes to no public channel", "")
+    assert "Release candidate, for public pre-release testing" in body
