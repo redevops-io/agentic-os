@@ -663,7 +663,7 @@ def test_release_publish_proves_that_what_became_public_is_what_was_scanned():
     assert "--notes-file release-notes.md" in runs[create] and '--notes "' not in runs[create]
     assert "THE PUBLIC RELEASE IS NOT WHAT WAS SCANNED" in (ROOT / "scripts" / "release" / "release_manifest.py").read_text()
     # it is never skipped when the upload ran, also when the upload failed half-way
-    assert not steps[proof].get("continue-on-error") and steps[proof].get("if") == "${{ always() && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure') }}"
+    assert not steps[proof].get("continue-on-error") and steps[proof].get("if") == "${{ always() && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure' || steps.publish.outcome == 'cancelled') }}"
     assert steps[create].get("id") == "publish"
 
 

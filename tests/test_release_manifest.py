@@ -46,6 +46,9 @@ def commit_all(repo, message):
     return git(repo, "rev-parse", "HEAD"), git(repo, "rev-parse", "HEAD^{tree}")
 
 
+DRIVER = "packaging/acceptance/ui_audit/drive.py"                                     # a hand-run audit driver, where such drivers are committed
+
+
 def _make_repo():
     """A real repository, so that every check of a commit, a tree and a harness revision runs against git: A and B are two product commits, H a later harness
     correction on the reviewed branch (origin/main), U a clean commit that was never published."""
@@ -55,12 +58,12 @@ def _make_repo():
     for rel in ("packaging/acceptance/required_gates.json", RM.GATE_TOOL):
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / rel, repo / rel)
-    (repo / "harness").mkdir()
-    (repo / "harness" / "drive.py").write_text("print('audit the installed build')\n")
+    (repo / DRIVER).parent.mkdir(parents=True)
+    (repo / DRIVER).write_text("print('audit the installed build')\n")
     a, ta = commit_all(repo, "product A")
     (repo / "product-b.txt").write_text("b\n")
     b, tb = commit_all(repo, "product B")
-    (repo / "harness" / "drive.py").write_text("print('audit the installed build, corrected')\n")
+    (repo / DRIVER).write_text("print('audit the installed build, corrected')\n")
     hh, _ = commit_all(repo, "harness correction")
     git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     unpublished = git(repo, *GIT, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "a local harness commit")
@@ -69,8 +72,8 @@ def _make_repo():
 
 REPO, A, TA, B, TB, HARNESS, UNPUBLISHED = _make_repo()
 TOOL = "sha256:" + RM.sha256_file(ROOT / RM.GATE_TOOL)                                  # what the owner-signed records name as their harness
-SCRIPTS = {"scripts_commit": HARNESS, "scripts": ["harness/drive.py"]}
-SCRIPTS["scripts_sha256"] = RM.scripts_digest({"harness/drive.py": RM.Git(REPO).blob_sha256(HARNESS, "harness/drive.py")})
+SCRIPTS = {"scripts_commit": HARNESS, "scripts": [DRIVER]}
+SCRIPTS["scripts_sha256"] = RM.scripts_digest({DRIVER: RM.Git(REPO).blob_sha256(HARNESS, DRIVER)})
 AUDIT_HARNESS = "sha256:" + SCRIPTS["scripts_sha256"]
 GROUP_VARIANTS = json.loads((ROOT / "packaging" / "acceptance" / "required_gates.json").read_text())["platform_groups"]["groups"]
 
@@ -138,8 +141,9 @@ class World:
                 "signed_links": {v: {"unsigned_sha256": s, "signed_sha256": s} for v, s in signed.items()}, "produced_by": {"tool_sha256": TOOL[7:]}}
         report = {"scope": "release", "verdict": "QUALIFIED", "blocking": [], "groups": [name], "candidate_commit": commit,
                   "evidence_record": {"signed_artifacts": signed}, "tool_sha256": TOOL[7:]}
-        p = self.ref("postsign-record", f"records/{name}/postsign-record.json", post, TOOL)
-        r = self.ref("release-gate-report", f"records/{name}/release-gate-report.json", report, TOOL)
+        where = RM.WINDOWS_RECORDS if name == "windows" else {"postsign": f"records/{name}/postsign-record.json", "release_gate_report": f"records/{name}/release-gate-report.json"}
+        p = self.ref("postsign-record", where["postsign"], post, TOOL)
+        r = self.ref("release-gate-report", where["release_gate_report"], report, TOOL)
         for a in arts:
             a["qualification"] = [p, r, self.audit_ref(a["sha256"], commit)]
         arts.append({"file": f"sbom-{name}.cdx.json", "role": "sbom", "sha256": "4" * 64, "size": 10, "build_artifact": ci})
@@ -167,11 +171,18 @@ def world(tmp_path):
     return w
 
 
+def freeze_of(doc):
+    """freeze.json as the owner would write it for this manifest: each platform group pinned at its source."""
+    return {"groups": {n: dict(g["source"]) for n, g in doc["groups"].items() if n in GROUP_VARIANTS and isinstance(g.get("source"), dict)}}
+
+
 def problems(w, doc=None, groups=("linux-deb", "linux-appimage"), **kw):
+    kw.setdefault("freeze", freeze_of(doc or w.doc))
     return RM.validate(doc or w.doc, list(groups) if groups else None, REPO, [str(w.root)], **kw)["problems"]
 
 
 def every(w, doc, **kw):
+    kw.setdefault("freeze", freeze_of(doc))
     return RM.validate(doc, None, REPO, [str(w.root)], **kw)
 
 
@@ -306,10 +317,54 @@ def test_mixed_source_commits_are_allowed_only_with_complete_provenance_and_the_
 def test_the_group_is_published_from_the_commit_it_was_frozen_at(world):
     freeze = {"groups": {"linux-deb": {"commit": B, "tree": TB}}}
     assert any("freeze.json pins" in p for p in problems(world, freeze=freeze))
-    assert problems(world, freeze={"groups": {"linux-deb": {"commit": A, "tree": TA}}}) == []
+    assert problems(world, freeze={"groups": {"linux-deb": {"commit": A, "tree": TA}, "linux-appimage": {"commit": A, "tree": TA}}}) == []
     # the earlier one-commit freeze.json pins EVERY platform group, as check_freeze.py reads it: it is not a freeze without pins
     assert any(p.startswith("linux-deb:") and "freeze.json pins" in p for p in problems(world, freeze={"build_commit": B, "tree": TB, "tree_prefix": TB[:8]}))
     assert problems(world, freeze={"build_commit": A, "tree": TA, "tree_prefix": TA[:8]}) == []
+
+
+def test_a_group_without_a_pin_or_without_a_freeze_is_refused(world):
+    """The freeze comparison does not fail open: a platform group freeze.json does not pin is refused, and so is a validation without freeze.json."""
+    doc = copy.deepcopy(world.doc)
+    doc["groups"]["linux-deb"]["source"] = {"commit": B, "tree": TB}                              # another commit than any pin
+    found = problems(world, doc, freeze={"groups": {"windows": {"commit": B, "tree": TB}}})
+    assert any(p.startswith("linux-deb:") and "pins no commit" in p for p in found)
+    assert any("no freeze.json given" in p for p in problems(world, freeze=None))
+    with pytest.raises(SystemExit):
+        RM.main(["validate", "--manifest", str(world.root / "m.json"), "--repo", str(REPO)])            # --freeze is required
+
+
+def test_a_source_commit_that_was_never_published_is_refused(world):
+    doc = copy.deepcopy(world.doc)
+    doc["groups"]["linux-deb"]["source"] = {"commit": UNPUBLISHED, "tree": git(REPO, "rev-parse", UNPUBLISHED + "^{tree}")}
+    assert any("not reachable from origin/main" in p and p.startswith("linux-deb:") for p in problems(world, doc))
+    assert any("give --repo" in p for p in RM.validate(world.doc, ["linux-deb"], None, [str(world.root)], freeze=freeze_of(world.doc))["problems"])
+
+
+def test_the_windows_records_are_the_files_the_windows_only_steps_verify(world):
+    world.doc["groups"]["windows"] = world.group("windows", B, TB, RM.WINDOWS_SIGNING_WORKFLOW, "777")
+    assert problems(world, groups=["windows"]) == []
+    text = (ROOT / ".github" / "workflows" / "release-publish.yml").read_text()
+    assert all(f"--record {p}" in text or f"--report {p}" in text for p in RM.WINDOWS_RECORDS.values())
+    doc = copy.deepcopy(world.doc)
+    rec = doc["groups"]["windows"]["records"]["postsign"]
+    rec["path"] = "records/windows/postsign-record.json"
+    assert any("the Windows-only publication steps verify" in p for p in problems(world, doc, groups=["windows"]))
+
+
+def test_the_release_build_workflows_restore_no_actions_cache():
+    """The Actions cache is per branch, not per commit: a release build takes nothing from it."""
+    for name in ("native-packaging.yml", "snap-railsapps.yml", "windows-prebuild-r0prime.yml", "windows-prebuild-r0prime-arm64.yml", "windows-signing-r0prime.yml",
+                 "windows-signing-r0prime-arm64.yml"):
+        doc = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text())
+        for job in doc["jobs"].values():
+            for step in job.get("steps") or []:
+                uses = str(step.get("uses", ""))
+                assert not uses.startswith(("actions/cache", "Swatinem/rust-cache", "mozilla-actions/sccache")), (name, uses)
+                if uses.startswith("astral-sh/setup-uv@"):
+                    assert (step.get("with") or {}).get("enable-cache") is False, name
+                if uses.startswith(("actions/setup-python@", "actions/setup-node@")):
+                    assert not (step.get("with") or {}).get("cache"), name
 
 
 def test_the_manifest_is_of_the_tag_being_published_and_every_asset_name_is_one_publish_star_sees(world):
@@ -452,7 +507,7 @@ def test_a_hand_run_harness_is_its_scripts_as_committed_at_a_published_commit(wo
     sha = first_installer(world.doc)["sha256"]
     for change, text in ((lambda hh: hh.update(scripts_sha256="8" * 64), "have the digest"),     # a self-declared digest
                          (lambda hh: hh.update(scripts_commit=UNPUBLISHED), "is not reachable"),
-                         (lambda hh: hh.update(scripts=["harness/missing.py"]), "are not in commit"),
+                         (lambda hh: hh.update(scripts=["packaging/acceptance/ui_audit/missing.py"]), "are not in commit"),
                          (lambda hh: hh.pop("scripts"), "names its scripts")):
         doc = copy.deepcopy(world.doc)
         a = first_installer(doc)
@@ -462,7 +517,7 @@ def test_a_hand_run_harness_is_its_scripts_as_committed_at_a_published_commit(wo
         a["qualification"].append(world.ref("real-build-audit", f"audits/{sha}/h-{text[:6].strip()}.json", rec, "sha256:" + rec["harness"]["scripts_sha256"]))
         assert any(text in p for p in problems(world, doc)), text
         (world.root / a["qualification"][-1]["path"]).unlink()
-    assert RM.main(["harness-digest", "--repo", str(REPO), "--commit", HARNESS, "harness/drive.py"]) == 0
+    assert RM.main(["harness-digest", "--repo", str(REPO), "--commit", HARNESS, DRIVER]) == 0
 
 
 def test_an_owner_signed_record_is_of_this_checkouts_gate_tool(world):
@@ -576,13 +631,16 @@ def test_release_publish_is_still_the_only_installer_publisher_and_a_copy_under_
 
 def run_doc(**over):
     doc = {"id": 51302906003, "status": "completed", "conclusion": "success", "path": ".github/workflows/native-packaging.yml", "event": "workflow_dispatch",
-           "head_branch": "qual/desktop-0.1.12-candidate", "head_sha": A}
+           "head_branch": "main", "head_sha": A}
     doc.update(over)
     return doc
 
 
 @pytest.mark.parametrize("group,workflow,over,pin,signing,text", [
-    ("linux-deb", "native-packaging.yml", {}, A, "", None),                                         # a dispatch run of a reviewed commit, on any branch
+    ("linux-deb", "native-packaging.yml", {}, A, "", None),                                         # a dispatch run of a reviewed commit on main
+    ("linux-deb", "native-packaging.yml", {"head_branch": "release/0.6.0"}, A, "", None),
+    ("linux-deb", "native-packaging.yml", {"head_branch": "qual/desktop-0.1.12-candidate"}, A, "", "a build counts only from main or release/*"),   # its cache is its own
+    ("linux-deb", "native-packaging.yml", {"head_branch": "release/0.6.0;x"}, A, "", "a build counts only from main or release/*"),
     ("linux-deb", "native-packaging.yml", {"event": "push", "head_branch": "main"}, A, "", None),
     ("linux-deb", "native-packaging.yml", {"head_sha": B}, A, "", "is frozen at"),                  # built another commit than the pin
     ("linux-deb", "native-packaging.yml", {"head_sha": UNPUBLISHED}, UNPUBLISHED, "", "never reviewed"),
@@ -664,3 +722,78 @@ def test_verify_records_refuses_a_record_that_is_not_the_named_one_or_not_signed
     post["sha256"] = RM.sha256_file(world.root / post["path"])
     found = RM.verify_records(doc, ["linux-deb"], staged, world.root, ROOT / "packaging" / "signing" / "release-signing-key.pub")
     assert found and all("presign_record.py" in f and "refused" in f for f in found)              # no owner signature: the real verifier refuses it
+
+
+# ── the second review's probes, each now a refusal ───────────────────────────────────────────────────────────────────────────────────
+
+def test_an_audit_in_a_subdirectory_of_the_installers_audits_is_refused_not_ignored(world):
+    sha = first_installer(world.doc)["sha256"]
+    blocked = audit(sha, A, findings=[{"id": "B1", "severity": "blocker", "status": "open"}], report=world.report(sha))
+    world.put(f"audits/{sha}/older/second-auditor.json", blocked)
+    assert any("older/second-auditor.json: only audit records (*.json) directly in the directory" in p for p in problems(world))
+
+
+def test_the_named_audit_may_not_live_in_a_subdirectory_either(world):
+    doc = copy.deepcopy(world.doc)
+    a = first_installer(doc)
+    sha = a["sha256"]
+    a["qualification"] = [r for r in a["qualification"] if r["kind"] != "real-build-audit"]
+    a["qualification"].append(world.ref("real-build-audit", f"audits/{sha}/x/y.json", audit(sha, A, report=world.report(sha)), AUDIT_HARNESS))
+    found = problems(world, doc)
+    assert any("is not under audits/<this installer's sha256>/" in p for p in found) and any("x/y.json: only audit records" in p for p in found)
+
+
+def test_a_boolean_is_not_a_count(world):
+    doc = copy.deepcopy(world.doc)
+    counts = {"blocker": False, "major": False, "minor": True, "cosmetic": False}                  # True == 1 and False == 0, but they are not counts
+    set_audit(world, doc, findings=[{"id": "F6", "severity": "minor", "status": "open"}], findings_by_severity=counts)
+    assert any("each count is a whole number" in p for p in problems(world, doc))
+
+
+def test_a_hand_run_harness_may_name_only_acceptance_drivers(world):
+    doc = copy.deepcopy(world.doc)
+    a = first_installer(doc)
+    sha = a["sha256"]
+    blobs = {RM.GATE_TOOL: RM.Git(REPO).blob_sha256(HARNESS, RM.GATE_TOOL)}                       # the gate tool itself, committed and published
+    harness = {"scripts_commit": HARNESS, "scripts": [RM.GATE_TOOL], "scripts_sha256": RM.scripts_digest(blobs)}
+    a["qualification"] = [r for r in a["qualification"] if r["kind"] != "real-build-audit"]
+    a["qualification"].append(world.ref("real-build-audit", f"audits/{sha}/z.json", audit(sha, A, report=world.report(sha), harness=harness), "sha256:" + harness["scripts_sha256"]))
+    assert any("are not acceptance drivers" in p for p in problems(world, doc))
+
+
+def test_a_named_harness_checkout_that_is_dirty_or_unpublished_does_not_fall_back_to_a_scripts_digest(world):
+    for extra in ({"commit": UNPUBLISHED, "dirty": True}, {"commit": UNPUBLISHED, "dirty": False}, {"commit": HARNESS, "dirty": True}):
+        doc = copy.deepcopy(world.doc)
+        a = first_installer(doc)
+        sha = a["sha256"]
+        harness = dict(SCRIPTS, **extra)                                                            # a valid scripts digest beside a checkout that does not count
+        name = f"fallback-{h(json.dumps(extra, sort_keys=True))[:6]}.json"
+        a["qualification"] = [r for r in a["qualification"] if r["kind"] != "real-build-audit"]
+        a["qualification"].append(world.ref("real-build-audit", f"audits/{sha}/{name}", audit(sha, A, report=world.report(sha), harness=harness), AUDIT_HARNESS))
+        found = problems(world, doc)
+        assert any(name in p and ("unknown or dirty" in p or "is not the one the reference names" in p) for p in found), (extra, found)
+        a["qualification"][-1]["harness"] = "git:" + extra["commit"]
+        found = problems(world, doc)
+        assert any(name in p and ("unknown or dirty" in p or "not reachable" in p) for p in found), (extra, found)
+        (world.root / "audits" / sha / name).unlink()
+
+
+def test_a_finding_that_is_not_an_object_is_refused_cleanly(world):
+    doc = copy.deepcopy(world.doc)
+    a = first_installer(doc)
+    sha = a["sha256"]
+    bad = audit(sha, A, report=world.report(sha))
+    bad["findings"] = ["oops"]
+    a["qualification"] = [r for r in a["qualification"] if r["kind"] != "real-build-audit"]
+    a["qualification"].append(world.ref("real-build-audit", f"audits/{sha}/n.json", bad, AUDIT_HARNESS))
+    assert any("is not an object with an id" in p for p in problems(world, doc))                    # no AttributeError
+
+
+def test_one_retest_does_not_clear_two_findings_with_the_same_id(world):
+    doc = copy.deepcopy(world.doc)
+    sha = first_installer(doc)["sha256"]
+    ev = world.retest(sha, "F1")
+    f1 = {"id": "F1", "severity": "blocker", "status": "fixed-in-this-artifact", "evidence": ev}
+    f2 = {"id": "F1", "severity": "major", "status": "fixed-in-this-artifact", "evidence": ev}
+    set_audit(world, doc, findings=[f1, f2])
+    assert any("finding ids ['F1'] are used twice" in p for p in problems(world, doc))

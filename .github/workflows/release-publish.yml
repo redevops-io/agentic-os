@@ -167,7 +167,7 @@ jobs:
         run: |
           python3 -I scripts/release/release_manifest.py verify-records --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --staged publish --repo . \
             --pubkey packaging/signing/release-signing-key.pub
-          python3 -I scripts/release/release_manifest.py validate --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --tag "$TAG" --repo . --files publish
+          python3 -I scripts/release/release_manifest.py validate --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --tag "$TAG" --repo . --freeze packaging/signing/freeze.json --files publish
 
       - name: Gate 4 (tools) - what opens the installers
         run: sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools squashfs-tools
@@ -214,9 +214,9 @@ jobs:
               publish/*
           fi
 
-      # Runs whenever the publish step ran, also when it failed half-way: a partial upload is public too, and the owner is told what is there.
+      # Runs whenever the publish step ran, also when it failed or was cancelled half-way: a partial upload is public too, and the owner is told what is there.
       - name: Gate 5 - what became public is exactly what was scanned, what was there before is unchanged, and it is still a prerelease
-        if: ${{ always() && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure') }}
+        if: ${{ always() && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure' || steps.publish.outcome == 'cancelled') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

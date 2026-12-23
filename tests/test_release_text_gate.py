@@ -74,7 +74,7 @@ def test_the_installer_publisher_publishes_exactly_the_notes_file_it_scanned():
     assert edits == ['gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md'] and "gh release edit" in create
     # one condition only, and it can only ADD a run: the comparison after publication also runs when the upload failed half-way (a partial upload is public too)
     conditional = [s for s in steps if s.get("if")]
-    assert [s.get("if") for s in conditional] == ["${{ always() && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure') }}"]
+    assert [s.get("if") for s in conditional] == ["${{ always() && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure' || steps.publish.outcome == 'cancelled') }}"]
     assert conditional[0]["name"].startswith("Gate 5 - what became public") and "published-check" in conditional[0]["run"]
     assert not any(s.get("continue-on-error") for s in steps) and not publish_job().get("continue-on-error")
     # the checkout comes before the download of what is published: a later checkout would clear the workspace that was scanned
