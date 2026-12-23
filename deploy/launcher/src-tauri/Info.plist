@@ -8,9 +8,9 @@
 	<key>RedevopsReleaseLine</key>
 	<string>r0-prime</string>
 
-	<!-- macOS 15 and later ask the person before an app reaches devices on the local network, and show this sentence. The app
-	     (its sidecar, a child of this bundle) talks to a model server or an app the person authorized at a private network address
-	     or a .local name; without a usage description macOS may refuse those connections without asking (DMG audit, Local Network).
+	<!-- macOS 15 and later ask the person before an app reaches devices on the local network; this sentence says why. The launcher
+	     (an Apps row's status check) and its sidecar (a model server or an app the person authorized) reach private network addresses
+	     and .local names. The DMG audit of 0.1.12 saw no Local Network prompt and no usage description, so the purpose is stated here.
 	     127.0.0.1 is not the local network and needs nothing. The Mac App Store build replaces this value with its own
 	     (packaging/stores/macos-mas/Info.plist.additions.plist). -->
 	<key>NSLocalNetworkUsageDescription</key>
