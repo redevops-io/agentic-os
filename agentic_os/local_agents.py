@@ -411,6 +411,7 @@ class LocalAgentStore:
                                       "settings, not a new token")
             token = TOKEN_PREFIX + secrets.token_urlsafe(32)
             rec.token_sha256 = hashlib.sha256(token.encode()).hexdigest()
+            rec.last_used_at = None                    # the new token has not been used: no earlier use may count as evidence for it
             self._save(records)
             try:
                 _private_dir(self.dir / "tokens")
@@ -1268,8 +1269,9 @@ def reconnect_agent(agent_id: str, *, env: Optional[Dict[str, str]] = None) -> D
     rec, _path = store.reissue(agent_id)
     gateway = discover_gateway(store.dir)
     made = current_settings(store, rec, gateway=gateway, env=e)
+    since = gateway.get("started_at") if gateway.get("running") else None
     return {"agent": rec.public(), "reissued": True, "token_file": made["settings"]["token_file"], "setup": made["setup"],
-            "setup_notes": made["notes"], "health": agent_health(store, rec, env=e, store_build=False, gateway=gateway)}
+            "setup_notes": made["notes"], "health": agent_health(store, rec, env=e, since=since, store_build=False, gateway=gateway)}
 
 
 def cli(argv: List[str], *, env: Optional[Dict[str, str]] = None, out=None) -> int:

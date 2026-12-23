@@ -232,7 +232,11 @@ def test_a_removed_token_file_turns_health_to_reconnect_and_reconnect_keeps_the_
     assert store.verify(old) is None and store.verify(new, touch=False).id == aid           # same agent, a new token in the same file
     rec = next(r for r in store.list() if r.id == aid)
     assert rec.grants == ("projects.read", "sources.read") and rec.name == "lost token" and rec.client == "cursor"
-    assert out["health"]["state"] in ("not_seen", "connected") and out["setup"]
+    assert out["health"]["state"] == "not_seen" and out["setup"]
+    # the earlier request of this run was made with the old token: it is no evidence for the new one (seen in the VM run)
+    assert _health(store, default_env, started)[aid]["state"] == "not_seen"
+    store.verify(new)
+    assert _health(store, default_env, started)[aid]["state"] == "connected"
     with pytest.raises(L.LocalAgentError, match="token file is in place"):
         L.reconnect_agent(aid, env=default_env)                                             # a working client is never cut off
     with pytest.raises(L.LocalAgentError):
