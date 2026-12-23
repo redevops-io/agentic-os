@@ -926,7 +926,8 @@ class Journey:
         "7.2": "Linux over SSH with no session bus, fresh account: a key file (0600, in a 0700 folder), the marker says key-file, the key-file words are shown",
         "8.1": "Strict snap with no password-manager connection: a key file in SNAP_USER_DATA (0600), the marker says key-file, the key reads back",
         "8.2": "Strict snap: after snap refresh the key reads back",
-        "8.3": "Strict snap: with password-manager-service connected the key file is still used and no keyring item is made",
+        "8.3": "Strict snap, which declares no password-manager-service plug (by design, snap/snapcraft.yaml), with a Secret Service running "
+               "and unlocked on the session bus: the key file is still used, the confinement denies the keyring call, and no keyring item is made",
         "9.1": "Linux, empty key file and no saved keys: it is replaced by a 32-byte key and the start works",
         "9.2": "Linux, saved keys and a truncated key file: the words say it is empty and saved keys exist; nothing is changed",
         "10.1": "Any OS, the OS item replaced by another key, with and without saved records: the mismatch words, a Save with a key refused, the key-check "

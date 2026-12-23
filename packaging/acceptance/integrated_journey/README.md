@@ -223,7 +223,8 @@ in `OS_STORE_CHECK_TEXT` in [`journey.py`](journey.py):
 - 3.x: Windows Credential Manager;
 - 4.x: GNOME Secret Service;
 - 7.x: a start over SSH with no session bus;
-- 8.x: the strict snap's key file;
+- 8.x: the strict snap's key file. The snap declares no `password-manager-service` plug (by design, `snap/snapcraft.yaml`), so it
+  cannot reach a keyring even when one runs: 8.3 checks that, with a Secret Service running and unlocked, it still uses its key file;
 - 9.x: key-file crash recovery;
 - 10.1: a key mismatch, with and without saved records.
 
