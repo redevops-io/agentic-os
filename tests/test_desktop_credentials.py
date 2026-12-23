@@ -246,6 +246,23 @@ def test_the_default_place_is_beside_the_authority_directory_in_the_container():
     assert root == home + "/Library/Application Support/io.redevops.agentic-apps/credentials"
 
 
+def test_on_windows_the_default_place_is_absolute_when_no_platform_is_passed(monkeypatch):
+    """The store opened by the launcher's key calls default_root() with no arguments. On Windows that chose posixpath, whose dirname of a
+    backslash path is "", so the root was the relative "credentials" in the working directory: Access is denied from C:\\Windows\\System32
+    (the sidecar stopped seconds after "Running at"), or a store inside the install folder from a shortcut (B02 of the 0.1.12 black-box run)."""
+    import ntpath
+    from agentic_os import desktop_profile, desktop_sources  # noqa: F401 - imported before sys.platform is patched (their imports read it)
+    monkeypatch.setattr(sys, "platform", "win32")
+    root = dc.default_root({"LOCALAPPDATA": r"C:\Users\t\AppData\Local"}, home=r"C:\Users\t")
+    assert root == r"C:\Users\t\AppData\Local\io.redevops.agentic-apps\credentials"
+    assert ntpath.isabs(root)
+    assert root == dc.default_root({"LOCALAPPDATA": r"C:\Users\t\AppData\Local"}, home=r"C:\Users\t", platform="win32")
+
+
+def test_the_default_place_is_absolute_on_this_platform():
+    assert os.path.isabs(dc.default_root())
+
+
 # ---------------------------------------------------------------------------------------------------------------------- the sidecar entry
 def _entry():
     import importlib.util
@@ -298,6 +315,33 @@ def test_without_the_flag_a_key_record_is_not_accepted(monkeypatch, tmp_path):
     assert not c.available and g.active and g.roots() == ()          # a record the grants do not know empties them (fail closed)
     g, c = _watch(monkeypatch, tmp_path, json.dumps({"folder_grants": ["/a"]}).encode() + b"\n", False, True)
     assert not c.available and not g.active                          # without its flag, a grants line is not applied
+
+
+def test_a_store_that_cannot_be_opened_does_not_end_the_tether(monkeypatch, tmp_path):
+    """An error while the key record opens the store (here Windows' "Access is denied") leaves the store closed and the server running: the
+    tether ends only at end of file. Before the fix the OSError reached the read loop's broken-pipe handler and stopped the server at once."""
+    import threading
+    mod = _entry()
+    c = dc.DesktopCredentials(str(tmp_path / "c"))
+
+    def refuse(key, store=""):
+        raise PermissionError(13, "Access is denied", "credentials")
+    monkeypatch.setattr(c, "open", refuse)
+    monkeypatch.setattr(dc, "CREDENTIALS", c)
+    r, wfd = os.pipe()
+    raised = []
+    monkeypatch.setattr(mod.signal, "raise_signal", lambda s: raised.append(s))
+    real_read = os.read
+    monkeypatch.setattr(mod.os, "read", lambda fd, n: real_read(r if fd == 0 else fd, n))
+    t = threading.Thread(target=mod._watch_stdin, args=(False, True), daemon=True)
+    t.start()
+    os.write(wfd, record(KEY) + b"\n")
+    t.join(1.0)
+    assert t.is_alive() and raised == [], "a store that cannot be opened must not stop the server"
+    os.close(wfd)
+    t.join(10)
+    os.close(r)
+    assert not t.is_alive() and len(raised) == 1 and not c.available
 
 
 def test_a_real_process_gets_the_key_on_stdin_only(tmp_path):
