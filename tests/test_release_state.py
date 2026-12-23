@@ -482,11 +482,12 @@ def test_staging_an_installer_by_hand_needs_the_channel_and_the_matching_state(t
     assert sorted(p.name for p in up.iterdir()) == ["App_0.1.12_amd64.deb", "SHA256SUMS"]
 
 
-def test_release_publish_names_what_it_publishes_a_release_candidate():
+def test_release_publish_and_its_notes_name_what_it_publishes_a_release_candidate():
     text = (WF / "release-publish.yml").read_text(encoding="utf-8")
-    body = text.split("\nname: release-publish\n")[1]
-    assert "private-candidate" not in body.lower().replace("private candidate goes to no public channel", "")
-    assert "Release candidate, for public pre-release testing" in body
+    assert "private-candidate" not in text.split("\nname: release-publish\n")[1].lower()
+    rm = (ROOT / "scripts" / "release" / "release_manifest.py").read_text(encoding="utf-8")
+    body = rm.split("def notes(")[1].split("\ndef ")[0]
+    assert "private-candidate" not in body and "Release candidate, for public pre-release testing" in body
 
 
 # ------------------------------------------------------------------------------------------------ review round 2
