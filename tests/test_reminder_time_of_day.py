@@ -78,10 +78,26 @@ def test_a_time_that_cannot_be_read_or_is_ambiguous_is_not_replaced_by_a_default
     assert parse_due(text, NOW, NY) is None
 
 
-@pytest.mark.parametrize("text", ["today at 9:00", "call John today at 8", "this morning at 9"])
+@pytest.mark.parametrize("text", ["today at 09:00", "call John today at 8am", "this morning at 9"])
 def test_a_time_today_that_has_passed_is_asked_about_not_moved_to_tomorrow(text):
     assert parse_time_of_day(text) != TIME_UNCLEAR                   # it was read; it has passed (10:00 now)
     assert parse_due(text, NOW, NY) is None
+
+
+@pytest.mark.parametrize("words,hour,expected", [
+    # a bare 7 to 11 with no day and no half of the day is the sooner of the two (final review of #1255): "at 8" at 18:00 is tonight
+    ("Remind me at 8 to call mom", 10, dt.datetime(2027, 1, 14, 20, 0)),
+    ("Remind me to call mom at 8", 18, dt.datetime(2027, 1, 14, 20, 0)),
+    ("Remind me about dinner at 7", 10, dt.datetime(2027, 1, 14, 19, 0)),
+    ("Remind me at 8 to call mom", 6, dt.datetime(2027, 1, 14, 8, 0)),
+    ("Remind me at 8:30 to call", 18, dt.datetime(2027, 1, 14, 20, 30)),
+    ("Remind me to call John today at 8", 10, dt.datetime(2027, 1, 14, 20, 0)),
+    ("Remind me tomorrow at 8 to call", 18, dt.datetime(2027, 1, 15, 8, 0)),           # with a day: as typed
+    ("Remind me to call mom at 08:00", 10, dt.datetime(2027, 1, 15, 8, 0)),             # "08:00" is a 24-hour time
+])
+def test_a_bare_morning_hour_with_no_day_is_the_next_one_on_a_twelve_hour_clock(words, hour, expected):
+    c = classify(words, now=ts(NY, 2027, 1, 14, hour, 0), zone=local_time.resolve(NY))
+    assert wall(NY, c["due"]) == expected and not c.get("time_unclear")
 
 
 @pytest.mark.parametrize("text", ["in 2 hours at 9", "in 30 minutes at 15:00"])

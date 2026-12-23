@@ -229,6 +229,8 @@ def _resolve(digits: str, minute: int, mark: Optional[str], part: Optional[str])
         return (h, minute) if h >= 17 else TIME_UNCLEAR if padded or not 5 <= h <= 11 else (h + 12, minute)
     if 1 <= h <= 6 and not padded:
         return TIME_UNCLEAR
+    if 7 <= h <= 11 and not padded:
+        return (h, minute, True)            # "at 8": 08:00 or 20:00; with a day, 08:00 as typed; with none, the sooner (resolve_due)
     return (h, minute)
 
 
@@ -267,7 +269,8 @@ def parse_time_of_day(text: str, when: str = "") -> Any:
     or two different times were typed. ``when``: the leading phrase of a reminder (see :func:`_scopes`). With no day and no leading phrase, only
     a time said to be when ("at 3pm", "by noon") is one: "remind me that the meeting moved to 3pm" asks when."""
     _, scope, anchored_only = _scopes(_flat(text), _flat(when))
-    return _time_in(scope, anchored_only)
+    tod = _time_in(scope, anchored_only)
+    return tod[:2] if isinstance(tod, tuple) else tod
 
 
 def resolve_due(text: str, now: float, tz: Any = None, tz_offset_minutes: Optional[int] = None, when: str = "") -> tuple:
@@ -293,13 +296,15 @@ def resolve_due(text: str, now: float, tz: Any = None, tz_offset_minutes: Option
     def on(days: int, hour: int) -> float:
         if tod is None:
             return zone.at(today + datetime.timedelta(days=days), by_part or hour)
-        return zone.at(today + datetime.timedelta(days=days), *tod)
+        return zone.at(today + datetime.timedelta(days=days), *tod[:2])
     if m:
         return on(n * (7 if m.group(2) == "week" else 1), 9), False
     if re.search(r"\btomorrow\b", days_in):
         return on(1, 9), False
     if re.search(rf"\b(?:today|tonight(?!')|this {_PART})\b", days_in):
         due = on(0, 17)
+        if due <= now and tod is not None and len(tod) == 3:     # "today at 8", typed at 10:00: 20:00
+            due = zone.at(today, tod[0] + 12, tod[1])
         if due > now:
             return due, False
         if tod is None and not re.search(rf"\bthis {_PART}\b", days_in):   # "tonight", typed after 17:00: tomorrow morning, as before
@@ -310,12 +315,13 @@ def resolve_due(text: str, now: float, tz: Any = None, tz_offset_minutes: Option
     for i, name in enumerate(_WEEKDAYS):
         if re.search(rf"\b{name}\b", days_in) or re.search(rf"\b{name[:3]}\b", days_in):
             ahead = (i - today.weekday()) % 7 or 7               # strictly in the future...
-            if ahead == 7 and tod is not None and zone.at(today, *tod) > now:
+            if ahead == 7 and tod is not None and zone.at(today, *tod[:2]) > now:
                 ahead = 0                                         # ...unless a time today is typed that has not come: "thursday at 15:00" on Thursday
             return on(ahead, 9), False
     if tod is not None:                                           # a time and no day: the next time the clock shows it
-        due = on(0, 9)
-        return (due if due > now else on(1, 9)), False
+        h, mi = tod[:2]
+        hours = (h, h + 12) if len(tod) == 3 else (h,)            # "at 8" typed at 18:00 is 20:00 tonight, not 08:00 tomorrow
+        return min(t for t in (zone.at(today + datetime.timedelta(days=d), x, mi) for d in (0, 1) for x in hours) if t > now), False
     return None, False
 
 
