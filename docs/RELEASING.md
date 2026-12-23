@@ -77,7 +77,7 @@ approved 2026-12-15, within the existing decision and with no licence change, ad
 installers only. Any other copy of the same identity is still refused. The amendment of 2026-12-22 is within the existing decision, with
 no licence change. It moves only the redevops-projects image path to `context_runtime-0.7.5.dist-info`: the kernel pins context-runtime v0.7.5,
 whose licence files are byte for byte the v0.7.4 files. The owner-approved amendment of the same day adds the seven desktop 0.1.12 notices files (build commit
-31de4bad, context-runtime v0.7.5, the same paragraph) by sha256, and the bundled `context_runtime-0.7.5.dist-info/licenses/LICENSE.md`,
+0c419c17, context-runtime v0.7.5, the same paragraph) by sha256, and the bundled `context_runtime-0.7.5.dist-info/licenses/LICENSE.md`,
 byte for byte the v0.7.4 file, by its sha256 and path ending, inside desktop installers only. It covers those release artifacts and the
 dependency version only: no relicensing, no change of distribution rights, no additional bundled dependency and no Enterprise activation.
 
