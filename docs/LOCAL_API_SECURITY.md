@@ -32,7 +32,7 @@ tree gets a 403 on the preflight and a 403 on the simple POST, and nothing is re
 | Malicious web page in the user's browser (cross-origin `fetch`, forms, `<img>`, navigations) | Send requests to `127.0.0.1:<port>` with the browser's ambient state | Yes |
 | DNS rebinding page (attacker hostname re-pointed to 127.0.0.1) | Same-origin from the browser's view; sends `Host: attacker` | Yes (Host allowlist) |
 | Other local web app or server on another port of 127.0.0.1/localhost (same-site) | The browser sends cookies for the host to it, whatever the port; it can make requests to us | Yes: the session is not a cookie (it is a header token kept in the UI origin's `sessionStorage`, which is port-scoped), and requests are also checked by Origin, `Sec-Fetch-Site` and the CSRF header |
-| Another OS user on the same machine (shared host) | Connect to the loopback port; read other users' process arguments; list or read files in world-readable places | Yes for the secret (memory only, never in argv or on disk) and the session. The single-use launch code never appears in any argv: the launcher hands the OS opener only the path of a private redirect file (section 4.3). Residual: a same-user process can read that file during its 60 s lifetime (same-user malware is out of scope); Windows ACL behaviour of the file and directory is UNVERIFIED (section 8). |
+| Another OS user on the same machine (shared host) | Connect to the loopback port; read other users' process arguments; list or read files in world-readable places | Yes for the secret (memory only, never in argv or on disk) and the session. On macOS and Windows the single-use launch code never appears in any argv: the launcher hands the OS opener only the path of a private redirect file (section 4.3). On Linux the opener and the browser get the URL with the code (section 4.3.2): another user who reads it before the browser uses it could sign in once; the code works once and only for 60 s. Residual: a same-user process can read that file during its 60 s lifetime (same-user malware is out of scope); Windows ACL behaviour of the file and directory is UNVERIFIED (section 8). |
 | A stale or foreign process holding the sidecar's port | Be mistaken for the sidecar by the launcher | Yes (HMAC handshake, section 5) |
 | Malware running as the same OS user | Read launcher memory, the browser's storage, the process list, attach a debugger | NO. Out of scope. |
 | A compromised user session or browser (extension, XSS in the UI) | Act with the session | NO (an XSS inside the UI origin acts as the user; the CSP reduces this surface) |
@@ -139,7 +139,7 @@ or `Referer`. The page's script removes the fragment from the address bar immedi
 an app-bundled page on another origin (for example a `tauri://` origin) cannot call the API, by design,
 so the launcher does not load the sidecar into its own webview.
 
-**The URL is never given to the OS opener.** A URL passed to `open` / `xdg-open` / `cmd /C start` sits in
+**On macOS and Windows the URL is never given to the OS opener** (Linux: section 4.3.2). A URL passed to `open` / `xdg-open` / `cmd /C start` sits in
 that process's argv, which every other local user can read (`ps`, `/proc/<pid>/cmdline`) while the opener
 or a freshly started browser runs (review finding SR-01). Instead the launcher (`deploy/launcher/src-tauri/src/opener.rs`,
 `main.rs::open_ui`):
@@ -182,7 +182,7 @@ So this flavour writes no file and starts no process:
    default handler for `http` and delivers the URL to it as an Apple Event. If the browser is not running, LaunchServices
    starts it and then delivers the event. The launcher spawns no `open` process.
 
-The default flavour (Developer ID DMG, Windows, Linux) keeps 4.3 unchanged.
+The default flavour keeps 4.3 on macOS (Developer ID DMG) and Windows; Linux uses 4.3.2.
 
 Security analysis of the revision (a design change to SR-01, for re-review):
 
@@ -203,6 +203,35 @@ Net effect: the revision removes the file and the argv hand-off, which were the 
 adds no new place where a live code is exposed. The residuals that remain are the ones that 4.3 and section 7.7 already accept:
 same-user malware, extensions, and a dead code in history. They also include one that depends on the user's configuration: a
 third-party default-browser picker that relaunches with a command line.
+
+### 4.3.2 Linux (deb, AppImage, snap): the loopback URL itself (SNAP-B1, SR-01 revision)
+
+The redirect file of 4.3 does not work on Linux. Ubuntu's default browser is the Firefox snap. Its confinement lets it read
+neither a hidden folder of the home directory (`~/.cache/...`, where the deb and the AppImage wrote the file) nor another snap's
+directory (`~/snap/railsapps/common/.cache/...`, where the snap wrote it). It showed "Access to the file was denied" (AppArmor
+`DENIED`), and the snap's staged `xdg-open` aborted with no desktop portal. Either way the window said "opened in your browser".
+So on Linux the launcher (`opener.rs` `url_opener_command`, `main.rs::open_address`):
+
+1. performs the verified handshake and mints a fresh code (4.2, 4.4, 4.7), unchanged;
+2. accepts only a URL that passes `launch_url_ok` (or, for a linked app, `link_url_ok`): `http://127.0.0.1:<port><base_path>/#lc=<code>`,
+   inert characters only, so the one argument cannot be read as an option;
+3. hands it to the desktop: inside the snap with `/usr/bin/snapctl user-open <url>` (snapd's user session agent opens it with
+   the host's default browser; no desktop portal and no file access needed; the snap no longer stages `xdg-utils`, whose
+   `xdg-open` shadowed the base's `exec snapctl user-open`), elsewhere with `xdg-open <url>`;
+4. discards the opener's output and errors (`/dev/null`): `xdg-open` and `gio` repeat the address in their error messages, and
+   the launcher's own output can be a log (the user journal for a desktop launch);
+5. waits up to 5 s for the opener's exit status (every platform, 4.3 included). The window says "opened in your browser" only
+   when the opener reported success. If it failed, or gave no answer, the window says so and shows a one-time sign-in link
+   (another fresh code, the same URL form) to paste into a browser. The link is taken off the screen when it expires (60 s).
+
+| Property | Linux, loopback URL |
+|---|---|
+| The code reaches a server or a log | No. It is in the fragment, which a browser never sends; the opener's output is discarded; the launcher writes no log. |
+| The code in a process argument list | Yes, briefly: in `snapctl` / `xdg-open` / `gio` until they exit, and in the browser's argv when the browser was not running. Another OS user who reads `/proc/<pid>/cmdline` in that moment and uses the code BEFORE the browser does gets one session; the person's own browser then shows the sign-in page and the window offers a new link. The code works once and only for 60 s, so the argv copy is dead once the browser has used it. Accepted by the owner for Linux (release 0.1.12 qualification); hardening option: `hidepid=2` on `/proc`, or a same-user check of the loopback peer (not done). |
+| The code on disk | No file is written. |
+| Browser history, session restore | As 4.3.1: the landing URL can stay in history, but the page removes the fragment at once (`history.replaceState`) and the code is dead after one use or 60 s. |
+| Another app of the same user | Can see the D-Bus call or the argv: same-user malware stays out of scope (section 2). |
+| Lifetime and use | Unchanged: single use, 60 s, at most 8 outstanding codes, a new code per click (and one more for a shown link). |
 
 `legacy_service_warning` (launcher command, shown in the launcher window): after a start, the launcher makes a
 best-effort probe of the OLD fixed port 8787 with one unauthenticated `GET /api/projects`, bounded to 300 ms. A

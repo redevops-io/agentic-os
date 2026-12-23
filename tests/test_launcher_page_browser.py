@@ -141,7 +141,7 @@ STUB = """
     switch (name) {
       case "device_report": return Promise.resolve("device report: ok");
       case "start_native": return Promise.resolve("http://127.0.0.1:55555/");
-      case "open_ui": return Promise.resolve(null);
+      case "open_ui": return Promise.resolve(fixture.openUi || JSON.stringify({opened: "confirmed", detail: "", link: ""}));
       case "stop_native": return Promise.resolve("Stopped.");
       case "legacy_service_warning": return Promise.resolve(null);
       case "flavour": return Promise.resolve(fixture.flavour || "default");
@@ -349,7 +349,7 @@ STORE_IDENTITY = {"bundle_identifier": "io.redevops.agentic-apps.r0prime.mas", "
 
 def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choose_fails: bool = False, store_identity=None,
           agent_port_held: bool = True, config_mode: str = "ok", suite=None, suite_env=None, apps_unavailable: str = "",
-          apps_fail: str = "", apps_list_delay_ms: int = 0) -> str:
+          apps_fail: str = "", apps_list_delay_ms: int = 0, open_ui=None) -> str:
     record = (FIXTURE / "about.json").read_text(encoding="utf-8")
     if record_override is not None:
         rec = json.loads(record)
@@ -366,7 +366,8 @@ def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choo
                                           "connections": json.loads(json.dumps(CONNECTIONS)),
                                           "linkedServices": json.loads(json.dumps(LINKED_SERVICES)),
                                           "appsUnavailable": apps_unavailable, "appsFail": apps_fail,
-                                          "appsListDelayMs": apps_list_delay_ms})}
+                                          "appsListDelayMs": apps_list_delay_ms,
+                                          "openUi": None if open_ui is None else json.dumps(open_ui)})}
 
 
 @pytest.fixture(scope="module")
@@ -457,6 +458,38 @@ def test_page_loads_styled_with_no_violation_and_no_external_request(browser, se
     assert _viol(page) == [] and problems == []
     assert all(u.startswith(a.base) or u.startswith("data:") for u in requested), requested
     assert other.hits == []
+    ctx.close()
+
+
+LINK = "http://127.0.0.1:55555/#lc=" + "A" * 43
+
+
+@pytest.mark.parametrize("answer,said", [
+    ({"opened": "failed", "detail": "the desktop could not open it (exit status 4)", "link": LINK}, "your browser could not be opened: the desktop could not open it (exit status 4)."),
+    ({"opened": "started", "detail": "", "link": LINK}, "Your browser was asked to open it, but did not confirm."),
+])
+def test_snap_b1_start_and_open_never_claims_an_open_the_opener_did_not_report(browser, served, answer, said):
+    """SNAP-B1: "opened in your browser" only when open_ui says the opener confirmed it; otherwise the reason and a one-time
+    sign-in link to open by hand (the plain address alone reaches only the sign-in page)."""
+    ctx, page, problems, _ = _open(browser, served, _stub(open_ui=answer))
+    assert page.locator("#signin-link").is_hidden()
+    page.click("#start")
+    _wait(page, "(t) => document.getElementById('out').textContent.includes(t)", said)
+    out = page.locator("#out").inner_text()
+    assert "opened in your browser" not in out and "Use the one-time sign-in link below." in out
+    assert page.locator("#signin-link").is_visible() and page.locator("#signin-link-url").input_value() == LINK
+    page.click("#start")                                                     # a new attempt clears the old link first
+    _wait(page, "(t) => document.getElementById('signin-link-url').value === t", LINK)
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_snap_b1_a_confirmed_open_shows_no_link(browser, served):
+    ctx, page, problems, _ = _open(browser, served, _stub())
+    page.click("#start")
+    _wait(page, "(t) => document.getElementById('out').textContent.includes(t)", "opened in your browser.")
+    assert page.locator("#signin-link").is_hidden() and page.locator("#signin-link-url").input_value() == ""
+    assert _viol(page) == [] and problems == []
     ctx.close()
 
 

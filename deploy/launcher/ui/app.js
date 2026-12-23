@@ -15,14 +15,57 @@
 
   $("check").onclick = run("device_report");
 
-  // Native-first: start the control plane from the frozen sidecar (no Docker), then open it.
+  // Native-first: start the control plane from the frozen sidecar (no Docker), then open it. The window says "opened in your
+  // browser" only when the system's opener reported success (open_ui's answer). Otherwise it says what happened and shows a
+  // one-time sign-in link to open by hand: the plain address alone only reaches the sign-in page.
+  const LINK_LIFETIME_MS = 60000;   // the launch code's lifetime (docs/LOCAL_API_SECURITY.md 4.4)
+  let linkTimer = null;
+  const hideLink = () => {
+    clearTimeout(linkTimer);
+    linkTimer = null;
+    $("signin-link-url").value = "";
+    $("signin-link-msg").textContent = "";
+    $("signin-link").hidden = true;
+  };
+  const showLink = (link) => {
+    hideLink();
+    if (!link) return false;
+    $("signin-link-url").value = link;
+    $("signin-link").hidden = false;
+    // the code is dead after its lifetime: take it off the screen then
+    linkTimer = setTimeout(() => {
+      $("signin-link-url").value = "";
+      $("signin-link-msg").textContent = "That link has expired. Press “Start & open” for a new one.";
+    }, LINK_LIFETIME_MS);
+    return true;
+  };
+  $("signin-link-copy").onclick = async () => {
+    const v = $("signin-link-url").value;
+    if (!v) { $("signin-link-msg").textContent = "That link has expired. Press “Start & open” for a new one."; return; }
+    try { await navigator.clipboard.writeText(v); $("signin-link-msg").textContent = "Copied. Paste it into your browser's address bar."; }
+    catch (e) { $("signin-link-url").select(); $("signin-link-msg").textContent = "Could not copy: the link is selected, copy it with the keyboard."; }
+  };
+  const openAnswer = (raw) => {
+    try { const r = JSON.parse(raw); if (r && typeof r.opened === "string") return r; } catch (e) { /* below */ }
+    return { opened: "failed", detail: "the launcher gave an unexpected answer", link: "" };
+  };
   $("start").onclick = async () => {
+    hideLink();
     say("Starting the control plane…");
-    try {
-      const url = await invoke("start_native");
-      await invoke("open_ui");
-      say("Running at " + url + " — opened in your browser." + (await legacyNote()));
-    } catch (e) { say("Error:\n" + e); }
+    let url;
+    try { url = await invoke("start_native"); } catch (e) { say("Error:\n" + e); return; }
+    say("Running at " + url + ". Opening your browser…");
+    let r;
+    try { r = openAnswer(await invoke("open_ui")); } catch (e) { say("Running at " + url + ", but the app was not opened.\nError:\n" + e); return; }
+    const note = await legacyNote();
+    if (r.opened === "confirmed") { say("Running at " + url + " — opened in your browser." + note); return; }
+    const linked = showLink(r.link);
+    const next = linked ? "\nUse the one-time sign-in link below." : "\nPress “Start & open” to try again.";
+    if (r.opened === "started") {
+      say("Running at " + url + ". Your browser was asked to open it, but did not confirm. If no browser window shows the app:" + next + note);
+    } else {
+      say("Running at " + url + ", but your browser could not be opened: " + (r.detail || "no reason given") + "." + next + note);
+    }
   };
   $("stop").onclick = run("stop_native");
 
@@ -701,8 +744,9 @@
       open.onclick = async () => {
         $("conn-error").hidden = true;
         try {
-          await invoke("linked_url_open", { url: r.url });
-          connSetStatus("Opened " + r.label + " in your browser.");
+          const how = await invoke("linked_url_open", { url: r.url });
+          connSetStatus(how === "confirmed" ? "Opened " + r.label + " in your browser."
+            : "Asked your browser to open " + r.label + "; it did not confirm. If nothing opened, open " + r.url + " in your browser yourself.");
         } catch (e) { connShowError("Could not open it: " + e); }
       };
       const unlink = el("button", { type: "button", text: "Remove", "aria-label": "Remove the link to " + r.label });

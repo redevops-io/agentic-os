@@ -179,7 +179,11 @@ def t_handoff():
         time.sleep(0.5)
     target = open(opened).read().strip().splitlines()[-1]
     assert target, "nothing was handed to the browser"
-    assert "#lc=" not in target or target.startswith(("file:", "/")), "the one-time code was put on a command line: " + target[:80]
+    if sys.platform.startswith("linux"):                 # SNAP-B1: the loopback URL itself (a confined browser cannot read a local file)
+        assert re.fullmatch(r"http://127\.0\.0\.1:\d+(/[A-Za-z0-9._~/-]*)?/#lc=[A-Za-z0-9_-]{22,86}", target), "not a launch URL: " + target[:30]
+        WebDriverWait(driver, 30).until(lambda d: "opened in your browser" in text("out"))   # the stub opener exited 0
+    else:
+        assert "#lc=" not in target or target.startswith(("file:", "/")), "the one-time code was put on a command line: " + target[:80]
     return "handed to the browser: " + re.sub(r"[A-Za-z0-9_-]{20,}", "…", target)[:120]
 
 

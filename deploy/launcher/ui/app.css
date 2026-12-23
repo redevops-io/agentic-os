@@ -49,6 +49,10 @@ pre {
   white-space: pre-wrap; background: var(--slot-bg); padding: 14px; border-radius: 8px;
   min-height: 80px; margin-top: 16px; font: inherit;
 }
+.signin-link { margin-top: 12px; }
+.signin-link label { display: block; margin: 0 0 6px; }
+.signin-link-row { display: flex; gap: 8px; align-items: center; }
+.signin-link-row input { flex: 1 1 auto; min-width: 0; padding: 6px 8px; }
 .adv { margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--line); }
 .adv h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 0 0 8px; }
 .adv[hidden], [hidden] { display: none !important; }

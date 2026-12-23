@@ -1,4 +1,19 @@
-// Opening the UI without putting a credential on any command line (security review SR-01).
+// Opening the UI in the user's browser.
+//
+// Linux (deb, AppImage, snap): the browser is given the loopback URL itself (`url_opener_command`; SNAP-B1, the SR-01
+// revision in docs/LOCAL_API_SECURITY.md section 4.3.2). A local redirect FILE cannot work there: Ubuntu's default browser is
+// the Firefox snap, whose confinement does not let it read a file under another snap's directory or a hidden folder of the
+// home directory (`~/.cache`, `~/snap/<other>`), so it showed "Access to the file was denied". What keeps the code safe on
+// that path: it works once and for 60 s, it is in the fragment (never sent to a server or logged), the page removes it from
+// the address bar at once, the opener's output goes nowhere (an error message of `xdg-open` or `gio` cannot copy it into a
+// log), and the process argument list holds it only until the browser has used it.
+//
+// macOS (Developer ID) and Windows keep the redirect file below; they are not affected (their browsers read it).
+//
+// Every platform reports what the opener said (`wait_opener`): the window says "opened in your browser" only when the OS
+// opener reported success, and otherwise offers a one-time sign-in link to open by hand.
+//
+// The redirect file (macOS, Windows), without putting a credential on any command line (security review SR-01):
 //
 // The launch code is single use and lives 60 s, but a URL passed to `open` / `xdg-open` / `cmd /C start`
 // sits in that process's argv, which every other local user can read (`ps`, /proc/<pid>/cmdline) while
@@ -80,7 +95,7 @@ pub fn redirect_html(url: &str) -> Result<String, &'static str> {
     ))
 }
 
-/// The program and arguments handed to the OS: only the FILE PATH, never the URL or any code.
+/// macOS and Windows: the program and arguments handed to the OS: only the FILE PATH, never the URL or any code.
 pub fn opener_command(path: &Path) -> (&'static str, Vec<OsString>) {
     let p: OsString = path.as_os_str().to_owned();
     if cfg!(target_os = "windows") {
@@ -89,6 +104,97 @@ pub fn opener_command(path: &Path) -> (&'static str, Vec<OsString>) {
         ("open", vec![p])
     } else {
         ("xdg-open", vec![p])
+    }
+}
+
+/// Whether this platform hands the browser the URL itself (Linux) instead of a redirect file (macOS, Windows).
+pub const OPENS_URL_DIRECTLY: bool = cfg!(target_os = "linux");
+
+/// Inside a snap: snapd's own opener, by absolute path (a PATH lookup would find whatever the snap stages first, as the staged
+/// xdg-utils did). `snapctl user-open <url>` asks snapd's user session agent to open the address with the host's default
+/// browser; it needs no desktop portal and no file access by the browser, and it reports a failure in its exit status.
+pub const SNAP_OPENER: &str = "/usr/bin/snapctl";
+
+/// Whether the launcher runs inside a snap (`$SNAP` is set by snapd for every app of a snap).
+pub fn in_snap() -> bool {
+    std::env::var_os("SNAP").is_some_and(|s| !s.is_empty())
+}
+
+/// Linux: the program and arguments that hand `url` to the desktop. Only a launch URL (`launch_url_ok`) or a linked app's
+/// canonical address (`link_url_ok`) is accepted, so the argument is one inert word that no opener can take for an option
+/// (it starts `http`). Inside a snap the address goes to snapd (`snapctl user-open`), which hands it to the host's default
+/// browser; elsewhere `xdg-open`.
+pub fn url_opener_command(url: &str, in_snap: bool) -> Result<(&'static str, Vec<OsString>), &'static str> {
+    if !(launch_url_ok(url) || link_url_ok(url)) {
+        return Err("refusing to open an unexpected address");
+    }
+    Ok(if in_snap {
+        (SNAP_OPENER, vec!["user-open".into(), url.into()])
+    } else {
+        ("xdg-open", vec![url.into()])
+    })
+}
+
+/// How long to wait for the opener's answer. `xdg-open`, `gio`, `snapctl user-open`, `open` and `cmd /C start` hand the address
+/// over and exit at once; an opener still running after this is running the browser itself (see `Opened::Started`).
+pub const OPENER_WAIT: Duration = Duration::from_secs(5);
+
+/// What the OS opener reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Opened {
+    /// It exited with success: the desktop accepted the address and handed it to the browser.
+    Confirmed,
+    /// It still ran after the wait, so it gave no answer. On a desktop that `xdg-open` does not recognise it runs the browser
+    /// itself and returns only when the browser closes; on Windows the launcher may start a Chromium browser directly. The
+    /// address was handed over, but nothing confirmed that a browser shows it.
+    Started,
+    /// It could not be started, or it exited with an error: nothing was opened.
+    Failed(String),
+}
+
+/// Start the opener with no input and its output and errors discarded: an error message of `xdg-open` or `gio` repeats the
+/// address, and with it the launch code, so it must reach no terminal and no log.
+pub fn spawn_quiet(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    use std::process::Stdio;
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+}
+
+/// Wait up to `wait` for a started opener and say what it reported. A child still running is left to finish on a
+/// background thread (it is reaped there, never killed: it may be the user's browser).
+pub fn wait_opener(mut child: std::process::Child, wait: Duration) -> Opened {
+    let end = std::time::Instant::now() + wait;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Opened::Confirmed,
+            Ok(Some(status)) => return Opened::Failed(exit_reason(status)),
+            Ok(None) if std::time::Instant::now() >= end => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return Opened::Started;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(e) => return Opened::Failed(format!("its state could not be read ({})", e.kind())),
+        }
+    }
+}
+
+/// Start `cmd` quietly and wait for its answer (`spawn_quiet`, `wait_opener`).
+pub fn run_opener(mut cmd: std::process::Command, wait: Duration) -> Opened {
+    match spawn_quiet(&mut cmd) {
+        Ok(child) => wait_opener(child, wait),
+        Err(e) => Opened::Failed(format!("the program that opens it could not be started ({})", e.kind())),
+    }
+}
+
+/// A person-readable reason for an opener's failure, from its exit status (the `xdg-open` codes where they apply).
+fn exit_reason(status: std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(2) => "the opener could not find what it was asked to open (exit status 2)".to_string(),
+        Some(3) => "no program that opens web pages was found (exit status 3)".to_string(),
+        Some(4) => "the desktop could not open it (exit status 4)".to_string(),
+        Some(c) => format!("the opener reported an error (exit status {c})"),
+        None => "the opener stopped unexpectedly".to_string(),
     }
 }
 
@@ -550,6 +656,78 @@ mod tests {
         assert!(!seen.contains("#lc=AbCdEfGh") && !seen.contains(&URL[URL.find('#').unwrap()..]), "but no code");
         remove(&p);
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    /// SNAP-B1: on Linux the browser gets the loopback URL itself, never a file it may not be allowed to read; inside a snap it
+    /// goes to snapd's opener by absolute path, so nothing the snap stages can stand in for it.
+    #[test]
+    fn linux_hands_the_browser_the_loopback_url_and_a_snap_hands_it_to_snapd() {
+        assert_eq!(OPENS_URL_DIRECTLY, cfg!(target_os = "linux"));
+        let (prog, args) = url_opener_command(URL, false).unwrap();
+        assert_eq!((prog, args), ("xdg-open", vec![OsString::from(URL)]));
+        let (prog, args) = url_opener_command(URL, true).unwrap();
+        assert_eq!((prog, args), ("/usr/bin/snapctl", vec![OsString::from("user-open"), OsString::from(URL)]));
+        let link = "https://apps.example.invalid/revenue";
+        assert_eq!(url_opener_command(link, false).unwrap().1, vec![OsString::from(link)]);
+        for bad in [
+            "/home/u/.cache/app/launch/open-0123.html", // a file: the confined default browser may not read it
+            "file:///home/u/.cache/app/launch/open-0123.html",
+            "--help",
+            "-x",
+            "javascript:alert(1)",
+            "http://evil.example/#lc=abc",
+            "http://127.0.0.1:1/#lc=a b",
+            "",
+        ] {
+            assert!(url_opener_command(bad, false).is_err() && url_opener_command(bad, true).is_err(), "{bad}");
+        }
+    }
+
+    #[cfg(unix)]
+    fn sh(script: &str) -> std::process::Command {
+        let mut c = std::process::Command::new("sh");
+        c.arg("-c").arg(script);
+        c
+    }
+
+    /// "Opened in your browser" only when the opener said so: success, an error exit, a crash, no such program, and an
+    /// opener that is still running (it runs the browser itself) are told apart.
+    #[cfg(unix)]
+    #[test]
+    fn the_openers_answer_is_reported_not_assumed() {
+        assert_eq!(run_opener(sh("exit 0"), Duration::from_secs(5)), Opened::Confirmed);
+        match run_opener(sh("exit 4"), Duration::from_secs(5)) {
+            Opened::Failed(why) => assert!(why.contains("exit status 4"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        match run_opener(sh("exit 3"), Duration::from_secs(5)) {
+            Opened::Failed(why) => assert!(why.contains("no program that opens web pages"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        match run_opener(sh("kill -ABRT $$"), Duration::from_secs(5)) {
+            // `gio open` without a desktop portal inside a snap aborted (SNAP-B1): that is a failure, not an open
+            Opened::Failed(why) => assert!(why.contains("stopped unexpectedly"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        match run_opener(std::process::Command::new("/nonexistent/opener-for-test"), Duration::from_secs(5)) {
+            Opened::Failed(why) => assert!(why.contains("could not be started"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        let t0 = std::time::Instant::now();
+        assert_eq!(run_opener(sh("sleep 3"), Duration::from_millis(300)), Opened::Started);
+        assert!(t0.elapsed() < Duration::from_secs(2), "the wait is bounded: {:?}", t0.elapsed());
+    }
+
+    /// The opener's output and errors go nowhere: `xdg-open` / `gio` repeat the address (with the code) in their messages, and
+    /// the launcher's own output may be a log (the user journal for a desktop launch).
+    #[cfg(unix)]
+    #[test]
+    fn the_openers_input_output_and_errors_are_discarded() {
+        let r = run_opener(
+            sh("[ /dev/stdin -ef /dev/null ] && [ /dev/stdout -ef /dev/null ] && [ /dev/stderr -ef /dev/null ]"),
+            Duration::from_secs(5),
+        );
+        assert_eq!(r, Opened::Confirmed);
     }
 
     /// Emit a real redirect page for an out-of-process browser check:

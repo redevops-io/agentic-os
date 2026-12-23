@@ -263,12 +263,14 @@ def test_every_item_that_drives_docker_or_compose_is_compiled_out_of_the_mas_fla
     for module in ("linked_apps", "model_config", "credentials_key", "config_cmd"):
         assert f"\nmod {module};" in rs and f'))]\nmod {module};' not in rs, module
     assert '#[cfg(any(feature = "mas", test))]\nmod folder_grants;' in rs
-    # opening a linked app: LaunchServices in the Store flavour, the private redirect file (never the address on a command line)
-    # in the default one
-    assert '#[cfg(feature = "mas")]\nfn open_link(' in rs and '#[cfg(not(feature = "mas"))]\nfn open_link(' in rs
-    default_open = rs.split('#[cfg(not(feature = "mas"))]\nfn open_link(')[1].split("\n}\n")[0]
-    assert "opener::write_link_redirect(&dir, &url)" in default_open and "open_in_browser(&file)" in default_open
+    # opening a linked app: LaunchServices in the Store flavour; in the default one `open_address` (the address itself on Linux,
+    # SNAP-B1; the private redirect file on macOS and Windows), with the opener's answer reported
+    assert '#[cfg(feature = "mas")]\nasync fn open_link(' in rs and '#[cfg(not(feature = "mas"))]\nasync fn open_link(' in rs
+    default_open = rs.split('#[cfg(not(feature = "mas"))]\nasync fn open_link(')[1].split("\n}\n")[0]
+    assert "open_address(&app, &url, false)" in default_open and "spawn_blocking" in default_open
     assert "Command" not in default_open
+    address = rs.split("fn open_address(")[1].split("\n}\n")[0]
+    assert "opener::write_link_redirect(&dir, url)" in address and "open_in_browser(&file)" in address
     assert '#[cfg(all(feature = "mas", not(target_os = "macos")))]\ncompile_error!' in rs
 
 
@@ -276,11 +278,12 @@ def test_the_mas_opener_writes_no_file_and_spawns_no_process():
     """M3 / SR-01 for the mas flavour: open_ui hands the launch URL to LaunchServices (NSWorkspace openURL:); no redirect
     file, no `open` process, no Command. The default flavour keeps the redirect file (test_launcher_lifecycle_static.py)."""
     rs = MAIN_RS.read_text(encoding="utf-8")
-    body = rs.split("async fn open_ui")[1].split("async fn legacy_service_warning")[0]
+    body = rs.split("async fn open_ui")[1].split("\n}\n")[0]
     mas_arm, default_arm = body.split('#[cfg(feature = "mas")]')[1].split(NOT_MAS_CFG)
     assert "open_with_launch_services(&app, capability::launch_url(port, &base_path, &code), true)" in mas_arm
     assert "write_redirect" not in mas_arm and "Command" not in mas_arm and "open_in_browser" not in mas_arm
-    assert "opener::write_redirect" in default_arm and "open_in_browser(&file)" in default_arm
+    assert "open_address" not in mas_arm
+    assert "open_address(&app, &url, true)" in default_arm
     helper = rs.split("fn open_with_launch_services")[1].split("\n}\n")[0]
     assert "run_on_main_thread" in helper and "Command" not in helper
     assert "opener::launch_services::open_launch_url(&url)" in helper
@@ -418,7 +421,7 @@ def test_posix_signals_are_turned_into_a_graceful_exit_and_the_handler_only_writ
 
 
 def test_the_deb_depends_on_the_program_the_launcher_uses_to_open_the_browser():
-    """LNX-03: opener.rs hands the private redirect page to `xdg-open` on Linux. A minimal Ubuntu install (server image,
+    """LNX-03: opener.rs hands the loopback URL to `xdg-open` on Linux (outside a snap; SNAP-B1). A minimal Ubuntu install (server image,
     container, some desktop spins) does not have xdg-utils, and the package did not depend on it, so "Start & open" failed with
     "could not open the browser: entity not found" (observed on Ubuntu 24.04 aarch64). The generated Depends (libwebkit2gtk,
     libgtk) comes from Tauri; this pins the one the launcher needs for the opener."""
