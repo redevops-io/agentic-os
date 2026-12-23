@@ -72,8 +72,8 @@
   };
   const renderRequests = (r) => {
     const waiting = r && Number.isInteger(r.waiting) && r.waiting > 0 ? r.waiting : 0;
-    $("signin-requests-count").textContent = waiting === 1 ? "1 browser page is waiting to be signed in." :
-      waiting + " browser pages are waiting to be signed in.";
+    $("signin-requests-count").textContent = waiting === 0 ? "No browser page is waiting to be signed in." :
+      waiting === 1 ? "1 browser page is waiting to be signed in." : waiting + " browser pages are waiting to be signed in.";
     $("signin-requests-contested").hidden = !(waiting && r.contested);
     // stays in view while there is something to say about the last decision
     $("signin-requests").hidden = waiting === 0 && !$("signin-requests-msg").textContent;
