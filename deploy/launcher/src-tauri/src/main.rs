@@ -548,8 +548,16 @@ fn apps_here_from(dev_compose: Option<String>, snap: Option<String>, docker_conn
 }
 
 #[cfg(not(feature = "mas"))]
+/// `$SNAP`, but only when this launcher is the railsapps snap: a deb or AppImage started from a terminal inside another snap
+/// (the VS Code snap, for one) inherits that snap's `SNAP`, which says nothing about this app.
+fn own_snap_from(snap: Option<String>, snap_name: Option<String>) -> Option<String> {
+    snap.filter(|_| snap_name.as_deref() == Some("railsapps"))
+}
+
+#[cfg(not(feature = "mas"))]
 fn apps_here() -> AppsHere {
-    apps_here_from(std::env::var("RDO_APPS_COMPOSE").ok(), std::env::var("SNAP").ok(), &|| {
+    let snap = own_snap_from(std::env::var("SNAP").ok(), std::env::var("SNAP_NAME").ok());
+    apps_here_from(std::env::var("RDO_APPS_COMPOSE").ok(), snap, &|| {
         // snapd's own answer, by absolute path; any failure counts as not connected
         Command::new("/usr/bin/snapctl")
             .args(["is-connected", "docker"])
@@ -1827,5 +1835,19 @@ mod tests {
         assert!(html.contains("Private candidate, release line r0-prime."));
         assert!(!html.contains("<img") && !html.contains("<svg") && !html.contains("icon.") && !html.contains(".png") && !html.contains(".icns"));
         assert!(html.contains("<link rel=\"icon\" href=\"data:,\">"), "an empty data: favicon so no icon request is made");
+    }
+}
+
+#[cfg(all(test, not(feature = "mas")))]
+mod own_snap_tests {
+    use super::own_snap_from;
+
+    #[test]
+    fn another_snaps_environment_is_not_taken_for_this_snap() {
+        let s = |v: &str| Some(v.to_string());
+        assert_eq!(own_snap_from(s("/snap/railsapps/12"), s("railsapps")), s("/snap/railsapps/12"));
+        assert_eq!(own_snap_from(s("/snap/code/180"), s("code")), None, "a deb started from the VS Code snap's terminal");
+        assert_eq!(own_snap_from(s("/snap/code/180"), None), None);
+        assert_eq!(own_snap_from(None, s("railsapps")), None);
     }
 }
