@@ -53,7 +53,20 @@ CSRF_HEADER = "x-agentic-csrf"
 SESSION_PATH = "/api/local/session"
 HANDSHAKE_PATH = "/api/local/handshake"
 LAUNCH_CODE_PATH = "/api/local/launch-code"
-LOCAL_PATHS = frozenset({SESSION_PATH, HANDSHAKE_PATH, LAUNCH_CODE_PATH})
+# The sign-in handover (docs/LOCAL_API_SECURITY.md 4.3): the launcher opens a NON-SECRET transaction id; the page proves it is the
+# page that asked (a verifier only it holds) and the request is approved either because its connection belongs to this OS account
+# or because the person approved it in the app window.
+SIGNIN_PATH = "/api/local/signin"                       # launcher (HMAC): open a transaction
+SIGNIN_REVOKE_PATH = "/api/local/signin/revoke"         # launcher (HMAC): the browser could not be opened
+SIGNIN_LIST_PATH = "/api/local/signin/requests"         # launcher (HMAC): the requests waiting for the person
+SIGNIN_DECIDE_PATH = "/api/local/signin/decide"         # launcher (HMAC): the person's Approve / Deny
+CLAIM_PATH = "/api/local/claim"                         # page: ask for a sign-in (with the transaction id, if it has one)
+CLAIM_REDEEM_PATH = "/api/local/claim/redeem"           # page: collect the session with its verifier
+_LAUNCHER_OPS = {SIGNIN_PATH: "agentic-os-signin-v1", SIGNIN_REVOKE_PATH: "agentic-os-signin-revoke-v1",
+                 SIGNIN_LIST_PATH: "agentic-os-signin-list-v1", SIGNIN_DECIDE_PATH: "agentic-os-signin-decide-v1"}
+LOCAL_PATHS = frozenset({SESSION_PATH, HANDSHAKE_PATH, LAUNCH_CODE_PATH, CLAIM_PATH, CLAIM_REDEEM_PATH, *_LAUNCHER_OPS})
+# The short code a page shows and the app window repeats, so the person approves the request of THEIR page (no 0/O, 1/I/L).
+_DISPLAY_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 # Paths FastAPI registers itself; never allowed to be public even if a file of that name is vendored.
 _RESERVED_PUBLIC = frozenset({"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"})
 _SAFE_METHODS = frozenset({"GET", "HEAD"})
@@ -105,8 +118,40 @@ def mint_proof(secret: bytes, port: int, server_nonce: str) -> str:
     return b64url(hmac.new(secret, msg, hashlib.sha256).digest())
 
 
+def op_proof(secret: bytes, context: str, port: int, server_nonce: str, *binding: str) -> str:
+    """HMAC the launcher sends with a sign-in operation (``_LAUNCHER_OPS``): domain-separated per operation, bound to the port,
+    to a single-use server challenge, and to what the operation acts on (a transaction id, a request id and the decision)."""
+    msg = "\n".join([context, str(int(port)), server_nonce, *binding]).encode("ascii")
+    return b64url(hmac.new(secret, msg, hashlib.sha256).digest())
+
+
+def verifier_challenge(verifier: str) -> str:
+    """The page's commitment to its verifier: base64url(SHA-256(verifier)), as PKCE S256."""
+    return b64url(hashlib.sha256(verifier.encode("ascii")).digest())
+
+
 def _ct_equal(a: str, b: str) -> bool:
     return hmac.compare_digest(a.encode("utf-8", "replace"), b.encode("utf-8", "replace"))
+
+
+@dataclass
+class _Tx:
+    expires: Tuple[float, float]
+    claims: List[str]                 # ids of the requests that named this transaction, in order
+    revoked: bool = False
+
+
+@dataclass
+class _Claim:
+    challenge: str                    # verifier_challenge(verifier); the verifier itself never leaves the page until redeem
+    code: str                         # the short code the page shows and the app window repeats
+    tx: str                           # the transaction it named ("" for a request from a page without one)
+    expires: Tuple[float, float]
+    state: str                        # "pending" | "approved" | "denied"
+    auto: bool = False                # approved because its connection belongs to this OS account (not by the person)
+    same_user: Optional[bool] = None  # local_peer.peer_is_same_user for its connection
+    contested: bool = False           # another request named the same transaction
+    age_from: float = 0.0             # monotonic time it arrived
 
 
 @dataclass
@@ -146,10 +191,13 @@ class LocalCapability:
     MAX_CODES = 8
     MAX_SESSIONS = 16
     MAX_CHALLENGES = 16
+    MAX_TXS = 8
+    MAX_CLAIMS = 8
 
     def __init__(self, *, port: Optional[int] = None, extra_hosts: Iterable[str] = (),
                  launch_code_ttl: float = 60.0, session_ttl: float = 86400.0,
                  challenge_ttl: float = 30.0, max_failures: int = 10, failure_window: float = 60.0,
+                 tx_ttl: float = 60.0, claim_ttl: float = 120.0,
                  clock: Callable[[], float] = time.monotonic,
                  wall_clock: Callable[[], float] = time.time):
         self._secret = secrets.token_bytes(32)           # 256 bits, memory only
@@ -159,6 +207,10 @@ class LocalCapability:
         self.launch_code_ttl = float(launch_code_ttl)
         self.session_ttl = float(session_ttl)
         self.challenge_ttl = float(challenge_ttl)
+        self.tx_ttl = float(tx_ttl)
+        self.claim_ttl = float(claim_ttl)
+        self._txs: Dict[str, _Tx] = {}
+        self._claims: Dict[str, _Claim] = {}
         self._clock = clock
         self._wall = wall_clock
         self._lock = threading.Lock()
@@ -371,6 +423,150 @@ class LocalCapability:
         if not isinstance(proof, str) or not _ct_equal(proof, expected):
             return None
         return self.issue_launch_code()
+
+    # ------------------------------------------------------------------ sign-in handover (docs/LOCAL_API_SECURITY.md 4.3)
+    def _take_challenge(self, server_nonce: str) -> bool:
+        """Burn the single-use challenge ``server_nonce``; True when it was outstanding and alive."""
+        if not (isinstance(server_nonce, str) and _B64URL.match(server_nonce) and len(server_nonce) <= 64):
+            return False
+        d = _digest(server_nonce)
+        with self._lock:
+            hit = -1
+            for i, (stored, _e) in enumerate(self._challenges):
+                if hmac.compare_digest(stored, d):
+                    hit = i
+            if hit < 0:
+                return False
+            _stored, expiry = self._challenges.pop(hit)
+            return self._alive(expiry)
+
+    def launcher_op_ok(self, path: str, server_nonce: str, proof: str, *binding: str) -> bool:
+        """The launcher's proof for one sign-in operation: a live single-use challenge (burned on every attempt, right or wrong) and
+        the HMAC over it with the operation's context and binding. Nothing else can open, revoke, list or decide sign-ins."""
+        if not self._take_challenge(server_nonce):
+            return False
+        expected = op_proof(self._secret, _LAUNCHER_OPS[path], self.port or 0, server_nonce, *binding)
+        return isinstance(proof, str) and _ct_equal(proof, expected)
+
+    def _purge_signin(self) -> None:
+        """Caller holds the lock."""
+        self._txs = {k: t for k, t in self._txs.items() if self._alive(t.expires)}
+        self._claims = {k: c for k, c in self._claims.items() if self._alive(c.expires)}
+
+    def open_transaction(self) -> Dict[str, Any]:
+        """A new sign-in transaction (call only after ``launcher_op_ok``). Its id is NOT a secret: it goes into the URL the browser
+        opens, and so into the opener's command line, system logs and the browser's history. Possession of it signs nobody in."""
+        tx = secrets.token_urlsafe(16)
+        with self._lock:
+            self._purge_signin()
+            while len(self._txs) >= self.MAX_TXS:
+                self._txs.pop(next(iter(self._txs)))
+            self._txs[tx] = _Tx(expires=self._deadline(self.tx_ttl), claims=[])
+        return {"v": 1, "tx": tx, "expires_in": int(self.tx_ttl)}
+
+    def revoke_transaction(self, tx: str) -> bool:
+        """The browser could not be opened: no request can be approved through this transaction any more (call only after
+        ``launcher_op_ok``). A request already approved through it and not yet collected goes back to waiting for the person."""
+        with self._lock:
+            self._purge_signin()
+            t = self._txs.get(tx)
+            if t is None:
+                return False
+            t.revoked = True
+            for cid in t.claims:
+                c = self._claims.get(cid)
+                if c is not None and c.auto and c.state == "approved":
+                    c.state, c.auto = "pending", False
+            return True
+
+    def tx_wants_peer_check(self, tx: str) -> bool:
+        """Whether a request naming ``tx`` could be approved by its connection (so the peer lookup is worth doing)."""
+        with self._lock:
+            self._purge_signin()
+            t = self._txs.get(tx) if isinstance(tx, str) else None
+            return t is not None and not t.revoked and not t.claims
+
+    def claim(self, tx: str, challenge: str, same_user: Optional[bool]) -> Optional[Dict[str, Any]]:
+        """A page asks to be signed in (``tx``: the transaction its URL carried, or ""). Approved at once only when ALL hold: the
+        transaction is live and not revoked, this is the first and only request that named it, and its connection provably belongs to
+        this OS account (``same_user is True``). Anything else waits for the person in the app window. A second request for the same
+        transaction takes the first one's automatic approval away (if not yet collected) and both wait: one is never silently picked.
+        None when the challenge is malformed or too many requests are waiting."""
+        if not (isinstance(challenge, str) and _B64URL.match(challenge) and len(challenge) == 43):
+            return None
+        tx = tx if isinstance(tx, str) and _B64URL.match(tx or "-") and len(tx) <= 64 else ""
+        cid = secrets.token_urlsafe(24)
+        with self._lock:
+            self._purge_signin()
+            t = self._txs.get(tx) if tx else None
+            first_of_live_tx = t is not None and not t.revoked and not t.claims
+            if len(self._claims) >= self.MAX_CLAIMS:
+                if not first_of_live_tx:
+                    return None
+                # a page the launcher just opened is never kept out by other requests: the oldest waiting one makes room
+                waiting = [k for k, c in self._claims.items() if c.state == "pending"] or list(self._claims)
+                self._claims.pop(waiting[0])
+            codes = {c.code for c in self._claims.values()}
+            code = ""
+            while not code or code in codes:
+                raw = "".join(secrets.choice(_DISPLAY_ALPHABET) for _ in range(6))
+                code = raw[:3] + "-" + raw[3:]
+            c = _Claim(challenge=challenge, code=code, tx=tx if t is not None else "", expires=self._deadline(self.claim_ttl),
+                       state="pending", same_user=same_user, age_from=self._clock())
+            if t is not None:
+                t.claims.append(cid)
+                if len(t.claims) == 1:
+                    if not t.revoked and same_user is True:
+                        c.state, c.auto = "approved", True
+                else:
+                    c.contested = True
+                    for other in t.claims[:-1]:
+                        o = self._claims.get(other)
+                        if o is not None:
+                            o.contested = True
+                            if o.auto and o.state == "approved":
+                                o.state, o.auto = "pending", False
+            self._claims[cid] = c
+            return {"v": 1, "claim": cid, "state": c.state, "code": c.code, "expires_in": int(self.claim_ttl)}
+
+    def redeem(self, claim_id: str, verifier: str) -> Tuple[str, Optional[str]]:
+        """The page collects its session: (``"ok"``, claim's host is the caller's job), ``"pending"``, ``"denied"``, ``"invalid"``
+        (unknown request, or a verifier that does not match: the request is then burned) or ``"expired"``. Atomic: of two
+        concurrent redemptions at most one gets ``"ok"``."""
+        if not (isinstance(claim_id, str) and _B64URL.match(claim_id or "-") and len(claim_id) <= 64
+                and isinstance(verifier, str) and _B64URL.match(verifier or "-") and 43 <= len(verifier) <= 128):
+            return "invalid", None
+        with self._lock:
+            self._purge_signin()
+            c = self._claims.get(claim_id)
+            if c is None:
+                return "invalid", None
+            if not _ct_equal(verifier_challenge(verifier), c.challenge):
+                self._claims.pop(claim_id, None)
+                return "invalid", None
+            if c.state == "pending":
+                return "pending", None
+            self._claims.pop(claim_id, None)
+            return ("ok" if c.state == "approved" else "denied"), None
+
+    def waiting_requests(self) -> List[Dict[str, Any]]:
+        """The requests waiting for the person (call only after ``launcher_op_ok``): what the app window shows."""
+        now = self._clock()
+        with self._lock:
+            self._purge_signin()
+            return [{"request": k, "code": c.code, "age": max(0, int(now - c.age_from)),
+                     "opened_by_app": bool(c.tx), "same_user": c.same_user, "contested": c.contested}
+                    for k, c in self._claims.items() if c.state == "pending"]
+
+    def decide(self, request: str, approve: bool) -> bool:
+        """The person's decision on a waiting request (call only after ``launcher_op_ok``)."""
+        with self._lock:
+            self._purge_signin()
+            c = self._claims.get(request)
+            if c is None or c.state != "pending":
+                return False
+            c.state = "approved" if approve else "denied"
+            return True
 
 
 # ====================================================================== ASGI middleware
@@ -607,7 +803,7 @@ class LocalCapabilityMiddleware:
             return
 
         if rel in LOCAL_PATHS:
-            await self._local(rel, method, hdrs, receive, send)
+            await self._local(rel, method, hdrs, receive, send, scope)
             return
 
         # 3b. A connected external agent (agentic_os/local_agents.py): its own bearer admits the Governed Agent Gateway paths and
@@ -705,7 +901,7 @@ class LocalCapabilityMiddleware:
 
     # -------------------------------------------------------------- /api/local/*
     async def _local(self, rel: str, method: str, hdrs: Dict[str, List[str]], receive: Callable,
-                     send: Callable) -> None:
+                     send: Callable, scope: Optional[Dict[str, Any]] = None) -> None:
         cap = self.cap
         if rel == SESSION_PATH and method == "GET":
             sess = self._session(hdrs)
@@ -739,7 +935,8 @@ class LocalCapabilityMiddleware:
             return
         data = await self._read_json(receive)
         if data is None:
-            limiter = cap.limiter if rel == SESSION_PATH else cap.mint_limiter if rel == LAUNCH_CODE_PATH else None
+            limiter = (cap.limiter if rel in (SESSION_PATH, CLAIM_REDEEM_PATH)
+                       else cap.mint_limiter if (rel == LAUNCH_CODE_PATH or rel in _LAUNCHER_OPS) else None)
             if limiter is not None:
                 limiter.record_failure()
             await self._reply(send, 400, "bad_request", "malformed JSON body")
@@ -770,6 +967,79 @@ class LocalCapabilityMiddleware:
                 return
             await self._reply(send, 200, "", "", body={"v": 1, "launch_code": code,
                                                         "expires_in": int(cap.launch_code_ttl)})
+            return
+
+        if rel in _LAUNCHER_OPS:
+            # The launcher's sign-in operations, authenticated like the mint (and sharing its failure budget): the proof is checked even
+            # while the budget is spent, only a FAILED attempt is throttled.
+            proof = hdrs.get("x-launcher-proof", [""])[0]
+            retry = cap.mint_limiter.retry_after()
+            sn = str(data.get("server_nonce", ""))
+            tx, req = str(data.get("tx", "")), str(data.get("request", ""))
+            decision = data.get("decision")
+            binding: Tuple[str, ...] = ()
+            if rel == SIGNIN_REVOKE_PATH:
+                binding = (tx,)
+            elif rel == SIGNIN_DECIDE_PATH:
+                binding = (req, decision if decision in ("approve", "deny") else "")
+            if (rel == SIGNIN_DECIDE_PATH and decision not in ("approve", "deny")) or not cap.launcher_op_ok(rel, sn, proof, *binding):
+                if retry:
+                    await self._reply(send, 429, "rate_limited", "too many failed attempts",
+                                      extra=[(b"retry-after", str(retry).encode("ascii"))])
+                    return
+                cap.mint_limiter.record_failure()
+                await self._reply(send, 401, "invalid_proof", "challenge unknown, expired, or proof wrong")
+                return
+            if rel == SIGNIN_PATH:
+                out: Dict[str, Any] = cap.open_transaction()
+            elif rel == SIGNIN_REVOKE_PATH:
+                out = {"v": 1, "revoked": cap.revoke_transaction(tx)}
+            elif rel == SIGNIN_LIST_PATH:
+                out = {"v": 1, "requests": cap.waiting_requests()}
+            else:
+                out = {"v": 1, "decided": cap.decide(req, decision == "approve")}
+            await self._reply(send, 200, "", "", body=out)
+            return
+
+        if rel == CLAIM_PATH:
+            tx = data.get("tx", "")
+            tx = tx if isinstance(tx, str) else ""
+            same_user: Optional[bool] = None
+            if tx and cap.tx_wants_peer_check(tx):
+                from .local_peer import peer_is_same_user
+                sc = scope or {}
+                client, server = sc.get("client"), sc.get("server")
+                same_user = await asyncio.get_running_loop().run_in_executor(
+                    None, peer_is_same_user, tuple(client) if client else None, tuple(server) if server else None)
+            out = cap.claim(tx, data.get("challenge", ""), same_user)
+            if out is None:
+                await self._reply(send, 429, "too_many_requests",
+                                  "too many sign-in requests are waiting, or the request is malformed")
+                return
+            await self._reply(send, 200, "", "", body=out)
+            return
+
+        if rel == CLAIM_REDEEM_PATH:
+            retry = cap.limiter.retry_after()
+            state, _ = cap.redeem(data.get("claim", ""), data.get("verifier", ""))
+            if state == "pending":
+                await self._reply(send, 202, "", "", body={"v": 1, "state": "pending"})
+                return
+            if state != "ok":
+                if state == "invalid":
+                    if retry:
+                        await self._reply(send, 429, "rate_limited", "too many failed attempts",
+                                          extra=[(b"retry-after", str(retry).encode("ascii"))])
+                        return
+                    cap.limiter.record_failure()
+                await self._reply(send, 401, "sign_in_" + state, "the sign-in request was " +
+                                  {"denied": "denied in the app window", "invalid": "not recognised"}.get(state, "not approved"))
+                return
+            token, sess = cap.new_session(hdrs.get("host", [""])[0])
+            await self._reply(send, 200, "", "",
+                              body={"v": 1, "session_token": token, "session_header": "X-Agentic-Session",
+                                    "csrf_token": sess.csrf, "csrf_header": "X-Agentic-CSRF",
+                                    "expires_in": int(cap.session_ttl)})
             return
 
         # SESSION_PATH POST: exchange a launch code for a session. The code is checked even while the

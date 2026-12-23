@@ -126,6 +126,8 @@ STUB = """
 (() => {
   const fixture = %(fixture)s;
   window.__calls = [];
+  window.__polls = 0;                 // signin_requests is polled while the control plane runs: counted here, not in __calls
+  window.__decisions = [];
   // another client of the same installation adds a copy waiting for removal (review of #1200, D-1)
   window.__otherClientAddsPending = (p) => { fixture.suiteEnv = fixture.suiteEnv || {}; (fixture.suiteEnv.pending = fixture.suiteEnv.pending || []).push(p); };
   window.__setAgents = (agents) => { fixture.agents = agents; };
@@ -136,13 +138,23 @@ STUB = """
     endpoints: fixture.modelEndpoints, categories: {question: "the words you type to Sidekick", context: "entries from Your context",
     knowledge: "passages from documents you registered", app_state: "records and figures from your applications"}});
   window.__TAURI__ = { core: { invoke: (name, args) => {
-    window.__calls.push({name, args: args || {}});
+    if (name === "signin_requests") window.__polls += 1; else window.__calls.push({name, args: args || {}});
     const mode = fixture.mode;
     switch (name) {
+      case "signin_requests": return Promise.resolve(JSON.stringify({running: true, requests: fixture.signinRequests || []}));
+      case "signin_decide": {
+        window.__decisions.push(args);
+        fixture.signinRequests = (fixture.signinRequests || []).filter((w) => w.request !== args.request);
+        return Promise.resolve(args.approve ? "approved" : "denied");
+      }
       case "device_report": return Promise.resolve("device report: ok");
       case "start_native": return Promise.resolve("http://127.0.0.1:55555/");
-      case "open_ui": return Promise.resolve(args && args.linkOnly ? JSON.stringify({opened: "link", detail: "", link: "http://127.0.0.1:55555/#lc=" + "B".repeat(43)})
-                                             : fixture.openUi || JSON.stringify({opened: "confirmed", detail: "", link: ""}));
+      case "open_ui": {
+        const answer = args && args.linkOnly
+          ? JSON.stringify({opened: "link", detail: "", link: "http://127.0.0.1:55555/"})
+          : fixture.openUi || JSON.stringify({opened: "confirmed", detail: "", link: ""});
+        return fixture.openUiDelayMs ? new Promise((r) => setTimeout(() => r(answer), fixture.openUiDelayMs)) : Promise.resolve(answer);
+      }
       case "stop_native": return Promise.resolve("Stopped.");
       case "legacy_service_warning": return Promise.resolve(null);
       case "flavour": return Promise.resolve(fixture.flavour || "default");
@@ -350,7 +362,7 @@ STORE_IDENTITY = {"bundle_identifier": "io.redevops.agentic-apps.r0prime.mas", "
 
 def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choose_fails: bool = False, store_identity=None,
           agent_port_held: bool = True, config_mode: str = "ok", suite=None, suite_env=None, apps_unavailable: str = "",
-          apps_fail: str = "", apps_list_delay_ms: int = 0, open_ui=None) -> str:
+          apps_fail: str = "", apps_list_delay_ms: int = 0, open_ui=None, open_ui_delay_ms: int = 0, signin_requests=None) -> str:
     record = (FIXTURE / "about.json").read_text(encoding="utf-8")
     if record_override is not None:
         rec = json.loads(record)
@@ -368,7 +380,8 @@ def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choo
                                           "linkedServices": json.loads(json.dumps(LINKED_SERVICES)),
                                           "appsUnavailable": apps_unavailable, "appsFail": apps_fail,
                                           "appsListDelayMs": apps_list_delay_ms,
-                                          "openUi": None if open_ui is None else json.dumps(open_ui)})}
+                                          "openUi": None if open_ui is None else json.dumps(open_ui),
+                                          "openUiDelayMs": open_ui_delay_ms, "signinRequests": signin_requests or []})}
 
 
 @pytest.fixture(scope="module")
@@ -462,11 +475,12 @@ def test_page_loads_styled_with_no_violation_and_no_external_request(browser, se
     ctx.close()
 
 
-LINK = "http://127.0.0.1:55555/#lc=" + "A" * 43
+LINK = "http://127.0.0.1:55555/"
 
 
 @pytest.mark.parametrize("answer,said", [
-    ({"opened": "failed", "detail": "the desktop could not open it (exit status 4)", "link": LINK}, "your browser could not be opened: the desktop could not open it (exit status 4)."),
+    ({"opened": "failed", "detail": "the desktop could not open it (exit status 4)", "link": LINK},
+     "your browser could not be opened: the desktop could not open it (exit status 4)."),
     ({"opened": "started", "detail": "", "link": LINK}, "Your browser was asked to open it, but did not confirm."),
 ])
 def test_snap_b1_start_and_open_never_claims_an_open_the_opener_did_not_report(browser, served, answer, said):
@@ -477,10 +491,62 @@ def test_snap_b1_start_and_open_never_claims_an_open_the_opener_did_not_report(b
     page.click("#start")
     _wait(page, "(t) => document.getElementById('out').textContent.includes(t)", said)
     out = page.locator("#out").inner_text()
-    assert "opened in your browser" not in out and "Use the one-time sign-in link below." in out
+    assert "opened in your browser" not in out and "approve its sign-in request in this window." in out
     assert page.locator("#signin-link").is_visible() and page.locator("#signin-link-url").input_value() == LINK
     page.click("#start")                                                     # a new attempt clears the old link first
     _wait(page, "(t) => document.getElementById('signin-link-url').value === t", LINK)
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_a_late_open_answer_never_overwrites_stopped_and_a_double_click_opens_once(browser, served):
+    """Review of #1246: Stop during an open wins (the late answer of the open is dropped, the window keeps "Stopped." and shows
+    no link); a double click on Start & open starts and opens once."""
+    answer = {"opened": "failed", "detail": "the desktop could not open it (exit status 4)", "link": LINK}
+    ctx, page, problems, _ = _open(browser, served, _stub(open_ui=answer, open_ui_delay_ms=600))
+    page.evaluate("window.__calls.length = 0")
+    page.dblclick("#start")
+    _wait(page, "(t) => document.getElementById('out').textContent.includes(t)", "Opening your browser")
+    page.click("#stop")
+    _wait(page, "(t) => document.getElementById('out').textContent === t", "Stopped.")
+    page.wait_for_timeout(900)                                                # the open's answer arrives now, and is dropped
+    assert page.locator("#out").inner_text() == "Stopped."
+    assert page.locator("#signin-link").is_hidden() and page.locator("#signin-link-url").input_value() == ""
+    calls = _calls(page)
+    assert calls.count("start_native") == 1 and calls.count("open_ui") == 1, calls
+    assert problems == []
+    ctx.close()
+
+
+def test_a_waiting_sign_in_request_is_shown_with_its_code_and_approved_or_denied_here(browser, served):
+    """docs/LOCAL_API_SECURITY.md 4.3: a page that could not be signed in by itself waits in this window with the code its page shows;
+    Approve and Deny go to the control plane by request id; what the window says about the request's origin is plain."""
+    waiting = [
+        {"request": "R" * 32, "code": "ABC-DEF", "age": 3, "opened_by_app": True, "same_user": None, "contested": False},
+        {"request": "S" * 32, "code": "XYZ-234", "age": 1, "opened_by_app": False, "same_user": False, "contested": True},
+    ]
+    ctx, page, problems, _ = _open(browser, served, _stub(signin_requests=waiting))
+    assert page.locator("#signin-requests").is_hidden()                   # nothing runs yet: nothing is asked for
+    page.click("#start")
+    _wait(page, "() => document.querySelectorAll('#signin-requests-list li').length === 2")
+    text = page.locator("#signin-requests").inner_text()
+    assert "ABC-DEF" in text and "could not confirm that it came from your account" in text
+    assert "did not come from your account on this computer" in text and "More than one page used the same link" in text
+    page.click("text=Approve ABC-DEF")
+    _wait(page, "() => window.__decisions.length === 1")
+    assert page.evaluate("window.__decisions[0]") == {"request": "R" * 32, "approve": True}
+    _wait(page, "() => document.querySelectorAll('#signin-requests-list li').length === 1")
+    page.locator("#signin-requests-list li button", has_text="Deny").click()
+    _wait(page, "() => window.__decisions.length === 2")
+    assert page.evaluate("window.__decisions[1]") == {"request": "S" * 32, "approve": False}
+    _wait(page, "() => document.getElementById('signin-requests').hidden")
+    polls = page.evaluate("window.__polls")
+    assert polls >= 1
+    page.click("#stop")                                                        # stopped: no more asking
+    _wait(page, "(t) => document.getElementById('out').textContent === t", "Stopped.")
+    after = page.evaluate("window.__polls")
+    page.wait_for_timeout(2500)
+    assert page.evaluate("window.__polls") == after
     assert _viol(page) == [] and problems == []
     ctx.close()
 
@@ -494,7 +560,7 @@ def test_snap_b1_a_confirmed_open_shows_no_link_but_offers_one(browser, served):
     # the fallback is always offered after a start: a browser can fail to show a page the opener handed over
     page.evaluate("window.__calls.length = 0")
     page.click("#signin-link-get")
-    _wait(page, "() => document.getElementById('signin-link-url').value.startsWith('http://127.0.0.1:55555/#lc=')")
+    _wait(page, "() => document.getElementById('signin-link-url').value === 'http://127.0.0.1:55555/'")
     assert _calls(page) == ["open_ui"] and page.evaluate("window.__calls[0].args") == {"linkOnly": True}
     assert page.locator("#signin-link").is_visible()
     page.click("#stop")                                                      # stopped: the link and the offer go away

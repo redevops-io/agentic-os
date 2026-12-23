@@ -44,14 +44,14 @@ if f:
     m = stat.S_IMODE(os.stat(f).st_mode); md = stat.S_IMODE(os.stat(cache_dir).st_mode)
     R.add("L-03b", "redirect file mode 0600 in a 0700 per-user directory under the (disposable) HOME", m == 0o600 and md == 0o700 and cache_dir.startswith(home), "OBSERVED-HEADLESS", f"file={oct(m)} dir={oct(md)} dir={cache_dir.replace(g.S,'$S')}")
     body = open(f).read()
-    R.add("L-03c", "redirect file carries the URL with #lc= in the fragment, no-referrer, CSP", "#lc=" in body and "no-referrer" in body and "Content-Security-Policy" in body, "OBSERVED-HEADLESS", "")
+    R.add("L-03c", "redirect file carries the URL with the transaction id (#tx=, no launch code) in the fragment, no-referrer, CSP", "#tx=" in body and "#lc=" not in body and "no-referrer" in body and "Content-Security-Policy" in body, "OBSERVED-HEADLESS", "")
 g.wait_for(lambda: os.path.exists(base + "/open-shim.log") and open(base + "/open-shim.log").read().count("argv:") >= 1, 5)
 log = open(base + "/open-shim.log").read() if os.path.exists(base + "/open-shim.log") else ""
 R.add("L-03d", "the opener (shim) argv is the FILE PATH only: no URL, no 'lc=', no '#'", log.count("argv:") == 1 and "lc=" not in log and "http" not in log and "#" not in log, "OBSERVED-HEADLESS", log.strip()[-160:].replace(g.S, "$S"))
 flow = g.wait_for(lambda: sorted(glob.glob(base + "/browser-out/flow-*.json")), 30)
 fj = json.load(open(flow[-1])) if flow else {}
 R.add("L-04a", "controlled Chromium lands on http://127.0.0.1:<port>/ via the redirect page", bool(fj) and fj.get("final_url", "").startswith(f"http://127.0.0.1:{port}/"), "OBSERVED-HEADLESS", f"landed {fj.get('t_landed_ms')} ms")
-R.add("L-04b", "#lc= fragment is gone from the address bar after load", fj.get("fragment_present_in_final_url") is False, "OBSERVED-HEADLESS", "")
+R.add("L-04b", "#tx= fragment is gone from the address bar after load", fj.get("fragment_present_in_final_url") is False, "OBSERVED-HEADLESS", "")
 R.add("L-04c", "UI loaded WITH data (api 200, 'Customer Operations' rendered, session in sessionStorage)", fj.get("api_status") == 200 and fj.get("body_has_customer_ops") is True, "OBSERVED-HEADLESS", f"events={fj.get('events')}")
 # ---------- L-05 401 cases ----------
 s, h, b = g.http(port, "GET", "/api/projects"); R.add("L-05a", "GET /api/projects without credentials -> 401", s == 401, "OBSERVED-HEADLESS", f"{s}")

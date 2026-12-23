@@ -280,7 +280,8 @@ def test_the_mas_opener_writes_no_file_and_spawns_no_process():
     rs = MAIN_RS.read_text(encoding="utf-8")
     body = rs.split("async fn open_ui")[1].split("\n}\n")[0]
     mas_arm, default_arm = body.split('#[cfg(feature = "mas")]')[1].split(NOT_MAS_CFG)
-    assert "open_with_launch_services(&app, capability::launch_url(port, &base_path, &code), true)" in mas_arm
+    assert "open_with_launch_services(&app, url, true)" in mas_arm
+    assert body.index("let url = capability::launch_url(port, &base_path, &signin);") < body.index('#[cfg(feature = "mas")]')
     assert "write_redirect" not in mas_arm and "Command" not in mas_arm and "open_in_browser" not in mas_arm
     assert "open_address" not in mas_arm
     assert "open_address(&app, &url, true)" in default_arm

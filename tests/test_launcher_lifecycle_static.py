@@ -49,13 +49,15 @@ def test_nothing_is_trusted_or_opened_before_the_handshake():
     launch = _src("launch.rs")
     assert launch.index("capability::read_handoff") < launch.index("prove_sidecar(handoff.port") < launch.index("Ok(Running")
     main = _src("main.rs")
-    assert main.index("capability::fresh_launch_code") < main.index("open_address(&app, &url, true)")
+    assert main.index("capability::open_signin") < main.index("open_address(&app, &url, true)")
     assert main.index("opener::write_redirect") < main.index("open_in_browser(&file)")
 
 
-def test_launch_code_only_ever_lives_in_the_url_fragment_and_is_never_logged():
+def test_the_url_carries_only_a_transaction_id_in_its_fragment_and_nothing_is_logged():
+    """docs/LOCAL_API_SECURITY.md 4.3: the launcher never puts a redeemable credential in a URL; it mints no launch code."""
     cap = _src("capability.rs")
-    assert '"http://127.0.0.1:{port}{base_path}/#lc={}"' in cap
+    assert '"http://127.0.0.1:{port}{base_path}/#tx={}"' in cap and "#lc=" not in cap.split("#[cfg(test)]")[0]
+    assert "/api/local/launch-code" not in cap and "fn mint_launch_code" not in cap
     for name in ("main.rs", "launch.rs", "capability.rs", "lifecycle.rs", "opener.rs"):
         text = _src(name)
         non_test = text.split("#[cfg(test)]")[0]
@@ -74,7 +76,7 @@ def test_the_webview_never_loads_the_sidecar_origin():
 def test_sr01_no_credential_reaches_a_command_line_on_macos_and_windows():
     main = _src("main.rs")
     # macOS and Windows: the OS opener gets a file path; the URL builder is only used to fill the private redirect page.
-    # Linux is the documented exception (SNAP-B1, test_snap_b1_* below and docs/LOCAL_API_SECURITY.md 4.3.2).
+    # Linux is the documented exception (SNAP-B1, test_snap_b1_* below and docs/LOCAL_API_SECURITY.md 4.3.1).
     assert "fn open_in_browser(file: &std::path::Path)" in main
     assert "open_in_browser(&capability::launch_url" not in main
     assert 'vec![url]' not in main and 'url]' not in main.split("fn open_in_browser")[1].split("\n}\n")[0]
@@ -118,13 +120,13 @@ def test_snap_b1_linux_hands_the_browser_the_url_never_a_file_it_may_not_read():
     opener = _src("opener.rs").split("#[cfg(test)]\nmod tests")[0]
     assert 'pub const OPENS_URL_DIRECTLY: bool = cfg!(target_os = "linux");' in opener
     cmd = opener.split("pub fn url_opener_command")[1].split("\n}\n")[0]
-    assert "if !(launch_url_ok(url) || link_url_ok(url))" in cmd            # only the two address shapes the launcher builds
+    assert "let ok = if launch { launch_url_ok(url) } else { link_url_ok(url) };" in cmd   # the shape the caller asked for, only
     assert '(SNAP_OPENER, vec!["user-open".into(), url.into()])' in cmd and '("xdg-open", vec![url.into()])' in cmd
     assert 'pub const SNAP_OPENER: &str = "/usr/bin/snapctl";' in opener   # absolute: nothing the snap stages can stand in
     main = _src("main.rs")
     address = main.split("fn open_address(")[1].split("\n}\n")[0]
     assert address.index("if opener::OPENS_URL_DIRECTLY") < address.index("app_cache_dir()")  # no file is written on Linux
-    assert "opener::url_opener_command(url, opener::in_snap())" in address
+    assert "opener::url_opener_command(url, launch, opener::in_snap())" in address
 
 
 def test_snap_b1_the_openers_output_goes_nowhere_and_its_answer_is_waited_for():
@@ -140,21 +142,26 @@ def test_snap_b1_the_openers_output_goes_nowhere_and_its_answer_is_waited_for():
 
 def test_snap_b1_the_window_says_opened_only_when_the_opener_confirmed():
     js = (LAUNCHER / "ui" / "app.js").read_text(encoding="utf-8")
-    start = js.split('$("start").onclick')[1].split("\n  };\n")[0]
+    start = js.split("const startAndOpen = ")[1].split("\n  };\n")[0]
     assert start.count("opened in your browser") == 1
     assert 'if (r.opened === "confirmed") { say("Running at " + url + " — opened in your browser."' in start
-    assert "showLink(r.link)" in start                                     # otherwise: the one-time link to open by hand
-    assert "console." not in js                                            # the link (a one-time code) is never logged
+    assert "showLink(r.link)" in start                                     # otherwise: the app's plain address to open by hand
+    assert "approve its sign-in request in this window" in start
+    assert "console." not in js
     html = (LAUNCHER / "ui" / "index.html").read_text(encoding="utf-8")
     assert 'id="signin-link" hidden' in html and 'id="signin-link-url"' in html and "readonly" in html
     main = _src("main.rs")
     answer = main.split("fn open_answer(")[1].split("\n}\n")[0]
     assert 'if matches!(opened, opener::Opened::Confirmed) { "" } else { link }' in answer
-    # a fresh link on request mints a code and opens nothing (no opener between the check and the answer)
+    # the address on request is the plain page address: no transaction, no secret, and nothing is opened
     ui = main.split("async fn open_ui")[1].split("\n}\n")[0]
     link_only = ui.split("if link_only == Some(true) {")[1].split("}")[0]
-    assert "capability::launch_url(port, &base_path, &code)" in link_only and "open_" not in link_only.replace('"opened"', "")
-    assert ui.index("capability::fresh_launch_code") < ui.index("if link_only == Some(true)")
+    assert '"link": page' in link_only and "open_" not in link_only.replace('"opened"', "")
+    assert ui.index("if link_only == Some(true)") < ui.index("capability::open_signin")
+    assert 'let page = capability::plain_url(port, &base_path) + "/";' in ui
+    # a failed hand-off revokes the transaction; a started one is left alone
+    revoke = ui.split("if matches!(opened, opener::Opened::Failed(_)) {")[1].split("}")[0]
+    assert "capability::revoke_signin(port, &secret, &signin)" in revoke
 
 
 def test_snap_b1_the_snap_stages_no_xdg_open_of_its_own():

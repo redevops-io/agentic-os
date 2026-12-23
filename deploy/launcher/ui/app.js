@@ -16,13 +16,13 @@
   $("check").onclick = run("device_report");
 
   // Native-first: start the control plane from the frozen sidecar (no Docker), then open it. The window says "opened in your
-  // browser" only when the system's opener reported success (open_ui's answer). Otherwise it says what happened and shows a
-  // one-time sign-in link to open by hand: the plain address alone only reaches the sign-in page.
-  const LINK_LIFETIME_MS = 60000;   // the launch code's lifetime (docs/LOCAL_API_SECURITY.md 4.4)
-  let linkTimer = null;
+  // browser" only when the system's opener reported success (open_ui's answer). Otherwise it says what happened and shows the
+  // app's plain address to open by hand: it carries no secret; the page that opens it asks to be signed in, and the request
+  // appears under "Sign-in requests" for the person to approve (docs/LOCAL_API_SECURITY.md 4.3).
+  // Every Start & open, address request and Stop takes a new generation; an answer that arrives after a newer action (a late
+  // open after Stop, the first of a double click) is dropped instead of overwriting what the window says now.
+  let openGen = 0, starting = false, linkGen = -1;   // linkGen: the generation an address request is in flight for
   const hideLink = () => {
-    clearTimeout(linkTimer);
-    linkTimer = null;
     $("signin-link-url").value = "";
     $("signin-link-msg").textContent = "";
     $("signin-link").hidden = true;
@@ -32,51 +32,120 @@
     if (!link) return false;
     $("signin-link-url").value = link;
     $("signin-link").hidden = false;
-    // the window is short (640 px): bring the link into view under the status text
+    // the window is short (640 px): bring the address into view under the status text
     try { $("signin-link").scrollIntoView({ block: "nearest" }); } catch (e) { /* not essential */ }
-    // the code is dead after its lifetime: take it off the screen then
-    linkTimer = setTimeout(() => {
-      $("signin-link-url").value = "";
-      $("signin-link-msg").textContent = "That link has expired. Press “Start & open” for a new one.";
-    }, LINK_LIFETIME_MS);
     return true;
   };
   $("signin-link-copy").onclick = async () => {
     const v = $("signin-link-url").value;
-    if (!v) { $("signin-link-msg").textContent = "That link has expired. Press “Start & open” for a new one."; return; }
+    if (!v) return;
     try { await navigator.clipboard.writeText(v); $("signin-link-msg").textContent = "Copied. Paste it into your browser's address bar."; }
-    catch (e) { $("signin-link-url").select(); $("signin-link-msg").textContent = "Could not copy: the link is selected, copy it with the keyboard."; }
+    catch (e) { $("signin-link-url").select(); $("signin-link-msg").textContent = "Could not copy: the address is selected, copy it with the keyboard."; }
   };
   $("signin-link-get").onclick = async () => {
+    if (linkGen === openGen || starting) return;   // one request at a time; Start & open brings its own address
+    const gen = openGen;
+    linkGen = gen;
     try {
       const r = openAnswer(await invoke("open_ui", { linkOnly: true }));
-      if (!showLink(r.link)) say("No sign-in link could be made. Press “Start & open” to try again.");
-    } catch (e) { hideLink(); say("Could not get a sign-in link:\n" + e); }
+      if (gen !== openGen) return;
+      if (!showLink(r.link)) say("The app's address is not available. Press “Start & open” to try again.");
+    } catch (e) { if (gen === openGen) { hideLink(); say("Could not show the app's address:\n" + e); } }
+    finally { if (linkGen === gen) linkGen = -1; }
   };
   const openAnswer = (raw) => {
     try { const r = JSON.parse(raw); if (r && typeof r.opened === "string") return r; } catch (e) { /* below */ }
     return { opened: "failed", detail: "the launcher gave an unexpected answer", link: "" };
   };
+
+  // Sign-in requests: asked for every SIGNIN_POLL_MS while the control plane this window started runs. A request shows the code
+  // its page shows; Approve or Deny goes to the control plane over the launcher's authenticated channel.
+  const SIGNIN_POLL_MS = 2000;
+  let signinTimer = null, signinShown = "";
+  const SAME_USER_NOTE = {
+    true: "",
+    false: " It did not come from your account on this computer: approve it only if you opened that page yourself.",
+    null: " This app could not confirm that it came from your account on this computer.",
+  };
+  const renderRequests = (list) => {
+    const rows = Array.isArray(list) ? list : [];
+    const key = JSON.stringify(rows.map((w) => [w.request, w.contested]));
+    $("signin-requests").hidden = rows.length === 0;
+    if (key === signinShown) return;     // unchanged: keep focus and the buttons where they are
+    signinShown = key;
+    const ul = $("signin-requests-list");
+    ul.replaceChildren();
+    for (const w of rows) {
+      const li = document.createElement("li");
+      li.className = "signin-request";
+      const p = document.createElement("p");
+      const code = document.createElement("span");
+      code.className = "signin-code";
+      code.textContent = String(w.code || "");
+      p.append(w.opened_by_app ? "A browser page this window opened asks to be signed in. Its code: " : "A browser page asks to be signed in. Its code: ",
+        code, "." + (SAME_USER_NOTE[String(w.same_user)] || SAME_USER_NOTE.null) +
+        (w.contested ? " More than one page used the same link: approve only the one whose code your browser shows." : ""));
+      const yes = document.createElement("button");
+      yes.type = "button"; yes.className = "primary"; yes.textContent = "Approve " + String(w.code || "");
+      const no = document.createElement("button");
+      no.type = "button"; no.textContent = "Deny";
+      const decide = async (approve) => {
+        yes.disabled = no.disabled = true;
+        try { await invoke("signin_decide", { request: String(w.request), approve }); $("signin-requests-msg").textContent = approve ? "Approved: the page signs in now." : "Denied."; }
+        catch (e) { $("signin-requests-msg").textContent = String(e); }
+        signinShown = "";
+        pollRequests();
+      };
+      yes.onclick = () => decide(true);
+      no.onclick = () => decide(false);
+      li.append(p, yes, no);
+      ul.append(li);
+    }
+  };
+  const pollRequests = async () => {
+    clearTimeout(signinTimer);
+    signinTimer = null;
+    const gen = openGen;
+    let r = null;
+    try { r = JSON.parse(await invoke("signin_requests")); } catch (e) { r = null; }
+    if (gen !== openGen) return;
+    if (r && r.running === false) { renderRequests([]); return; }      // stopped: nothing to ask about, no more polling
+    if (r) renderRequests(r.requests);
+    signinTimer = setTimeout(pollRequests, SIGNIN_POLL_MS);
+  };
+  const stopRequests = () => { clearTimeout(signinTimer); signinTimer = null; signinShown = ""; renderRequests([]); $("signin-requests-msg").textContent = ""; };
+
   $("start").onclick = async () => {
+    if (starting) return;                  // a double click starts and opens once
+    const gen = ++openGen;
+    starting = true;
+    try { await startAndOpen(gen); } finally { if (gen === openGen) starting = false; }
+  };
+  const startAndOpen = async (gen) => {
+    const current = () => gen === openGen;
     hideLink();
     say("Starting the control plane…");
     let url;
-    try { url = await invoke("start_native"); } catch (e) { say("Error:\n" + e); return; }
+    try { url = await invoke("start_native"); } catch (e) { if (current()) say("Error:\n" + e); return; }
+    if (!current()) return;
     $("signin-link-get").hidden = false;
+    pollRequests();
     say("Running at " + url + ". Opening your browser…");
     let r;
-    try { r = openAnswer(await invoke("open_ui")); } catch (e) { say("Running at " + url + ", but the app was not opened.\nError:\n" + e); return; }
+    try { r = openAnswer(await invoke("open_ui")); }
+    catch (e) { if (current()) say("Running at " + url + ", but the app was not opened.\nError:\n" + e); return; }
     const note = await legacyNote();
+    if (!current()) return;
     if (r.opened === "confirmed") { say("Running at " + url + " — opened in your browser." + note); return; }
     const linked = showLink(r.link);
-    const next = linked ? "\nUse the one-time sign-in link below." : "\nPress “Start & open” to try again.";
+    const next = linked ? "\nOpen the address below in your browser, then approve its sign-in request in this window." : "\nPress “Start & open” to try again.";
     if (r.opened === "started") {
       say("Running at " + url + ". Your browser was asked to open it, but did not confirm. If no browser window shows the app:" + next + note);
     } else {
       say("Running at " + url + ", but your browser could not be opened: " + (r.detail || "no reason given") + "." + next + note);
     }
   };
-  $("stop").onclick = async () => { hideLink(); $("signin-link-get").hidden = true; await run("stop_native")(); };
+  $("stop").onclick = async () => { openGen++; starting = false; hideLink(); stopRequests(); $("signin-link-get").hidden = true; await run("stop_native")(); };
 
   // Advanced Docker controls appear only when Docker is actually present.
   $("docker-up").onclick = run("advanced_docker_up");

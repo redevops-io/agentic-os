@@ -32,7 +32,7 @@ tree gets a 403 on the preflight and a 403 on the simple POST, and nothing is re
 | Malicious web page in the user's browser (cross-origin `fetch`, forms, `<img>`, navigations) | Send requests to `127.0.0.1:<port>` with the browser's ambient state | Yes |
 | DNS rebinding page (attacker hostname re-pointed to 127.0.0.1) | Same-origin from the browser's view; sends `Host: attacker` | Yes (Host allowlist) |
 | Other local web app or server on another port of 127.0.0.1/localhost (same-site) | The browser sends cookies for the host to it, whatever the port; it can make requests to us | Yes: the session is not a cookie (it is a header token kept in the UI origin's `sessionStorage`, which is port-scoped), and requests are also checked by Origin, `Sec-Fetch-Site` and the CSRF header |
-| Another OS user on the same machine (shared host) | Connect to the loopback port; read other users' process arguments; list or read files in world-readable places | Yes for the secret (memory only, never in argv or on disk) and the session. On macOS and Windows the single-use launch code never appears in any argv: the launcher hands the OS opener only the path of a private redirect file (section 4.3). On Linux the opener and the browser get the URL with the code (section 4.3.2): another user who reads it before the browser uses it could sign in once; the code works once and only for 60 s. Residual: a same-user process can read that file during its 60 s lifetime (same-user malware is out of scope); Windows ACL behaviour of the file and directory is UNVERIFIED (section 8). |
+| Another OS user on the same machine (shared host) | Connect to the loopback port; read other users' process arguments; read system logs (members of `adm` / `systemd-journal`); list or read files in world-readable places | Yes. The secret is in memory only, never in argv or on disk. The URL the launcher opens carries only a sign-in transaction id, which is not a credential (section 4.3): it may be in an opener's argv, a system log or history, and another account that uses it only reaches the person, who sees a code their own page does not show. A sign-in is approved without asking only when the browser's connection belongs to the app's own OS account (or by the person in the launcher window). |
 | A stale or foreign process holding the sidecar's port | Be mistaken for the sidecar by the launcher | Yes (HMAC handshake, section 5) |
 | Malware running as the same OS user | Read launcher memory, the browser's storage, the process list, attach a debugger | NO. Out of scope. |
 | A compromised user session or browser (extension, XSS in the UI) | Act with the session | NO (an XSS inside the UI origin acts as the user; the CSP reduces this surface) |
@@ -56,9 +56,10 @@ Deny by default. Every request needs a session, except:
   `/about/app.css`, `/about/about.json` and one `/about/files/<slug>` per shipped licence file named in the
   verified build record (`docs/ABOUT_LEGAL_UI.md`). No directory mount and no path parameter: any other
   `/about/...` path, and any other method, is gated like everything else (401);
-* `POST /api/local/session` (exchange a launch code), `POST /api/local/handshake` and
-  `POST /api/local/launch-code` (launcher, authenticated by HMAC proof), which are answered by the gate
-  itself and never reach the app.
+* `POST /api/local/session` (exchange a launch code), `POST /api/local/claim` and `POST /api/local/claim/redeem` (a page's
+  sign-in request and its collection, 4.3), `POST /api/local/handshake`, `POST /api/local/launch-code` and the launcher's
+  sign-in operations `POST /api/local/signin`, `/signin/revoke`, `/signin/requests`, `/signin/decide` (authenticated by HMAC
+  proof), which are answered by the gate itself and never reach the app.
 
 All 21 API routes, `/docs`, `/redoc`, `/openapi.json`, unknown paths (they answer 401, not 404, so the
 route table is not an oracle), and the agent-gateway routes when `AGENT_GATEWAY_TOKEN` enables them,
@@ -125,115 +126,112 @@ proof and compare in constant time before doing anything else; on mismatch it ki
 reports the sidecar as untrusted, and never opens the browser. This is what makes a stale or foreign
 process on the port unadoptable: it cannot know the secret that this launch's sidecar generated.
 
-### 4.3 Opening the UI
+### 4.3 Opening the UI: a sign-in transaction, not a credential, in the URL
 
-The browser has to arrive at
+The browser has to arrive at the sidecar origin itself (same origin as the API); an app-bundled page on another origin (for
+example a `tauri://` origin) cannot call the API, by design, so the launcher does not load the sidecar into its own webview.
+The launcher opens
 
 ```
-http://127.0.0.1:<port><base_path>/#lc=<launch_code>
+http://127.0.0.1:<port><base_path>/#tx=<transaction id>
 ```
 
-The code is in the URL fragment: the browser never sends it to the server, and it is not in access logs
-or `Referer`. The page's script removes the fragment from the address bar immediately and exchanges it
-(section 4.5). The page must be loaded by a browser at the sidecar origin itself (same origin as the API);
-an app-bundled page on another origin (for example a `tauri://` origin) cannot call the API, by design,
-so the launcher does not load the sidecar into its own webview.
+**Nothing in that URL can sign anyone in.** The transaction id is not a secret: it is expected to end up in the opener's
+command line, in system logs (on Ubuntu 24.04 the system bus logs Firefox's command line when Firefox activates a system
+service, and journald attaches it as `_CMDLINE` to any line Firefox logs) and in the browser's history. The owner's rule
+(release 0.1.12): logged non-secret transaction identifiers are acceptable; logged bearer credentials that can establish a
+session are not. No redeemable credential is ever placed in a URL, a process argument, a log, the browser history or the
+clipboard by the launcher or the page.
 
-**On macOS and Windows the URL is never given to the OS opener** (Linux: section 4.3.2). A URL passed to `open` / `xdg-open` / `cmd /C start` sits in
-that process's argv, which every other local user can read (`ps`, `/proc/<pid>/cmdline`) while the opener
-or a freshly started browser runs (review finding SR-01). Instead the launcher (`deploy/launcher/src-tauri/src/opener.rs`,
-`main.rs::open_ui`):
+How the page is signed in (`agentic_os/local_capability.py`, `agentic_os/local_capability_shim.js`,
+`deploy/launcher/src-tauri/src/capability.rs`, `main.rs::open_ui`):
 
-1. performs the verified handshake and mints a fresh code (4.2, 4.4, 4.7);
-2. writes a small redirect page `open-<32 hex digits = 128 random bits>.html` into
-   `<app_cache_dir()>/launch/` (on macOS `~/Library/Caches/io.redevops.agentic-apps.r0prime/launch/`: the directory is keyed by the R0-prime bundle identifier, so it is not shared with the frozen app, `docs/R0_PRIME_IDENTITY.md`). The directory
-   is created with mode 0700 and must be a real directory (a symlink is refused) owned by the current user
-   (otherwise the open is refused); a looser existing mode is tightened to 0700. The file is created
-   exclusively (`create_new`, never follows a planted name) with mode 0600. The page holds
-   `location.replace("<URL>")` (and a `<noscript>` meta refresh), a `no-referrer` policy and a CSP that
-   allows only its own inline script. The URL is refused unless it starts with `http://127.0.0.1:` and
-   contains only inert characters (`[A-Za-z0-9:/._-#=~]`);
-3. gives the opener **only that file path** as its argument (`open <path>`, `xdg-open <path>`,
-   `cmd /C start "" <path>`): no URL, no code, no secret in any argv;
-4. deletes the file 60 s later (the code's lifetime), sweeps any `open-*.html` older than 120 s before each
-   write (crash leftovers), and deletes every file it wrote on exit. If starting the opener fails the file is
-   deleted at once.
+1. **The launcher opens a transaction.** After the verified handshake (4.2) it calls `POST /api/local/signin` with
+   `X-Launcher-Proof = HMAC(secret, "agentic-os-signin-v1\n" + port + "\n" + server_nonce)` and gets
+   `{"tx": "<22 chars>", "expires_in": 60}`. Only the holder of the launch secret can open one. At most 8 live transactions.
+2. **The launcher opens the URL** with the id in the fragment (4.3.1 says how, per platform). If the OS opener reports a
+   failure, the launcher revokes the transaction at once (`POST /api/local/signin/revoke`, proof bound to the id): a copy of the
+   id in a log can then never be approved by its connection. A `Started` open (no answer) is left alone: the browser may be on
+   its way.
+3. **The page commits to a secret of its own.** The shim removes the fragment from the address bar first
+   (`history.replaceState`), then makes a 256-bit random **verifier** with `crypto.getRandomValues`, keeps it in a closure
+   variable (never in storage, a URL or the DOM), and sends `POST /api/local/claim {"tx": id, "challenge":
+   base64url(SHA-256(verifier))}` (PKCE S256; `http://127.0.0.1` is a secure context, so Web Crypto is available).
+4. **The sidecar decides whether the request can be approved without asking.** Only when ALL hold:
+   * the transaction is live (60 s) and not revoked;
+   * this is the first request that names it;
+   * the request's TCP connection belongs to the same OS account as the sidecar (`agentic_os/local_peer.py`, below).
 
-The redirect is a top-level navigation from a `file:` page to `http:`, with the fragment as part of the target,
-which Chromium, WebKit and Gecko allow (observed in headless Chromium; see section 8 for the browsers not tried).
+   Otherwise the request **waits for the person**. The answer is `{"claim": "<id>", "state": "approved"|"pending",
+   "code": "ABC-DEF", "expires_in": 120}`. `code` is a 6-character display code (alphabet without 0/O/1/I/L), unique among the
+   waiting requests.
+5. **Concurrent requests fail closed.** A second request that names the same transaction is never approved by its connection,
+   and it takes the first request's automatic approval away if that one has not been collected yet: both then wait for the
+   person, both are listed, and the launcher window says that more than one page used the same link. The sidecar never silently
+   picks one. (A first request that was approved and collected before the second arrived keeps its session: at that moment it
+   was the only request, from this account.)
+6. **The page collects the session with its verifier**: `POST /api/local/claim/redeem {"claim", "verifier"}`. The sidecar checks
+   `SHA-256(verifier)` against the commitment in constant time. 200 gives the session of 4.5 (the same body as the launch-code
+   exchange); 202 `{"state":"pending"}` means the person has not decided yet (the page asks again every 1.5 s while the request
+   lives, 120 s); 401 `sign_in_denied` / `sign_in_invalid` ends it. A wrong verifier burns the request. A request is collected
+   at most once (the check and the removal happen under one lock: of concurrent redemptions, one wins).
+7. **The person decides in the launcher window.** While its control plane runs, the launcher asks
+   `POST /api/local/signin/requests` every 2 s (launcher proof, context `agentic-os-signin-list-v1`) and lists each waiting request
+   with its display code and what is known about it (opened by the app or not; from this account, another account, or not
+   confirmed; contested). The person approves only the request whose code their own page shows; Approve / Deny is
+   `POST /api/local/signin/decide {"request", "decision"}` with a proof bound to the request id and the decision
+   (context `agentic-os-signin-decide-v1`). The page then collects its session as in 6.
+8. **A page without a transaction** (the plain address typed or pasted, a bookmark, a new tab, a page opened after the
+   transaction expired) shows the sign-in panel with "Ask the app window to sign this page in". The button sends a claim without
+   `tx`, which always waits for the person (7). This replaces the earlier "one-time sign-in link": the launcher window shows the
+   app's plain address (no secret) to open by hand, and Copy copies only that address.
+9. **Stop** ends the sidecar process, and with it every transaction, request and session: they live in its memory only.
 
-The default flavour opens a linked app or suite service (the Apps view's Open) the same way: a redirect page written as above
-(`write_link_redirect`), whose address must be the launcher's own canonical form of a stored address (`link_url_ok`: http(s)
-under the linked-apps transport rule, no user name, password, query or fragment, only `[A-Za-z0-9-._~:/%[]]`). That page carries
-no code; the opener's argv still holds only the file path.
+The peer check (`agentic_os/local_peer.py`) answers `True` (the peer socket belongs to this account), `False` (another account)
+or `None` (could not tell). Only `True` approves anything; it never raises, and every failure is `None`:
 
-### 4.3.1 The Mac App Store flavour: LaunchServices instead of the redirect file (SR-01 revision)
-
-The Mac App Store build of the launcher (cargo feature `mas`, `deploy/launcher/src-tauri/src/opener.rs` `launch_services`,
-`main.rs::open_ui`; `docs/release/MAC_APP_STORE.md` section 11) runs inside the App Sandbox. There the redirect file of 4.3
-would be written into the app's own container (`~/Library/Containers/<bundle id>/Data/Library/Caches/...`). The browser is
-another app: if it is sandboxed it cannot read that file, and macOS "App Data" protection may block the read or ask the user.
-So this flavour writes no file and starts no process:
-
-1. the handshake and the fresh code are unchanged (4.2, 4.4, 4.7);
-2. the URL `http://127.0.0.1:<port><base_path>/#lc=<code>` is refused unless it passes the same check as the redirect page
-   (`launch_url_ok`: it starts with `http://127.0.0.1:` and contains only `[A-Za-z0-9:/._-#=~]`);
-3. the URL goes to LaunchServices (`NSWorkspace openURL:`, called on the main thread). LaunchServices resolves the user's
-   default handler for `http` and delivers the URL to it as an Apple Event. If the browser is not running, LaunchServices
-   starts it and then delivers the event. The launcher spawns no `open` process.
-
-The default flavour keeps 4.3 on macOS (Developer ID DMG) and Windows; Linux uses 4.3.2.
-
-Security analysis of the revision (a design change to SR-01, for re-review):
-
-| Property | Redirect file (4.3, default flavour) | LaunchServices (mas flavour) |
+| System | How | When it cannot tell |
 |---|---|---|
-| The code reaches a server or a log | No. It is in the fragment, which a browser never sends in a request or a `Referer`. | Same: the same URL with the same fragment reaches the browser. |
-| The code in a process argument list | No. The opener's argv holds a file path only. | No process is spawned. The URL reaches the browser as an Apple Event, not as a launch argument, including when LaunchServices has to start the browser (expected behaviour; the ignored test `launch_services_open_puts_the_code_in_no_argv_and_the_browser_does_not_send_it` polls every argv while it happens; not yet run, section 8). This matters on macOS: an unprivileged user can read the arguments of other users' processes with `ps` (checked on macOS 27.2). |
-| The code on disk | Yes, for at most 60 s: a 0600 file in a 0700 directory of the user. | No. |
-| Another OS user on the same Mac | Cannot read the 0600 file; sees only a path in argv. | Sees nothing: no file, no argv. |
-| Another app of the same user | Can read the file for 60 s (same-user malware is out of scope, section 2). | Can neither read nor intercept the Apple Event addressed to the browser. It could make itself the default `http` handler, but macOS asks the user to confirm a change of default browser; same-user malware stays out of scope. |
-| A "browser picker" set as default `http` handler | Receives the file path. | Receives the URL. If it relaunches a browser with the URL on a command line, the code is in that child's argv while it runs. This is the user's configuration and outside the launcher's control. The code still works once and dies after 60 s. |
-| Browser history, session restore, synced history | The landing URL with the fragment can stay in history (section 7.7); the `file:` redirect page also appears. | The same landing URL can stay in history; no `file:` entry. Synced history (for example Safari through iCloud) can copy the URL to another device. There it points at that device's loopback, and the code is dead: it works once and expires after 60 s. |
-| Browser extensions | Can read the URL before the page script removes the fragment (section 7.7). | Same. |
-| System logs | The opener's argv may be recorded by process accounting or EDR tools. | LaunchServices may log the open request. Dynamic strings in the unified log are `<private>` unless private logging is enabled by an administrator. Not checked. |
-| Lifetime and use | Single use, 60 s, at most 8 outstanding codes, a new code per click. | Unchanged. |
+| Linux (deb, AppImage) | `/proc/net/tcp` and `tcp6`: the socket whose local end is the browser's address and port and whose remote end is the sidecar's; its `uid` column. | The strict snap: AppArmor denies `/proc/<pid>/net/tcp` (and seccomp denies the `sock_diag` netlink socket) unless `network-observe` is connected, which this snap does not plug. Measured on Ubuntu 24.04 with snap revision x2: `Permission denied`. So **in the snap every sign-in is approved by the person** in the launcher window. |
+| macOS (Developer ID) | libproc: the processes of this account (`proc_listpids(PROC_UID_ONLY)`) and their TCP sockets (`proc_pidfdinfo(PROC_PIDFDSOCKETINFO)`), matched on both addresses and ports. Another account's processes are not listed, so a match is proof. | A sandboxed build (Mac App Store) cannot inspect other processes: the person approves. |
+| Windows | `GetExtendedTcpTable(TCP_TABLE_OWNER_PID_CONNECTIONS)` gives the owning process of the browser's socket; its token's user SID is compared with the sidecar's (`EqualSid`). | A process that cannot be opened with `PROCESS_QUERY_LIMITED_INFORMATION`: the person approves. |
 
-Net effect: the revision removes the file and the argv hand-off, which were the two weak points of 4.3 on a shared machine. It
-adds no new place where a live code is exposed. The residuals that remain are the ones that 4.3 and section 7.7 already accept:
-same-user malware, extensions, and a dead code in history. They also include one that depends on the user's configuration: a
-third-party default-browser picker that relaunches with a command line.
-
-### 4.3.2 Linux (deb, AppImage, snap): the loopback URL itself (SNAP-B1, SR-01 revision)
-
-The redirect file of 4.3 does not work on Linux. Ubuntu's default browser is the Firefox snap. Its confinement lets it read
-neither a hidden folder of the home directory (`~/.cache/...`, where the deb and the AppImage wrote the file) nor another snap's
-directory (`~/snap/railsapps/common/.cache/...`, where the snap wrote it). It showed "Access to the file was denied" (AppArmor
-`DENIED`), and the snap's staged `xdg-open` aborted with no desktop portal. Either way the window said "opened in your browser".
-So on Linux the launcher (`opener.rs` `url_opener_command`, `main.rs::open_address`):
-
-1. performs the verified handshake and mints a fresh code (4.2, 4.4, 4.7), unchanged;
-2. accepts only a URL that passes `launch_url_ok` (or, for a linked app, `link_url_ok`): `http://127.0.0.1:<port><base_path>/#lc=<code>`,
-   inert characters only, so the one argument cannot be read as an option;
-3. hands it to the desktop: inside the snap with `/usr/bin/snapctl user-open <url>` (snapd's user session agent opens it with
-   the host's default browser; no desktop portal and no file access needed; the snap no longer stages `xdg-utils`, whose
-   `xdg-open` shadowed the base's `exec snapctl user-open`), elsewhere with `xdg-open <url>`;
-4. discards the opener's output and errors (`/dev/null`): `xdg-open` and `gio` repeat the address in their error messages, and
-   the launcher's own output can be a log (the user journal for a desktop launch);
-5. waits up to 5 s for the opener's exit status (every platform, 4.3 included). The window says "opened in your browser" only
-   when the opener reported success. If it failed, or gave no answer, the window says so and shows a one-time sign-in link
-   (another fresh code, the same URL form) to paste into a browser. After any start the window also offers "Get a one-time
-   sign-in link" (`open_ui` with `linkOnly`: mints a code, opens nothing), because a browser can fail to show a page the opener
-   handed over. The link is taken off the screen when it expires (60 s) and when the service is stopped.
-
-| Property | Linux, loopback URL |
+| Threat | What it gets |
 |---|---|
-| The code reaches a server or a log | No. It is in the fragment, which a browser never sends; the opener's output is discarded; the launcher writes no log. |
-| The code in a process argument list | Yes, briefly: in `snapctl` / `xdg-open` / `gio` until they exit, and in the browser's argv when the browser was not running. Another OS user who reads `/proc/<pid>/cmdline` in that moment and uses the code BEFORE the browser does gets one session; the person's own browser then shows the sign-in page and the window offers a new link. The code works once and only for 60 s, so the argv copy is dead once the browser has used it. Accepted by the owner for Linux (release 0.1.12 qualification); hardening option: `hidepid=2` on `/proc`, or a same-user check of the loopback peer (not done). |
-| The code on disk | No file is written by the launcher. The browser's own command line can be recorded by the system: observed on Ubuntu 24.04, the system bus logs it when Firefox activates a system service, and journald attaches it (`_CMDLINE`) to any line the browser logs. Those copies are of a code that was used at once (a replay answered 401); the user journal is readable by the user, the system journal by administrators. |
-| Browser history, session restore | As 4.3.1: the landing URL can stay in history, but the page removes the fragment at once (`history.replaceState`) and the code is dead after one use or 60 s. |
-| Another app of the same user | Can see the D-Bus call or the argv: same-user malware stays out of scope (section 2). |
-| Lifetime and use | Unchanged: single use, 60 s, at most 8 outstanding codes, a new code per click (and one more for a shown link). |
+| Another OS account (including a member of `adm` / `systemd-journal` reading the id from a log) | Its connection is not this account's, so its request waits for the person and shows a code the person's own page does not show. If it arrives first, the transaction is contested: the person's own page also waits, and the window says two pages used the link. Never a session without the person's approval. |
+| The id replayed later, from a log or history, even by this account | The transaction was used (or expired, or was revoked): the request waits for the person. |
+| A request without the verifier, or with a wrong one | Nothing; a wrong verifier burns the request. The verifier never leaves the page except in the one redeem request, over loopback, in a POST body. |
+| A web page on another origin | Refused before any of this: Origin, `Sec-Fetch-Site`, JSON-only bodies, no CORS (section 3). |
+| Delayed browser start | Fine while the transaction lives (60 s). Later, the page's request waits for the person (8). |
+| Failed browser launch | The transaction is revoked at once (2). |
+| Too many waiting requests (any local process can make them) | At most 8 wait at a time (120 s each); a further one is refused (429), except a request that is the first for a live transaction, which pushes out the oldest waiting one, so a flood cannot keep the page the app just opened out. The person can Deny each one. |
+| Same-user malware | Out of scope (section 2): it can read the launcher's memory and the browser's storage, and its connections are this account's. |
+
+Residuals: the transaction id is in logs and history by design (not a credential). A process of the same account that sees
+the id in time can claim it first; it is then the only request and its connection is this account's, so it is approved: that is
+the same-user boundary of section 2. Nothing else is accepted.
+
+### 4.3.1 How the URL reaches the browser, per platform
+
+* **Linux (deb, AppImage, snap; SNAP-B1).** The browser is given the URL itself: inside the snap with
+  `/usr/bin/snapctl user-open <url>` (snapd's user session agent opens it with the host's default browser; no portal and no file
+  access needed; the snap no longer stages `xdg-utils`, whose `xdg-open` shadowed the base's `exec snapctl user-open`), elsewhere
+  `xdg-open <url>`. A redirect file cannot work there: the Firefox snap's confinement does not let it read a hidden folder of the
+  home directory or another snap's directory. "Inside the snap" means this app's snap: `$SNAP_NAME` is `railsapps` or the
+  executable is under `$SNAP` (a program started from another snap's terminal, VS Code's for one, inherits that snap's `$SNAP`).
+* **macOS (Developer ID) and Windows.** The OS opener gets only the path of a private redirect page `open-<128 random bits>.html`
+  in `<app_cache_dir()>/launch/` (a real, owner-checked 0700 directory; the file is created exclusively with mode 0600, holds
+  `location.replace("<URL>")`, a `no-referrer` policy and a CSP; deleted after 60 s, swept after 120 s, and on exit; deleted at
+  once if the opener fails). With a non-secret id this is no longer a credential control; it is kept because it is the tested
+  path on those systems.
+* **Mac App Store flavour.** No file and no process: the URL goes to LaunchServices (`NSWorkspace openURL:` on the main thread).
+* Every URL is refused unless it is exactly what `capability::launch_url` builds (`launch_url_ok`: `http://127.0.0.1:`, a port, a
+  checked base path, `/#tx=` and 16-64 base64url characters), so it cannot be read as an option and is inert in HTML and
+  JavaScript. A linked app's address is opened the same way but must pass `link_url_ok`; each kind of open accepts only its
+  own shape.
+* The opener's input, output and errors go to `/dev/null` (they repeat the address), and its exit status is waited for up to
+  5 s. The window says "opened in your browser" only when the opener reported success; otherwise it says what happened and
+  shows the app's plain address, with the sign-in requests below it.
 
 `legacy_service_warning` (launcher command, shown in the launcher window): after a start, the launcher makes a
 best-effort probe of the OLD fixed port 8787 with one unauthenticated `GET /api/projects`, bounded to 300 ms. A
@@ -242,7 +240,10 @@ there; the launcher then shows a warning text and nothing else: it never adopts,
 process. Nothing listening, 401/403/404, a slow peer or a non-JSON body gives no warning. The new sidecar uses an
 OS-chosen port and cannot collide with it.
 
-### 4.4 Minting another launch code (re-open a window, expired code)
+### 4.4 Minting a launch code (tools and tests; the launcher no longer does)
+
+The launcher signs browsers in with transactions (4.3) and never mints a launch code. The mint endpoint stays for tools that
+hold the secret (the acceptance harnesses) and is authenticated the same way as the sign-in operations.
 
 ```
 POST /api/local/handshake  {"client_nonce": ...}      -> server_nonce          (as 4.2)
@@ -260,6 +261,15 @@ Pinned test vectors (key = bytes `00 01 ... 1f`, port 8787):
 `HMAC("agentic-os-mint-v1\n8787\nBBBBBBBBBBBBBBBBBBBBBB") = JYxsI49qlI_AzpnZPgZwDLjyQLNRgueAarKpIxB19VQ`
 (both base64url, no padding; asserted in `test_proof_test_vector_for_the_rust_side`).
 
+The sign-in operations of 4.3 use the same construction, one context per operation and the operation's target on extra lines:
+`HMAC(context + "\n" + port + "\n" + server_nonce [+ "\n" + tx] [+ "\n" + request + "\n" + decision])`. Pinned vectors (same key,
+port 8787, `server_nonce` = 22 × `C`):
+`agentic-os-signin-v1` = `Dt_l4nkRFVv6jMT6NQt6w104CsJnNWxWOdExn7QmIdY`,
+`agentic-os-signin-list-v1` = `xQgotXBO4LBIiRX_hsLEqYExIDL12raEXVNhKFzTTTE`,
+`agentic-os-signin-revoke-v1` with tx = 22 × `T`: `8isUNorzXT13NKOiIkcpzgt2zCMwBlDAgBtohe4OPGs`,
+`agentic-os-signin-decide-v1` with request = 32 × `R` and `approve`: `jjCuujUJRi3Kz7NPBw5XrOpYMDlzyEjPc3qxoGkEpUE`
+(asserted in `tests/test_local_signin.py` and `capability.rs::pinned_signin_vectors`).
+
 ### 4.5 Session endpoints (used by the UI script; the launcher normally does not call them)
 
 | Request | Result |
@@ -267,6 +277,8 @@ Pinned test vectors (key = bytes `00 01 ... 1f`, port 8787):
 | `POST /api/local/session`, `Content-Type: application/json`, `{"code": "<launch code>"}` | 200 `{"v":1,"session_token":"...","session_header":"X-Agentic-Session","csrf_token":"...","csrf_header":"X-Agentic-CSRF","expires_in":86400}`. No `Set-Cookie`. |
 | `GET /api/local/session` (header `X-Agentic-Session`) | 200 `{"v":1,"csrf_token":"...","expires_in":N}` (so a reload of the same tab recovers the CSRF token). Without a valid session header: 401, nothing is handed out. |
 | `DELETE /api/local/session` (session header + CSRF header) | 200, session dropped |
+| `POST /api/local/claim`, `{"tx": "<id or empty>", "challenge": "<base64url SHA-256 of the page's verifier, 43 chars>"}` | 200 `{"v":1,"claim":"<32 chars>","state":"approved"\|"pending","code":"ABC-DEF","expires_in":120}`; 429 `too_many_requests` when the challenge is malformed or 8 requests already wait (4.3). |
+| `POST /api/local/claim/redeem`, `{"claim": "...", "verifier": "<43-128 base64url chars>"}` | 200 with the same body as the launch-code exchange above; 202 `{"v":1,"state":"pending"}`; 401 `sign_in_denied` (the person denied it) or `sign_in_invalid` (unknown, expired, already collected, or a wrong verifier, which also burns the request). |
 
 The session is a header credential, not a cookie. The server never sets a cookie and never reads one.
 `session_token` is 32 random bytes (base64url) held server-side only as a SHA-256 digest; it is bound to the
@@ -276,11 +288,12 @@ different or missing `Host`, a missing header or more than one `X-Agentic-Sessio
 state-changing request (any method other than `GET`/`HEAD`) also carries `X-Agentic-CSRF: <csrf_token>`
 (kept as defence in depth: both are non-simple headers a cross-site page cannot send without a preflight,
 which is refused). The UI script keeps the token in `sessionStorage` and adds both headers to all
-same-origin `/api/` fetches. At most 16 sessions and 8 outstanding launch codes exist at a time (oldest
-evicted). Consequences, all by design: a browser address-bar navigation to `/docs` or `/openapi.json`
-cannot carry the header and gets 401 (use a client that sets it); a reload of the same tab keeps the
-session; a new tab, a bookmarked URL or a restored session needs a fresh launch code from the launcher;
-a hand-started `serve` user opens the stderr URL again (restart `serve` if its 300 s code has expired).
+same-origin `/api/` fetches. At most 16 sessions, 8 outstanding launch codes, 8 live sign-in transactions and 8 waiting
+sign-in requests exist at a time (oldest evicted, except as 4.3 says for waiting requests). Consequences, all by design: a
+browser address-bar navigation to `/docs` or `/openapi.json` cannot carry the header and gets 401 (use a client that sets it); a
+reload of the same tab keeps the session; a new tab, a bookmarked URL or a restored session signs in by asking the launcher
+window (4.3, step 8) or by pressing **Start & open** again; a hand-started `serve` user opens the stderr URL again (restart
+`serve` if its 300 s code has expired).
 
 ### 4.6 Error codes
 
@@ -292,13 +305,15 @@ All errors are `{"error":{"code":"...","message":"..."}}` with `Cache-Control: n
 | 400 | `bad_request` | malformed or oversized (over 4 KiB) JSON, or a bad nonce |
 | 401 | `auth_required` | no valid session (also for unknown paths) |
 | 401 | `invalid_launch_code` | wrong, expired, or already used code (not distinguished) |
-| 401 | `invalid_proof` | unknown or expired challenge, or wrong launcher proof |
+| 401 | `invalid_proof` | unknown or expired challenge, or wrong launcher proof (mint and sign-in operations) |
+| 401 | `sign_in_denied` / `sign_in_invalid` | redeem: the person denied the request / unknown, expired or collected request, or wrong verifier |
 | 403 | `origin_not_allowed` | `Origin` present and not exactly `http://<Host>` (includes `null`) |
 | 403 | `fetch_site_not_allowed` | `Sec-Fetch-Site` is `cross-site` or `same-site`, or `none` on a non-`GET`/`HEAD` |
 | 403 | `cors_not_supported` | a CORS preflight |
 | 403 | `csrf_invalid` | state-changing request without the right `X-Agentic-CSRF` |
 | 405 | `method_not_allowed` | wrong method on a `/api/local/*` path |
 | 415 | `unsupported_media_type` | `/api/local/*` POST without `Content-Type: application/json` (a cross-site form cannot send it) |
+| 429 | `too_many_requests` | `POST /api/local/claim`: malformed challenge, or 8 sign-in requests already wait |
 | 429 | `rate_limited` | the failure budget of that endpoint is spent (10 failures in 60 s) and the attempt did not present a correct credential; `Retry-After` seconds. See 4.7. |
 
 Failures counted for the limit are only those that pass the Host/Origin/fetch-site checks, so a web page
@@ -306,17 +321,17 @@ cannot lock the user out by spamming the endpoint cross-origin.
 
 ### 4.7 Rate limits and what a launcher does on 429
 
-Exactly two endpoints are rate limited, each with its own budget of 10 FAILED attempts per rolling 60 s
-(global: loopback has one client address):
+Two failure budgets of 10 FAILED attempts per rolling 60 s each (global: loopback has one client address):
 
 | Endpoint | Counts as a failure | When the budget is spent |
 |---|---|---|
 | `POST /api/local/session` (the UI script's exchange) | wrong/expired/used code, malformed body | a request with a correct, unexpired, unused code is still served; a failing one gets 429 (and is not counted again) until the window passes |
-| `POST /api/local/launch-code` (the launcher's mint) | wrong proof, unknown/expired challenge, malformed body | a request whose proof is **correct** is still served; a failing one gets 429 (and is not counted again) |
+| `POST /api/local/claim/redeem` (shares the exchange's budget) | unknown request or wrong verifier | pending, approved and denied answers are never throttled; a failing one gets 429 |
+| `POST /api/local/launch-code` (the launcher's mint) and the four sign-in operations (share one budget) | wrong proof, unknown/expired challenge, a decision other than `approve`/`deny`, malformed body | a request whose proof is **correct** is still served; a failing one gets 429 (and is not counted again) |
 
 `POST /api/local/handshake` is not rate limited (it has no secret to guess; its state is capped at 16
 live challenges of 30 s, oldest evicted). The budgets are independent: noise on the exchange endpoint
-cannot block the launcher. Successful requests never count. A launcher's own attempts count only when
+cannot block the launcher. `POST /api/local/claim` has no failure budget; its state is capped instead (4.3). Successful requests never count. A launcher's own attempts count only when
 they fail, so a launcher that follows 4.2 to 4.4 (fresh handshake immediately before each mint, proof
 computed correctly) never trips the limit by itself. It can only see a 429 or a `401 invalid_proof` on the
 mint when its challenge expired or was evicted (more than 30 s between handshake and mint, or another
@@ -326,11 +341,12 @@ What the launcher does:
 
 1. Trust comes only from verifying the HMAC in the handshake (4.2); a 429 is never evidence of an attack
    and never evidence of trust. Do not treat a 429 as "untrusted sidecar" and do not kill the sidecar for it.
-2. On `429` or `401 invalid_proof` from `/api/local/launch-code` after a verified handshake: wait
+2. On `429` or `401 invalid_proof` from `/api/local/signin` (or the mint) after a verified handshake: wait
    `min(Retry-After, 5)` seconds (or 0.25 s, 0.5 s, 1 s on a plain 401), then repeat the whole
    handshake (new `client_nonce`, verify the proof again) and mint. At most 3 attempts per user action.
 3. If all attempts fail, report "the local service is busy" and do not open the browser; do not fall back
-   to the first launch code, a URL without a code, or any unauthenticated path.
+   to a URL without a transaction or any unauthenticated path. (The window still lists waiting requests, so a page opened by
+   hand can be approved.)
 4. A handshake whose proof does not verify is different: that is the stale/foreign-process case (4.2) and
    is final for that process.
 5. 429 on `/api/local/session` concerns the browser, not the launcher, and cannot lock the user out: a
@@ -373,8 +389,9 @@ The vendored bundle (`agentic_os/projects_ui/`) is **not modified**. The bundle 
 sites (a GET helper and a POST helper, both same-origin, no auth header, no `window.open`, no
 `localStorage`). `index.html` is served by a route that injects one tag,
 `<script src="/local-capability-shim.js"></script>`, as the first child of `<head>` (a plain script, so
-it runs before the deferred module bundle). The shim (`agentic_os/local_capability_shim.js`, about 100
-lines, no eval, no inline script) exchanges `#lc=` and wraps `window.fetch` for same-origin `/api/`
+it runs before the deferred module bundle). The shim (`agentic_os/local_capability_shim.js`, no eval, no
+inline script) signs the page in through a transaction (`#tx=`, 4.3) or, for `serve` and containers, exchanges `#lc=`, and wraps
+`window.fetch` for same-origin `/api/`
 requests (waits for the exchange, keeps the session token in `sessionStorage`, adds `X-Agentic-Session` and `X-Agentic-CSRF`, sends no cookies). Because the
 injection happens at serve time, `scripts/build_projects_ui.sh` and `$PROJECTS_UI_DIR` need no change.
 
@@ -422,22 +439,31 @@ Folder registration on the desktop uses an authority of the sidecar's own that t
    500. So it is an existence and size-profile oracle and an I/O and CPU lever, not a content leak today;
    the risk grows if a real indexer or connector is enabled. Upstream's later KC-03 added an
    allow-listed-roots rule (`PROJECTS_SOURCE_ROOTS`); it is NOT part of R0-prime and no such mechanism
-   exists here. A session is obtainable only by the paths in this document (launcher, launch code), not
-   by a web page.
+   exists here. A session is obtainable only by the paths in this document (a sign-in request approved by its connection or
+   by the person in the launcher window, a launch code), not by a web page.
 5. **The hosted-OAuth callback cannot work through the gate.** `GET /api/apps/connect/callback` is
    reached by a cross-site redirect from the provider and cannot carry the session header, and
    `Sec-Fetch-Site` is `cross-site`, so it answers 401/403. Not exercised in R0-prime (no hosted OAuth
    app is configured in the sample project).
 6. **The agent gateway needs a session too.** An external agent client cannot use the gateway
    (`AGENT_GATEWAY_TOKEN`) on a gated sidecar without a session; the gateway bearer alone is not enough.
-7. **Launch codes.** In the URL fragment the code is visible to the page that loads and to a browser
-   extension before the script removes it (a few ms), and the used (dead) URL may remain in browser
-   history or session-restore. It is single use and expires; the script removes it from the address bar
-   immediately. The launcher's own hand-off of the code to the browser is the weak point on a shared
-   machine: see the Another-OS-user row in section 2 and the redirect file in 4.3.
+7. **Sign-in transactions (launcher) and launch codes (`serve`, containers).** The launcher's URL carries only a transaction id
+   (4.3), which may be in the opener's command line, the system log (for example the D-Bus activation line and journald's
+   `_CMDLINE` field on Ubuntu) and browser history; it is not a credential. Approval without asking rests on the peer check:
+   (a) where the check cannot answer (the strict snap; a sandboxed Mac App Store build) every sign-in needs the person's
+   approval in the launcher window, which is a usability cost, not a gap; (b) a process of the same account that reads the id
+   in time can claim it first and be approved, which is the same-user boundary of item 1; (c) the person must compare the
+   display code with the one their own page shows: approving a code without looking approves whoever asked, which is why the
+   window says whether a request came from another account, could not be confirmed, or shares its link with another request.
+   Launch codes (`#lc=`, 43 characters, single use) remain only where no launcher holds the secret: `serve` prints one on
+   stderr (item 10) and tools mint them (4.4). A launch code IS a credential for 300 s (or 60 s) and until used: that path is
+   unchanged by the transaction design and is outside the owner's 0.1.12 rule for the desktop apps.
 8. **Availability, not secrecy.** A local process cannot lock the user out of signing in (a correct code
-   is served while the failure budget is spent, 4.7) and cannot block the launcher's mint (4.7), but it
-   can flood `/handshake` to evict a live challenge, which the launcher handles by retrying (4.7). A
+   is served while the failure budget is spent, 4.7) and cannot block the launcher's mint or sign-in operations (4.7), but it
+   can flood `/handshake` to evict a live challenge, which the launcher handles by retrying (4.7). It can also keep 8 sign-in
+   requests waiting (any local process can make one): a page the launcher just opened still gets in (it pushes the oldest
+   out), a page without a transaction is refused until one expires (120 s) or the person denies them, and the person sees
+   every request listed. A
    client that stalls mid-request is cut off: a request body that stops for 10 s is aborted, `serve` waits
    at most 2 s for in-flight requests on shutdown (`timeout_graceful_shutdown`, so the launcher's 3 s grace
    is enough and the PyInstaller bootloader is not left to a SIGKILL), idle or half-sent connections are
@@ -486,19 +512,17 @@ Decision 5 (2026-11-04): R0-prime keeps this design (session token in the UI tab
 documents its limits instead of weakening it. Each limit below is a consequence of the design, not a defect that a later patch fixes. For every one: what the user
 sees, why, and the sanctioned way around it. A plain-language version for users is `docs/RUNNING_AGENTIC_APPS_LOCAL.md`.
 
-What the user sees in every "no session" case: the page frame of the Projects UI may load (the static UI files are public), then the shim (`local_capability_shim.js`) replaces the dead shell with ONE sign-in panel (no rail, badges, "Loading..." or strip over a header; the shell root is hidden and inert, the panel is a `<main>` whose `<h1>` "Sign in from the Agentic Apps R0-prime window" takes focus). A `role="alert"` region says: "Not signed in to the local Agentic Apps service: this page has no session. Go back to the Agentic Apps R0-prime window and press "Start & open" to
-get a fresh link. A link works once, and a bookmark, a restored tab or a second tab cannot sign in on its own." The sentence for people who started the server themselves ("If you started the server yourself (the serve command or a
-container), open the one-time URL it printed in its output.") sits in a closed `<details>`, and a link "About and licences" points to the relative path `./about/`. No data is shown. A client that calls the API directly gets `401 auth_required`. The way back in is always the
-same: get a fresh launch code from whatever started the server (the launcher's **Start & open** button, or the one-time URL of a hand-started `serve`).
+What the user sees in every "no session" case: the page frame of the Projects UI may load (the static UI files are public), then the shim (`local_capability_shim.js`) replaces the dead shell with ONE sign-in panel (no rail, badges, "Loading..." or strip over a header; the shell root is hidden and inert, the panel is a `<main>` whose `<h1>` "Sign in from the Agentic Apps R0-prime window" takes focus). A `role="alert"` region says: "Not signed in to the local Agentic Apps service: this page has no session. Ask the Agentic Apps R0-prime window to sign it in with the button below, or go back to that window and press "Start & open"." Below it, a button "Ask the app window to sign this page in" sends a sign-in request without a transaction (4.3, step 8) and a `role="status"` line shows the request's display code ("Approve ABC-DEF in the app window") until the person decides. The sentence for people who started the server themselves ("If you started the server yourself (the serve command or a
+container), open the one-time URL it printed in its output.") sits in a closed `<details>`, and a link "About and licences" points to the relative path `./about/`. No data is shown. A client that calls the API directly gets `401 auth_required`. The way back in: ask the launcher window (the button, then Approve in the window), press **Start & open** again, or, for a hand-started `serve`, open its one-time URL.
 
-What the user sees when a signed-in tab loses the service (UIA-02): the vendored bundle has no error state and keeps "Loading..." on screen when the sidecar has stopped or a request fails. The shim therefore shows ONE `role="alert"` strip at the bottom of the window ("The local Agentic Apps service is not responding ... press "Start & open" to start it again and get a fresh link; this page cannot reconnect on its own", or "... returned an error (HTTP 5xx) ..."). It is non-blocking (focus is not moved, the shell is not hidden or inert, no controls, no new request: the shim still has exactly four `origFetch(` call sites), it is removed when a later same-origin `/api/` request is answered below HTTP 500, it is not shown while the sign-in panel owns the page, and failures of other origins or aborted requests never raise it. Tests: `tests/test_local_capability.py` (node VM) and `tests/test_ui_service_notice_browser.py` (real Chromium, opt-in).
+What the user sees when a signed-in tab loses the service (UIA-02): the vendored bundle has no error state and keeps "Loading..." on screen when the sidecar has stopped or a request fails. The shim therefore shows ONE `role="alert"` strip at the bottom of the window ("The local Agentic Apps service is not responding ... press "Start & open" to start it again and get a fresh link; this page cannot reconnect on its own", or "... returned an error (HTTP 5xx) ..."). It is non-blocking (focus is not moved, the shell is not hidden or inert, no controls, no new request: the shim has exactly five `origFetch(` call sites, the fifth being the sign-in requests of 4.3), it is removed when a later same-origin `/api/` request is answered below HTTP 500, it is not shown while the sign-in panel owns the page, and failures of other origins or aborted requests never raise it. Tests: `tests/test_local_capability.py` (node VM) and `tests/test_ui_service_notice_browser.py` (real Chromium, opt-in).
 
 | # | Limitation | What it looks like to a user | Why (design) | Sanctioned way around it |
 |---|---|---|---|---|
-| L1 | **Bookmarks.** A bookmark of `http://127.0.0.1:<port>/` (or of the one-time URL) does not sign in. | Click the bookmark: the sign-in panel appears, or "connection refused" / a different local app if the launcher has since started on another port (launcher mode uses an OS-chosen port each start). A bookmarked one-time URL (`#lc=`) is dead: the code is single use and lives 60 s (launcher) or 300 s (`serve`). | The credential is never in the URL path and never persistent: a bookmark can only hold the address, and the code is single use. | Do not bookmark. Press **Start & open** in the launcher each time (it also opens the right port). |
+| L1 | **Bookmarks.** A bookmark of `http://127.0.0.1:<port>/` (or of the one-time URL) does not sign in. | Click the bookmark: the sign-in panel appears, or "connection refused" / a different local app if the launcher has since started on another port (launcher mode uses an OS-chosen port each start). A bookmarked launcher URL (`#tx=`) only reaches the person: its transaction was used or has expired, so the page's request waits for approval in the launcher window. A bookmarked `serve` URL (`#lc=`) is dead: the code is single use and lives 300 s. | No credential is ever in a URL the launcher opens, and none is persistent. | Press **Start & open** in the launcher (it also opens the right port), or press "Ask the app window to sign this page in" and approve its code in the window. |
 | L2 | **Restored tabs.** A tab restored by the browser after a restart or "reopen closed tab". | Same sign-in panel, or a dead port. | `sessionStorage` belongs to one tab; whether a browser restores it for a restored tab differs by browser (UNVERIFIED here), and the server forgets every session when the sidecar stops, so a restored tab of an earlier run always fails. The session also ends after 24 hours at most. | Close the restored tab; press **Start & open**. |
-| L3 | **Direct loopback URLs typed by hand.** `http://127.0.0.1:<port>/` or `http://localhost:<port>/` typed, pasted from the launcher's status line ("Running at ...") or followed from another program. | The sign-in panel; every API call is 401. `localhost` and `127.0.0.1` are different origins with different `sessionStorage`; only the one the launcher opened has a session. | A session is established only from a launch code in a fragment; a bare URL carries nothing. | Open the app from **Start & open** (it opens `127.0.0.1` with a fresh code). The plain URL in the launcher window is informational. |
-| L4 | **Multiple tabs.** A second tab or window opened by hand. | The second tab shows the sign-in panel while the first keeps working. Reload of the same tab keeps its session. | One session per tab; there is no shared credential. | Press **Start & open** again: each press mints a new code and opens a new tab with its own session. At most 16 sessions and 8 unused codes exist at once; the oldest session is evicted (that tab then shows the sign-in panel). |
+| L3 | **Direct loopback URLs typed by hand.** `http://127.0.0.1:<port>/` or `http://localhost:<port>/` typed, pasted from the launcher's status line ("Running at ...") or followed from another program. | The sign-in panel; every API call is 401. `localhost` and `127.0.0.1` are different origins with different `sessionStorage`; only the one the launcher opened has a session. | A bare URL carries nothing; a session needs a sign-in request approved by its connection (only for the page the launcher opened) or by the person. | Press "Ask the app window to sign this page in" and approve the code in the launcher window, or use **Start & open**. The launcher window shows the plain `127.0.0.1` address for this (Copy copies only that address). |
+| L4 | **Multiple tabs.** A second tab or window opened by hand. | The second tab shows the sign-in panel while the first keeps working. Reload of the same tab keeps its session. | One session per tab; there is no shared credential. | Press **Start & open** again (each press opens a new tab with its own transaction), or ask the app window from the second tab. At most 16 sessions exist at once; the oldest session is evicted (that tab then shows the sign-in panel). |
 | L5 | **The standalone `serve` stderr URL.** Running `redevops-sidecar serve` (or `agentic-os-projects`) without the launcher. | The one-time URL `http://127.0.0.1:<port>/#lc=<code>` is printed once on stderr. Redirecting or discarding stderr hides it. After 300 s or one use it is dead; typing `http://127.0.0.1:8787/` shows the sign-in panel. Standalone mode binds the fixed default port 8787 unless `PROJECTS_PORT=0`. | No launcher holds a secret, so the only credential is the printed code. | Copy the printed URL into a browser within 300 s; if it expired or was used, stop and start `serve` again. Use `PROJECTS_PORT=0` to avoid a fixed, probe-able port. |
 | L6 | **Docker and hosted deployments.** `Dockerfile.projects` (`agentic-os-projects` on `0.0.0.0`), `PROJECTS_ALLOWED_HOSTS`, `AGENTIC_OS_LOCAL_CAPABILITY=off`. | With the gate on (default): the one-time URL is in the container log (`docker logs`) and carries the in-container port; a mapping such as `-p 9000:8787` or a host name gives `400 invalid_host` until the exact `Host` value is listed; after 300 s the only way in is to restart the container; traffic is plain HTTP. With `AGENTIC_OS_LOCAL_CAPABILITY=off` there is no gate at all (no session, no Host check): fine only behind the deployment's own authentication, never on a desktop (section 7 item 9); it is refused together with the launcher hand-off. | The gate has no way to learn a public host name or to show a code on a screen the operator cannot see. | Map the same port (`-p 8787:8787`) or set `PROJECTS_ALLOWED_HOSTS` to the exact `Host` values users will type (for example `localhost:9000`); read the URL from `docker logs`. For a real server deployment use `AGENTIC_OS_LOCAL_CAPABILITY=off` only with your own authentication and TLS in front. |
 | L7 | **The OAuth callback does not work through the gate.** `GET /api/apps/connect/callback` (hosted OAuth redirect target). | The provider redirects the browser to the callback: the user sees a plain JSON error page (HTTP 403 `fetch_site_not_allowed`, or 401 `auth_required`), not the "Connected" page. The connection is not made. R0-prime ships no configured hosted OAuth app, so nothing in the sample project depends on it. | The redirect is a cross-site navigation: it cannot carry the session header and its `Sec-Fetch-Site` is `cross-site`, which the gate refuses by design. | Not supported on a gated sidecar. Use connectors that take a token or key entered in the app, or deploy a hosted instance with its own authentication (`off`) for OAuth. |

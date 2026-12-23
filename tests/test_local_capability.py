@@ -771,7 +771,9 @@ const log = [];
 const store = {};
 if (mode === 'reload' || mode === 'neterr' || mode === 'e500') store['agentic_os.session'] = 'STORED-TOKEN';
 const location = { origin: 'http://127.0.0.1:8787', href: 'http://127.0.0.1:8787/',
-  pathname: '/', search: '', hash: mode === 'code' ? '#lc=' + 'A'.repeat(43) : '' };
+  pathname: '/', search: '', hash: mode === 'code' ? '#lc=' + 'A'.repeat(43) : mode.startsWith('tx') ? '#tx=' + 'T'.repeat(22) : '',
+  reload() { log.push(['reload']); } };
+let redeems = 0;
 const history = { replaceState(_a, _b, url) { log.push(['replaceState', url]); location.hash = ''; } };
 class Headers { constructor(h){ this.m = {}; if (h instanceof Headers) Object.assign(this.m, h.m); else if (h) for (const k in h) this.m[k.toLowerCase()] = h[k]; }
   set(k,v){ this.m[k.toLowerCase()] = v; } get(k){ return this.m[k.toLowerCase()]; } }
@@ -779,13 +781,25 @@ const hdrs = (o) => o && o.headers && (o.headers instanceof Headers ? o.headers.
 const fetchImpl = (u, o) => { log.push(['fetch', String(u), (o && o.method) || 'GET', o && o.credentials, hdrs(o) || null, (o && o.body) || null, location.hash]);
   if (mode === 'neterr' && !String(u).endsWith('/api/local/session') && !String(u).includes('/api/sidekick')) return Promise.reject(new TypeError('Failed to fetch'));
   if (mode === 'e500' && String(u).endsWith('/api/projects')) return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) });
+  if (String(u).endsWith('/api/local/claim')) {
+    const state = mode === 'tx' ? 'approved' : 'pending';
+    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ v: 1, claim: 'C'.repeat(32), state, code: 'ABC-DEF', expires_in: 120 }) });
+  }
+  if (String(u).endsWith('/api/local/claim/redeem')) {
+    redeems += 1;
+    const status = mode === 'tx' ? 200 : mode === 'txdenied' ? 401 : (redeems < 3 ? 202 : 200);
+    const body = status === 200 ? { session_token: 'SESSIONTOKEN', csrf_token: 'CSRFTOKEN' } : status === 202 ? { v: 1, state: 'pending' } : { error: { code: 'sign_in_denied' } };
+    return Promise.resolve({ ok: status === 200, status, json: () => Promise.resolve(body) });
+  }
   const ok = String(u).endsWith('/api/local/session') && (mode !== 'none');
   const status = ok ? 200 : (String(u).endsWith('/api/local/session') ? 401 : 200);
   return Promise.resolve({ ok: status === 200, status, json: () => Promise.resolve({ session_token: 'SESSIONTOKEN', csrf_token: 'CSRFTOKEN' }) }); };
 const sessionStorage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = v; }, removeItem: (k) => { delete store[k]; } };
 class El {
-  constructor(tag) { this.tag = tag; this.attrs = {}; this.children = []; this._text = ''; }
+  constructor(tag) { this.tag = tag; this.attrs = {}; this.children = []; this._text = ''; this.listeners = {}; }
   setAttribute(k, v) { this.attrs[k] = String(v); }
+  removeAttribute(k) { delete this.attrs[k]; }
+  addEventListener(t, f) { this.listeners[t] = f; }
   getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
   appendChild(c) { this.children.push(c); return c; }
   set textContent(v) { this._text = String(v); }
@@ -798,10 +812,10 @@ const root = new El('div'); root.attrs.id = 'root';
 const document = { currentScript: { src: 'http://127.0.0.1:8787/local-capability-shim.js' }, activeElement: null,
   body: new El('body'), head: new El('head'), addEventListener() {},
   getElementById(id) { return id === 'root' ? root : null; }, createElement(t) { return new El(t); } };
-const window = { fetch: fetchImpl, location, history, sessionStorage };
-const ctx = { window, document, location, history, URL, Headers, Object, JSON, Promise };
+const window = { fetch: fetchImpl, location, history, sessionStorage, crypto: globalThis.crypto, TextEncoder };
+const ctx = { window, document, location, history, URL, Headers, Object, JSON, Promise, btoa, setTimeout, Date, Uint8Array, String };
 vm.createContext(ctx);
-vm.runInContext(src.replace('window.fetch.bind(window)', 'window.fetch'), ctx);
+vm.runInContext(src.replace('window.fetch.bind(window)', 'window.fetch').replace('var POLL_MS = 1500;', 'var POLL_MS = 5;'), ctx);
 (async () => {
   const snaps = [];
   const call = async (...a) => { try { await ctx.window.fetch(...a); } catch (e) { log.push(['rejected', String(e)]); }
@@ -810,6 +824,7 @@ vm.runInContext(src.replace('window.fetch.bind(window)', 'window.fetch'), ctx);
   await call('/api/projects');
   await call('/api/sidekick', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
   await call('https://example.org/api/x');
+  await new Promise((r) => setTimeout(r, 100));
   const panels = document.body.children;
   console.log(JSON.stringify({ log, store, snaps, banner: panels.length, texts: panels.map((e) => e.textContent), panels,
     root: root.attrs, styles: document.head.children.length, focus: document.activeElement && document.activeElement.tag }));
@@ -921,6 +936,54 @@ def test_shim_signed_in_paths_do_not_show_the_panel(tmp_path):
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_shim_signs_in_through_a_transaction_with_a_verifier_that_never_leaves_memory_until_redeemed(tmp_path):
+    """docs/LOCAL_API_SECURITY.md 4.3: #tx= is removed first, the claim carries the id and the SHA-256 of a fresh verifier (never the
+    verifier), the redemption carries the verifier, and nothing secret is ever put in a URL or in storage except the session."""
+    import base64
+    import hashlib
+    r = _run_shim(tmp_path, "tx")
+    log = r["log"]
+    assert log[0] == ["replaceState", "/"]
+    claim, redeem = log[1], log[2]
+    assert claim[1].endswith("/api/local/claim") and claim[2] == "POST" and claim[3] == "omit" and claim[6] == ""
+    cb = json.loads(claim[5])
+    assert set(cb) == {"tx", "challenge"} and cb["tx"] == "T" * 22 and len(cb["challenge"]) == 43
+    assert redeem[1].endswith("/api/local/claim/redeem")
+    rb = json.loads(redeem[5])
+    assert rb["claim"] == "C" * 32 and len(rb["verifier"]) == 43
+    want = base64.urlsafe_b64encode(hashlib.sha256(rb["verifier"].encode()).digest()).rstrip(b"=").decode()
+    assert cb["challenge"] == want                                                   # S256 commitment
+    assert rb["verifier"] not in claim[5]
+    assert r["store"] == {"agentic_os.session": "SESSIONTOKEN"}                     # only the session is kept
+    assert all(rb["verifier"] not in e[1] for e in log if e[0] == "fetch")          # never in a URL
+    assert r["banner"] == 0 and not [e for e in log if e[0] == "reload"]
+    api = [e for e in log if e[0] == "fetch" and e[1].endswith("/api/projects")][0]
+    assert api[4]["x-agentic-session"] == "SESSIONTOKEN"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_shim_shows_the_code_while_the_app_window_decides_then_signs_in(tmp_path):
+    r = _run_shim(tmp_path, "txpending")
+    assert r["banner"] == 1
+    status = [n for n in _walk(r["panels"][0]) if n["attrs"].get("id") == "agentic-signin-status"][0]
+    text = " ".join(n["text"] for n in _walk(status))
+    assert "ABC-DEF" in text and "Approve it there only if it shows this same code" in text
+    redeems = [e for e in r["log"] if e[0] == "fetch" and e[1].endswith("/claim/redeem")]
+    assert len(redeems) == 3                                                         # 202, 202, then the session
+    assert ["reload"] in r["log"] and r["store"] == {"agentic_os.session": "SESSIONTOKEN"}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_shim_says_when_the_request_was_denied_and_offers_to_ask_again(tmp_path):
+    r = _run_shim(tmp_path, "txdenied")
+    nodes = list(_walk(r["panels"][0]))
+    status = [n for n in nodes if n["attrs"].get("id") == "agentic-signin-status"][0]
+    assert "denied in the app window" in status["text"]
+    button = [n for n in nodes if n["attrs"].get("id") == "agentic-signin-ask"][0]
+    assert "hidden" not in button["attrs"] and r["store"] == {}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 @pytest.mark.parametrize("mode,expect", [("neterr", "not responding"), ("e500", "HTTP 500")])
 def test_shim_tells_the_user_when_the_local_service_is_gone_or_failing_and_clears_it_on_recovery(tmp_path, mode, expect):
     """UI-agent finding (rel/uiagent-macos, release qualification 2026-11-05): when the sidecar is stopped or fails, the vendored
@@ -953,7 +1016,7 @@ def test_shim_keeps_the_csp_as_strict_as_before():
     js = (ROOT / "agentic_os" / "local_capability_shim.js").read_text(encoding="utf-8")
     assert not re.search(r"\beval\(|new Function\(|innerHTML|insertAdjacentHTML|document\.write|setTimeout\(\s*[\"']", js)
     assert not re.search(r"\bon[a-z]+\s*=", js.replace("onerror", ""))
-    assert js.count("origFetch(") == 4                                           # unchanged: exchange, resume, wrapper pass-through x2
+    assert js.count("origFetch(") == 5                                           # exchange, resume, the sign-in request's POSTs, wrapper pass-through x2
     assert "XMLHttpRequest" not in js and "sendBeacon" not in js and "new WebSocket" not in js
     app, *_ = make()
     assert client(app).get("/").headers["content-security-policy"] == (

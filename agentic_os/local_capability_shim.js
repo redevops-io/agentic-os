@@ -1,9 +1,15 @@
 /* Local capability bootstrap for the Projects UI (served by agentic_os.local_capability_ui).
  *
- * 1. If the URL fragment carries a one-time launch code (#lc=...), remove it from the address bar at
- *    once and exchange it (POST, JSON) for a session. The response body carries a session token and a
- *    CSRF token. No cookie is set: cookies are not port-scoped, so a hostile server on another
- *    127.0.0.1 port would receive one.
+ * 1. Sign-in (docs/LOCAL_API_SECURITY.md 4.3). The app window opens this page with a sign-in TRANSACTION id in the fragment
+ *    (#tx=...). The id is not a secret (it may be in a system log or the browser's history), so it signs nothing in by itself:
+ *    the page removes it from the address bar at once, makes a random verifier that stays in this script's memory, and asks
+ *    for a sign-in with the verifier's SHA-256 (POST /api/local/claim). The service approves the request at once only when
+ *    this browser's connection belongs to the same OS account as the service; otherwise the page shows a short code and the
+ *    app window shows the same request for the person to approve. The page then collects the session with its verifier
+ *    (POST /api/local/claim/redeem). A page without a transaction offers the same request with a button.
+ *    A server started by hand (`serve`, a container) still prints a one-time launch code (#lc=...), exchanged as before.
+ *    The response body carries a session token and a CSRF token. No cookie is set: cookies are not port-scoped, so a hostile
+ *    server on another 127.0.0.1 port would receive one.
  * 2. The session token is kept in sessionStorage (per tab, per origin including the port), so a reload
  *    of the same tab resumes the session; a new tab or a bookmark needs a fresh launch code.
  * 3. Wrap window.fetch so same-origin /api/ requests wait for (1)/(2) and carry the X-Agentic-Session
@@ -22,6 +28,8 @@
     base = p.replace(/\/local-capability-shim\.js$/, "");
   } catch (e) { base = ""; }
   var SESSION = base + "/api/local/session";
+  var CLAIM = base + "/api/local/claim";
+  var REDEEM = base + "/api/local/claim/redeem";
   var API = base + "/api/";
   var KEY = "agentic_os.session";
   var token = null;
@@ -34,12 +42,14 @@
   function save(t) { try { window.sessionStorage.setItem(KEY, t); } catch (e) { /* in-memory only */ } }
   function forget() { token = null; csrf = null; try { window.sessionStorage.removeItem(KEY); } catch (e) { /* ignore */ } }
 
-  function launchCode() {
-    var m = /(?:^#|&)lc=([A-Za-z0-9_-]{16,128})(?:&|$)/.exec(location.hash);
+  function fromHash(name, re) {
+    var m = re.exec(location.hash);
     if (!m) { return null; }
     try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { /* ignore */ }
     return m[1];
   }
+  function launchCode() { return fromHash("lc", /(?:^#|&)lc=([A-Za-z0-9_-]{16,128})(?:&|$)/); }
+  function transaction() { return fromHash("tx", /(?:^#|&)tx=([A-Za-z0-9_-]{16,64})(?:&|$)/); }
 
   // The signed-out experience. Without a session the UI shell is a dead page ("Loading..." for ever, rail
   // buttons and badges that do nothing), so instead of a strip over its header this replaces it with ONE
@@ -63,6 +73,9 @@
     ".ao-card details p{margin:8px 0 0;color:#3f5457}" +
     ".ao-card a{color:#0a6d62}" +
     ".ao-card .ao-foot{margin:16px 0 0;font-size:.9rem}" +
+    ".ao-card .ao-ask{margin:16px 0 0}.ao-card .ao-code{font:700 1.5rem/1.3 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.08em}" +
+    ".ao-card button{font:inherit;min-height:36px;padding:6px 16px;border-radius:8px;border:1px solid #0a6d62;background:#0a6d62;color:#fff;cursor:pointer}" +
+    ".ao-card button[disabled]{opacity:.6;cursor:progress}" +
     ".ao-signin :focus-visible{outline:2px solid #0a6d62;outline-offset:2px;border-radius:4px}" +
     "@media (prefers-color-scheme:dark){.ao-signin{background:#0a1113;color:#e8f0f0}" +
     ".ao-card{background:#111b1d;border-color:#2c3d3f}.ao-card details{border-color:#223133}" +
@@ -76,8 +89,16 @@
     return e;
   }
 
-  function signInPanel() {
-    if (shown) { return; }
+  // The sign-in request (4.3) as the panel shows it: an area that says where the request stands, and a button to ask (again).
+  var askArea = null, askButton = null, askText = null;
+  function setAsk(text, buttonLabel) {
+    if (!askText) { return; }
+    askText.textContent = text;
+    if (buttonLabel) { askButton.textContent = buttonLabel; askButton.removeAttribute("hidden"); askButton.disabled = false; }
+    else { askButton.setAttribute("hidden", ""); }
+  }
+  function signInPanel(waitingFor) {
+    if (shown) { if (waitingFor) { waiting(waitingFor); } return; }
     shown = true;
     function show() {
       var root = document.getElementById("root");
@@ -96,7 +117,7 @@
         "This page has no session. Open the one-time link that the server printed in its output (docker logs). " +
         "If that link was already used or is older than 5 minutes, restart the server to get a fresh one." :
         "Not signed in to the local Agentic Apps service: this page has no session. " +
-        "Go back to the Agentic Apps R0-prime window and press \"Start & open\" to get a fresh link."));
+        "Ask the Agentic Apps R0-prime window to sign it in with the button below, or go back to that window and press \"Start & open\"."));
       alert.appendChild(el("p", null,
         "A link works once, and a bookmark, a restored tab or a second tab cannot sign in on its own."));
       var details = el("details");
@@ -105,6 +126,16 @@
         "If you started the server yourself (the serve command or a container), open the one-time URL it printed in its output."));
       card.appendChild(h1);
       card.appendChild(alert);
+      if (!IN_CONTAINER) {
+        // role=status: what the request is waiting for, and its code, are announced without moving focus
+        askArea = el("div", { "class": "ao-ask" });
+        askText = el("p", { role: "status", id: "agentic-signin-status" }, "");
+        askButton = el("button", { type: "button", id: "agentic-signin-ask" }, "Ask the app window to sign this page in");
+        askButton.addEventListener("click", function () { askButton.disabled = true; requestSignIn(null); });
+        askArea.appendChild(askText);
+        askArea.appendChild(askButton);
+        card.appendChild(askArea);
+      }
       // "Running the server yourself?" is a path only where a person can start the server: a container, or the serve command of the desktop
       // download. The Mac App Store app's server is started only by the app's own window (the sandbox), so its panel does not offer it (audit TF-10).
       if (!IN_CONTAINER && !STORE_BUILD) { card.appendChild(details); }
@@ -116,6 +147,7 @@
       main.appendChild(card);
       document.body.appendChild(main);
       try { h1.focus(); } catch (e) { /* ignore */ }
+      if (waitingFor) { waiting(waitingFor); }
     }
     if (document.body) { show(); } else { document.addEventListener("DOMContentLoaded", show); }
   }
@@ -186,8 +218,73 @@
       });
   }
 
-  var code = launchCode();
-  var ready = (code ? exchange(code) : resume()).catch(function () { /* the UI's own fetches will surface it */ });
+  // ---- the sign-in request (docs/LOCAL_API_SECURITY.md 4.3) ----
+  function b64url(bytes) {
+    var s = "";
+    for (var i = 0; i < bytes.length; i++) { s += String.fromCharCode(bytes[i]); }
+    return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+  function postJSON(url, body) {
+    return origFetch(url, { method: "POST", credentials: "omit",
+      headers: { "Content-Type": "application/json", "Accept": "application/json" }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json().then(function (j) { return { status: r.status, body: j }; }, function () { return { status: r.status, body: null }; }); });
+  }
+  var POLL_MS = 1500;
+  function waiting(j) {
+    setAsk("Waiting for the Agentic Apps R0-prime window. It shows a sign-in request with the code " + j.code +
+      ". Approve it there only if it shows this same code.", null);
+    if (askText) {
+      var code = el("span", { "class": "ao-code" }, " " + j.code);
+      askText.appendChild(code);
+    }
+  }
+  // The verifier is made here, kept in this closure only, and sent once: to collect the session. Never stored, never in a URL.
+  function requestSignIn(tx) {
+    if (!(window.crypto && window.crypto.subtle && window.crypto.getRandomValues && window.TextEncoder)) {
+      signInPanel();
+      setAsk("This browser cannot make the sign-in request (it has no Web Crypto). Open the address in an up-to-date browser.", null);
+      return Promise.resolve();
+    }
+    var raw = new Uint8Array(32);
+    window.crypto.getRandomValues(raw);
+    var verifier = b64url(raw);
+    return window.crypto.subtle.digest("SHA-256", new window.TextEncoder().encode(verifier)).then(function (h) {
+      var body = { challenge: b64url(new Uint8Array(h)) };
+      if (tx) { body.tx = tx; }
+      return postJSON(CLAIM, body);
+    }).then(function (r) {
+      var j = r.body;
+      if (r.status !== 200 || !j || !j.claim) {
+        signInPanel();
+        setAsk("The sign-in request was not accepted (too many requests are waiting). Wait a minute, then ask again.",
+          "Ask the app window to sign this page in");
+        return;
+      }
+      if (j.state !== "approved") { signInPanel(j); }
+      return collect(j, verifier, Date.now() + 1000 * (j.expires_in || 120));
+    });
+  }
+  function collect(j, verifier, until) {
+    return postJSON(REDEEM, { claim: j.claim, verifier: verifier }).then(function (r) {
+      if (r.status === 200 && adopt(r.body)) {
+        if (shown) { location.reload(); }          // the page was built signed out: start it again, signed in (the tab keeps the session)
+        return;
+      }
+      if (r.status === 202 && Date.now() < until) {
+        return new Promise(function (res) { setTimeout(res, POLL_MS); }).then(function () { return collect(j, verifier, until); });
+      }
+      forget();
+      signInPanel();
+      var why = r.status === 202 ? "The request expired before it was approved." :
+        (r.body && r.body.error && r.body.error.code === "sign_in_denied") ? "The request was denied in the app window." :
+        "The request is no longer valid.";
+      setAsk(why + " You can ask again.", "Ask the app window to sign this page in");
+    });
+  }
+
+  var tx = transaction();
+  var code = tx ? null : launchCode();
+  var ready = (tx ? requestSignIn(tx) : code ? exchange(code) : resume()).catch(function () { /* the UI's own fetches will surface it */ });
 
   window.fetch = function (input, init) {
     var url;

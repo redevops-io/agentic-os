@@ -187,6 +187,10 @@ jobs:
       - name: The packaged sidecar over a real socket, on Windows
         timeout-minutes: 10
         run: python -m pytest -v -p no:cacheprovider -rfEs -o faulthandler_timeout=120 tests/test_sidecar_http_paths.py
+      # the sign-in handover's connection lookup (GetExtendedTcpTable + the owner's token) on the real system, and the handover itself
+      - name: The sign-in handover, on Windows
+        timeout-minutes: 8
+        run: python -m pytest -v -p no:cacheprovider -rfEs -o faulthandler_timeout=120 tests/test_local_signin.py
       - name: The Today item detail, on Windows
         timeout-minutes: 10
         run: python -m pytest -v -p no:cacheprovider -rfEs -o faulthandler_timeout=120 tests/test_today_item_detail.py

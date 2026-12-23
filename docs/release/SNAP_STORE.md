@@ -87,11 +87,14 @@ native default. Inside a strict snap there is no `docker` binary and no docker s
 
 ### Other store-relevant behaviours of this app
 
-* Opening the UI (SNAP-B1, `docs/LOCAL_API_SECURITY.md` 4.3.2): the launcher hands the loopback URL with the one-time code to
+* Opening the UI (SNAP-B1, `docs/LOCAL_API_SECURITY.md` 4.3 and 4.3.1): the launcher hands the loopback URL, which carries only a
+  non-secret sign-in transaction id, to
   `/usr/bin/snapctl user-open`; snapd's user session agent opens it with the host's default browser. Until 0.1.12 it handed
   `xdg-open` the path of a redirect page under `$SNAP_USER_COMMON/.cache`, which the Firefox snap may not read ("Access to the file
   was denied"), and without a desktop portal the staged `xdg-open` aborted. The window now says "opened in your browser" only when
-  the opener reported success; otherwise it shows a one-time sign-in link to paste.
+  the opener reported success; otherwise it shows the app's plain address. The strict snap cannot read `/proc/net/tcp` (AppArmor,
+  measured), so the sidecar cannot confirm that the browser's connection is the user's own: every sign-in from the snap waits for
+  the person to approve its display code in the launcher window. `network-observe` would remove that step; it is not plugged.
 * The sidecar is a PyInstaller one-file executable: on every start it unpacks about 80 MB into `TMPDIR` (inside a snap, the
   snap-private `/tmp`) and removes it on a clean exit. A force-kill of the bootloader leaks that directory until the private `/tmp`
   is cleared (same as on the `.deb`). The unpacked libraries are executed from `/tmp`, which strict confinement allows.

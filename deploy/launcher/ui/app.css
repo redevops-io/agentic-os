@@ -50,6 +50,10 @@ pre {
   min-height: 80px; margin-top: 16px; font: inherit;
 }
 .signin-link { margin-top: 12px; }
+.signin-requests { margin-top: 16px; }
+.signin-requests h2 { font-size: 1.05rem; margin: 0 0 6px; }
+.signin-code { font-family: ui-monospace, Menlo, Consolas, monospace; font-weight: 700; letter-spacing: .08em; }
+.signin-request p { margin: 0 0 6px; }
 .signin-link label { display: block; margin: 0 0 6px; }
 .signin-link-row { display: flex; gap: 8px; align-items: center; }
 .signin-link-row input { flex: 1 1 auto; min-width: 0; padding: 6px 8px; }

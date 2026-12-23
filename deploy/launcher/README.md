@@ -75,12 +75,13 @@ owns `127.0.0.1:8787`. The launcher therefore treats it as one unit:
   (`src/capability.rs`, `src/launch.rs`, contract in `docs/LOCAL_API_SECURITY.md`). A stale or foreign
   listener cannot answer the handshake and is never adopted; nothing is opened before it passes.
 - **Start & open** / `open_ui`: every click re-proves the sidecar (3 bounded attempts; a busy sidecar is
-  never stopped), mints a fresh single-use launch code and opens it in the system browser through a
-  private redirect page: a 0600 file in a 0700 per-user directory whose path (never the URL or code) is
-  the only argument given to `open`/`xdg-open`/`start`; the page does `location.replace` to
-  `http://127.0.0.1:<port>/#lc=<code>` and is deleted after 60 s and on exit. The launcher window stays
-  the control panel and never loads the sidecar origin. A leftover v0.3.2 sidecar on port 8787 is only
-  reported as a warning.
+  never stopped), opens a new sign-in transaction and opens `http://127.0.0.1:<port>/#tx=<id>` in the
+  system browser (Linux: the URL itself; macOS and Windows: a private redirect page, a 0600 file in a 0700
+  per-user directory, deleted after 60 s and on exit). The id is not a credential: the page signs in with
+  a verifier it keeps in memory, approved at once only when its connection belongs to the same OS account,
+  otherwise by the person under **Sign-in requests** in this window (`docs/LOCAL_API_SECURITY.md` 4.3).
+  A failed open revokes the transaction. The launcher window stays the control panel and never loads the
+  sidecar origin. A leftover v0.3.2 sidecar on port 8787 is only reported as a warning.
 - **Stop** and **quit** (`RunEvent::Exit`) close the sidecar's stdin pipe and send SIGTERM to the
   process group, wait up to 3 s, then SIGKILL the group / terminate the job.
 - If the launcher itself dies (crash, SIGKILL) the OS closes the pipe; the sidecar sees EOF and shuts

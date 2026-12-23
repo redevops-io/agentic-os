@@ -16,6 +16,8 @@ on:
       - "deploy/mcp-helper/**"
       - "agentic_os/local_agents.py"
       - "agentic_os/local_capability.py"
+      - "agentic_os/local_peer.py"
+      - "agentic_os/local_capability_shim.js"
       - "agentic_os/local_serve.py"
       - "agentic_os/agent_gateway/protocols/streamable.py"
       - "tests/test_mas_agent_connect.py"
@@ -115,6 +117,17 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then py="$GITHUB_WORKSPACE/.venv/Scripts/python.exe"; else py="$GITHUB_WORKSPACE/.venv/bin/python"; fi
           RDO_TEST_PYTHON="$py" cargo test --locked agents_commands -- --ignored --test-threads=1 --nocapture
+
+      # docs/LOCAL_API_SECURITY.md 4.3: the sign-in handover against a real sidecar on every system: the transaction, the page's
+      # claim from a connection of this account (the sidecar looks its owner up: /proc on Linux, libproc on macOS, the TCP table and
+      # the process token on Windows), the verifier, a replayed id, a revoked transaction, and the person's approval
+      - name: The sign-in handover, through a real sidecar
+        shell: bash
+        working-directory: deploy/launcher/src-tauri
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then py="$GITHUB_WORKSPACE/.venv/Scripts/python.exe"; else py="$GITHUB_WORKSPACE/.venv/bin/python"; fi
+          RDO_TEST_PYTHON="$py" cargo test --locked real_sidecar_start_handshake_open_exchange_stop -- --ignored --nocapture | tee "$RUNNER_TEMP/signin.out"
+          grep -q "1 passed" "$RUNNER_TEMP/signin.out" || { echo "::error::the sign-in test did not run"; exit 1; }
 
       - name: A damaged approval record, through a real sidecar, as the window shows it
         shell: bash

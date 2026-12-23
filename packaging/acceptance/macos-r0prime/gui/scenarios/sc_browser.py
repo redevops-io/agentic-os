@@ -20,7 +20,7 @@ redirect = dA.cmd("open")["file"]
 r = B.op(op="goto", page=0, url="file://" + redirect, wait="commit"); r = B.op(op="waiturl", page=0, re=f"^http://127\\.0\\.0\\.1:{pA}/")
 land = r.get("url"); api1 = B.ev(0, "fetch('/api/projects').then(r=>r.status)")
 tokjson = B.ev(0, "sessionStorage.getItem('agentic_os.session')")
-R.add("B-10a", "sign-in via redirect page in a fresh browser profile; address bar loses #lc=", "lc=" not in (land or "") and api1 == 200, "OBSERVED-BROWSER", f"{land} api={api1}")
+R.add("B-10a", "sign-in via redirect page in a fresh browser profile; address bar loses #tx=", "tx=" not in (land or "") and api1 == 200, "OBSERVED-BROWSER", f"{land} api={api1}")
 B.op(op="reload", page=0); rel = B.ev(0, "fetch('/api/projects').then(r=>r.status)"); txt, _w = B.banner(0, 3.0)
 R.add("B-10b", "reload of the same tab keeps the session (sessionStorage): API 200, no banner", rel == 200 and txt == "", "OBSERVED-BROWSER", f"api={rel}")
 B.op(op="newpage"); r = B.op(op="goto", page=1, url=f"http://127.0.0.1:{pA}/", settle=1500)

@@ -20,7 +20,7 @@ analysis below is otherwise unchanged from 2026-11-05.
   The sidecar listens on `127.0.0.1:<OS-chosen port>`; the user's BROWSER shows the UI (the webview never loads it).
 * The launcher starts/stops the sidecar, runs an HMAC handshake over loopback, and opens the browser through `open` or
   `cmd /C start` with a path to a 0600 redirect page (SR-01); on Linux through `xdg-open` (or `snapctl user-open` in the snap)
-  with the loopback URL itself (SNAP-B1, `docs/LOCAL_API_SECURITY.md` 4.3.2).
+  with the loopback URL itself (SNAP-B1, `docs/LOCAL_API_SECURITY.md` 4.3.1).
 * Optional Docker control (`docker compose`) and, in library code, installers that download/execute software (Ollama, PAIR).
 * State: `~/.redevops/secrets`, `~/.agentic-os/...` (outside any app-private directory on Windows).
 * There is no updater: `Cargo.toml` has no updater plugin and `tauri.conf.json` has no updater block, so every "auto-update"
