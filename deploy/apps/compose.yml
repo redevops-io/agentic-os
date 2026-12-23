@@ -150,14 +150,14 @@ x-suite: &suite
 
 services:
   # =====================================================================================================================
-  # Projects: the console and dashboards (public signed image, redevops-projects 0.8.5, pinned by digest). Always on.
+  # Projects: the console and dashboards (public signed image, redevops-projects 0.8.6, pinned by digest). Always on.
   # http://127.0.0.1:${PROJECTS_HTTP_PORT:-8090}, behind the operator sign-in (OUTREACH_BASIC_AUTH, in the keys file).
   # Verify: cosign verify <image> --certificate-oidc-issuer https://token.actions.githubusercontent.com
   #   --certificate-identity-regexp '^https://github.com/redevops-io/agentic-os/\.github/workflows/oci-release\.yml@'
   # =====================================================================================================================
   projects:
     <<: *svc
-    image: ghcr.io/redevops-io/redevops-projects@sha256:dfaf2ccf720901e340b432eacf88275dbd7d1ce5d57ce62f82f41d68aa19615b   # 0.8.5
+    image: ghcr.io/redevops-io/redevops-projects@sha256:61a2aaeaedb99e0e5a46707962c3ede115a594ec440e2acf51217f7afdf18684   # 0.8.6
     ports:
       - "${AOS_BIND_ADDR:-127.0.0.1}:${PROJECTS_HTTP_PORT:-8090}:8787"
     environment:
