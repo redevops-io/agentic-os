@@ -498,23 +498,85 @@ fn agents_disconnect(id: String) -> Result<String, String> {
 }
 
 #[cfg(not(feature = "mas"))]
+/// The Apps screen's checkboxes and whether this build can act on them: `{"apps": [...], "unavailable": ""}`, or with
+/// `unavailable` set to the reason in plain words (the page then shows it and keeps Apply disabled).
 #[tauri::command]
 fn list_installable_apps() -> Result<String, String> {
-    serde_json::to_string(INSTALLABLE_APPS).map_err(|e| e.to_string())
+    let unavailable = match apps_here() {
+        AppsHere::Ready(_) => "",
+        AppsHere::Unavailable(why) => why,
+    };
+    serde_json::to_string(&serde_json::json!({ "apps": INSTALLABLE_APPS, "unavailable": unavailable })).map_err(|e| e.to_string())
 }
 
 #[cfg(not(feature = "mas"))]
-/// Resolves to the compose file staged inside the snap ($SNAP/apps/compose.yml); RDO_APPS_COMPOSE overrides
-/// for local dev. This feature is wired for the snap build only today (the user's own scoping decision) - a
-/// clear error here, not a guess, is the right failure mode for the non-snap builds.
+/// Whether this build can start the business apps itself (Linux audit M2, B4-04).
+#[derive(Debug, PartialEq)]
+enum AppsHere {
+    /// The compose file to use.
+    Ready(String),
+    /// Why not, in words for the person who uses the app (never a variable name or a build detail).
+    Unavailable(&'static str),
+}
+
+#[cfg(not(feature = "mas"))]
+/// The deb, the AppImage, the DMG and the Windows installers do not carry the suite's compose project (only the snap stages
+/// it, as $SNAP/apps/compose.yml), and the community suite is started with `./suite.sh up` in a terminal there.
+const APPS_NOT_IN_THIS_BUILD: &str = "This version of the app does not start the business apps itself. To run them, start the \
+     community suite with Docker in a terminal, as described under Suite services below; this window then shows their status and \
+     opens them.";
+
+#[cfg(not(feature = "mas"))]
+/// The snap stages the compose project, but its Docker access (the `docker` interface) needs a Snap Store grant before anyone
+/// can connect it.
+const APPS_SNAP_WITHOUT_DOCKER: &str = "This snap cannot start the business apps: it needs permission to use Docker, and that \
+     permission is not connected for this app. Start the community suite with Docker in a terminal instead, as described under \
+     Suite services below; this window then shows their status and opens them.";
+
+#[cfg(not(feature = "mas"))]
+/// `apps_here` from its inputs: the developer override (RDO_APPS_COMPOSE), the snap's directory ($SNAP) and whether the snap's
+/// `docker` interface is connected (asked only inside the snap).
+fn apps_here_from(dev_compose: Option<String>, snap: Option<String>, docker_connected: &dyn Fn() -> bool) -> AppsHere {
+    if let Some(p) = dev_compose.filter(|p| !p.is_empty()) {
+        return AppsHere::Ready(p);
+    }
+    match snap.filter(|s| !s.is_empty()) {
+        Some(snap) if docker_connected() => AppsHere::Ready(format!("{snap}/apps/compose.yml")),
+        Some(_) => AppsHere::Unavailable(APPS_SNAP_WITHOUT_DOCKER),
+        None => AppsHere::Unavailable(APPS_NOT_IN_THIS_BUILD),
+    }
+}
+
+#[cfg(not(feature = "mas"))]
+/// `$SNAP`, but only when this launcher is the railsapps snap: a deb or AppImage started from a terminal inside another snap
+/// (the VS Code snap, for one) inherits that snap's `SNAP`, which says nothing about this app.
+fn own_snap_from(snap: Option<String>, snap_name: Option<String>) -> Option<String> {
+    snap.filter(|_| snap_name.as_deref() == Some("railsapps"))
+}
+
+#[cfg(not(feature = "mas"))]
+fn apps_here() -> AppsHere {
+    let snap = own_snap_from(std::env::var("SNAP").ok(), std::env::var("SNAP_NAME").ok());
+    apps_here_from(std::env::var("RDO_APPS_COMPOSE").ok(), snap, &|| {
+        // snapd's own answer, by absolute path; any failure counts as not connected
+        Command::new("/usr/bin/snapctl")
+            .args(["is-connected", "docker"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    })
+}
+
+#[cfg(not(feature = "mas"))]
+/// The compose file staged inside the snap ($SNAP/apps/compose.yml; RDO_APPS_COMPOSE overrides it for development), or the
+/// reason this build cannot start the apps, in plain words (`AppsHere`).
 fn apps_compose_path() -> Result<String, String> {
-    if let Ok(p) = std::env::var("RDO_APPS_COMPOSE") {
-        return Ok(p);
+    match apps_here() {
+        AppsHere::Ready(p) => Ok(p),
+        AppsHere::Unavailable(why) => Err(why.to_string()),
     }
-    if let Ok(snap) = std::env::var("SNAP") {
-        return Ok(format!("{snap}/apps/compose.yml"));
-    }
-    Err("the Apps screen needs RDO_APPS_COMPOSE (dev) or SNAP (the packaged snap build) set".to_string())
 }
 
 #[cfg(not(feature = "mas"))]
@@ -1177,6 +1239,39 @@ mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
 
+    /// Linux audit M2 / B4-04: a packaged build (deb, AppImage, DMG, Windows: no developer override, no snap) never shows the
+    /// developer message; it says in plain words what to do. The snap without its Docker permission says so too.
+    #[cfg(not(feature = "mas"))]
+    #[test]
+    fn a_packaged_launcher_explains_the_apps_screen_in_plain_words_never_with_a_variable_name() {
+        let never = |_: ()| -> bool { panic!("the docker interface is asked only inside the snap") };
+        let packaged = apps_here_from(None, None, &|| never(()));
+        assert_eq!(packaged, AppsHere::Unavailable(APPS_NOT_IN_THIS_BUILD));
+        assert_eq!(apps_here_from(Some(String::new()), Some(String::new()), &|| never(())), packaged, "empty counts as unset");
+        let snap_no_docker = apps_here_from(None, Some("/snap/railsapps/x1".into()), &|| false);
+        assert_eq!(snap_no_docker, AppsHere::Unavailable(APPS_SNAP_WITHOUT_DOCKER));
+        assert_eq!(
+            apps_here_from(None, Some("/snap/railsapps/x1".into()), &|| true),
+            AppsHere::Ready("/snap/railsapps/x1/apps/compose.yml".into())
+        );
+        assert_eq!(apps_here_from(Some("/dev/compose.yml".into()), None, &|| never(())), AppsHere::Ready("/dev/compose.yml".into()));
+        for why in [APPS_NOT_IN_THIS_BUILD, APPS_SNAP_WITHOUT_DOCKER] {
+            for dev_word in ["RDO_", "SNAP_", "SNAP (", "(dev)", "env", "set", "compose.yml", "$"] {
+                assert!(!why.contains(dev_word), "{dev_word:?} in {why:?}");
+            }
+            assert!(why.contains("Suite services") && why.contains("terminal"), "it says what to do instead: {why}");
+            assert!(!why.contains("  "), "the line continuations left no double space: {why}");
+        }
+        // the listing the page gets carries the reason, and the same words come back from status and Apply
+        if std::env::var_os("RDO_APPS_COMPOSE").is_none() && std::env::var_os("SNAP").is_none() {
+            let v: serde_json::Value = serde_json::from_str(&list_installable_apps().unwrap()).unwrap();
+            assert_eq!(v["unavailable"], APPS_NOT_IN_THIS_BUILD);
+            assert_eq!(v["apps"].as_array().unwrap().len(), INSTALLABLE_APPS.len());
+            assert_eq!(apps_status().unwrap_err(), APPS_NOT_IN_THIS_BUILD);
+            assert_eq!(apply_selected_apps(vec![]).unwrap_err(), APPS_NOT_IN_THIS_BUILD);
+        }
+    }
+
     /// The Store build's window title is its product name (the overlay's `productName`, the App Store record's name).
     #[cfg(feature = "mas")]
     #[test]
@@ -1740,5 +1835,19 @@ mod tests {
         assert!(html.contains("Private candidate, release line r0-prime."));
         assert!(!html.contains("<img") && !html.contains("<svg") && !html.contains("icon.") && !html.contains(".png") && !html.contains(".icns"));
         assert!(html.contains("<link rel=\"icon\" href=\"data:,\">"), "an empty data: favicon so no icon request is made");
+    }
+}
+
+#[cfg(all(test, not(feature = "mas")))]
+mod own_snap_tests {
+    use super::own_snap_from;
+
+    #[test]
+    fn another_snaps_environment_is_not_taken_for_this_snap() {
+        let s = |v: &str| Some(v.to_string());
+        assert_eq!(own_snap_from(s("/snap/railsapps/12"), s("railsapps")), s("/snap/railsapps/12"));
+        assert_eq!(own_snap_from(s("/snap/code/180"), s("code")), None, "a deb started from the VS Code snap's terminal");
+        assert_eq!(own_snap_from(s("/snap/code/180"), None), None);
+        assert_eq!(own_snap_from(None, s("railsapps")), None);
     }
 }

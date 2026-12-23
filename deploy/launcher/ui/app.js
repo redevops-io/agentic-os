@@ -139,13 +139,34 @@
     appsSetStatus("");
   };
 
+  // Whether this build can start the apps itself (list_installable_apps says why not, in plain words: the deb, AppImage, DMG and
+  // Windows builds do not carry the suite's compose project, and the snap needs its Docker permission connected).
+  // When it cannot, the reason is shown, no checkbox is offered and Apply stays disabled: it never offers an action that cannot run.
+  // Apply is enabled only once the list and the running state have both loaded (never while loading, after a load error, or
+  // while an apply is still running), so a click always does something.
+  let appsAvailable = false, appsLoaded = false, appsApplying = false;
+  let lastSuite = null;              // the suite text mentions Apply only where it can run: re-rendered when that becomes known
+  const syncApply = () => { $("apps-apply").disabled = !(appsAvailable && appsLoaded) || appsApplying; };
+  const setAppsAvailable = (why) => {
+    appsAvailable = !why;
+    $("apps-unavailable").textContent = why;
+    $("apps-unavailable").hidden = !why;
+    $("apps-private-note").hidden = !!why;
+    syncApply();
+    if (lastSuite !== null) renderSuite(lastSuite);
+  };
   const loadApps = async () => {
     $("apps-error").hidden = true;
     $("apps-list").replaceChildren();
+    appsLoaded = false;
+    syncApply();
     appsSetStatus("Loading apps…");
     let apps, active;
     try {
-      apps = JSON.parse(await invoke("list_installable_apps"));
+      const listing = JSON.parse(await invoke("list_installable_apps"));
+      apps = Array.isArray(listing) ? listing : (Array.isArray(obj(listing).apps) ? listing.apps : []);
+      setAppsAvailable(Array.isArray(listing) ? "" : str(obj(listing).unavailable));
+      if (!appsAvailable) { appsSetStatus(""); return; }
       active = new Set(JSON.parse(await invoke("apps_status")));
     } catch (e) { appsShowError("Could not load the apps list: " + e); return; }
     for (const a of apps) {
@@ -158,18 +179,22 @@
         el("span", { class: "note", text: "Tested against " + a.tested_against.join(", ") }));
       $("apps-list").append(label);
     }
+    appsLoaded = true;
+    syncApply();
     appsSetStatus("");
   };
 
   $("apps-apply").onclick = async () => {
+    if (!(appsAvailable && appsLoaded) || appsApplying) return;   // the button is disabled then; this only guards a stale event
     const checked = Array.from($("apps-list").querySelectorAll('input[name="profile"]:checked')).map((i) => i.value);
     appsSetStatus("Applying…");
-    $("apps-apply").disabled = true;
+    appsApplying = true;
+    syncApply();
     try {
       await invoke("apply_selected_apps", { profiles: checked });
       appsSetStatus("Applied.");
     } catch (e) { appsShowError("Could not apply: " + e); }
-    finally { $("apps-apply").disabled = false; }
+    finally { appsApplying = false; syncApply(); }
   };
 
   const showApps = () => {
@@ -702,13 +727,14 @@
   // and a terminal, and writes the suite's keys). The folder is the one the imported manifest names, shown as text.
   const shellQuote = (p) => "'" + p.replace(/'/g, "'\\''") + "'";
   const renderSuite = (suite) => {
+    lastSuite = suite;
     const s = obj(suite);
     const folder = str(s.folder);
     const project = str(s.compose_project);
     const where = isMas
       ? "The suite runs outside this app, on this Mac or another computer, and is started there. "
       : "This app does not run ./suite.sh: you start the suite in Terminal, in the suite's folder. " +
-        (hasDocker ? "(Apply, above, only starts or stops the checked domain suites' containers with Docker Compose where this build can; " +
+        (hasDocker && appsAvailable ? "(Apply, above, only starts or stops the checked domain suites' containers with Docker Compose where this build can; " +
                      "it does not run ./suite.sh or import the connections.) " : "");
     $("suite-how").textContent = folder
       ? where + "Its manifest" + (project ? " (" + project + ")" : "") + " says it was started in " + folder +
