@@ -57,6 +57,12 @@ ENTRIES: dict[str, tuple[str, str]] = {
         "NSIS COPYING (HEAD of the NSIS trunk on 2026-11-04: zlib/libpng for the stub and plug-ins, bzip2 licence, Common Public "
         "License 1.0 for the LZMA module). tauri-bundler 2.10.4 downloads NSIS 3.13 and defaults to LZMA compression; the NSIS "
         "version and compression used for any installer are UNVERIFIED (no Windows build exists)"),
+    "GCC-14.2.0-COPYING3.txt": (
+        f"{RAW}/gcc-mirror/gcc/releases/gcc-14.2.0/COPYING3",
+        'GNU GPL version 3 (COPYING3 of the GCC source tree, tag releases/gcc-14.2.0). The Linux sidecar carries libgcc_s.so.1 and libstdc++.so.6 copied from the build machine (Ubuntu 24.04: gcc-14 packages); the exact package is named in SOURCE-OFFER.md'),
+    "GCC-14.2.0-COPYING.RUNTIME.txt": (
+        f"{RAW}/gcc-mirror/gcc/releases/gcc-14.2.0/COPYING.RUNTIME",
+        'GCC Runtime Library Exception 3.1 (COPYING.RUNTIME of the GCC source tree, tag releases/gcc-14.2.0), the exception under which libgcc and libstdc++ are published'),
     "WiX3-LICENSE.txt": (
         f"{RAW}/wixtoolset/wix3/wix3141rtm/LICENSE.TXT",
         "WiX Toolset v3 LICENSE.TXT (Microsoft Reciprocal License). tauri-bundler 2.10.4 downloads wix314-binaries.zip "

@@ -271,3 +271,14 @@ def test_the_store_app_names_itself_and_its_own_build_command(tmp_path):
     assert "./packaging/build-all.sh" in out.read_text(encoding="utf-8")
     sh = (PK / "notices" / "build-licenses.sh").read_text(encoding="utf-8")
     assert "OFFER_ARGS=(--flavour mas)" in sh and '[ "$PLATFORM" = linux ] && OFFER_ARGS+=(--host-packages auto)' in sh
+
+
+def test_the_linux_gcc_runtime_has_its_licence_texts_in_the_notices():
+    comps = json.loads((PK / "notices" / "components.json").read_text(encoding="utf-8"))["entries"]
+    for so in ("libgcc_s.so.1", "libstdc++.so.6"):
+        e = comps[f"key:gcc-runtime:{so}"]
+        assert e["declared"] == "GPL-3.0-or-later WITH GCC-exception-3.1"
+        assert e["texts"] == ["GCC-14.2.0-COPYING3.txt", "GCC-14.2.0-COPYING.RUNTIME.txt"]
+        for t in e["texts"]:
+            assert (PK / "notices" / "texts" / t).is_file()
+    assert "GCC RUNTIME LIBRARY EXCEPTION" in (PK / "notices" / "texts" / "GCC-14.2.0-COPYING.RUNTIME.txt").read_text(encoding="utf-8")
