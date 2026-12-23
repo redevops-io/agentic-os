@@ -100,7 +100,25 @@ def test_a_permission_refusal_is_reported_before_a_missing_socket():
 def test_an_installed_command_with_no_socket_is_an_engine_that_is_not_running():
     r = _check({})
     assert (r.state, r.code, r.endpoint) == (cr.NOT_REACHABLE, cr.NOT_RUNNING, "/var/run/docker.sock")
-    assert "docker command is installed, but its engine is not running" in r.words
+    assert "docker command is installed, but no engine answers where it usually listens" in r.words
+    assert "or it listens somewhere this check does not look" in r.words
+
+
+def test_docker_and_a_podman_machine_on_a_mac_is_not_checked_when_nothing_answers():
+    r = _check({}, platform="darwin", clis=("docker", "podman"))
+    assert r.state == cr.NOT_CHECKED and r.runtime == "podman"
+
+
+def test_a_docker_context_this_check_does_not_ask_is_not_checked(tmp_path):
+    (tmp_path / ".docker").mkdir()
+    (tmp_path / ".docker" / "config.json").write_text('{"currentContext": "lima-work"}', encoding="utf-8")
+    r = cr.check(platform="darwin", env={}, home=str(tmp_path), snap="", which=lambda n: "/usr/bin/docker" if n == "docker" else None,
+                 ping=lambda p: ("missing", ""), stat_of=_fake_stat())
+    assert r.state == cr.NOT_CHECKED and '"lima-work"' in r.words
+    (tmp_path / ".docker" / "config.json").write_text('{"currentContext": "desktop-linux"}', encoding="utf-8")
+    r = cr.check(platform="darwin", env={}, home=str(tmp_path), snap="", which=lambda n: "/usr/bin/docker" if n == "docker" else None,
+                 ping=lambda p: ("missing", ""), stat_of=_fake_stat())
+    assert r.state == cr.NOT_REACHABLE and r.code == cr.NOT_RUNNING
 
 
 def test_the_snap_with_no_engine_on_the_computer_does_not_credit_its_own_bundled_command():

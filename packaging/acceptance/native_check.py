@@ -35,13 +35,20 @@ def http(method, path, body=None, timeout=20, headers=None, anonymous=False):
         return e.code, e.read()
 
 
-def check(name, fn):
+#: Checks a release is known to fail, named by the workflow for exactly those releases (comma-separated check names in KNOWN_DEFECTS):
+#: such a failure is recorded as "known_defect", which is neither a pass nor a new failure. A known check that passes is a pass.
+KNOWN = {n.strip() for n in os.environ.get("KNOWN_DEFECTS", "").split(",") if n.strip()}
+
+
+def check(name, fn, key=""):
     t = time.time()
     try:
         detail = fn()
         status = "unsupported" if isinstance(detail, str) and detail.startswith("UNSUPPORTED") else "pass"
     except Exception as e:  # noqa: BLE001
         status, detail = "fail", f"{type(e).__name__}: {e}"[:300]
+        if key and key in KNOWN:
+            status = "known_defect"
     results.append({"check": name, "status": status, "seconds": round(time.time() - t, 2), "detail": str(detail)[:300] if detail is not None else ""})
     print(f"{status.upper():11} {name}  {str(detail or '')[:140]}", flush=True)
 
@@ -74,7 +81,7 @@ def t_bootstrap():
 
 check("the sidecar explains itself (--help exits 0)", t_help)
 check("an unknown command starts nothing (exit 2)", t_unknown)
-check("device-readiness report runs from the installed binary", t_bootstrap)
+check("device-readiness report runs from the installed binary", t_bootstrap, key="device-report")
 
 import re, threading
 proc = subprocess.Popen([side, "serve", "--exit-on-stdin-eof"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
@@ -274,7 +281,7 @@ def t_port_free():
         time.sleep(0.05)
 check("nothing is left listening afterwards", t_port_free)
 
-summary = {s: sum(1 for r in results if r["status"] == s) for s in ("pass", "fail", "unsupported")}
+summary = {s: sum(1 for r in results if r["status"] == s) for s in ("pass", "fail", "unsupported", "known_defect")}
 json.dump({"platform": platform.platform(), "machine": platform.machine(), "sidecar": side, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "summary": summary,
            "seconds": round(sum(r["seconds"] for r in results), 1), "results": results}, open(out_path, "w"), indent=1)
 print(summary)

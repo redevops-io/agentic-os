@@ -260,15 +260,38 @@ def _check(platform: str, env: Mapping[str, str], home: str, snap: str, which: C
                             f"Install and start Docker, then connect the snap's {SNAP_DOCKER_PLUG} interface: {_snap_connect(snap)}")
     if not installed:
         return RuntimeCheck(NOT_FOUND, words="No container runtime (Docker or Podman) was found.")
-    path = next((p for rt, p in cands if rt == installed), "")
-    if not path:
-        # The installed runtime keeps its socket somewhere this check does not look (Podman's machine on macOS): it was not asked.
-        return RuntimeCheck(NOT_CHECKED, installed, "", "",
-                            f"{_NAMES[installed]} is installed. This check does not know where its engine listens on this system, so it "
+    asked = {rt for rt, _ in cands}
+    unasked = [rt for rt in clis if rt not in asked]
+    if unasked:
+        # An installed runtime keeps its socket somewhere this check does not look (Podman's machine on macOS): it was not asked.
+        return RuntimeCheck(NOT_CHECKED, unasked[0], "", "",
+                            f"{_NAMES[unasked[0]]} is installed. This check does not know where its engine listens on this system, so it "
                             "did not ask it.", "")
+    context = _docker_context(home) if installed == "docker" else ""
+    if context:
+        return RuntimeCheck(NOT_CHECKED, "docker", "", "",
+                            f"The docker command uses the context \"{context}\", whose engine this check does not ask.", "")
+    path = next(p for rt, p in cands if rt == installed)
     return RuntimeCheck(NOT_REACHABLE, installed, NOT_RUNNING, path,
-                        f"The {installed} command is installed, but its engine is not running: there is no socket at {path}.",
+                        f"The {installed} command is installed, but no engine answers where it usually listens (there is no socket at "
+                        f"{path}): it is not running, or it listens somewhere this check does not look.",
                         _start(installed, platform))
+
+
+#: Docker contexts whose engine is one of the sockets asked above.
+_USUAL_CONTEXTS = ("", "default", "desktop-linux", "colima", "orbstack", "rancher-desktop")
+
+
+def _docker_context(home: str) -> str:
+    """The docker command's current context when it is one whose engine this check does not ask (~/.docker/config.json), else ""."""
+    import json  # noqa: PLC0415
+    try:
+        with open(os.path.join(home, ".docker", "config.json"), encoding="utf-8") as f:
+            name = json.load(f).get("currentContext", "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    name = name if isinstance(name, str) else ""
+    return "" if name in _USUAL_CONTEXTS else name[:64]
 
 
 def describe(result: RuntimeCheck) -> str:
