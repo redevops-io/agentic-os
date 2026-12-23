@@ -926,8 +926,13 @@ class Journey:
         "7.2": "Linux over SSH with no session bus, fresh account: a key file (0600, in a 0700 folder), the marker says key-file, the key-file words are shown",
         "8.1": "Strict snap with no password-manager connection: a key file in SNAP_USER_DATA (0600), the marker says key-file, the key reads back",
         "8.2": "Strict snap: after snap refresh the key reads back",
-        "8.3": "Strict snap, which declares no password-manager-service plug (by design, snap/snapcraft.yaml), with a Secret Service running "
-               "and unlocked on the session bus: the key file is still used, the confinement denies the keyring call, and no keyring item is made",
+        "8.3": "Strict snap, its supported store: it declares no password-manager-service plug (by design, snap/snapcraft.yaml), so even with "
+               "a Secret Service running and unlocked the confinement denies the keyring call, no keyring item is made and the key is in its key "
+               "file. Storage: the key file and the records are the user's, files 0600 and folders 0700, under SNAP_USER_DATA. Saved keys read "
+               "back after an app restart and after a snap refresh. Removing a key in the app deletes its record; removing the last one leaves "
+               "the key file, marker and key-check as they were, and a new key saves under the same key file. Disclosure, as shown on screen: "
+               "Settings > Security (Keys and passwords) and the Models form say the key is in a file that anyone who can read your files can "
+               "read, and name no other key store",
         "9.1": "Linux, empty key file and no saved keys: it is replaced by a 32-byte key and the start works",
         "9.2": "Linux, saved keys and a truncated key file: the words say it is empty and saved keys exist; nothing is changed",
         "10.1": "Any OS, the OS item replaced by another key, with and without saved records: the mismatch words, a Save with a key refused, the key-check "
