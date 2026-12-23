@@ -52,10 +52,11 @@
         <!-- Only when Docker is present on this computer: the business apps as local containers. -->
         <div id="apps-docker" hidden>
           <p class="note" id="apps-private-note">Checked apps run alongside the control plane via Docker. Unchecking stops that app's own container; shared systems another checked app still needs (for example Metabase) are left running.</p>
+          <p class="note" id="apps-unavailable" hidden></p>
           <div id="apps-status" role="status" aria-live="polite"></div>
           <div id="apps-error" role="alert" hidden></div>
           <div id="apps-list" role="group" aria-label="Apps"></div>
-          <button id="apps-apply" type="button" class="primary">Apply</button>
+          <button id="apps-apply" type="button" class="primary" aria-describedby="apps-unavailable">Apply</button>
         </div>
 
         <!-- Every build: connections, through the sidecar's `config` command. A key typed here is sent once and the field is emptied. -->

@@ -139,13 +139,27 @@
     appsSetStatus("");
   };
 
+  // Whether this build can start the apps itself (list_installable_apps says why not, in plain words: the deb, AppImage, DMG and
+  // Windows builds do not carry the suite's compose project, and the snap needs a Docker permission the Store has not granted).
+  // When it cannot, the reason is shown, no checkbox is offered and Apply stays disabled: it never offers an action that cannot run.
+  let appsAvailable = false;
+  const setAppsAvailable = (why) => {
+    appsAvailable = !why;
+    $("apps-unavailable").textContent = why;
+    $("apps-unavailable").hidden = !why;
+    $("apps-private-note").hidden = !!why;
+    $("apps-apply").disabled = !!why;
+  };
   const loadApps = async () => {
     $("apps-error").hidden = true;
     $("apps-list").replaceChildren();
     appsSetStatus("Loading apps…");
     let apps, active;
     try {
-      apps = JSON.parse(await invoke("list_installable_apps"));
+      const listing = JSON.parse(await invoke("list_installable_apps"));
+      apps = Array.isArray(listing) ? listing : (Array.isArray(obj(listing).apps) ? listing.apps : []);
+      setAppsAvailable(Array.isArray(listing) ? "" : str(obj(listing).unavailable));
+      if (!appsAvailable) { appsSetStatus(""); return; }
       active = new Set(JSON.parse(await invoke("apps_status")));
     } catch (e) { appsShowError("Could not load the apps list: " + e); return; }
     for (const a of apps) {
@@ -162,6 +176,7 @@
   };
 
   $("apps-apply").onclick = async () => {
+    if (!appsAvailable) return;          // disabled with its reason shown (apps-unavailable); never a silent no-op
     const checked = Array.from($("apps-list").querySelectorAll('input[name="profile"]:checked')).map((i) => i.value);
     appsSetStatus("Applying…");
     $("apps-apply").disabled = true;
@@ -169,7 +184,7 @@
       await invoke("apply_selected_apps", { profiles: checked });
       appsSetStatus("Applied.");
     } catch (e) { appsShowError("Could not apply: " + e); }
-    finally { $("apps-apply").disabled = false; }
+    finally { $("apps-apply").disabled = !appsAvailable; }
   };
 
   const showApps = () => {
@@ -708,7 +723,7 @@
     const where = isMas
       ? "The suite runs outside this app, on this Mac or another computer, and is started there. "
       : "This app does not run ./suite.sh: you start the suite in Terminal, in the suite's folder. " +
-        (hasDocker ? "(Apply, above, only starts or stops the checked domain suites' containers with Docker Compose where this build can; " +
+        (hasDocker && appsAvailable ? "(Apply, above, only starts or stops the checked domain suites' containers with Docker Compose where this build can; " +
                      "it does not run ./suite.sh or import the connections.) " : "");
     $("suite-how").textContent = folder
       ? where + "Its manifest" + (project ? " (" + project + ")" : "") + " says it was started in " + folder +
