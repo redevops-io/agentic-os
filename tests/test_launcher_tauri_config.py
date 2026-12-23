@@ -60,7 +60,7 @@ def test_every_command_the_ui_invokes_is_registered_in_the_rust_handler():
     assert {"device_report", "start_native", "stop_native", "docker_available", "about_info", "about_text", "flavour"} <= used
     # B-M4: the Apps view has no fixed list of apps or ports of its own; its rows are the configuration's (the imported manifest)
     assert not used & {"linked_apps_list", "linked_apps_set_url", "linked_apps_status", "linked_app_open"}
-    assert {"folders_list", "folders_choose", "folders_remove"} <= used
+    assert {"folders_available", "folders_list", "folders_choose", "folders_remove"} <= used
     assert {"model_status", "model_detect", "model_list", "model_use_local", "model_set_remote", "model_test", "model_remove"} <= used
     assert {"config_action", "linked_urls_status", "linked_url_open"} <= used
     default, mas = _handler_commands("default"), _handler_commands("mas")
@@ -253,8 +253,15 @@ def test_every_item_that_drives_docker_or_compose_is_compiled_out_of_the_mas_fla
     assert gated_region >= 20, gated_region                            # the Docker and Apps sections, item by item
     assert f"{NOT_MAS_CFG}\nuse std::collections::HashSet;" in rs      # used by apps_status only
     # the mas-only code (deployment mechanics: the sandbox's folders, LaunchServices, the Store identity) is gated the other way
-    for name in ("open_with_launch_services", "folders_list", "folders_choose", "folders_remove", "notify_sidecar_of_folders", "store_identity"):
+    for name in ("open_with_launch_services", "store_identity"):
         assert re.search(rf'#\[cfg\(feature = "mas"\)\]\n(?:#\[tauri::command\]\n)?(?:async )?fn {name}\b', rs), name
+    # the Folders view is in both flavours since release finding SNAP-B2 (the strict snap reads the folders the person chose through the
+    # desktop's file chooser): each command is ungated and picks its store inside, the bookmarks in the mas flavour, the portal on Linux
+    for name in ("folders_available", "folders_list", "folders_choose", "folders_remove", "folders_record"):
+        m = re.search(rf'\n((?:#\[[^\n]*\]\n)*)(?:async )?fn {name}\b', rs)
+        assert m and "feature" not in m.group(1) and "target_os" not in m.group(1), name
+        body = rs[m.end():].split("\n}\n")[0]
+        assert 'cfg(feature = "mas")' in body and 'cfg(all(target_os = "linux", not(feature = "mas")))' in body, name
     # ... and the views a person configures the installation with are the same in both flavours: never gated
     for name in ("linked_urls_status", "linked_url_open", "credentials_master_key", "run_sidecar_command", "sidecar_action", "model_action", "model_status",
                  "model_detect", "model_list", "model_use_local", "model_set_remote", "model_test", "model_remove", "config_action"):
@@ -328,8 +335,9 @@ def test_the_mas_folders_view_uses_the_system_panel_a_bookmark_and_the_tether_pi
     assert '#[cfg(feature = "mas")]\npub use native::Grants;' in fg and '#[cfg(feature = "mas")]\nmod native {' in fg
     rs = MAIN_RS.read_text(encoding="utf-8")
     assert rs.count('"--folder-grants-on-stdin"') == 1
-    assert '#[cfg(feature = "mas")]\n    cmd.arg("--folder-grants-on-stdin");' in rs
-    assert '#[cfg(feature = "mas")]\n    let _ = running.child.send_line(&app.state::<folder_grants::Grants>().record());' in rs
+    # the flag and the record: the mas flavour and the strict snap (folders_available), never another build
+    assert 'if folders_available() {\n        cmd.arg("--folder-grants-on-stdin");\n    }' in rs
+    assert 'if folders_available() {\n        let _ = running.child.send_line(&folders_record(&app));\n    }' in rs
     assert '#[cfg(feature = "mas")]\n        if let tauri::RunEvent::Opened { urls } = &event {' in rs
     # the tether pipe carries only the key record and the grants records; the other send_line is the `model` command's own request pipe
     assert "send_line" not in rs.replace("running.child.send_line", "").replace("if child.send_line(input).is_err()", "")

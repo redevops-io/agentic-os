@@ -34,6 +34,10 @@
     "allow-model-set-remote",
     "allow-model-test",
     "allow-model-remove",
-    "allow-config-action"
+    "allow-config-action",
+    "allow-folders-available",
+    "allow-folders-list",
+    "allow-folders-choose",
+    "allow-folders-remove"
   ]
 }

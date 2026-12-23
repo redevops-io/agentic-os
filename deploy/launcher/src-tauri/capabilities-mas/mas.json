@@ -31,6 +31,7 @@
     "allow-linked-urls-status",
     "allow-linked-url-open",
     "allow-model-list",
-    "allow-config-action"
+    "allow-config-action",
+    "allow-folders-available"
   ]
 }

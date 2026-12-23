@@ -52,10 +52,36 @@ Both architectures are now built by `.github/workflows/snap-railsapps.yml`, and 
 |---|---|---|
 | `network` | the control plane calls hosted-model and connector APIs the user configures; the launcher's legacy-listener probe uses loopback | auto-connect, no review |
 | `network-bind` | the sidecar listens on `127.0.0.1` (the loopback-only local UI and API) | auto-connect, no review |
-| `desktop`, `desktop-legacy`, `gsettings`, `opengl`, `wayland`, `x11` | added by the `gnome` extension for the GTK/WebKit launcher window | auto-connect, no review |
+| `desktop`, `desktop-legacy`, `gsettings`, `opengl`, `wayland`, `x11` | added by the `gnome` extension for the GTK/WebKit launcher window; `desktop` is also how the launcher reaches the XDG Desktop Portals (FileChooser, Documents) for the folders the user chooses | auto-connect, no review |
+| `removable-media` | USB drives and other external storage (`/media`, `/run/media`, `/mnt`) for documents the user registers (owner decision 2026-12-23, release finding SNAP-B2; section 2.1) | **not** auto-connected (snapd's default for this interface; no auto-connection is requested from the Store). The user runs `snap connect railsapps:removable-media` or turns it on in their desktop's app permissions |
 
-Deliberately **not** requested: `home`, `removable-media`, `docker`, `system-files`, `ssh-keys`, `password-manager-service`,
-`process-control`, classic confinement. `snap connections` in the test VM is reproduced in section 6.
+Deliberately **not** requested: `home`, `system-files`, `ssh-keys`, `password-manager-service`, `process-control`, classic
+confinement (`docker` is O-SNAP-2, below). `snap connections` in the test VM is reproduced in section 6.
+
+### 2.1 The user's documents (owner decision 2026-12-23, release finding SNAP-B2)
+
+Strict confinement stays. Before this decision the snap could read no folder of the user's home or removable media, yet a typed
+folder was registered as healthy with 0 files, and while it was registered every document answer failed ("your documents or your
+access changed twice"). Now:
+
+| Resource | Mechanism |
+|---|---|
+| Folders the user chooses | the launcher's Folders view, "Choose folder…": the desktop's file chooser through the XDG Desktop Portal (`org.freedesktop.portal.FileChooser`, `directory: true`). The document portal exports each folder to the snap at `/run/user/<uid>/doc/<id>/<name>`; the launcher learns where it is on disk (`Documents.GetHostPaths`) and tells the sidecar both places on the tether pipe (`deploy/launcher/src-tauri/src/portal_folders.rs`, `agentic_os/desktop_folder_grants.py`). The person types the folder as they know it |
+| Keeping that access | the document portal's own permission store keeps it across restarts and reboots until the user removes it (their desktop's settings, or `flatpak permission-remove documents <id> snap.railsapps`). This is why `home` is not requested |
+| USB drives, external storage | the optional `removable-media` plug, or a folder on the drive chosen through the portal |
+| The app's own storage | unchanged (`$SNAP_USER_COMMON`, section 4) |
+| System files, other users' data | denied (no interface) |
+
+Every build, the snap included, verifies a folder as the sidecar's own process before it reports anything (`agentic_os/folder_access.py`): it
+lists the folder and reads a file in it. A folder it cannot read is refused (`not_readable`) with the reason and the remedy the build allows
+(choose it in the Folders view; the exact `snap connect` command for a drive; the operating system's permissions elsewhere). Access that
+is lost later (the portal permission removed, `snap disconnect`) is found at the next read: the folder is listed as an error with that
+explanation, it is not searched, and it does not hold up answers from the folders that are still readable
+(`docs/DESKTOP_SOURCE_REGISTRATION.md`, "Verifying access").
+
+Store review: `removable-media` is a reserved-for-manual-connection interface; declaring it needs no Store grant, but an
+auto-connection request would need one and is deliberately not made. The portal path adds no interface beyond the `gnome`
+extension's `desktop`.
 
 ### What breaks under strict confinement, and the options (owner decisions)
 
@@ -127,7 +153,8 @@ native default. Inside a strict snap there is no `docker` binary and no docker s
 | `$SNAP_DATA` / `$SNAP_COMMON` | system-wide | unused |
 | `/tmp` | private to the snap | sidecar extraction directory |
 
-The snap cannot read or write the user's real home directory, `/var/run/docker.sock`, other users' data, or run `sudo`.
+The snap cannot read or write the user's real home directory (except the folders the user chose through the desktop's file chooser,
+section 2.1), removable media (until the user connects `removable-media`), `/var/run/docker.sock`, other users' data, or run `sudo`.
 
 ## 5. Architectures and build
 

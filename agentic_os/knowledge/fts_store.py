@@ -200,7 +200,9 @@ class FtsStore:
         files: List[str] = []
         skips = _Skips()
         seen_limit = self.limits.max_files * 4 + 1000                 # a walk is bounded too; the rest is counted, not listed
-        for dirpath, dirs, names in os.walk(path, followlinks=False):
+        def denied(e: OSError) -> None:                              # a folder this process may not list is counted, never silently empty
+            skips.add((os.path.relpath(e.filename, path) if getattr(e, "filename", None) else ".") + "/", "unreadable")
+        for dirpath, dirs, names in os.walk(path, followlinks=False, onerror=denied):
             dirs.sort()
             for d in list(dirs):
                 full = os.path.join(dirpath, d)

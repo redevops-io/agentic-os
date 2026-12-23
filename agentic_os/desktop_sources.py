@@ -60,6 +60,7 @@ from fastapi import HTTPException
 from starlette.requests import Request
 
 from . import desktop_folder_grants as dfg
+from . import folder_access
 from . import source_folder_policy as sfp
 from ._platform.files import ensure_private_dir
 from .evidence_query.audit import JsonlAuditSink, new_receipt
@@ -200,6 +201,7 @@ class _Registration:
     revoked: bool = False
     agents: dict = field(default_factory=dict)  # agent id -> the grants it held when the PERSON authorized it to read this source, in the session that made it; ends with the registration
     grant: str = ""           # the folder the user granted in the Mac App Store launcher that admitted it (no proposal); "" otherwise. Ends with that grant
+    access_lost: str = ""     # "" while this process can read the folder; folder_access.verify's code once it cannot (re-checked at every read)
 
 
 @dataclass(frozen=True)
@@ -302,6 +304,13 @@ def _listable(path: str) -> bool:
         return False
 
 
+def _verify(path: str) -> Optional[str]:
+    """None when THIS process can list ``path`` and read a file in it; otherwise ``folder_access.verify``'s code. Asked on every build."""
+    if not _listable(path):
+        return "missing" if not os.path.lexists(path) else "denied"
+    return folder_access.verify(path)
+
+
 def _real_for_audit(normalised: str) -> str:
     """The audit records both paths even when the policy refused on the text alone (the response never carries the real one)."""
     try:
@@ -327,6 +336,14 @@ def _sandbox_refusals() -> Dict[str, tuple]:
 def _refusal(code: str, path: str = "") -> HTTPException:
     status, message = sfp.REFUSALS[code] if code in sfp.REFUSALS else _sandbox_refusals()[code]
     return HTTPException(status_code=status, detail={"code": code, "message": message, "path": path})
+
+
+def _unreadable(real: str, path: str, why: str, env: Mapping[str, str]) -> HTTPException:
+    """``not_readable`` (403): the folder passed the policy but THIS process could not list it or read a file in it. The words and the
+    remedy depend on the build (``folder_access.explain``): never "registered" for a folder the app cannot read."""
+    words = folder_access.explain(real, why, env)
+    return HTTPException(status_code=403, detail={"code": "not_readable", "message": words["message"], "path": path,
+                                                  "remedy": words["remedy"]})
 
 
 def _session_required() -> HTTPException:
@@ -504,17 +521,62 @@ class DesktopSourceAuthority:
                 return r
         return None
 
-    def live_projections_for(self, session: Any, project_id: str) -> List[Dict[str, Any]]:
-        """The sources ``session`` has registered for ``project_id``, judged now. Empty for no session, a dead one, or a look-alike."""
+    def live_projections_for(self, session: Any, project_id: str, *, unreadable: bool = False) -> List[Dict[str, Any]]:
+        """The sources ``session`` has registered for ``project_id``, judged now. Empty for no session, a dead one, or a look-alike.
+
+        Every folder is read again for access first (``_recheck``). One this process can no longer read (the portal permission was removed,
+        ``snap disconnect``, the folder's permissions changed, the drive was taken out) is left out: no reader searches it, and it cannot
+        hold up the answers from the folders that are readable. With ``unreadable`` (the listing) it is shown, as an error that says why and
+        what to do, never as healthy."""
         with self._lock:
             if not self._alive(session):
                 return []
-            return [dict(r.projection) for r in self._registrations
-                    if r.session is session and r.project == project_id and not r.pending and not r.revoked]
+            regs = [r for r in self._registrations if r.session is session and r.project == project_id and not r.pending and not r.revoked]
+        self._recheck(regs)
+        with self._lock:
+            if not self._alive(session):
+                return []
+            held = [r for r in regs if not r.revoked and any(x is r for x in self._registrations)]
+            return [self._lost_projection(r) if r.access_lost else dict(r.projection) for r in held if unreadable or not r.access_lost]
+
+    def unreadable_for(self, session: Any, project_id: str) -> List[Dict[str, Any]]:
+        """``{"name", "location", "message", "remedy"}`` of each of the session's folders this process can no longer read (as last re-checked)."""
+        out = []
+        for p in self.live_projections_for(session, project_id, unreadable=True):
+            access = p.get("access") or {}
+            if access.get("state") == "denied":
+                out.append({"name": str(p.get("name", "")).replace(SESSION_ONLY, ""), "location": p.get("location", ""),
+                            "message": access.get("message", ""), "remedy": access.get("remedy", [])})
+        return out
 
     def current_projections(self, project_id: str) -> List[Dict[str, Any]]:
-        """For the provider's listing: the request's own session (:data:`current_session`), or nothing."""
-        return self.live_projections_for(current_session.get(), project_id)
+        """For the provider's listing: the request's own session (:data:`current_session`), or nothing. Folders the app can no longer read
+        are listed, as errors that say why."""
+        return self.live_projections_for(current_session.get(), project_id, unreadable=True)
+
+    def _recheck(self, regs: List[_Registration]) -> None:
+        """Ask the file system, as this process, whether each folder is still readable (outside the lock: it touches the disk). A change
+        either way is logged and recorded in the audit (``access`` / ``lost`` or ``restored``)."""
+        for r in regs:
+            if not r.audited or not r.real:
+                continue
+            why = _verify(r.real) or ""
+            if why == r.access_lost:
+                continue
+            with self._lock:
+                if r.revoked or why == r.access_lost:
+                    continue
+                r.access_lost = why
+            log.warning("source registration: the app %s read a registered folder", "can no longer" if why else "can again")
+            self._audit_best_effort(self._receipt("access", "lost" if why else "restored", why or "ok", r.project, r.path, r.real, r.source_id))
+
+    def _lost_projection(self, r: _Registration) -> Dict[str, Any]:
+        words = folder_access.explain(r.real, r.access_lost, self._env_map())
+        proj = dict(r.projection)
+        proj["health"] = {"state": "error", "detail": "The app cannot read this folder now. " + str(words["message"]),
+                          "last_observed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        proj["access"] = {"state": "denied", "reason": r.access_lost, "message": words["message"], "remedy": words["remedy"]}
+        return proj
 
     def agent_registrations(self, project_id: str, agent_id: str) -> List[tuple]:
         """``[(session, projection)]`` for the live registrations of ``project_id`` that the person authorized ``agent_id`` to read, for that agent's
@@ -524,8 +586,11 @@ class DesktopSourceAuthority:
         if not agent_id:
             return []
         with self._lock:
-            return [(r.session, dict(r.projection)) for r in self._registrations
-                    if r.project == project_id and agent_id in r.agents and not r.pending and not r.revoked and self._alive(r.session)]
+            regs = [r for r in self._registrations if r.project == project_id and agent_id in r.agents and not r.pending and not r.revoked]
+        self._recheck(regs)
+        with self._lock:
+            return [(r.session, dict(r.projection)) for r in regs
+                    if not r.revoked and not r.access_lost and any(x is r for x in self._registrations) and self._alive(r.session)]
 
     def agent_projections(self, project_id: str, agent_id: str) -> List[Dict[str, Any]]:
         """For a connected AGENT, which calls with its own bearer token and so has no session: the sources the person authorized for THIS agent, among
@@ -535,11 +600,7 @@ class DesktopSourceAuthority:
         liveness check as every other read: sign-out, expiry, Remove and shutdown end an agent's view at the instant they end the person's (the
         registration is gone from the table before their response returns). Nothing is cached or stored. The shape is the listing's: names and
         locations, never file content."""
-        if not agent_id:
-            return []
-        with self._lock:
-            return [dict(r.projection) for r in self._registrations
-                    if r.project == project_id and agent_id in r.agents and not r.pending and not r.revoked and self._alive(r.session)]
+        return [p for _s, p in self.agent_registrations(project_id, agent_id)]
 
     # ------------------------------------------------------------------ the person's choice of which agent may read which source
     def agent_sources(self, request: Request, agent_id: str) -> List[Dict[str, Any]]:
@@ -749,7 +810,27 @@ class DesktopSourceAuthority:
 
     # ------------------------------------------------------------------ folders granted in the Mac App Store launcher
     def _sandboxed(self) -> bool:
-        return self._grants.active or bool(self._env_map().get("APP_SANDBOX_CONTAINER_ID"))
+        """The App Sandbox or a strict snap: ``~`` is not the account's home folder there, and a folder is readable only once allowed."""
+        return self._grants.active or bool(self._env_map().get("APP_SANDBOX_CONTAINER_ID")) or bool(folder_access.snap_name(self._env_map()))
+
+    def _through_portal(self, raw: Any, home: str) -> tuple:
+        """``(path to check, path to show, the policy's decision on the folder's place on disk or None)``.
+
+        In a strict snap ``~`` is the snap's own folder, so a typed ``~/...`` means the account's home folder. A folder the person chose
+        through the desktop's file chooser (a snap portal grant, :meth:`desktop_folder_grants.FolderGrants.translate`) is read where the
+        document portal exposes it, shown where it is on disk, and judged by the folder policy at both places."""
+        if not isinstance(raw, str):
+            return raw, "", None
+        env = self._env_map()
+        account = self._account_home if self._account_home is not None else _account_home()
+        if folder_access.snap_name(env) and account and (raw == "~" or raw.startswith("~/")):
+            raw = account + raw[1:]
+        hit = self._grants.translate(raw) if self._grants.active else None
+        if hit is None:
+            return raw, "", None
+        readable, host = hit
+        host_d = sfp.check_folder(host, home=account or home, env=env, realpath=lambda p: p, stat_fn=lambda _p: os.stat(readable))
+        return readable, host, host_d
 
     def _account_home_check(self, d: "sfp.FolderDecision", home: str) -> "sfp.FolderDecision":
         """In the App Sandbox ``~`` is the app's container, so the protected list built from it misses the user's real home folder
@@ -791,18 +872,27 @@ class DesktopSourceAuthority:
                 planned.append((s, None, ""))
                 continue
             raw = s.get("location", "")
+            raw, shown, host_d = self._through_portal(raw, home)
             d = sfp.check_folder(raw, home=home, env=self._env_map())
             d = self._account_home_check(d, home)
-            if d.ok and self._sandboxed() and not _listable(d.real):
+            if d.ok and host_d is not None and not host_d.ok:            # chosen through the portal: the policy also judges where it is on disk
+                d = sfp.FolderDecision(False, host_d.code, host_d.normalised, d.real)
+            why = _verify(d.real) if d.ok else None
+            if why and self._sandboxed() and not folder_access.snap_name(self._env_map()):
                 # the App Sandbox lets the metadata through but not the contents of a folder the user has not granted: say so
                 # now instead of registering a source that would scan nothing. A folder no grant covers has not been allowed yet;
                 # one a grant covers was allowed, but the app cannot read it now (the launcher no longer holds the access)
                 d = sfp.FolderDecision(False, "grant_unreadable" if self._grants.covering(d.real) else "not_granted", d.normalised, d.real)
+            elif why:
+                # every other build, the snap included: this process could not list the folder or read a file in it. Refused with what
+                # the person can do about it, before anything is scanned, so nothing is ever reported as registered or healthy
+                self._audit_best_effort(self._receipt("refuse", "refused", "not_readable", project_id, shown or d.normalised, d.real))
+                raise _unreadable(d.real, shown or d.normalised, why, self._env_map())
             grant = ""
             if d.ok and roots:
                 if not any(d.real == r or d.real.startswith(r.rstrip(os.sep) + os.sep) for r in roots):
                     d = sfp.FolderDecision(False, "outside_allowed_roots", d.normalised, d.real)
-            elif d.ok and not self._was_proposed(sess, project_id, sfp.lexical_key(raw, home=home)):
+            elif d.ok and not self._was_proposed(sess, project_id, sfp.lexical_key(s.get("location", ""), home=home)):
                 grant = self._grants.covering(d.real) or ""          # a folder the user granted in the launcher is a pick of its own
                 if not grant:
                     d = sfp.FolderDecision(False, "not_proposed", d.normalised, d.real)
@@ -814,8 +904,8 @@ class DesktopSourceAuthority:
                 if d.code == "not_proposed" and not self._alive(sess):      # the proposals went with a session that ended while this request ran: that is a 401
                     raise _session_required()
                 self._audit_best_effort(self._receipt("refuse", "refused", d.code, project_id, d.normalised, d.real or _real_for_audit(d.normalised)))
-                raise _refusal(d.code, d.normalised)
-            planned.append((s, d, grant))
+                raise _refusal(d.code, shown or d.normalised)
+            planned.append((dict(s, _shown=shown) if shown else s, d, grant))
 
         scanned: List[tuple] = []           # (projections, decision or None, key, grant) - what the scans produced, before anything is kept
         new: List[_Registration] = []
@@ -828,8 +918,11 @@ class DesktopSourceAuthority:
                 from .sources import LocalFilesConnector, SourceConnectorRegistry
                 ident = registration_ident(project_id, d.real)
                 reg = SourceConnectorRegistry(id_prefix=f"src-{ident}").register(LocalFilesConnector(indexer=self._indexer))
-                scanned.append((connect(project_id, [dict(s, location=d.real)], confirmed_by, registry=reg), d,
-                                sfp.lexical_key(s.get("location", ""), home=home), grant))
+                shown = s.pop("_shown", "")
+                out = connect(project_id, [dict(s, location=d.real)], confirmed_by, registry=reg)
+                for proj in out if shown else []:                            # read through the portal; shown where it is on disk
+                    proj["location"] = shown
+                scanned.append((out, d, sfp.lexical_key(s.get("location", ""), home=home), grant))
             # 1. enter the table, invisible (a folder registration is "pending" until it is recorded), only if the session is still live
             with self._lock:
                 if not self._alive(sess):
