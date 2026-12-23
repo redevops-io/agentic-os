@@ -128,7 +128,7 @@
    "list": "results",
    "id_key": "check",
    "status": "status",
-   "min_pass": 18,
+   "min_pass": 19,
    "required": [
     "upgrade: no file the previous build saved is gone",
     "upgrade: the note saved by the previous build is there",
@@ -146,6 +146,7 @@
     "the agent and the person each add a record",
     "rejecting installs nothing",
     "after a restart the application, its records and the decision are kept",
+    "after a restart the notification settings the person changed are kept",
     "the application exports with its records",
     "revoking the agent ends its access at once"
    ],
