@@ -97,8 +97,9 @@ LICENCE_FILE_PINS, NOTICES_FILE_PINS or INSTALLER_LICENCE_PINS, and the tests, i
     a705767b7710c29a7ab0f9d1f4d43467862882eeece690bd7d71761e5389887a), a new release of it, or any edit of its LICENSE.md (the pin then stops
     applying by itself); otherwise by PINS_REVIEW_BY.
 
-  PX-5  The same licence paragraph of context_runtime: 0.7.4 in the redevops-projects image, 0.7.1 in the desktop 0.1.10 notices file,
-        0.7.4 in the desktop 0.1.11 notices file, and 0.7.4's own LICENSE.md inside a desktop 0.1.11 installer.
+  PX-5  The same licence paragraph of context_runtime: 0.7.5 in the redevops-projects image, 0.7.1 in the desktop 0.1.10 notices file,
+        0.7.4 in the desktop 0.1.11 notices file, 0.7.5 in the desktop 0.1.12 notices file, and the dependency's own LICENSE.md
+        (0.7.4, 0.7.5) inside a desktop 0.1.11 or 0.1.12 installer.
     Decision: owner-approved 2026-12-09 (coordinator relay), like PX-3. The kernel 0.8.x line and desktop 0.1.10 (build commit
     3674c5b4312c712ec5f3e0549819ab5213e57767) pin context-runtime v0.7.1. Its LICENSE.md is byte for byte the file PX-3 pins (same sha256,
     size and paragraph), so it carries the same deliberate authorship paragraph. The desktop build copies that file into
@@ -128,6 +129,17 @@ LICENCE_FILE_PINS, NOTICES_FILE_PINS or INSTALLER_LICENCE_PINS, and the tests, i
     Its LICENSE.md, LICENSE and LICENSE-COMMONS-CLAUSE are byte for byte the v0.7.4 files (same sha256, size, offset, length and
     paragraph sha256, checked on the built wheel); nothing else in (a) changes, nor PINS_REVIEW_BY. (b) and (c) are unchanged: they
     describe the published desktop 0.1.10 and 0.1.11 installers, and a desktop 0.1.12 installer is a new candidate (Review, below).
+    Amendment, owner-approved 2026-12-22 (the owner's approval for kernel v0.8.6 / desktop 0.1.12), within the existing decision: desktop
+    0.1.12, build commit 31de4badb13eecf57730bef91b8f2d78ed4d4d67 (tree 4207a2f395cf3b0cbc8112f8f4fa4fd164c1b065; freeze merge
+    6ee9b2bb5da9d9d3139b4cc0237cdc1b66e71e66), built with context-runtime v0.7.5: native-packaging 51197533096 (macOS, Linux amd64
+    and arm64), Windows prebuilds 51210227458 (x64) and 51210232777 (arm64), snap build 51210237428. (b) adds its seven notices files
+    (five platforms and two snaps); in every one the 590 bytes at the listed offset hash to the same paragraph sha256; only the file
+    hashes, sizes and offsets are new. (c) adds the path context_runtime-0.7.5.dist-info/licenses/LICENSE.md: in all nine 0.1.12
+    installers that file is byte for byte the v0.7.4 file (c) already pins (same sha256, size, offset, length and paragraph sha256),
+    which is the licence text approved before. The 0.1.10 and 0.1.11 rows stay: they still describe published files. The approval
+    covers these release artifacts and the dependency-version amendment only: it does not authorize relicensing, a change of
+    distribution rights, additional bundled dependencies or Enterprise activation. Nothing else in (a), (b) or (c) changes, nor
+    PINS_REVIEW_BY.
     Only identity.* rules are affected: secret.* and every other rule read the unblanked bytes.
     (a) The image (LICENCE_FILE_PINS, the PX-3 mechanism and its window rule, unchanged): image_gate.py with
         --image ghcr.io/redevops-io/redevops-projects only. Without --image nothing is pinned.
@@ -158,16 +170,25 @@ LICENCE_FILE_PINS, NOTICES_FILE_PINS or INSTALLER_LICENCE_PINS, and the tests, i
       snap-amd64      b2bfc688d35cae034ab638559d9c7a2f8becd148739f7aa30cc7cd10049e0d8e  1273214  1054806
       snap-arm64      d00d5af3d87f34a91cd8ede5c0d83e3b2e377d275a1e3e71b498adaee399d059  1273214  1054806
       (the Windows rows: the prebuild installers that get signed; the snap rows: the snap build of the same candidate)
+      desktop 0.1.12 (build commit 31de4bad, context-runtime v0.7.5):
+      macos-arm64     70fa9eb84f6aa5d213481fa7b041214f1088eae3dccfbb04c6b2a988e507a214  1230938  1012530
+      linux-amd64     0a7c9bf208525a2e698b5fe65c232d7ed09031fa14189aede914ea423cc862d3  1274616  1056208
+      linux-arm64     354456c15ec2c2c1900c67607c90028b5251f2aad1409d2e1535560c54e4feb3  1274616  1056208
+      windows-x64     e3ef3645a5e3e23df1bc3557fb37d2fedf0c97cc188d61ec66e45eef7e3cfc29  1211655  993297
+      windows-arm64   29052e42a50b343ba273dda73dbcd0c84c358bee93a55b16af3057e1fb287c1c  1195829  977471
+      snap-amd64      177f7a4886c8f529bc6a6d0eae984a06671d9ed5a750b8b6fe58c846a92b85ab  1274616  1056208
+      snap-arm64      2bbb63cca5e6cb4083b1ac62960c2d23cb33149c6038d810a5a95fcd525812b0  1274616  1056208
+      (the same sources as the 0.1.11 rows: the Windows prebuild installers that get signed, the snap build of the same candidate)
     (c) The dependency's LICENSE.md inside a desktop installer (INSTALLER_LICENCE_PINS): the same scope and matching as (b), with its own
-        path ending. Match: ALL of the member path ends in context_runtime-0.7.4.dist-info/licenses/LICENSE.md (either separator; in 0.1.11
-        it is a member of the bundled sidecar), the whole member is the file (a) pins (3c094c321c75672f73f9411d9227dd714495641fc45f81f1109d7d84c70013c8,
+        path ending. Match: ALL of the member path ends in context_runtime-0.7.4.dist-info/licenses/LICENSE.md (0.1.11) or
+        context_runtime-0.7.5.dist-info/licenses/LICENSE.md (0.1.12) (either separator; a member of the bundled sidecar), the whole member is the file (a) pins (3c094c321c75672f73f9411d9227dd714495641fc45f81f1109d7d84c70013c8,
         3168 bytes), and the 590 bytes at offset 2506 hash to the paragraph sha256 above.
     Never applies to: any other file name or directory, any notices file that differs by one byte (another build, another candidate), the
     paragraph in any other file (the dependency's LICENSE.md under any other path or of any other version, or a copy differing by one byte,
     included), the identity anywhere else in the same file, any secret rule, evidence or release assets (a loose LICENSE.md included), an
     image layer (an image only through (a)).
-    Review: a context-runtime release other than v0.7.5 in the kernel pins or other than v0.7.1 (0.1.10) or v0.7.4 (0.1.11) in the desktop
-    pins, any edit of its LICENSE.md, or a new desktop candidate (a rebuilt notices file no longer matches and is refused until reviewed);
+    Review: a context-runtime release other than v0.7.5 in the kernel pins or other than v0.7.1 (0.1.10), v0.7.4 (0.1.11) or v0.7.5 (0.1.12)
+    in the desktop pins, any edit of its LICENSE.md, or a new desktop candidate (a rebuilt notices file no longer matches and is refused until reviewed);
     otherwise by PINS_REVIEW_BY.
 
   Proposed and NOT approved, so not implemented: PX-2 (.dockerignore line for CODEOWNERS), PX-4 (key-shaped values in redevops-qa Chromium), and
@@ -265,7 +286,7 @@ LICENCE_FILE_PINS = (
             "3c094c321c75672f73f9411d9227dd714495641fc45f81f1109d7d84c70013c8", 3168, 2506, 590,
             "96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368", "PX-5"),
 )
-#: PX-5 (b): the desktop 0.1.10 and 0.1.11 notices files, one per platform and one per snap architecture. `image` is empty (never an image); `member` is the only path ending allowed.
+#: PX-5 (b): the desktop 0.1.10, 0.1.11 and 0.1.12 notices files, one per platform and one per snap architecture. `image` is empty (never an image); `member` is the only path ending allowed.
 NOTICES_MEMBER = "Licenses/THIRD_PARTY_NOTICES.txt"
 DESKTOP_INSTALLER_SUFFIXES = (".dmg", ".msi", ".exe", ".deb", ".appimage", ".snap")
 _CR_071_PARAGRAPH = "96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368"      # also context-runtime v0.7.4 (same LICENSE.md)
@@ -285,11 +306,22 @@ NOTICES_FILE_PINS = (
     FilePin("", NOTICES_MEMBER, "2c628c7844e52c1f0328996c7a8840e75d736abb9db293466ed285b68c7ab62a", 1194421, 976063, 590, _CR_071_PARAGRAPH, "PX-5"),
     FilePin("", NOTICES_MEMBER, "b2bfc688d35cae034ab638559d9c7a2f8becd148739f7aa30cc7cd10049e0d8e", 1273214, 1054806, 590, _CR_071_PARAGRAPH, "PX-5"),
     FilePin("", NOTICES_MEMBER, "d00d5af3d87f34a91cd8ede5c0d83e3b2e377d275a1e3e71b498adaee399d059", 1273214, 1054806, 590, _CR_071_PARAGRAPH, "PX-5"),
+    # desktop 0.1.12, build commit 31de4bad (context-runtime v0.7.5)
+    FilePin("", NOTICES_MEMBER, "70fa9eb84f6aa5d213481fa7b041214f1088eae3dccfbb04c6b2a988e507a214", 1230938, 1012530, 590, _CR_071_PARAGRAPH, "PX-5"),
+    FilePin("", NOTICES_MEMBER, "0a7c9bf208525a2e698b5fe65c232d7ed09031fa14189aede914ea423cc862d3", 1274616, 1056208, 590, _CR_071_PARAGRAPH, "PX-5"),
+    FilePin("", NOTICES_MEMBER, "354456c15ec2c2c1900c67607c90028b5251f2aad1409d2e1535560c54e4feb3", 1274616, 1056208, 590, _CR_071_PARAGRAPH, "PX-5"),
+    FilePin("", NOTICES_MEMBER, "e3ef3645a5e3e23df1bc3557fb37d2fedf0c97cc188d61ec66e45eef7e3cfc29", 1211655, 993297, 590, _CR_071_PARAGRAPH, "PX-5"),
+    FilePin("", NOTICES_MEMBER, "29052e42a50b343ba273dda73dbcd0c84c358bee93a55b16af3057e1fb287c1c", 1195829, 977471, 590, _CR_071_PARAGRAPH, "PX-5"),
+    FilePin("", NOTICES_MEMBER, "177f7a4886c8f529bc6a6d0eae984a06671d9ed5a750b8b6fe58c846a92b85ab", 1274616, 1056208, 590, _CR_071_PARAGRAPH, "PX-5"),
+    FilePin("", NOTICES_MEMBER, "2bbb63cca5e6cb4083b1ac62960c2d23cb33149c6038d810a5a95fcd525812b0", 1274616, 1056208, 590, _CR_071_PARAGRAPH, "PX-5"),
 )
-#: PX-5 (c): context_runtime 0.7.4's own LICENSE.md inside a desktop installer (the 0.1.11 sidecar bundles its dist-info). Same scope and
+#: PX-5 (c): context_runtime's own LICENSE.md inside a desktop installer (the 0.1.11 sidecar bundles v0.7.4's dist-info, 0.1.12 v0.7.5's). Same scope and
 #: matching as (b); `member` is the only path ending allowed; the bytes are the file (a) pins.
 INSTALLER_LICENCE_PINS = (
     FilePin("", "context_runtime-0.7.4.dist-info/licenses/LICENSE.md",
+            "3c094c321c75672f73f9411d9227dd714495641fc45f81f1109d7d84c70013c8", 3168, 2506, 590, _CR_071_PARAGRAPH, "PX-5"),
+    # desktop 0.1.12 bundles context-runtime v0.7.5; its LICENSE.md is byte for byte the v0.7.4 file above
+    FilePin("", "context_runtime-0.7.5.dist-info/licenses/LICENSE.md",
             "3c094c321c75672f73f9411d9227dd714495641fc45f81f1109d7d84c70013c8", 3168, 2506, 590, _CR_071_PARAGRAPH, "PX-5"),
 )
 
