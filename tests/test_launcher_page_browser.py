@@ -128,6 +128,7 @@ STUB = """
   window.__calls = [];
   // another client of the same installation adds a copy waiting for removal (review of #1200, D-1)
   window.__otherClientAddsPending = (p) => { fixture.suiteEnv = fixture.suiteEnv || {}; (fixture.suiteEnv.pending = fixture.suiteEnv.pending || []).push(p); };
+  window.__setAgents = (agents) => { fixture.agents = agents; };
   window.__viol = [];
   document.addEventListener("securitypolicyviolation", (e) =>
     window.__viol.push({directive: e.violatedDirective, blocked: e.blockedURI, effective: e.effectiveDirective}));
@@ -1089,6 +1090,26 @@ def test_the_agents_screen_connects_lists_and_disconnects_without_ever_showing_a
     page.click("#agents-back")
     _wait(page, "() => document.getElementById('view-agents').hidden")
     assert page.evaluate("document.activeElement.id") == "open-agents"
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_agents_view_says_what_the_app_found_about_each_agent_and_where_to_fix_it(browser, served):
+    # release audit SNAP-M1: an agent whose settings no longer lead to the app was listed as if all were well
+    ctx, page, problems, _ = _open(browser, served, _stub())
+    base = {"client": "claude-desktop", "grants": ["projects.read"], "created_at": 1.8e9, "last_used_at": 1.8e9, "active": True}
+    page.evaluate("(a) => window.__setAgents(a)", [
+        {**base, "id": "agent_1", "name": "old settings", "health": {"state": "needs_settings", "detail": "x", "setup": []}},
+        {**base, "id": "agent_2", "name": "lost token", "health": {"state": "needs_reconnect", "detail": "x"}},
+        {**base, "id": "agent_3", "name": "quiet", "health": {"state": "not_seen", "detail": "x"}},
+        {**base, "id": "agent_4", "name": "older sidecar"}])
+    page.click("#open-agents")
+    _wait(page, "() => document.querySelectorAll('#agents-list .agent-row').length === 4")
+    rows = page.eval_on_selector_all("#agents-list .agent-row", "rs => rs.map(r => r.textContent)")
+    assert "no longer lead to this app" in rows[0] and "copy its new settings" in rows[0]
+    assert "token file is missing" in rows[1] and "press Reconnect" in rows[1]
+    assert "Not confirmed" in rows[2]
+    assert page.eval_on_selector_all("#agents-list .agent-row:nth-child(4) .agent-health", "n => n.length") == 0
     assert _viol(page) == [] and problems == []
     ctx.close()
 

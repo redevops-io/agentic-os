@@ -920,6 +920,15 @@
   };
   const grantsText = (grants) => (grants || []).join(", ") || "no access";
   const when = (sec) => (sec ? new Date(sec * 1000).toLocaleString() : "never");
+  // Whether the agent can reach the app, as the sidecar found it (its `health`: evidence, never the record alone). The actions (the new
+  // settings, Reconnect) are on the app's own Agents page; this view says where. A sidecar that predates `health` sends none.
+  const HEALTH_WORDS = {
+    connected: "It reached the app since the app started.",
+    not_seen: "Not confirmed: it has not reached the app since the app started.",
+    needs_settings: "Its client's settings no longer lead to this app, so the client says the app is not running. Open the app, then Connections, Agents, to copy its new settings.",
+    needs_reconnect: "Its token file is missing, so its client cannot sign in. Open the app, then Connections, Agents, and press Reconnect.",
+  };
+  const agentHealth = (a) => (a.health && HEALTH_WORDS[a.health.state]) || "";
   const loadAgents = async () => {
     $("agents-error").hidden = true;
     $("agents-list").replaceChildren();
@@ -940,7 +949,8 @@
       $("agents-list").append(el("div", { class: "agent-row" },
         el("span", { class: "agent-name", text: a.name + (a.client ? " (" + a.client + ")" : "") }),
         btn,
-        el("span", { class: "note", text: "May read: " + grantsText(a.grants) + ". Connected " + when(a.created_at) + ", last used " + when(a.last_used_at) + "." })));
+        el("span", { class: "note", text: "May read: " + grantsText(a.grants) + ". Connected " + when(a.created_at) + ", last used " + when(a.last_used_at) + "." }),
+        ...(agentHealth(a) ? [el("span", { class: "note agent-health", text: agentHealth(a) })] : [])));
     }
     agentsSetStatus("");
   };

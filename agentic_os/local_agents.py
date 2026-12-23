@@ -92,6 +92,11 @@ def agent_ports(env: Optional[Dict[str, str]] = None) -> Tuple[int, ...]:
     return AGENT_PORTS
 
 
+#: when this process started (this module is imported as the app starts: local_serve publishes the gateway through it). An agent whose
+#: last use is later than this has reached this run of the app.
+PROCESS_STARTED_AT = time.time()
+
+
 class LocalAgentError(ValueError):
     pass
 
@@ -152,6 +157,9 @@ class AgentRecord:
     last_used_at: Optional[float] = None
     revoked_at: Optional[float] = None
     client: str = ""                                    # which client it was connected for (free text, for the user)
+    #: the paths its client was given when it was connected (``token_file``, ``agents_dir``, ``command``): paths only, never a secret.
+    #: None in a record written before they were kept; ``agent_health`` then infers them (``infer_settings``).
+    settings: Optional[Dict[str, str]] = None
 
     @property
     def active(self) -> bool:
@@ -160,6 +168,7 @@ class AgentRecord:
     def public(self) -> Dict[str, Any]:
         d = asdict(self)
         d.pop("token_sha256")
+        d.pop("settings")
         d["grants"] = list(self.grants)
         d["active"] = self.active
         return d
@@ -196,6 +205,20 @@ def _remove(path: Path) -> bool:
     except OSError:
         return not path.exists()
     return True
+
+
+#: the paths an agent's settings may name (``AgentRecord.settings``)
+SETTINGS_KEYS = ("token_file", "agents_dir", "command")
+
+
+def _settings_of(raw: Any) -> Optional[Dict[str, str]]:
+    """The stored settings paths of a record, or None (absent or not the expected shape: then they are inferred, never trusted)."""
+    if not isinstance(raw, dict):
+        return None
+    out = {k: str(raw[k])[:1024] for k in SETTINGS_KEYS if isinstance(raw.get(k), str) and raw[k]}
+    if isinstance(raw.get("inferred"), str):
+        out["inferred"] = str(raw["inferred"])[:40]
+    return out or None
 
 
 def screen_key(name: Any) -> str:
@@ -251,7 +274,8 @@ class LocalAgentStore:
         if doc.get("schema") != SCHEMA:
             raise LocalAgentError("the local agents file has an unknown schema; no agent is admitted")
         return [AgentRecord(id=a["id"], name=a["name"], grants=tuple(a["grants"]), token_sha256=a["token_sha256"], created_at=a["created_at"],
-                            last_used_at=a.get("last_used_at"), revoked_at=a.get("revoked_at"), client=a.get("client", "")) for a in doc.get("agents", [])]
+                            last_used_at=a.get("last_used_at"), revoked_at=a.get("revoked_at"), client=a.get("client", ""),
+                            settings=_settings_of(a.get("settings"))) for a in doc.get("agents", [])]
 
     def _save(self, records: List[AgentRecord]) -> None:
         _private_dir(self.dir)
@@ -360,6 +384,41 @@ class LocalAgentStore:
             _remove(self.dir / "tokens" / f"{agent_id}.token")
             return hit
 
+    def set_settings(self, agent_id: str, settings: Optional[Dict[str, str]]) -> bool:
+        """Keep the paths an active agent's client was given (paths only). True when the record was changed."""
+        with _store_lock(self.dir):
+            records = self._load()
+            hit = False
+            for r in records:
+                if r.id == agent_id and r.active and r.settings != settings:
+                    r.settings, hit = settings, True
+            if hit:
+                self._save(records)
+            return hit
+
+    def reissue(self, agent_id: str) -> Tuple[AgentRecord, Path]:
+        """A new token for an active agent whose token file is gone, written to the same file: its id, name, grants, authority and the
+        documents it may read stay as they are, and a client whose settings name that file works again. Refused while the file is in
+        place (that would cut off a client that works). The old token stops working: only the new one's SHA-256 is kept."""
+        with _store_lock(self.dir):
+            records = self._load()
+            rec = next((r for r in records if r.id == agent_id and r.active), None)
+            if rec is None:
+                raise LocalAgentError("no connected agent with this id")
+            path = self.dir / "tokens" / f"{rec.id}.token"
+            if path.exists():
+                raise LocalAgentError("its token file is in place, so nothing was changed: an agent that cannot reach the app needs new "
+                                      "settings, not a new token")
+            token = TOKEN_PREFIX + secrets.token_urlsafe(32)
+            rec.token_sha256 = hashlib.sha256(token.encode()).hexdigest()
+            self._save(records)
+            try:
+                _private_dir(self.dir / "tokens")
+                _write_private(path, token + "\n")
+            except Exception as exc:
+                raise LocalAgentError(f"the new token file could not be written ({type(exc).__name__}); the agent still needs reconnecting") from exc
+            return rec, path
+
     def list(self) -> List[AgentRecord]:
         return self._load()
 
@@ -388,7 +447,9 @@ class LocalAgentStore:
                     found = r
             if found is not None and touch:
                 now = self._clock()
-                if found.last_used_at is None or now - found.last_used_at > 60:        # not a disk write per call
+                # not a disk write per call; but the first call of this run is always recorded, so the Agents screen can tell an agent
+                # that reached THIS run of the app from one that last worked before an update (``agent_health``)
+                if found.last_used_at is None or now - found.last_used_at > 60 or found.last_used_at < PROCESS_STARTED_AT:
                     found.last_used_at = now
                     try:
                         self._save(records)
@@ -491,6 +552,8 @@ def discover_gateway(directory: "str | Path") -> Dict[str, Any]:
     if not _alive(int(doc.get("pid", -1))):
         return {"running": False, "reason": "the app is not running (its last gateway file is stale)"}
     out = {"running": True, "url": url, "pid": int(doc["pid"]), "version": str(doc.get("version", ""))}
+    if isinstance(doc.get("started_at"), (int, float)):
+        out["started_at"] = float(doc["started_at"])
     agent_url = str(doc.get("agent_url", ""))
     if re.fullmatch(r"http://127\.0\.0\.1:\d{4,5}", agent_url):
         out["agent_url"] = agent_url
@@ -616,6 +679,15 @@ def connect_agent(name: str, *, grants: Iterable[str] = DEFAULT_GRANTS, client: 
     except Exception as exc:
         # no credential without the authority that bounds it, and no agent the person is told did not connect
         _undo_connect(store, rec, db, exc)
+    # what the client was given, so the Agents screen can check later that it still leads to this app (``agent_health``). Paths only. A
+    # failure here loses no credential: the paths are then inferred like those of an agent connected before they were kept.
+    handed = {"command": str(server.get("command") or "")}
+    if not store_build:
+        handed.update(token_file=str(token_file), agents_dir=str(node["env"]["RAILS_AGENTS_DIR"]))
+    try:
+        store.set_settings(rec.id, _settings_of(handed))
+    except (OSError, LocalAgentError):
+        pass
     out = {"agent": rec.public(), "token_file": str(token_file or ""), "authority_digest": digest, "expires_in_days": float(days),
            "gateway": gateway, "mcp_server": server}
     if store_build:
@@ -962,8 +1034,246 @@ def write_client_settings(path: "str | Path", server: Dict[str, Any], *, name: s
     _write_private(path, json.dumps(doc, indent=2) + "\n")
 
 
+# ── whether a connected agent's settings still lead to this app (the Agents screen) ──────────────────────────────────
+
+#: the first desktop version whose snap hands out paths that outlive a refresh (``stable_user_path``, review F2). Before it a snap gave a
+#: client its revision's own folder (``~/snap/<instance>/<revision>/...``): the next revision keeps its files in another folder, publishes
+#: ``gateway.json`` only there, and may not write into the old one (strict confinement makes other revisions' folders read-only), so a
+#: client with those settings says the app is not running while it runs (release audit SNAP-M1).
+FIRST_STABLE_SNAP_PATHS = (0, 1, 12)
+#: where snapd mounts installed revisions; each one's meta/snap.yaml names its version
+SNAP_MOUNT = Path("/snap")
+_REVISION = re.compile(r"^x?\d+$")
+HEALTH_STATES = ("connected", "not_seen", "needs_settings", "needs_reconnect", "revoked")
+
+
+def _snap_home(env: Dict[str, str]) -> Optional[Tuple[Path, str]]:
+    """(``~/snap/<instance>``, the running revision) in a snap whose $HOME is its revision folder, else None."""
+    data = (env.get("SNAP_USER_DATA") or "").rstrip("/")
+    if not data or not (env.get("SNAP") or "").strip() or not _REVISION.match(os.path.basename(data)):
+        return None
+    return Path(os.path.dirname(data)), os.path.basename(data)
+
+
+def _snap_version(instance: str, revision: str) -> Optional[Tuple[int, ...]]:
+    """The version of an installed revision of this snap, from its meta/snap.yaml; None when it cannot be read."""
+    try:
+        text = (SNAP_MOUNT / instance / revision / "meta" / "snap.yaml").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    m = re.search(r"^version:\s*['\"]?(\d+(?:\.\d+)*)", text, re.M)
+    return tuple(int(x) for x in m.group(1).split(".")) if m else None
+
+
+def _revision_order(name: str) -> Tuple[int, int]:
+    return (1 if name.startswith("x") else 0, int(name.lstrip("x")))
+
+
+def infer_settings(store: LocalAgentStore, rec: AgentRecord, env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """The paths most likely handed to the client of an agent whose record was written before they were kept (``AgentRecord.settings``).
+
+    Every build gave a client the agent's files in its agents directory, which an update keeps where it is: those paths, as this build
+    hands them out. The exception is a snap before ``FIRST_STABLE_SNAP_PATHS``, which gave its revision's own folder. A refresh copies
+    the revision folder forward (never back), so the agent was connected in the oldest other revision folder that holds its token file;
+    when that revision is of an earlier version (or its version cannot be read), its client was given that folder. ``inferred`` says how
+    the paths were found."""
+    e = os.environ if env is None else env
+    token = store.dir / "tokens" / f"{rec.id}.token"
+    here = {"token_file": stable_user_path(str(token), e), "agents_dir": stable_user_path(str(store.dir), e), "inferred": "this version's paths"}
+    snap = _snap_home(e)
+    if snap is None:
+        return here
+    home, running = snap
+    data = os.path.realpath(str(home / running))
+    real = os.path.realpath(str(store.dir))
+    if not real.startswith(data + os.sep):
+        return here                                        # the agents directory is not in the revision folder: nothing moved
+    rel = real[len(data) + 1:]
+    instance = (e.get("SNAP_INSTANCE_NAME") or e.get("SNAP_NAME") or "").strip()
+    try:
+        others = [d for d in home.iterdir() if d.name != running and _REVISION.match(d.name) and not d.is_symlink()]
+    except OSError:
+        return here
+    earlier = []
+    for d in others:
+        if (d / rel / "tokens" / f"{rec.id}.token").is_file():
+            version = _snap_version(instance, d.name) if instance else None
+            if version is None or version < FIRST_STABLE_SNAP_PATHS:
+                earlier.append(d)
+    if not earlier:
+        return here
+    first = min(earlier, key=lambda d: _revision_order(d.name))
+    return {"token_file": str(first / rel / "tokens" / f"{rec.id}.token"), "agents_dir": str(first / rel),
+            "inferred": f"snap revision {first.name}"}
+
+
+def _same(a: str, b: "str | Path") -> bool:
+    try:
+        return os.path.exists(a) and os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(str(b)))
+    except (OSError, ValueError):
+        return False
+
+
+def _where(path: str, env: Dict[str, str]) -> str:
+    """How a screen names a place an agent's settings point to that is not this app's."""
+    snap = _snap_home(env)
+    if snap is not None:
+        home, running = snap
+        prefix = str(home) + os.sep
+        if path.startswith(prefix):
+            rev = path[len(prefix):].split(os.sep, 1)[0]
+            if _REVISION.match(rev) and rev != running:
+                return f"the folder of revision {rev} of this snap (an earlier version of the app), which this version does not use"
+    return f"{path}, which is not where this app keeps the agent's files now"
+
+
+def current_settings(store: LocalAgentStore, rec: AgentRecord, *, gateway: Optional[Dict[str, Any]] = None,
+                     env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """The settings this build hands out for an agent that already has its token file (every build but the Store one): the same as at
+    connect, from the paths that outlive an update. No secret is in them. ``{"setup", "notes", "settings"}``; ``settings`` is what
+    ``AgentRecord.settings`` keeps for them."""
+    e = dict(os.environ if env is None else env)
+    gateway = gateway if gateway is not None else discover_gateway(store.dir)
+    token_file = stable_user_path(str(store.dir / "tokens" / f"{rec.id}.token"), e)
+    node = mcp_server_config(token_file, stable_user_path(str(store.dir), e))
+    made = file_client_setup(token_file, gateway, node, client=rec.client, env=e)
+    setup, notes = made["setup"], list(made["notes"])
+    if not setup:                                         # a source checkout: no bundled helper, so the Node.js bridge settings
+        setup = [{"client": "node", "title": "MCP client settings (Node.js bridge)", "kind": "json", "advanced": False,
+                  "where": NODE_ALTERNATIVE, "text": json.dumps({"mcpServers": {"rails": node}}, indent=2)}]
+    command = str((made["mcp_server"] or node).get("command") or "")
+    return {"setup": setup, "notes": notes,
+            "settings": {"token_file": token_file, "agents_dir": str(node["env"]["RAILS_AGENTS_DIR"]), "command": command}}
+
+
+def _health(store: LocalAgentStore, rec: AgentRecord, *, env: Dict[str, str], since: Optional[float], store_build: bool,
+            gateway: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[Dict[str, str]]]:
+    """(what the screen shows, the settings to keep for the record or None)."""
+    if not rec.active:
+        return {"state": "revoked", "detail": "Revoked: its token no longer admits it."}, None
+    settings = rec.settings or infer_settings(store, rec, env)
+    keep = settings if rec.settings is None else None        # an inference is kept: a later refresh may remove what it was made from
+    seen = rec.last_used_at is not None and since is not None and rec.last_used_at >= since
+    out: Dict[str, Any] = {"last_seen_at": rec.last_used_at if seen else None}
+    token = store.dir / "tokens" / f"{rec.id}.token"
+    if not store_build and not token.is_file():
+        out.update(state="needs_reconnect", action="reconnect",
+                   detail=("Its token file is missing, so its client cannot sign in to the app. Reconnect writes a new token to the same "
+                           "file; the agent keeps its name and permissions, and settings that name that file work again."))
+        return out, keep
+    wrong: List[str] = []
+    if not store_build:
+        for key, target in (("token_file", token), ("agents_dir", store.dir)):
+            p = settings.get(key)
+            if p and not _same(p, target):
+                wrong.append(_where(p, env))
+    command = settings.get("command") or ""
+    if os.path.isabs(command) and not os.path.isfile(command):
+        wrong.append(f"the helper {command}, which is no longer there")
+    if wrong and seen:
+        # it reached this run of the app, which the settings it was given cannot do: its client has newer ones (those handed out now)
+        out.update(state="connected", detail="It reached the app since the app started.")
+        if not store_build:
+            keep = current_settings(store, rec, gateway=gateway, env=env)["settings"]
+        return out, keep
+    if wrong:
+        where = sorted(set(wrong))[0]
+        if store_build:
+            out.update(state="needs_settings", action="connect_again",
+                       detail=(f"Its client's settings start {where}. In this build the token is kept only in the client's own settings, "
+                               "so new settings come with a new token: revoke this agent and connect it again."))
+            return out, keep
+        made = current_settings(store, rec, gateway=gateway, env=env)
+        out.update(state="needs_settings", action="copy_settings", setup=made["setup"], setup_notes=made["notes"],
+                   detail=(f"Its client was given settings that point to {where}, so the client says the app is not running. Copy the "
+                           "new settings below into the client and restart it. The agent keeps its name, permissions and token."))
+        return out, keep
+    if seen:
+        out.update(state="connected", detail="It reached the app since the app started.")
+    elif since is None:
+        out.update(state="not_seen", detail="The app is not running, so no agent can reach it now.")
+    else:
+        out.update(state="not_seen", detail=("Its settings lead to this app, but it has not reached the app since the app started, so the "
+                                              "connection is not confirmed yet. It is confirmed when its client next uses it."))
+    return out, keep
+
+
+def agent_health(store: LocalAgentStore, rec: AgentRecord, *, env: Optional[Dict[str, str]] = None, since: Optional[float] = None,
+                 store_build: Optional[bool] = None, gateway: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Whether a connected agent can reach this app, from evidence, never from its record alone: ``state`` is
+
+    * ``connected``: a request with its token reached the app since ``since`` (when this run of the app started);
+    * ``not_seen``: its token file is in place and the settings its client was given lead to it, but no request came since ``since``;
+    * ``needs_settings``: the settings its client was given lead elsewhere (an earlier snap revision's folder, a helper that is gone), so
+      its client cannot reach the app; ``setup`` holds the new settings (no secret: they name the token file), ``action`` what to do;
+    * ``needs_reconnect``: its token file is gone (``action`` ``reconnect``: ``reconnect_agent``);
+    * ``revoked``.
+
+    ``detail`` says it in a sentence. Nothing is written here (``agents_listing`` keeps what it learns)."""
+    e = dict(os.environ if env is None else env)
+    if store_build is None:
+        from agentic_os.distribution import is_mac_app_store  # noqa: PLC0415
+        store_build = is_mac_app_store()
+    return _health(store, rec, env=e, since=since, store_build=store_build,
+                   gateway=gateway if gateway is not None else discover_gateway(store.dir))[0]
+
+
+def agents_listing(store: LocalAgentStore, *, env: Optional[Dict[str, str]] = None, since: Optional[float] = None) -> List[Dict[str, Any]]:
+    """``LocalAgentStore.listing`` with each agent's ``health`` (``agent_health``). ``since``: when this run of the app started; by default
+    the start the running app published (``gateway.json``), or none when it is not running (then no agent is called connected). Keeps what
+    it learns: the inferred paths of a record written before they were kept, and the new paths of an agent seen working with them."""
+    e = dict(os.environ if env is None else env)
+    from agentic_os.distribution import is_mac_app_store  # noqa: PLC0415
+    store_build = is_mac_app_store()
+    gateway = discover_gateway(store.dir)
+    if since is None and gateway.get("running"):
+        since = gateway.get("started_at")
+    records = store.list()
+    labels = _labelled(records)
+    out = []
+    for r in records:
+        health, keep = _health(store, r, env=e, since=since, store_build=store_build, gateway=gateway)
+        if keep is not None:
+            try:
+                store.set_settings(r.id, _settings_of(keep))
+            except (OSError, LocalAgentError):
+                pass                                       # inferred again next time
+        out.append(r.public() | {"label": labels[r.id], "health": health})
+    return out
+
+
+def migrate_agent_settings(agents_dir: "str | Path", env: Optional[Dict[str, str]] = None) -> int:
+    """At every start (``local_serve.serve``): give every active agent recorded before the paths its client was given were kept its
+    inferred paths (``infer_settings``), while the earlier revision folder they are inferred from still exists. Returns how many records
+    were changed. The agents' credentials and grants are not touched."""
+    store = LocalAgentStore(agents_dir)
+    changed = 0
+    for r in store.list():
+        if r.active and r.settings is None and store.set_settings(r.id, _settings_of(infer_settings(store, r, env))):
+            changed += 1
+    return changed
+
+
+def reconnect_agent(agent_id: str, *, env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """Reconnect an agent whose token file is gone (``agent_health`` ``needs_reconnect``): a new token in the same file
+    (``LocalAgentStore.reissue``), and the settings that name it. The agent keeps its id, name, grants and authority. The token is never
+    returned. Not in the Store build (the token lives in the client's settings there: connecting again is the way)."""
+    e = dict(os.environ if env is None else env)
+    store = LocalAgentStore.from_env(e)
+    if store is None:
+        raise LocalAgentError("this is not an installed app profile: no agents directory is configured")
+    from agentic_os.distribution import is_mac_app_store  # noqa: PLC0415
+    if is_mac_app_store():
+        raise LocalAgentError("in this build the token is kept only in the client's settings: revoke the agent and connect it again")
+    rec, _path = store.reissue(agent_id)
+    gateway = discover_gateway(store.dir)
+    made = current_settings(store, rec, gateway=gateway, env=e)
+    return {"agent": rec.public(), "reissued": True, "token_file": made["settings"]["token_file"], "setup": made["setup"],
+            "setup_notes": made["notes"], "health": agent_health(store, rec, env=e, store_build=False, gateway=gateway)}
+
+
 def cli(argv: List[str], *, env: Optional[Dict[str, str]] = None, out=None) -> int:
-    """``agent connect|list|disconnect|status``. Prints JSON. A token is printed only by `connect` in the Store build, once, in the client
+    """``agent connect|list|disconnect|reconnect|status``. Prints JSON. A token is printed only by `connect` in the Store build, once, in the client
     settings it returns (that build writes no token file another app could read); every other build never prints one (its settings name
     the token file)."""
     import argparse
@@ -977,9 +1287,11 @@ def cli(argv: List[str], *, env: Optional[Dict[str, str]] = None, out=None) -> i
     c.add_argument("--grants", default=",".join(DEFAULT_GRANTS), help="comma-separated; grantable: " + ", ".join(GRANTABLE))
     c.add_argument("--days", type=float, default=DEFAULT_DAYS, help=f"how long the authority lasts (at most {int(MAX_DAYS)})")
     c.add_argument("--write-settings", default="", help="also add the MCP server entry to this client settings file (for example .gemini/settings.json)")
-    sub.add_parser("list", help="the connected agents")
+    sub.add_parser("list", help="the connected agents, each with whether its settings still lead to the app (health)")
     d = sub.add_parser("disconnect", help="revoke one agent")
     d.add_argument("id")
+    r = sub.add_parser("reconnect", help="a new token in the same file for an agent whose token file is gone (its name and permissions stay)")
+    r.add_argument("id")
     sub.add_parser("status", help="whether the app is running and where")
     try:
         a = ap.parse_args(argv)
@@ -996,7 +1308,9 @@ def cli(argv: List[str], *, env: Optional[Dict[str, str]] = None, out=None) -> i
                 write_client_settings(a.write_settings, res["mcp_server"])
                 res["settings_written"] = str(a.write_settings)
         elif a.cmd == "list":
-            res = {"agents": store.listing()}
+            res = {"agents": agents_listing(store, env=env)}
+        elif a.cmd == "reconnect":
+            res = reconnect_agent(a.id, env=env)
         elif a.cmd == "disconnect":
             res = {"disconnected": disconnect_agent(a.id, env=env), "id": a.id}
         else:
