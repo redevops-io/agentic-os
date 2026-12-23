@@ -402,6 +402,8 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
         from agentic_os._platform.locks import LockTimeout
         try:
             revoked = egress.revoke(auth_id, actor=who)
+        except ContextError as e:
+            raise _err(e) from None
         except LockTimeout:                                   # an Authorize still writing its key (W-2): said, never a bare 500
             raise HTTPException(409, {"error": "store_busy", "detail": "Another change to the model settings is still running, so nothing was "
                                                                        "changed. Try again in a moment."}) from None

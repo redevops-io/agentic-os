@@ -93,8 +93,9 @@ _MODEL_ID = re.compile(r"^[\x21-\x7e][\x20-\x7e]{0,199}$")
 
 
 #: How long a held write of a new key or settings file waits before it is tried again (seconds): an antivirus scan of a new file, slow when the
-#: scan's cloud lookup cannot be reached, is the usual holder (Windows audit W-2). About 4 s of waits (each try may also spend about 1 s in
-#: files.replace_file's own retries), so that the settings lock stays inside the 10 s other writers wait for it.
+#: scan's cloud lookup cannot be reached, is the usual holder (Windows audit W-2). About 4 s of waits per file (each try may also spend about
+#: 1 s in files.replace_file's own retries). An Authorize writes two files under the settings lock, so in the worst case another writer's
+#: 10 s wait for that lock runs out first: it is then told store_busy (409), never a bare error.
 WRITE_WAITS_S = (0.25, 0.5, 1.0, 2.0)
 
 
@@ -437,12 +438,13 @@ class ModelEgress:
                     raise
                 time.sleep(waits.pop(0))
 
-    def _not_written(self, e: OSError, what: str, code: str, auth_id: str) -> ContextError:
-        why = (f"another program, often an antivirus scan, held the new {what} file" if self._held(e) else
+    def _not_written(self, e: OSError, what: str, code: str, auth_id: str, action: str = "Authorize") -> ContextError:
+        why = (f"another program, often an antivirus scan, held the new {what} file, or access to it was refused" if self._held(e) else
                f"the {what} file could not be written (the disk is full or read-only, or the folder cannot be used)")
         _log.warning("model egress: %s for %s not written: %s", what, auth_id, type(e).__name__)
-        return ContextError(code, f"The {'key was not kept' if what == 'key' else 'settings were not saved'}: {why}. Nothing was authorized "
-                                  "and nothing was saved. Authorize again to retry.")
+        done = "Nothing was authorized and nothing was saved" if action == "Authorize" else "Nothing was revoked; the address is still authorized"
+        return ContextError(code, f"The {'key was not kept' if what == 'key' else 'settings were not saved'}: {why}. {done}. {action} again "
+                                  "to retry.")
 
     def _keep_key(self, auth_id: str, secret: str) -> None:
         """Write the key into the credential store, or raise ContextError ``key_not_kept`` with words that say so: never a bare error, which the
@@ -508,7 +510,10 @@ class ModelEgress:
             keep = [r for r in rows if r.id != auth_id]
             if st == "corrupt" or len(keep) == len(rows):
                 return False
-            self._write(keep)
+            try:
+                self._retry_held(lambda: self._write(keep))             # a held settings file is said, never a bare 500 (W-2 review)
+            except OSError as e:
+                raise self._not_written(e, "settings", "settings_not_saved", auth_id, action="Revoke") from None
             if any(r.key_stored for r in rows if r.id == auth_id):
                 self._forget_key(auth_id)
         self.audit("revoke", endpoint=auth_id, actor=actor)

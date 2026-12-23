@@ -278,3 +278,24 @@ def test_a_key_from_env_that_is_not_a_name_is_refused(tmp_path, monkeypatch, cre
     w = env_world(tmp_path, monkeypatch, creds, srv)
     r = w.post("/api/model-egress", {"url": srv.url, "model": "m", "categories": ["question"], "key_from_env": True})
     assert r.status_code == 422 and r.json()["detail"]["error"] == "bad_key_env"
+
+
+def test_a_held_settings_file_on_revoke_is_retried_then_said_and_nothing_is_revoked(tmp_path, monkeypatch, creds, srv):
+    monkeypatch.setattr(dc, "CREDENTIALS", creds)
+    import agentic_os.projects_api as pa
+    monkeypatch.setattr(pa, "_SIDEKICK", None)
+    monkeypatch.setattr(pa, "_SIDEKICK_TRIED", False)
+    from tests._desktop_world import DesktopWorld
+    w = DesktopWorld(tmp_path, monkeypatch, apps=True)
+    a = w.post("/api/model-egress", {"url": srv.url, "model": "m", "categories": ["question"], "key": KEY}).json()["authorization"]
+    eg = w.app.state.user_context.egress
+    tries = []
+
+    def held_write(rows):
+        tries.append(1)
+        raise sharing_violation()
+    monkeypatch.setattr(eg, "_write", held_write)
+    r = w.delete(f"/api/model-egress/{a['id']}")
+    assert r.status_code == 503 and r.json()["detail"]["error"] == "settings_not_saved" and len(tries) == 4
+    assert "Nothing was revoked" in r.json()["detail"]["detail"] and "Revoke again" in r.json()["detail"]["detail"]
+    assert key_files(tmp_path) == [f"{a['id']}.enc"]                    # the key is still kept for the address that is still authorized
