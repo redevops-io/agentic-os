@@ -529,8 +529,8 @@ const APPS_NOT_IN_THIS_BUILD: &str = "This version of the app does not start the
 #[cfg(not(feature = "mas"))]
 /// The snap stages the compose project, but its Docker access (the `docker` interface) needs a Snap Store grant before anyone
 /// can connect it.
-const APPS_SNAP_WITHOUT_DOCKER: &str = "This snap cannot start the business apps yet: it needs permission to use Docker, which \
-     the Snap Store has not granted to this app. Start the community suite with Docker in a terminal instead, as described under \
+const APPS_SNAP_WITHOUT_DOCKER: &str = "This snap cannot start the business apps: it needs permission to use Docker, and that \
+     permission is not connected for this app. Start the community suite with Docker in a terminal instead, as described under \
      Suite services below; this window then shows their status and opens them.";
 
 #[cfg(not(feature = "mas"))]

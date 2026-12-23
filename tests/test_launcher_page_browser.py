@@ -148,11 +148,17 @@ STUB = """
       case "advanced_docker_up": return Promise.resolve("containers up");
       case "advanced_docker_down": return Promise.resolve("containers down");
       case "advanced_docker_purge": return Promise.resolve("containers purged");
-      case "list_installable_apps": return Promise.resolve(JSON.stringify({apps: [
-        {profile: "revenue", label: "Revenue", tested_against: ["apps/outreach-engine"]},
-        {profile: "intelligence", label: "Intelligence", tested_against: ["apps/growth-engine"]},
-      ], unavailable: fixture.appsUnavailable || ""}));
-      case "apps_status": return Promise.resolve(JSON.stringify(fixture.appsActive || []));
+      case "list_installable_apps": {
+        if (fixture.appsFail === "list") return Promise.reject("the apps list could not be read");
+        const listing = JSON.stringify({apps: [
+          {profile: "revenue", label: "Revenue", tested_against: ["apps/outreach-engine"]},
+          {profile: "intelligence", label: "Intelligence", tested_against: ["apps/growth-engine"]},
+        ], unavailable: fixture.appsUnavailable || ""});
+        return fixture.appsListDelayMs ? new Promise((r) => setTimeout(() => r(listing), fixture.appsListDelayMs)) : Promise.resolve(listing);
+      }
+      case "apps_status":
+        if (fixture.appsFail === "status") return Promise.reject("docker compose ps failed");
+        return Promise.resolve(JSON.stringify(fixture.appsActive || []));
       case "apply_selected_apps": return Promise.resolve("applied");
       case "agents_list": return Promise.resolve(JSON.stringify({agents: fixture.agents || []}));
       case "agents_connect": {
@@ -341,7 +347,8 @@ STORE_IDENTITY = {"bundle_identifier": "io.redevops.agentic-apps.r0prime.mas", "
 
 
 def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choose_fails: bool = False, store_identity=None,
-          agent_port_held: bool = True, config_mode: str = "ok", suite=None, suite_env=None, apps_unavailable: str = "") -> str:
+          agent_port_held: bool = True, config_mode: str = "ok", suite=None, suite_env=None, apps_unavailable: str = "",
+          apps_fail: str = "", apps_list_delay_ms: int = 0) -> str:
     record = (FIXTURE / "about.json").read_text(encoding="utf-8")
     if record_override is not None:
         rec = json.loads(record)
@@ -357,7 +364,8 @@ def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choo
                                           "agentPortHeld": agent_port_held, "configMode": config_mode,
                                           "connections": json.loads(json.dumps(CONNECTIONS)),
                                           "linkedServices": json.loads(json.dumps(LINKED_SERVICES)),
-                                          "appsUnavailable": apps_unavailable})}
+                                          "appsUnavailable": apps_unavailable, "appsFail": apps_fail,
+                                          "appsListDelayMs": apps_list_delay_ms})}
 
 
 @pytest.fixture(scope="module")
@@ -500,6 +508,38 @@ def test_a_packaged_build_explains_the_apps_screen_and_offers_no_dead_apply(brow
     for dev in ("RDO_", "SNAP", "(dev)", "compose.yml"):
         assert dev not in text, dev
     assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+@pytest.mark.parametrize("fail", ["list", "status"])
+def test_apply_is_never_live_while_the_apps_list_is_loading_or_after_it_failed(browser, served, fail):
+    """M2 review: Apply is disabled before the list has loaded and stays disabled when the list or the running state could not be
+    read; the error is shown instead. A click on it can never be a silent no-op or an apply of an empty selection."""
+    ctx, page, problems, _ = _open(browser, served, _stub(apps_fail=fail))
+    assert page.locator("#apps-apply").is_disabled()                           # disabled in the page before any listing
+    _wait(page, "() => !document.getElementById('advanced').hidden")
+    page.evaluate("window.__calls.length = 0")
+    page.click("#open-apps")
+    _wait(page, "() => !document.getElementById('apps-error').hidden")
+    assert page.locator("#apps-apply").is_disabled()
+    assert page.locator("#apps-list .app-row").count() == 0
+    assert "apply_selected_apps" not in _calls(page)
+    assert problems == []
+    ctx.close()
+
+
+def test_a_late_apps_list_still_tells_the_suite_text_that_apply_works(browser, served):
+    """M2 review: the suite text mentions Apply only where it can run; when the connections answer before the apps list, the text is
+    re-rendered once the list says Apply is available, and Apply ends up enabled."""
+    ctx, page, problems, _ = _open(browser, served, _stub(apps_list_delay_ms=400))
+    _wait(page, "() => !document.getElementById('advanced').hidden")
+    page.click("#open-apps")
+    _wait(page, "() => document.getElementById('suite-how').textContent.length > 0")
+    assert page.locator("#apps-apply").is_disabled()                           # still loading
+    _wait(page, "() => document.querySelectorAll('#apps-list .app-row').length === 2")
+    _wait(page, "() => document.getElementById('suite-how').textContent.includes('Apply, above')")
+    assert page.locator("#apps-apply").is_enabled()
+    assert problems == []
     ctx.close()
 
 
