@@ -1515,3 +1515,18 @@ def test_billing_requires_local_synthetic_suite():
     app["base_url"] += "@elsewhere.example"
     with pytest.raises(ValueError):
         billing.check_origins(manifest)
+
+
+def test_a_strict_snap_gets_its_scratch_home_where_the_confined_app_and_an_outside_client_both_see_it(tmp_path, monkeypatch):
+    # A strict snap has a private /tmp and may write only its own folders: a scratch home under /tmp was invisible to the MCP helper
+    # outside the snap (the agent's token file was written into the snap's private /tmp), so the snap's scratch home is made in
+    # ~/snap/<name>/common, which the confined app writes and any client outside the snap reads; other platforms keep the private folder.
+    monkeypatch.setattr(journey.Path, "home", classmethod(lambda cls: tmp_path / "user"))
+    j = _journey(tmp_path)
+    j._private = tmp_path / "private"
+    snap = platforms.Installed("linux-snap", tmp_path / "x.snap", "0" * 64, [], None, facts={"snap": "railsapps"})
+    home = j._app_home(snap)
+    assert home.parent == tmp_path / "user" / "snap" / "railsapps" / "common" and home.name.startswith("isuite-home-") and home.is_dir()
+    assert j._app_home(snap) == home                                   # one scratch home for every start of the run (restart keeps state)
+    deb = platforms.Installed("linux-deb", tmp_path / "x.deb", "0" * 64, [], None)
+    assert j._app_home(deb) == tmp_path / "private" / "home"

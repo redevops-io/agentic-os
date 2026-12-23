@@ -99,7 +99,9 @@ Nothing secret is ever under `--out`. These live in a private `0700` folder in t
 
 - the suite's state with its `keys.env`;
 - the agent's connect answer with its token;
-- the app's scratch home with its credential store;
+- the app's scratch home with its credential store. For the strict snap it is in `~/snap/<name>/common` instead: the snap has a private
+  `/tmp` and may write only its own folders, so a scratch home in the temporary directory hid the agent's token file from the MCP
+  helper, which an agent starts outside the snap. `snap remove --purge` in `uninstall` removes it;
 - the team tokens.
 
 The one-time launch code is redacted from the sidecar's logs and from failure evidence. The screen that shows an agent's token once is

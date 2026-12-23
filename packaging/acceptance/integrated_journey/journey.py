@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import tempfile
 import os
 import platform as _platform
 import re
@@ -248,10 +249,22 @@ class Journey:
                                                           "repo_commit": self.doc.get("repo_commit"), "repo_dirty": self.doc.get("repo_dirty")}, indent=1) + "\n")
         return f"installed {inst.installer.name} (sha256 {inst.installer_sha256[:12]}); sidecar {inst.sidecar_sha256[:12]}", inst.facts
 
+    def _app_home(self, inst) -> Path:
+        """The app's scratch home. A strict snap sees its own private /tmp and cannot write outside its own folders, so its scratch home is
+        made in the snap's per-user common folder (~/snap/<name>/common), which the confined app can write and a client outside the snap
+        (the MCP helper, which reads the agent's token file there) can read; `snap remove --purge` at uninstall removes it."""
+        if inst.platform == "linux-snap":
+            if "snap_home" not in self.ctx:
+                base = Path.home() / "snap" / inst.facts.get("snap", "railsapps") / "common"
+                base.mkdir(parents=True, exist_ok=True)
+                self.ctx["snap_home"] = Path(tempfile.mkdtemp(prefix="isuite-home-", dir=base))
+            return self.ctx["snap_home"]
+        return self.private / "home"
+
     def _start_app(self, label: str, key_mode: str = "same"):
         inst = self.ctx["inst"]
         ports = self.ctx.setdefault("agent_ports", platforms.free_ports(3))
-        run = platforms.start(inst, self.private / "home", self.out / f"sidecar-{label}.log", ports, extra_env=self.ctx.get("operator_env"),
+        run = platforms.start(inst, self._app_home(inst), self.out / f"sidecar-{label}.log", ports, extra_env=self.ctx.get("operator_env"),
                               key_mode=key_mode)
         self.ctx["run"] = run
         return run
