@@ -513,3 +513,95 @@ def test_a_folder_that_stops_answering_does_not_hold_up_the_listing_and_is_said_
         assert calls.count(os.path.realpath(b)) == 1
     finally:
         hung.set()
+
+
+# ----------------------------------------------------------------------------------------------------------------------------------
+# Windows real-build audit W-1: one folder the account may not read (icacls deny) and every document answer failed with "changed twice"
+# ----------------------------------------------------------------------------------------------------------------------------------
+def denying(monkeypatch, folder):
+    """What an ACL deny does on Windows (and AppArmor in a snap), on any OS: listing the folder or opening anything in it is refused."""
+    import builtins
+    import io
+    root = os.path.realpath(folder)
+
+    def inside(p) -> bool:
+        try:
+            r = os.path.realpath(os.fspath(p))
+        except (TypeError, ValueError):
+            return False
+        return r == root or r.startswith(root + os.sep)
+    real_scandir, real_listdir, real_os_open, real_open = os.scandir, os.listdir, os.open, builtins.open
+
+    def no(p):
+        raise PermissionError(13, "Access is denied", os.fspath(p))
+    monkeypatch.setattr(os, "scandir", lambda p=".": no(p) if inside(p) else real_scandir(p))
+    monkeypatch.setattr(os, "listdir", lambda p=".": no(p) if inside(p) else real_listdir(p))
+    monkeypatch.setattr(os, "open", lambda p, *a, **k: no(p) if inside(p) else real_os_open(p, *a, **k))
+    monkeypatch.setattr(builtins, "open", lambda p, *a, **k: no(p) if isinstance(p, (str, bytes, os.PathLike)) and inside(p) else real_open(p, *a, **k))
+    monkeypatch.setattr(io, "open", builtins.open)
+
+
+def test_w1_a_folder_denied_after_registration_leaves_the_answer_from_the_readable_folder_and_names_the_denied_one(tmp_path, monkeypatch):
+    pytest.importorskip("context_runtime.contracts", reason="needs the projects extra (context-runtime) on Python 3.12+")
+    from tests._desktop_world import DesktopWorld
+    from tests.test_contract_facts_consumer import A1, MSA, ask, facts_of
+    w = DesktopWorld(tmp_path, monkeypatch, apps=True)
+    a = w.folder("Documents", {"B0_Master_Services_Agreement.txt": MSA, "A1_Amendment_No_1.txt": A1})
+    b = w.folder("QA-Denied", {"notes.md": "# notes\n\nNothing about fees here.\n"})
+    assert w.register(a).status_code == 200 and w.register(b).status_code == 200
+    q = "What Monthly Fee applies under the Master Services Agreement?"
+    assert facts_of(ask(w, q))["monthly fee"]["value"] == "USD 16400"
+    with monkeypatch.context() as m:
+        denying(m, b)
+        for _ in range(2):                                                   # asking again gives the same answer, never "ask again"
+            reply = ask(w, q)
+            blob = json.dumps(reply)
+            assert "changed twice" not in blob and "snapshot_changed" not in blob, reply.get("text")
+            assert facts_of(reply)["monthly fee"]["value"] == "USD 16400"           # the readable folder is still quoted
+            assert "Not searched: QA-Denied" in reply["text"] and reply["unreadable_folders"][0]["name"] == "QA-Denied"
+
+
+def test_w1_a_folder_denied_before_registration_is_refused_and_the_other_folders_keep_answering(tmp_path, monkeypatch):
+    pytest.importorskip("context_runtime.contracts", reason="needs the projects extra (context-runtime) on Python 3.12+")
+    from tests._desktop_world import DesktopWorld
+    from tests.test_contract_facts_consumer import A1, MSA, ask, facts_of
+    w = DesktopWorld(tmp_path, monkeypatch, apps=True)
+    a = w.folder("Documents", {"B0_Master_Services_Agreement.txt": MSA, "A1_Amendment_No_1.txt": A1})
+    b = w.folder("QA-Denied", {"notes.md": "x\n"})
+    assert w.register(a).status_code == 200
+    with monkeypatch.context() as m:
+        denying(m, b)
+        r = w.register(b)
+        assert r.status_code == 403 and r.json()["detail"]["code"] == "not_readable", r.text
+        reply = ask(w, "What Monthly Fee applies under the Master Services Agreement?")
+        assert "changed twice" not in json.dumps(reply) and facts_of(reply)["monthly fee"]["value"] == "USD 16400"
+
+
+@needs_non_root
+def test_w1_a_folder_with_one_locked_subfolder_never_makes_the_answer_unstable(tmp_path, monkeypatch):
+    """Partly readable (Degraded): the locked part is named as not read, and the readable folder is still quoted; the answer is never
+    "changed twice, ask again"."""
+    pytest.importorskip("context_runtime.contracts", reason="needs the projects extra (context-runtime) on Python 3.12+")
+    from tests._desktop_world import DesktopWorld
+    from tests.test_contract_facts_consumer import A1, MSA, ask
+    w = DesktopWorld(tmp_path, monkeypatch, apps=True)
+    a = w.folder("Documents", {"B0_Master_Services_Agreement.txt": MSA, "A1_Amendment_No_1.txt": A1})
+    b = w.folder("Mixed", {"notes.md": "# notes\n\nNothing about fees here.\n"})
+    (b / "private").mkdir()
+    (b / "private" / "x.md").write_text("x\n")
+    locked(b / "private")
+    try:
+        assert w.register(a).status_code == 200 and w.register(b).status_code == 200
+        for _ in range(2):
+            reply = ask(w, "What Monthly Fee applies under the Master Services Agreement?")
+            blob = json.dumps(reply)
+            assert "changed twice" not in blob and "snapshot_changed" not in blob, reply.get("text")
+            part = reply.get("contract_facts_partial") or {}
+            # the locked part is a part that was not read, as an unreadable file is (KN-5): named, with why; the folder read in full is
+            # still quoted; the figures wait, because what was not read could amend them
+            assert any(u.get("file") == "private/" and u.get("why") == "unreadable" for u in part.get("unread", [])), blob[:400]
+            assert "Not read in Mixed" in reply["text"] and "private/" in reply["text"]
+            assert [q.get("folder", "").split(" (")[0] for q in part.get("quoted", [])] == ["Documents"]
+            assert any("Master_Services" in json.dumps(c) or "Amendment" in json.dumps(c) for c in reply.get("citations", [])), blob[:400]
+    finally:
+        os.chmod(b / "private", 0o700)

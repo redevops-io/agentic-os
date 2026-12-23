@@ -401,6 +401,7 @@ class LocalFilesConnector:
         seen: List[Tuple[str, int]] = []
         real_root = os.path.realpath(root)
         denied: List[str] = []
+        refused: List[str] = []                                    # files of an eligible type this process may not open
         for dirpath, _dirs, files in os.walk(root, followlinks=False, onerror=lambda e: denied.append(getattr(e, "filename", "") or "")):
             for name in files:
                 discovered += 1
@@ -422,6 +423,7 @@ class LocalFilesConnector:
                     except PermissionError:
                         skipped += 1
                         unreadable += 1
+                        refused.append(full)
                         continue
                     except (OSError, ValueError):
                         skipped += 1
@@ -438,7 +440,13 @@ class LocalFilesConnector:
         if spec.indexing_policy != IndexingPolicy.AUTOMATIC:
             indexed = 0
         elif callable(report_fn):                                  # a real indexer says what it indexed and what it could not read
-            rep = report_fn(project_id, source_id, eligible)
+            # what the walk was refused (a locked subfolder, a file it may not open) is a part of the folder that was not read: the
+            # contract facts treat it as they treat any file that was not read (it could hold an amendment), never as absent
+            parts = [p for p in denied if p and os.path.normpath(p) != os.path.normpath(root)] + refused
+            try:
+                rep = report_fn(project_id, source_id, eligible, unreadable=parts) if parts else report_fn(project_id, source_id, eligible)
+            except TypeError:                                      # an indexer that does not take them
+                rep = report_fn(project_id, source_id, eligible)
             indexed, skipped = rep.files, skipped + rep.skipped
             extra = {"chunks": rep.chunks, "index_skipped": dict(rep.skipped_reasons)}
             if rep.skipped_detail:
