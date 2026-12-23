@@ -625,7 +625,7 @@ def test_the_file_pin_is_a_hash_and_is_written_where_the_scanner_documents_its_a
 
 
 def test_the_notices_pins_are_hashes_and_are_written_where_the_scanner_documents_its_allowances():
-    assert len(ps.NOTICES_FILE_PINS) == 14 and len({p.file_sha256 for p in ps.NOTICES_FILE_PINS}) == 14
+    assert len(ps.NOTICES_FILE_PINS) == 21 and len({p.file_sha256 for p in ps.NOTICES_FILE_PINS}) == 21
     assert ps.NOTICES_MEMBER == "Licenses/THIRD_PARTY_NOTICES.txt"
     section = doc()[doc().index("  PX-5 "):doc().index("Proposed and NOT approved")]
     assert "owner-approved 2026-12-09 (coordinator relay), like PX-3" in section
@@ -638,16 +638,21 @@ def test_the_notices_pins_are_hashes_and_are_written_where_the_scanner_documents
 
 
 def test_the_installer_licence_pin_is_the_image_file_at_its_dist_info_path_and_is_documented():
-    (lic,) = ps.INSTALLER_LICENCE_PINS
+    old, new = ps.INSTALLER_LICENCE_PINS
     projects = ps.LICENCE_FILE_PINS[1]
-    assert lic.image == "" and lic.pin == "PX-5" and lic.member == "context_runtime-0.7.4.dist-info/licenses/LICENSE.md"
-    # the same file (a) pins: (c) names the 0.1.11 installer's dist-info (context-runtime v0.7.4), (a) the kernel's current pin (v0.7.5, the
-    # 2026-12-22 amendment); only the version in the path differs, the bytes are the same
-    assert projects.member.endswith("/" + lic.member.replace("context_runtime-0.7.4.", "context_runtime-0.7.5."))
-    assert (lic.file_sha256, lic.size, lic.offset, lic.length, lic.paragraph_sha256) == (
-        projects.file_sha256, projects.size, projects.offset, projects.length, projects.paragraph_sha256)
+    # (c) names the 0.1.11 installer's dist-info (context-runtime v0.7.4) and the 0.1.12 one's (v0.7.5); (a) the kernel's current pin (v0.7.5)
+    assert [p.member for p in (old, new)] == ["context_runtime-0.7.4.dist-info/licenses/LICENSE.md", "context_runtime-0.7.5.dist-info/licenses/LICENSE.md"]
+    assert projects.member.endswith("/" + new.member)
     section = doc()[doc().index("  PX-5 "):doc().index("Proposed and NOT approved")]
-    for text in (lic.member, lic.file_sha256, "within the existing decision, no licence change", "(c) The dependency's LICENSE.md"):
+    for lic in (old, new):
+        assert lic.image == "" and lic.pin == "PX-5"
+        # the same bytes (a) pins: only the version in the path differs
+        assert (lic.file_sha256, lic.size, lic.offset, lic.length, lic.paragraph_sha256) == (
+            projects.file_sha256, projects.size, projects.offset, projects.length, projects.paragraph_sha256)
+        for text in (lic.member, lic.file_sha256, "within the existing decision, no licence change", "(c) The dependency's LICENSE.md"):
+            assert text in section, text
+    # the 0.1.12 amendment states the limits of its approval
+    for text in ("does not authorize relicensing", "distribution rights", "additional bundled dependencies", "Enterprise activation"):
         assert text in section, text
     s = ps.Scanner(identities(), None, True, frozenset())
     assert s.notices_pins == ps.NOTICES_FILE_PINS + ps.INSTALLER_LICENCE_PINS                # the gate's default: (b) and (c), nothing else
@@ -664,7 +669,7 @@ def test_the_pins_hold_no_name_no_pattern_and_no_private_word():
 
 
 def test_only_the_approved_exceptions_exist():
-    assert len(ps.NOTES_PINS) == 6 and len(ps.LICENCE_FILE_PINS) == 2 and len(ps.NOTICES_FILE_PINS) == 14 and len(ps.INSTALLER_LICENCE_PINS) == 1
+    assert len(ps.NOTES_PINS) == 6 and len(ps.LICENCE_FILE_PINS) == 2 and len(ps.NOTICES_FILE_PINS) == 21 and len(ps.INSTALLER_LICENCE_PINS) == 2
     for not_approved in ("dockerignore", "chromium", "generate_release_notes"):
         assert not any(not_approved in str(p).lower()
                        for p in (*ps.NOTES_PINS, *ps.LICENCE_FILE_PINS, *ps.NOTICES_FILE_PINS, *ps.INSTALLER_LICENCE_PINS))

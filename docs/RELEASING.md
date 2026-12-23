@@ -76,9 +76,10 @@ approved 2026-12-15, within the existing decision and with no licence change, ad
 `context_runtime-0.7.4.dist-info/licenses/LICENSE.md`, which the 0.1.11 sidecar bundles, by its sha256 and path ending, inside desktop
 installers only. Any other copy of the same identity is still refused. The amendment of 2026-12-22 is within the existing decision, with
 no licence change. It moves only the redevops-projects image path to `context_runtime-0.7.5.dist-info`: the kernel pins context-runtime v0.7.5,
-whose licence files are byte for byte the v0.7.4 files. A desktop 0.1.12 installer is a new candidate. Its notices files and its bundled
-`context_runtime-0.7.5.dist-info/licenses/LICENSE.md` are refused until the owner approves an amendment that names them by sha256, as was
-done for 0.1.11.
+whose licence files are byte for byte the v0.7.4 files. The owner-approved amendment of the same day adds the seven desktop 0.1.12 notices files (build commit
+0c419c17, context-runtime v0.7.5, the same paragraph) by sha256, and the bundled `context_runtime-0.7.5.dist-info/licenses/LICENSE.md`,
+byte for byte the v0.7.4 file, by its sha256 and path ending, inside desktop installers only. It covers those release artifacts and the
+dependency version only: no relicensing, no change of distribution rights, no additional bundled dependency and no Enterprise activation.
 
 `publish` makes the release public only after the assets downloaded back from the draft match their checksum, hold what
 the tagged source builds and run in WebAssembly Python. It then builds and signs the images and waits for success. If the
