@@ -113,15 +113,15 @@
       }
     },
     {
-      "value": "2febb5eb6e4a0a43382ca2a3c1b0841255bd21cc",
+      "value": "0c419c1780a6d38c99bdbe61f9bf0466de1b58b2",
       "kind": "git-commit",
-      "meaning": "build_commit of the 0.1.12 candidate named at freeze (2026-12-23): the merge commit of pull request #1233 into main (approvals carried over an update are asked again; app connections across processes; folder grants in the Store build; model Test reads refusals as Sidekick does; Store build 5; Projects UI v0.5.15; the acceptance gates), after #1227, #1229, #1231 and the #1230 freeze of 31de4bad, which it supersedes. Its tree is the tree desktop candidate acceptance passed on (run 51258546806, at d2b2b797, all 36 jobs)",
+      "meaning": "build_commit of the 0.1.12 candidate named at freeze (2026-12-23): the merge commit of pull request #1235 into main (the model Test accepts a reasoning model whose thinking the server names reasoning, as vLLM now does; the hand-run gates follow the 0.8.6 app), after #1233 (approvals carried over an update are asked again; app connections across processes; folder grants in the Store build; model Test reads refusals as Sidekick does; Projects UI v0.5.15; the acceptance gates), #1227, #1229, #1231 and the #1234 freeze of 2febb5eb, which it supersedes. Its tree is the tree desktop candidate acceptance passed on (run 51293741286, at b79b0710, all 36 jobs)",
       "source": "this repository's git objects; the freeze pull request set it in freeze.json and as BUILD_COMMIT in the five workflows listed in check_freeze.py; release/0.6.0 is fast-forwarded to that pull request's merge commit",
       "check": [
         {
           "type": "git_commit_tree",
-          "commit": "2febb5eb6e4a0a43382ca2a3c1b0841255bd21cc",
-          "tree": "bc3f70fa28a7e7c2fee4b6fa7a57bf9a9d80f055"
+          "commit": "0c419c1780a6d38c99bdbe61f9bf0466de1b58b2",
+          "tree": "60f68503a939654c7573325426c43f6bca9f2257"
         },
         {
           "type": "repo_text_in_files",
@@ -136,14 +136,14 @@
       ]
     },
     {
-      "value": "bc3f70fa28a7e7c2fee4b6fa7a57bf9a9d80f055",
+      "value": "60f68503a939654c7573325426c43f6bca9f2257",
       "kind": "git-tree",
-      "meaning": "the tree of build_commit 2febb5eb (freeze.json tree; the workflows pin its first eight characters as TREE_PREFIX)",
+      "meaning": "the tree of build_commit 0c419c17 (freeze.json tree; the workflows pin its first eight characters as TREE_PREFIX)",
       "source": "`git rev-parse <build_commit>^{tree}` in this repository; check_freeze.py --require-frozen compares the same two values before any prebuild, signing or publication run",
       "check": {
         "type": "git_commit_tree",
-        "commit": "2febb5eb6e4a0a43382ca2a3c1b0841255bd21cc",
-        "tree": "bc3f70fa28a7e7c2fee4b6fa7a57bf9a9d80f055"
+        "commit": "0c419c1780a6d38c99bdbe61f9bf0466de1b58b2",
+        "tree": "60f68503a939654c7573325426c43f6bca9f2257"
       }
     }
   ],
