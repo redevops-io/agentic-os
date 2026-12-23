@@ -51,6 +51,9 @@ PENDING, DECIDING = "pending", "deciding"
 #: where a request ends. ``no_change``: what was asked for already holds. ``previewed``: shadow mode wrote nothing.
 FINAL = ("executed_verified", "executed_unverified", "no_change", "previewed", "failed", "outcome_unknown", "rejected", "expired",
          "withdrawn")
+#: the note a request carries when the runtime asks again for a decision it already had (see ``_asked_again``)
+ASKED_AGAIN = ("approve it again: this request was made before the app was updated, and the update binds each approval to exactly what "
+               "runs; nothing was changed")
 MAX_PENDING_PER_REQUESTER = 50
 _STALE_DECIDING_S = 600.0
 _BEAT_S = 15.0
@@ -728,6 +731,19 @@ class GovernedWrites:
             worker.join(timeout)
         return worker is None or not worker.is_alive()
 
+    def _asked_again(self, mid: str) -> bool:
+        """True when the runtime, after the last approval of this request, invalidated it and parked the same node again for a decision."""
+        events = self.runtime.store.for_mission(mid)
+        last = max((i for i, e in enumerate(events) if e.type == "ApprovalGranted"), default=None)
+        if last is None:
+            return False
+        node = events[last].payload.get("node_id")
+        after = [e for e in events[last + 1:] if e.payload.get("node_id") == node]
+        invalidated = next((i for i, e in enumerate(after) if e.type == "ApprovalInvalidated"), None)
+        return (invalidated is not None and any(e.type == "NodeParked" for e in after[invalidated + 1:])
+                and not any(e.type in ("NodeDispatched", "NodeSucceeded", "NodeFailed") for e in after)
+                and bool(self.runtime.repo.pending_human(mid)))
+
     def _perform(self, mid: str, args: dict, *, approve: bool, principal: Any) -> None:
         try:
             if mid not in self.runtime._missions:                # after a restart: the ledger, plus the inputs checked against its digest
@@ -763,6 +779,14 @@ class GovernedWrites:
             self._finish(mid, "rejected", note="rejected; nothing was changed")
             return
         ran = self._ran.pop(mid, None)
+        if ran is None and self._asked_again(mid):
+            # The runtime invalidated this yes and parked the same request for a new decision. An approval left waiting by an earlier
+            # version lacks the binding to target and attempt that this version records (UPGRADING, 0.8.5 to 0.8.6): it is asked again
+            # rather than run. The request waits for that decision; nothing ran and nothing was changed.
+            with self._lock:
+                self._db.execute("UPDATE requests SET state=?, approver=NULL, decided=NULL, attested=NULL, heartbeat=NULL, note=?"
+                                 " WHERE id=? AND state=?", (PENDING, ASKED_AGAIN, mid, DECIDING))
+            return
         if ran is None:
             why = next((str(e.payload.get("reason") or "") for e in reversed(self.runtime.store.for_mission(mid))
                         if e.type == "ExecutionAuthorityRefused"), "")

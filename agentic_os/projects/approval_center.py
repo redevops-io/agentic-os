@@ -254,6 +254,8 @@ class ApprovalCenter:
             card.state_words, card.running = "Running: this takes a few minutes", True
             card.changes.append(("Job", f"{v['job']['job_id']} (running; its state is shown here until it ends)"))
         if card.waiting:
+            if v.get("note"):                   # asked again for a decision it already had (an approval from before an update)
+                card.changes.insert(0, ("Note", _text(v["note"])))
             card.digest = v.get("digest", "")
             card.attestation = str(evidence.get("attestation", ""))
             authorization = v.get("authorization") or {}

@@ -336,3 +336,35 @@ def test_the_private_database_is_owner_only(tmp_path):
     w = World(tmp_path)
     if os.name == "posix":
         assert stat.S_IMODE((w.dir / "requests.sqlite").stat().st_mode) == 0o600
+
+
+def test_an_approval_waiting_from_an_earlier_version_is_asked_again_then_runs_once(tmp_path, monkeypatch):
+    """An earlier version parked approvals without the binding to target and attempt. After the update the runtime invalidates the first
+    yes and asks again (UPGRADING, 0.8.5 to 0.8.6): the request must wait for that second decision, not end as "not performed"."""
+    from agentic_os.mission.runtime import MissionRuntime
+    w = World(tmp_path)
+    with monkeypatch.context() as earlier:                    # parked as an earlier version parked it: no approval scope recorded
+        earlier.setattr(MissionRuntime, "_approval_scope", staticmethod(lambda m, node, attempt: None))
+        rid = w.ask()["request_id"]
+    parked = [e.payload for e in w.writes.runtime.store.for_mission(rid) if e.type == "NodeParked"]
+    assert parked and parked[-1]["approval_scope"] is None
+    updated = w.start()                                        # the updated app reads the same records
+    shown = updated.get(rid, tenant="acme", for_approver=True)["digest"]
+    first = w.approve(rid, writes=updated)
+    assert (first["state"], first["executed"], first["decided_by"]) == ("pending", False, ""), first
+    assert first["note"].startswith("approve it again") and w.apps.comments == []
+    assert [e.type for e in updated.runtime.store.for_mission(rid)].count("ApprovalInvalidated") == 1
+    done = w.approve(rid, writes=updated)
+    assert (done["state"], done["executed"], done["verified"], done["decided_by"]) == ("executed_verified", True, True, "approver:acme"), done
+    assert len(w.apps.comments) == 1
+    with pytest.raises(WriteError) as again:
+        updated.decide(rid, approve=True, digest=shown, approver="approver:acme", tenant="acme", principal=signed_in("approver:acme"))
+    assert again.value.code == "conflict" and len(w.apps.comments) == 1
+
+
+def test_a_current_approval_runs_at_the_first_decision(tmp_path):
+    w = World(tmp_path)
+    rid = w.ask()["request_id"]
+    done = w.approve(rid, writes=w.start())
+    assert done["state"] == "executed_verified" and "approve it again" not in done["note"]
+    assert not any(e.type == "ApprovalInvalidated" for e in w.writes.runtime.store.for_mission(rid))
