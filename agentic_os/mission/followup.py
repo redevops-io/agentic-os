@@ -23,6 +23,10 @@ class Contact:
     subject: str = ""
 
 
+class ClaimDenied(PermissionError):
+    """The item is no longer eligible when dispatch tries to reserve it."""
+
+
 class FollowUps:
     def __init__(self, queue, authorize, *, email=None, messenger=None, telephone=None):
         self.queue = queue
@@ -36,7 +40,7 @@ class FollowUps:
         if self.authorize(contact, route) is not True:
             raise PermissionError("follow-up denied")
         if not self.queue.claim(contact.tenant, contact.action):
-            raise PermissionError("missing, premature or closed follow-up")
+            raise ClaimDenied("missing, premature or closed follow-up")
         if contact.channel == "email":
             return route.send(
                 to=contact.recipient, subject=contact.subject, body=contact.body

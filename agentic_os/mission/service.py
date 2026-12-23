@@ -190,7 +190,7 @@ def install_integrity_handler(app) -> None:
     app.add_exception_handler(LogIntegrityError, refused)
 
 
-def mount(app, runtime: MissionRuntime | None = None, service_resume=None) -> MissionRuntime:
+def mount(app, runtime: MissionRuntime | None = None, service_resume=None, *, followups=None) -> MissionRuntime:
     from .control_auth import validate_config
     validate_config()                      # fail at startup on duplicate / colliding tokens
     rt = runtime or build_pilot_runtime(service_resume=service_resume)
@@ -202,11 +202,13 @@ def mount(app, runtime: MissionRuntime | None = None, service_resume=None) -> Mi
     if getattr(rt, "authority", None) is not None:  # direct-action authorizations need an envelope to evaluate against
         from .action_auth import build_action_router
         app.include_router(build_action_router(rt))
+    if followups is not None:
+        app.include_router(followups.router())
     return rt
 
 
-def build_mission_app():
+def build_mission_app(*, followups=None):
     from fastapi import FastAPI
     app = FastAPI(title="Mission Runtime")
-    mount(app)
+    mount(app, followups=followups)
     return app
