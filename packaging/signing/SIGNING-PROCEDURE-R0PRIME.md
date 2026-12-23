@@ -106,7 +106,8 @@ Signing is not publication, a signature is not a licence, and a notarization tic
   the Linux packages) is staged with `privacy_scan.py stage --channel <channel>`, which refuses an installer without a channel or with the wrong state ("Publishing
   what was signed" below). Run `check --channel github-release` on every asset before a prerelease is promoted to a release, and `check --channel snap-stable`
   before `snapcraft release` to stable. GitHub cannot refuse an edit of a release page, nor an asset uploaded to it by hand, so those are caught after the
-  fact, by `release_state.py check-release` (prerelease: every installer a release candidate; release: every installer a release): `release-state-check.yml`
+  fact, by `release_state.py check-release` (prerelease: every installer a release candidate; release: every installer a release; and the signing evidence,
+  below): `release-state-check.yml`
   runs it on every `release` event (published, prereleased, released, edited; GitHub runs it from the release's tagged commit and sends no event for an
   uploaded asset or for a change made by a workflow's own token) and daily from `main` over every release, so a hand upload or a promotion is found within a
   day at the latest; `release-publish` runs it on the installers already on a page before it adds a group to it; `published-artifacts-acceptance` runs it
@@ -128,8 +129,10 @@ Signing is not publication, a signature is not a licence, and a notarization tic
   Precondition: `release-publish` and `snap-railsapps` run from `release/0.6.0` and use that branch's tools, and a release's tag is made on it, so these checks
   take effect only once `release/0.6.0` is fast-forwarded to a `main` that has them. Do that before the first release-candidate publication.
   Signing: a release candidate or a release is signed in distribution mode (`--distribution`, scope `distribution=yes`), so the distribution gate and the
-  distribution About check run again at signing. Every publishing tool given a channel refuses signing evidence that records private-candidate signing (the
-  "PRIVATE-CANDIDATE signing" line): `release_state.py check`, `release_manifest.py stage --channel`, `privacy_scan.py stage --channel`. Open point (signing,
+  distribution About check run again at signing. Every publishing tool given a channel (`release_state.py check` and `check-release`,
+  `release_manifest.py stage --channel`, `privacy_scan.py stage --channel`) takes a signed installer (dmg, pkg, msi, msix, appx, exe) only next to signing
+  evidence (`EVIDENCE*.txt`), and takes signing evidence only when it records distribution-mode signing (the "gate enforced (--distribution) and passed"
+  line) and not private-candidate signing (the "PRIVATE-CANDIDATE signing" line); the daily check reads the evidence on each page too. Open point (signing,
   for the owner): `windows-signing-r0prime(-arm64).yml` still write `distribution=no` into their scope files, so a Windows release candidate signed there
   cannot be published until they sign in distribution mode for a build whose state is not `private-candidate`; the macOS DMG of a release candidate is signed
   with `--distribution` by hand.
@@ -346,7 +349,8 @@ python3 -I scripts/release/privacy_scan.py stage --into "$BASE/upload" --channel
 ```
 
 `--channel` names where the files go (`github-prerelease` for a prerelease, `github-release` for a release; §3.2). It is required as soon as an installer is staged,
-and an installer whose About record states another release state (a private candidate, or a release candidate staged for a release) stages nothing.
+and an installer whose About record states another release state (a private candidate, or a release candidate staged for a release) stages nothing. A signed
+installer (the DMG) is staged only together with its `EVIDENCE*.txt`, which must record distribution-mode signing (§3.2).
 
 Run it on the operator's machine (the running account name is then checked too) with `PRIVACY_DENYLIST_FILE` naming a private list of terms kept outside the repository, if there is one. The same gate runs in `verify_signed.py release-manifest`, in `release-publish` before anything is published, and in `published-artifacts-acceptance` over the live release. A finding on a file that is already published is reported to the owner; published files are not replaced without the owner's decision.
 

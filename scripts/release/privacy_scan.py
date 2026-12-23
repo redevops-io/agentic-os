@@ -1204,7 +1204,7 @@ def _release_state_refusal(channel: str | None, plan: list[tuple[str, Path]]) ->
     rs = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(rs)
     installers = [(name, src) for name, src in plan if rs.is_installer_name(name) or rs.is_installer_name(src.name)]
-    evidence = [(name, src) for name, src in plan if "evidence" in name.lower() and name.lower().endswith(".txt")]
+    evidence = [(name, src) for name, src in plan if rs.is_evidence_name(name)]
     if not installers and (not evidence or channel is None):
         return 0                               # signing evidence alone is checked whenever a channel is named; an installer needs one
     if channel not in rs.CHANNELS:
@@ -1212,16 +1212,20 @@ def _release_state_refusal(channel: str | None, plan: list[tuple[str, Path]]) ->
               file=sys.stderr)
         return 2
     code = 0
-    for name, src in evidence:                 # a public label is never published with the evidence of private-candidate signing
+    for name, src in evidence:                 # a public label is published only with the evidence of distribution-mode signing
         try:
-            private = bool(rs.PRIVATE_SIGNING.search(src.read_bytes()))
+            problem = rs.signing_evidence_problem(src.read_bytes())
         except OSError:
             print(f"privacy scan: {name}: cannot be read", file=sys.stderr)
             code = max(code, 2)
             continue
-        if private:
-            print(f"release state: {name}: REFUSED: records private-candidate signing (signed without --distribution)")
+        if problem:
+            print(f"release state: {name}: REFUSED: {problem}")
             code = max(code, 3)
+    signed = [name for name, src in installers if name.lower().endswith(rs.SIGNED_INSTALLERS) or src.name.lower().endswith(rs.SIGNED_INSTALLERS)]
+    if signed and not evidence:
+        print(f"release state: {', '.join(signed)}: REFUSED: a signed installer is staged only with the evidence of its signing run (EVIDENCE*.txt)")
+        code = max(code, 3)
     for name, src in installers:
         try:
             state = rs.state_of(src)

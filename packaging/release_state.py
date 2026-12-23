@@ -37,7 +37,7 @@ never published.
   release_state.py check-build                        the state of this environment may be built here (CI context; exit 3 if not)
   release_state.py check --channel CH FILE|DIR...     every installer (dmg, pkg, msi, msix, exe, deb, rpm, AppImage, snap) or about.json
                                                       given has the state CH takes (exit 3 if not, 2 if a file cannot be read or opened)
-  release_state.py installers --release-json J        the installer assets of that page that check-release reads (to download them)
+  release_state.py installers --release-json J        the installer and signing-evidence assets of that page that check-release reads
   release_state.py check-release --release-json J DIR...   the same for a published GitHub release, the channel taken from its page
                                                       (prerelease or not): run after publication and after every promotion
 
@@ -249,6 +249,24 @@ def _targets(items: list[str]) -> list[Path]:
 #: what a signing run writes into its EVIDENCE.txt when it ran without --distribution (signing-common.sh, sign_windows_r0prime_v3.sh,
 #: sign_and_notarize_r0prime_macos_v3.sh): the distribution gate and the distribution About check did not run at signing
 PRIVATE_SIGNING = re.compile(rb"PRIVATE-CANDIDATE signing", re.I)
+#: what the same scripts write when they ran with --distribution (the gate and the distribution About check passed at signing)
+DISTRIBUTION_SIGNING = re.compile(rb"gate:? enforced \(--distribution\) and passed")
+#: installers that are signed (Authenticode, Developer ID): published only with the evidence of a distribution-mode signing run
+SIGNED_INSTALLERS = (".dmg", ".pkg", ".msi", ".msix", ".appx", ".exe")
+
+
+def is_evidence_name(name: str) -> bool:
+    leaf = name.lower()
+    return "evidence" in leaf and leaf.endswith(".txt")
+
+
+def signing_evidence_problem(data: bytes) -> str | None:
+    """Why this signing evidence may not go to a public channel (None: it may): it must record distribution-mode signing and nothing else."""
+    if PRIVATE_SIGNING.search(data):
+        return "records private-candidate signing (signed without --distribution)"
+    if not DISTRIBUTION_SIGNING.search(data):
+        return "does not record distribution-mode signing (no 'gate enforced (--distribution) and passed' line)"
+    return None
 
 
 def _evidence(items: list[str]) -> list[Path]:
@@ -256,7 +274,7 @@ def _evidence(items: list[str]) -> list[Path]:
     for it in items:
         p = Path(it)
         cands = sorted(q for q in p.rglob("*") if q.is_file()) if p.is_dir() else [p] if p.is_file() else []
-        out += [q for q in cands if "evidence" in q.name.lower() and q.name.lower().endswith(".txt")]
+        out += [q for q in cands if is_evidence_name(q.name)]
     return out
 
 
@@ -266,12 +284,22 @@ def evidence_problems(items: list[str]) -> list[tuple[int, str]]:
     out = []
     for f in _evidence(items):
         try:
-            if PRIVATE_SIGNING.search(f.read_bytes()):
-                out.append((3, f"{f.name}: records private-candidate signing (signed without --distribution); a public channel takes only "
-                               "evidence of distribution-mode signing"))
+            problem = signing_evidence_problem(f.read_bytes())
         except OSError as e:
             out.append((2, f"{f.name}: cannot be read ({e.__class__.__name__})"))
+            continue
+        if problem:
+            out.append((3, f"{f.name}: {problem}; a public channel takes only the evidence of distribution-mode signing"))
     return out
+
+
+def signed_without_evidence(files: list[Path], items: list[str]) -> list[tuple[int, str]]:
+    """A signed installer (dmg, pkg, msi, msix, appx, exe) goes to a public channel only next to the evidence of its signing run."""
+    signed = [f.name for f in files if f.name.lower().endswith(SIGNED_INSTALLERS)]
+    if signed and not _evidence(items):
+        return [(3, f"{', '.join(signed)}: signed installer(s) without signing evidence (EVIDENCE*.txt) among the files: nothing shows "
+                    "that the signing run enforced the distribution gate")]
+    return []
 
 
 def check(channel: str, items: list[str]) -> list[tuple[int, str]]:
@@ -287,7 +315,7 @@ def check(channel: str, items: list[str]) -> list[tuple[int, str]]:
         return [(r.code, str(r))]
     if not files:
         return [(2, "no installer or about.json was given: nothing says what these files are")]
-    out = evidence_problems(items)
+    out = evidence_problems(items) + signed_without_evidence(files, items)
     for f in files:
         try:
             st = state_of(f)
@@ -312,6 +340,12 @@ def installer_assets(release: dict) -> list[str]:
                   and is_installer_name(a["name"]))
 
 
+def evidence_assets(release: dict) -> list[str]:
+    """The names of the release's signing evidence assets (EVIDENCE*.txt)."""
+    return sorted(a["name"] for a in release.get("assets") or [] if isinstance(a, dict) and isinstance(a.get("name"), str)
+                  and is_evidence_name(a["name"]))
+
+
 def check_release(release: dict, items: list[str]) -> list[tuple[int, str]]:
     """`check` for the assets of a published GitHub release (`gh api repos/O/R/releases/tags/TAG`), with the channel the release page
     itself states. Finds a promotion (prerelease -> release) of files built as release candidates, and a hand upload of a private
@@ -333,9 +367,10 @@ def check_release(release: dict, items: list[str]) -> list[tuple[int, str]]:
         given = {f.name for f in _targets(items)}
     except Refused as r:
         return [(r.code, str(r))]
-    missing = [n for n in listed if n not in given]
+    given |= {f.name for f in _evidence(items)}
+    missing = [n for n in listed + evidence_assets(release) if n not in given]
     if missing:
-        return [(2, f"{len(missing)} installer(s) on the release were not given to the check: {', '.join(missing)}")]
+        return [(2, f"{len(missing)} installer(s) or evidence file(s) on the release were not given to the check: {', '.join(missing)}")]
     return check(channel, items)
 
 
@@ -374,8 +409,9 @@ def main(argv=None) -> int:
             if not isinstance(release, dict):
                 raise Refused(2, "the release JSON is not an object")
             if release.get("tag_name") not in PRE_STATE_TAGS:
-                for name in installer_assets(release):
-                    print(name)
+                if installer_assets(release):
+                    for name in installer_assets(release) + evidence_assets(release):
+                        print(name)
             return 0
         if a.cmd == "check-release":
             try:

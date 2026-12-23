@@ -45,20 +45,25 @@ jobs:
           if [ -n "$TAG" ]; then
             printf '%s\n' "$TAG" > tags.txt
           else
-            gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name' > tags.txt
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name' > tags.txt || { echo "::error::the release list could not be read"; exit 2; }
           fi
           rc=0
           while IFS= read -r tag; do
             [[ "$tag" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::a release tag with unexpected characters"; rc=2; continue; }
             rm -rf "check/$tag" && mkdir -p "check/$tag/assets"
-            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "check/$tag/release.json" </dev/null
-            python3 -I packaging/release_state.py installers --release-json "check/$tag/release.json" > "check/$tag/installers.txt" </dev/null
+            ok=0
+            for try in 1 2 3 4; do
+              if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "check/$tag/release.json" </dev/null; then ok=1; break; fi
+              sleep $((15 * try))
+            done
+            [ "$ok" = 1 ] || { echo "::error::$tag: the release page could not be read"; rc=2; continue; }
+            python3 -I packaging/release_state.py installers --release-json "check/$tag/release.json" > "check/$tag/installers.txt" </dev/null || { rc=2; continue; }
             args=()
             while IFS= read -r name; do [ -n "$name" ] && args+=(-p "$name"); done < "check/$tag/installers.txt"
             if [ "${#args[@]}" -gt 0 ]; then
               bash packaging/acceptance/gh_release_download.sh "$tag" -R "$GITHUB_REPOSITORY" -D "check/$tag/assets" "${args[@]}" </dev/null || { rc=2; continue; }
             fi
-            python3 -I packaging/release_state.py check-release --release-json "check/$tag/release.json" "check/$tag/assets" </dev/null || rc=$?
+            python3 -I packaging/release_state.py check-release --release-json "check/$tag/release.json" "check/$tag/assets" </dev/null || rc=3
             rm -rf "check/$tag/assets"
           done < tags.txt
           exit "$rc"

@@ -396,7 +396,9 @@ def test_an_installer_format_that_is_not_opened_is_refused_not_passed_over(tmp_p
     p.write_bytes(b"not an archive")
     assert p in RS._targets([str(tmp_path)])
     monkeypatch.setattr(RS, "records_in", lambda path: [])               # opened, but no About record in it
-    assert RS.main(["check", "--channel", "github-prerelease", str(p)]) == 2
+    ev = tmp_path / "EVIDENCE.txt"
+    ev.write_text("distribution:    gate enforced (--distribution) and passed\n")
+    assert RS.main(["check", "--channel", "github-prerelease", str(p), str(ev)]) == 2
 
 
 # ------------------------------------------------------------------------------------------------ the published release page
@@ -582,3 +584,46 @@ def test_release_pages_are_checked_daily_and_before_a_group_is_added():
     before = [i for i, s in enumerate(steps) if "check-release --release-json \"$RUNNER_TEMP/before.json\" before-assets" in s]
     upload = [i for i, s in enumerate(steps) if "gh release create" in s]
     assert len(before) == 1 and before[0] < upload[0]
+
+
+def test_a_signed_installer_needs_evidence_of_distribution_mode_signing(tmp_path, monkeypatch):
+    monkeypatch.setattr(RS, "state_of", lambda path: "release-candidate")
+    msi = tmp_path / "App_x64_en-US.msi"
+    msi.write_bytes(b"x")
+    assert RS.main(["check", "--channel", "github-prerelease", str(msi)]) == 3                     # no evidence at all
+    ev = tmp_path / "EVIDENCE-windows.txt"
+    ev.write_text("signing done\n")
+    assert RS.main(["check", "--channel", "github-prerelease", str(msi), str(ev)]) == 3            # evidence that says nothing of the mode
+    ev.write_text("distribution:    gate enforced (--distribution) and passed\n")
+    assert RS.main(["check", "--channel", "github-prerelease", str(msi), str(ev)]) == 0
+    deb = _deb(tmp_path / "App_amd64.deb", _raw(_record("release-candidate")))
+    monkeypatch.undo()
+    assert RS.main(["check", "--channel", "github-prerelease", str(deb)]) == 0                    # unsigned formats need none
+
+
+def test_check_release_reads_the_pages_evidence_too(tmp_path):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    _deb(assets / "App_amd64.deb", _raw(_record("release-candidate")))
+    rel = tmp_path / "rel.json"
+    rel.write_text(json.dumps({"tag_name": "r0prime-v0.1.13", "prerelease": True,
+                               "assets": [{"name": "App_amd64.deb"}, {"name": "EVIDENCE-macos.txt"}]}))
+    assert RS.main(["check-release", "--release-json", str(rel), str(assets)]) == 2      # listed evidence not downloaded
+    (assets / "EVIDENCE-macos.txt").write_text("PRIVATE-CANDIDATE signing: signing and notarization do NOT imply permission to distribute\n")
+    assert RS.main(["check-release", "--release-json", str(rel), str(assets)]) == 3      # a hand upload of private-signing evidence
+
+
+def test_the_daily_loop_keeps_going_after_one_release_fails():
+    text = (WF / "release-state-check.yml").read_text(encoding="utf-8")
+    loop = text.split("while IFS= read -r tag; do")[1].split("done < tags.txt")[0]
+    for line in loop.splitlines():
+        line = line.strip()
+        if line.startswith(("gh api", "python3", "bash ")) and not line.startswith("if "):
+            assert "||" in line, line                                           # under bash -e an unguarded failure would end the loop
+
+
+def test_staging_a_signed_installer_by_hand_needs_its_signing_evidence(tmp_path):
+    dmg = tmp_path / "App_aarch64.dmg"
+    dmg.write_bytes(b"not a dmg")
+    q = _stage(tmp_path, "--channel", "github-prerelease", str(dmg))
+    assert q.returncode == 3 and "evidence of its signing run" in q.stdout and not (tmp_path / "upload").exists(), q.stdout + q.stderr
