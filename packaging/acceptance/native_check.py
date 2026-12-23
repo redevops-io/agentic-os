@@ -35,9 +35,14 @@ def http(method, path, body=None, timeout=20, headers=None, anonymous=False):
         return e.code, e.read()
 
 
-#: Checks a release is known to fail, named by the workflow for exactly those releases (comma-separated check names in KNOWN_DEFECTS):
-#: such a failure is recorded as "known_defect", which is neither a pass nor a new failure. A known check that passes is a pass.
+#: Checks a release is known to fail, named by the workflow for exactly those releases (comma-separated check names in KNOWN_DEFECTS).
+#: Only the known symptom (a check raises KnownDefect) is recorded as "known_defect", which is neither a pass nor a new failure; any other
+#: failure of the same check (a crash, no output, a timeout) still fails. A known check that passes is a pass.
 KNOWN = {n.strip() for n in os.environ.get("KNOWN_DEFECTS", "").split(",") if n.strip()}
+
+
+class KnownDefect(AssertionError):
+    """The specific symptom a KNOWN_DEFECTS entry names; a plain failure everywhere else."""
 
 
 def check(name, fn, key=""):
@@ -47,10 +52,10 @@ def check(name, fn, key=""):
         status = "unsupported" if isinstance(detail, str) and detail.startswith("UNSUPPORTED") else "pass"
     except Exception as e:  # noqa: BLE001
         status, detail = "fail", f"{type(e).__name__}: {e}"[:300]
-        if key and key in KNOWN:
+        if isinstance(e, KnownDefect) and key and key in KNOWN:
             status = "known_defect"
     results.append({"check": name, "status": status, "seconds": round(time.time() - t, 2), "detail": str(detail)[:300] if detail is not None else ""})
-    print(f"{status.upper():11} {name}  {str(detail or '')[:140]}", flush=True)
+    print(f"{status.upper():12} {name}  {str(detail or '')[:140]}", flush=True)
 
 
 def J(raw):
@@ -69,12 +74,18 @@ def t_bootstrap():
     # "not verified", and only an engine that answered reads "verified" (NEW-B5-1, SNAP-m2: this check used to pass on any exit code).
     r = subprocess.run([side, "bootstrap"], capture_output=True, text=True, timeout=180, env=env)
     out = r.stdout
-    assert r.returncode == 0, f"exit {r.returncode} (the window would show 'Error:'): {(out + r.stderr).strip()[-200:]}"
+    # a crash is never the known defect of an older release
+    assert out.strip() and "device readiness" in out, f"no readiness report (exit {r.returncode}): {r.stderr.strip()[-200:]}"
     assert "Traceback" not in out + r.stderr, r.stderr[-200:]
+    # the old report (published releases up to r0prime-v0.1.12): exit 1 on an unverified device, "deny" rows, a "blocked" verdict
+    deny = re.findall(r"^\s+(\w+)\s+deny\s*$", out, re.M)
+    old = re.search(r"^\s*device\s*:\s*(blocked|native_process_only)\b", out, re.M)
+    if r.returncode == 1 or deny or old:
+        raise KnownDefect(f"exit {r.returncode}; checks shown as denied: {deny}; verdict {old.group(1) if old else '-'} (the window would show "
+                          "'Error:' and deny rows for checks never run)")
+    assert r.returncode == 0, f"exit {r.returncode}: {(out + r.stderr).strip()[-200:]}"
     verdict = re.search(r"^\s*device\s*:\s*(verified|not verified)\b", out, re.M)
     assert verdict, f"no verdict line: {out[:200]}"
-    deny = re.findall(r"^\s+(\w+)\s+deny\s*$", out, re.M)
-    assert not deny, f"checks shown as denied: {deny}"
     containers = re.search(r"^\s+containers\s+(verified|not verified|not checked|not found): (.+)$", out, re.M)
     assert containers and containers.group(2).strip(), f"no container line with a reason: {out[:300]}"
     return f"exit 0: device {verdict.group(1)}; containers {containers.group(1)}"

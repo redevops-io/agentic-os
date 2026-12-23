@@ -109,6 +109,23 @@ def test_docker_and_a_podman_machine_on_a_mac_is_not_checked_when_nothing_answer
     assert r.state == cr.NOT_CHECKED and r.runtime == "podman"
 
 
+def test_a_stale_docker_socket_beside_a_podman_machine_is_not_called_docker_not_running():
+    r = _check({"/home/u/.docker/run/docker.sock": ("refused", "Connection refused")}, platform="darwin", clis=("docker", "podman"))
+    assert r.state == cr.NOT_CHECKED and r.runtime == "podman"
+    # a refusal by permission still says so: it is the most telling answer
+    d = _check({"/home/u/.docker/run/docker.sock": ("denied", "Permission denied")}, platform="darwin", clis=("docker", "podman"),
+               stat_of=_fake_stat(uid=0, gid=987654))
+    assert d.code == cr.PERMISSION_DENIED
+
+
+def test_dockers_rootless_context_is_one_this_check_asks(tmp_path):
+    (tmp_path / ".docker").mkdir()
+    (tmp_path / ".docker" / "config.json").write_text('{"currentContext": "rootless"}', encoding="utf-8")
+    r = cr.check(platform="linux", env=LINUX_ENV, home=str(tmp_path), snap="", which=lambda n: "/usr/bin/docker" if n == "docker" else None,
+                 ping=lambda p: ("missing", ""), stat_of=_fake_stat())
+    assert r.state == cr.NOT_REACHABLE and r.code == cr.NOT_RUNNING
+
+
 def test_a_docker_context_this_check_does_not_ask_is_not_checked(tmp_path):
     (tmp_path / ".docker").mkdir()
     (tmp_path / ".docker" / "config.json").write_text('{"currentContext": "lima-work"}', encoding="utf-8")

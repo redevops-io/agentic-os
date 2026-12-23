@@ -234,8 +234,14 @@ def _check(platform: str, env: Mapping[str, str], home: str, snap: str, which: C
                                 f"This check cannot open the engine's socket on this system ({detail}).", "")
         tried[path] = (rt, outcome, detail)
 
-    # Nothing answered: report the most telling failure (a socket that refused us says more than one that is not there).
-    for want in ("denied", "refused", "no_answer"):
+    # Nothing answered: report the most telling failure (a socket that refused us says more than one that is not there). An engine this
+    # check never asked (another runtime, another docker context) comes before "not running": the one in use may be that one.
+    for want in ("denied", "elsewhere", "refused", "no_answer"):
+        if want == "elsewhere":
+            other = None if snap else _elsewhere(cands, clis, home)
+            if other is not None:
+                return other
+            continue
         for path, (rt, outcome, detail) in tried.items():
             if outcome != want:
                 continue
@@ -260,26 +266,31 @@ def _check(platform: str, env: Mapping[str, str], home: str, snap: str, which: C
                             f"Install and start Docker, then connect the snap's {SNAP_DOCKER_PLUG} interface: {_snap_connect(snap)}")
     if not installed:
         return RuntimeCheck(NOT_FOUND, words="No container runtime (Docker or Podman) was found.")
-    asked = {rt for rt, _ in cands}
-    unasked = [rt for rt in clis if rt not in asked]
-    if unasked:
-        # An installed runtime keeps its socket somewhere this check does not look (Podman's machine on macOS): it was not asked.
-        return RuntimeCheck(NOT_CHECKED, unasked[0], "", "",
-                            f"{_NAMES[unasked[0]]} is installed. This check does not know where its engine listens on this system, so it "
-                            "did not ask it.", "")
-    context = _docker_context(home) if installed == "docker" else ""
-    if context:
-        return RuntimeCheck(NOT_CHECKED, "docker", "", "",
-                            f"The docker command uses the context \"{context}\", whose engine this check does not ask.", "")
-    path = next(p for rt, p in cands if rt == installed)
+    path = next(p for rt, p in cands if rt == installed)        # _elsewhere() above found every installed runtime among those asked
     return RuntimeCheck(NOT_REACHABLE, installed, NOT_RUNNING, path,
                         f"The {installed} command is installed, but no engine answers where it usually listens (there is no socket at "
                         f"{path}): it is not running, or it listens somewhere this check does not look.",
                         _start(installed, platform))
 
 
+def _elsewhere(cands: List[Tuple[str, str]], clis: List[str], home: str) -> Optional[RuntimeCheck]:
+    """NOT_CHECKED when an installed runtime keeps its engine somewhere this check does not look: a runtime with no socket asked here
+    (Podman's machine on macOS), or a docker context other than the usual ones. None otherwise."""
+    asked = {rt for rt, _ in cands}
+    unasked = [rt for rt in clis if rt not in asked]
+    if unasked:
+        return RuntimeCheck(NOT_CHECKED, unasked[0], "", "",
+                            f"{_NAMES[unasked[0]]} is installed. This check does not know where its engine listens on this system, so it "
+                            "did not ask it.", "")
+    context = _docker_context(home) if "docker" in clis else ""
+    if context:
+        return RuntimeCheck(NOT_CHECKED, "docker", "", "",
+                            f"The docker command uses the context \"{context}\", whose engine this check does not ask.", "")
+    return None
+
+
 #: Docker contexts whose engine is one of the sockets asked above.
-_USUAL_CONTEXTS = ("", "default", "desktop-linux", "colima", "orbstack", "rancher-desktop")
+_USUAL_CONTEXTS = ("", "default", "desktop-linux", "colima", "orbstack", "rancher-desktop", "rootless")
 
 
 def _docker_context(home: str) -> str:
