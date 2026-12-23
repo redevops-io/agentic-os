@@ -875,7 +875,8 @@ mod keychain {
     /// The app's own generic-password item. The data protection keychain (the one Apple recommends; the Store build's
     /// application identifier gives it its own access group) is used first. A build without that entitlement (the
     /// Developer ID build, an ad hoc test build) gets errSecMissingEntitlement there and uses the login keychain instead,
-    /// where the item belongs to this app's code signature.
+    /// where the item belongs to this app's code signature; its reads ask the login keychain whenever the data protection
+    /// keychain has no item (macOS 27 says "not found" there, not errSecMissingEntitlement).
     pub struct KeychainItem {
         service: String,
     }
@@ -943,7 +944,12 @@ mod keychain {
     impl KeyItem for KeychainItem {
         fn read(&self) -> Result<Option<Secret>, String> {
             match copy(&self.service, true) {
-                Ok(v) => Ok(v),
+                Ok(Some(v)) => Ok(Some(v)),
+                // Without the entitlement, macOS 27 answers a read of the data protection keychain with "not found" (earlier
+                // versions: errSecMissingEntitlement), while the add there still gets errSecMissingEntitlement and the item goes
+                // to the login keychain: so the build without it asks the login keychain too. The Store build never does.
+                Ok(None) if !cfg!(feature = "mas") => copy(&self.service, false).map_err(words),
+                Ok(None) => Ok(None),
                 Err(ERR_MISSING_ENTITLEMENT) => copy(&self.service, false).map_err(words),
                 Err(s) => Err(words(s)),
             }
