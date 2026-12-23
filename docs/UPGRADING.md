@@ -61,7 +61,7 @@ The community application suite, one model and app configuration, workflow templ
 - To connect the suite, open Apps > Import suite connections and choose the suite's `connection-manifest.json` and its `keys.env`. The launcher does not run `./suite.sh`; it shows the command and each service's status.
 - Only one copy of the launcher runs. A second copy shows the first one's window and exits.
 - The person's choice in Settings › Models overrides `REDEVOPS_LLM_*` from the environment for the governed apps (an operator's `REDEVOPS_LLM_SETTINGS_FILE` still comes first). A choice that cannot be used now (its key cannot be read, it needs consent again) means no model, with the reason; the environment's endpoint is not used in its place.
-- Desktop builds embed Projects UI v0.5.13. Without `AGENTIC_OS_APPROVAL_SECRET`, the installed app derives its local approval secret from the credential store's key, so business keys written by workflow runs stay recognised only while that store's key is unchanged.
+- Desktop builds embed Projects UI v0.5.14. Without `AGENTIC_OS_APPROVAL_SECRET`, the installed app derives its local approval secret from the credential store's key, so business keys written by workflow runs stay recognised only while that store's key is unchanged.
 - "Stop tracking the copies not removed" (Apps, the suite's `model.env`) now drops only the paths it listed. A script that called `DELETE /api/installation-config/suite-env?drop_pending=true` must pass the paths as `?drop_path=<path>` (repeated) instead; `drop_pending` alone is refused with `drop_paths_required`.
 - The desktop app keeps the installation configuration's links in `linked-services.json` in its state folder. Back it up with the app's other data.
 
