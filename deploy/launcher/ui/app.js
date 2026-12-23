@@ -924,11 +924,17 @@
   // settings, Reconnect) are on the app's own Agents page; this view says where. A sidecar that predates `health` sends none.
   const HEALTH_WORDS = {
     connected: "It reached the app since the app started.",
-    not_seen: "Not confirmed: it has not reached the app since the app started.",
-    needs_settings: "Its client's settings no longer lead to this app, so the client says the app is not running. Open the app, then Connections, Agents, to copy its new settings.",
+    needs_settings: "Its client's settings no longer lead to this app. Open the app, then Connections, Agents, to copy its new settings.",
     needs_reconnect: "Its token file is missing, so its client cannot sign in. Open the app, then Connections, Agents, and press Reconnect.",
   };
-  const agentHealth = (a) => (a.health && HEALTH_WORDS[a.health.state]) || "";
+  const agentHealth = (a) => {
+    const h = a.health;
+    if (!h) return "";
+    if (h.action === "connect_again") return "Its client's settings no longer lead to this app. Open the app, then Connections, Agents: revoke it and connect it again.";
+    if (h.state === "connected" && h.action === "reconnect") return "It reached the app since the app started, but its token file is missing. Open the app, then Connections, Agents, and press Reconnect.";
+    if (h.state === "not_seen") return "Not confirmed. " + (h.detail || "");   // the sidecar's own sentence: it says whether the app is running
+    return HEALTH_WORDS[h.state] || "";
+  };
   const loadAgents = async () => {
     $("agents-error").hidden = true;
     $("agents-list").replaceChildren();

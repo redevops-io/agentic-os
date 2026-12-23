@@ -741,13 +741,14 @@ def _transient_helper(helper: Path, env: Optional[Dict[str, str]] = None) -> boo
     return s.startswith("/Volumes/") or "/AppTranslocation/" in s
 
 
-def stable_helper(helper: Path, agents_dir: "str | Path", env: Optional[Dict[str, str]] = None) -> Path:
+def stable_helper(helper: Path, agents_dir: "str | Path", env: Optional[Dict[str, str]] = None, *, copy: bool = True) -> Path:
     """The helper at a path that outlives this run and leads only to this app's helper. A helper at a transient path (``_transient_helper``:
     an AppImage, a mounted disk image, a translocated app) is copied to ``<agents dir>/bin/`` (private to the user; on macOS the copy keeps
     its embedded signature) and refreshed when the app's copy differs, as the Node.js bridge is (``installed_bridge``)."""
     if not _transient_helper(helper, env):
         return helper
-    return _copy_helper(helper, agents_dir)
+    # copy=False: only the path of the private copy (a listing writes nothing; every start refreshes the copy: refresh_helper_copy)
+    return _copy_helper(helper, agents_dir) if copy else Path(agents_dir) / "bin" / helper.name
 
 
 def refresh_helper_copy(agents_dir: "str | Path", env: Optional[Dict[str, str]] = None) -> Optional[Path]:
@@ -906,7 +907,7 @@ NODE_ALTERNATIVE = ("Only if you prefer Node.js: these settings start the app's 
 
 
 def file_client_setup(token_file: str, gateway: Dict[str, Any], node: Dict[str, Any], *, client: str = "",
-                      env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+                      env: Optional[Dict[str, str]] = None, copy: bool = True) -> Dict[str, Any]:
     """The client settings of every build but the Mac App Store one: the same bundled helper and the same clients as ``store_client_setup``,
     but the helper reads the token from the agent's private token file (``RAILS_TOKEN_FILE``), so no secret is printed or pasted. The
     Node.js bridge is offered last, as an alternative that says it needs Node.js. Without a bundled helper (a source checkout) nothing is offered here and the
@@ -916,7 +917,8 @@ def file_client_setup(token_file: str, gateway: Dict[str, Any], node: Dict[str, 
     if found is None:
         return {"mcp_server": None, "setup": [], "notes": ["This copy of the app has no bundled helper (rails-mcp): it is a source "
                                                             "checkout, so the Node.js bridge settings are given instead."]}
-    helper = stable_helper(found, Path(token_file).parent.parent, env)
+    agents_dir = Path(token_file).parent.parent
+    helper = stable_helper(found, agents_dir, env) if copy else stable_helper(found, agents_dir, env, copy=False)
     stdio = {"command": str(helper), "args": [], "env": {"RAILS_TOKEN_FILE": token_file}}
     servers = json.dumps({"mcpServers": {"rails": stdio}}, indent=2)
     entries: Dict[str, Dict[str, Any]] = {
@@ -1076,8 +1078,10 @@ def infer_settings(store: LocalAgentStore, rec: AgentRecord, env: Optional[Dict[
     Every build gave a client the agent's files in its agents directory, which an update keeps where it is: those paths, as this build
     hands them out. The exception is a snap before ``FIRST_STABLE_SNAP_PATHS``, which gave its revision's own folder. A refresh copies
     the revision folder forward (never back), so the agent was connected in the oldest other revision folder that holds its token file;
-    when that revision is of an earlier version (or its version cannot be read), its client was given that folder. ``inferred`` says how
-    the paths were found."""
+    when that revision is of an earlier version (or its version cannot be read), its client was given that folder. When no such folder
+    holds it, the agent was connected by a version that hands out ``current`` paths only if a surviving folder of an earlier version does
+    NOT hold its token (it was made after that revision); otherwise the folder it was connected in may be gone (snapd keeps two revisions)
+    and the paths are unknown: ``inferred`` is then ``unknown`` and no path is claimed. ``inferred`` says how the paths were found."""
     e = os.environ if env is None else env
     token = store.dir / "tokens" / f"{rec.id}.token"
     here = {"token_file": stable_user_path(str(token), e), "agents_dir": stable_user_path(str(store.dir), e), "inferred": "this version's paths"}
@@ -1095,14 +1099,14 @@ def infer_settings(store: LocalAgentStore, rec: AgentRecord, env: Optional[Dict[
         others = [d for d in home.iterdir() if d.name != running and _REVISION.match(d.name) and not d.is_symlink()]
     except OSError:
         return here
-    earlier = []
+    earlier, earlier_without = [], []
     for d in others:
-        if (d / rel / "tokens" / f"{rec.id}.token").is_file():
-            version = _snap_version(instance, d.name) if instance else None
-            if version is None or version < FIRST_STABLE_SNAP_PATHS:
-                earlier.append(d)
+        version = _snap_version(instance, d.name) if instance else None
+        if version is None or version < FIRST_STABLE_SNAP_PATHS:
+            (earlier if (d / rel / "tokens" / f"{rec.id}.token").is_file() else earlier_without).append(d)
     if not earlier:
-        return here
+        # made after a surviving earlier-version revision: by a version that hands out `current`; else nothing tells where it was made
+        return here if earlier_without else {"inferred": "unknown"}
     first = min(earlier, key=lambda d: _revision_order(d.name))
     return {"token_file": str(first / rel / "tokens" / f"{rec.id}.token"), "agents_dir": str(first / rel),
             "inferred": f"snap revision {first.name}"}
@@ -1136,8 +1140,11 @@ def current_settings(store: LocalAgentStore, rec: AgentRecord, *, gateway: Optio
     e = dict(os.environ if env is None else env)
     gateway = gateway if gateway is not None else discover_gateway(store.dir)
     token_file = stable_user_path(str(store.dir / "tokens" / f"{rec.id}.token"), e)
-    node = mcp_server_config(token_file, stable_user_path(str(store.dir), e))
-    made = file_client_setup(token_file, gateway, node, client=rec.client, env=e)
+    agents_dir = stable_user_path(str(store.dir), e)
+    # the paths only: nothing is copied here (a listing writes no file; every start refreshes the bridge and the helper copies)
+    node = {"command": "node", "args": [str(Path(agents_dir) / "bridge" / "index.js")],
+            "env": {"RAILS_AGENTS_DIR": agents_dir, "RAILS_TOKEN_FILE": token_file}}
+    made = file_client_setup(token_file, gateway, node, client=rec.client, env=e, copy=False)
     setup, notes = made["setup"], list(made["notes"])
     if not setup:                                         # a source checkout: no bundled helper, so the Node.js bridge settings
         setup = [{"client": "node", "title": "MCP client settings (Node.js bridge)", "kind": "json", "advanced": False,
@@ -1153,16 +1160,25 @@ def _health(store: LocalAgentStore, rec: AgentRecord, *, env: Dict[str, str], si
     if not rec.active:
         return {"state": "revoked", "detail": "Revoked: its token no longer admits it."}, None
     settings = rec.settings or infer_settings(store, rec, env)
-    keep = settings if rec.settings is None else None        # an inference is kept: a later refresh may remove what it was made from
+    unknown = settings.get("inferred") == "unknown"
+    # an inference is kept (a later refresh may remove what it was made from); "unknown" is not, so later evidence can still decide
+    keep = settings if rec.settings is None and not unknown else None
     seen = rec.last_used_at is not None and since is not None and rec.last_used_at >= since
     out: Dict[str, Any] = {"last_seen_at": rec.last_used_at if seen else None}
     token = store.dir / "tokens" / f"{rec.id}.token"
     if not store_build and not token.is_file():
+        if seen:
+            # its client read the token before the file went (the helper reads it once, as it starts): it works until it restarts
+            out.update(state="connected", action="reconnect",
+                       detail=("It reached the app since the app started, but its token file is missing: the next time its client starts, it "
+                               "cannot sign in. Reconnect writes a new token to the same file; the client then needs a restart."))
+            return out, keep
         out.update(state="needs_reconnect", action="reconnect",
                    detail=("Its token file is missing, so its client cannot sign in to the app. Reconnect writes a new token to the same "
                            "file; the agent keeps its name and permissions, and settings that name that file work again."))
         return out, keep
     wrong: List[str] = []
+    helper_gone = ""
     if not store_build:
         for key, target in (("token_file", token), ("agents_dir", store.dir)):
             p = settings.get(key)
@@ -1170,25 +1186,36 @@ def _health(store: LocalAgentStore, rec: AgentRecord, *, env: Dict[str, str], si
                 wrong.append(_where(p, env))
     command = settings.get("command") or ""
     if os.path.isabs(command) and not os.path.isfile(command):
-        wrong.append(f"the helper {command}, which is no longer there")
-    if wrong and seen:
+        helper_gone = command
+    if (wrong or helper_gone) and seen:
         # it reached this run of the app, which the settings it was given cannot do: its client has newer ones (those handed out now)
         out.update(state="connected", detail="It reached the app since the app started.")
         if not store_build:
             keep = current_settings(store, rec, gateway=gateway, env=env)["settings"]
         return out, keep
-    if wrong:
-        where = sorted(set(wrong))[0]
-        if store_build:
-            out.update(state="needs_settings", action="connect_again",
-                       detail=(f"Its client's settings start {where}. In this build the token is kept only in the client's own settings, "
-                               "so new settings come with a new token: revoke this agent and connect it again."))
-            return out, keep
-        made = current_settings(store, rec, gateway=gateway, env=env)
-        out.update(state="needs_settings", action="copy_settings", setup=made["setup"], setup_notes=made["notes"],
-                   detail=(f"Its client was given settings that point to {where}, so the client says the app is not running. Copy the "
-                           "new settings below into the client and restart it. The agent keeps its name, permissions and token."))
+    if helper_gone and store_build:
+        out.update(state="needs_settings", action="connect_again",
+                   detail=(f"Its client's settings start the helper at {helper_gone}, which is no longer there, so the client cannot start "
+                           "it. In this build the token is kept only in the client's own settings, so new settings come with a new token: "
+                           "revoke this agent and connect it again."))
         return out, keep
+    if wrong or helper_gone:
+        made = current_settings(store, rec, gateway=gateway, env=env)
+        why = (f"Its client was given settings that point to {sorted(set(wrong))[0]}, so the client says the app is not running." if wrong
+               else f"Its client's settings start the helper at {helper_gone}, which is no longer there, so the client cannot start it.")
+        out.update(state="needs_settings", action="copy_settings", setup=made["setup"], setup_notes=made["notes"],
+                   detail=why + " Copy the new settings below into the client and restart it. The agent keeps its name, permissions and token.")
+        return out, keep
+    if unknown and not seen and not store_build:
+        # connected before this version kept the paths it hands out, in a revision that is gone: say so, and offer the settings
+        made = current_settings(store, rec, gateway=gateway, env=env)
+        out.update(state="not_seen", action="copy_settings", setup=made["setup"], setup_notes=made["notes"],
+                   detail=("It was connected by an earlier version of the app, and where its settings point can no longer be checked. If "
+                            "its client says the app is not running, copy the new settings below into the client and restart it. The agent "
+                            "keeps its name, permissions and token."))
+        return out, keep
+    if unknown and seen and not store_build:
+        keep = current_settings(store, rec, gateway=gateway, env=env)["settings"]      # it works: it has the paths handed out now
     if seen:
         out.update(state="connected", detail="It reached the app since the app started.")
     elif since is None:
@@ -1219,10 +1246,13 @@ def agent_health(store: LocalAgentStore, rec: AgentRecord, *, env: Optional[Dict
                    gateway=gateway if gateway is not None else discover_gateway(store.dir))[0]
 
 
-def agents_listing(store: LocalAgentStore, *, env: Optional[Dict[str, str]] = None, since: Optional[float] = None) -> List[Dict[str, Any]]:
+def agents_listing(store: LocalAgentStore, *, env: Optional[Dict[str, str]] = None, since: Optional[float] = None,
+                   persist: bool = True) -> List[Dict[str, Any]]:
     """``LocalAgentStore.listing`` with each agent's ``health`` (``agent_health``). ``since``: when this run of the app started; by default
     the start the running app published (``gateway.json``), or none when it is not running (then no agent is called connected). Keeps what
-    it learns: the inferred paths of a record written before they were kept, and the new paths of an agent seen working with them."""
+    it learns (``persist``; the command line, another process than the app, does not): the inferred paths of a record written before
+    they were kept, and the new paths of an agent seen working with them. One agent whose check fails is shown as not checked; the others
+    and the list itself are still shown."""
     e = dict(os.environ if env is None else env)
     from agentic_os.distribution import is_mac_app_store  # noqa: PLC0415
     store_build = is_mac_app_store()
@@ -1233,8 +1263,12 @@ def agents_listing(store: LocalAgentStore, *, env: Optional[Dict[str, str]] = No
     labels = _labelled(records)
     out = []
     for r in records:
-        health, keep = _health(store, r, env=e, since=since, store_build=store_build, gateway=gateway)
-        if keep is not None:
+        try:
+            health, keep = _health(store, r, env=e, since=since, store_build=store_build, gateway=gateway)
+        except Exception as exc:  # noqa: BLE001 - this agent only: said, not hidden, and the list (and Revoke) stays reachable
+            health, keep = {"state": "revoked" if not r.active else "not_seen", "last_seen_at": None,
+                            "detail": f"Its connection could not be checked ({type(exc).__name__})."}, None
+        if keep is not None and persist:
             try:
                 store.set_settings(r.id, _settings_of(keep))
             except (OSError, LocalAgentError):
@@ -1310,7 +1344,7 @@ def cli(argv: List[str], *, env: Optional[Dict[str, str]] = None, out=None) -> i
                 write_client_settings(a.write_settings, res["mcp_server"])
                 res["settings_written"] = str(a.write_settings)
         elif a.cmd == "list":
-            res = {"agents": agents_listing(store, env=env)}
+            res = {"agents": agents_listing(store, env=env, persist=False)}
         elif a.cmd == "reconnect":
             res = reconnect_agent(a.id, env=env)
         elif a.cmd == "disconnect":

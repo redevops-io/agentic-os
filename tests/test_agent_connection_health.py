@@ -223,11 +223,16 @@ def test_a_removed_token_file_turns_health_to_reconnect_and_reconnect_keeps_the_
     started = time.time() - 1
     assert _health(store, default_env, started)[aid]["state"] == "connected"
     path.unlink()
+    # its running client read the token as it started: it works until it restarts, and the screen says both (review finding 2)
     h = _health(store, default_env, started)[aid]
+    assert h["state"] == "connected" and h["action"] == "reconnect" and "next time its client starts" in h["detail"]
+    h = _health(store, default_env, time.time() + 1)[aid]                                  # the next run of the app
     assert h["state"] == "needs_reconnect" and h["action"] == "reconnect" and "token file is missing" in h["detail"]
+    started = time.time() + 1
 
     out = L.reconnect_agent(aid, env=default_env)
     new = path.read_text().strip()
+    time.sleep(1.1)
     assert out["reissued"] and out["token_file"] == str(path) and new != old and new not in json.dumps(out)
     assert store.verify(old) is None and store.verify(new, touch=False).id == aid           # same agent, a new token in the same file
     rec = next(r for r in store.list() if r.id == aid)
@@ -256,7 +261,7 @@ def test_a_helper_that_is_gone_means_new_settings(tmp_path, monkeypatch, default
     h.rename(moved)
     monkeypatch.setattr(L, "helper_path", lambda env=None: moved)
     got = _health(store, default_env, time.time())[made["agent"]["id"]]
-    assert got["state"] == "needs_settings" and "no longer there" in got["detail"]
+    assert got["state"] == "needs_settings" and "no longer there, so the client cannot start it" in got["detail"]
     assert json.loads(got["setup"][0]["text"])["mcpServers"]["rails"]["command"] == str(moved)
 
 
@@ -307,7 +312,8 @@ def test_the_agents_route_lists_health_and_reconnect_is_the_persons_action(tmp_p
     assert {a["id"]: a for a in w.get("/api/local-agents").json()["agents"]}[aid]["health"]["state"] == "connected"
     assert w.post(f"/api/local-agents/{aid}/reconnect", {}).status_code == 409                # its token file is in place
     token_file.unlink()
-    assert {a["id"]: a for a in w.get("/api/local-agents").json()["agents"]}[aid]["health"]["state"] == "needs_reconnect"
+    h = {a["id"]: a for a in w.get("/api/local-agents").json()["agents"]}[aid]["health"]
+    assert h["state"] == "connected" and h["action"] == "reconnect"          # used in this run: it works until its client restarts
     r = w.post(f"/api/local-agents/{aid}/reconnect", {})
     assert r.status_code == 200 and r.json()["reissued"] and token_file.is_file()
     assert w.post("/api/local-agents/agent-000000000000/reconnect", {}).status_code == 404
@@ -324,3 +330,61 @@ def test_the_command_line_lists_health_and_reconnects(default_env):
     out = io.StringIO()
     assert L.cli(["reconnect", made["agent"]["id"]], env=default_env, out=out) == 0
     assert json.loads(out.getvalue())["reissued"] and Path(made["token_file"]).is_file()
+
+
+# ── found by the independent review ─────────────────────────────────────────────────────────────────────────────────────────────
+
+@posix_only
+def test_review_1_two_refreshes_without_opening_the_app_never_claim_the_old_settings_lead_here(tmp_path, monkeypatch):
+    snap = Snap(tmp_path, monkeypatch)
+    snap.install("10", "0.1.11")
+    rec, _ = snap.store("10").connect("old", grants=["projects.read"])
+    snap.refresh("10", "12", "0.1.12")                                                      # not opened: no start-up migration
+    snap.refresh("12", "13", "0.1.13")
+    snap.remove_revision("10")                                                              # snapd keeps two revisions
+    store, env = snap.store("13"), snap.env("13")
+    h = _health(store, env, time.time())[rec.id]
+    assert h["state"] == "not_seen" and "can no longer be checked" in h["detail"] and "Its settings lead to this app" not in h["detail"]
+    assert h["action"] == "copy_settings" and json.loads(h["setup"][0]["text"])["mcpServers"]["rails"]["env"]["RAILS_TOKEN_FILE"].startswith(
+        str(snap.home / "current") + "/")
+    assert next(r for r in store.list() if r.id == rec.id).settings is None                 # an unknown is not kept as if known
+    # once it is seen working, it has the paths handed out now
+    store.verify(next(snap.home.glob(f"13/**/tokens/{rec.id}.token")).read_text().strip())
+    assert _health(store, env, time.time() - 5)[rec.id]["state"] == "connected"
+    assert next(r for r in store.list() if r.id == rec.id).settings["token_file"].startswith(str(snap.home / "current") + "/")
+
+
+@posix_only
+def test_review_1_an_agent_made_after_a_surviving_earlier_revision_was_given_current_paths(tmp_path, monkeypatch):
+    snap = Snap(tmp_path, monkeypatch)
+    snap.install("10", "0.1.11")
+    snap.refresh("10", "12", "0.1.12")
+    rec, _ = snap.store("12").connect("edge", grants=["projects.read"])                    # made under 0.1.12; revision 10 lacks it
+    snap.refresh("12", "13", "0.1.13")
+    snap.remove_revision("12")
+    h = _health(snap.store("13"), snap.env("13"), time.time())[rec.id]
+    assert h["state"] == "not_seen" and "Its settings lead to this app" in h["detail"] and "setup" not in h
+
+
+def test_review_3_the_listing_copies_nothing_and_one_failing_check_does_not_hide_the_list(default_env, monkeypatch):
+    made = L.connect_agent("a", grants=["projects.read"], env=default_env)
+    store = L.LocalAgentStore.from_env(default_env)
+    shutil.rmtree(store.dir / "bridge", ignore_errors=True)
+    raw = json.loads((store.dir / "agents.json").read_text())
+    raw["agents"][0]["settings"] = {"token_file": "/elsewhere/a.token", "agents_dir": "/elsewhere"}
+    (store.dir / "agents.json").write_text(json.dumps(raw))
+    h = _health(store, default_env, time.time())[made["agent"]["id"]]
+    assert h["state"] == "needs_settings" and not (store.dir / "bridge").exists()             # settings offered, no file written
+    L.connect_agent("b", grants=["projects.read"], env=default_env)
+    real = L._health
+    monkeypatch.setattr(L, "_health", lambda st, r, **k: (_ for _ in ()).throw(OSError("disk")) if r.name == "a" else real(st, r, **k))
+    listed = {a["name"]: a["health"] for a in L.agents_listing(store, env=default_env, since=time.time())}
+    assert "could not be checked (OSError)" in listed["a"]["detail"] and listed["b"]["state"] == "not_seen"
+
+
+def test_review_4_the_command_line_listing_writes_nothing(default_env):
+    store = L.LocalAgentStore.from_env(default_env)
+    store.connect("legacy", grants=["projects.read"])
+    before = (store.dir / "agents.json").read_bytes()
+    assert L.cli(["list"], env=default_env, out=io.StringIO()) == 0
+    assert (store.dir / "agents.json").read_bytes() == before                                # another process: the app keeps what it learns
