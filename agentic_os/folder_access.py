@@ -37,6 +37,8 @@ _PORTAL_DOC = re.compile(r"^/run/user/\d+/doc/[^/]+(/|$)")
 
 #: macOS privacy protection (TCC) refuses with EPERM ("Operation not permitted"); file permissions refuse with EACCES.
 PRIVACY = "privacy"
+#: The check did not finish in time: on macOS, most often because the system is asking the person whether the app may read the folder.
+SLOW = "slow"
 
 
 def _refused(e: OSError, platform: str) -> str:
@@ -129,6 +131,15 @@ def explain(path: str, code: str = "denied", env: Optional[Mapping[str, str]] = 
                     "remedy": [{"kind": "command", "command": cmd}, {"kind": "choose_folder"}]}
         return {"message": ("This app is a confined snap: it can read only the folders you choose for it, not your whole home folder. " + choose),
                 "remedy": [{"kind": "choose_folder"}]}
+    if code == SLOW:
+        if plat == "darwin":
+            return {"message": ("macOS is asking whether the app may read this folder, or the folder is slow to answer. If a macOS prompt is "
+                                "open, choose Allow, then press Connect & scan again. If you chose Don't Allow, open System Settings › Privacy & "
+                                "Security › Files and Folders and turn on access for Agentic Apps (for a folder outside Desktop, Documents and "
+                                "Downloads, or on another drive: Full Disk Access), then quit and reopen the app."),
+                    "remedy": [{"kind": "open_settings", "url": MACOS_PRIVACY_SETTINGS}]}
+        return {"message": ("The folder did not answer in time: a network or removable drive may be slow or disconnected. Check it, then press "
+                            "Connect & scan again."), "remedy": []}
     if code == PRIVACY:
         return {"message": ("macOS privacy protection stopped the app from reading this folder. Open System Settings › Privacy & Security › "
                             "Files and Folders and turn on access for Agentic Apps (for a folder outside Desktop, Documents and Downloads, "

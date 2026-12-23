@@ -312,6 +312,22 @@ def _verify(path: str) -> Optional[str]:
     return why
 
 
+#: How long confirm waits for the access check: under the page's 15 s request limit, so a check held up by an operating-system prompt
+#: (macOS asks "would like to access files in your Documents folder" and the call waits for the answer) is answered with what is
+#: happening instead of the page's "The runtime took too long to answer."
+VERIFY_WAIT = 10.0
+
+
+def _verify_in_time(path: str, wait: Optional[float] = None) -> Optional[str]:
+    """:func:`_verify`, or ``"slow"`` when it has not finished within ``wait`` seconds (it goes on in the background; the next attempt
+    asks again)."""
+    out: List[Optional[str]] = []
+    t = threading.Thread(target=lambda: out.append(_verify(path)), name="folder-access-check", daemon=True)
+    t.start()
+    t.join(VERIFY_WAIT if wait is None else wait)
+    return out[0] if out else folder_access.SLOW
+
+
 def _real_for_audit(normalised: str) -> str:
     """The audit records both paths even when the policy refused on the text alone (the response never carries the real one)."""
     try:
@@ -881,17 +897,12 @@ class DesktopSourceAuthority:
             d = self._account_home_check(d, home)
             if d.ok and host_d is not None and not host_d.ok:            # chosen through the portal: the policy also judges where it is on disk
                 d = sfp.FolderDecision(False, host_d.code, host_d.normalised, d.real)
-            why = _verify(d.real) if d.ok else None
-            if why and self._sandboxed() and not folder_access.snap_name(self._env_map()):
+            app_sandbox = self._sandboxed() and not folder_access.snap_name(self._env_map())
+            if d.ok and app_sandbox and _verify(d.real):
                 # the App Sandbox lets the metadata through but not the contents of a folder the user has not granted: say so
                 # now instead of registering a source that would scan nothing. A folder no grant covers has not been allowed yet;
                 # one a grant covers was allowed, but the app cannot read it now (the launcher no longer holds the access)
                 d = sfp.FolderDecision(False, "grant_unreadable" if self._grants.covering(d.real) else "not_granted", d.normalised, d.real)
-            elif why:
-                # every other build, the snap included: this process could not list the folder or read a file in it. Refused with what
-                # the person can do about it, before anything is scanned, so nothing is ever reported as registered or healthy
-                self._audit_best_effort(self._receipt("refuse", "refused", "not_readable", project_id, shown or d.normalised, d.real))
-                raise _unreadable(d.real, shown or d.normalised, why, self._env_map())
             grant = ""
             if d.ok and roots:
                 if not any(d.real == r or d.real.startswith(r.rstrip(os.sep) + os.sep) for r in roots):
@@ -909,6 +920,14 @@ class DesktopSourceAuthority:
                     raise _session_required()
                 self._audit_best_effort(self._receipt("refuse", "refused", d.code, project_id, d.normalised, d.real or _real_for_audit(d.normalised)))
                 raise _refusal(d.code, shown or d.normalised)
+            why = None if app_sandbox else _verify_in_time(d.real)
+            if why:
+                # every other build, the snap included: this process could not list the folder or read a file in it (or the operating
+                # system is still asking the person, macOS's privacy prompt). Refused with what the person can do about it, before
+                # anything is scanned, so nothing is ever reported as registered or healthy. Asked only of a folder the policy allowed:
+                # a folder refused anyway never brings up an operating-system prompt
+                self._audit_best_effort(self._receipt("refuse", "refused", "not_readable", project_id, shown or d.normalised, d.real))
+                raise _unreadable(d.real, shown or d.normalised, why, self._env_map())
             planned.append((dict(s, _shown=shown) if shown else s, d, grant))
 
         scanned: List[tuple] = []           # (projections, decision or None, key, grant) - what the scans produced, before anything is kept

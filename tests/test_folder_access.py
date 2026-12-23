@@ -147,6 +147,41 @@ def test_a_folder_macos_privacy_protection_refuses_is_refused_with_the_settings_
     assert mine(gw) == [] and [(x["action"], x["reason"]) for x in gw.audit()] == [("refuse", "not_readable")]
 
 
+def test_a_check_held_up_by_the_macos_prompt_is_answered_in_time_with_what_is_happening_not_a_page_timeout(gw, monkeypatch):
+    """DMG-i1: macOS's "would like to access files in your Documents folder" prompt holds the first read until the person answers; the page
+    gave up after 15 s with "The runtime took too long to answer." Now confirm answers within VERIFY_WAIT, names the prompt and the
+    setting, and registers nothing."""
+    import threading
+    from agentic_os import desktop_sources as ds
+    d = gw.folder("Documents", files=("contract.md",))
+    assert gw.propose(d).status_code == 200
+    answered = threading.Event()
+    monkeypatch.setattr(folder_access, "verify", lambda p, platform=None: (answered.wait(30), "privacy")[1])
+    monkeypatch.setattr(folder_access, "sys", types.SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(ds, "VERIFY_WAIT", 0.3)
+    try:
+        r = gw.confirm(d)
+        body = r.json()["detail"]
+        assert r.status_code == 403 and body["code"] == "not_readable", r.text
+        assert "macOS is asking" in body["message"] and "Allow" in body["message"] and body["remedy"][0]["kind"] == "open_settings"
+        assert mine(gw) == []
+    finally:
+        answered.set()                                                     # the person answers Don't Allow: the next attempt says so
+    r = gw.confirm(d)
+    assert r.status_code == 403 and "Privacy & Security" in r.json()["detail"]["message"] and "macOS is asking" not in r.json()["detail"]["message"]
+    slow = folder_access.explain("/mnt/share/x", folder_access.SLOW, {}, platform="linux")
+    assert "did not answer in time" in slow["message"] and "macOS" not in slow["message"]
+
+
+def test_a_folder_the_policy_refuses_is_never_opened_so_it_never_brings_up_an_operating_system_prompt(gw, monkeypatch):
+    opened = []
+    monkeypatch.setattr(folder_access, "verify", lambda p, platform=None: opened.append(p))
+    d = gw.folder("not-proposed", files=("a.md",))
+    r = gw.confirm(d)                                                      # never proposed: refused by the policy
+    assert r.status_code in (403, 409) and r.json()["detail"]["code"] == "not_proposed", r.text
+    assert opened == []
+
+
 def _tcc_protected():
     """A folder this macOS account has but this process may not list because of privacy protection (no Full Disk Access), or None."""
     for rel in ("Library/Safari", "Library/Mail", "Library/Messages"):

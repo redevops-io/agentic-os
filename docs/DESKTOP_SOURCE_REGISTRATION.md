@@ -71,7 +71,12 @@ registered with 0 files and called healthy. Now (`agentic_os/folder_access.py`):
   system's own), and the message says the same in words, for the platform: on macOS (the DMG) a refusal by its privacy protection
   (TCC, `EPERM`; release finding DMG-i1) names System Settings › Privacy & Security › Files and Folders, or Full Disk Access, and a file
   permission refusal (`EACCES`) the folder's permissions; on Windows, the folder's Properties › Security. In the Mac App Store build the
-  codes `not_granted` / `grant_unreadable` keep their wording.
+  codes `not_granted` / `grant_unreadable` keep their wording. The check runs only for a folder the policy allowed (a refused folder is
+  never opened, so it never brings up an operating-system prompt), and confirm waits for it at most `VERIFY_WAIT` (10 s, under the page's
+  15 s request limit): a check still waiting, most often on macOS's "would like to access files in your Documents folder" prompt, is
+  refused as `not_readable` with words that name the prompt and the setting, instead of the page's "The runtime took too long to answer."
+  Acceptance: `packaging/acceptance/user_context_acceptance.py` KN-6 registers a mode-000 folder on every POSIX runner, and on a real Mac
+  a folder privacy protection refuses (`AOS_ACCEPT_TCC_FOLDER`).
 * **At the scan**, a folder or file inside that the process is refused is counted (`stats.unreadable`) and the source is `degraded`; a root it
   cannot list is `error`. Never `healthy`.
 * **At every read** (the listing, the overview, Sidekick, the gateway, connected agents), each registered folder is verified again. One the
