@@ -743,15 +743,21 @@ mod tests {
     /// 49152+): the other tests bind port 0 and are given ephemeral ports, so none of them can be listening there while this
     /// test probes it. A port freed by dropping a listener could be handed to a concurrent test (the flake seen in #1200).
     fn refused_port() -> u16 {
+        // never bind: a listener bound and closed here can live on in another test's child process for the moment between
+        // its fork and exec, and then the connection is reset or even accepted. Ports the system assigns to the other tests
+        // are 49152 and up, so a port in 20000-29999 that refuses a plain connect stays refused. (Windows retries a refused loopback connect for about
+        // two seconds before it answers, hence the long timeout; elsewhere the refusal is immediate.)
         let offset = (std::process::id() % 10_000) as u16;
         for i in 0..10_000u16 {
             let p = 20_000 + (offset + i) % 10_000;
-            if let Ok(l) = TcpListener::bind(("127.0.0.1", p)) {
-                drop(l);
-                return p;
+            let addr = std::net::SocketAddr::from(([127, 0, 0, 1], p));
+            if let Err(e) = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(3)) {
+                if e.kind() == std::io::ErrorKind::ConnectionRefused {
+                    return p;
+                }
             }
         }
-        panic!("no free loopback port between 20000 and 29999");
+        panic!("no refused loopback port between 20000 and 29999");
     }
 
     #[test]
