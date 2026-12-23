@@ -178,6 +178,8 @@ _OS_NAMES = (("darwin", "macOS"), ("win", "Windows"), ("cygwin", "Windows"), ("l
 
 
 def _os_name(plat: str) -> str:
+    if "-wsl2-" in plat:
+        return "Linux (WSL2)"                 # the limits come from WSL2's Linux kernel, not from Windows
     return next((n for p, n in _OS_NAMES if plat.startswith(p)), plat)
 
 
@@ -188,12 +190,12 @@ def _step_limits_line(reason: str, plat: str) -> str:
         return f"supported: {_os_name(plat)} applies the memory, CPU-time and process limits the app sets on an agent step."
     if plat.startswith("darwin"):
         why = "macOS does not let an app cap a process's memory (RLIMIT_AS)"
-    elif plat.startswith(("win", "cygwin")):
+    elif plat.startswith(("win", "cygwin")) and "-wsl2-" not in plat:
         why = "Windows does not have the process limits the app uses (they need Linux, or WSL2 on Windows)"
     else:
         why = reason
-    return (f"not supported on this system: {why}. An agent step would run as an ordinary process with a cleaned environment and a time limit, "
-            "without file or network isolation.")
+    return (f"not supported on this system: {why}. Agent steps that need these limits are refused here; "
+            "the rest of the app is not affected.")
 
 
 def device_report() -> int:

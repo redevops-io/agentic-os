@@ -71,7 +71,7 @@ and what to do. What the report does not read (disk encryption, network exposure
 What this means for the macOS app in this private build: the launcher, the local service and the UI do not use the
 containment backend, so starting, signing in and using the app are not affected. Not available on macOS:
 running a capability through `sandbox.execute`, and the mission execution plane's sandboxed capabilities. "Check
-this device" exits non-zero on macOS (a BLOCKED verdict), with or without a model key. Making containment
+this device" reports the device as "not verified" on macOS, with or without a model key (the report itself exits 0). Making containment
 available on macOS needs a different mechanism (a Linux VM or container; a `sandbox-exec` profile or launchd
 limits do not provide an equivalent memory cap) and an owner decision; relaxing the check is not done.
 

@@ -23,6 +23,7 @@ import shutil
 import socket
 import stat
 import sys
+import time
 from dataclasses import dataclass, replace
 from typing import Callable, Dict, List, Mapping, Optional, Tuple
 
@@ -65,21 +66,33 @@ class RuntimeCheck:
 
 # ── the probe of one socket ──────────────────────────────────────────────────────────────────────────────────────────
 
-#: (outcome, detail): outcome is "ok", "missing", "denied", "refused" or "no_answer"; detail is the HTTP status or the error.
+#: (outcome, detail): outcome is "ok", "missing", "denied", "refused", "no_answer" or "unsupported" (this system cannot open a Unix socket);
+#: detail is the HTTP status or the error.
 Ping = Tuple[str, str]
 
 
 def ping_socket(path: str, timeout: float = TIMEOUT) -> Ping:
-    """``GET /_ping`` over the Unix socket at ``path``: the engine API's cheapest read (no version, no data). Never raises."""
+    """``GET /_ping`` over the Unix socket at ``path``: the engine API's cheapest read (no version, no data). Never raises. ``timeout`` bounds
+    the whole exchange (connect, request and status line), not each call."""
     if not hasattr(socket, "AF_UNIX"):
-        return "no_answer", "this system has no Unix sockets"
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(timeout)
+        return "unsupported", "this system has no Unix sockets"
+    deadline = time.monotonic() + timeout
+
+    def left() -> float:
+        rest = deadline - time.monotonic()
+        if rest <= 0:
+            raise socket.timeout("deadline")
+        return rest
+    s = None
     try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(left())
         s.connect(path)
+        s.settimeout(left())
         s.sendall(b"GET /_ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
         data = b""
         while b"\r\n" not in data and len(data) < 1024:
+            s.settimeout(left())
             chunk = s.recv(1024)
             if not chunk:
                 break
@@ -95,7 +108,8 @@ def ping_socket(path: str, timeout: float = TIMEOUT) -> Ping:
             return "refused", e.strerror or "connection refused"
         return "no_answer", e.strerror or type(e).__name__
     finally:
-        s.close()
+        if s is not None:
+            s.close()
     parts = data.split(b"\r\n", 1)[0].split()
     if len(parts) >= 2 and parts[0].startswith(b"HTTP/") and parts[1] == b"200":
         return "ok", "200"
@@ -104,6 +118,8 @@ def ping_socket(path: str, timeout: float = TIMEOUT) -> Ping:
 
 def _write_allowed(st: os.stat_result) -> bool:
     """Whether the file permissions (owner, group, mode) let this user connect to the socket: a Unix socket needs write permission."""
+    if not hasattr(os, "geteuid"):
+        return False
     uid = os.geteuid()
     if uid == 0:
         return True
@@ -126,7 +142,7 @@ def candidate_sockets(platform: str, env: Mapping[str, str], home: str) -> Optio
             return None
         out.append(("docker", host[len("unix://"):]))
     if platform.startswith("linux"):
-        run = env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.geteuid()}"
+        run = env.get("XDG_RUNTIME_DIR") or (f"/run/user/{os.geteuid()}" if hasattr(os, "geteuid") else "/run/user/0")
         out += [("docker", "/var/run/docker.sock"), ("docker", f"{run}/docker.sock"),
                 ("podman", f"{run}/podman/podman.sock"), ("podman", "/run/podman/podman.sock")]
     elif platform.startswith("darwin"):
@@ -213,6 +229,9 @@ def _check(platform: str, env: Mapping[str, str], home: str, snap: str, which: C
         outcome, detail = ping(path)
         if outcome == "ok":
             return RuntimeCheck(AVAILABLE, rt, "", path, f"{_NAMES[rt]} answered at {path}.")
+        if outcome == "unsupported":
+            return RuntimeCheck(NOT_CHECKED, installed or rt, "", path,
+                                f"This check cannot open the engine's socket on this system ({detail}).", "")
         tried[path] = (rt, outcome, detail)
 
     # Nothing answered: report the most telling failure (a socket that refused us says more than one that is not there).
@@ -234,14 +253,19 @@ def _check(platform: str, env: Mapping[str, str], home: str, snap: str, which: C
                                 f"{name}'s engine did not answer at {path} ({detail}).", f"Restart {name}.")
 
     # No socket anywhere.
-    first_rt, first = cands[0]
+    first = cands[0][1]
     if snap:
         return RuntimeCheck(NOT_REACHABLE, "docker", NOT_RUNNING, first,
                             f"Docker is not installed or not running on this computer: there is no socket at {first}.",
                             f"Install and start Docker, then connect the snap's {SNAP_DOCKER_PLUG} interface: {_snap_connect(snap)}")
     if not installed:
         return RuntimeCheck(NOT_FOUND, words="No container runtime (Docker or Podman) was found.")
-    path = next((p for rt, p in cands if rt == installed), first)
+    path = next((p for rt, p in cands if rt == installed), "")
+    if not path:
+        # The installed runtime keeps its socket somewhere this check does not look (Podman's machine on macOS): it was not asked.
+        return RuntimeCheck(NOT_CHECKED, installed, "", "",
+                            f"{_NAMES[installed]} is installed. This check does not know where its engine listens on this system, so it "
+                            "did not ask it.", "")
     return RuntimeCheck(NOT_REACHABLE, installed, NOT_RUNNING, path,
                         f"The {installed} command is installed, but its engine is not running: there is no socket at {path}.",
                         _start(installed, platform))

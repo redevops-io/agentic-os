@@ -123,6 +123,18 @@ def test_an_engine_this_check_cannot_ask_is_not_checked_never_verified_or_failed
     assert _check({}, platform="win32", env={}, clis=()).state == cr.NOT_FOUND
 
 
+def test_a_runtime_whose_socket_this_check_does_not_know_is_not_checked_never_called_down():
+    # Podman on macOS keeps its API socket inside its machine: nothing here asked it, so it must not read "not running" (review of #1251)
+    r = _check({}, platform="darwin", clis=("podman",))
+    assert r.state == cr.NOT_CHECKED and r.runtime == "podman" and not r.code and "did not ask it" in r.words
+    assert "docker.sock" not in r.words
+
+
+def test_a_system_that_cannot_open_a_unix_socket_is_not_checked():
+    r = _check({"/tmp/d.sock": ("unsupported", "this system has no Unix sockets")}, env={"DOCKER_HOST": "unix:///tmp/d.sock"})
+    assert r.state == cr.NOT_CHECKED and not r.code
+
+
 def test_docker_host_on_a_unix_socket_is_asked_first():
     r = _check({"/tmp/d.sock": ("ok", "200")}, env={"DOCKER_HOST": "unix:///tmp/d.sock"})
     assert r.verified and r.endpoint == "/tmp/d.sock"
@@ -200,6 +212,38 @@ def test_ping_names_a_missing_socket_a_dead_socket_and_a_silent_one():
 
 
 @needs_unix
+def test_the_timeout_bounds_the_whole_exchange_not_each_read():
+    d = _short_dir()
+    p = os.path.join(d, "drip.sock")
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(p)
+    srv.listen(1)
+    stop = threading.Event()
+
+    def drip():                                # one byte every 0.15 s and never a full status line
+        try:
+            conn, _ = srv.accept()
+        except OSError:
+            return
+        with conn:
+            conn.recv(1024)
+            while not stop.wait(0.15):
+                try:
+                    conn.sendall(b"H")
+                except OSError:
+                    return
+    threading.Thread(target=drip, daemon=True).start()
+    import time
+    t0 = time.monotonic()
+    try:
+        assert cr.ping_socket(p, timeout=0.5)[0] == "no_answer"
+        assert time.monotonic() - t0 < 1.5
+    finally:
+        stop.set()
+        srv.close()
+
+
+@needs_unix
 @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root passes every file permission")
 def test_ping_reports_a_socket_this_user_may_not_open_as_denied():
     d = _short_dir()
@@ -222,14 +266,14 @@ REAL_SNAP_CGROUP = ("0::/user.slice/user-501.slice/user@501.service/app.slice/"
 NON_SNAP_CGROUP = "0::/user.slice/user-501.slice/user@501.service/app.slice/app-gnome-firefox-4242.scope\n"
 
 
-def _proc(monkeypatch, *, label=None, cgroup=""):
-    """``label``: None = both attr files refused with EACCES (railsapps 0.1.12 in its own strict profile); a str = the label read."""
+def _proc(monkeypatch, *, label=None, cgroup="", err=errno.EACCES):
+    """``label``: None = both attr files refused with ``err`` (EACCES: railsapps 0.1.12 in its own strict profile); a str = the label read."""
     real_open = open
 
     def fake_open(path, *a, **k):
         if path in ("/proc/self/attr/apparmor/current", "/proc/self/attr/current"):
             if label is None:
-                raise PermissionError(errno.EACCES, "Permission denied", path)
+                raise OSError(err, os.strerror(err), path)
             return io.StringIO(label)
         if path == "/proc/self/cgroup":
             return io.StringIO(cgroup)
@@ -248,6 +292,13 @@ def test_the_strict_snap_is_recognised_when_its_profile_refuses_to_show_its_own_
 def test_a_process_outside_any_snap_is_not_confined_when_the_label_cannot_be_read(monkeypatch):
     _proc(monkeypatch, label=None, cgroup=NON_SNAP_CGROUP)
     assert dc.snap_name() == "" and dc.snap_confined() is False
+
+
+@pytest.mark.parametrize("err", [errno.ENOENT, errno.EINVAL])
+def test_a_host_without_a_security_module_is_not_taken_for_a_snap_by_its_cgroup(monkeypatch, err):
+    # a classic snap's terminal on a kernel with no LSM: the cgroup names a snap scope, but nothing confines the process
+    _proc(monkeypatch, label=None, cgroup=REAL_SNAP_CGROUP, err=err)
+    assert dc.snap_confined() is False
 
 
 def test_a_readable_label_decides_alone(monkeypatch):
@@ -323,6 +374,12 @@ def test_the_mac_report_is_an_answer_not_an_error_and_names_nothing_it_did_not_c
     assert "step limits       not supported on this system: macOS does not let an app cap a process's memory (RLIMIT_AS)" in out
     assert "disk encryption   not checked: this version does not read it." in out
     assert "containers        not found: No container runtime (Docker or Podman) was found." in out
+
+
+def test_wsl2_step_limits_are_credited_to_linux_not_windows():
+    line = boot._step_limits_line("", "windows-wsl2-x86_64")
+    assert line.startswith("supported: Linux (WSL2) applies") and "Windows applies" not in line
+    assert "refused here" in boot._step_limits_line("darwin: x", "darwin-arm64")
 
 
 def test_verified_needs_an_engine_that_answered_and_the_step_limits(monkeypatch, capsys):

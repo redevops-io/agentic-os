@@ -1255,8 +1255,8 @@ def test_the_mas_flavour_shows_no_docker_controls_and_never_calls_a_docker_comma
 
 
 def test_the_mas_flavour_does_not_offer_the_agent_runtime_device_report_and_the_desktop_build_still_does(browser, served):
-    # "Check this device" runs `redevops-sidecar bootstrap`: the agent runtime's containment verdicts (always BLOCKED on macOS,
-    # shown as "Error:") and a model line read only from environment variables; no hardware or model discovery (that is the Model
+    # "Check this device" runs `redevops-sidecar bootstrap`: the agent runtime's readiness checks (the device is "not verified" on
+    # macOS) and a model line read only from environment variables; no hardware or model discovery (that is the Model
     # view's "Look for a model server"). The Store build must not show it; the desktop builds keep it (launcher-window gates).
     ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas"))
     _wait(page, "() => document.title === 'rAIls Apps'")
