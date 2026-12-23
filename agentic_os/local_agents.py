@@ -1284,7 +1284,12 @@ def migrate_agent_settings(agents_dir: "str | Path", env: Optional[Dict[str, str
     store = LocalAgentStore(agents_dir)
     changed = 0
     for r in store.list():
-        if r.active and r.settings is None and store.set_settings(r.id, _settings_of(infer_settings(store, r, env))):
+        if not r.active or r.settings is not None:
+            continue
+        inferred = infer_settings(store, r, env)
+        if inferred.get("inferred") == "unknown":       # not kept: later evidence (its client reaching the app) can still decide
+            continue
+        if store.set_settings(r.id, _settings_of(inferred)):
             changed += 1
     return changed
 

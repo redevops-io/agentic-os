@@ -932,6 +932,8 @@
     if (!h) return "";
     if (h.action === "connect_again") return "Its client's settings no longer lead to this app. Open the app, then Connections, Agents: revoke it and connect it again.";
     if (h.state === "connected" && h.action === "reconnect") return "It reached the app since the app started, but its token file is missing. Open the app, then Connections, Agents, and press Reconnect.";
+    // connected by an earlier version, where its settings point can no longer be checked: the new settings are on the app's own page
+    if (h.state === "not_seen" && h.action === "copy_settings") return "Not confirmed: it was connected by an earlier version of the app, and where its settings point can no longer be checked. If its client says the app is not running, open the app, then Connections, Agents, to copy its new settings.";
     if (h.state === "not_seen") return "Not confirmed. " + (h.detail || "");   // the sidecar's own sentence: it says whether the app is running
     return HEALTH_WORDS[h.state] || "";
   };

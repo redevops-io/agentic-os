@@ -348,6 +348,8 @@ def test_review_1_two_refreshes_without_opening_the_app_never_claim_the_old_sett
     assert h["action"] == "copy_settings" and json.loads(h["setup"][0]["text"])["mcpServers"]["rails"]["env"]["RAILS_TOKEN_FILE"].startswith(
         str(snap.home / "current") + "/")
     assert next(r for r in store.list() if r.id == rec.id).settings is None                 # an unknown is not kept as if known
+    assert L.migrate_agent_settings(store.dir, env) == 0                                   # nor by the start-up migration
+    assert next(r for r in store.list() if r.id == rec.id).settings is None
     # once it is seen working, it has the paths handed out now
     store.verify(next(snap.home.glob(f"13/**/tokens/{rec.id}.token")).read_text().strip())
     assert _health(store, env, time.time() - 5)[rec.id]["state"] == "connected"

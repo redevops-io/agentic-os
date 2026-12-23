@@ -1103,14 +1103,17 @@ def test_the_agents_view_says_what_the_app_found_about_each_agent_and_where_to_f
         {**base, "id": "agent_2", "name": "lost token", "health": {"state": "needs_reconnect", "detail": "x"}},
         {**base, "id": "agent_3", "name": "quiet", "health": {"state": "not_seen", "detail": "The app is not running, so no agent can reach it now."}},
         {**base, "id": "agent_4", "name": "older sidecar"},
-        {**base, "id": "agent_5", "name": "store", "health": {"state": "needs_settings", "action": "connect_again", "detail": "x"}}])
+        {**base, "id": "agent_5", "name": "store", "health": {"state": "needs_settings", "action": "connect_again", "detail": "x"}},
+        {**base, "id": "agent_6", "name": "unknown", "health": {"state": "not_seen", "action": "copy_settings", "setup": [],
+                                                                "detail": "... copy the new settings below into the client ..."}}])
     page.click("#open-agents")
-    _wait(page, "() => document.querySelectorAll('#agents-list .agent-row').length === 5")
+    _wait(page, "() => document.querySelectorAll('#agents-list .agent-row').length === 6")
     rows = page.eval_on_selector_all("#agents-list .agent-row", "rs => rs.map(r => r.textContent)")
     assert "no longer lead to this app" in rows[0] and "copy its new settings" in rows[0]
     assert "token file is missing" in rows[1] and "press Reconnect" in rows[1]
     assert "Not confirmed" in rows[2] and "app is not running" in rows[2] and "since the app started" not in rows[2]
     assert "revoke it and connect it again" in rows[4] and "copy" not in rows[4]
+    assert "Not confirmed" in rows[5] and "Connections, Agents" in rows[5] and "below" not in rows[5]   # this view shows no settings
     assert page.eval_on_selector_all("#agents-list .agent-row:nth-child(4) .agent-health", "n => n.length") == 0
     assert _viol(page) == [] and problems == []
     ctx.close()
