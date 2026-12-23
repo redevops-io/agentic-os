@@ -49,8 +49,6 @@ if [ "${SIDECAR_FLAVOUR:-default}" = mas ]; then
   PRODUCT_TITLE="$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["productName"])' "$ROOT/deploy/launcher/src-tauri/tauri.mas.conf.json")"
   FLAVOUR_ARGS=(--flavour mas); OFFER_ARGS=(--flavour mas)
 fi
-# Linux: name the Ubuntu source package of the GCC runtime libraries PyInstaller copied from this machine (matched by sha256)
-[ "$PLATFORM" = linux ] && OFFER_ARGS+=(--host-packages auto)
 set +e
 python3 -I "$HERE/generate_notices.py" --sbom "$SBOM" "${SITE[@]}" "${CRATES[@]+"${CRATES[@]}"}" \
     "${EXCL[@]+"${EXCL[@]}"}" --out "$OUT" --platform "$PLATFORM" --title "$PRODUCT_TITLE ($PLATFORM)" ${FLAVOUR_ARGS[@]+"${FLAVOUR_ARGS[@]}"} $FAIL
@@ -59,6 +57,8 @@ set -e
 # SOURCE-OFFER.md of this build, from the same SBOM. Not for the lock-derived dry run (its stand-in SBOM is not a build).
 rm -f "$OUT/SOURCE-OFFER.md" "$OUT/SOURCE-OFFER.md.partial"
 if [ -z "$INTERIM" ]; then
+  # Linux: name the Ubuntu source package of the GCC runtime libraries PyInstaller copied from this machine (matched by sha256)
+  if [ "$PLATFORM" = linux ]; then OFFER_ARGS+=(--host-packages auto); fi
   MANIFEST_ARGS=(); [ -f "$ROOT/packaging/dist/build-manifest.json" ] && MANIFEST_ARGS=(--build-manifest "$ROOT/packaging/dist/build-manifest.json")
   python3 -I "$ROOT/packaging/sbom/generate_source_offer.py" --sbom "$SBOM" --platform "$PLATFORM" --out "$OUT/SOURCE-OFFER.md" \
       ${MANIFEST_ARGS[@]+"${MANIFEST_ARGS[@]}"} ${OFFER_ARGS[@]+"${OFFER_ARGS[@]}"} || { echo "ERROR: SOURCE-OFFER.md could not be generated for this build (see above)" >&2; exit 1; }

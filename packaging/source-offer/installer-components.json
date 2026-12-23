@@ -37,7 +37,8 @@
    "components": [],
    "not_listed": [
     "Operating-system libraries that the AppImage bundler copies from the build machine into the AppImage (WebKitGTK, GTK, GLib, GStreamer and their dependencies, from the build machine's Ubuntu packages) are not in the SBOM and are not listed in this file. The .deb does not contain them.",
-    "The Ubuntu packages that the Snap package stages (snap/snapcraft.yaml, stage-packages, with their dependencies) are not in the SBOM and are not listed in this file."
+    "The AppImage runtime that the AppImage tools put in front of the AppImage (the type2 runtime, which statically links libfuse, squashfuse and zstd) and the AppRun and linuxdeploy-plugin-gtk start-up scripts inside the AppImage are not in the SBOM and are not listed in this file.",
+    "The Ubuntu packages that the Snap package stages (snap/snapcraft.yaml, stage-packages, with their dependencies) and the start-up scripts of the snap's gnome extension are not in the SBOM and are not listed in this file."
    ]
   },
   "macos": {

@@ -23,6 +23,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 PK = ROOT / "packaging"
 GEN = PK / "sbom" / "generate_source_offer.py"
@@ -270,7 +272,7 @@ def test_the_store_app_names_itself_and_its_own_build_command(tmp_path):
     r, out = _run(tmp_path, "--platform", "macos")
     assert "./packaging/build-all.sh" in out.read_text(encoding="utf-8")
     sh = (PK / "notices" / "build-licenses.sh").read_text(encoding="utf-8")
-    assert "OFFER_ARGS=(--flavour mas)" in sh and '[ "$PLATFORM" = linux ] && OFFER_ARGS+=(--host-packages auto)' in sh
+    assert "OFFER_ARGS=(--flavour mas)" in sh and 'if [ "$PLATFORM" = linux ]; then OFFER_ARGS+=(--host-packages auto); fi' in sh
 
 
 def test_the_linux_gcc_runtime_has_its_licence_texts_in_the_notices():
@@ -282,3 +284,54 @@ def test_the_linux_gcc_runtime_has_its_licence_texts_in_the_notices():
         for t in e["texts"]:
             assert (PK / "notices" / "texts" / t).is_file()
     assert "GCC RUNTIME LIBRARY EXCEPTION" in (PK / "notices" / "texts" / "GCC-14.2.0-COPYING.RUNTIME.txt").read_text(encoding="utf-8")
+
+
+def _fake_dpkg(tmp: Path, lib: Path) -> dict:
+    """dpkg and dpkg-query stand-ins on PATH: libstdc++6 owns `lib` (version 14.2.0-4ubuntu2~24.04.2, source gcc-14)."""
+    import os
+    import stat
+    bindir = tmp / "bin"
+    bindir.mkdir()
+    (bindir / "dpkg").write_text("#!/bin/sh\necho amd64\n")
+    (bindir / "dpkg-query").write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        '  -W) case "$4" in libstdc++6:amd64) printf "libstdc++6\\t14.2.0-4ubuntu2~24.04.2\\tgcc-14\\t14.2.0-4ubuntu2~24.04.2\\tamd64\\n";; *) exit 1;; esac;;\n'
+        f'  -L) case "$2" in libstdc++6:amd64) echo "{lib}";; *) exit 1;; esac;;\n'
+        "esac\n")
+    for f in bindir.iterdir():
+        f.chmod(f.stat().st_mode | stat.S_IXUSR)
+    return {**os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shell stand-ins for dpkg")
+def test_the_gcc_runtime_is_named_by_the_build_machine_package_only_when_the_bytes_match(tmp_path):
+    lib = tmp_path / "usr-lib" / "libstdc++.so.6"
+    lib.parent.mkdir()
+    lib.write_bytes(b"\x7fELF fake libstdc++")
+    bom = json.loads(_sbom(tmp_path).read_text(encoding="utf-8"))
+    gcc = _c("gcc-runtime:libstdc++.so.6", "libstdc++.so.6", None)
+    gcc["properties"].append({"name": "redevops:licence-note", "value": "published under GPL-3.0-or-later with the GCC Runtime Library Exception"})
+    bom["components"].append(gcc)
+    d = tmp_path / "sb"
+    d.mkdir()
+    (d / "sbom.cdx.json").write_text(json.dumps(bom), encoding="utf-8")
+    env = _fake_dpkg(tmp_path, lib)
+    out = tmp_path / "SOURCE-OFFER.md"
+
+    def run():
+        return subprocess.run([sys.executable, "-I", str(GEN), "--sbom", str(d / "sbom.cdx.json"), "--out", str(out), "--platform", "linux",
+                               "--host-packages", "auto"], capture_output=True, text=True, cwd=str(tmp_path), env=env)
+    r = run()                                                                   # no archive-attribution.json: refused, with the reason
+    assert r.returncode == 1 and "no " in r.stderr and "archive-attribution.json" in r.stderr
+    (d / "archive-attribution.json").write_text(json.dumps({"entries": {"pkg:libstdc++.so.6": {
+        "component": "gcc-runtime:libstdc++.so.6", "sha256": hashlib.sha256(b"other bytes").hexdigest()}}}))
+    r = run()                                                                   # different bytes: refused
+    assert r.returncode == 1 and "is not the file in the archive" in r.stderr
+    (d / "archive-attribution.json").write_text(json.dumps({"entries": {"pkg:libstdc++.so.6": {
+        "component": "gcc-runtime:libstdc++.so.6", "sha256": hashlib.sha256(lib.read_bytes()).hexdigest()}}}))
+    r = run()
+    assert r.returncode == 0, r.stdout + r.stderr
+    row = next(l for l in out.read_text(encoding="utf-8").splitlines() if l.startswith("| libstdc++.so.6 |"))
+    assert "https://launchpad.net/ubuntu/+source/gcc-14/14.2.0-4ubuntu2~24.04.2" in row and "libstdc++6 14.2.0-4ubuntu2~24.04.2 (amd64)" in row
+    assert "GPL-3.0-or-later WITH GCC-exception-3.1" in row

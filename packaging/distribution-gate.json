@@ -559,7 +559,7 @@
     "option": "d",
     "note": "Counsel chooses; engineering can produce (a) from the build inputs."
    },
-   "ships_meanwhile": "the approved source-offer text (About slot LEGAL.SOURCE_OFFER) and, from the desktop 0.1.12 rebuilds on, SOURCE-OFFER.md generated per build (packaging/notices/build-licenses.sh) inside the Licenses folder of every installer. Mac App Store build 6 of 0.1.12 (commit ee29a1e9) has the About text but not the file. OPEN for the AppImage and the snap: they also contain operating-system libraries that are not in the SBOM (the AppImage bundler copies about 170 Ubuntu 24.04 libraries, among them LGPL-2.1 WebKitGTK, GTK, GLib, GStreamer and GPL-2.0-or-later libjbig; the snap stages Ubuntu packages incl. docker.io and docker-compose-v2); their SOURCE-OFFER.md states this and names no source for them",
+   "ships_meanwhile": "the approved source-offer text (About slot LEGAL.SOURCE_OFFER) and, from the desktop 0.1.12 rebuilds on, SOURCE-OFFER.md generated per build (packaging/notices/build-licenses.sh) inside the Licenses folder of every installer. Mac App Store build 6 of 0.1.12 (commit ee29a1e9) has the About text but not the file. OPEN for the AppImage and the snap: they also contain operating-system libraries that are not in the SBOM (the AppImage bundler copies about 170 Ubuntu 24.04 libraries, among them LGPL-2.1 WebKitGTK, GTK, GLib, GStreamer and GPL-2.0-or-later libjbig; the snap stages Ubuntu packages incl. docker.io and docker-compose-v2); their SOURCE-OFFER.md states this and names no source for them. This gap is NOT enforced by check-distribution-gate.py (this decision is DECIDED): holding the AppImage and the snap until it is closed is an owner action",
    "counsel_questions": [
     "Q13",
     "Q14",

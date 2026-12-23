@@ -47,7 +47,7 @@ TEMPLATE_ONLY = re.compile(r"<!-- TEMPLATE-ONLY:BEGIN.*?TEMPLATE-ONLY:END -->\n?
 APPROVED = re.compile(r"<!-- APPROVED:([A-Z0-9_.]+) -->")
 NAMED_REPO = re.compile(r"https://github\.com/redevops-io/([A-Za-z0-9_.-]+) \(tag (v[0-9A-Za-z.+-]+)\)")
 # SPDX ids / words of the licence families whose binary distribution carries a source or source-location obligation
-COPYLEFT = re.compile(r"AGPL|LGPL|GPL|MPL|EPL|CPL|CDDL|MS-RL|EUPL|OSL|Commons[- ]Clause|General Public License|Mozilla Public", re.I)
+COPYLEFT = re.compile(r"\b(?:AGPL|LGPL|GPL|MPL|EPL|CPL|CDDL|MS-RL|EUPL|OSL)|Commons[- ]Clause|General Public License|Mozilla Public", re.I)
 
 
 class Refused(Exception):
@@ -99,6 +99,8 @@ def host_package_sources(sbom_path: Path, comps: list[dict]) -> dict[str, dict]:
     out: dict[str, dict] = {}
     att_path = sbom_path.parent / "archive-attribution.json"
     if not shutil.which("dpkg-query") or not att_path.is_file():
+        print(f"host packages: {'no dpkg-query on this machine' if not shutil.which('dpkg-query') else f'no {att_path}'}; "
+              "the GCC runtime libraries cannot be matched to a package", file=sys.stderr)
         return out
     att = json.loads(att_path.read_text(encoding="utf-8")).get("entries", {})
     for c in comps:
@@ -109,15 +111,20 @@ def host_package_sources(sbom_path: Path, comps: list[dict]) -> dict[str, dict]:
         want = next((e.get("sha256") for e in att.values() if e.get("component") == key), None)
         pkgs = [GCC_PACKAGES[soname]] if soname in GCC_PACKAGES else []
         for pkg in pkgs:
-            q = subprocess.run(["dpkg-query", "-W", "-f", "${Package}\t${Version}\t${source:Package}\t${source:Version}\t${Architecture}\n", pkg],
-                               capture_output=True, text=True)
-            files = subprocess.run(["dpkg-query", "-L", pkg], capture_output=True, text=True)
+            arch = subprocess.run(["dpkg", "--print-architecture"], capture_output=True, text=True, encoding="utf-8").stdout.strip()
+            spec = f"{pkg}:{arch}" if arch else pkg
+            q = subprocess.run(["dpkg-query", "-W", "-f", "${Package}\t${Version}\t${source:Package}\t${source:Version}\t${Architecture}\n", spec],
+                               capture_output=True, text=True, encoding="utf-8")
+            files = subprocess.run(["dpkg-query", "-L", spec], capture_output=True, text=True, encoding="utf-8")
             if q.returncode or files.returncode or not q.stdout.strip():
                 continue
             name, ver, src, srcver, arch = q.stdout.strip().splitlines()[0].split("\t")
             for f in files.stdout.splitlines():
                 if os.path.basename(f) == soname and os.path.exists(f):
                     h = hashlib.sha256(Path(os.path.realpath(f)).read_bytes()).hexdigest()
+                    if not want or h != want:
+                        print(f"host packages: {f} (package {name} {ver}) is not the file in the archive ({key}): "
+                              f"sha256 {h[:16]}... vs {str(want)[:16]}...", file=sys.stderr)
                     if want and h == want:
                         out[key] = {"package": name, "version": ver, "arch": arch, "source": src or name, "source_version": srcver or ver,
                                     "sha256": h}
@@ -312,7 +319,7 @@ def render(a, bom: dict, root: Path, here: Path) -> tuple[str, list[str], int]:
     for x in plat.get("not_listed", []):
         nosrc.append(f"- {x}")
     if not ins:
-        ins = ["(none)"]
+        ins = ["(none listed here; see section 4)"] if plat.get("not_listed") else ["(none)"]
 
     text = TEMPLATE_ONLY.sub("", Path(a.template).read_text(encoding="utf-8"))
     for slot in sorted(set(APPROVED.findall(text))):
@@ -323,6 +330,9 @@ def render(a, bom: dict, root: Path, here: Path) -> tuple[str, list[str], int]:
                          ("first-party", fp), ("third-party", tp), ("installer", ins), ("no-source", nosrc or ["(none)"])):
         text = text.replace(f"<!-- GENERATED:{marker} -->", "\n".join(body))
     text = re.sub(r"\n{3,}", "\n\n", text)
+    for slot in sorted(set(APPROVED.findall(TEMPLATE_ONLY.sub("", Path(a.template).read_text(encoding="utf-8"))))):
+        if approved_text(slot, gate, root) not in text:
+            raise Refused(f"{slot}: the approved text is not intact in the rendered file")
     left = re.findall(r"<!-- (?:GENERATED|APPROVED|TEMPLATE-ONLY)[^>]*-->|\[(?:OWNER|COUNSEL)[^\]]*\]", text)
     if left:
         raise Refused("the rendered file still holds " + ", ".join(sorted(set(left))))
