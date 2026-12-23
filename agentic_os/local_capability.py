@@ -504,9 +504,10 @@ class LocalCapability:
           never shows codes, so it cannot be steered into approving somebody else's request).
         * A second request for the same transaction takes the first one's automatic approval away (if not yet collected) and both
           wait: one is never silently picked.
-        * At most ``MAX_CLAIMS`` requests wait. A request for a live transaction always gets in (up to ``MAX_PER_TX`` per
-          transaction) by pushing out the oldest request of other transactions or of none, so a flood can neither keep the page
-          the app just opened out nor stop it from contesting a request that raced it."""
+        * At most ``MAX_CLAIMS`` requests wait. A request for a live transaction always gets in: past ``MAX_PER_TX`` requests for
+          that transaction it pushes out the transaction's own oldest one, and when the whole set is full it pushes out the oldest
+          request of other transactions or of none. So a flood can neither keep the page the app just opened out nor stop it
+          from contesting a request that raced it (a page pushed out learns that its request is gone and can ask again)."""
         if not (isinstance(challenge, str) and _B64URL.match(challenge) and len(challenge) == 43):
             return None, "bad_request"
         if same_user is False:
@@ -517,8 +518,10 @@ class LocalCapability:
             self._purge_signin()
             t = self._txs.get(tx) if tx else None
             live = t is not None and not t.revoked
-            if t is not None and len(t.claims) >= self.MAX_PER_TX:
-                return None, "too_many_requests"
+            if live:
+                own = [k for k in t.claims if k in self._claims]
+                while len(own) >= self.MAX_PER_TX:
+                    self._claims.pop(own.pop(0))
             if len(self._claims) >= self.MAX_CLAIMS:
                 if not live:
                     return None, "too_many_requests"
@@ -1053,7 +1056,11 @@ class LocalCapabilityMiddleware:
             tx = data.get("tx", "")
             tx = tx if isinstance(tx, str) else ""
             # Every request's connection is looked up: another account's is refused, only this account's can be approved without
-            # the person, and anything that cannot be told waits for the person (agentic_os/local_peer.py).
+            # the person, and anything that cannot be told waits for the person (agentic_os/local_peer.py). A malformed request is
+            # refused first, without the lookup.
+            if not (isinstance(data.get("challenge"), str) and _B64URL.match(data["challenge"]) and len(data["challenge"]) == 43):
+                await self._reply(send, 400, "bad_request", "the challenge must be 43 base64url characters")
+                return
             from .local_peer import peer_is_same_user
             sc = scope or {}
             client, server = sc.get("client"), sc.get("server")

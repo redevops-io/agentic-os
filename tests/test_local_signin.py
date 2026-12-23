@@ -292,13 +292,23 @@ def test_two_requests_for_one_transaction_are_never_settled_by_picking_the_first
     assert redeem(c, r2["claim"], v2).status_code == 202
 
 
-def test_a_transaction_takes_a_bounded_number_of_requests(env):
+def test_a_transaction_holds_a_bounded_number_of_requests_and_the_newest_always_gets_in(env):
+    """Re-review N1: a log reader that names the transaction again and again cannot keep the person's page out; each new request
+    pushes out the transaction's own oldest one (whose page can ask again)."""
     c, cap, secret, _, peer = env
     peer["v"] = None
     tx = open_tx(c, secret)
-    for _ in range(cap.MAX_PER_TX):
+    first_v = verifier()
+    first = claim(c, tx, first_v).json()
+    for _ in range(3 * cap.MAX_PER_TX):
         assert claim(c, tx, verifier()).status_code == 200
-    assert claim(c, tx, verifier()).status_code == 429
+    vp = verifier()
+    page = claim(c, tx, vp)
+    assert page.status_code == 200 and page.json()["state"] == "pending"
+    assert waiting(c, secret) == {"v": 1, "waiting": cap.MAX_PER_TX, "contested": True}
+    assert redeem(c, first["claim"], first_v).json()["error"]["code"] == "sign_in_invalid"   # pushed out
+    assert decide(c, secret, page.json()["code"], "approve").json()["decided"] == 1
+    assert redeem(c, page.json()["claim"], vp).status_code == 200
 
 
 def test_concurrent_redemptions_of_one_approved_request_give_one_session(env):

@@ -231,7 +231,9 @@
   }
   var POLL_MS = 1500;
   function waiting(j) {
-    setAsk("To sign this page in, type this code in the Agentic Apps R0-prime window and press \"Sign in\". " +
+    // the page names its own address: the window names the same one, so a page on another port (a stale tab served by
+    // somebody else) cannot pass its code off as this app's
+    setAsk("To sign this page (" + location.origin + ") in, type this code in the Agentic Apps R0-prime window and press \"Sign in\". " +
       "Do not type a code there that this page does not show:", null);
     if (askText) {
       var code = el("span", { "class": "ao-code" }, " " + j.code);

@@ -124,6 +124,7 @@
     say("Starting the control plane…");
     let url;
     try { url = await invoke("start_native"); } catch (e) { if (current()) say("Error:\n" + e); return; }
+    if (current()) $("signin-code-origin").textContent = String(url).replace(/\/+$/, "");   // the exact origin a page must show
     if (!current()) return;
     $("signin-link-get").hidden = false;
     pollRequests();

@@ -173,7 +173,8 @@ How the page is signed in (`agentic_os/local_capability.py`, `agentic_os/local_c
    and it takes the first request's automatic approval away if that one has not been collected yet: both then wait for the
    person, and the launcher window says that more than one page used the link it opened. The sidecar never silently picks one.
    (A first request that was approved and collected before the second arrived keeps its session: at that moment it was the only
-   request, and from this account.) A transaction takes at most 4 requests.
+   request, and from this account.) A transaction holds at most 4 waiting requests: a newer one pushes out the transaction's own
+   oldest (that page learns its request is gone and can ask again).
 6. **The page collects the session with its verifier**: `POST /api/local/claim/redeem {"claim", "verifier"}`. The sidecar checks
    `SHA-256(verifier)` against the commitment in constant time. 200 gives the session of 4.5 (the same body as the launch-code
    exchange); 202 `{"state":"pending"}` means the person has not decided yet (the page asks again every 1.5 s while the request
@@ -203,7 +204,7 @@ or `None` (could not tell). Only `True` approves anything; it never raises, and 
 |---|---|---|
 | Linux (deb, AppImage) | `/proc/net/tcp` and `tcp6`: the socket whose local end is the browser's address and port and whose remote end is the sidecar's; its `uid` column. | The strict snap: AppArmor denies `/proc/<pid>/net/tcp` (and seccomp denies the `sock_diag` netlink socket) unless `network-observe` is connected, which this snap does not plug. Measured on Ubuntu 24.04 with snap revision x2: `Permission denied`. So **in the snap every sign-in is approved by the person** in the launcher window. |
 | macOS (Developer ID) | libproc: the processes of this account (`proc_listpids(PROC_UID_ONLY)`) and their TCP sockets (`proc_pidfdinfo(PROC_PIDFDSOCKETINFO)`), matched on both addresses and ports. Another account's processes are not listed, so a match is proof. | A sandboxed build (Mac App Store) cannot inspect other processes: the person approves. |
-| Windows | `GetExtendedTcpTable(TCP_TABLE_OWNER_PID_CONNECTIONS)` gives the owning process of the browser's socket; its token's user SID is compared with the sidecar's (`EqualSid`). | A process that cannot be opened with `PROCESS_QUERY_LIMITED_INFORMATION`: the person approves. |
+| Windows | `GetExtendedTcpTable(TCP_TABLE_OWNER_MODULE_CONNECTIONS)` gives the owning process of the browser's socket and when the socket was made (`liCreateTimestamp`); the process must have started no later than that (`GetProcessTimes`), so a process id reused after the socket's creator exited is not taken for the owner; its token's user SID is compared with the sidecar's (`EqualSid`). | A process that cannot be opened with `PROCESS_QUERY_LIMITED_INFORMATION`, a socket without a creation time, or a process that started after the socket: the person approves. Whether Windows fills `liCreateTimestamp` for browser connections is to be confirmed by the Windows real-build audit (if not, every Windows sign-in needs the typed code). |
 
 | Threat | What it gets |
 |---|---|
@@ -213,7 +214,8 @@ or `None` (could not tell). Only `True` approves anything; it never raises, and 
 | A web page on another origin | Refused before any of this: Origin, `Sec-Fetch-Site`, JSON-only bodies, no CORS (section 3). |
 | Delayed browser start | Fine while the transaction lives (60 s). Later, the page's request waits for the person (8). |
 | Failed browser launch | The transaction is revoked and every request that named it is denied (2); a revoke that does not get through is reported in the window. |
-| Too many waiting requests (any local process the lookup cannot name can make them) | At most 8 wait at a time (120 s each). A request for a live transaction always gets in (up to 4 per transaction) by pushing out the oldest request of other transactions or of none, so a flood can neither keep the page the app just opened out nor stop it from contesting a request that raced it. A page without a transaction is refused (429, and told to press **Deny all waiting**) while 8 wait; Deny all frees every slot at once. |
+| Too many waiting requests (any local process the lookup cannot name can make them) | At most 8 wait at a time (120 s each). A request for a live transaction always gets in: it pushes out the transaction's own oldest past 4, and otherwise the oldest request of other transactions or of none. So a flood cannot keep the page the app just opened from being listed or from contesting a request that raced it, but a party that keeps naming the same transaction can keep pushing the page's request out, and a page without a transaction is refused (429, and told to press **Deny all waiting**) while 8 wait; Deny all frees every slot at once and a flooder can refill them. This is a denial of service only (no session, nothing weaker offered). In the snap it is open to any account that reads the id from the opener's `/proc/<pid>/cmdline` (`snapctl user-open <url>`) or a log; **Stop** and **Start & open** again ends it. |
+| A page on a stale port (after a restart the app listens on a new port; a restored tab still points at the old one, which another account may have bound) | That page can show the code of its owner's request to the real app. The page and the window both name the exact origin (`http://127.0.0.1:<port>`): the window's field says to type only a code from a page at that address. A person who types a code from a page at another port approves whoever made that request. |
 | The window's list changing under the pointer | Nothing to click on: the window shows a count and a text field, never per-request buttons. |
 | Same-user malware | Out of scope (section 2): it can read the launcher's memory and the browser's storage, and its connections are this account's. |
 
@@ -221,9 +223,13 @@ Residuals: the transaction id is in logs and history by design (not a credential
 the id in time can claim it first; it is then the only request and its connection is this account's, so it is approved: that is
 the same-user boundary of section 2. The same holds for a forwarder of this account that another account can reach (`socat`,
 `ssh -L` with `GatewayPorts`, a development proxy): its connection is this account's, so a replayed id that arrives through it
-first is approved; running such a forwarder is running code that acts for this account. A web page on another origin could
-draw something that looks like the sign-in panel and show a code of its author's request; typing a code from any page other
-than the app's own `127.0.0.1` page approves whoever made that request. Nothing else is accepted.
+first is approved; running such a forwarder is running code that acts for this account. A web page on another origin, or a page another
+account serves on a stale `127.0.0.1` port, could draw something that looks like the sign-in panel and show a code of its
+author's request; typing a code from any page other than one at the exact address the window names approves whoever made that
+request. A proxy running as another account (for example an interception proxy running as SYSTEM) that carries the person's
+own loopback traffic makes their requests "another account" (403): the page says why. Every request's connection is looked up
+(a few milliseconds; a malformed request is refused before the lookup); the lookup is not throttled beyond that. Nothing else
+is accepted.
 
 ### 4.3.1 How the URL reaches the browser, per platform
 
@@ -471,8 +477,8 @@ Folder registration on the desktop uses an authority of the sidecar's own that t
    approval in the launcher window, which is a usability cost, not a gap; (b) a process of the same account that reads the id
    in time can claim it first and be approved, which is the same-user boundary of item 1; (c) the person approves by typing the code
    their own page shows, and the window never shows a code (4.3, step 7), so it cannot be steered into approving another
-   party's request; typing a code shown by anything other than the app's own `127.0.0.1` page (a lookalike page on another
-   origin) approves whoever made that request; (d) a forwarder of this account reachable by another account makes that
+   party's request; typing a code shown by anything other than a page at the exact address the window names (a lookalike page
+   on another origin, or another account's page on a stale port) approves whoever made that request; (d) a forwarder of this account reachable by another account makes that
    account's connections look like this one's (4.3, residuals).
    Launch codes (`#lc=`, 43 characters, single use) remain only where no launcher holds the secret: `serve` prints one on
    stderr (item 10) and tools mint them (4.4). A launch code IS a credential for 300 s (or 60 s) and until used: that path is
@@ -480,9 +486,11 @@ Folder registration on the desktop uses an authority of the sidecar's own that t
 8. **Availability, not secrecy.** A local process cannot lock the user out of signing in (a correct code
    is served while the failure budget is spent, 4.7) and cannot block the launcher's mint or sign-in operations (4.7), but it
    can flood `/handshake` to evict a live challenge, which the launcher handles by retrying (4.7). It can also keep 8 sign-in
-   requests waiting (any local process the lookup cannot name can make one): a page the launcher just opened still gets in
-   (it pushes the oldest out), a page without a transaction is refused (and told to press **Deny all waiting**) until one
-   expires (120 s) or the person denies them all, which frees every slot at once. The window's 2 s list request can be
+   requests waiting (any local process the lookup cannot name can make one): a page the launcher just opened is still listed
+   (it pushes the oldest out) but can itself be pushed out by a party that keeps naming its transaction; a page without a
+   transaction is refused (and told to press **Deny all waiting**) until one expires (120 s) or the person denies them all,
+   which frees every slot at once and can be refilled. In the snap any account that reads the transaction id from the
+   opener's command line can do this; Stop and Start ends it. The window's 2 s list request can be
    starved by the same `/handshake` flood (one attempt per poll); the count then lags, typing a code still works (3 attempts). A
    client that stalls mid-request is cut off: a request body that stops for 10 s is aborted, `serve` waits
    at most 2 s for in-flight requests on shutdown (`timeout_graceful_shutdown`, so the launcher's 3 s grace

@@ -539,6 +539,7 @@ def test_waiting_sign_in_requests_are_counted_never_shown_and_approved_by_the_co
     text = page.locator("#signin-requests").inner_text()
     assert "2 browser pages are waiting to be signed in." in text and "one of them is not yours" in text
     assert "ABC-DEF" not in text and "XYZ-234" not in text                 # codes are never shown here
+    assert "at http://127.0.0.1:55555 (type only a code from a page at exactly this address)" in text   # re-review N2: the exact origin
     page.fill("#signin-code", "abc def0")                                    # not a code: refused here, nothing is sent
     page.click("#signin-approve")
     _wait(page, "() => document.getElementById('signin-requests-msg').textContent.includes('not a sign-in code')")

@@ -54,7 +54,7 @@
           <p class="note" id="signin-requests-count"></p>
           <p class="note signin-warning" id="signin-requests-contested" hidden>More than one page used the link this window opened: one of them is not yours. Type only the code your own browser page shows.</p>
           <div class="signin-form" id="signin-form">
-            <label for="signin-code">Code shown on your browser page</label>
+            <label for="signin-code">Code shown on your browser page at <span class="signin-origin" id="signin-code-origin">this app's address</span> (type only a code from a page at exactly this address)</label>
             <input id="signin-code" name="code" type="text" maxlength="12" spellcheck="false" autocapitalize="characters" autocomplete="off" placeholder="ABC-DEF" aria-describedby="signin-requests-msg">
             <button type="button" class="primary" id="signin-approve">Sign in</button>
             <button type="button" id="signin-deny-all">Deny all waiting</button>

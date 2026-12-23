@@ -973,7 +973,7 @@ def test_shim_shows_the_code_while_the_app_window_decides_then_signs_in(tmp_path
     status = [n for n in _walk(r["panels"][0]) if n["attrs"].get("id") == "agentic-signin-status"][0]
     text = " ".join(n["text"] for n in _walk(status))
     assert "ABC-DEF" in text and "type this code in the Agentic Apps R0-prime window" in text
-    assert "Do not type a code there that this page does not show" in text
+    assert "Do not type a code there that this page does not show" in text and "(http://127.0.0.1:8787)" in text
     redeems = [e for e in r["log"] if e[0] == "fetch" and e[1].endswith("/claim/redeem")]
     assert len(redeems) == 3                                                         # 202, 202, then the session
     assert ["reload"] in r["log"] and r["store"] == {"agentic_os.session": "SESSIONTOKEN"}
