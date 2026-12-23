@@ -118,7 +118,7 @@ def key_files(tmp_path: Path):
 
 @pytest.fixture(autouse=True)
 def quick_retries(monkeypatch):
-    monkeypatch.setattr(me, "KEY_WRITE_WAITS_S", (0.01, 0.02, 0.04))
+    monkeypatch.setattr(me, "WRITE_WAITS_S", (0.01, 0.02, 0.04))
 
 
 def test_a_first_write_held_by_a_scan_is_retried_and_the_key_is_kept(tmp_path, creds, srv):
@@ -137,7 +137,7 @@ def test_a_write_that_stays_refused_says_the_key_was_not_kept_and_saves_nothing(
         eg.authorize(srv.url, categories=["question"], key=KEY)
     e = ei.value
     assert e.code == "key_not_kept" and s.attempts == 4
-    assert "not kept" in e.message and "Nothing was authorized" in e.message and "Authorize again" in e.message
+    assert "key was not kept" in e.message and "Nothing was authorized" in e.message and "Authorize again" in e.message
     assert "another program" in e.message and KEY not in e.message
     assert eg.list() == [] and key_files(tmp_path) == []
 
@@ -208,11 +208,13 @@ def test_authorize_moves_the_environment_key_into_the_store_and_says_the_variabl
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["authorization"]["key_stored"] is True and KEY not in r.text
-    assert "You can remove REDEVOPS_LLM_API_KEY" in body["moved_from_env"]["words"] and "has not changed them" in body["moved_from_env"]["words"]
+    words = body["moved_from_env"]["words"]
+    assert "no longer needs REDEVOPS_LLM_API_KEY" in words and "you can remove it if nothing else of yours uses it" in words
+    assert "has not changed your environment variables" in words
     assert os.environ["REDEVOPS_LLM_API_KEY"] == KEY                                   # never removed by the app
     assert creds.get(me.credential_name(body["authorization"]["id"])) == KEY
     (e,) = w.get("/api/model-egress").json()["environment"]
-    assert e["state"] == "authorized" and "You can remove the variable REDEVOPS_LLM_API_KEY" in e["key_env_words"]
+    assert e["state"] == "authorized" and "no longer needs the variable REDEVOPS_LLM_API_KEY" in e["key_env_words"]
 
 
 @pytest.mark.parametrize("over", [{"key_from_env": "PATH"}, {"key_from_env": "OPENAI_API_KEY"}, {"url": "http://127.0.0.1:9"},
@@ -230,3 +232,49 @@ def test_the_older_key_name_of_the_family_is_found_too(tmp_path, monkeypatch, cr
     w = env_world(tmp_path, monkeypatch, creds, srv, key_var="OPENAI_API_KEY")
     (e,) = w.get("/api/model-egress").json()["environment"]
     assert e["key_env"] == "OPENAI_API_KEY"
+
+
+def test_a_keyless_placeholder_is_not_skipped_for_another_key_variable(tmp_path, monkeypatch, creds, srv):
+    # review of #1262: REDEVOPS_LLM_API_KEY=EMPTY marks a keyless server; an OPENAI_API_KEY set for other tools is never offered to it
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-real-key-of-other-tools")
+    w = env_world(tmp_path, monkeypatch, creds, srv)
+    monkeypatch.setenv("REDEVOPS_LLM_API_KEY", "EMPTY")
+    (e,) = w.get("/api/model-egress").json()["environment"]
+    assert e["key_env"] == "" and "key_env_words" not in e
+    r = w.post("/api/model-egress", {"url": srv.url, "model": "m", "categories": ["question"], "key_from_env": "OPENAI_API_KEY"})
+    assert r.status_code == 422 and r.json()["detail"]["error"] == "bad_key_env"
+    assert not [c for c in srv.calls if c[1] and "sk-real-key-of-other-tools" in c[1]]
+
+
+def test_a_held_settings_file_is_retried_then_said_never_a_bare_500(tmp_path, creds, srv, monkeypatch):
+    eg = ModelEgress(tmp_path / "egress", credentials=creds, in_boundary=lambda u: True)
+    real, tries = eg._write, []
+
+    def held_write(rows):
+        tries.append(1)
+        raise sharing_violation()
+    monkeypatch.setattr(eg, "_write", held_write)
+    with pytest.raises(ContextError) as ei:
+        eg.authorize(srv.url, categories=["question"], key=KEY)
+    assert ei.value.code == "settings_not_saved" and len(tries) == 4 and "Authorize again" in ei.value.message
+    assert key_files(tmp_path) == []                             # the key written first was taken back
+    monkeypatch.setattr(eg, "_write", real)
+    assert eg.authorize(srv.url, categories=["question"], key=KEY).key_stored
+
+
+def test_a_posix_permission_problem_is_not_waited_for_and_not_blamed_on_a_scan(tmp_path, creds, srv):
+    s = slow(creds, fails=0)
+    def refused(**kw):
+        s.attempts += 1
+        raise PermissionError(13, "Permission denied")
+    s.put = refused
+    eg = ModelEgress(tmp_path / "egress", credentials=creds, in_boundary=lambda u: True)
+    with pytest.raises(ContextError) as ei:
+        eg.authorize(srv.url, categories=["question"], key=KEY)
+    assert s.attempts == 1 and "could not be written" in ei.value.message and "antivirus" not in ei.value.message
+
+
+def test_a_key_from_env_that_is_not_a_name_is_refused(tmp_path, monkeypatch, creds, srv):
+    w = env_world(tmp_path, monkeypatch, creds, srv)
+    r = w.post("/api/model-egress", {"url": srv.url, "model": "m", "categories": ["question"], "key_from_env": True})
+    assert r.status_code == 422 and r.json()["detail"]["error"] == "bad_key_env"
