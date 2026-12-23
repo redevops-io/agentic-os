@@ -1203,7 +1203,7 @@ def _release_state_refusal(channel: str | None, plan: list[tuple[str, Path]]) ->
     spec = importlib.util.spec_from_file_location("_privacy_scan_release_state", ROOT / "packaging" / "release_state.py")
     rs = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(rs)
-    installers = [(name, src) for name, src in plan if name.lower().endswith(rs.INSTALLERS) or src.name.lower().endswith(rs.INSTALLERS)]
+    installers = [(name, src) for name, src in plan if rs.is_installer_name(name) or rs.is_installer_name(src.name)]
     if not installers:
         return 0
     if channel not in rs.CHANNELS:

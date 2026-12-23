@@ -24,7 +24,8 @@ approved text it relies on; a private build prints a warning when one does not v
 RELEASE STATE. build.release_state is the one build input REDEVOPS_RELEASE_STATE (packaging/release_state.py): private-candidate
 (unset or empty), release-candidate or release, nothing else. A release candidate or a release is a DISTRIBUTION build (the gate
 is enforced as with REDEVOPS_DISTRIBUTION_BUILD=1), is built from a clean checkout, and only by a GitHub Actions push or dispatch run
-of main or a release/* branch; anywhere else the record is refused. The launcher and the web About page show this state.
+of main or a release/* branch (a release only of a release/* branch); anywhere else the record is refused. The field is written only
+for a release candidate or a release: a record without it is a private candidate. The launcher and the web About page show this state.
 
 Exit codes: 0 = record written; 2 = inputs or gate file malformed, a DECIDED slot whose approved text is missing or does not
 match (an error in EVERY build mode), or a REDEVOPS_RELEASE_STATE value that is not allowed; 3 = DISTRIBUTION build
@@ -365,7 +366,7 @@ def build_record(*, notices_dir: Path, root: Path = ROOT, gate_path: Path | None
             "launcher": {"binary": line["main_binary_name"], "version": line["bundle_version"]},
             "sidecar": {"binary": line["sidecar_binary_name"], "python_package": "agentic-os", "python_package_version": pyver}},
         "build": {
-            "mode": "distribution" if distribution else "private-candidate", "release_state": release_state, "platform": platform,
+            "mode": "distribution" if distribution else "private-candidate", "platform": platform,
             "source": {k: src[k] for k in ("commit", "tree", "dirty_files", "commit_time_utc", "describe")},
             "ui_bundle": ui_rec,
             "inputs": {"sbom_sha256": report["sbom_sha256"], "gate_file_sha256": gate_hash}},
@@ -376,6 +377,8 @@ def build_record(*, notices_dir: Path, root: Path = ROOT, gate_path: Path | None
         "source_access": {"state": "offer-recorded" if slots["LEGAL.SOURCE_OFFER"]["state"] == "approved-verified" else "not-published"},
         "ui": {"entry": True, "locales": ["en"]},
     }
+    if release_state != rec.DEFAULT_RELEASE_STATE:    # the default is left out: a record without the field is a private candidate, so
+        doc["build"]["release_state"] = release_state  # a private-candidate (and the Mac App Store) record stays byte for byte what it was
     problems = rec.validate_record(doc)
     if problems:
         raise Refused(2, [f"generated record is invalid: {p}" for p in problems])
@@ -421,7 +424,7 @@ def main(argv=None) -> int:
     out.write_bytes(rec.canonical_bytes(doc))
     n = sum(1 for s in doc["legal"]["slots"].values() if s["state"] == "pending")
     print(f"about.json: {len(doc['notices']['components'])} components, {n} of {len(doc['legal']['slots'])} legal slots are "
-          f"placeholders, mode {doc['build']['mode']}, release state {doc['build']['release_state']} -> {out}")
+          f"placeholders, mode {doc['build']['mode']}, release state {doc['build'].get('release_state', 'private-candidate')} -> {out}")
     return 0
 
 

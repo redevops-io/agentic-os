@@ -1,0 +1,45 @@
+# Owner decision D1: a GitHub prerelease carries release-candidate installers and a release that is not a prerelease carries release
+# installers. The state is fixed in each installer's About record when it is built (packaging/release_state.py). GitHub cannot refuse a
+# change to a release page, so this workflow checks the page after every change to it: a prerelease promoted to a release without a
+# rebuild, or a private candidate uploaded by hand, fails here and is reported to the owner. Read only: it publishes, edits and deletes
+# nothing. For a `release` event GitHub runs this file, and the checkout, from the release's own tagged commit, so a release whose commit
+# predates this file is checked only by a manual dispatch (from main). The releases published before the state existed are named in
+# release_state.PRE_STATE_TAGS and reported, not refused; a release with no installer (a kernel release) has nothing to check.
+name: release-state-check
+on:
+  release:
+    types: [published, prereleased, released, edited]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release whose installers are checked against its page, for example r0prime-v0.1.13"
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: release-state-check-${{ github.event.release.tag_name || inputs.release_tag }}
+  cancel-in-progress: true
+jobs:
+  state:
+    name: the installers' release state is the one the release page states
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Tools that open the installers
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools squashfs-tools
+      - name: Read the release page as it is now, and download its installers
+        run: |
+          mkdir -p assets
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > release.json
+          python3 -I -c 'import json, sys; sys.path[:0] = ["packaging"]; import release_state as r; print("\n".join(r.installer_assets(json.load(open("release.json")))))' > installers.txt
+          args=()
+          while IFS= read -r name; do [ -n "$name" ] && args+=(-p "$name"); done < installers.txt
+          if [ "${#args[@]}" -gt 0 ]; then bash packaging/acceptance/gh_release_download.sh "$TAG" -R "$GITHUB_REPOSITORY" -D assets "${args[@]}"; fi
+      - name: Check every installer against the page
+        run: python3 -I packaging/release_state.py check-release --release-json release.json assets

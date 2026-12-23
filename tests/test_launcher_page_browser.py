@@ -988,6 +988,7 @@ def test_the_mas_flavour_shows_no_release_state_even_from_a_release_record(brows
     page.wait_for_timeout(200)
     assert page.locator("#release-line").count() == 0
     assert page.locator("#about-private-note").inner_text() == "Licence, warranty and source-code information for this version."
+    assert "about_info" not in _calls(page)               # the Store build reads its record only when About / Legal is opened, as before
     page.click("#open-about")
     page.wait_for_selector("#about-body dl.facts")
     assert _facts(page)["Build"] == "3"

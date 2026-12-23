@@ -16,7 +16,8 @@ record says. Rules at build time (generate_about.py refuses the record, exit 3):
     REDEVOPS_DISTRIBUTION_BUILD=1 (check-distribution-gate.py treats the state as that switch), so every legal decision is DECIDED and
     signed and every About slot is filled;
   * it is built from a clean checkout (no changed file);
-  * it is built by a GitHub Actions run of this repository, started by a push or a manual dispatch, on main or a release/* branch.
+  * it is built by a GitHub Actions run of this repository, started by a push or a manual dispatch, on main or a release/* branch
+    (a release only on a release/* branch).
     A local build, a pull-request build or a build on any other branch can only be a private candidate. (The context is read from the
     runner's environment variables: a tripwire against mistakes, not an authentication. What a person cannot fake is the
     publication check below: the publishing workflows take their files only from runs they verify themselves.)
@@ -61,6 +62,7 @@ ENV = "REDEVOPS_RELEASE_STATE"
 REPOSITORY = "redevops-io/agentic-os"
 BUILD_EVENTS = ("push", "workflow_dispatch")
 _BUILD_REF = re.compile(r"^refs/heads/(main|release/[A-Za-z0-9._-]+)$")
+_RELEASE_REF = re.compile(r"^refs/heads/release/[A-Za-z0-9._-]+$")     # a release (production) is built only on a release branch
 
 
 def _load(path: Path, name: str):
@@ -88,11 +90,22 @@ CHANNELS = {
     "microsoft-store": "release",
 }
 # every installer format this project publishes or might: one this tool cannot open is refused (exit 2), never passed over
-#: desktop releases published before the release state existed: their installers say "private candidate" whatever the release page
-#: says (r0prime-v0.1.12 was promoted from prerelease to release without a rebuild). `check-release` names them and does not refuse them.
-#: This list is closed: no tag is added to it.
-PRE_STATE_TAGS = frozenset(f"r0prime-v0.1.{n}" for n in range(2, 13))
+#: The releases of this repository that carry desktop installers and were published before the release state existed (listed from the
+#: releases page on 2026-12-23): their installers say "private candidate" whatever the page says (r0prime-v0.1.12 was promoted from
+#: prerelease to release without a rebuild). `check-release` names them and does not refuse them. Closed: no tag is added to it.
+PRE_STATE_TAGS = frozenset({"v0.3.2", "v0.6.1", *(f"r0prime-v0.1.{n}" for n in range(2, 13))})
 INSTALLERS = (".dmg", ".pkg", ".msi", ".msix", ".appx", ".exe", ".deb", ".rpm", ".appimage", ".snap")
+
+
+#: archives that can carry an installer or an app (Tauri updater archives such as .app.tar.gz, .AppImage.tar.gz, .nsis.zip, .msi.zip; a
+#: zipped .app): staged for publication only through the same check, which refuses what it cannot open (exit 2)
+_WRAPPED = re.compile(r"\.(dmg|pkg|msi|msix|appx|exe|deb|rpm|appimage|snap|app|nsis)\.(zip|tar|tar\.gz|tgz|tar\.xz|tar\.zst|7z)$")
+
+
+def is_installer_name(name: str) -> bool:
+    """Whether a file of this name is an installer, or an archive that wraps one, for the publication checks."""
+    leaf = name.lower()
+    return leaf.endswith(INSTALLERS) or bool(_WRAPPED.search(leaf))
 
 
 class Refused(Exception):
@@ -126,6 +139,8 @@ def build_context_problems(state: str, env=None) -> list[str]:
         out.append("it was not started by a push or a manual dispatch (a pull-request build is a private candidate)")
     if not _BUILD_REF.match(env.get("GITHUB_REF", "")):
         out.append("it is not a build of main or a release/* branch")
+    elif state == "release" and not _RELEASE_REF.match(env.get("GITHUB_REF", "")):
+        out.append("a release is built only on a release/* branch (main builds release candidates)")
     return [f"a {LABELS[state].lower()} build is refused here: {p}" for p in out]
 
 
@@ -261,18 +276,36 @@ def release_channel(release: dict) -> str:
     return "github-prerelease" if release.get("prerelease") is True else "github-release"
 
 
+def installer_assets(release: dict) -> list[str]:
+    """The names of the release's assets that are installers (the release API's own list, not what was downloaded)."""
+    return sorted(a["name"] for a in release.get("assets") or [] if isinstance(a, dict) and isinstance(a.get("name"), str)
+                  and a["name"].lower().endswith(INSTALLERS))
+
+
 def check_release(release: dict, items: list[str]) -> list[tuple[int, str]]:
     """`check` for the assets of a published GitHub release (`gh api repos/O/R/releases/tags/TAG`), with the channel the release page
-    itself states. Catches a promotion (prerelease -> release) of files built as release candidates, and a hand upload of a private
-    candidate. Releases in PRE_STATE_TAGS are reported and passed."""
+    itself states. Finds a promotion (prerelease -> release) of files built as release candidates, and a hand upload of a private
+    candidate. A release with no installer (a kernel release) has nothing to check. Every installer the release lists must be among the
+    files given. Releases in PRE_STATE_TAGS are reported and passed."""
     tag = release.get("tag_name")
-    if not isinstance(tag, str) or not tag:
-        return [(2, "the release JSON has no tag_name")]
+    if not isinstance(tag, str) or not tag or not isinstance(release.get("assets", []), list):
+        return [(2, "the release JSON has no tag_name or no asset list")]
     channel = release_channel(release)
     if tag in PRE_STATE_TAGS:
         print(f"{tag}: published before the release state existed; its installers are not checked against channel {channel}")
         return []
-    print(f"{tag}: channel {channel}")
+    listed = installer_assets(release)
+    if not listed:
+        print(f"{tag}: no installer among the release's assets; nothing carries a release state")
+        return []
+    print(f"{tag}: channel {channel}; {len(listed)} installer(s) listed")
+    try:
+        given = {f.name for f in _targets(items)}
+    except Refused as r:
+        return [(r.code, str(r))]
+    missing = [n for n in listed if n not in given]
+    if missing:
+        return [(2, f"{len(missing)} installer(s) on the release were not given to the check: {', '.join(missing)}")]
     return check(channel, items)
 
 
@@ -320,7 +353,7 @@ def main(argv=None) -> int:
         print("RELEASE STATE: REFUSED:", p, file=sys.stderr)
     if probs:
         return max(code for code, _ in probs)
-    if a.cmd == "check-release" and release.get("tag_name") in PRE_STATE_TAGS:
+    if a.cmd == "check-release" and (release.get("tag_name") in PRE_STATE_TAGS or not installer_assets(release)):
         return 0
     print(f"every installer given is a {LABELS[CHANNELS[channel]].lower()}, as channel {channel} requires")
     return 0

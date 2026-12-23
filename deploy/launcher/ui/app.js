@@ -1255,6 +1255,7 @@
     $("about-private-note").textContent = label + ". " + (publicBuild ? PUBLIC_NOTE : PRIVATE_NOTE);
   };
   flavourKnown.then(async () => {
+    if (isMas) return; // the Store build has its own words and reads its record only when About / Legal is opened, as before
     try { showReleaseState(JSON.parse(await readRecord(false))); }
     catch (e) { recordRead = null; /* the page keeps its own words ("Private candidate"); About / Legal reads the record anew */ }
   });

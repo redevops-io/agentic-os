@@ -73,7 +73,8 @@ def test_a_private_candidate_may_be_built_anywhere():
 @pytest.mark.parametrize("state", ["release-candidate", "release"])
 def test_a_release_candidate_or_release_is_built_only_by_a_push_or_dispatch_run_of_main_or_release(state):
     assert RS.build_context_problems(state, CI) == []
-    assert RS.build_context_problems(state, {**CI, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "push"}) == []
+    on_main = RS.build_context_problems(state, {**CI, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "push"})
+    assert on_main == [] if state == "release-candidate" else any("only on a release/* branch" in p for p in on_main)   # main: candidates
     for change, words in ((None, "local build"),
                           ({"GITHUB_EVENT_NAME": "pull_request"}, "pull-request"),
                           ({"GITHUB_EVENT_NAME": "pull_request_target"}, "pull-request"),
@@ -179,7 +180,7 @@ def test_the_default_build_is_a_private_candidate(tmp_path):
     root, notices = make_root(tmp_path), make_notices(tmp_path)
     assert run_generate(root, notices) == 0
     b = _generated(notices)["build"]
-    assert b["release_state"] == "private-candidate" and b["mode"] == "private-candidate"
+    assert "release_state" not in b and b["mode"] == "private-candidate"     # left out: the record is what it was before the field
 
 
 @pytest.mark.parametrize("state", ["release-candidate", "release"])
@@ -401,7 +402,7 @@ def test_an_installer_format_that_is_not_opened_is_refused_not_passed_over(tmp_p
 # ------------------------------------------------------------------------------------------------ the published release page
 def _release(tmp: Path, tag: str, prerelease: bool) -> Path:
     p = tmp / f"release-{tag}-{prerelease}.json"
-    p.write_text(json.dumps({"tag_name": tag, "prerelease": prerelease, "draft": False, "assets": []}))
+    p.write_text(json.dumps({"tag_name": tag, "prerelease": prerelease, "draft": False, "assets": [{"name": "App_amd64.deb"}, {"name": "SHA256SUMS"}]}))
     return p
 
 
@@ -427,7 +428,7 @@ def test_a_prerelease_promoted_without_a_rebuild_fails_the_check(tmp_path):
 
 
 def test_only_the_releases_published_before_the_state_existed_are_passed_over(tmp_path):
-    assert RS.PRE_STATE_TAGS == {f"r0prime-v0.1.{n}" for n in range(2, 13)}   # closed: r0prime-v0.1.13 and later are checked
+    assert RS.PRE_STATE_TAGS == {"v0.3.2", "v0.6.1", *(f"r0prime-v0.1.{n}" for n in range(2, 13))}   # closed: r0prime-v0.1.13 on are checked
     assets = tmp_path / "assets"
     assets.mkdir()
     _deb(assets / "App_amd64.deb", _raw(_record("private-candidate")))
@@ -486,3 +487,55 @@ def test_release_publish_names_what_it_publishes_a_release_candidate():
     body = text.split("\nname: release-publish\n")[1]
     assert "private-candidate" not in body.lower().replace("private candidate goes to no public channel", "")
     assert "Release candidate, for public pre-release testing" in body
+
+
+# ------------------------------------------------------------------------------------------------ review round 2
+def test_a_release_is_built_only_on_a_release_branch_and_main_builds_candidates():
+    main = {**CI, "GITHUB_REF": "refs/heads/main"}
+    assert RS.build_context_problems("release-candidate", main) == []
+    assert any("only on a release/* branch" in p for p in RS.build_context_problems("release", main))
+    assert RS.build_context_problems("release", CI) == []                          # refs/heads/release/0.6.0
+
+
+def test_a_release_without_an_installer_has_nothing_to_check_and_every_listed_installer_must_be_given(tmp_path):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    kernel = tmp_path / "kernel.json"
+    kernel.write_text(json.dumps({"tag_name": "v0.8.6", "prerelease": False, "assets": [{"name": "agentic-os-0.8.6.zip"}]}))
+    assert RS.main(["check-release", "--release-json", str(kernel), str(assets)]) == 0
+    _deb(assets / "App_amd64.deb", _raw(_record("release-candidate")))
+    rel = tmp_path / "rel.json"
+    rel.write_text(json.dumps({"tag_name": "r0prime-v0.1.13", "prerelease": True,
+                               "assets": [{"name": "App_amd64.deb"}, {"name": "App_x64_en-US.msi"}, {"name": "SHA256SUMS"}]}))
+    assert RS.main(["check-release", "--release-json", str(rel), str(assets)]) == 2     # the msi was not downloaded: not passed over
+    rel.write_text(json.dumps({"tag_name": "r0prime-v0.1.13", "prerelease": True, "assets": [{"name": "App_amd64.deb"}]}))
+    assert RS.main(["check-release", "--release-json", str(rel), str(assets)]) == 0
+
+
+@pytest.mark.parametrize("name,wrapped", [("App.app.tar.gz", True), ("App_amd64.AppImage.tar.gz", True), ("App_x64-setup.nsis.zip", True),
+                                          ("App_x64_en-US.msi.zip", True), ("App.dmg", True), ("SHA256SUMS", False),
+                                          ("sbom-linux.cdx.json", False), ("App.app.tar.gz.sig", False), ("release-notes.md", False)])
+def test_an_archive_that_wraps_an_installer_is_staged_only_through_the_check(name, wrapped):
+    assert RS.is_installer_name(name) is wrapped
+
+
+def test_staging_a_wrapped_installer_needs_the_check_too(tmp_path):
+    f = tmp_path / "App.app.tar.gz"
+    with tarfile.open(f, "w:gz") as t:
+        info = tarfile.TarInfo("App.app/Contents/MacOS/app")
+        info.size = 4
+        t.addfile(info, io.BytesIO(b"\xcf\xfa\xed\xfe"))
+    assert _stage(tmp_path, str(f)).returncode == 2                                # no --channel
+    q = _stage(tmp_path, "--channel", "github-prerelease", str(f))
+    assert q.returncode == 2 and "nothing was staged" in q.stdout                  # no record can be read from it: refused, not passed
+
+
+def test_the_release_page_is_checked_after_every_change_to_it():
+    text = (WF / "release-state-check.yml").read_text(encoding="utf-8")
+    on = text.split("\non:\n")[1].split("\npermissions:")[0]
+    assert "types: [published, prereleased, released, edited]" in on and "workflow_dispatch:" in on
+    assert "\npermissions:\n  contents: read\n" in text and "write" not in text.split("\njobs:")[1].split("steps:")[0]
+    assert "packaging/release_state.py check-release --release-json release.json assets" in text
+    assert "${{ github.event.release.tag_name" not in text.split("steps:")[1]      # the tag reaches the shell only through env
+    for verb in ("gh release create", "gh release edit", "gh release upload", "gh release delete"):
+        assert verb not in text

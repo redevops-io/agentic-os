@@ -96,7 +96,8 @@ Signing is not publication, a signature is not a licence, and a notarization tic
   | Release | `release` | qualified production distribution | a GitHub release that is not a prerelease; the snap's stable channel; the Microsoft Store |
 
   No gate moves with the label. A release candidate or a release is a DISTRIBUTION build (the gate above is enforced at build time, as with
-  `REDEVOPS_DISTRIBUTION_BUILD=1`), is built from a clean checkout, and only by a push or dispatch run of `main` or `release/*` in this repository; a local or
+  `REDEVOPS_DISTRIBUTION_BUILD=1`), is built from a clean checkout, and only by a push or dispatch run of `main` or `release/*` in this repository (a
+  release only of `release/*`: `main` builds release candidates); a local or
   pull-request build can only be a private candidate (`packaging/release_state.py`; any other value is refused). Every qualification, signing and publication gate of
   this procedure applies to it unchanged: a label says what a build was made to be, not that it qualified. Before anything is published,
   `python3 -I packaging/release_state.py check --channel <channel> <files>` reads the About record inside every installer and refuses a build whose state is not the
@@ -104,15 +105,21 @@ Signing is not publication, a signature is not a licence, and a notarization tic
   `--channel github-prerelease` on exactly the files it uploads, and `snap-railsapps` with `--channel snap-edge`; every file added to a release by hand (the DMG,
   the Linux packages) is staged with `privacy_scan.py stage --channel <channel>`, which refuses an installer without a channel or with the wrong state ("Publishing
   what was signed" below). Run `check --channel github-release` on every asset before a prerelease is promoted to a release, and `check --channel snap-stable`
-  before `snapcraft release` to stable. After publication and after every promotion, `published-artifacts-acceptance` runs `release_state.py check-release` on
-  the live release page and fails when an installer's state is not the one the page states (prerelease: release candidate; release: release); the desktop
-  releases published before this existed (r0prime-v0.1.2 to r0prime-v0.1.12, all private-candidate builds) are listed in `PRE_STATE_TAGS` and reported, not
-  refused. Promotion does not change the files: a release-candidate build is refused there, and the release is built again as `release` from the same commit and
+  before `snapcraft release` to stable. GitHub cannot refuse an edit of a release page, so a promotion is caught after the fact: `release-state-check.yml`
+  runs `release_state.py check-release` on every `release` event (published, prereleased, released, edited) and fails when an installer on the page does not
+  have the state the page states (prerelease: release candidate; release: release); a failure is reported to the owner, and the page is put back by the
+  owner's decision. GitHub runs it from the release's tagged commit, so for a release whose commit predates it, dispatch it by hand from `main`;
+  `published-artifacts-acceptance` runs the same check. The releases that carry desktop installers and were published before this existed (v0.3.2, v0.6.1,
+  r0prime-v0.1.2 to r0prime-v0.1.12, all private-candidate builds) are listed in `PRE_STATE_TAGS` and reported, not refused. Promotion does not change the files: a release-candidate build is refused there, and the release is built again as `release` from the same commit and
   qualified as that build. A build made as a release that then fails qualification is simply never published.
   Where a public build comes from: a DMG, deb or AppImage that is published is the artifact of a `native-packaging` dispatch on `main` or a `release/*` branch
-  with the `release_state` input set (a local build, including `build-local-macos-candidate.sh`, can only be a private candidate); the Windows installers come
-  from a `windows-prebuild-r0prime` dispatch with the same input; the snap from `snap-railsapps` (edge). No workflow builds a `release` snap yet: stable takes
-  none until one does.
+  with the `release_state` input set (a local build, including `build-local-macos-candidate.sh` and the VM builds of `scripts/release/release_orchestrate.py`,
+  can only be a private candidate, so that path no longer produces anything a public channel takes); the Windows installers come from a
+  `windows-prebuild-r0prime` dispatch with the same input; the snap from `snap-railsapps` (edge). No workflow builds a `release` snap yet: stable takes none
+  until one does. What the tools check on a file staged by hand is its label; that it is the artifact of the named CI run is the operator's step: download
+  it from that run (`gh run download <run-id>`) and compare its sha256 with the run's build report before staging. The label is a plain field of the About
+  record, so a person who edits it or fakes the CI context in a local build defeats the label check; the CI-built paths (`release-publish`, the snap
+  workflow) take their files only from runs they verify themselves.
   Open point (signing, for the owner): `windows-signing-r0prime(-arm64).yml` write `distribution=no` into their scope files, so a release-candidate build signed
   there still carries the "PRIVATE-CANDIDATE signing" line in its `EVIDENCE.txt`, although the build itself was made with the distribution gate enforced. Signing
   in distribution mode (`--distribution`, `distribution=yes`) for a build whose state is not `private-candidate` is the consistent setting; it changes the signing
