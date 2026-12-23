@@ -1,0 +1,48 @@
+{
+ "_comment": "Generator input for packaging/sbom/generate_source_offer.py (section 3 and 4 of SOURCE-OFFER.md): what the installer tools add to an installer, which the SBOM of the sidecar and the launcher does not enumerate. Facts only. Versions follow tauri-cli 2.11.4 (packaging/toolchain.env; the generator refuses when the two differ): its Cargo.lock pins tauri-bundler 2.9.4, whose src/bundle/windows/nsis/mod.rs downloads nsis-3.11 (SHA1 EF7FF767...) and nsis_tauri_utils v0.5.3, and whose WiX step downloads wix3141rtm/wix314-binaries.zip. Observed in the 0.1.12 x64 installers of 2026-12-23: the .exe is LZMA-compressed (7-Zip: Method = LZMA:23) and carries System.dll, nsDialogs.dll, StartMenu.dll and nsis_tauri_utils.dll in $PLUGINSDIR; the .msi carries Binary.WixUIWixca and the WixUI_* bitmaps and icons in its Binary table. Every source URL below was fetched on 2026-12-23 (HTTP 200/206).",
+ "tauri_cli": "2.11.4",
+ "platforms": {
+  "windows": {
+   "components": [
+    {
+     "name": "NSIS (installer stub, LZMA decompressor, plug-ins System, nsDialogs, StartMenu)",
+     "version": "3.11",
+     "declared": "zlib/libpng; bzip2 (bzip2 module); CPL-1.0 (LZMA module)",
+     "in": "the .exe (NSIS) installer",
+     "source": "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11-src.tar.bz2 (also https://github.com/kichik/nsis tag v311)",
+     "evidence": "tauri-bundler 2.9.4 nsis-3.11; installer compression LZMA"
+    },
+    {
+     "name": "nsis_tauri_utils (NSIS plug-in)",
+     "version": "0.5.3",
+     "declared": "MIT OR Apache-2.0",
+     "in": "the .exe (NSIS) installer",
+     "source": "https://github.com/tauri-apps/nsis-tauri-utils/archive/refs/tags/nsis_tauri_utils-v0.5.3.tar.gz",
+     "evidence": "tauri-bundler 2.9.4 nsis_tauri_utils-v0.5.3"
+    },
+    {
+     "name": "WiX Toolset v3 UI extension (WixUIWixca custom action, dialog bitmaps and icons)",
+     "version": "3.14.1",
+     "declared": "MS-RL",
+     "in": "the .msi installer",
+     "source": "https://github.com/wixtoolset/wix3/archive/refs/tags/wix3141rtm.tar.gz",
+     "evidence": "tauri-bundler 2.9.4 wix3141rtm; Binary.WixUIWixca in the .msi"
+    }
+   ],
+   "not_listed": [
+    "Microsoft Edge WebView2 Runtime standalone installer (embedded in the .exe and the .msi): Microsoft software distributed as a binary; no source is published by this project."
+   ]
+  },
+  "linux": {
+   "components": [],
+   "not_listed": [
+    "Operating-system libraries that the AppImage bundler copies from the build machine into the AppImage (WebKitGTK, GTK, GLib, GStreamer and their dependencies, from the build machine's Ubuntu packages) are not in the SBOM and are not listed in this file. The .deb does not contain them.",
+    "The Ubuntu packages that the Snap package stages (snap/snapcraft.yaml, stage-packages, with their dependencies) are not in the SBOM and are not listed in this file."
+   ]
+  },
+  "macos": {
+   "components": [],
+   "not_listed": []
+  }
+ }
+}

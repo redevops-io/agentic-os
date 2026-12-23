@@ -168,7 +168,7 @@ def test_components_json_every_text_exists_and_matches_its_manifest():
 def _generated(tmp_path):
     gdir = tmp_path / "gen"
     gdir.mkdir()
-    for n in ("THIRD_PARTY_NOTICES.txt", "NOTICES_MISSING.md", "NOTICES_MISSING.json"):
+    for n in ("THIRD_PARTY_NOTICES.txt", "NOTICES_MISSING.md", "NOTICES_MISSING.json", "SOURCE-OFFER.md"):
         (gdir / n).write_text(n)
     return gdir
 
@@ -182,7 +182,7 @@ def test_stage_fails_without_generated_notices_and_succeeds_with_them(tmp_path):
     assert stage.stage(_generated(tmp_path), dest) == []
     names = {p.name for p in dest.iterdir()}
     assert {"LICENSE", "LICENSE-COMMONS-CLAUSE", "LICENSE.md", "LICENSING.md", "THIRD_PARTY_NOTICES.txt",
-            "NOTICES_MISSING.md", "LICENSES-MANIFEST.json"} <= names
+            "NOTICES_MISSING.md", "SOURCE-OFFER.md", "LICENSES-MANIFEST.json"} <= names
     assert "stale.txt" not in names                  # the folder is generated: no stale file survives
     man = json.loads((dest / "LICENSES-MANIFEST.json").read_text())["files"]
     assert set(man) == names - {"LICENSES-MANIFEST.json"}

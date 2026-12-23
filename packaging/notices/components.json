@@ -486,6 +486,21 @@
    ],
    "note": "Texts of the DuckDB source tree at tag v1.5.5 (commit d8cdaa33): the root LICENSE and every third_party/*/LICENSE (and tdigest NOTICES).",
    "unverified": "Which of these third-party libraries are linked into the shipped _duckdb extension was NOT established; the whole tree's licence files are shown so that none is missing."
+  },
+  {
+   "id": "windows-installer-tools",
+   "platforms": [
+    "windows"
+   ],
+   "title": "NSIS 3.11 and WiX Toolset 3.14.1 parts inside the Windows installers (.exe: NSIS stub, LZMA decompressor and plug-ins; .msi: WiX UI custom action, bitmaps and icons)",
+   "declared": "NSIS: zlib/libpng, bzip2 (bzip2 module), CPL-1.0 (LZMA module); WiX Toolset v3: MS-RL",
+   "decision": "D-LIC-9",
+   "texts": [
+    "NSIS-trunk-COPYING.txt",
+    "WiX3-LICENSE.txt"
+   ],
+   "note": "These files are added by the installer tools (tauri-bundler 2.9.4 of tauri-cli 2.11.4) and are not in the SBOM of the sidecar and the launcher. Where their source is: SOURCE-OFFER.md, section 3.",
+   "unverified": "The NSIS text is the NSIS trunk COPYING of 2026-11-04, not read from the 3.11 release; the NSIS and WiX versions are those tauri-bundler 2.9.4 downloads, not read from the installers."
   }
  ]
 }

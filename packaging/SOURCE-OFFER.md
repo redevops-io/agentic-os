@@ -1,23 +1,33 @@
-# Source references for Agentic Apps (template)
+<!-- TEMPLATE-ONLY:BEGIN
+Template of the SOURCE-OFFER.md that every build ships in its Licenses folder (next to LICENSE, LICENSING.md and
+THIRD_PARTY_NOTICES.txt). Everything between TEMPLATE-ONLY:BEGIN and TEMPLATE-ONLY:END is removed from the generated file.
 
-STATUS: DRAFT TEMPLATE. This file records WHERE the corresponding source of every shipped component
-can be obtained, per build. It states no legal conclusion: what a source offer must contain, for how
-long it must stay available, and what the Commons Clause means for it are open owner/counsel
-questions (see `packaging/DECISIONS-REQUIRED.md`, section `## pins`).
+How the file is produced: packaging/notices/build-licenses.sh runs
+  python3 -I packaging/sbom/generate_source_offer.py --sbom <SBOM of the built sidecar> --platform <macos|windows|linux>
+      --out packaging/notices/out/SOURCE-OFFER.md [--build-manifest packaging/dist/build-manifest.json]
+and packaging/notices/stage_licenses.py stages the result with the other licence files (LICENSES-MANIFEST.json lists it).
 
-How this file is produced: `python -I packaging/sbom/generate_source_offer.py --sbom packaging/dist/sbom/sbom.cdx.json
---out packaging/dist/SOURCE-OFFER.md` fills the markers below from the SBOM of the built artifacts, from
-`packaging/git-pins.json` (first-party tags/commits) and from `packaging/source-offer/third-party-sources.json`
-(upstream sdist / crate / tarball URLs and hashes; refresh with `packaging/tools/collect_source_refs.py`).
-Nothing is added by hand to the generated tables.
+Inputs: the SBOM of the built artifact, packaging/git-pins.json (first-party tags/commits), packaging/ui-bundle-source.json,
+packaging/source-offer/third-party-sources.json (upstream sdist / crate / tarball URLs and hashes; refresh with
+packaging/tools/collect_source_refs.py) and packaging/source-offer/installer-components.json (files the installer tools
+add: NSIS and WiX on Windows; what the Linux bundlers add and this file does not list).
 
-## Product and licence wording
+Wording rule: the APPROVED markers are replaced by the exact bytes of the owner-approved texts in docs/legal/approved/, and only
+when their sha256 matches the slot_texts entry of packaging/distribution-gate.json; the generator refuses otherwise. No other
+legal wording is written here: everything else is a generated fact (names, versions, places, hashes). The generator also refuses
+to write a file that still contains a bracketed placeholder or an unfilled marker.
+TEMPLATE-ONLY:END -->
+# Source code of <!-- GENERATED:product -->
 
-Agentic Apps is distributed under a source-available licence: the family licence, AGPL-3.0-or-later with
-the Commons Clause (see the LICENSE files shipped with the product). Third-party components carry their
-own DECLARED licences, listed below; the declarations come from package metadata and are not verified.
+## Source offer
 
-[OWNER/COUNSEL: the wording of the written offer itself (scope, duration, medium, contact) goes here.]
+<!-- APPROVED:LEGAL.SOURCE_OFFER -->
+
+<!-- GENERATED:approved-text-facts -->
+
+## Licence
+
+<!-- APPROVED:LEGAL.LICENCE_STATEMENT -->
 
 ## Build identity
 
@@ -29,23 +39,22 @@ own DECLARED licences, listed below; the declarations come from package metadata
 
 ## 2. Third-party components shipped inside the sidecar and the launcher
 
+The declared licences below come from package metadata; they are listed, not verified.
+
 <!-- GENERATED:third-party -->
 
-## 3. Shipped components for which no corresponding source can be named
+## 3. Parts added by the installer tools
+
+<!-- GENERATED:installer -->
+
+## 4. Shipped components for which no corresponding source is named in this file
 
 <!-- GENERATED:no-source -->
 
-## 4. Rebuilding from the pinned inputs
+## 5. Rebuilding from the pinned inputs
 
-1. `git clone <repository above> && git checkout <commit above>`
-2. Toolchain: the versions in `packaging/toolchain.env` (CPython 3.12.10, PyInstaller 6.22.3, Rust 1.98.1, tauri-cli 2.11.4, uv).
-3. `./packaging/build-wheelhouse.sh && ./packaging/build-sidecar.sh && ./packaging/stage-sidecar.sh && ./packaging/build-launcher.sh`
-   (Python wheels are installed with `--require-hashes`, the launcher with `cargo --locked`).
+1. `git clone https://github.com/redevops-io/agentic-os && git checkout <agentic-os commit in section 1>`
+2. Toolchain: the versions in `packaging/toolchain.env` of that commit (CPython, PyInstaller, Rust, tauri-cli, uv).
+3. `./packaging/build-all.sh` (Python wheels are installed with `--require-hashes`, the launcher is built with `cargo --locked`).
 4. `./packaging/build-sbom.sh` regenerates and verifies the component list; `./packaging/verify-reproducible.sh`
    reports which outputs are byte-identical across two clean builds.
-
-## 5. What this file does not say
-
-- It does not say the licences are cleared or compatible; they are declared values.
-- It does not cover components that cannot be enumerated from the shipped binaries (see the SBOM `redevops:limitation:*` entries).
-- It does not establish that the referenced repositories stay public or that a reference remains reachable.

@@ -58,5 +58,5 @@ def test_the_source_offer_row_names_the_commit_and_states_publication(tmp_path):
     assert r.returncode == 0, r.stderr
     row = next(l for l in out.read_text(encoding="utf-8").splitlines() if l.startswith("| Projects UI bundle"))
     assert REC["source_commit"] in row and REC["package_lock_git_blob"][:8] in row
-    assert "published" in row and "NOT PUBLISHED" not in row and "D-LIC-12" in row
+    assert f"git checkout {REC['source_commit']}" in row and "NOT PUBLISHED" not in row and "OPEN" not in row
     assert "NOT RECORDED" not in row

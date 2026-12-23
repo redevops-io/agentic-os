@@ -1,17 +1,28 @@
 #!/usr/bin/env python3
-"""Render packaging/SOURCE-OFFER.md for one build from its SBOM + the pinned source references.
+"""Render the SOURCE-OFFER.md of one build from its SBOM, the pinned source references and the owner-approved texts.
 
-  generate_source_offer.py --sbom packaging/dist/sbom/sbom.cdx.json --out packaging/dist/SOURCE-OFFER.md \
-      [--template packaging/SOURCE-OFFER.md] [--git-pins packaging/git-pins.json] \
-      [--sources packaging/source-offer/third-party-sources.json] [--build-manifest packaging/dist/build-manifest.json]
+  generate_source_offer.py --sbom packaging/dist/sbom-pass1/sbom.cdx.json --out packaging/notices/out/SOURCE-OFFER.md \
+      [--platform macos|windows|linux] [--template packaging/SOURCE-OFFER.md] [--git-pins packaging/git-pins.json] \
+      [--sources packaging/source-offer/third-party-sources.json] \
+      [--installer-components packaging/source-offer/installer-components.json] \
+      [--gate packaging/distribution-gate.json] [--build-manifest packaging/dist/build-manifest.json]
 
-Exit 1 when a shipped component has no source reference entry (so the offer cannot silently shrink).
-Writes facts only; it never says a licence is cleared.
+packaging/notices/build-licenses.sh runs it for every build and stage_licenses.py ships the file in the Licenses folder.
+
+Wording: the only legal wording in the file is the owner-approved text of each `<!-- APPROVED:<slot> -->` marker, copied byte for
+byte from docs/legal/approved/ and only when its sha256 equals the slot_texts entry of a DECIDED decision in the distribution
+gate. Everything else is generated fact. It never says a licence is cleared.
+
+Exit codes: 0 written; 1 a shipped component has no source reference (so the offer cannot silently shrink), or the Projects UI
+bundle's source commit is not recorded as published; 3 an approved text is missing or does not match the gate, or the output
+would still hold a bracketed placeholder or an unfilled marker (nothing is written in that case).
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -19,7 +30,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 from first_party import first_party_names  # noqa: E402  (packaging/tools/first_party.py: git-pins.json + agentic-os)
 
 FIRST_PARTY = set(first_party_names())
-HERE = Path(__file__).resolve().parent.parent
+HERE = Path(__file__).resolve().parent.parent          # packaging/
+ROOT = HERE.parent
+AGENTIC_OS = "https://github.com/redevops-io/agentic-os"
+TEMPLATE_ONLY = re.compile(r"<!-- TEMPLATE-ONLY:BEGIN.*?TEMPLATE-ONLY:END -->\n?", re.S)
+APPROVED = re.compile(r"<!-- APPROVED:([A-Z0-9_.]+) -->")
+NAMED_REPO = re.compile(r"https://github\.com/redevops-io/([A-Za-z0-9_.-]+) \(tag (v[0-9A-Za-z.+-]+)\)")
+# SPDX ids / words of the licence families whose binary distribution carries a source or source-location obligation
+COPYLEFT = re.compile(r"AGPL|LGPL|GPL|MPL|EPL|CPL|CDDL|MS-RL|EUPL|OSL|Commons[- ]Clause|General Public License|Mozilla Public", re.I)
+
+
+class Refused(Exception):
+    pass
 
 
 def props(c: dict) -> dict[str, str]:
@@ -36,37 +58,85 @@ def lic(c: dict) -> str:
 
 
 def md_row(cells: list[str]) -> str:
-    return "| " + " | ".join(x.replace("|", "\\|").replace("\n", " ") for x in cells) + " |"
+    return "| " + " | ".join(str(x).replace("|", "\\|").replace("\n", " ") for x in cells) + " |"
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--sbom", required=True)
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--template", default=str(HERE / "SOURCE-OFFER.md"))
-    ap.add_argument("--git-pins", default=str(HERE / "git-pins.json"))
-    ap.add_argument("--sources", default=str(HERE / "source-offer" / "third-party-sources.json"))
-    ap.add_argument("--build-manifest")
-    a = ap.parse_args()
-    bom = json.loads(Path(a.sbom).read_text(encoding="utf-8"))
+def approved_text(slot: str, gate: dict, root: Path) -> str:
+    """The exact bytes of the approved text of `slot`, refused unless a DECIDED gate entry names it with a matching sha256."""
+    for d in gate.get("decisions", []):
+        ent = (d.get("slot_texts") or {}).get(slot)
+        if not ent:
+            continue
+        if d.get("status") != "DECIDED":
+            raise Refused(f"{slot}: the gate entry {d.get('id')} that carries its text is not DECIDED")
+        p = root / ent["file"]
+        if not p.is_file():
+            raise Refused(f"{slot}: approved text {ent['file']} is missing")
+        raw = p.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != ent["sha256"]:
+            raise Refused(f"{slot}: {ent['file']} does not match the sha256 in the distribution gate ({d.get('id')})")
+        return raw.decode("utf-8").rstrip("\n")
+    raise Refused(f"{slot}: no DECIDED gate entry carries an approved text for this slot")
+
+
+def approved_text_facts(offer: str, comps: list[dict], pins: dict) -> list[str]:
+    """Facts that set the tags named in the approved text beside the first-party packages this build contains."""
+    shipped = {}
+    for c in comps:
+        key = props(c).get("redevops:key", "")
+        if key.startswith("pypi:") and key.split(":", 1)[1] in FIRST_PARTY:
+            shipped[key.split(":", 1)[1]] = c.get("version", "")
+    by_repo = {p["url"].rstrip("/").removesuffix(".git").rsplit("/", 1)[-1]: p for p in pins.values()}
+    named = {repo: tag for repo, tag in NAMED_REPO.findall(offer)}
+    out = []
+    for repo, tag in sorted(named.items()):
+        pin = by_repo.get(repo)
+        name = pin["name"] if pin else repo
+        if name not in shipped:
+            out.append(f"- The text above names {repo} (tag {tag}). This build does not contain {name}.")
+        elif pin and pin["tag"] != tag:
+            out.append(f"- The text above names {repo} (tag {tag}). This build contains {name} {shipped[name]}, built from tag "
+                       f"{pin['tag']} (commit `{pin['commit']}`); its source is at that tag (section 1).")
+    for name in sorted(shipped):
+        pin = pins.get(name)
+        if name == "agentic-os" or not pin:
+            continue
+        repo = pin["url"].rstrip("/").removesuffix(".git").rsplit("/", 1)[-1]
+        if repo not in named:
+            out.append(f"- This build also contains {name} {shipped[name]} from {pin['url'].removesuffix('.git')}, built from tag "
+                       f"{pin['tag']} (commit `{pin['commit']}`); see section 1.")
+    if out:
+        out.insert(0, "Versions in this build:")
+        out.insert(1, "")
+    return out
+
+
+def render(a, bom: dict, root: Path, here: Path) -> tuple[str, list[str], int]:
     pins = {p["name"]: p for p in json.loads(Path(a.git_pins).read_text(encoding="utf-8"))["dependencies"]}
     srcs = json.loads(Path(a.sources).read_text(encoding="utf-8"))["components"]
+    inst = json.loads(Path(a.installer_components).read_text(encoding="utf-8"))
+    gate = json.loads(Path(a.gate).read_text(encoding="utf-8"))
     manifest = json.loads(Path(a.build_manifest).read_text(encoding="utf-8")) if a.build_manifest and Path(a.build_manifest).exists() else {}
+    identity = json.loads((here / "identity.json").read_text(encoding="utf-8")) if (here / "identity.json").exists() else {}
     comps = bom["components"]
     missing: list[str] = []
+    problems: list[str] = []
 
     # --- build identity ---------------------------------------------------------------------
     meta_props = {p["name"]: p["value"] for p in bom["metadata"].get("component", {}).get("properties", [])}
     src = manifest.get("source", {})
-    ident = [f"- SBOM serial: `{bom['serialNumber']}` ({len(comps)} components, CycloneDX {bom['specVersion']})",
-             f"- agentic-os source commit: `{meta_props.get('redevops:source-commit', 'unknown')}` (tree `{meta_props.get('redevops:source-tree', 'unknown')}`)"]
-    ident_rel = manifest.get("identity") or {}
-    if manifest.get("release_line"):
-        ident.append(f"- product: {ident_rel.get('product_name', '?')} {ident_rel.get('version', '?')}, release line `{manifest['release_line']}`, "
-                     f"bundle identifier `{ident_rel.get('bundle_identifier', '?')}` (not the frozen v0.3.2 identity; see docs/R0_PRIME_IDENTITY.md)")
+    line = identity.get("r0prime") or {}
+    product = f"{line.get('product_name', 'Agentic Apps')} {line.get('version', '')}".strip()
+    commit = meta_props.get("redevops:source-commit", "unknown")
+    ident = [f"- product: {product}" + (f", release line `{identity['release_line']}`" if identity.get("release_line") else "")
+             + (f", bundle identifier `{line['bundle_identifier']}`" if line.get("bundle_identifier") else "")]
+    if a.platform:
+        ident.append(f"- platform: {a.platform}")
+    ident += [f"- agentic-os source commit: `{commit}` (tree `{meta_props.get('redevops:source-tree', 'unknown')}`)",
+              f"- component list: CycloneDX SBOM sha256 `{hashlib.sha256(Path(a.sbom).read_bytes()).hexdigest()}` "
+              f"({len(comps)} components); THIRD_PARTY_NOTICES.txt in this folder is generated from the same SBOM"]
     if src.get("dirty_files"):
         ident.append(f"- WARNING: the build tree had {src['dirty_files']} uncommitted/untracked files: the commit above does not fully describe the build")
-    ident.append(f"- archive analysed: {meta_props.get('redevops:archive-source', '?')} sha256 `{meta_props.get('redevops:archive-sha256', '')}`")
     tc = manifest.get("toolchain", {})
     for k in ("rustc", "cargo", "tauri_cli", "uv"):
         if tc.get(k):
@@ -87,41 +157,34 @@ def main() -> int:
             continue
         n = key.split(":", 1)[1]
         if n == "agentic-os":
-            commit = p.get("redevops:git-commit", meta_props.get("redevops:source-commit", "unknown"))
-            fp.append(md_row([f"agentic-os {c.get('version')} (control plane, sidecar entry script, Tauri launcher, packaging)", lic(c),
-                              "https://github.com/redevops-io/agentic-os", "(none: R0-prime commit)", "-", f"`{commit}`",
-                              f"`git clone https://github.com/redevops-io/agentic-os && git checkout {commit}`; PUBLICATION OF THIS COMMIT IS AN OPEN OWNER ACTION (decision pins-SO-1)"]))
+            fc = p.get("redevops:git-commit", commit)
+            fp.append(md_row([f"agentic-os {c.get('version')} (control plane, sidecar entry script, Tauri launcher, agent helper, packaging)",
+                              lic(c), AGENTIC_OS, "-", "-", f"`{fc}`", f"`git clone {AGENTIC_OS} && git checkout {fc}`"]))
         else:
             pin = pins.get(n, {})
-            fp.append(md_row([f"{n} {c.get('version')}", lic(c), pin.get("url", "?"), pin.get("tag", "?"), f"`{pin.get('tag_object', '?')}`", f"`{pin.get('commit', '?')}`",
-                              f"`git clone {pin.get('url', '?')} && git checkout {pin.get('commit', '?')}`"]))
+            url = pin.get("url", "?")
+            fp.append(md_row([f"{n} {c.get('version')}", lic(c), url.removesuffix(".git"), pin.get("tag", "?"), f"`{pin.get('tag_object', '?')}`",
+                              f"`{pin.get('commit', '?')}`", f"`git clone {url} && git checkout {pin.get('commit', '?')}`"]))
     if any(props(c).get("redevops:key") == "ui-bundle" for c in comps):
-        ui_rec_path = HERE / "ui-bundle-source.json"
-        if ui_rec_path.exists():
-            u = json.loads(ui_rec_path.read_text(encoding="utf-8"))
-            published = "published" if u.get("source_commit_published") else "NOT PUBLISHED"
-            obtain = (
-                f"{published}: `git clone {u['repository']} && git checkout {u['source_commit']}`; "
-                f"npm lock git blob `{u['package_lock_git_blob'][:8]}`; rebuild: `{'` then `'.join(u['build']['commands'])}` "
-                f"(record packaging/ui-bundle-source.json; decision D-LIC-12 stays OPEN: which AGPL section 6 option to use)"
-                if u.get("source_commit_published") else
-                f"{published}: this commit exists only in a local clone, the public repository holds the base `{u['base_commit'][:8]}` only; "
-                f"npm lock git blob `{u['package_lock_git_blob'][:8]}`; rebuild: `{'` then `'.join(u['build']['commands'])}` "
-                f"(record packaging/ui-bundle-source.json; decisions pins-10, pins-04 and D-LIC-12 stay OPEN)"
-            )
-            fp.append(md_row(["Projects UI bundle (agentic_os/projects_ui, minified JavaScript + CSS)", "see agentic-os", u["repository"],
-                              "(none: local, unpublished commit)" if not u.get("source_commit_published") else "see record", "-", f"`{u['source_commit']}`",
-                              obtain]))
+        ui_rec_path = here / "ui-bundle-source.json"
+        u = json.loads(ui_rec_path.read_text(encoding="utf-8")) if ui_rec_path.exists() else {}
+        if not u.get("source_commit_published"):
+            problems.append("the Projects UI bundle's source commit is not recorded as published (packaging/ui-bundle-source.json)")
         else:
-            fp.append(md_row(["Projects UI bundle (agentic_os/projects_ui, minified JavaScript + CSS)", "see agentic-os", "https://github.com/redevops-io/redevops-projects",
-                              "NOT RECORDED", "-", "NOT RECORDED", "the bundle is vendored into agentic_os; the redevops-projects tag/commit and npm lock that produced it are not recorded in this repository (decision pins-10)"]))
+            obtain = (f"`git clone {u['repository']} && git checkout {u['source_commit']}`; npm lock git blob `{u['package_lock_git_blob'][:8]}`; "
+                      f"rebuild: `{'` then `'.join(u['build']['commands'])}` (node {u['build'].get('node', '?')}, npm {u['build'].get('npm', '?')})")
+            fp.append(md_row(["Projects UI bundle (agentic_os/projects_ui, minified JavaScript + CSS)", "see agentic-os", u["repository"],
+                              "-", "-", f"`{u['source_commit']}`", obtain]))
     if any(props(c).get("redevops:key") == "licenses-folder" for c in comps):
-        fp.append(md_row(["Licenses folder (product licence files, THIRD_PARTY_NOTICES.txt)", "n/a (licence and notice texts)", "https://github.com/redevops-io/agentic-os", "-", "-", "same commit as agentic-os",
-                          "generated by packaging/notices from the SBOM; texts are in the repository and `packaging/notices/texts`"]))
-    launcher = next((c for c in comps if props(c).get("redevops:key") == "launcher"), None)
-    if launcher:
-        fp.append("")
-        fp.append(f"The launcher (`redevops-launcher`, declared licence per its Cargo.toml: {lic(launcher)}) lives in the agentic-os repository under `deploy/launcher/`.")
+        fp.append(md_row(["Licenses folder (product licence files, THIRD_PARTY_NOTICES.txt, this file)", "n/a (licence and notice texts)", AGENTIC_OS,
+                          "-", "-", "same commit as agentic-os", "generated by packaging/notices from the SBOM; texts are in the repository and `packaging/notices/texts`"]))
+    tail = []
+    for key, where in (("launcher", "`deploy/launcher/`"), ("helper", "`deploy/mcp-helper/`")):
+        comp = next((c for c in comps if props(c).get("redevops:key") == key), None)
+        if comp:
+            tail.append(f"- {comp['name']} {comp.get('version', '')}: in the agentic-os repository under {where}, same commit.")
+    if tail:
+        fp += ["", "Built from the agentic-os commit above:", ""] + tail
 
     # --- third party --------------------------------------------------------------------------
     groups: dict[str, list[list[str]]] = {"Python (PyPI) distributions": [], "JavaScript (UI bundle)": [], "Native libraries and runtimes": [], "Rust crates (launcher)": [],
@@ -137,12 +200,17 @@ def main() -> int:
         if key in ("ui-bundle", "licenses-folder") or key.startswith("asset:"):
             continue
         ent = srcs.get(key) or srcs.get(c.get("purl", ""))
+        if ent is None and key.startswith(("cargo:", "embedded:")) and c.get("version"):
+            # a crate's source is the crates.io package of that exact version; the checksum is the one Cargo.lock (or the
+            # wheel's embedded SBOM) records, carried on the SBOM component
+            h = next((x["content"] for x in c.get("hashes", []) if x.get("alg") == "SHA-256"), "")
+            ent = {"source": {"type": "crate", "url": f"https://crates.io/api/v1/crates/{c['name']}/{c['version']}/download", "sha256": h,
+                              "note": "" if h else "no checksum recorded in the SBOM"}}
         if ent is None:
             missing.append(key or c["name"])
             continue
-        sh = "shipped in: " + p.get("redevops:shipped_in", "?")
         if "unresolved" in ent or ent.get("source", {}).get("type") in ("none", None):
-            nosrc.append(f"- {c['name']} {c.get('version', '(version unknown)')} ({lic(c)}): " + (ent.get("unresolved") or ent["source"].get("note", "")))
+            nosrc.append(f"- {c['name']} {c.get('version') or '(version unknown)'} ({lic(c)}): " + (ent.get("unresolved") or ent["source"].get("note", "")))
             continue
         s = ent["source"]
         ref = s.get("url") or s.get("project_url", "")
@@ -166,18 +234,73 @@ def main() -> int:
         tp += [f"### {g} ({len(rows)})", "", md_row(["component", "version", "declared licence", "source", "sha256 / integrity"]), "|---|---|---|---|---|"]
         tp += [md_row(r) for r in rows]
         tp.append("")
-    ns = nosrc or ["(none)"]
-    for c in comps:  # Microsoft DLLs etc. flagged in the SBOM itself
-        pass
-    text = Path(a.template).read_text(encoding="utf-8")
-    for marker, body in (("build-inputs", ident), ("first-party", fp), ("third-party", tp), ("no-source", ns)):
+
+    # --- parts the installer tools add (per platform) ------------------------------------------
+    plat = inst.get("platforms", {}).get(a.platform or "", {})
+    want_tauri = inst.get("tauri_cli")
+    toolchain = (here / "toolchain.env").read_text(encoding="utf-8") if (here / "toolchain.env").exists() else ""
+    m = re.search(r"^TAURI_CLI_VERSION=(\S+)", toolchain, re.M)
+    if plat.get("components") and m and want_tauri and m.group(1) != want_tauri:
+        problems.append(f"packaging/source-offer/installer-components.json describes tauri-cli {want_tauri}, packaging/toolchain.env pins {m.group(1)}")
+    ins: list[str] = []
+    if plat.get("components"):
+        ins += [md_row(["component", "version", "declared licence", "in", "source", "evidence"]), "|---|---|---|---|---|---|"]
+        ins += [md_row([x["name"], x["version"], x["declared"], x["in"], x["source"], x["evidence"]]) for x in plat["components"]]
+    for x in plat.get("not_listed", []):
+        nosrc.append(f"- {x}")
+    if not ins:
+        ins = ["(none)"]
+
+    text = TEMPLATE_ONLY.sub("", Path(a.template).read_text(encoding="utf-8"))
+    for slot in sorted(set(APPROVED.findall(text))):
+        text = text.replace(f"<!-- APPROVED:{slot} -->", approved_text(slot, gate, root))
+    offer = approved_text("LEGAL.SOURCE_OFFER", gate, root)
+    for marker, body in (("product", [product]), ("approved-text-facts", approved_text_facts(offer, comps, pins)), ("build-inputs", ident),
+                         ("first-party", fp), ("third-party", tp), ("installer", ins), ("no-source", nosrc or ["(none)"])):
         text = text.replace(f"<!-- GENERATED:{marker} -->", "\n".join(body))
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    left = re.findall(r"<!-- (?:GENERATED|APPROVED|TEMPLATE-ONLY)[^>]*-->|\[(?:OWNER|COUNSEL)[^\]]*\]", text)
+    if left:
+        raise Refused("the rendered file still holds " + ", ".join(sorted(set(left))))
+    stats = sum(len(r) for r in groups.values())
+    return text, missing + [f"PROBLEM: {p}" for p in problems], stats
+
+
+def copyleft_components(bom: dict) -> list[dict]:
+    """The SBOM components whose declared licence belongs to a family with a source or source-location obligation (any
+    alternative of an OR-expression counts): tests/test_source_offer_shipped.py checks that SOURCE-OFFER.md lists each one."""
+    return [c for c in bom["components"] if c.get("scope") != "excluded" and COPYLEFT.search(lic(c))]
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--sbom", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--platform", choices=("macos", "windows", "linux"))
+    ap.add_argument("--template", default=str(HERE / "SOURCE-OFFER.md"))
+    ap.add_argument("--git-pins", default=str(HERE / "git-pins.json"))
+    ap.add_argument("--sources", default=str(HERE / "source-offer" / "third-party-sources.json"))
+    ap.add_argument("--installer-components", default=str(HERE / "source-offer" / "installer-components.json"))
+    ap.add_argument("--gate", default=str(HERE / "distribution-gate.json"))
+    ap.add_argument("--build-manifest")
+    a = ap.parse_args(argv)
+    bom = json.loads(Path(a.sbom).read_text(encoding="utf-8"))
+    try:
+        text, missing, nrefs = render(a, bom, ROOT, HERE)
+    except Refused as e:
+        print(f"REFUSED: {e}; no SOURCE-OFFER.md written", file=sys.stderr)
+        return 3
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(a.out).write_text(text, encoding="utf-8")
-    print(f"wrote {a.out}: {sum(len(r) for r in groups.values())} third-party source references, {len(nosrc)} without a nameable source")
+    Path(a.out).write_text(text, encoding="utf-8", newline="\n")
+    print(f"wrote {a.out}: {nrefs} third-party source references")
     if missing:
-        print("NO source-reference entry for: " + ", ".join(sorted(set(missing))[:20]) + (" ..." if len(set(missing)) > 20 else ""))
-        print("run packaging/tools/collect_source_refs.py to refresh packaging/source-offer/third-party-sources.json")
+        probs = [m for m in missing if m.startswith("PROBLEM: ")]
+        keys = sorted({m for m in missing if not m.startswith("PROBLEM: ")})
+        for p in probs:
+            print(p)
+        if keys:
+            print("NO source-reference entry for: " + ", ".join(keys[:20]) + (" ..." if len(keys) > 20 else ""))
+            print("run packaging/tools/collect_source_refs.py to refresh packaging/source-offer/third-party-sources.json")
         return 1
     return 0
 

@@ -2,7 +2,8 @@
 """Stage the Licenses folder that every artifact carries.
 
 Reads the four product licence files from the repository root and the generated third-party files
-(THIRD_PARTY_NOTICES.txt, NOTICES_MISSING.md/.json from generate_notices.py, about.json from generate_about.py) and writes them, plus a
+(THIRD_PARTY_NOTICES.txt, NOTICES_MISSING.md/.json from generate_notices.py, SOURCE-OFFER.md from
+packaging/sbom/generate_source_offer.py, about.json from generate_about.py) and writes them, plus a
 sha256 manifest, into --dest (default: deploy/launcher/src-tauri/licenses, which tauri.conf.json bundles as
 Licenses/). Fails if anything is missing: an artifact without its licence files must not build.
 Standard library only.
@@ -18,19 +19,25 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PRODUCT_FILES = ("LICENSE", "LICENSE-COMMONS-CLAUSE", "LICENSE.md", "LICENSING.md")
-GENERATED_FILES = ("THIRD_PARTY_NOTICES.txt", "NOTICES_MISSING.md", "NOTICES_MISSING.json", "about.json")   # about.json: generate_about.py (copied when present)
+GENERATED_FILES = ("THIRD_PARTY_NOTICES.txt", "NOTICES_MISSING.md", "NOTICES_MISSING.json", "SOURCE-OFFER.md",
+                   "about.json")   # about.json: generate_about.py (copied when present)
+SOURCE_OFFER = "SOURCE-OFFER.md"
 MANIFEST = "LICENSES-MANIFEST.json"
-REQUIRED = PRODUCT_FILES + ("THIRD_PARTY_NOTICES.txt", "NOTICES_MISSING.md")
+REQUIRED = PRODUCT_FILES + ("THIRD_PARTY_NOTICES.txt", "NOTICES_MISSING.md", SOURCE_OFFER)
 
 
-def stage(notices_dir: Path, dest: Path, root: Path = ROOT) -> list[str]:
+def stage(notices_dir: Path, dest: Path, root: Path = ROOT, require_source_offer: bool = True) -> list[str]:
+    """`require_source_offer` is False only for the lock-derived dry run of build-licenses.sh (--interim-lock), which is not a build."""
     errors = []
     for name in PRODUCT_FILES:
         if not (root / name).is_file():
             errors.append(f"missing product licence file {root / name}")
     for name in REQUIRED[len(PRODUCT_FILES):]:
+        if name == SOURCE_OFFER and not require_source_offer:
+            continue
         if not (notices_dir / name).is_file():
-            errors.append(f"missing generated file {notices_dir / name} (run generate_notices.py)")
+            errors.append(f"missing generated file {notices_dir / name} (run "
+                          + ("packaging/sbom/generate_source_offer.py" if name == SOURCE_OFFER else "generate_notices.py") + ")")
     if errors:
         return errors
     dest.mkdir(parents=True, exist_ok=True)
@@ -53,8 +60,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--notices-dir", required=True, type=Path, help="output directory of generate_notices.py")
     ap.add_argument("--dest", type=Path, default=ROOT / "deploy" / "launcher" / "src-tauri" / "licenses")
+    ap.add_argument("--no-source-offer", action="store_true", help="dry run from a lock-derived SBOM only: stage without SOURCE-OFFER.md")
     a = ap.parse_args(argv)
-    errs = stage(a.notices_dir, a.dest)
+    errs = stage(a.notices_dir, a.dest, require_source_offer=not a.no_source_offer)
     for e in errs:
         print("ERROR:", e, file=sys.stderr)
     if not errs:

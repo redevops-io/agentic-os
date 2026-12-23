@@ -4125,6 +4125,60 @@
     "note": ""
    }
   },
+  "gcc-runtime:libgcc_s.so.1": {
+   "name": "libgcc_s.so.1",
+   "version": null,
+   "purl": "",
+   "unresolved": "GCC runtime library (GPL-3.0 with the GCC Runtime Library Exception) that the Linux sidecar build copies from the build machine's Ubuntu packages; the GCC package version is not read from the shipped file, so the matching source package is not named"
+  },
+  "gcc-runtime:libstdc++.so.6": {
+   "name": "libstdc++.so.6",
+   "version": null,
+   "purl": "",
+   "unresolved": "GCC runtime library (GPL-3.0 with the GCC Runtime Library Exception) that the Linux sidecar build copies from the build machine's Ubuntu packages; the GCC package version is not read from the shipped file, so the matching source package is not named"
+  },
+  "libffi:libffi-8.dll": {
+   "name": "libffi",
+   "version": null,
+   "purl": "",
+   "unresolved": "libffi version not discoverable from the shipped library; source cannot be named"
+  },
+  "ms-apiset": {
+   "name": "Windows Universal CRT API-set forwarders (api-ms-win-*.dll)",
+   "version": "10.0.26100.1742",
+   "purl": "",
+   "source": {
+    "type": "none",
+    "note": "Microsoft redistributable runtime: binary-only; no source is published by this project (see decision register)"
+   }
+  },
+  "ms-dll:ucrtbase.dll": {
+   "name": "ucrtbase.dll",
+   "version": "10.0.26100.1742",
+   "purl": "",
+   "source": {
+    "type": "none",
+    "note": "Microsoft redistributable runtime: binary-only; no source is published by this project (see decision register)"
+   }
+  },
+  "ms-dll:vcruntime140.dll": {
+   "name": "VCRUNTIME140.dll",
+   "version": "14.42.34438.0",
+   "purl": "",
+   "source": {
+    "type": "none",
+    "note": "Microsoft redistributable runtime: binary-only; no source is published by this project (see decision register)"
+   }
+  },
+  "ms-dll:vcruntime140_1.dll": {
+   "name": "VCRUNTIME140_1.dll",
+   "version": "14.42.34438.0",
+   "purl": "",
+   "source": {
+    "type": "none",
+    "note": "Microsoft redistributable runtime: binary-only; no source is published by this project (see decision register)"
+   }
+  },
   "npm:react": {
    "name": "react",
    "version": "18.3.1",
@@ -4161,6 +4215,16 @@
     "type": "release-tarball",
     "url": "https://github.com/openssl/openssl/releases/download/openssl-3.0.16/openssl-3.0.16.tar.gz",
     "sha256": "57e03c50feab5d31b152af2b764f10379aecd8ee92f16c985983ce4a99f7ef86"
+   }
+  },
+  "openssl:3.5.10": {
+   "name": "OpenSSL",
+   "version": "3.5.10",
+   "purl": "pkg:generic/openssl@3.5.10",
+   "source": {
+    "type": "release-tarball",
+    "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+    "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
    }
   },
   "openssl:4.0.2": {
@@ -4360,6 +4424,17 @@
    },
    "upstream": "https://github.com/pydantic/pydantic/tree/main/pydantic-core"
   },
+  "pypi:pypdf": {
+   "name": "pypdf",
+   "version": "7.2.0",
+   "purl": "pkg:pypi/pypdf@7.2.0",
+   "source": {
+    "type": "sdist",
+    "url": "https://files.pythonhosted.org/packages/89/7b/5dff016bef001c3556c5fdd7645ec80251b78bb496b049d2ab9ec497b087/pypdf-7.2.0.tar.gz",
+    "sha256": "b2c637b6f0be3def1f762fd8be20118736bafdffc75badab80db003d7a9ed110"
+   },
+   "upstream": "https://github.com/py-pdf/pypdf"
+  },
   "pypi:pyyaml": {
    "name": "PyYAML",
    "version": "6.0.3",
@@ -4425,6 +4500,12 @@
     "sha256": "a9356f0cb89b3b8621529c5d5eebd69bfe154f4c3f68b4cf2de47e45fa855c2e"
    },
    "upstream": "https://github.com/Kludex/uvicorn"
+  },
+  "sqlite:sqlite3.dll": {
+   "name": "SQLite",
+   "version": null,
+   "purl": "",
+   "unresolved": "SQLite is in the public domain and every release is published by the SQLite project (https://www.sqlite.org/); the version of the shipped file is not read from it (CPython's copy carries no version resource), so the matching source is not named"
   }
  }
 }

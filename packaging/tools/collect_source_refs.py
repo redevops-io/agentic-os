@@ -20,7 +20,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-UA = {"User-Agent": "redevops-pins-source-offer (redevops@redevops.io)"}
+UA = {"User-Agent": "redevops-source-offer-collector"}
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from first_party import first_party_names  # noqa: E402  (git-pins.json + agentic-os)
 
@@ -94,6 +94,10 @@ def main() -> int:
                 ent["source"] = {"type": "release-tarball", "url": url, "sha256": h or (None if a.no_download else sha256_url(url))}
             elif key.startswith("ms-") or "ms-dll" in key or key == "ms-apiset":
                 ent["source"] = {"type": "none", "note": "Microsoft redistributable runtime: binary-only; no source is published by this project (see decision register)"}
+            elif key.startswith("gcc-runtime:"):
+                ent["unresolved"] = ("GCC runtime library (GPL-3.0 with the GCC Runtime Library Exception) that the Linux sidecar build copies from "
+                                     "the build machine's Ubuntu packages; the GCC package version is not read from the shipped file, so the "
+                                     "matching source package is not named")
             elif key.startswith("libffi"):
                 ent["unresolved"] = "libffi version not discoverable from the shipped library; source cannot be named"
             elif key.startswith("sqlite:"):

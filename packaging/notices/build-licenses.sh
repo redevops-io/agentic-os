@@ -15,6 +15,10 @@
 # --site-packages is the site-packages of the venv the sidecar was frozen from; --crates-dir is the cargo
 # registry source directory (`$CARGO_HOME/registry/src/<index>`) or a `cargo vendor` directory, after
 # `cargo fetch --locked`. Items without a licence text are listed in NOTICES_MISSING.md (decision items).
+#
+# With --sbom, SOURCE-OFFER.md (packaging/sbom/generate_source_offer.py: the owner-approved source-offer text plus where the
+# source of every component of THIS build is) is generated from the same SBOM and staged with the other files; a component
+# without a source reference, or an approved text that does not match the distribution gate, stops the build.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 PLATFORM=""; SBOM=""; LOCK=""; OUT="$ROOT/packaging/notices/out"; FAIL=""; DEST=()
@@ -30,7 +34,9 @@ while [ $# -gt 0 ]; do case "$1" in
 [ -z "$SBOM" ] || [ -z "$LOCK" ] || { echo "--sbom and --interim-lock are exclusive" >&2; exit 2; }
 [ -z "$SBOM" ] || [ -f "$SBOM" ] || { echo "SBOM $SBOM not found" >&2; exit 2; }
 mkdir -p "$OUT"
+INTERIM=""
 if [ -z "$SBOM" ]; then
+  INTERIM=1
   echo "WARNING: --interim-lock: notices from a lock-derived stand-in SBOM, NOT from a built artifact (dry run only)" >&2
   SBOM="$OUT/interim-sbom.cdx.json"
   python3 -I "$HERE/interim_sbom.py" --lock "$LOCK" "${CARGO[@]+"${CARGO[@]}"}" "${FROZEN[@]+"${FROZEN[@]}"}" \
@@ -45,9 +51,16 @@ if [ "${SIDECAR_FLAVOUR:-default}" = mas ]; then
 fi
 set +e
 python3 -I "$HERE/generate_notices.py" --sbom "$SBOM" "${SITE[@]}" "${CRATES[@]+"${CRATES[@]}"}" \
-    "${EXCL[@]+"${EXCL[@]}"}" --out "$OUT" --title "$PRODUCT_TITLE ($PLATFORM)" ${FLAVOUR_ARGS[@]+"${FLAVOUR_ARGS[@]}"} $FAIL
+    "${EXCL[@]+"${EXCL[@]}"}" --out "$OUT" --platform "$PLATFORM" --title "$PRODUCT_TITLE ($PLATFORM)" ${FLAVOUR_ARGS[@]+"${FLAVOUR_ARGS[@]}"} $FAIL
 RC=$?
 set -e
+# SOURCE-OFFER.md of this build, from the same SBOM. Not for the lock-derived dry run (its stand-in SBOM is not a build).
+rm -f "$OUT/SOURCE-OFFER.md"
+if [ -z "$INTERIM" ]; then
+  MANIFEST_ARGS=(); [ -f "$ROOT/packaging/dist/build-manifest.json" ] && MANIFEST_ARGS=(--build-manifest "$ROOT/packaging/dist/build-manifest.json")
+  python3 -I "$ROOT/packaging/sbom/generate_source_offer.py" --sbom "$SBOM" --platform "$PLATFORM" --out "$OUT/SOURCE-OFFER.md" \
+      ${MANIFEST_ARGS[@]+"${MANIFEST_ARGS[@]}"} || { echo "ERROR: SOURCE-OFFER.md could not be generated for this build (see above)" >&2; exit 1; }
+fi
 # The About record (schema redevops.about/1) is generated from the notices just written, the identity, git and the legal-slot
 # gate. In a DISTRIBUTION build (REDEVOPS_DISTRIBUTION_BUILD anything but empty or 0) a legal slot without an approved text makes
 # this step fail with exit 3 and no about.json is written.
@@ -66,5 +79,6 @@ case "$PLATFORM" in
   *) ABOUT_PLATFORM="$PLATFORM-$(uname -m | sed 's/aarch64/arm64/; s/_/-/')" ;;
 esac
 python3 -I "$HERE/generate_about.py" --notices-dir "$OUT" --platform "$ABOUT_PLATFORM"
-python3 -I "$HERE/stage_licenses.py" --notices-dir "$OUT" "${DEST[@]+"${DEST[@]}"}"
+STAGE_ARGS=(); [ -n "$INTERIM" ] && STAGE_ARGS=(--no-source-offer)
+python3 -I "$HERE/stage_licenses.py" --notices-dir "$OUT" "${DEST[@]+"${DEST[@]}"}" ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"}
 exit $RC

@@ -195,7 +195,7 @@
     "option": "a",
     "note": "Wording by counsel; the facts for the statement are in the decision package."
    },
-   "ships_meanwhile": "MPL-2.0 text and each component's own file in THIRD_PARTY_NOTICES.txt; no source-form statement",
+   "ships_meanwhile": "MPL-2.0 text and each component's own file in THIRD_PARTY_NOTICES.txt; from desktop 0.1.12 rebuilds on, SOURCE-OFFER.md in the Licenses folder names the source of each MPL-2.0 component (certifi: PyPI sdist with sha256; the crates: crates.io package of the exact version with its Cargo.lock checksum). Mac App Store build 6 of 0.1.12 (commit ee29a1e9) was built before this and carries no such statement",
    "counsel_questions": [
     "Q9",
     "Q10"
@@ -421,7 +421,7 @@
     "option": "a",
     "note": "Before a Windows distribution. macOS is not affected."
    },
-   "ships_meanwhile": "crate texts; NSIS/WiX texts now in the Windows notices; no Windows build exists yet",
+   "ships_meanwhile": "crate texts; the NSIS and WiX texts (reference notice windows-installer-tools) and their source places (SOURCE-OFFER.md section 3) in the Windows notices from the 0.1.12 rebuilds on. OBSERVED 2026-12-23: the 0.1.12 Windows installers built from 0c419c17 did NOT carry the NSIS or WiX texts (the components.json entry had no SBOM component to attach to)",
    "counsel_questions": [
     "Q27"
    ],
@@ -559,7 +559,7 @@
     "option": "d",
     "note": "Counsel chooses; engineering can produce (a) from the build inputs."
    },
-   "ships_meanwhile": "repository pointer in LICENSING.md only; SOURCE-OFFER.md is NOT inside the .app or dmg (OBSERVED: 0 listings)",
+   "ships_meanwhile": "the approved source-offer text (About slot LEGAL.SOURCE_OFFER) and, from the desktop 0.1.12 rebuilds on, SOURCE-OFFER.md generated per build (packaging/notices/build-licenses.sh) inside the Licenses folder of every installer. Mac App Store build 6 of 0.1.12 (commit ee29a1e9) has the About text but not the file",
    "counsel_questions": [
     "Q13",
     "Q14",
@@ -843,7 +843,7 @@
     "option": "a",
     "note": "Counsel."
    },
-   "ships_meanwhile": "SOURCE-OFFER.md template only, not inside the artifacts",
+   "ships_meanwhile": "the owner-approved text (docs/legal/approved/source-offer.en.txt) is copied verbatim into SOURCE-OFFER.md, which every build generates from its own SBOM and ships in the Licenses folder from the desktop 0.1.12 rebuilds on (the template placeholder is gone; the generator refuses a text whose sha256 differs from this gate). The approved text names redevops-connectors tag v0.1.1; builds contain 0.1.2 (tag v0.1.2), which the generated file states beside the text",
    "counsel_questions": [
     "Q15",
     "Q16"
@@ -881,7 +881,7 @@
     "option": "a",
     "note": "Owner action after push authorization."
    },
-   "ships_meanwhile": "nothing is published; the references are to a local commit",
+   "ships_meanwhile": "OBSERVED 2026-12-23 (unauthenticated git ls-remote and the GitHub API): the agentic-os commit of Mac App Store build 6 (ee29a1e9, on main), the tags and commits of every pinned sibling package (runtime-contracts v0.3.20, discovery-runtime v0.1.31, context-runtime v0.7.5, redevops-connectors v0.1.2 and v0.1.1, knowledge-frontier v0.2.1) and the Projects UI source (redevops-projects v0.5.15, 6a3d1d52) are public",
    "counsel_questions": [
     "Q16"
    ],
