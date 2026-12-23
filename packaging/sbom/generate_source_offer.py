@@ -40,6 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 from first_party import first_party_names  # noqa: E402  (packaging/tools/first_party.py: git-pins.json + agentic-os)
 
 FIRST_PARTY = set(first_party_names())
+FIRST_PARTY_APPS = {"launcher", "helper", "sidecar"}  # built from this repository at the commit in section 5
 HERE = Path(__file__).resolve().parent.parent          # packaging/
 ROOT = HERE.parent
 AGENTIC_OS = "https://github.com/redevops-io/agentic-os"
@@ -253,7 +254,11 @@ def render(a, bom: dict, root: Path, here: Path) -> tuple[str, list[str], int]:
     for c in sorted(comps, key=lambda c: (c["name"].lower(), c.get("version", ""))):
         p = props(c)
         key = p.get("redevops:key", "")
-        if c.get("scope") == "excluded" or c["type"] in ("platform", "application"):
+        if c.get("scope") == "excluded" or c["type"] == "platform":
+            continue
+        if c["type"] == "application":
+            if key not in FIRST_PARTY_APPS:
+                problems.append(f"{key or c['name']}: an application-type component that is not one of {sorted(FIRST_PARTY_APPS)} needs a source row")
             continue
         if key.startswith("pypi:") and key.split(":", 1)[1] in FIRST_PARTY:
             continue
@@ -318,6 +323,13 @@ def render(a, bom: dict, root: Path, here: Path) -> tuple[str, list[str], int]:
         ins += [md_row([x["name"], x["version"], x["declared"], x["in"], x["source"], x["evidence"]]) for x in plat["components"]]
     for x in plat.get("not_listed", []):
         nosrc.append(f"- {x}")
+    # the SBOM's own statements of what it cannot list (the declared-licence and hashing notes are not about coverage)
+    lims = [(q["name"].split(":", 2)[2], q["value"]) for q in bom.get("metadata", {}).get("properties", [])
+            if q.get("name", "").startswith("redevops:limitation:")]
+    lims = [(k, v) for k, v in lims if k not in ("L-HASH", "L-LICENCE")]
+    if lims:
+        nosrc += ["", "The SBOM of this build records these limits on what it lists; parts they describe may be shipped without a row in this file:", ""]
+        nosrc += [f"- {k}: {v}" for k, v in sorted(lims)]
     if not ins:
         ins = ["(none listed here; see section 4)"] if plat.get("not_listed") else ["(none)"]
 
@@ -368,6 +380,7 @@ def main(argv=None) -> int:
         text, missing, nrefs = render(a, bom, ROOT, HERE)
     except Refused as e:
         print(f"REFUSED: {e}; no SOURCE-OFFER.md written", file=sys.stderr)
+        Path(a.out).unlink(missing_ok=True)
         return 3
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)

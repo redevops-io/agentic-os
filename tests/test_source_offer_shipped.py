@@ -167,8 +167,25 @@ def test_a_shipped_component_without_any_source_reference_stops_the_build(tmp_pa
     bom = json.loads(_sbom(tmp_path).read_text(encoding="utf-8"))
     bom["components"].append(_c("pypi:no-such-dist", "no-such-dist", "1.0", licence="LGPL-3.0-only", purl="pkg:pypi/no-such-dist@1.0"))
     (tmp_path / "s2.json").write_text(json.dumps(bom), encoding="utf-8")
-    r, _ = _run(tmp_path, sbom=tmp_path / "s2.json")
+    r, out = _run(tmp_path, sbom=tmp_path / "s2.json")
     assert r.returncode == 1 and "pypi:no-such-dist" in r.stdout
+    assert not out.exists()
+
+
+def test_the_sboms_own_limits_are_stated_and_unknown_applications_stop_the_build(tmp_path):
+    bom = json.loads(_sbom(tmp_path).read_text(encoding="utf-8"))
+    bom.setdefault("metadata", {}).setdefault("properties", []).extend([
+        {"name": "redevops:limitation:L-DUCKDB", "value": "DuckDB statically embeds third-party libraries."},
+        {"name": "redevops:limitation:L-HASH", "value": "hashing note"}])
+    (tmp_path / "s3.json").write_text(json.dumps(bom), encoding="utf-8")
+    r, out = _run(tmp_path, sbom=tmp_path / "s3.json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    body = out.read_text(encoding="utf-8").split("## 4.", 1)[1].split("## 5.", 1)[0]
+    assert "- L-DUCKDB: DuckDB statically embeds third-party libraries." in body and "L-HASH" not in body
+    bom["components"].append(_c("application-x", "some-gpl-app", "1.0", typ="application", licence="GPL-2.0-only"))
+    (tmp_path / "s4.json").write_text(json.dumps(bom), encoding="utf-8")
+    r, out = _run(tmp_path, sbom=tmp_path / "s4.json")
+    assert r.returncode == 1 and "application-x" in r.stdout and not out.exists()
 
 
 def test_windows_names_the_nsis_and_wix_parts_and_linux_says_what_the_bundlers_add(tmp_path):
