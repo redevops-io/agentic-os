@@ -217,6 +217,7 @@ class _Reminder:
     owner: str = "You"
     category: str = ""
     tz: str = ""                 # the label of the zone its time was read in (agentic_os.local_time): shown in that zone
+    legacy_utc: bool = False     # set by a version before 0.1.12, which read its day and hour in UTC (agentic_os.capture._set_in_utc)
     events: List[dict] = field(default_factory=list)
 
 
@@ -281,6 +282,26 @@ def _seed_cases(now: float) -> List[_Case]:
     ]
 
 
+#: Notification settings before the person changes any (and of a ledger that keeps none: the sample sandbox).
+DEFAULT_PREFS: Dict[str, Any] = {"enabled": True, "quiet_start": None, "quiet_end": None, "tz_offset_minutes": 0}
+
+
+def _valid_prefs(doc: Any) -> Dict[str, Any]:
+    """The saved settings that are well formed, over the defaults: a value that is not (a hand-edited or damaged row) is left at its default."""
+    out = dict(DEFAULT_PREFS)
+    if not isinstance(doc, dict):
+        return out
+    if isinstance(doc.get("enabled"), bool):
+        out["enabled"] = doc["enabled"]
+    tz = doc.get("tz_offset_minutes")
+    if isinstance(tz, int) and not isinstance(tz, bool) and -840 <= tz <= 840:
+        out["tz_offset_minutes"] = tz
+    s, e = doc.get("quiet_start"), doc.get("quiet_end")
+    if all(isinstance(h, int) and not isinstance(h, bool) and 0 <= h <= 23 for h in (s, e)):
+        out["quiet_start"], out["quiet_end"] = s, e
+    return out
+
+
 class Today:
     """One tenant/project's Today feed plus the governed ledger for its cases (in memory, sample data)."""
 
@@ -304,7 +325,8 @@ class Today:
         self._init_failures = 0                          # builds that have failed so far. A counter, not a clock: a coarse clock (Windows ticks ~16 ms) cannot tell "was waiting for it" from "asked just after it"
         self._undo: Dict[str, dict] = {}                 # batch undo tokens (single use, expiring)
         self._seen: Dict[str, float] = {}                # notification keys already acknowledged
-        self._prefs: Dict[str, Any] = {"enabled": True, "quiet_start": None, "quiet_end": None, "tz_offset_minutes": 0}
+        self._prefs: Dict[str, Any] = dict(DEFAULT_PREFS)
+        self._prefs_loaded = False                       # read from ``capture_store`` at first use (see _load_prefs)
         # sample_cases=False is the FAIL-CLOSED mode for a real deployment: no sample work, nothing executable —
         # the feed is only the read-only projection of real signals until a governed case source + authenticated
         # tenant/actor binding exist. (The only adapter here is the in-repo fake; it can never reach a provider.)
@@ -687,12 +709,12 @@ class Today:
             self._log(c, "evidence", "Added your note as evidence")
             return {"item_id": item_id, "title": c.title, "state": self._state(c, self.clock())[0]}
 
-    def add_reminder(self, *, capture_id: str, text: str, due: float, tz: Optional[str] = None) -> dict:
+    def add_reminder(self, *, capture_id: str, text: str, due: float, tz: Optional[str] = None, legacy_utc: bool = False) -> dict:
         with self._lock:
             now = self.clock()
             rid = stable_id(self.tenant, self.project, "reminder:" + capture_id)
             if rid not in self._reminders:
-                r = _Reminder(text=text, due=due, capture_id=capture_id, created=now, tz=tz or "")
+                r = _Reminder(text=text, due=due, capture_id=capture_id, created=now, tz=tz or "", legacy_utc=bool(legacy_utc))
                 r.events.append({"at": now, "kind": "created", "text": "Reminder set from your note"})
                 self._reminders[rid] = r
             return {"item_id": rid, "due": due}
@@ -704,6 +726,9 @@ class Today:
             state, reason = "scheduled", "Snoozed."
         elif now < r.due:
             state, reason = "scheduled", f"Reminder for {local_time.zone_from_label(r.tz).describe(r.due)}."
+            if r.legacy_utc:
+                reason += (f" An earlier version of the app set this as {time.strftime('%H:%M', time.gmtime(r.due))} UTC. If you meant that hour"
+                           " on your own clock, mark it done and set it again.")
         else:
             state, reason = "needs_action", "Your reminder is due."
         it = _item(tenant=self.tenant, project=self.project, key="reminder:" + r.capture_id, dedupe="reminder" + _norm(r.text),
@@ -849,6 +874,21 @@ class Today:
                     "restored_count": sum(1 for r in results if r["restored"])}
 
     # ── notifications: derived from the feed, never a second workflow ────────────────
+    def _load_prefs(self) -> Optional[str]:
+        """Read the person's notification settings from the durable store, once. Returns why they cannot be read (and then they are read
+        again at the next call), or "" when they are known: read, never saved (the defaults), or kept in memory only (no store: the sample)."""
+        with self._lock:
+            if self._prefs_loaded or self.capture_store is None:
+                return ""
+            from agentic_os.capture import CaptureStoreError  # noqa: PLC0415
+            try:
+                doc = self.capture_store.load_prefs(self.tenant, self.project)
+            except CaptureStoreError as e:
+                return e.reason
+            self._prefs = _valid_prefs(doc)
+            self._prefs_loaded = True
+            return ""
+
     def _quiet_now(self, now: float) -> bool:
         s, e = self._prefs["quiet_start"], self._prefs["quiet_end"]
         if s is None or e is None or s == e:
@@ -860,6 +900,7 @@ class Today:
         """What would interrupt the user right now. Only items genuinely in ``needs_action`` count, so a snoozed
         or waiting item is silent until its wake condition makes it actionable again (its key then changes and
         it notifies once). ``summary`` is content-free so it is safe on a lock screen; titles are in-app only."""
+        self._load_prefs()
         feed = self.feed(priorities, attention)
         now = feed["generated_at"]
         notes = (feed.get("captures") or {}).get("cannot_tell", "") if (feed.get("captures") or {}).get("state") in ("unavailable", "loading") else ""
@@ -897,19 +938,37 @@ class Today:
     def set_notification_prefs(self, *, enabled: Optional[bool] = None, quiet_start: Optional[int] = None,
                                quiet_end: Optional[int] = None, tz_offset_minutes: Optional[int] = None,
                                clear_quiet: bool = False) -> dict:
+        """Change the notification settings. With a durable store (the installed app) they are saved there FIRST, so that they are kept
+        after a restart and an upgrade; if they cannot be read or saved, nothing changes and the error says so (503), never a success."""
         with self._lock:
+            if (self.store_state or {}).get("state") == "unavailable":
+                # the ledger made while the saved notes cannot be read: a change here would be forgotten at the next restart
+                raise TodayError(503, "prefs_unavailable", "your notification settings cannot be saved right now, so nothing was changed: "
+                                 + (self.store_state.get("reason") or "the file that keeps them cannot be used"))
+            why = self._load_prefs()                      # a change is made to what was saved, never to the defaults in its place
+            if why:
+                raise TodayError(503, "prefs_unavailable", "your saved notification settings cannot be read, so nothing was changed: " + why)
+            prefs = dict(self._prefs)
             if enabled is not None:
-                self._prefs["enabled"] = bool(enabled)
+                prefs["enabled"] = bool(enabled)
             if tz_offset_minutes is not None:
                 if not -840 <= tz_offset_minutes <= 840:
                     raise TodayError(422, "bad_prefs", "tz_offset_minutes must be within +/-14h")
-                self._prefs["tz_offset_minutes"] = int(tz_offset_minutes)
+                prefs["tz_offset_minutes"] = int(tz_offset_minutes)
             if clear_quiet:
-                self._prefs["quiet_start"] = self._prefs["quiet_end"] = None
+                prefs["quiet_start"] = prefs["quiet_end"] = None
             elif quiet_start is not None or quiet_end is not None:
                 if quiet_start is None or quiet_end is None or not (0 <= quiet_start <= 23 and 0 <= quiet_end <= 23):
                     raise TodayError(422, "bad_prefs", "quiet hours need a start and an end hour, 0-23")
-                self._prefs["quiet_start"], self._prefs["quiet_end"] = int(quiet_start), int(quiet_end)
+                prefs["quiet_start"], prefs["quiet_end"] = int(quiet_start), int(quiet_end)
+            if self.capture_store is not None:
+                from agentic_os.capture import CaptureStoreError  # noqa: PLC0415
+                try:
+                    self.capture_store.save_prefs(self.tenant, self.project, prefs, self.clock())
+                except CaptureStoreError as e:
+                    raise TodayError(503, "prefs_unavailable", "your notification settings could not be saved, so nothing was changed: "
+                                     + e.reason) from None
+            self._prefs = prefs
             return dict(self._prefs)
 
     def observe_outcome(self, item_id: str) -> dict:

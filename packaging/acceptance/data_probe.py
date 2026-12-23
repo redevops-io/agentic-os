@@ -206,11 +206,19 @@ def verify(sidecar: str, home: str, seed_file: str) -> None:
         check("rejecting installs nothing", status == 200 and no.get("state") == "rejected"
               and [a["app_id"] for a in app.person("/api/applications")[1]["applications"]] == ["acceptance-notes"], [status, no])
         _, before = app.person("/api/applications/acceptance-notes")
+        # a setting the person changes (Settings, Notifications) is kept after a restart: it was held in memory only (DMG audit MJ-2)
+        _, projects = app.person("/api/projects")
+        prefs_url = f"/api/projects/{projects[0]['id']}/today/notification-prefs"
+        wanted = {"enabled": False, "quiet_start": 22, "quiet_end": 7, "tz_offset_minutes": -300}
+        set_status, set_prefs = app.person(prefs_url, "PUT", wanted)
         app.stop()
         app.start()
         _, after = app.person("/api/applications/acceptance-notes")
         check("after a restart the application, its records and the decision are kept", after.get("records") == before.get("records")
               and app.person(f"/api/approvals/writes/{rid}")[1].get("state") == "executed_verified", [before.get("records"), after.get("records")])
+        _, notes = app.person(f"/api/projects/{projects[0]['id']}/today/notifications")
+        check("after a restart the notification settings the person changed are kept", set_status == 200 and set_prefs == wanted
+              and (notes or {}).get("prefs") == wanted, [set_status, set_prefs, (notes or {}).get("prefs")])
         status, bundle = app.person("/api/applications/acceptance-notes/export")
         check("the application exports with its records", status == 200 and len(bundle.get("state", {}).get("notes", [])) == 2, [status])
         status, _ = app.person(f"/api/local-agents/{made['agent']['id']}/revoke", "POST", {})

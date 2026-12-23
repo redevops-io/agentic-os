@@ -138,6 +138,16 @@ def parse_due(text: str, now: float, tz: Any = None, tz_offset_minutes: Optional
     return None
 
 
+def _set_in_utc(classification: dict, due: Any) -> bool:
+    """A reminder that a version before 0.1.12 set from a day ("on Friday", "tomorrow"): that version read the day and the hour in UTC (09:00 or
+    17:00 UTC) and kept no zone. The instant it saved is what it told the person ("09:00 UTC") and is when the reminder comes due, before the
+    upgrade and after it; it is shown in the person's zone now, with a word that it was set in UTC. A relative time ("in 3 hours") was right
+    in any zone and is not marked (it does not fall on a whole UTC hour of 09:00 or 17:00 but by chance)."""
+    if "tz" in classification or not isinstance(due, (int, float)) or isinstance(due, bool):
+        return False
+    return float(due) % 3600 == 0 and float(due) % _DAY in (9 * 3600.0, 17 * 3600.0)
+
+
 def classify(text: str, *, now: float, known_entities: Sequence[str] = (), zone: Optional["local_time.Zone"] = None) -> dict:
     """Rule-based intent + entities + due. Returns {intent, confidence, entities, due, topics, reasons, method}; a reminder also carries
     ``tz``, the label of the zone its day and hour were read in (agentic_os.local_time), so that it is shown in that zone again later."""
@@ -262,10 +272,23 @@ class CaptureStore:
                 columns = {r[1] for r in self._db.execute("PRAGMA table_info(captures)")}
                 if columns and not _STORE_COLUMNS <= columns:
                     raise CaptureStoreError("the file has a table of this name with other columns")
+                prefs_columns = {r[1] for r in self._db.execute(f"PRAGMA table_info({_PREFS_TABLE})")}
+                if prefs_columns and not _PREFS_COLUMNS <= prefs_columns:
+                    raise CaptureStoreError("the file has a table of this name with other columns")
                 sqlite_open.ensure_wal(self._db, BUSY_S)       # another process may be opening the same fresh file
                 sqlite_open.retry_busy(lambda: self._db.execute(
                     "CREATE TABLE IF NOT EXISTS captures (tenant TEXT NOT NULL, project TEXT NOT NULL, id TEXT NOT NULL, "
                     "actor TEXT NOT NULL, updated REAL NOT NULL, doc TEXT NOT NULL, PRIMARY KEY (tenant, project, id))"), BUSY_S)
+                # The person's notification settings for Today (Settings, Notifications), beside their notes: the same per-user file, so
+                # they are kept across a restart and an upgrade. A file made by a version without this table gets it here, empty: nothing
+                # was saved, so the defaults apply until the person changes a setting. A file that cannot take the table (read-only) still
+                # serves its notes: the settings then cannot be read or saved, and a change to them is refused with that reason.
+                try:
+                    sqlite_open.retry_busy(lambda: self._db.execute(
+                        f"CREATE TABLE IF NOT EXISTS {_PREFS_TABLE} (tenant TEXT NOT NULL, project TEXT NOT NULL, updated REAL NOT NULL, "
+                        "doc TEXT NOT NULL, PRIMARY KEY (tenant, project))"), BUSY_S)
+                except sqlite3.Error:
+                    pass
                 self._marked = os.path.exists(self.used_marker)
                 if not self._marked and self._db.execute("SELECT 1 FROM captures LIMIT 1").fetchone():
                     self._mark_used()                # a store that already holds notes (made before the marker existed)
@@ -406,7 +429,37 @@ class CaptureStore:
             raise CaptureStoreError(_why(e)) from None
 
 
+    # Notification settings are not notes: saving them never writes the ``.used`` marker (an empty notes table stays a first start),
+    # and clearing the notes in Settings, Retention leaves them as they are.
+    def load_prefs(self, tenant: str, project: str) -> Optional[dict]:
+        """The notification settings saved for this tenant and project, or None when none were ever saved."""
+        try:
+            with self._lock:
+                row = self._db.execute(f"SELECT doc FROM {_PREFS_TABLE} WHERE tenant=? AND project=?", (tenant, project)).fetchone()
+        except sqlite3.Error as e:
+            raise CaptureStoreError(_why(e)) from None
+        if row is None:
+            return None
+        try:
+            doc = json.loads(row[0])
+        except ValueError:
+            raise CaptureStoreError("the saved notification settings cannot be read") from None
+        if not isinstance(doc, dict):
+            raise CaptureStoreError("the saved notification settings cannot be read")
+        return doc
+
+    def save_prefs(self, tenant: str, project: str, prefs: dict, at: float) -> None:
+        try:
+            with self._lock:
+                self._db.execute(f"INSERT OR REPLACE INTO {_PREFS_TABLE} (tenant, project, updated, doc) VALUES (?,?,?,?)",
+                                 (tenant, project, at, json.dumps(prefs, sort_keys=True)))
+        except sqlite3.Error as e:
+            raise CaptureStoreError(_why(e)) from None
+
+
 _STORE_COLUMNS = {"tenant", "project", "id", "actor", "updated", "doc"}
+_PREFS_TABLE = "today_prefs"
+_PREFS_COLUMNS = {"tenant", "project", "updated", "doc"}
 _FIELDS = ("id", "tenant_id", "actor_id", "source", "content", "captured_at", "observed_at", "dedup_key", "status", "classification",
            "suggested_action", "question", "linked_entity_refs", "linked_project_id", "linked_mission_id", "evidence_refs", "routing",
            "version", "events")
@@ -437,7 +490,8 @@ class Intake:
             r = item.routing or {}
             if r.get("kind") == "reminder" and item.status != "archived" and r.get("due") is not None:
                 cl = item.classification or {}
-                today.add_reminder(capture_id=item.id, text=cl.get("reminder_text") or item.content, due=r["due"], tz=cl.get("tz"))
+                today.add_reminder(capture_id=item.id, text=cl.get("reminder_text") or item.content, due=r["due"], tz=cl.get("tz"),
+                                   legacy_utc=_set_in_utc(cl, r["due"]))
 
     def _who(self, actor: Optional[str]) -> str:
         return (actor or "").strip() or self.actor
