@@ -55,6 +55,12 @@ function judge(text) {
   return [...new Set(hits)];
 }
 const ownWords = (text) => own.filter((r) => r.test(text)).map((r) => 'wording:' + r.source);
+// The one feature whose own name says "sample": Automations > Workflows offers "Run with sample data", a run on the synthetic records (addresses under
+// reserved example domains) inside the person's OWN connected apps, and says so beside a template that cannot run yet (Projects UI v0.5.13, v0.5.14).
+// Only these phrases, only on the Automations screens, are left out before the wording is judged: "sample" anywhere else there, or on any other screen,
+// is still a finding.
+const FEATURE_PHRASES = [/"?run with sample data"?/gi, /\bthe sample records in (?:those apps|that app|them)\b/gi];
+const featureWordsOut = (label, text) => (/^Automations\b/.test(label) ? FEATURE_PHRASES.reduce((t, r) => t.replace(r, ' '), text) : text);
 
 // Findings in the pinned UI bundle that the backend cannot prevent (the UI is a separate repository; see docs/FUNCTIONAL_GATE.md). Each is {screen, hit}: the screen's label and the
 // hit the sweep reports there. They are REPORTED (result.knownUiFindings), never silently passed, and a new one fails the sweep. When the UI no longer shows one, the sweep says so.
@@ -107,6 +113,10 @@ async function settled(label, { page = p, loadingExpected = false, ignoreInFligh
 // what the person can see. With `exempt`, the cards that are EXACTLY a shipped guide, not connected, are hidden while the text is read, and then restored.
 async function visible(page, exempt = true) {
   return await page.evaluate((cards) => {
+    // what a person can unfold is read too (Connections > Apps folds the connect-only connectors since Projects UI v0.5.12): every closed <details>
+    // is opened while the text is read, and closed again after
+    const folded = [...document.querySelectorAll('details:not([open])')];
+    folded.forEach((d) => { d.open = true; });
     const flat = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
     const guide = new Map(cards.map((c) => [flat(c.name), flat(c.used_for)]));
     const lines = (e) => (e.innerText || '').split('\n').map(flat).filter(Boolean);
@@ -135,6 +145,7 @@ async function visible(page, exempt = true) {
     const chips = [...document.querySelectorAll('.chip,.badge,.demoflag,.pill,[class*="sample"],[class*="demo"]')].map((e) => (e.innerText || '').trim()).filter(Boolean);
     const text = document.body.innerText;
     shown.forEach((e, i) => { e.style.display = before[i]; e.removeAttribute('data-demoiso-exempt'); });
+    folded.forEach((d) => { d.open = false; });
     return { text, aria, chips, exempt: shown.length };
   }, exempt ? CATALOGUE : []);
 }
@@ -142,7 +153,7 @@ async function read(label, page = p, exempt = true) {
   const v = await visible(page, exempt);
   let all = v.text + '\n' + v.aria.join('\n');
   for (const q of typed) all = all.split(new RegExp(esc(q), 'ig')).join(' ');       // the person's own typed question is theirs, not the app's
-  return { label, chars: v.text.length, chips: [...new Set(v.chips)].slice(0, 20), sentinels: judge(all), wording: ownWords(all), exemptCards: v.exempt };
+  return { label, chars: v.text.length, chips: [...new Set(v.chips)].slice(0, 20), sentinels: judge(all), wording: ownWords(featureWordsOut(label, all)), exemptCards: v.exempt };
 }
 async function collect(label, page = p) {
   if (process.env.DEMOISO_TRACE) console.error(new Date().toISOString().slice(11, 23) + ' ' + label);
