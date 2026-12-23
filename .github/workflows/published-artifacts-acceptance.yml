@@ -126,9 +126,11 @@ jobs:
       - name: Download the published asset and check it against the release manifest
         shell: bash
         run: |
-          # A release carries either the signed manifest (v0.6.1) or checksum lists from the signing runs (the r0prime prereleases).
+          # A release carries the signed manifest (v0.6.1), checksum lists from the signing runs (the r0prime prereleases), or one per-artifact manifest per
+          # published platform group (release-manifest.<group>.json, scripts/release/release_manifest.py). downloaded.json is this job's post-publication record:
+          # the asset as downloaded from the release and its sha256, beside the results of the journey on its install (release_manifest.py post_publication).
           mkdir -p dl ref && bash packaging/acceptance/gh_release_download.sh "$TAG" -R "$GITHUB_REPOSITORY" -p "$PATTERN" -D dl
-          bash packaging/acceptance/gh_release_download.sh "$TAG" -R "$GITHUB_REPOSITORY" -p release-manifest.json -p "SHA256SUMS*" -D ref
+          bash packaging/acceptance/gh_release_download.sh "$TAG" -R "$GITHUB_REPOSITORY" -p "release-manifest*.json" -p "SHA256SUMS*" -D ref
           python - <<'PY'
           import glob, hashlib, os
           asset = glob.glob("dl/*")[0]
@@ -138,6 +140,8 @@ jobs:
           ok = bool(where)
           print(asset, h, "listed in:", where or "NOTHING the release publishes")
           open(os.environ["GITHUB_ENV"], "a").write(f"ASSET={asset}\nASSET_SHA256={h}\n")
+          import json
+          open("downloaded.json", "w").write(json.dumps({"asset": os.path.basename(asset), "downloaded_sha256": h, "listed_in": where}) + "\n")
           raise SystemExit(0 if ok else 1)
           PY
       - name: macOS - signature, notarization, install
@@ -176,6 +180,20 @@ jobs:
         run: |
           chmod +x "$ASSET" && "./$ASSET" --appimage-extract >/dev/null
           echo "SIDECAR=$(find "$PWD/squashfs-root" -name redevops-sidecar -type f | head -1)" >> "$GITHUB_ENV"
+      # installed_sha256: the file the steps above installed, hashed again after the install, so the post-publication record (release_manifest.py post_publication
+      # journey.installed_sha256) is read from this run, not typed by hand.
+      - name: Record the file that was installed
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib, json, os
+          doc = json.load(open("downloaded.json"))
+          doc["installed_sha256"] = hashlib.sha256(open(os.environ["ASSET"], "rb").read()).hexdigest()
+          doc["installed_as"] = os.path.basename(os.environ["ASSET"])
+          open("downloaded.json", "w").write(json.dumps(doc) + "\n")
+          if doc["installed_sha256"] != doc["downloaded_sha256"]:
+              raise SystemExit("the installed file is not the file downloaded from the release")
+          PY
       - name: Native checks of the installed app
         shell: bash
         env:
@@ -214,6 +232,7 @@ jobs:
         with:
           name: native-${{ strategy.job-index }}
           path: |
+            downloaded.json
             native_result.json
             dashboards_check.json
             ui_result.json

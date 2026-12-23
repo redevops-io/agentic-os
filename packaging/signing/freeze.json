@@ -1,8 +1,11 @@
 {
- "_comment": "What names the candidate. Left as placeholders in the repository; set at FREEZE, in the same change that sets BUILD_COMMIT, TREE_PREFIX, PRODUCT_SLUG and PRODUCT_VERSION in the five workflows listed in check_freeze.py (the checklist is in SIGNING-PROCEDURE-R0PRIME.md). check_freeze.py refuses a run if any pin is a placeholder or differs from this file or from the commit.",
- "build_commit": "0c419c1780a6d38c99bdbe61f9bf0466de1b58b2",
- "tree": "60f68503a939654c7573325426c43f6bca9f2257",
- "tree_prefix": "60f68503",
+ "_comment": "What names the candidate, per platform group (required_gates.json platform_groups). A group is frozen on its own: correcting one group re-freezes that group only, and the others keep their pins and their qualification. The windows group is also set, in the same change, in BUILD_COMMIT and TREE_PREFIX of the four Windows workflows (with PRODUCT_SLUG and PRODUCT_VERSION; checklist in SIGNING-PROCEDURE-R0PRIME.md). release-publish reads the pin of each group it publishes. check_freeze.py refuses a run if a pin it needs is a placeholder or differs from this file or from the commit.",
  "product_slug": "Agentic Apps R0-prime_0.1.12",
- "product_version": "0.1.12"
+ "product_version": "0.1.12",
+ "groups": {
+  "linux-appimage": {"commit": "0c419c1780a6d38c99bdbe61f9bf0466de1b58b2", "tree": "60f68503a939654c7573325426c43f6bca9f2257"},
+  "linux-deb": {"commit": "0c419c1780a6d38c99bdbe61f9bf0466de1b58b2", "tree": "60f68503a939654c7573325426c43f6bca9f2257"},
+  "macos-dmg": {"commit": "0c419c1780a6d38c99bdbe61f9bf0466de1b58b2", "tree": "60f68503a939654c7573325426c43f6bca9f2257"},
+  "windows": {"commit": "0c419c1780a6d38c99bdbe61f9bf0466de1b58b2", "tree": "60f68503a939654c7573325426c43f6bca9f2257", "tree_prefix": "60f68503"}
+ }
 }

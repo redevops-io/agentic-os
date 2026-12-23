@@ -42,7 +42,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: The pins that name the candidate are set, and agree with freeze.json and the commit
-        run: python3 -I packaging/signing/check_freeze.py --require-frozen
+        run: python3 -I packaging/signing/check_freeze.py --require-frozen --group windows
       - name: Confirm the exact commit phrase was typed
         env:
           CONFIRM: ${{ github.event.inputs.confirm }}
@@ -63,6 +63,9 @@ jobs:
           gh run view "$PREBUILD_RUN_ID" --repo "$GITHUB_REPOSITORY" --json status,conclusion,workflowName,event -q '.status + " " + .conclusion + " " + .workflowName + " " + .event' | tee prebuild.txt
           gh run view "$PREBUILD_RUN_ID" --repo "$GITHUB_REPOSITORY" --json headSha -q .headSha > prebuild-head.txt
           grep -qx "completed success windows-prebuild-r0prime-arm64 workflow_dispatch" prebuild.txt || { echo "::error::run $PREBUILD_RUN_ID is not a successful windows-prebuild-r0prime-arm64 dispatch"; exit 1; }
+          # the Actions cache is per branch: a prebuild run counts only from the branches that change through review and fast-forward
+          gh run view "$PREBUILD_RUN_ID" --repo "$GITHUB_REPOSITORY" --json headBranch -q .headBranch > prebuild-branch.txt
+          grep -Eqx 'main|release/0\.6\.0' prebuild-branch.txt || { echo "::error::run $PREBUILD_RUN_ID ran on $(cat prebuild-branch.txt), not main or release/0.6.0"; exit 1; }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
           name: prebuild-manifest
@@ -388,6 +391,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5
         with:
+          enable-cache: false   # no Actions cache in a release build: the cache is per branch, not per commit
           version: "0.12.16"
 
       - name: Rust toolchain 1.98.1

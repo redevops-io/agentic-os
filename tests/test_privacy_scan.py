@@ -560,9 +560,13 @@ def test_release_publish_scans_exactly_what_it_publishes_before_it_publishes():
     create = next(i for i, r in enumerate(runs) if "gh release create" in r)
     assert gate < create and "--require-open" in runs[gate] and "||" not in runs[gate]
     assert not any(s.get("continue-on-error") or s.get("if") for s in (steps[gate], steps[create]))
-    scanned = set(re.findall(r"signed/\S+", runs[gate]))
-    published = set(re.findall(r"^\s*(signed/\S+?)(?:\s*\\)?$", runs[create], re.M))
-    assert published and scanned == published
+    scan_line = next(line for line in runs[gate].splitlines() if "privacy_scan.py scan" in line)
+    scanned = set(re.findall(r"publish/\S+", scan_line))
+    hashed = set(re.findall(r"publish/\S+", next(line for line in runs[gate].splitlines() if "scanned.sha256" in line)))
+    published = set(re.findall(r"\s(publish/\S+?)(?:\s*\\)?$", runs[create], re.M))
+    # one staged directory is scanned, hashed for the after-publication proof, and uploaded whole, whether the run creates the release or adds groups to it
+    assert published == scanned == hashed == {"publish/*"}
+    assert "gh release upload" in runs[create] and "--clobber" not in runs[create]
     assert sum("gh release create" in r or "gh release upload" in r for r in runs) == 1
 
 
@@ -654,10 +658,13 @@ def test_release_publish_proves_that_what_became_public_is_what_was_scanned():
     runs = [str(s.get("run", "")) for s in steps]
     gate = next(i for i, r in enumerate(runs) if "privacy_scan.py scan" in r)
     create = next(i for i, r in enumerate(runs) if "gh release create" in r)
-    proof = next(i for i, r in enumerate(runs) if "THE PUBLIC RELEASE IS NOT WHAT WAS SCANNED" in r)
-    assert gate < create < proof and "scanned.sha256" in runs[gate] and "release-notes.md" in runs[gate]
+    proof = next(i for i, r in enumerate(runs) if "release_manifest.py published-check" in r)          # the comparison itself: release_manifest.published_problems
+    assert gate < create < proof and "scanned.sha256" in runs[gate] and "release-notes.md" in runs[gate] and "scanned.sha256" in runs[proof]
     assert "--notes-file release-notes.md" in runs[create] and '--notes "' not in runs[create]
-    assert not steps[proof].get("continue-on-error") and not steps[proof].get("if")
+    assert "THE PUBLIC RELEASE IS NOT WHAT WAS SCANNED" in (ROOT / "scripts" / "release" / "release_manifest.py").read_text()
+    # it is never skipped when the upload ran, also when the upload failed half-way
+    assert not steps[proof].get("continue-on-error") and steps[proof].get("if") == "${{ always() && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure' || steps.publish.outcome == 'cancelled') }}"
+    assert steps[create].get("id") == "publish"
 
 
 IMAGE_WORKFLOWS = [p.name for p in sorted((ROOT / ".github/workflows").glob("oci-*.yml"))

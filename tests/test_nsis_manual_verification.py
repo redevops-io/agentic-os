@@ -470,7 +470,7 @@ def test_g2_the_publication_workflow_runs_the_report_check_on_the_record_it_veri
     check_step = wf[i_check:wf.index("- name:", i_check)]
     for step in (verify_step, check_step):
         assert "--record packaging/signing/presign/postsign-record.json" in step
-    assert "--require-gate windows-nsis-script-person" in check_step and "release-gate-report.json" in check_step and "--commit \"$BUILD_COMMIT\"" in check_step
+    assert "--require-gate windows-nsis-script-person" in check_step and "release-gate-report.json" in check_step and "--commit \"$WIN_COMMIT\"" in check_step
 
 
 # ── G3: exceptions are bound to a candidate and to an approver the gate verified ───────────────────────────────────────────────────────────────

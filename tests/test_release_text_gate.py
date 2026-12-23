@@ -56,7 +56,7 @@ def test_the_installer_publisher_publishes_exactly_the_notes_file_it_scanned():
     write = only(i for i, r in enumerate(runs) if re.search(r">\s*release-notes\.md\b", r))
     scan = only(i for i, r in enumerate(runs) if "privacy_scan.py scan" in r and "release-notes.md" in r)
     publish = only(i for i, r in enumerate(runs) if "gh release create" in r)
-    verify = only(i for i, r in enumerate(runs) if 'release.get("body")' in r and "release-notes.md" in r)
+    verify = only(i for i, r in enumerate(runs) if "release_manifest.py published-check" in r and "--notes release-notes.md" in r)   # release_manifest.published_problems
     assert write <= scan < publish < verify
     # written once, and in that step before the scan reads it: nothing changes the text between the scan and the publication
     assert sum(len(re.findall(r">>?\s*release-notes\.md\b", r)) for r in runs) == 1
@@ -69,26 +69,33 @@ def test_the_installer_publisher_publishes_exactly_the_notes_file_it_scanned():
     assert "--notes-file release-notes.md" in create
     assert not re.search(r"--notes[= ]|\s-n\s|--generate-notes", create), "no second source of release text"
     assert not re.search(r"(?m)^\s*release-notes\.md(\s*\\)?$", create), "the notes file is not an asset"
-    assert not any("gh release edit" in r for r in runs), "nothing rewrites the page after it was checked"
-    assert not any(s.get("continue-on-error") or s.get("if") for s in steps) and not publish_job().get("continue-on-error")
+    # a later group is added to an existing release: its page text is the notes file just scanned, set in the publish step and proven after it; nothing else edits it
+    edits = [line.strip() for r in runs for line in r.splitlines() if "gh release edit" in line]
+    assert edits == ['gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md'] and "gh release edit" in create
+    # one condition only, and it can only ADD a run: the comparison after publication also runs when the upload failed half-way (a partial upload is public too)
+    conditional = [s for s in steps if s.get("if")]
+    assert [s.get("if") for s in conditional] == ["${{ always() && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure' || steps.publish.outcome == 'cancelled') }}"]
+    assert conditional[0]["name"].startswith("Gate 5 - what became public") and "published-check" in conditional[0]["run"]
+    assert not any(s.get("continue-on-error") for s in steps) and not publish_job().get("continue-on-error")
     # the checkout comes before the download of what is published: a later checkout would clear the workspace that was scanned
     checkout = only(i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("actions/checkout@"))
-    download = only(i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("actions/download-artifact@"))
+    download = only(i for i, r in enumerate(runs) if 'gh run download "$run"' in r)
     assert checkout < download < scan
 
 
 def test_the_fixed_notes_text_is_clean_under_the_release_scanner(tmp_path):
     job = publish_job()
     run = next(str(s["run"]) for s in job["steps"] if "> release-notes.md" in str(s.get("run", "")))
-    template = run[run.index("printf "):run.index("> release-notes.md")] + "> release-notes.md"
-    # a fixed text with four run facts in it: no command substitution and no other variable can bring unreviewed text into the page
-    assert "$(" not in template and "`$(" not in template
-    assert set(re.findall(r"\$\{?([A-Za-z_]\w*)", template)) == {"BUILD_COMMIT", "GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "RUN_ID"}
-    env = {"PATH": "/usr/bin:/bin", "BUILD_COMMIT": str(job["env"]["BUILD_COMMIT"]), "GITHUB_SERVER_URL": "https://github.com",
-           "GITHUB_REPOSITORY": "redevops-io/agentic-os", "RUN_ID": "12345678901"}
-    subprocess.run(["bash", "-e", "-c", template], cwd=tmp_path, env=env, check=True, capture_output=True)
-    text = (tmp_path / "release-notes.md").read_text()
-    assert text.startswith("Signed Windows installers for Agentic Apps") and env["BUILD_COMMIT"] in text and "@" not in text
+    line = next(l for l in run.splitlines() if "> release-notes.md" in l)
+    # the text is made from the reviewed manifest alone (commits, run ids, group names): no command substitution and no other source of text
+    assert line.strip().startswith("python3 -I scripts/release/release_manifest.py notes --manifest \"packaging/release/manifests/$TAG.json\"") and "$(" not in line
+    sys.path.insert(0, str(ROOT / "tests"))
+    import test_release_manifest as trm
+    doc = trm.manifest(windows=True)
+    rm = trm.RM
+    text = rm.notes(doc, ["linux-deb", "windows"], ["linux-appimage"])
+    assert text.startswith("Agentic Apps R0-prime 0.1.12 (r0prime-v0.1.13)") and doc["groups"]["windows"]["source"]["commit"] in text and "@" not in text
+    assert "Mixed source commits" in text
     s = ps.Scanner([], None, True, frozenset(), notes_pins=(), file_pins=())
     s.files += 1
     s.member(text.encode(), "release-notes.md", "release-notes.md", "evidence", 0)
