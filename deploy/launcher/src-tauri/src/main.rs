@@ -113,8 +113,25 @@ fn run_wait(cmd: &mut Command) -> Result<String, String> {
 /// plain URL (no launch code). Nothing is opened here; `open_ui` mints a fresh launch code per open.
 #[tauri::command]
 async fn start_native(app: tauri::AppHandle, server: State<'_, Server>) -> Result<String, String> {
-    if let Some(url) = running_url(&mut server.lock()) {
-        return Ok(url); // OUR authenticated child
+    let already = running_url(&mut server.lock());
+    if let Some(url) = already {
+        // OUR authenticated child. If it started without the credential store's key (a locked keyring, a cancelled Keychain
+        // prompt), this Start reads the key again and hands it over: unlocking and pressing Start & open is enough, no restart.
+        // The read runs on its own task, so the window is opened at once and never waits for a keychain prompt.
+        if app.state::<KeylessStart>().0.load(std::sync::atomic::Ordering::SeqCst) {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let key = credentials_master_key_async(&app).await;
+                if key.is_ok() {
+                    let server = app.state::<Server>();
+                    let mut guard = server.lock();
+                    if let Some(running) = guard.as_mut() {
+                        hand_key_to_keyless(&app, running, &key);
+                    }
+                }
+            });
+        }
+        return Ok(url);
     }
     // The credential store's key is read before the server lock is taken and off the async runtime: a keyring's unlock prompt
     // may wait for the person, and Stop or quit must not wait for it.
@@ -152,6 +169,27 @@ async fn start_native(app: tauri::AppHandle, server: State<'_, Server>) -> Resul
     let url = capability::plain_url(running.port, &running.base_path);
     *guard = Some(running);
     Ok(url)
+}
+
+/// A service that started without the credential store's key (KeylessStart) gets it on the same stdin pipe that carried the first
+/// key record, once the OS store gives it: the sidecar reads every key record line (packaged/sidecar_main.py) and opens its store
+/// with the first key it receives, so a keyring unlocked or a Keychain prompt answered later takes effect without a restart
+/// (Linux audit M1, B5-03). True when the key was handed over.
+fn hand_key_to_keyless(
+    app: &tauri::AppHandle,
+    running: &mut Running,
+    key: &Result<(credentials_key::MasterKey, credentials_key::StoreKind), String>,
+) -> bool {
+    let flag = &app.state::<KeylessStart>().0;
+    let Ok((key, kind)) = key else { return false };
+    if !flag.load(std::sync::atomic::Ordering::SeqCst) || !running.child.is_running() {
+        return false;
+    }
+    if running.child.send_line(&key.record_line(*kind)).is_err() {
+        return false;
+    }
+    flag.store(false, std::sync::atomic::Ordering::SeqCst);
+    true
 }
 
 /// The address of the control plane this launcher started, when it still runs (a dead handle is dropped by the caller).
@@ -938,6 +976,14 @@ async fn sidecar_action(
 ) -> Result<(String, Option<String>), String> {
     let key = credentials_master_key_async(&app).await;
     let op = req.get("op").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+    // a service that started keyless gets the key now that it can be read (never waiting on a Start that holds the lock)
+    if key.is_ok() && app.state::<KeylessStart>().0.load(std::sync::atomic::Ordering::SeqCst) {
+        if let Ok(mut guard) = app.state::<Server>().0.try_lock() {
+            if let Some(running) = guard.as_mut() {
+                hand_key_to_keyless(&app, running, &key);
+            }
+        }
+    }
     let started_keyless = app.state::<KeylessStart>().0.load(std::sync::atomic::Ordering::SeqCst);
     let running = app.state::<Server>().running_now();
     if let Some(words) = model_config::keyless_refusal(started_keyless && running, key.is_ok(), &op) {

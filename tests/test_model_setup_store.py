@@ -226,7 +226,8 @@ def test_a_kept_key_that_cannot_be_read_sends_nothing(tmp_path, srv):
     eg = ModelEgress(tmp_path / "context", credentials=c2)
     assert eg.chat_model(eg.decide({"question"}), parts={}).complete("s", "u") == ""
     t = eg.test(eg.list()[0].id)
-    assert t["ok"] is False and "Enter the key again" in t["words"]
+    # the store stays closed (another key): entering the key again is not possible either, so the words say why and what to do
+    assert t["ok"] is False and t["words"].startswith("The key kept for this address cannot be read now: ") and dc.KEY_MISMATCH in t["words"]
     assert srv.posts == []
 
 

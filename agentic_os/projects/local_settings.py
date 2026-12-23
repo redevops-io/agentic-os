@@ -157,11 +157,15 @@ def mount(app: Any, *, provider: Any, capability: Any, agents: Optional[Any], co
     def _credentials() -> Dict[str, Any]:
         try:
             from agentic_os.desktop_credentials import CREDENTIALS  # noqa: PLC0415
+            launcher = bool(getattr(CREDENTIALS, "launcher", False))
             if not CREDENTIALS.available:
-                return {"available": False, "kept": 0, "store": ""}
-            return {"available": True, "kept": len(CREDENTIALS.names()), "store": CREDENTIALS.state().get("store", "")}
+                said = CREDENTIALS.state()
+                return {"available": False, "kept": 0, "store": "", "launcher": launcher, "problem": str(said.get("problem") or ""),
+                        "words": str(said.get("words") or "")}
+            return {"available": True, "kept": len(CREDENTIALS.names()), "store": CREDENTIALS.state().get("store", ""), "launcher": launcher,
+                    "problem": "", "words": ""}
         except Exception:  # noqa: BLE001 - the store could not be read: nothing is claimed about it
-            return {"available": False, "kept": 0, "store": ""}
+            return {"available": False, "kept": 0, "store": "", "launcher": False, "problem": "", "words": ""}
 
     def _sandboxed() -> bool:
         return _process_sandboxed()
@@ -227,10 +231,18 @@ def mount(app: Any, *, provider: Any, capability: Any, agents: Optional[Any], co
                          "detail": ("A key you give the app (a model's key, an app connection) is kept encrypted in the app's own storage. "
                                     + KEY_PLACE.get(cred["store"], KEY_PLACE_UNKNOWN) + " "
                                     "A kept key is never shown again, written to a log or given to a model.")})
-        elif ident["store"]:
-            rows.append({"label": "Keys and passwords", "value": "Not available", "tone": "warn",
-                         "detail": ("The app could not open its encrypted key store this time (the key that unlocks it did not arrive from the computer's key store), "
-                                    "so no key can be kept now. Quit the app and open it again; if this stays, nothing you entered before is lost.")})
+        elif ident["store"] or cred["launcher"]:
+            # every installed build (the Store app, the DMG, Windows, Linux): a closed store is said, with what to do (DMG audit MJ-5). A key
+            # that arrived and was refused (another key, records not private) says so in its own words, which name the way out.
+            if cred["problem"] == "key_mismatch":
+                detail = "The app could not open its encrypted key store, so no key can be kept now. " + cred["words"]
+            else:
+                from agentic_os.desktop_credentials import unavailable_remedy  # noqa: PLC0415
+                remedy = unavailable_remedy()
+                detail = ("The app could not open its encrypted key store this time (the key that unlocks it did not arrive from the computer's key store), "
+                          "so no key can be kept now. " + (remedy + " " if remedy else "Quit the app and open it again. ")
+                          + "Nothing you entered before is lost.")
+            rows.append({"label": "Keys and passwords", "value": "Not available", "tone": "warn", "detail": detail})
         if ident["store"]:
             rows.append({"label": "Network", "value": "Only what you set up", "tone": "ok",
                          "detail": "The app contacts no service on its own. It connects only to the model addresses and apps you set up."})
