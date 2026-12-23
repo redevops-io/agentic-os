@@ -209,10 +209,11 @@ pub fn choose_folders() -> Result<Vec<(String, String)>, String> {
     let sender = conn.unique_name().to_string();
     let expected = format!("/org/freedesktop/portal/desktop/request/{}/{}", sender.trim_start_matches(':').replace('.', "_"), token);
     let answer: Rc<RefCell<Option<(u32, Vec<String>)>>> = Rc::new(RefCell::new(None));
-    let seen = answer.clone();
-    let rule = MatchRule::new_signal(IFACE_REQUEST, "Response").with_path(DPath::from(expected.clone()));
-    let watch = conn
-        .add_match(rule, move |(code, results): (u32, PropMap), _, _| {
+    // only the portal's answer on this request's own object path is taken (the bus resolves the portal's well-known name)
+    let listen = |path: &str| {
+        let seen = answer.clone();
+        let rule = MatchRule::new_signal(IFACE_REQUEST, "Response").with_sender(PORTAL).with_path(DPath::from(path.to_string()));
+        conn.add_match(rule, move |(code, results): (u32, PropMap), _, _| {
             let uris = results
                 .get("uris")
                 .and_then(|v| v.0.as_iter())
@@ -221,7 +222,8 @@ pub fn choose_folders() -> Result<Vec<(String, String)>, String> {
             *seen.borrow_mut() = Some((code, uris));
             false
         })
-        .map_err(|e| words(&e))?;
+    };
+    let mut watches = vec![listen(&expected).map_err(|e| words(&e))?];
     let mut options: HashMap<&str, Variant<Box<dyn RefArg>>> = HashMap::new();
     options.insert("handle_token", Variant(Box::new(token.clone())));
     options.insert("accept_label", Variant(Box::new("Allow access".to_string())));
@@ -233,15 +235,28 @@ pub fn choose_folders() -> Result<Vec<(String, String)>, String> {
         "OpenFile",
         ("", "Choose the folders of documents the app may read", options),
     );
-    if let Err(e) = opened {
-        let _ = conn.remove_match(watch);
-        return Err(words(&e));
+    match opened {
+        Err(e) => {
+            for w in watches {
+                let _ = conn.remove_match(w);
+            }
+            return Err(words(&e));
+        }
+        // a portal older than handle_token answers on a path of its own choosing: listen there too
+        Ok((handle,)) if &*handle != expected.as_str() => {
+            if let Ok(w) = listen(&handle) {
+                watches.push(w);
+            }
+        }
+        Ok(_) => {}
     }
     let until = Instant::now() + CHOOSER_WAIT;
     while answer.borrow().is_none() && Instant::now() < until {
         let _ = conn.process(Duration::from_millis(500));
     }
-    let _ = conn.remove_match(watch);
+    for w in watches {
+        let _ = conn.remove_match(w);
+    }
     let Some((code, uris)) = answer.borrow_mut().take() else {
         return Err("The file chooser did not answer in time.".to_string());
     };

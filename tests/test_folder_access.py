@@ -431,3 +431,85 @@ def test_a_portal_permission_removed_outside_the_app_is_detected_and_explained_n
     (src,) = mine(gw)
     assert src["health"]["state"] == "error" and src["access"]["remedy"] == [{"kind": "choose_folder"}]
     assert "Choose folder" in src["access"]["message"]
+
+
+# ----------------------------------------------------------------------------------------------------------------------------------
+# independent review of the portal mapping: the policy judges the RESOLVED folder where it is on disk, however it was typed
+# ----------------------------------------------------------------------------------------------------------------------------------
+def _home_chosen(gw, monkeypatch, host_known=True):
+    """The person chose their whole home folder in the file chooser (nothing stops them): the portal exposes it, ``.ssh`` included."""
+    monkeypatch.setenv("SNAP", "/snap/railsapps/x1")
+    monkeypatch.setenv("SNAP_NAME", "railsapps")
+    real_home = gw.tmp / "real-home"
+    (real_home / ".ssh").mkdir(parents=True)
+    (real_home / "Documents" / "qa-docs").mkdir(parents=True)
+    doc = gw.tmp / "run-user-doc" / "ab12" / "real-home"
+    (doc / ".ssh").mkdir(parents=True)
+    (doc / ".ssh" / "id_ed25519").write_text("x")
+    (doc / "Documents" / "qa-docs").mkdir(parents=True)
+    (doc / "Documents" / "qa-docs" / "a.md").write_text("x")
+    gw.authority._account_home = str(real_home)
+    gw.grants.replace([(str(doc), str(real_home) if host_known else str(doc))])
+    return real_home, doc
+
+
+def test_typing_the_portal_path_itself_is_judged_where_the_folder_is_on_disk(gw, monkeypatch):
+    real_home, doc = _home_chosen(gw, monkeypatch)
+    r = gw.confirm(str(doc / ".ssh"))                                      # the portal path, typed: under no home on its own
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "protected_location", r.text
+    r = gw.confirm(str(doc))                                               # the whole home, through the portal
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "home_directory", r.text
+    assert gw.confirm(str(doc / "Documents" / "qa-docs")).status_code == 200
+    assert gw.confirm(str(real_home / "Documents" / "qa-docs")).status_code == 200
+
+
+def test_a_symlink_into_the_portal_is_judged_by_the_folder_it_reaches(gw, monkeypatch):
+    real_home, doc = _home_chosen(gw, monkeypatch)
+    alias = gw.tmp / "innocent"
+    alias.symlink_to(doc / ".ssh")
+    gw.propose(str(alias))
+    r = gw.confirm(str(alias))
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "protected_location", r.text
+    inner = doc / "Documents" / "keys"                                     # a link inside the chosen folder, typed by its place on disk
+    inner.symlink_to(doc / ".ssh")
+    r = gw.confirm(str(real_home / "Documents" / "keys"))
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "protected_location", r.text
+
+
+def test_where_the_portal_cannot_say_where_a_folder_is_on_disk_its_portal_path_is_refused_with_what_to_type(gw, monkeypatch):
+    _real_home, doc = _home_chosen(gw, monkeypatch, host_known=False)      # document portal version 4: the launcher sends the portal path alone
+    r = gw.confirm(str(doc / "Documents" / "qa-docs"))
+    body = r.json()["detail"]
+    assert r.status_code == 403 and body["code"] == "host_path_needed" and "path on your disk" in body["message"], r.text
+    assert mine(gw) == []
+
+
+@needs_non_root
+def test_a_folder_that_stops_answering_does_not_hold_up_the_listing_and_is_said_to_be_not_answering(gw, monkeypatch):
+    import threading
+    import time as _time
+    from agentic_os import desktop_sources as ds
+    a = gw.folder("fine", files=("a.md",))
+    b = gw.folder("hung-share", files=("b.md",))
+    assert gw.pick(a).status_code == 200 and gw.pick(b).status_code == 200
+    hung, calls = threading.Event(), []
+    real_verify = ds._verify
+
+    def verify(p):
+        calls.append(p)
+        if p == os.path.realpath(b):
+            hung.wait(30)                                                  # a hung network or USB drive
+            return None
+        return real_verify(p)
+    monkeypatch.setattr(ds, "_verify", verify)
+    monkeypatch.setattr(ds, "RECHECK_WAIT", 0.3)
+    try:
+        t0 = _time.monotonic()
+        listed = {s["location"]: s for s in mine(gw)}
+        assert _time.monotonic() - t0 < 5
+        assert listed[os.path.realpath(b)]["health"]["state"] == "error" and listed[os.path.realpath(b)]["access"]["reason"] == "slow"
+        assert listed[os.path.realpath(a)]["health"]["state"] == "healthy"
+        mine(gw)                                                           # asked again while the first check still hangs: no second check
+        assert calls.count(os.path.realpath(b)) == 1
+    finally:
+        hung.set()

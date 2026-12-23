@@ -113,6 +113,15 @@ def explain(path: str, code: str = "denied", env: Optional[Mapping[str, str]] = 
     window = "the Agentic Apps window"
     choose = (f"In {window}, choose Folders, then Choose folder…, and pick this folder (or a folder that holds it). "
               "Then press Connect & scan again.")
+    if code == SLOW:
+        if plat == "darwin":
+            return {"message": ("macOS is asking whether the app may read this folder, or the folder is slow to answer. If a macOS prompt is "
+                                "open, choose Allow, then press Connect & scan again. If you chose Don't Allow, open System Settings › Privacy & "
+                                "Security › Files and Folders and turn on access for Agentic Apps (for a folder outside Desktop, Documents and "
+                                "Downloads, or on another drive: Full Disk Access), then quit and reopen the app."),
+                    "remedy": [{"kind": "open_settings", "url": MACOS_PRIVACY_SETTINGS}]}
+        return {"message": ("The folder did not answer in time: a network or removable drive may be slow or disconnected. Check it, then press "
+                            "Connect & scan again."), "remedy": []}
     if is_portal_document(path):
         # the document portal removes a folder's entry when its permission is removed: gone and refused mean the same here
         return {"message": ("This folder was allowed through your desktop's file chooser, but that permission has been removed, so the app "
@@ -131,15 +140,6 @@ def explain(path: str, code: str = "denied", env: Optional[Mapping[str, str]] = 
                     "remedy": [{"kind": "command", "command": cmd}, {"kind": "choose_folder"}]}
         return {"message": ("This app is a confined snap: it can read only the folders you choose for it, not your whole home folder. " + choose),
                 "remedy": [{"kind": "choose_folder"}]}
-    if code == SLOW:
-        if plat == "darwin":
-            return {"message": ("macOS is asking whether the app may read this folder, or the folder is slow to answer. If a macOS prompt is "
-                                "open, choose Allow, then press Connect & scan again. If you chose Don't Allow, open System Settings › Privacy & "
-                                "Security › Files and Folders and turn on access for Agentic Apps (for a folder outside Desktop, Documents and "
-                                "Downloads, or on another drive: Full Disk Access), then quit and reopen the app."),
-                    "remedy": [{"kind": "open_settings", "url": MACOS_PRIVACY_SETTINGS}]}
-        return {"message": ("The folder did not answer in time: a network or removable drive may be slow or disconnected. Check it, then press "
-                            "Connect & scan again."), "remedy": []}
     if code == PRIVACY:
         return {"message": ("macOS privacy protection stopped the app from reading this folder. Open System Settings › Privacy & Security › "
                             "Files and Folders and turn on access for Agentic Apps (for a folder outside Desktop, Documents and Downloads, "

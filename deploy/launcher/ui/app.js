@@ -357,7 +357,7 @@
   const applyPortalText = () => {
     FOLDER_STATES.unavailable = "Not available: the permission for this folder was removed in your desktop's settings, or the folder was moved, deleted or is on a drive that is not connected. Remove it, then choose it again.";
     $("folders-note").textContent = "This app is a confined snap: it can read only the folders you choose here, through your desktop's file chooser, and the folders inside them. " +
-      "To use one in the app: Connections, Data sources, Add source, Local files, enter the folder's path on your disk (or the path shown here, or the path of a folder inside it), then Connect & scan. " +
+      "To use one in the app: Connections, Data sources, Add source, Local files, enter the folder's path on your disk, or the path of a folder inside it (not a path under /run/user), then Connect & scan. " +
       "Removing a folder here ends the sources made from it; your desktop keeps the permission until you remove it in its settings. " +
       "A USB drive can also be allowed for the whole app with: snap connect railsapps:removable-media";
   };

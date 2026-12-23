@@ -163,6 +163,18 @@ class FolderGrants:
                 return root
         return None
 
+    def portal_root(self, real_path: str) -> Optional[Tuple[str, str]]:
+        """``(granted portal folder, where it is on disk or "")`` for a resolved path inside a folder chosen through the document portal;
+        the second is "" when the launcher could not say (document portal version 4). None for any other path."""
+        if not isinstance(real_path, str) or not posixpath.isabs(real_path):
+            return None
+        k = posixpath.normpath(real_path)
+        for root in self._roots:
+            if (root in self._hosts or _PORTAL_DOC.match(root)) and (k == root or k.startswith(root.rstrip("/") + "/")):
+                host = self._hosts.get(root, root)
+                return root, ("" if host == root else host)
+        return None
+
     def translate(self, typed: str) -> Optional[Tuple[str, str]]:
         """``(readable path, host path)`` for a path the person typed that is a folder they chose through the desktop's file chooser, or one
         inside it: the same folder where the document portal lets this app read it. None when no portal grant holds it (``typed`` must be
