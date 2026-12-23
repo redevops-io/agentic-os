@@ -99,7 +99,9 @@ Nothing secret is ever under `--out`. These live in a private `0700` folder in t
 
 - the suite's state with its `keys.env`;
 - the agent's connect answer with its token;
-- the app's scratch home with its credential store;
+- the app's scratch home with its credential store. For the strict snap it is in `~/snap/<name>/common` instead: the snap has a private
+  `/tmp` and may write only its own folders, so a scratch home in the temporary directory hid the agent's token file from the MCP
+  helper, which an agent starts outside the snap. `snap remove --purge` in `uninstall` removes it;
 - the team tokens.
 
 The one-time launch code is redacted from the sidecar's logs and from failure evidence. The screen that shows an agent's token once is
@@ -221,7 +223,8 @@ in `OS_STORE_CHECK_TEXT` in [`journey.py`](journey.py):
 - 3.x: Windows Credential Manager;
 - 4.x: GNOME Secret Service;
 - 7.x: a start over SSH with no session bus;
-- 8.x: the strict snap's key file;
+- 8.x: the strict snap's key file. The snap declares no `password-manager-service` plug (by design, `snap/snapcraft.yaml`), so it
+  cannot reach a keyring even when one runs: 8.3 checks that, with a Secret Service running and unlocked, it still uses its key file;
 - 9.x: key-file crash recovery;
 - 10.1: a key mismatch, with and without saved records.
 

@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import tempfile
 import os
 import platform as _platform
 import re
@@ -248,10 +249,22 @@ class Journey:
                                                           "repo_commit": self.doc.get("repo_commit"), "repo_dirty": self.doc.get("repo_dirty")}, indent=1) + "\n")
         return f"installed {inst.installer.name} (sha256 {inst.installer_sha256[:12]}); sidecar {inst.sidecar_sha256[:12]}", inst.facts
 
+    def _app_home(self, inst) -> Path:
+        """The app's scratch home. A strict snap sees its own private /tmp and cannot write outside its own folders, so its scratch home is
+        made in the snap's per-user common folder (~/snap/<name>/common), which the confined app can write and a client outside the snap
+        (the MCP helper, which reads the agent's token file there) can read; `snap remove --purge` at uninstall removes it."""
+        if inst.platform == "linux-snap":
+            if "snap_home" not in self.ctx:
+                base = Path.home() / "snap" / inst.facts.get("snap", "railsapps") / "common"
+                base.mkdir(parents=True, exist_ok=True)
+                self.ctx["snap_home"] = Path(tempfile.mkdtemp(prefix="isuite-home-", dir=base))
+            return self.ctx["snap_home"]
+        return self.private / "home"
+
     def _start_app(self, label: str, key_mode: str = "same"):
         inst = self.ctx["inst"]
         ports = self.ctx.setdefault("agent_ports", platforms.free_ports(3))
-        run = platforms.start(inst, self.private / "home", self.out / f"sidecar-{label}.log", ports, extra_env=self.ctx.get("operator_env"),
+        run = platforms.start(inst, self._app_home(inst), self.out / f"sidecar-{label}.log", ports, extra_env=self.ctx.get("operator_env"),
                               key_mode=key_mode)
         self.ctx["run"] = run
         return run
@@ -913,7 +926,8 @@ class Journey:
         "7.2": "Linux over SSH with no session bus, fresh account: a key file (0600, in a 0700 folder), the marker says key-file, the key-file words are shown",
         "8.1": "Strict snap with no password-manager connection: a key file in SNAP_USER_DATA (0600), the marker says key-file, the key reads back",
         "8.2": "Strict snap: after snap refresh the key reads back",
-        "8.3": "Strict snap: with password-manager-service connected the key file is still used and no keyring item is made",
+        "8.3": "Strict snap, which declares no password-manager-service plug (by design, snap/snapcraft.yaml), with a Secret Service running "
+               "and unlocked on the session bus: the key file is still used, the confinement denies the keyring call, and no keyring item is made",
         "9.1": "Linux, empty key file and no saved keys: it is replaced by a 32-byte key and the start works",
         "9.2": "Linux, saved keys and a truncated key file: the words say it is empty and saved keys exist; nothing is changed",
         "10.1": "Any OS, the OS item replaced by another key, with and without saved records: the mismatch words, a Save with a key refused, the key-check "
