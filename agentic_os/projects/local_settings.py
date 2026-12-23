@@ -158,13 +158,17 @@ def mount(app: Any, *, provider: Any, capability: Any, agents: Optional[Any], co
         try:
             from agentic_os.desktop_credentials import CREDENTIALS  # noqa: PLC0415
             if not CREDENTIALS.available:
-                return {"available": False, "kept": 0}
-            return {"available": True, "kept": len(CREDENTIALS.names())}
+                return {"available": False, "kept": 0, "store": ""}
+            return {"available": True, "kept": len(CREDENTIALS.names()), "store": CREDENTIALS.state().get("store", "")}
         except Exception:  # noqa: BLE001 - the store could not be read: nothing is claimed about it
-            return {"available": False, "kept": 0}
+            return {"available": False, "kept": 0, "store": ""}
 
     def _sandboxed() -> bool:
         return _process_sandboxed()
+
+    def _snap_confined() -> bool:
+        from agentic_os.desktop_credentials import snap_confined  # noqa: PLC0415
+        return snap_confined()
 
     # ── Members ─────────────────────────────────────────────────────────────────────────────────────────────────
     def members(ident: Dict[str, Any]) -> Dict[str, Any]:
@@ -195,6 +199,10 @@ def mount(app: Any, *, provider: Any, capability: Any, agents: Optional[Any], co
                          "detail": ("macOS lets this app read only its own storage and the folders you allow in its window, under Folders. "
                                     "It cannot read your other files or other apps' data." if on else
                                     "This copy of the app does not report the macOS App Sandbox.")})
+        elif _snap_confined():
+            rows.append({"label": "Access to your files", "value": "Only the snap's own folder", "tone": "warn",
+                         "detail": ("This app runs as a confined snap. It can read only its own folder (~/snap/railsapps) and the folders you "
+                                    "register inside it: folders elsewhere in your home or on removable drives cannot be read.")})
         else:
             rows.append({"label": "Access to your files", "value": "Folders you register", "tone": "mut",
                          "detail": ("This build runs with your user account's permissions" + (", like other apps installed from outside the "
@@ -213,13 +221,15 @@ def mount(app: Any, *, provider: Any, capability: Any, agents: Optional[Any], co
                                 "A bookmark, a restored tab or a second tab cannot sign in on its own.")})
         cred = _credentials()
         if cred["available"]:
-            rows.append({"label": "Keys and passwords", "value": _plural(cred["kept"], "kept", "kept"), "tone": "ok",
+            from agentic_os.desktop_credentials import KEY_PLACE, KEY_PLACE_UNKNOWN  # noqa: PLC0415
+            rows.append({"label": "Keys and passwords", "value": _plural(cred["kept"], "kept", "kept"),
+                         "tone": "warn" if cred["store"] == "key-file" else "ok",
                          "detail": ("A key you give the app (a model's key, an app connection) is kept encrypted in the app's own storage. "
-                                    "The key that unlocks them is in your macOS Keychain, in an item that belongs to this app. "
+                                    + KEY_PLACE.get(cred["store"], KEY_PLACE_UNKNOWN) + " "
                                     "A kept key is never shown again, written to a log or given to a model.")})
         elif ident["store"]:
             rows.append({"label": "Keys and passwords", "value": "Not available", "tone": "warn",
-                         "detail": ("The app could not open its encrypted key store this time (the macOS Keychain did not give it its key), "
+                         "detail": ("The app could not open its encrypted key store this time (the key that unlocks it did not arrive from the computer's key store), "
                                     "so no key can be kept now. Quit the app and open it again; if this stays, nothing you entered before is lost.")})
         if ident["store"]:
             rows.append({"label": "Network", "value": "Only what you set up", "tone": "ok",
