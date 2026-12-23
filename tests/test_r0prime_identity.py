@@ -114,9 +114,11 @@ def test_cargo_manifest_lock_and_target_lists_follow_the_product_version():
         assert f"redevops-launcher v{NEW['version']}" in text and "redevops-launcher v0.1.0" not in text
 
 
-def test_info_plist_carries_the_release_line_marker_and_nothing_that_changes_behaviour():
+def test_info_plist_carries_the_release_line_marker_and_the_local_network_sentence_only():
     data = plistlib.loads((CONF_DIR / "Info.plist").read_bytes())
-    assert data == {"RedevopsReleaseLine": RAW["release_line"]}
+    # NSLocalNetworkUsageDescription: macOS 15+ asks before the app reaches a model server or an app on the local network, with this sentence
+    assert data == {"RedevopsReleaseLine": RAW["release_line"],
+                    "NSLocalNetworkUsageDescription": "The app connects to the model servers and apps you choose on your local network."}
 
 
 def test_launcher_window_shows_the_release_line_as_static_text():
