@@ -150,6 +150,9 @@ def test_saved_settings_that_cannot_be_read_are_not_overwritten(tmp_path, monkey
         with pytest.raises(TodayError) as e:
             t.set_notification_prefs(tz_offset_minutes=60)                # would have saved the defaults over the person's settings
         assert e.value.status == 503 and "cannot be read" in e.value.detail
+        n = t.notifications()                                             # not known: never shown as the defaults, and nothing interrupts
+        assert n["prefs_state"] == {"state": "unavailable", "reason": "another program is holding the file locked"}
+        assert n["pending"] == []
     assert t.notifications()["prefs"]["quiet_start"] == 22                # read once the file can be read again
     assert CaptureStore(path).load_prefs("t", "p")["enabled"] is False
 
@@ -159,7 +162,35 @@ def test_the_ledger_made_while_the_notes_cannot_be_read_does_not_claim_a_saved_c
     t.store_state = {"state": "unavailable", "reason": "the file is damaged or is not a database"}
     with pytest.raises(TodayError) as e:
         t.set_notification_prefs(enabled=False)
-    assert e.value.status == 503 and "the file is damaged" in e.value.detail and t.notifications()["prefs"]["enabled"] is True
+    assert e.value.status == 503 and "the file is damaged" in e.value.detail
+    n = t.notifications()
+    assert n["prefs_state"]["state"] == "unavailable" and "the file is damaged" in n["prefs_state"]["reason"] and n["pending"] == []
+
+
+def test_settings_that_are_known_say_so(tmp_path):
+    t = Today(tenant="t", project="p", sample_cases=False)
+    t.capture_store = CaptureStore(str(tmp_path / "capture.db"))
+    assert t.notifications()["prefs_state"] == {"state": "ok", "reason": ""}
+
+
+def test_a_settings_row_that_is_not_a_document_can_be_replaced(tmp_path):
+    path = str(tmp_path / "capture.db")
+    store = CaptureStore(path)
+    store._db.execute("INSERT INTO today_prefs (tenant, project, updated, doc) VALUES ('t','p',0,'not json')")   # noqa: SLF001
+    t = Today(tenant="t", project="p", sample_cases=False)
+    t.capture_store = store
+    assert t.notifications()["prefs"] == DEFAULT_PREFS and t.notifications()["prefs_state"]["state"] == "ok"
+    t.set_notification_prefs(enabled=False)
+    assert CaptureStore(path).load_prefs("t", "p")["enabled"] is False
+
+
+def test_a_settings_table_that_could_not_be_made_at_open_is_made_by_the_first_save(tmp_path):
+    path = str(tmp_path / "capture.db")
+    store = CaptureStore(path)
+    store._db.execute("DROP TABLE today_prefs")                                                            # noqa: SLF001
+    assert store.load_prefs("t", "p") is None                              # never saved, not "cannot be read"
+    store.save_prefs("t", "p", {"enabled": False}, 0.0)
+    assert store.load_prefs("t", "p") == {"enabled": False}
 
 
 def test_a_damaged_settings_row_falls_back_to_the_defaults_value_by_value(tmp_path):
@@ -216,6 +247,14 @@ def test_a_reminder_0_1_11_set_in_utc_keeps_its_instant_and_says_it_was_set_in_u
         assert old["reason"] == ("Reminder for Fri 25 Dec, 04:00 EST. An earlier version of the app set this as 09:00 UTC. "
                                  "If you meant that hour on your own clock, mark it done and set it again.")
         assert "earlier version" not in items["Reminder: check the oven"]["reason"]
+        monkeypatch.setenv("TZ", "Europe/London")                            # a clock that reads as UTC's in winter: nothing to say
+        _t.tzset()
+        again = Today(tenant="t", project="p", sample_cases=False, clock=lambda: now)
+        again.capture_store = CaptureStore(path)
+        (old_gmt,) = [i for i in again.feed()["items"] if i["user_title"] == "Reminder: send the Globex quarterly report"]
+        assert old_gmt["reason"] == "Reminder for Fri 25 Dec, 09:00 GMT."
+        monkeypatch.setenv("TZ", "America/New_York")
+        _t.tzset()
         new = t.intake.capture("Remind me to call Jo on Friday", tz="America/New_York")   # made by this version: its zone is kept
         (mine,) = [i for i in t.feed()["items"] if i["user_title"] == "Reminder: call Jo on Friday"]
         assert new["classification"]["tz"] == "America/New_York" and mine["reason"] == "Reminder for Fri 25 Dec, 09:00 EST."

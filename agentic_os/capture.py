@@ -281,12 +281,10 @@ class CaptureStore:
                     "actor TEXT NOT NULL, updated REAL NOT NULL, doc TEXT NOT NULL, PRIMARY KEY (tenant, project, id))"), BUSY_S)
                 # The person's notification settings for Today (Settings, Notifications), beside their notes: the same per-user file, so
                 # they are kept across a restart and an upgrade. A file made by a version without this table gets it here, empty: nothing
-                # was saved, so the defaults apply until the person changes a setting. A file that cannot take the table (read-only) still
-                # serves its notes: the settings then cannot be read or saved, and a change to them is refused with that reason.
+                # was saved, so the defaults apply until the person changes a setting. If the table cannot be made now (the file is busy),
+                # the notes are served all the same: a missing table reads as "never saved", and the first save makes it.
                 try:
-                    sqlite_open.retry_busy(lambda: self._db.execute(
-                        f"CREATE TABLE IF NOT EXISTS {_PREFS_TABLE} (tenant TEXT NOT NULL, project TEXT NOT NULL, updated REAL NOT NULL, "
-                        "doc TEXT NOT NULL, PRIMARY KEY (tenant, project))"), BUSY_S)
+                    self._create_prefs_table()
                 except sqlite3.Error:
                     pass
                 self._marked = os.path.exists(self.used_marker)
@@ -431,28 +429,44 @@ class CaptureStore:
 
     # Notification settings are not notes: saving them never writes the ``.used`` marker (an empty notes table stays a first start),
     # and clearing the notes in Settings, Retention leaves them as they are.
+    def _create_prefs_table(self) -> None:
+        sqlite_open.retry_busy(lambda: self._db.execute(
+            f"CREATE TABLE IF NOT EXISTS {_PREFS_TABLE} (tenant TEXT NOT NULL, project TEXT NOT NULL, updated REAL NOT NULL, "
+            "doc TEXT NOT NULL, PRIMARY KEY (tenant, project))"), BUSY_S)
+
     def load_prefs(self, tenant: str, project: str) -> Optional[dict]:
-        """The notification settings saved for this tenant and project, or None when none were ever saved."""
+        """The notification settings saved for this tenant and project, or None when none were ever saved. A row whose content is not a
+        settings document gives ``{}`` (every value at its default), so that the person's next change replaces it."""
         try:
             with self._lock:
                 row = self._db.execute(f"SELECT doc FROM {_PREFS_TABLE} WHERE tenant=? AND project=?", (tenant, project)).fetchone()
+        except sqlite3.OperationalError as e:
+            if "no such table" in str(e).lower():
+                return None                                # the table could not be made at open: nothing was ever saved in it
+            raise CaptureStoreError(_why(e)) from None
         except sqlite3.Error as e:
             raise CaptureStoreError(_why(e)) from None
         if row is None:
             return None
         try:
             doc = json.loads(row[0])
-        except ValueError:
-            raise CaptureStoreError("the saved notification settings cannot be read") from None
-        if not isinstance(doc, dict):
-            raise CaptureStoreError("the saved notification settings cannot be read")
-        return doc
+        except (ValueError, TypeError):
+            return {}
+        return doc if isinstance(doc, dict) else {}
 
     def save_prefs(self, tenant: str, project: str, prefs: dict, at: float) -> None:
+        def put() -> None:
+            self._db.execute(f"INSERT OR REPLACE INTO {_PREFS_TABLE} (tenant, project, updated, doc) VALUES (?,?,?,?)",
+                             (tenant, project, at, json.dumps(prefs, sort_keys=True)))
         try:
             with self._lock:
-                self._db.execute(f"INSERT OR REPLACE INTO {_PREFS_TABLE} (tenant, project, updated, doc) VALUES (?,?,?,?)",
-                                 (tenant, project, at, json.dumps(prefs, sort_keys=True)))
+                try:
+                    put()
+                except sqlite3.OperationalError as e:
+                    if "no such table" not in str(e).lower():
+                        raise
+                    self._create_prefs_table()
+                    put()
         except sqlite3.Error as e:
             raise CaptureStoreError(_why(e)) from None
 

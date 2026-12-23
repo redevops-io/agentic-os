@@ -282,6 +282,13 @@ def _seed_cases(now: float) -> List[_Case]:
     ]
 
 
+def _shown_as_utc(zone: Any, ts: float) -> bool:
+    """Whether ``zone``'s wall clock at ``ts`` reads as UTC's does (London in winter, Reykjavik, Accra): a reminder set in UTC needs no word then."""
+    day, h, m, _ = zone.wall(ts)
+    g = time.gmtime(ts)
+    return (day.year, day.month, day.day, h, m) == (g.tm_year, g.tm_mon, g.tm_mday, g.tm_hour, g.tm_min)
+
+
 #: Notification settings before the person changes any (and of a ledger that keeps none: the sample sandbox).
 DEFAULT_PREFS: Dict[str, Any] = {"enabled": True, "quiet_start": None, "quiet_end": None, "tz_offset_minutes": 0}
 
@@ -726,7 +733,7 @@ class Today:
             state, reason = "scheduled", "Snoozed."
         elif now < r.due:
             state, reason = "scheduled", f"Reminder for {local_time.zone_from_label(r.tz).describe(r.due)}."
-            if r.legacy_utc:
+            if r.legacy_utc and not _shown_as_utc(local_time.zone_from_label(r.tz), r.due):
                 reason += (f" An earlier version of the app set this as {time.strftime('%H:%M', time.gmtime(r.due))} UTC. If you meant that hour"
                            " on your own clock, mark it done and set it again.")
         else:
@@ -900,7 +907,9 @@ class Today:
         """What would interrupt the user right now. Only items genuinely in ``needs_action`` count, so a snoozed
         or waiting item is silent until its wake condition makes it actionable again (its key then changes and
         it notifies once). ``summary`` is content-free so it is safe on a lock screen; titles are in-app only."""
-        self._load_prefs()
+        why = self._load_prefs()
+        if not why and (self.store_state or {}).get("state") == "unavailable":
+            why = self.store_state.get("reason") or "the file that keeps them cannot be used"
         feed = self.feed(priorities, attention)
         now = feed["generated_at"]
         notes = (feed.get("captures") or {}).get("cannot_tell", "") if (feed.get("captures") or {}).get("state") in ("unavailable", "loading") else ""
@@ -914,7 +923,9 @@ class Today:
             pending.append({"key": key, "id": it["id"], "title": it["user_title"], "reason": it["reason"],
                             "kind": it.get("kind", "signal"), "resurfaced": bool(it.get("resurfaced"))})
         n = len(actionable)
-        silenced = quiet or not self._prefs["enabled"]
+        # While the person's saved settings cannot be read they are not known: nothing interrupts (they may have turned notifications off, or
+        # be in their quiet hours), the items stay listed in Today, and ``prefs_state`` says why, so the defaults are never shown as theirs.
+        silenced = quiet or not self._prefs["enabled"] or bool(why)
         said = feed.get("pending")
         return {"generated_at": now, "count": n,
                 # ``count`` counts the items listed. While what waits is not known it is not a total: a badge or tray must not read 0 as "nothing"
@@ -922,7 +933,8 @@ class Today:
                 "count_known": (not said or said.get("state") == "ok") and not notes, **({"pending_state": said} if said else {}),
                 "summary": (f"{n} thing{'s' if n != 1 else ''} need{'s' if n == 1 else ''} you" if n else (notes or _nothing_summary(priorities))),
                 "pending": [] if silenced else pending, "suppressed": len(pending) if silenced else 0,
-                "quiet_now": quiet, "prefs": dict(self._prefs)}
+                "quiet_now": quiet, "prefs": dict(self._prefs),
+                "prefs_state": {"state": "unavailable", "reason": why} if why else {"state": "ok", "reason": ""}}
 
     def ack_notifications(self, keys: Sequence[str]) -> dict:
         if not isinstance(keys, (list, tuple)) or len(keys) > 100 or any(not isinstance(k, str) or len(k) > 120 for k in keys):
