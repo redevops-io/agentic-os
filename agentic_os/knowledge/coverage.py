@@ -250,7 +250,7 @@ class Judgement:
     def named(self, fact_ref: str, label: str) -> str:
         """``label`` with the figure's contract: "MONTHLY FEE (Master Services Agreement, Dunmore Retail plc and Ivel Freight Ltd)"."""
         c = self.contracts.get(fact_ref, "")
-        return f"{label} ({c})" if c else label
+        return f"{label} ({c})" if c and _shown(f"{label} ({c})") else label
 
     def reason(self, fact_ref: str) -> str:
         """Why a withheld figure is not shown, in the app's words ("" when it is not withheld here)."""
@@ -336,34 +336,55 @@ class _Readings:
 def _shown(text: str) -> bool:
     """Words a screen shows as they are (runtime-contracts' strict free-text rule, the UI's ``freeTextProblem``): no figure in them."""
     from .decision_adapter import free_text_problem
-    return bool(text.strip()) and not free_text_problem(text) and len(text) <= 160
+    return isinstance(text, str) and bool(text.strip()) and not free_text_problem(text) and len(text) <= 160
 
 
 def contract_words(fact: Any, readings: "_Readings") -> str:
-    """The contract a figure belongs to, in the app's words, from the documents it rests on as Context Runtime read them: the agreement's
-    title and its parties ("Master Services Agreement, Dunmore Retail plc and Ivel Freight Ltd"); the title alone, or "the contract of"
-    its parties, when only one of them can be shown; "" when neither can (a title or a party name with a number in it is never shown,
-    so no figure travels as a name). Only to tell figures of one name apart; never a reason to show or withhold one."""
+    """The contract a figure belongs to, in the app's words, from ONE document it rests on as Context Runtime read them (its agreement or
+    restatement, the one its controlling evidence is in when there are several; otherwise its controlling document): the title and the
+    parties ("Master Services Agreement, Dunmore Retail plc and Ivel Freight Ltd", parties in alphabetical order); the title alone, or "the
+    contract of" its parties, when only one of them can be shown; "" when neither can (a title or a party name with a number in it is never
+    shown, so no figure travels as a name). Only to tell figures of one name apart; never a reason to show or withhold one."""
     from .facts import evidence_span
-    docs = []
+    docs: List[Tuple[str, str, Tuple[str, ...], bool]] = []
     for e in getattr(fact, "evidence", ()) or ():
         sp = evidence_span(e)
         reg, path = str(e.scope.subject), (sp[0] if sp else "")
+        controlling = str(getattr(getattr(e, "role", None), "value", getattr(e, "role", "")) or "") == "controlling"
         for p, kind, title, parties in readings.by_reg.get(reg) or ():
             if p == path:
-                docs.append((kind, title, tuple(parties)))
-    main = [d for d in docs if d[0] in ("base", "restatement")] or docs
-    title = next((t for _k, t, _p in main if _shown(t)), "")
-    parties: List[str] = []
-    for _k, _t, ps in main:
-        for q in ps:
-            if q not in parties and _shown(q):
-                parties.append(q)
+                docs.append((str(kind or ""), title if isinstance(title, str) else "", tuple(q for q in parties if isinstance(q, str)), controlling))
+    agreements = [d for d in docs if d[0] in ("base", "restatement")]
+    doc = (next((d for d in agreements if d[3]), None) or (agreements[0] if agreements else None)
+           or next((d for d in docs if d[3]), None) or (docs[0] if docs else None))
+    if doc is None:
+        return ""
+    title = doc[1] if _shown(doc[1]) else ""
+    parties = sorted(dict.fromkeys(q for q in doc[2] if _shown(q)), key=str.casefold)
     named = _join_and(parties[:4]) if parties else ""
     for words in ((f"{title}, {named}" if title and named else ""), title, (f"the contract of {named}" if named else "")):
         if words and _shown(words):
             return words
     return ""
+
+
+def _with(q: str, more: str) -> str:
+    return f"{q}, {more}" if q else more
+
+
+def _signed(fact: Any) -> str:
+    """The earliest signing date of the documents a figure rests on, as written in its evidence ("" when none says)."""
+    dates = [str(getattr(e, "signed", "") or getattr(e, "effective_from", "") or "") for e in getattr(fact, "evidence", ()) or ()]
+    return min((d for d in dates if d), default="")
+
+
+def _first_path(fact: Any) -> str:
+    from .facts import evidence_span
+    paths = []
+    for e in getattr(fact, "evidence", ()) or ():
+        sp = evidence_span(e)
+        paths.append(f"{e.scope.subject}/{sp[0] if sp else ''}")
+    return min(paths, default="")
 
 
 def _join_and(items: Sequence[str]) -> str:
@@ -533,13 +554,18 @@ def _tell_apart(j: "Judgement", facts: Sequence[Any], readings: "_Readings", sco
                 name = names.get(readings.sid_of_reg.get(str(e.scope.subject), ""), "")
                 folders.add(re.sub(r"\s*\([^()]*\)$", "", name).strip())
             where[f.slot.ref] = next(iter(folders)) if len(folders) == 1 else ""
-        if len(set(where.values())) != len(same) or not all(where.values()):
-            continue                                           # the folders do not tell them apart either: the screen numbers them
-        for f in same:
-            q = j.contracts.get(f.slot.ref, "")
-            words = f"{q}, in {where[f.slot.ref]}" if q else f"in {where[f.slot.ref]}"
-            if _shown(words):
-                j.contracts[f.slot.ref] = words
+        if len(set(where.values())) == len(same) and all(where.values()) \
+                and all(_shown(_with(j.contracts.get(f.slot.ref, ""), f"in {where[f.slot.ref]}")) for f in same):
+            for f in same:
+                j.contracts[f.slot.ref] = _with(j.contracts.get(f.slot.ref, ""), f"in {where[f.slot.ref]}")
+            continue
+        # the folders do not tell them apart either: a letter each, in the order the documents were signed (then by where they are), so the
+        # answer text and coverage name each one apart as the screen does
+        if len(same) > 24:
+            continue
+        order = sorted(same, key=lambda f: (_signed(f), _first_path(f), f.slot.ref))
+        for letter, f in zip("ABCDEFGHJKLMNPQRSTUVWXYZ", order):
+            j.contracts[f.slot.ref] = _with(j.contracts.get(f.slot.ref, ""), f"contract {letter}")
 
 
 def searched(indexer: Any, readable: Sequence[Tuple[Any, str, str, str]], held: Iterable[str]) -> List[str]:

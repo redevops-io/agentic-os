@@ -102,7 +102,8 @@ Context Runtime read them (`coverage.contract_words`), so two figures of one nam
 apart. A title or party name with a number in it is left out (the strict free-text rule a screen applies), giving the title alone or "the
 contract of <parties>", or the bare name when neither can be shown. Figures of one name whose contracts still read the same (two
 statements of work between the same parties, whose titles carry a number) also get the registered folder their documents are in
-("…, in Fenwick") when that tells them apart; otherwise the screen numbers them. The contract is only a name: it never decides whether a figure is
+("…, in Fenwick") when that tells them apart; otherwise a letter each, in the order their documents were signed ("…, contract A",
+"…, contract B"). The contract is only a name: it never decides whether a figure is
 shown. The answer then says
 what was searched in full ("Searched in full: …"), each part that was not read and why ("Not read in <folder>: <part> (<why>)", or "Not
 searched: <folder>, because the app cannot read it now" with the access fix from `agentic_os/folder_access.py`), each figure shown although
@@ -115,14 +116,14 @@ history, citation or evidence.
 verdict are dropped, with its line annotations and every passage of a document its evidence is in (and those passages' other
 annotations, since an annotation must name a passage of its context). Whatever the producer sent, the cut is refused (no envelope) if it
 still holds a withheld figure's fact ref anywhere, or any of its evidence refs, locators, hashes, clause texts or raw values that no kept
-figure rests on too. The context's identity (`snapshot_id`, `as_of`, `reader_scope`),
-gaps and document analysis are kept. Nothing is re-signed, because nothing needs to be: the envelope has no digest over the whole; each
+figure rests on too. The context's identity (`snapshot_id`, `as_of`, `reader_scope`)
+and gaps are kept; its document analysis keeps the documents the kept facts, decisions and passages rest on. Nothing is re-signed, because nothing needs to be: the envelope has no digest over the whole; each
 decision's `resolution_version` is sha256 over its own canonical `{contract_version, fact_ref, as_of, snapshot_id, inputs}`, which
 dropping other decisions does not change, and `snapshot_id` names the graph snapshot, not a list of facts. The cut-down envelope is
 checked again in full by the same shared checks (runtime-contracts `present()`, the same approved verifier and approvals check), and it
 is sent only when they give every kept figure exactly the verdict the whole response gave it (presentable, value, reasons, resolution
 version) and no figure besides. Otherwise, and when every figure is withheld, the reply carries no envelope (`resolution` is null), so
-no figure is shown as current. `reply.verdict` lists only the kept figures. A consumer shows a kept figure from its checked decision, and
+a screen shows no figure as current; the text still states the kept figures from the whole response's verdicts, as before. `reply.verdict` lists only the kept figures. A consumer shows a kept figure from its checked decision, and
 treats an envelope that carries a figure `coverage` withholds as a reply that contradicts itself (every figure withheld; Projects UI
 `factsOf`). A clause the app would add is skipped when it overlaps the evidence of a withheld figure. A quoted line of a folder
 read in full that repeats a figure outside the evidence its facts are read from is still quoted as written, as for every figure; and on

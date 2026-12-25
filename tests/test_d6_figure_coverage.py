@@ -491,7 +491,7 @@ def test_two_figures_of_one_name_from_two_contracts_are_told_apart_by_their_cont
 
 def test_a_cut_down_response_that_does_not_check_out_as_the_whole_one_did_carries_no_envelope(world, monkeypatch):
     """Fail closed: when the shared checks over the cut-down response differ from the whole one's for any kept figure, the reply has no
-    envelope, so no screen shows a kept figure's value (the shape before this change)."""
+    envelope, so no screen shows a kept figure as current; its text states the kept figures from the whole response, as before."""
     from dataclasses import replace
 
     from agentic_os.knowledge import facts
@@ -506,6 +506,8 @@ def test_a_cut_down_response_that_does_not_check_out_as_the_whole_one_did_carrie
     _fx, reply = _mixed(world, monkeypatch)
     assert reply["resolution"] is None and reply["verdict"]["withheld_all"] is None and reply["coverage"]["withheld"]
     assert not {w["fact_ref"] for w in reply["coverage"]["withheld"]} & set(reply["verdict"]["facts"])
+    assert f"LIABILITY CAP ({MSA_OF}): in force as of " in reply["text"]
+    _withheld_everywhere(reply, "9000", "USD 500")
 
 
 def test_a_contract_is_named_only_in_words_a_screen_shows(tmp_path, monkeypatch):
@@ -569,3 +571,58 @@ def test_a_cut_down_response_that_cannot_be_checked_again_carries_no_envelope_an
     monkeypatch.setattr(facts, "present_again", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("approvals store gone")))
     _fx, reply = _mixed(world, monkeypatch)
     assert reply["resolution"] is None and reply["coverage"]["withheld"] and "text" in reply
+
+
+def test_figures_whose_contracts_and_folders_read_the_same_get_a_letter_each_in_signing_order(tmp_path, monkeypatch):
+    """Review r2 M1: two statements of work between the same parties in one folder."""
+    from agentic_os.knowledge import facts
+    monkeypatch.setattr(facts, "evidence_span", lambda e: (e.span.locator, 0, 1))
+    docs = [("S1.txt", "base", "Statement of Work No. 1", ("Ivel Freight Ltd", "Dunmore Retail plc")),
+            ("S2.txt", "base", "Statement of Work No. 2", ("Dunmore Retail plc", "Ivel Freight Ltd"))]
+    idx = _Indexer({"a": _FI("r-a", docs)})
+    scope = coverage.Scope(readable=[(None, "main", "a", "Ivel")], project="main")
+    later, earlier = _fact("r-a", "S2.txt"), _fact("r-a", "S1.txt")
+    later.evidence[0].signed, earlier.evidence[0].signed = "2024-03-01", "2023-01-15"
+    earlier.slot = SimpleNamespace(ref="fam:y#slot:monthly fee", label="Monthly Fee")
+    j = coverage.judge([later, earlier], [coverage.Part("error", "", "", "", "error", "x")], idx, scope)
+    both = "the contract of Dunmore Retail plc and Ivel Freight Ltd"       # parties in one order, whatever order a document names them
+    assert j.named(earlier.slot.ref, "Monthly Fee") == f"Monthly Fee ({both}, contract A)"
+    assert j.named(later.slot.ref, "Monthly Fee") == f"Monthly Fee ({both}, contract B)"
+
+
+def test_a_cut_drops_every_passage_of_a_withheld_figures_document_and_refuses_any_trace_of_its_evidence(world, monkeypatch):
+    """Review r2 m3: a passage of the withheld figure's document that no line annotation names is dropped too; and a kept decision that
+    carries the withheld figure's evidence ref under another fact ref makes the cut fail closed."""
+    from agentic_os.knowledge import decision_adapter, facts, facts_render
+    real = facts_render.kept_response
+    seen = {}
+
+    def extra_passage(resolution, presented, withheld):
+        ctx = resolution.envelope["context"]
+        fw = next(f for f in ctx["facts"] if decision_adapter.slot_ref_of(f) in withheld)
+        ev = fw["evidence"][0]
+        ctx["passages"].append({"id": "p-unannotated", "scope": ev["scope"], "source_id": ev["source_id"],
+                                "source_version": ev["source_version"], "span": {"locator": "span-unannotated", "quote_hash": ev["span"]["quote_hash"]}})
+        seen["hash"] = ev["span"]["quote_hash"]
+        seen["cut"] = real(resolution, presented, withheld)
+        return seen["cut"]
+    monkeypatch.setattr(facts_render, "kept_response", extra_passage)
+    _fx, reply = _mixed(world, monkeypatch)
+    assert seen["cut"] is not None and reply["resolution"] is not None
+    assert "p-unannotated" not in json.dumps(reply["resolution"]) and seen["hash"] not in json.dumps(reply)
+
+    def planted_ref(resolution, presented, withheld):
+        ctx = resolution.envelope["context"]
+        fw = next(f for f in ctx["facts"] if decision_adapter.slot_ref_of(f) in withheld)
+        for d in resolution.envelope["decisions"]:
+            if d["fact_ref"] not in withheld:
+                d.setdefault("history", []).append({"fact_ref": "fam:other#slot:x", "kind": "history", "ref": fw["evidence"][0]["ref"],
+                                                    "resolution_version": "y"})
+                break
+        monkeypatch.setattr(facts, "present_again", lambda res, cut: decision_adapter.Presented(
+            None, {k: v for k, v in presented.verdicts.items() if k not in withheld}, cut))
+        seen["cut2"] = real(resolution, presented, withheld)
+        return seen["cut2"]
+    monkeypatch.setattr(facts_render, "kept_response", planted_ref)
+    _fx, reply = _mixed(world, monkeypatch)
+    assert seen["cut2"] is None and reply["resolution"] is None

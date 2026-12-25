@@ -596,15 +596,16 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
 def kept_response(resolution: Resolution, presented: Any, withheld: set) -> Optional[Tuple[Dict[str, Any], Any]]:
     """Owner decision D6, a figure withheld beside figures kept: the response envelope (``aos.resolution-response/v1``) cut down to the
     kept figures, with nothing at all of a withheld one, and the shared checks' verdicts on it. None when it cannot be made or does not
-    check out exactly as the whole response did (the answer then carries no envelope, and no kept figure a value: fail closed).
+    check out exactly as the whole response did: the answer then carries no envelope (a screen shows no kept figure as current), and its
+    text states the kept figures from the whole response's verdicts, as before this change.
 
     What is dropped: each withheld figure's fact (``context.facts``), its decision (``decisions``), its verdict, its line annotations, and
     every passage of a document its evidence is in (a passage's ``quote_hash`` is a hash of text that may state the figure), with the
     other annotations of such a passage (an annotation must name a passage of its context). Whatever the producer sent, a cut that still
     holds the withheld figure's fact ref anywhere, or any of its evidence refs, locators, hashes, clause texts or raw values that no kept
     fact rests on too, is refused. The context's identity (``snapshot_id``,
-    ``as_of``, ``reader_scope``), its gaps and its document analysis are kept as they are: they name documents, never a figure, and a
-    kept decision is checked against that analysis.
+    ``as_of``, ``reader_scope``) and its gaps are kept as they are (they name documents, never a figure); its document analysis keeps the
+    documents what is kept rests on, against which a kept decision is checked.
 
     Integrity: nothing is re-signed or re-hashed, and nothing needs to be. The response has no digest over the whole; each decision's
     ``resolution_version`` is sha256 over its own canonical ``{contract_version, fact_ref, as_of, snapshot_id, inputs}``, which dropping
@@ -633,17 +634,27 @@ def kept_response(resolution: Resolution, presented: Any, withheld: set) -> Opti
             return None
         # the documents a withheld figure rests on: every passage of one is dropped (a passage's quote_hash is a hash of its text, which may
         # state the figure, and Context Runtime annotates only the lines that state a value)
-        docs = {(str((e.get("scope") or {}).get("subject") or e.get("source_id") or ""), str(e.get("source_version") or ""))
+        # (both keyed on (source_id, source_version), as runtime-contracts' check_annotation matches them)
+        docs = {(str(e.get("source_id") or ""), str(e.get("source_version") or ""))
                 for fw, ref in zip(facts_w, refs) if ref in withheld for e in (fw.get("evidence") or []) if isinstance(e, dict)}
         gone = {a.get("passage_id") for a in anns if a.get("slot") in withheld}
         gone |= {p.get("id") for p in ctx["passages"] if isinstance(p, dict)
-                 and ((str(p.get("source_id") or (p.get("scope") or {}).get("subject") or ""), str(p.get("source_version") or "")) in docs)}
+                 and (str(p.get("source_id") or ""), str(p.get("source_version") or "")) in docs}
         cut_ctx = dict(ctx)
         cut_ctx["facts"] = [copy.deepcopy(fw) for fw, ref in zip(facts_w, refs) if ref not in withheld]
         cut_ctx["passages"] = [copy.deepcopy(p) for p in ctx["passages"] if not (isinstance(p, dict) and p.get("id") in gone)]
         cut_ctx["line_annotations"] = [dict(a) for a in anns if a.get("slot") not in withheld and a.get("passage_id") not in gone]
-        for k in ("reader_scope", "analysis", "gaps"):
+        for k in ("reader_scope", "gaps"):
             cut_ctx[k] = copy.deepcopy(ctx[k])
+        # the document analysis: only the documents what is kept rests on (a kept fact's evidence or analysis, a kept decision's inputs, a
+        # kept passage); the shared checks below confirm that is enough
+        kept_f = cut_ctx["facts"]
+        need = {str(e.get("source_version") or "") for fw in kept_f for e in (fw.get("evidence") or []) if isinstance(e, dict)}
+        need |= {str(d.get("source_version") or "") for fw in kept_f for d in ((fw.get("analysis") or {}).get("documents") or [])
+                 if isinstance(d, dict)}
+        need |= {str(v) for d in decisions if d["fact_ref"] not in withheld for v in ((d.get("inputs") or {}).get("documents") or [])}
+        need |= {str(p.get("source_version") or "") for p in cut_ctx["passages"] if isinstance(p, dict)}
+        cut_ctx["analysis"] = [copy.deepcopy(a) for a in (ctx.get("analysis") or []) if isinstance(a, dict) and str(a.get("source_version") or "") in need]
         cut = {**{k: v for k, v in env.items() if k not in ("context", "decisions")}, "context": cut_ctx,
                "decisions": [copy.deepcopy(d) for d in decisions if d["fact_ref"] not in withheld]}
         # nothing of a withheld figure, whatever the producer sent: not its fact ref anywhere (an entry of a kept decision that names it
