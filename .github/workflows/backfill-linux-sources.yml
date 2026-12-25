@@ -9,6 +9,13 @@
 # and the publish job refuses. To publish: dispatch from main, typing PUBLISH SOURCES TO <tag>. The publish job runs in the `release`
 # environment, only adds assets (an asset of the same name with other bytes refuses the run; nothing on the release is replaced, edited
 # or removed), and checks afterwards that the release holds exactly what it held before plus the staged files.
+#
+# A plan may also name (scripts/release/backfill_linux_sources.py documents each part): the Snap Store's signed snap-revision assertion of each
+# snap, the build machine's libraries inside the bundle's PyInstaller sidecar (inventoried, so their exact sources are mirrored too), a tar of
+# the licence notices inside each bundle, `git archive`s of the exact application commits and exact-version component sources (each checked
+# against a pinned sha256), a map of every Store revision and architecture to its files, and SHA256SUMS. A release for withdrawn builds
+# (owner approval 2026-12-25: railsapps 0.1.12 edge revisions 11 and 12) is created beforehand by hand, with notes only; this workflow then
+# adds the files as it does to any release. Nothing staged may be a binary: the stage step refuses ELF, squashfs, .deb and installer files.
 name: Backfill Linux bundle sources
 
 on:
@@ -57,7 +64,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: backfill-inventory-${{ matrix.arch }}
-          path: inventories/*.json
+          path: inventories/*
           if-no-files-found: error
 
   sources:
@@ -77,13 +84,16 @@ jobs:
           args=(); for f in inventories/*.json; do args+=(--inventory "$f"); done
           python3 -I packaging/sbom/ubuntu_sources.py fetch "${args[@]}" --out sources --index "sources/$index"
           python3 -I packaging/sbom/ubuntu_sources.py verify --index "sources/$index" --dir sources --online "${args[@]}"
+      - name: The plan's application and component sources (git archives of exact commits, registry files), each checked against its pin
+        run: python3 -I scripts/release/backfill_linux_sources.py extra-sources --plan "$PLAN" --out extras
       - name: Stage exactly the files to add to the release
         run: |
-          python3 -I scripts/release/backfill_linux_sources.py stage --plan "$PLAN" --inventories inventories --sources sources --into publish
+          python3 -I scripts/release/backfill_linux_sources.py stage --plan "$PLAN" --inventories inventories --sources sources --extras extras --into publish
           du -sh publish; ls publish | wc -l
-      # The generated files are scanned; the source files are the Ubuntu archive's bytes, each checked above against its sha256 there.
+      # The generated files are scanned. Not scanned: the source files (the Ubuntu archive's, the registries' and the pinned commits' own bytes,
+      # each checked against its sha256 above) and the notices tars (copies of files the published bundle already carries, read from its bytes).
       - name: No personal or secret data in the generated files
-        run: python3 -I scripts/release/privacy_scan.py scan publish/*.json
+        run: python3 -I scripts/release/privacy_scan.py scan publish/*.json $(ls publish/*.assertion publish/SHA256SUMS 2>/dev/null)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: backfill-publish

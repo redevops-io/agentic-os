@@ -301,3 +301,238 @@ def test_an_appimage_library_under_a_dev_packages_link_name_matches_the_runtime_
     assert idx.match(e, False, allow_path_only=False)[0] is None, "a snap keeps paths: no match by content alone"
     text = {"path": "usr/share/x/empty", "type": "file", "sha256": hashlib.sha256(b"").hexdigest(), "build_id": None}
     assert idx.match(text, True, allow_path_only=False)[0] is None, "not for a non-ELF file"
+
+
+# -- the withdrawn 0.1.12 edge snaps (owner approval 2026-12-25): revisions 11 and 12 ----------------------------------------------------
+
+EDGE = ROOT / "packaging/release/backfill/railsapps-0.1.12-edge-r11-r12-sources.json"
+LABEL = "historical source-compliance release for withdrawn 0.1.12 edge test builds"
+
+
+def test_the_edge_plan_maps_revision_11_to_amd64_and_12_to_arm64_with_the_published_digests():
+    plan = B.load_plan(EDGE)
+    tag = plan["release_tag"]
+    assert not tag.startswith(("v", "r0prime-v", "apps-v")), "a tag release tooling could take for a supported release"
+    assert LABEL in plan["label"].lower() and "not a supported binary release" in plan["label"]
+    # the sha256 values snap-railsapps run 51369123057 logged before `snapcraft upload --release=edge` created revisions 11 and 12
+    want = {11: ("amd64", "a28ee2c73a47360da19dd793e45ebe5a8f8100406a6797974f72fe79147ddb76"),
+            12: ("arm64", "a85ec4c861a258dc5bc9874b602168dd80114d0dd90a32b8a04ec838e9993df1")}
+    assert {a["revision"]: (a["arch"], a["sha256"]) for a in plan["artifacts"]} == want
+    for a in plan["artifacts"]:
+        assert a["kind"] == "snap" and a["from"] == "snap-store" and a["url"].endswith(f"_{a['revision']}.snap") and len(a["sha3_384"]) == 96
+        assert f"r{a['revision']}-{a['arch']}" in a["inventory_asset"] and a["notices_asset"] and a["assertion_asset"]
+        assert [e["path"] for e in a["embedded"]] == ["usr/bin/redevops-sidecar"]
+    assert all(d["release"] == "r0prime-v0.1.12" for d in plan["debs"].values()), "the only published .debs whose install paths are used"
+    apps = {s["name"]: s for s in plan["application_sources"]}
+    assert apps["agentic-os"]["commit"] == "026d34e0a4bdf65551da72cccf4afd187017c3cf"
+    assert all(s["url"].startswith("https://github.com/redevops-io/") for s in apps.values())
+    for s in plan["component_sources"]:
+        assert s["url"].startswith(tuple(f"https://{h}/" for h in B.COMPONENT_HOSTS)) and s["asset"].startswith(s["url"].rsplit("/", 1)[-1][:4])
+
+
+def test_a_plan_with_sources_but_no_index_or_without_pins_is_refused(tmp_path):
+    p = json.loads(EDGE.read_text(encoding="utf-8"))
+    del p["app_sources_index"]
+    f = tmp_path / "p.json"
+    f.write_text(json.dumps(p))
+    with pytest.raises(B.Refused, match="app_sources_index"):
+        B.load_plan(f)
+    p = json.loads(EDGE.read_text(encoding="utf-8"))
+    p["application_sources"][0]["commit"] = "026d34e0"
+    f.write_text(json.dumps(p))
+    with pytest.raises(B.Refused, match="full commit"):
+        B.load_plan(f)
+
+
+def test_the_first_party_deb_may_come_from_another_release(tmp_path):
+    blobs = {"deb": b"deb-bytes", "snap": b"snap-bytes"}
+    plan = _tiny_plan(tmp_path, blobs)
+    plan["debs"]["amd64"]["release"] = "older-tag"
+    urls = []
+    B.fetch(plan, "amd64", tmp_path / "o", lambda url, *a, **k: urls.append(url) or (blobs["deb"] if url.endswith(".deb") else blobs["snap"]))
+    assert urls[0] == "https://github.com/o/r/releases/download/older-tag/app_9_amd64.deb"
+
+
+def _assertion(data: bytes, revision: int, snap_id: str = "SNAPID", size: int | None = None) -> bytes:
+    import base64
+    d = base64.urlsafe_b64encode(hashlib.sha3_384(data).digest()).decode().rstrip("=")
+    return (f"type: snap-revision\nauthority-id: canonical\nsnap-sha3-384: {d}\ndeveloper-id: dev\nsnap-id: {snap_id}\n"
+            f"snap-revision: {revision}\nsnap-size: {size if size is not None else len(data)}\nsign-key-sha3-384: k\n\nSIGNATURE\n").encode()
+
+
+def test_the_store_assertion_must_name_the_same_snap_revision_and_size(tmp_path):
+    data = b"snap-bytes"
+    a = {"name": "x.snap", "revision": 11, "url": "https://api.snapcraft.io/api/v1/snaps/download/SNAPID_11.snap", "assertion_asset": "rev11.assertion"}
+    asked = []
+
+    def dl(url, *args, accept=None, **k):
+        asked.append((url, accept))
+        return _assertion(data, 11)
+    p = B.store_assertion(a, data, tmp_path, dl)
+    assert p.read_bytes() == _assertion(data, 11) and asked[0][1] == "application/x.ubuntu.assertion"
+    assert asked[0][0].startswith("https://api.snapcraft.io/v2/assertions/snap-revision/")
+    for bad in (_assertion(data, 12), _assertion(data, 11, snap_id="OTHER"), _assertion(data, 11, size=1), _assertion(b"other", 11)):
+        with pytest.raises(B.Refused, match="assertion does not match"):
+            B.store_assertion(a, data, tmp_path, lambda url, *x, bad=bad, **k: bad)
+
+
+def _pyinstaller(members: list[tuple[str, str, bytes]], compress=True) -> bytes:
+    import struct
+    import zlib
+    head = b"\x7fELF-bootloader"
+    body, toc = b"", b""
+    for name, tc, blob in members:
+        stored = zlib.compress(blob) if compress else blob
+        nm = name.encode() + b"\0"
+        nm += b"\0" * (-(18 + len(nm)) % 16)
+        toc += struct.pack("!IIIIBc", 18 + len(nm), len(body), len(stored), len(blob), 1 if compress else 0, tc.encode()) + nm
+        body += stored
+    cookie = struct.Struct("!8sIIii64s")
+    pkg_len = len(body) + len(toc) + cookie.size
+    return head + body + toc + cookie.pack(B.PYI_MAGIC, pkg_len, len(body), len(toc), 312, b"libpython3.12.so.1.0")
+
+
+def test_pyinstaller_members_are_read_from_the_archive_at_the_end_of_the_executable():
+    data = _pyinstaller([("libstdc++.so.6", "b", b"LIB"), ("pkg/mod.txt", "x", b"TEXT")])
+    assert B.pyinstaller_members(data) == [("libstdc++.so.6", "b", b"LIB"), ("pkg/mod.txt", "x", b"TEXT")]
+    assert B.pyinstaller_members(_pyinstaller([("a", "b", b"A")], compress=False)) == [("a", "b", b"A")]
+    with pytest.raises(B.Refused, match="not a PyInstaller"):
+        B.pyinstaller_members(b"\x7fELF plain")
+
+
+def test_the_build_machines_libraries_inside_the_sidecar_join_the_inventory_by_bytes(tmp_path):
+    lib = _elf(b"\x41" * 20, soname="libstdc++.so.6")
+    gcc = _deb(tmp_path / "libstdc++6.deb", "libstdc++6", "14.2.0-4ubuntu2~24.04.1",
+               {"usr/lib/x86_64-linux-gnu/libstdc++.so.6.0.33": lib, "usr/lib/x86_64-linux-gnu/libstdc++.so.6": ("link", "libstdc++.so.6.0.33")},
+               source="gcc-14 (14.2.0-4ubuntu2~24.04.1)")
+    root = tmp_path / "root"
+    (root / "usr/bin").mkdir(parents=True)
+    (root / "usr/bin/redevops-sidecar").write_bytes(_pyinstaller([
+        ("libstdc++.so.6", "b", lib), ("libpython3.12.so.1.0", "b", _elf(b"\x42" * 20)),
+        ("_duckdb.cpython-312-x86_64-linux-gnu.so", "b", _elf(b"\x43" * 20)), ("yaml/_yaml.cpython-312-x86_64-linux-gnu.so", "b", b"E"),
+        ("Licenses/about.json", "x", b"{}")]))
+    seen = {}
+
+    def resolve(entries, kind, arch, fp, tools, when, names, hints, cache):
+        seen["paths"], seen["kind"] = sorted(e["path"] for e in entries), kind
+        return A.ArchiveIndex.of(A.L.debs_index([gcc]))
+    spec = {"path": "usr/bin/redevops-sidecar", "format": "pyinstaller", "not_from_ubuntu": {"libpython3.12.so.1.0": "CPython"}}
+    emb = B.embedded_inventory(root, spec, "amd64", datetime(2026, 12, 23, tzinfo=timezone.utc), tmp_path / "c", None, resolve=resolve)
+    assert seen == {"paths": ["libpython3.12.so.1.0", "libstdc++.so.6"], "kind": "appimage"}, "only the top-level libraries, never extension modules"
+    assert emb["unresolved"] == []
+    [pk] = emb["packages"]
+    assert (pk["package"], pk["version"], pk["source"], pk["source_version"]) == ("libstdc++6", "14.2.0-4ubuntu2~24.04.1", "gcc-14", "14.2.0-4ubuntu2~24.04.1")
+    assert pk["files"] == ["usr/bin/redevops-sidecar!libstdc++.so.6"] and pk["embedded_in"] == "usr/bin/redevops-sidecar"
+    assert {f["path"]: f["origin"] for f in emb["files"]}["usr/bin/redevops-sidecar!libpython3.12.so.1.0"] == "application-component"
+    # an unmatched library not named by the plan stays unresolved; a name the archive does not hold refuses (a stale plan)
+    emb = B.embedded_inventory(root, dict(spec, not_from_ubuntu={}), "amd64", datetime(2026, 12, 23, tzinfo=timezone.utc), tmp_path / "c", None, resolve=resolve)
+    assert emb["unresolved"] == ["usr/bin/redevops-sidecar!libpython3.12.so.1.0"]
+    with pytest.raises(B.Refused, match="stale"):
+        B.embedded_inventory(root, dict(spec, not_from_ubuntu={"libpython3.12.so.1.0": "x", "libz.so.1": "y"}), "amd64",
+                             datetime(2026, 12, 23, tzinfo=timezone.utc), tmp_path / "c", None, resolve=resolve)
+
+
+def test_the_notices_tar_holds_the_licenses_folder_and_every_copyright_file_and_is_reproducible(tmp_path):
+    import os
+    import tarfile
+    root = tmp_path / "root"
+    for p, b in {"usr/lib/App X/Licenses/THIRD_PARTY_NOTICES.txt": b"N", "usr/share/doc/libfoo1/copyright": b"C",
+                 "usr/share/doc/libfoo1/changelog.Debian.gz": b"G", "usr/bin/app": b"\x7fELF"}.items():
+        (root / p).parent.mkdir(parents=True, exist_ok=True)
+        (root / p).write_bytes(b)
+    (root / "usr/share/doc/libfoo-dev").mkdir(parents=True)
+    os.symlink("../libfoo1/copyright", root / "usr/share/doc/libfoo-dev/copyright")
+    names = B.notices_tar(root, tmp_path / "a.tar")
+    assert sorted(names) == ["usr/lib/App X/Licenses/THIRD_PARTY_NOTICES.txt", "usr/share/doc/libfoo-dev/copyright", "usr/share/doc/libfoo1/copyright"]
+    with tarfile.open(tmp_path / "a.tar") as t:
+        m = {x.name: x for x in t.getmembers()}
+        assert m["usr/share/doc/libfoo-dev/copyright"].issym() and all(x.mtime == 0 and x.uid == 0 for x in m.values())
+    B.notices_tar(root, tmp_path / "b.tar")
+    assert (tmp_path / "a.tar").read_bytes() == (tmp_path / "b.tar").read_bytes()
+    assert not B.is_binary(tmp_path / "a.tar")
+
+
+def _extras_plan(tmp_path):
+    plan = _tiny_plan(tmp_path, {"deb": b"d", "snap": b"s"})
+    plan.update({"app_sources_index": "app-idx.json", "map_asset": "map.json", "sums_asset": "SHA256SUMS", "label": "L",
+                 "application_sources": [{"name": "app", "asset": "app-0123456789ab.tar", "url": "https://github.com/o/app",
+                                          "commit": "0123456789ab" + "0" * 28, "sha256": hashlib.sha256(b"TAR").hexdigest()}],
+                 "component_sources": [{"component": "c", "version": "1", "licence": "MPL-2.0", "asset": "c-1.crate",
+                                        "url": "https://static.crates.io/crates/c/c-1.crate", "sha256": hashlib.sha256(b"CRATE").hexdigest()}]})
+    return plan
+
+
+def test_extra_sources_keep_only_the_pinned_bytes_from_the_allowed_registries(tmp_path):
+    plan = _extras_plan(tmp_path)
+    hosts = []
+
+    def dl(url, allowed, **k):
+        hosts.append(allowed)
+        return b"CRATE"
+    idx = B.extra_sources(plan, tmp_path / "x", dl, lambda url, commit, name: b"TAR")
+    doc = json.loads(idx.read_text())
+    assert [f["asset"] for f in doc["files"]] == ["app-0123456789ab.tar", "c-1.crate"] and hosts == [B.COMPONENT_HOSTS]
+    with pytest.raises(B.Refused, match="pinned bytes"):
+        B.extra_sources(plan, tmp_path / "y", dl, lambda *a: b"OTHER")
+    with pytest.raises(B.Refused, match="registry"):
+        B.extra_sources(plan, tmp_path / "z", lambda *a, **k: b"OTHER", lambda *a: b"TAR")
+    assert B.extra_sources(_tiny_plan(tmp_path, {"deb": b"d", "snap": b"s"}), tmp_path / "w") is None
+    with pytest.raises(B.Refused):
+        B._download("https://example.org/c-1.crate", B.COMPONENT_HOSTS)
+    with pytest.raises(B.Refused):
+        B._download("http://static.crates.io/crates/c/c-1.crate", B.COMPONENT_HOSTS)
+
+
+def _stage_inputs(tmp_path, plan):
+    a = plan["artifacts"][0]
+    inv_dir, src, ext = tmp_path / "inv", tmp_path / "src", tmp_path / "ext"
+    for d in (inv_dir, src, ext):
+        d.mkdir()
+    inv = {"schema": B.L.SCHEMA, "artifact": {"name": a["name"], "sha256": a["sha256"], "kind": "snap", "arch": "amd64"}, "unresolved": [],
+           "packages": [{"package": "libstdc++6", "version": "1", "source": "gcc-14", "source_version": "1", "architecture": "amd64",
+                         "files": ["usr/bin/s!libstdc++.so.6"], "embedded_in": "usr/bin/s"}]}
+    (inv_dir / "inv-9.json").write_text(json.dumps(inv))
+    (src / "gcc-14_1.dsc").write_bytes(b"Format: 3.0\n")
+    index = {"schema": B.U.SCHEMA, "artifacts": [], "packages": [{"source": "gcc-14", "version": "1", "origin": "ubuntu-archive", "binaries": [],
+             "artifacts": [a["sha256"]], "files": [{"name": "gcc-14_1.dsc", "asset": "gcc-14_1.dsc", "sha256": hashlib.sha256(b"Format: 3.0\n").hexdigest(), "size": 12}]}]}
+    (src / "idx.json").write_text(json.dumps(index))
+    (ext / "app-0123456789ab.tar").write_bytes(b"TAR")
+    (ext / "c-1.crate").write_bytes(b"CRATE")
+    B.extra_sources(plan, ext, lambda *a, **k: b"CRATE", lambda *a: b"TAR")
+    return inv_dir, src, ext
+
+
+def test_stage_with_extras_writes_the_map_and_the_sums_and_refuses_a_binary(tmp_path):
+    plan = _extras_plan(tmp_path)
+    inv_dir, src, ext = _stage_inputs(tmp_path, plan)
+    with pytest.raises(B.Refused, match="--extras"):
+        B.stage(plan, inv_dir, src, tmp_path / "s0")
+    names = B.stage(plan, inv_dir, src, tmp_path / "s1", ext)
+    assert names == sorted(["inv-9.json", "idx.json", "gcc-14_1.dsc", "app-idx.json", "app-0123456789ab.tar", "c-1.crate", "map.json", "SHA256SUMS"])
+    m = json.loads((tmp_path / "s1/map.json").read_text())
+    [row] = m["artifacts"]
+    assert row["sha256"] == plan["artifacts"][0]["sha256"] and row["source_packages"] == [
+        {"source": "gcc-14", "version": "1", "origin": "ubuntu-archive", "assets": ["gcc-14_1.dsc"], "embedded": ["usr/bin/s"]}]
+    assert [f["asset"] for f in m["application_sources"]["files"]] == ["app-0123456789ab.tar", "c-1.crate"]
+    sums = dict(reversed(l.split("  ")) for l in (tmp_path / "s1/SHA256SUMS").read_text().splitlines())
+    assert set(sums) == set(names) - {"SHA256SUMS"} and sums["c-1.crate"] == hashlib.sha256(b"CRATE").hexdigest()
+    (ext / "c-1.crate").write_bytes(b"\x7fELF")
+    with pytest.raises(B.Refused, match="pinned bytes"):
+        B.stage(plan, inv_dir, src, tmp_path / "s2", ext)
+    (ext / "c-1.crate").write_bytes(b"CRATE")
+    (src / "gcc-14_1.dsc").write_bytes(b"\x7fELF-not-a-dsc")
+    index = json.loads((src / "idx.json").read_text())
+    index["packages"][0]["files"][0].update(sha256=hashlib.sha256(b"\x7fELF-not-a-dsc").hexdigest(), size=14)
+    (src / "idx.json").write_text(json.dumps(index))
+    with pytest.raises(B.Refused, match="binary"):
+        B.stage(plan, inv_dir, src, tmp_path / "s3", ext)
+
+
+def test_the_workflow_makes_the_extra_sources_before_staging_and_passes_them_on():
+    steps = _wf()["jobs"]["sources"]["steps"]
+    runs = [str(s.get("run", "")) for s in steps]
+    x = next(i for i, r in enumerate(runs) if "extra-sources" in r)
+    st = next(i for i, r in enumerate(runs) if " stage " in r)
+    assert x < st and "--extras extras" in runs[st]
+    inv = _wf()["jobs"]["inventory"]["steps"]
+    assert next(s for s in inv if str(s.get("uses", "")).startswith("actions/upload-artifact@"))["with"]["path"] == "inventories/*"
