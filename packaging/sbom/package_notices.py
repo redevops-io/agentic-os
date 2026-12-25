@@ -18,8 +18,8 @@ So for every staged package this writes <package_notice_dir>/<package>/copyright
 The inventory (linux_bundle_inventory.py scan --notice-debs DIR) accepts exactly these bytes at that path and nothing else, so a package
 without its notice is still refused. A package that bundle_prune.py removed whole (--removed-packages) gets no copy. Identical files cost no
 space in the snap: mksquashfs stores duplicate files once.
-Exit codes: 0 every staged package has its copy; 1 some have none (listed; the inventory then refuses any of them that ships files);
-2 refused (bad input).
+Exit codes: 0 every staged package has its copy; 3 some have none (listed; the inventory then refuses any of them that ships files);
+2 refused (bad input, or any error: a failure is never reported as missing notices).
 """
 from __future__ import annotations
 
@@ -76,16 +76,18 @@ def notice_for(deb_path: Path, d: dict, staged: dict, notice_debs: Path, downloa
     other = doc_link_target(d)
     if not other:
         return None, "the .deb has no copyright file and no documentation link"
+    same = (d["source"], d["source_version"])
     cand = staged.get(other)
-    if cand is None:
-        cand = next(((p, r) for p, r in ((p, inv_mod.read_deb(p)) for p in sorted(notice_debs.glob("*.deb"))) if r["package"] == other), None)
+    if cand is None:                          # a .deb already downloaded (a rebuild) counts only if it is of the same source and source version
+        cand = next(((p, r) for p, r in ((p, inv_mod.read_deb(p)) for p in sorted(notice_debs.glob("*.deb")))
+                     if r["package"] == other and (r["source"], r["source_version"]) == same), None)
     if cand is None:
         got = download(other, d["version"], notice_debs)
         cand = (got, inv_mod.read_deb(got)) if got else None
     if cand is None:
         return None, f"its documentation links to {other}, whose .deb could not be had"
     path, r = cand
-    if (r["source"], r["source_version"]) != (d["source"], d["source_version"]):
+    if (r["source"], r["source_version"]) != same:
         return None, f"its documentation links to {other}, built from {r['source']} {r['source_version']}, not {d['source']} {d['source_version']}"
     data = deb_file_bytes(path, f"usr/share/doc/{other}/copyright")
     return (data, f"of {other} {r['version']}") if data is not None else (None, f"{other}'s .deb has no copyright file")
@@ -135,7 +137,7 @@ def main(argv=None) -> int:
         removed = set(a.removed_packages.read_text(encoding="utf-8").split()) if a.removed_packages else set()
         a.notice_debs.mkdir(parents=True, exist_ok=True)
         written, missing = add_notices(a.root, a.debs, a.notice_debs, inv_mod.load_tools(a.tools), removed)
-    except (inv_mod.Refused, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+    except Exception as e:                    # noqa: BLE001 - any failure stops the build (2); only missing notices are 3
         print(f"REFUSED: {type(e).__name__}: {e}", file=sys.stderr)
         return 2
     for w in written:
@@ -143,7 +145,7 @@ def main(argv=None) -> int:
     for m in missing:
         print(f"package_notices: NO NOTICE: {m}")
     print(f"package_notices: {len(missing)} staged packages without a copy of their notice")
-    return 1 if missing else 0
+    return 3 if missing else 0
 
 
 if __name__ == "__main__":

@@ -742,3 +742,36 @@ def test_a_copy_with_other_bytes_or_from_a_package_of_another_source_is_no_notic
                                                           f"{rel}/libncurses6/copyright": TINFO_COPYRIGHT})
     assert {p["package"]: p for p in inv2["packages"]}["libncurses6"]["notice"] is None
     assert not [f for f in inv2["files"] if f.get("package") == "libtinfo6"], "a notice-only .deb attributes no file"
+
+
+def test_a_wrong_file_at_the_packages_own_path_is_refused_even_next_to_a_right_copy(tmp_path):
+    staged, _, _ = _gap_case(tmp_path)
+    rel = TOOLS["kinds"]["snap"]["package_notice_dir"]
+    inv = _gap_inventory(tmp_path, staged, tmp_path / "none", {"etc/sensors3.conf": b"chip\n", "usr/share/doc/libsensors-config/copyright": b"wrong\n",
+                                                               f"{rel}/libsensors-config/copyright": SENSORS_COPYRIGHT})
+    assert {p["package"]: p for p in inv["packages"]}["libsensors-config"]["notice"] is None
+
+
+def test_a_leftover_notice_deb_of_another_source_version_is_passed_over(tmp_path):
+    staged, download, asked = _gap_case(tmp_path)
+    notice_debs = tmp_path / "notice_debs"
+    notice_debs.mkdir()
+    deb(notice_debs / "a-old-libtinfo6.deb", "libtinfo6", "6.4+20240113-1ubuntu2.1", {"usr/share/doc/libtinfo6/copyright": b"old\n"},
+        source="ncurses (6.4+20240113-1ubuntu2.1)")
+    root = tmp_path / "install"
+    _, missing = N.add_notices(root, staged, notice_debs, TOOLS, download=download)
+    rel = TOOLS["kinds"]["snap"]["package_notice_dir"]
+    assert (root / rel / "libncurses6/copyright").read_bytes() == TINFO_COPYRIGHT and "libtinfo6=6.4+20240113-1ubuntu2.2" in asked
+    inv = _gap_inventory(tmp_path / "inv", staged, notice_debs, {f"{TRI}/libncurses.so.6.4": elf(b"\x41" * 20, soname="libncurses.so.6"),
+                                                                 f"{rel}/libncurses6/copyright": TINFO_COPYRIGHT})
+    assert {p["package"]: p for p in inv["packages"]}["libncurses6"]["notice"]["of_package"] == "libtinfo6"
+
+
+def test_the_notice_command_exits_3_for_missing_copies_and_2_for_any_failure(tmp_path, monkeypatch):
+    staged, download, _ = _gap_case(tmp_path)
+    monkeypatch.setattr(N, "apt_download", download)
+    monkeypatch.setattr(N.add_notices, "__defaults__", (frozenset(), download))
+    args = ["snap", "--root", str(tmp_path / "install"), "--debs", str(staged), "--notice-debs", str(tmp_path / "nd")]
+    assert N.main(args) == 3, "libquux1 has no notice anywhere"
+    (staged / "broken.deb").write_bytes(b"!<arch>\nnot a deb")
+    assert N.main(args) == 2

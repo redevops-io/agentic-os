@@ -419,14 +419,12 @@ def debs_index(paths, notice_paths=()) -> Index:
     directory of another binary package of the same source, as libncurses6's is to libtinfo6's); none of their other files is attributed."""
     idx = Index("staged-debs")
     links, contents, owners, doc_owner, source_of_pkg = {}, {}, {}, {}, {}
+    notice_only = {}                          # (package, source, source version) -> {path of its documentation: sha256}
     for p in sorted(notice_paths):
         d = read_deb(Path(p))
-        source_of_pkg.setdefault(d["package"], (d["source"], d["source_version"]))
         doc = f"usr/share/doc/{d['package']}/"
-        for rel, f in d["files"].items():
-            if rel.startswith(doc) and f["type"] == "file":
-                contents.setdefault(rel, f["sha256"])
-                doc_owner.setdefault(rel, d["package"])
+        notice_only.setdefault((d["package"], d["source"], d["source_version"]),
+                               {rel: f["sha256"] for rel, f in d["files"].items() if rel.startswith(doc) and f["type"] == "file"})
     for p in sorted(paths):
         d = read_deb(Path(p))
         pkg = {k: d[k] for k in ("package", "version", "architecture", "source", "source_version")}
@@ -469,6 +467,12 @@ def debs_index(paths, notice_paths=()) -> Index:
                         return None
                     idx.notice_from[name] = other
                 return contents[path]
+            parts = path.split("/")                                    # a package that is not staged: its notice-only .deb of the same source
+            if len(parts) > 4 and parts[:3] == ["usr", "share", "doc"] and parts[3] != name and name in source_of_pkg:
+                got = notice_only.get((parts[3], *source_of_pkg[name]), {}).get(path)
+                if got:
+                    idx.notice_from[name] = parts[3]
+                    return got
             head, _, tail = path.rpartition("/")
             parent = head
             while parent and parent not in links:
@@ -610,11 +614,13 @@ def classify(entries: list[dict], kind: str, arch: str, fp: tuple, idx: Index, t
             note = lookup(path)
             if note and note.get("type") == "file":
                 found.append(path)
-                if want and want == note["sha256"]:
+                if not (want and want == note["sha256"]):              # a file at either place that is not the notice is refused, not skipped
+                    pkg["notice"] = None
+                    break
+                if pkg["notice"] is None:
                     pkg["notice"] = {"path": path, "sha256": note["sha256"]}
                     if idx.notice_from.get(name):
                         pkg["notice"]["of_package"] = idx.notice_from[name]
-                    break
         if pkg["notice"] is None and found:
             pkg["notice_problem"] = "the copyright file in the artifact is not the package's own" if want else "the package has no copyright file to compare with"
         pkg["files"].sort()
