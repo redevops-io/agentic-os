@@ -60,7 +60,7 @@ def apt_download(package: str, version: str, dest: Path) -> Path | None:
     """`apt-get download package=version` into dest; the .deb, or None."""
     dest.mkdir(parents=True, exist_ok=True)
     before = set(dest.glob("*.deb"))
-    r = subprocess.run(["apt-get", "download", f"{package}={version}"], cwd=dest, capture_output=True, text=True)
+    r = subprocess.run(["apt-get", "download", f"{package}={version}"], cwd=dest, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
         print(f"package_notices: apt-get download {package}={version} failed: {r.stderr.strip()[-300:]}", file=sys.stderr)
         return None
