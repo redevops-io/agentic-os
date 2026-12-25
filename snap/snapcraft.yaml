@@ -1,5 +1,5 @@
 # Ubuntu Snap Store packaging of Agentic Apps R0-prime. Registered and published by the owner to the `railsapps`
-# Store listing's edge channel (public, 2026-11-19/20); see docs/release/SNAP_STORE.md for every decision it needed.
+# Store listing (edge from 2026-11-19/20; candidate -> stable from 2026-12-25); see docs/release/SNAP_STORE.md for every decision it needed.
 #
 # Design: the snap carries EXACTLY the payload of the .deb that `cargo tauri build --bundles deb` produces from the
 # pinned pipeline (packaging/build-wheelhouse.sh -> build-sidecar.sh -> build-notices.sh -> build-sidecar.sh ->
@@ -71,7 +71,7 @@ description: |
   Windows x64 at https://github.com/redevops-io/agentic-os/releases.
 
   Licence: source-available (family licence: AGPL-3.0-or-later with the Commons Clause). Not open source.
-grade: stable                       # owner decision 2026-12-06 ("Switch to stable"); CI still uploads to edge only, candidate/stable promotion is the owner's `snapcraft release`
+grade: stable                       # owner decision 2026-12-06 ("Switch to stable"); CI uploads to candidate only, stable promotion is the owner's `snapcraft release`
 confinement: strict
 platforms:
   amd64:

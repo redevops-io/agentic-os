@@ -20,7 +20,7 @@ BUILDER = (ROOT / "snap" / "local" / "build-payload.sh").read_text(encoding="utf
 def test_confinement_is_strict_and_the_grade_is_stable():
     assert SNAP["confinement"] == "strict"
     # owner decision 2026-12-06 ("Switch to stable", docs/release/SNAP_STORE.md section 7): the grade lets the Store
-    # accept a revision on candidate/stable; promoting one there stays the owner's own `snapcraft release`
+    # accept a revision on candidate/stable; CI uploads to candidate, promoting one to stable stays the owner's own `snapcraft release`
     assert SNAP["grade"] == "stable", "the grade is the owner's decision of 2026-12-06; change it only with the owner"
     assert SNAP["base"] == "core24"
 

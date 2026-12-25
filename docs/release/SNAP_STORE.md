@@ -18,13 +18,55 @@ release and not a statement that anything is cleared.
 * Grade: `snap/snapcraft.yaml` has `grade: stable` (owner decision 2026-12-06, "Switch to stable"), pinned by
   `tests/test_snap_packaging.py`. The grade only decides which channels the Store accepts a revision on; the Store refuses a
   `devel` revision on candidate and stable. The first revision built after this change is the first one that can be promoted.
-* Promotion: the workflow uploads to edge and nothing else. Moving a revision to candidate or stable is the owner's own
-  `snapcraft release railsapps <revision> <channel>`, once per architecture (each architecture has its own revision). Stable
-  follows the desktop GA promotion, with the owner's go.
+* Promotion (owner decision 2026-12-25: the progression is candidate -> stable; edge is closed): the workflow uploads to
+  candidate and nothing else. Moving a candidate revision to stable is the owner's own
+  `snapcraft release railsapps <revision> stable`, once per architecture (each architecture has its own revision), after the
+  real-build audit of exactly that revision, and after `python3 -I packaging/release_state.py check --channel snap-stable` passes on
+  it. Stable follows the desktop GA promotion, with the owner's go. That check is unchanged and takes only a `release` build; the
+  workflow builds `release-candidate` snaps (the state the candidate channel takes), so until a `release` snap can be built and
+  uploaded through these gates, no candidate revision passes it (packaging/signing/SIGNING-PROCEDURE-R0PRIME.md, "The release
+  state the build says it is"). Revisions 1-12 were
+  uploaded to edge under the earlier edge-first progression; edge revisions 11 (amd64) and 12 (arm64) were withdrawn when edge
+  was closed. Every existing gate stays: the confirmation phrase, the branch check, the `release` environment, the privacy gate,
+  the release-state check, the source gate and the sha256 checks.
+* Where the change takes effect: `snap-railsapps` is dispatched from `release/0.6.0`, so it runs that branch's copy of the
+  workflow and of `scripts/release/source_gate.py`. Candidate uploads and the stricter source gate below apply from the
+  first dispatch after `release/0.6.0` is fast-forwarded to a `main` commit that has them (the release owner does that).
 * Re-publishing without a rebuild (2026-12-09): the workflow's optional `from_run` input names an earlier `snap-railsapps` run on
   `release/0.6.0` whose two build jobs passed. The publish job then takes that run's snaps instead of building new ones, and
   the privacy gate scans them here before upload. A rebuild changes the notices file (it names the SBOM sha256, which follows
   the build commit and the sidecar bytes), so the exact PX-5 notices pins match only the snaps they were taken from.
+
+## Source availability before every upload
+
+Owner decision 2026-12-25: no snap is put in front of the public, on **every channel** (edge, beta and candidate as much as stable,
+and any branch such as `candidate/x`), before its exact-version sources are published. A missing source refuses the upload; nothing
+is distributed first and backfilled later.
+
+* One upload path. The `publish` job of `.github/workflows/snap-railsapps.yml` is the only way a `railsapps` revision reaches the
+  Store, for a fresh build and for `from_run` (re-publishing the snaps of an earlier build run) alike: both put the snaps in the
+  same directory before the first gate. The workflow has no channel input; the upload is to the literal `candidate`, so no input
+  can choose an experimental channel that skips a gate. `snap-railsapps-metadata.yml` pushes listing text only
+  (`snapcraft upload-metadata`), never a revision.
+* What the source gate checks (`scripts/release/source_gate.py snap-sources-published`), on the snaps about to be uploaded:
+  1. the GitHub Release named by `release_tag` is a published release (not a draft) of this repository, and this repository is
+     public;
+  2. that release carries, as assets with these sha256, the operating-system inventory of each snap's exact bytes, the source
+     index and every exact-version source file the index lists (put there first by `release-publish`, group `snap`);
+  3. each inventory matches its snap file for file, and each snap's Licenses folder has a complete `SOURCE-OFFER.md` naming the
+     build commit, `THIRD_PARTY_NOTICES.txt` and an empty `NOTICES_MISSING.json`;
+  4. every first-party address each snap's `SOURCE-OFFER.md` gives (`git clone <url> && git checkout <commit>`: agentic-os at the
+     build commit, the pinned first-party repositories, the Projects UI source) is a commit of a public GitHub repository, read from
+     the GitHub API at upload time.
+  Only when every check passes does it write the sha256 list of the snaps it passed; the upload step uploads exactly the files in
+  that list, after checking they are the bytes the privacy gate scanned and that nothing else is in the directory.
+* Manual uploads are not allowed. No `snapcraft upload` (or `push`) by hand, from another workflow, from a script, or to another
+  channel: those would skip the gates. `tests/test_snap_upload_paths_gated.py` fails if another Store write appears in this
+  repository. The owner's own `snapcraft release` only moves a revision that this workflow already uploaded through the gates,
+  so the gate at upload time is what governs what the public can install.
+* Order of a release: build only (`build_only: true`), qualify the snap group, `release-publish` with group `snap` (the inventories,
+  the index and the sources go on the GitHub Release), then `snap-railsapps` with `from_run` and `release_tag` (the gate passes,
+  the same bytes go to candidate). The header of `snap-railsapps.yml` gives the details.
 
 Status of the evidence: section 6 was built and run in a disposable Ubuntu 24.04 LTS **aarch64** VM (Lima, Apple Virtualization).
 Both architectures are now built by `.github/workflows/snap-railsapps.yml`, and the `amd64` revision was run on real hardware
@@ -251,9 +293,10 @@ The amd64 snap, the Wayland session, a real GPU, `snap refresh` from a store cha
 7. Resolve the distribution gate before any non-private build: every distribution-blocking decision in `packaging/distribution-gate.json`
    is OPEN (18 of the 21 decisions block distribution, all OPEN; D-LIC-13 includes the missing licence texts for libgcc_s, libstdc++ and the
    system WebKitGTK that the Linux build reports in `NOTICES_MISSING.md`) and `REDEVOPS_DISTRIBUTION_BUILD` builds are refused while any is OPEN.
-8. Upload (`snapcraft upload`) and answer store review. **UPDATE: edge uploads run from `.github/workflows/snap-railsapps.yml`
-   (0.1.7 on 2026-11-30); `grade: stable` is set (2026-12-06).** Candidate/stable promotion is the owner's
-   `snapcraft release` per architecture; stable only after the desktop GA promotion, with the owner's go. The store review tools run automatically on upload; manual review is triggered by privileged interfaces, classic
+8. Upload (`snapcraft upload`) and answer store review. **UPDATE: uploads run from `.github/workflows/snap-railsapps.yml` only
+   (edge from 0.1.7 on 2026-11-30 to 0.1.12; candidate from 2026-12-25, progression candidate -> stable); `grade: stable` is set
+   (2026-12-06). A manual upload is not allowed (section "Source availability before every upload").** Stable promotion is the
+   owner's `snapcraft release` per architecture, after the real-build audit; stable only after the desktop GA promotion, with the owner's go. The store review tools run automatically on upload; manual review is triggered by privileged interfaces, classic
    confinement or a name claim.
 9. Own the update cadence: every push to a tracked channel is delivered to users automatically.
 10. Signing: the Snap Store signs the delivered snap itself. This does not replace the platform signing decisions for the other

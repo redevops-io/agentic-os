@@ -12,6 +12,10 @@ Every AppImage and snap group (they bundle Ubuntu packages) also carries, as fil
     sha256, with no problem (every file attributed; every package with exact version, source package and version, and its notice inside);
   * one source index (role source-index, packaging/sbom/ubuntu_sources.py) naming every source package the inventories need;
   * every file of that index (role source), with the index's asset name, sha256 and size: the exact corresponding source next to the installers.
+Before a Snap Store upload, to ANY channel (snap-sources-published; there is no upload path without it, tests/test_snap_upload_paths_gated.py):
+  * all of the above for the exact bytes about to be uploaded, read from the published (not draft) release of the public repository, and every
+    first-party address each snap's SOURCE-OFFER.md gives (`git clone <url> && git checkout <commit>`) is a commit of a public GitHub repository,
+    the snap's own build commit among them. A missing or unreachable source refuses the upload: nothing is distributed first and backfilled later.
 
 Files of role source are upstream's own bytes (verified_sha256s: Launchpad's published sha256 for that exact source version, or the pinned runtime
 sources). They hold upstream maintainers' addresses and test keys that are not ours, so the privacy scan does not read them; everything we generate
@@ -342,13 +346,122 @@ def verbatim_in_directory(directory: Path, online: bool = True, get_json=None, a
 
 # ── before a Snap Store upload ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
-def snap_sources_published(release: dict, snaps: list, assets_dir: Path, commit: str | None, tools: dict | None = None) -> list[str]:
+GITHUB_API = "https://api.github.com"
+_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+_TAG = re.compile(r"[A-Za-z0-9._-]+")
+_SHA = re.compile(r"[0-9a-f]{40}")
+#: what a source offer gives as the address of first-party corresponding source: `git clone <url> && git checkout <commit>`
+_CLONE = re.compile(r"git clone (\S+?) && git checkout ([^`\s;]+)")
+_GITHUB_REPO_URL = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?")
+
+
+def _github_json(url: str):
+    """GET a GitHub REST API document (api.github.com only, https). GH_TOKEN, when set, only raises the rate limit: the workflow's token cannot read
+    another repository that is private, and a public one answers either way, so a private repository fails here as it would for the public."""
+    import urllib.parse
+    import urllib.request
+    if not url.startswith(GITHUB_API + "/"):
+        raise ValueError(f"not a GitHub API address: {url}")
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "source-gate", "X-GitHub-Api-Version": "2022-11-28"}
+    if os.environ.get("GH_TOKEN"):
+        headers["Authorization"] = f"Bearer {os.environ['GH_TOKEN']}"
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60) as r:
+        if urllib.parse.urlparse(r.geturl()).hostname != "api.github.com":
+            raise ValueError(f"{url} redirected off api.github.com")
+        return json.loads(r.read().decode("utf-8"))
+
+
+def offer_texts(installer: Path) -> list[str] | None:
+    """The text of every SOURCE-OFFER.md in the installer's Licenses folders, or None when it cannot be opened."""
+    with tempfile.TemporaryDirectory(prefix="source-gate-offer-") as td:
+        root = unpack(installer, Path(td))
+        if root is None:
+            return None
+        return [(Path(dp) / "SOURCE-OFFER.md").read_text(encoding="utf-8", errors="replace")
+                for dp, _dn, fn in sorted(os.walk(root)) if LICENSES_MARKER in fn and "SOURCE-OFFER.md" in fn]
+
+
+def public_source_problems(release: dict, repository: str, tag: str, commit: str, offers: dict, get_json=None) -> list[str]:
+    """The sources are where the snap says they are, and that place is public (owner ruling 2026-12-25, extended to every public channel):
+      * the GitHub Release is the published (not draft) release `tag` of `repository`, and `repository` is public: its assets are the source
+        files snap_sources_published matched;
+      * every first-party address each snap's SOURCE-OFFER.md gives (`git clone <url> && git checkout <commit>`) is a commit of a public GitHub
+        repository, and the offer gives `repository` at `commit` (the commit the snaps were built from) among them.
+    offers: {snap name: [SOURCE-OFFER.md texts] or None (could not be opened)}. get_json(url) reads the GitHub REST API (tests inject it)."""
+    get_json = get_json or _github_json
+    out: list[str] = []
+    if not _REPO.fullmatch(repository or ""):
+        return [f"repository {repository!r} is not owner/name"]
+    if not _TAG.fullmatch(tag or ""):
+        return [f"release tag {tag!r}: letters, digits, dot, dash and underscore only"]
+    if not _SHA.fullmatch(commit or ""):
+        return [f"source commit {commit!r} is not a full commit id: the exact source cannot be named without it"]
+    if release.get("draft") is not False:
+        out.append(f"release {tag} is a draft (or the API does not say it is not): a draft is not public, so its files are not published sources")
+    if release.get("tag_name") != tag or release.get("html_url") != f"https://github.com/{repository}/releases/tag/{tag}":
+        out.append(f"the release read is not {repository}'s release {tag} (tag_name {release.get('tag_name')!r}, html_url {release.get('html_url')!r})")
+    public: dict = {}
+
+    def is_public(repo: str) -> str | None:
+        if repo not in public:
+            try:
+                doc = get_json(f"{GITHUB_API}/repos/{repo}")
+                public[repo] = None if isinstance(doc, dict) and doc.get("private") is False and doc.get("full_name", "").lower() == repo.lower() \
+                    else f"{repo} is not a public GitHub repository"
+            except Exception as e:            # 404 (private or absent), network, JSON: fail closed
+                public[repo] = f"{repo} could not be read as a public GitHub repository ({type(e).__name__}: {e})"
+        return public[repo]
+
+    if (p := is_public(repository)) is not None:
+        out.append(p)
+    checked: dict = {}
+    for snap, texts in sorted(offers.items()):
+        if texts is None:
+            out.append(f"{snap}: could not be opened, so the source addresses it gives cannot be checked (the gate fails closed)")
+            continue
+        if not texts:
+            out.append(f"{snap}: no SOURCE-OFFER.md, so it gives no source address")
+            continue
+        for text in texts:
+            pairs = set(_CLONE.findall(text))
+            named = set()
+            for url, sha in sorted(pairs):
+                if not _SHA.fullmatch(sha):
+                    out.append(f"{snap}: the source offer gives {url} at {sha!r}, not a full commit id: that is not an exact version")
+                    continue
+                m = _GITHUB_REPO_URL.fullmatch(url)
+                if m is None:
+                    out.append(f"{snap}: the source offer gives {url} at {sha[:12]}, not a GitHub repository address this gate can check is public")
+                    continue
+                repo = f"{m.group(1)}/{m.group(2)}"
+                named.add((repo.lower(), sha))
+                if (repo, sha) not in checked:
+                    prob = is_public(repo)
+                    if prob is None:
+                        try:
+                            doc = get_json(f"{GITHUB_API}/repos/{repo}/commits/{sha}")
+                            prob = None if isinstance(doc, dict) and doc.get("sha") == sha else f"{repo} has no commit {sha}"
+                        except Exception as e:
+                            prob = f"{repo} commit {sha[:12]} could not be read ({type(e).__name__}: {e})"
+                    checked[(repo, sha)] = prob
+                if checked[(repo, sha)] is not None:
+                    out.append(f"{snap}: the source offer gives {url} at {sha[:12]}, but {checked[(repo, sha)]}")
+            if (repository.lower(), commit) not in named:
+                out.append(f"{snap}: the source offer does not give `git clone https://github.com/{repository} && git checkout {commit}`, the commit the "
+                           "snap was built from")
+    return out
+
+
+def snap_sources_published(release: dict, snaps: list, assets_dir: Path, commit: str | None, tools: dict | None = None, *, repository: str, tag: str,
+                           get_json=None) -> list[str]:
     """The GitHub Release (gh api .../releases/tags/T) already carries, as assets whose API digest is their sha256, the inventory of each snap about
-    to be uploaded, the snap source index and every file it lists; each inventory passes; and each snap's Licenses folder passes licences_problems.
-    assets_dir holds the inventories and the index downloaded from that release."""
+    to be uploaded, the snap source index and every file it lists; each inventory passes; each snap's Licenses folder passes licences_problems; and
+    public_source_problems: that release is the published release `tag` of the public `repository`, and every first-party source address the snaps'
+    offers give is a public commit. assets_dir holds the inventories and the index downloaded from that release."""
     tools = tools or INV.load_tools()
     if not isinstance(release, dict) or not release.get("assets"):
         return ["the GitHub Release has no assets: the snap's sources are published there first (release-publish, group snap)"]
+    pub = public_source_problems(release, repository, tag, commit or "", {s.name: offer_texts(s) for s in snaps}, get_json)
     digests = {}
     for a in release["assets"]:
         d = str(a.get("digest") or "")
@@ -388,7 +501,7 @@ def snap_sources_published(release: dict, snaps: list, assets_dir: Path, commit:
             if p is None or sha not in p.get("artifacts", []):
                 out.append(f"{snap.name}: its source {s['source']} {s['version']} is not in the published index for this snap")
         out += licences_problems(snap, commit)
-    return out
+    return out + pub
 
 
 def _main(argv=None) -> int:
@@ -399,19 +512,28 @@ def _main(argv=None) -> int:
     s.add_argument("--release-json", required=True, type=Path)
     s.add_argument("--snaps", required=True, type=Path)
     s.add_argument("--assets-dir", required=True, type=Path)
-    s.add_argument("--commit", default="")
+    s.add_argument("--commit", required=True, help="the full commit the snaps were built from (their source offers must give it)")
+    s.add_argument("--repository", required=True, help="owner/name of the public repository whose release carries the sources")
+    s.add_argument("--release-tag", required=True, help="the tag of that published release")
+    s.add_argument("--gated-out", type=Path, help="on success only: write `sha256  name` of every snap that passed, the list the upload step uploads")
     v = sub.add_parser("verbatim-in-directory")
     v.add_argument("--dir", required=True, type=Path)
     a = ap.parse_args(argv)
     if a.cmd == "snap-sources-published":
         snaps = sorted(a.snaps.glob("*.snap"))
+        before = {p.name: INV.sha256_file(p) for p in snaps}
         probs = ["no .snap to check"] if not snaps else snap_sources_published(json.loads(a.release_json.read_text(encoding="utf-8")), snaps, a.assets_dir,
-                                                                                  a.commit or None)
+                                                                                  a.commit, repository=a.repository, tag=a.release_tag)
+        if not probs and ({p.name for p in sorted(a.snaps.glob("*.snap"))} != set(before) or any(INV.sha256_file(p) != before[p.name] for p in snaps)):
+            probs = ["the snaps changed while they were being checked"]
         for p in probs:
             print(f"SNAP SOURCES REFUSED: {p}", file=sys.stderr)
-        if not probs:
-            print(f"snap sources published: {', '.join(p.name for p in snaps)}")
-        return 1 if probs else 0
+        if probs:
+            return 1
+        if a.gated_out:
+            a.gated_out.write_text("".join(f"{before[p.name]}  {p.name}\n" for p in snaps), encoding="utf-8")
+        print(f"snap sources published: {', '.join(p.name for p in snaps)}")
+        return 0
     names, probs = verbatim_in_directory(a.dir)
     for p in probs:
         print(f"VERBATIM SOURCES REFUSED: {p}", file=sys.stderr)

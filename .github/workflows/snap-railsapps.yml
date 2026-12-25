@@ -7,9 +7,16 @@
 # the GUI itself may not render for an end user. This workflow verifies buildability, local review-tools acceptance
 # and installability; it does NOT verify the GUI renders (no GPU/Xvfb desktop session on a GitHub-hosted runner
 # reproduces that check meaningfully). The required confirmation phrase names this explicitly so a dispatch cannot
-# happen by accident without that context. --release is always edge here. snap/snapcraft.yaml has `grade: stable`
-# (owner decision 2026-12-06), so the Store would accept a revision on candidate/stable, but promoting one there is
-# the owner's own `snapcraft release` per architecture, never this workflow.
+# happen by accident without that context.
+#
+# Channel progression (owner decision 2026-12-25): candidate -> stable. --release is always candidate here, a literal, with no
+# channel input: no run of this workflow can choose edge, beta or stable, and none can skip a gate by choosing a channel.
+# snap/snapcraft.yaml has `grade: stable` (owner decision 2026-12-06), which the Store requires on candidate. Promoting a candidate
+# revision to stable is the owner's own `snapcraft release railsapps <revision> stable` per architecture, after the real-build audit
+# of that revision, never this workflow; `snapcraft release` only moves a revision that this workflow's gates already passed.
+# This publish job is the ONLY way a railsapps revision reaches the Store: an upload by hand, from any other workflow or script,
+# or to any other channel is not allowed (docs/release/SNAP_STORE.md, "Source availability before every upload";
+# tests/test_snap_upload_paths_gated.py fails if another upload path appears in this repository).
 #
 # Credentials: SNAPCRAFT_STORE_CREDENTIALS (an exported `snapcraft export-login` token) must exist as a GitHub
 # Actions secret on this repository, created by the owner from their own already-authenticated Snap Store session.
@@ -21,7 +28,8 @@
 #   2. qualify the snap group in packaging/release/manifests/<release_tag>.json, naming that run (snap-amd64, snap-arm64, snap-sources).
 #   3. release-publish with groups=snap: the inventories, the source index and every source file go to the GitHub Release <release_tag>.
 #   4. snap-railsapps with from_run=<the run of step 1> and release_tag=<release_tag>: the source gate refuses the upload unless that release carries
-#      each snap's inventory and every source file (source_gate.py snap-sources-published), then the same snap bytes are uploaded to edge.
+#      each snap's inventory and every source file (source_gate.py snap-sources-published), and unless every first-party source address the snaps'
+#      own SOURCE-OFFER.md gives is a public commit; then exactly the bytes it passed are uploaded to candidate.
 # A run that builds and publishes at once fails its source gate until step 3 has happened for exactly those bytes; use the order above.
 name: snap-railsapps
 on:
@@ -31,7 +39,7 @@ on:
         description: "Version to publish, must equal packaging/identity.json's version on this branch, for example 0.1.1"
         required: true
       confirm:
-        description: 'Type exactly: PUBLISH <tag> TO EDGE DESPITE SNAP-D1 (with build_only: BUILD <tag> ONLY)'
+        description: 'Type exactly: PUBLISH <tag> TO CANDIDATE DESPITE SNAP-D1 (with build_only: BUILD <tag> ONLY)'
         required: true
       release_tag:
         description: "The GitHub Release (for example r0prime-v0.1.13) that already carries these snaps' inventories and exact sources (release-publish, group snap): the upload is refused without them. With build_only: the release the build is for (not read)"
@@ -66,14 +74,14 @@ jobs:
     env:
       TAG: ${{ inputs.tag }}
       CONFIRM: ${{ inputs.confirm }}
-      # This workflow uploads to edge only, a public pre-release channel: the snap is built as a release candidate (packaging/release_state.py).
+      # This workflow uploads to candidate only, a public pre-release channel: the snap is built as a release candidate (packaging/release_state.py).
       # A snap for the stable channel is a release, built and qualified as one; promoting it is the owner's snapcraft release.
       REDEVOPS_RELEASE_STATE: release-candidate
       BUILD_ONLY: ${{ inputs.build_only }}
     steps:
       - name: Check the confirmation, the tag, and the branch
         run: |
-          if [ "$BUILD_ONLY" = true ]; then WANT="BUILD $TAG ONLY"; else WANT="PUBLISH $TAG TO EDGE DESPITE SNAP-D1"; fi
+          if [ "$BUILD_ONLY" = true ]; then WANT="BUILD $TAG ONLY"; else WANT="PUBLISH $TAG TO CANDIDATE DESPITE SNAP-D1"; fi
           [ "$CONFIRM" = "$WANT" ] || { echo "the confirmation does not match: type $WANT"; exit 1; }
           [ "$GITHUB_REF" = "refs/heads/release/0.6.0" ] || { echo "dispatch from the protected branch release/0.6.0 only (got $GITHUB_REF)"; exit 1; }
 
@@ -95,10 +103,10 @@ jobs:
           # the release state and the CI context it is checked against reach the build (snap/local/build-payload.sh passes them on)
           sudo --preserve-env=REDEVOPS_RELEASE_STATE,GITHUB_ACTIONS,GITHUB_REPOSITORY,GITHUB_EVENT_NAME,GITHUB_REF snapcraft pack --destructive-mode
           ls -la *.snap
-      - name: The snap says it is a release candidate (the one state the edge channel takes)
+      - name: The snap says it is a release candidate (the one state the candidate channel takes)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq squashfs-tools
-          python3 -I packaging/release_state.py check --channel snap-edge ./*.snap
+          python3 -I packaging/release_state.py check --channel snap-candidate ./*.snap
 
       - name: Local review-tools check (not a Store decision; informational, same discipline as the Lima VM run)
         run: |
@@ -200,7 +208,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          [ "$CONFIRM" = "PUBLISH $TAG TO EDGE DESPITE SNAP-D1" ] || { echo "the confirmation does not match: type PUBLISH $TAG TO EDGE DESPITE SNAP-D1"; exit 1; }
+          [ "$CONFIRM" = "PUBLISH $TAG TO CANDIDATE DESPITE SNAP-D1" ] || { echo "the confirmation does not match: type PUBLISH $TAG TO CANDIDATE DESPITE SNAP-D1"; exit 1; }
           [ "$GITHUB_REF" = "refs/heads/release/0.6.0" ] || { echo "dispatch from the protected branch release/0.6.0 only (got $GITHUB_REF)"; exit 1; }
           [ -z "$FROM_RUN" ] && exit 0
           [[ "$FROM_RUN" =~ ^[0-9]+$ ]] || { echo "from_run must be a run id"; exit 1; }
@@ -256,14 +264,17 @@ jobs:
             || { echo "expected exactly the amd64 and arm64 snaps of $TAG"; ls snaps; exit 1; }
           cat "$RUNNER_TEMP/scanned.sha256"
 
-      - name: Release state - every snap about to go to edge is a release candidate (a private candidate goes to no public channel)
+      - name: Release state - every snap about to go to candidate is a release candidate (a private candidate goes to no public channel)
         if: env.publish_skipped != '1'
-        run: python3 -I packaging/release_state.py check --channel snap-edge snaps
+        run: python3 -I packaging/release_state.py check --channel snap-candidate snaps
 
       # Owner ruling 2026-12-25: no snap is distributed without the exact corresponding source and the licence notices of everything it stages.
       # The release-publish run of group snap put them on the GitHub Release first; this refuses the upload unless that release carries, as assets with
       # these sha256, the inventory of each snap below, the source index and every source file it lists, and each snap's own Licenses folder passes
-      # (SOURCE-OFFER.md naming the commit it was built from, THIRD_PARTY_NOTICES.txt, nothing in NOTICES_MISSING.json). scripts/release/source_gate.py
+      # (SOURCE-OFFER.md naming the commit it was built from, THIRD_PARTY_NOTICES.txt, nothing in NOTICES_MISSING.json). It also refuses unless that release is
+      # published (not a draft) on this public repository and every first-party `git clone <url> && git checkout <commit>` the snaps' offers give is a commit
+      # of a public GitHub repository (the build commit among them). Only on success it writes source-gated.sha256, the one list the upload step uploads.
+      # scripts/release/source_gate.py
       - name: Source gate - the snaps' inventories and exact sources are on the GitHub Release, and their notices are complete
         if: env.publish_skipped != '1'
         env:
@@ -275,30 +286,37 @@ jobs:
           mkdir -p "$RUNNER_TEMP/release-assets"
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/release-assets" -p 'snap-inventory-*.json' -p 'snap-sources-index.json'
           if [ -n "$FROM_RUN" ]; then COMMIT="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FROM_RUN" -q .head_sha)"; else COMMIT="$GITHUB_SHA"; fi
+          rm -f "$RUNNER_TEMP/source-gated.sha256"
           python3 -I scripts/release/source_gate.py snap-sources-published --release-json "$RUNNER_TEMP/release.json" --snaps snaps \
-            --assets-dir "$RUNNER_TEMP/release-assets" --commit "$COMMIT"
+            --assets-dir "$RUNNER_TEMP/release-assets" --commit "$COMMIT" --repository "$GITHUB_REPOSITORY" --release-tag "$RELEASE_TAG" \
+            --gated-out "$RUNNER_TEMP/source-gated.sha256"
 
       - name: Install snapcraft
         if: env.publish_skipped != '1'
         run: sudo snap install snapcraft --classic
 
-      - name: "Upload each architecture's snap to the edge channel ONLY (candidate/stable promotion is the owner's snapcraft release)"
+      - name: "Upload each architecture's snap to the candidate channel ONLY (stable promotion is the owner's snapcraft release)"
         if: env.publish_skipped != '1'
         env:
           SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
         run: |
-          # the bytes uploaded are the bytes scanned
-          (cd snaps && sha256sum --check --strict "$RUNNER_TEMP/scanned.sha256")
-          for f in snaps/*.snap; do
-            echo "uploading $f to channel edge"
-            snapcraft upload "$f" --release=edge
-          done
+          set -euo pipefail
+          # the bytes uploaded are the bytes the privacy gate scanned AND the source gate passed: the same two files, nothing else in snaps/
+          [ -s "$RUNNER_TEMP/source-gated.sha256" ] || { echo "the source gate did not pass these snaps; nothing is uploaded"; exit 1; }
+          cmp "$RUNNER_TEMP/scanned.sha256" "$RUNNER_TEMP/source-gated.sha256" || { echo "the source-gated snaps are not the scanned snaps"; exit 1; }
+          (cd snaps && sha256sum --check --strict "$RUNNER_TEMP/source-gated.sha256")
+          [ "$(cd snaps && ls -- *.snap | sort)" = "$(awk '{print $2}' "$RUNNER_TEMP/source-gated.sha256" | sort)" ] \
+            || { echo "snaps/ holds a snap the source gate did not pass"; exit 1; }
+          while read -r _sha name; do
+            echo "uploading snaps/$name to channel candidate"
+            snapcraft upload "snaps/$name" --release=candidate </dev/null
+          done < "$RUNNER_TEMP/source-gated.sha256"
 
       - name: Release record
         if: env.publish_skipped != '1'
         run: |
           {
             echo "### railsapps $TAG"
-            echo "- channel: edge (grade: stable; candidate/stable promotion is the owner's snapcraft release, not this workflow)"
+            echo "- channel: candidate (grade: stable; promotion to stable is the owner's own, after the real-build audit, never this workflow)"
             echo "- known defect at upload time: SNAP-D1, launcher window blank under strict confinement (docs/release/SNAP_STORE.md section 6) - not re-verified by this workflow"
           } >> "$GITHUB_STEP_SUMMARY"

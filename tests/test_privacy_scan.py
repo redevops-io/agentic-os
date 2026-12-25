@@ -646,7 +646,7 @@ def test_a_pull_request_never_gets_the_denylist():
 
 
 def test_every_publishing_workflow_requires_the_denylist_before_it_publishes():
-    publishes = {"release-publish.yml": "gh release create", "snap-railsapps.yml": 'snapcraft upload "$f"',
+    publishes = {"release-publish.yml": "gh release create", "snap-railsapps.yml": 'snapcraft upload "snaps/$name"',
                  "snap-railsapps-metadata.yml": "snapcraft upload-metadata metadata-carrier.snap",
                  "oci-redevops-ts.yml": "compose.bundle.yml publish --app", "native-packaging.yml": None}
     checked = set()
