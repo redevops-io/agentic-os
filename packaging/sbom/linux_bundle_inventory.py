@@ -631,21 +631,23 @@ def staged_record(root: Path, tools: dict):
     head = ["package", "version", "architecture", "source", "source_version"]
     if not lines or lines[0].split("\t") != head:
         return {"path": rel, "rows": [], "malformed": True}
-    rows = [dict(zip(head, ln.split("\t"))) for ln in lines[1:] if ln.strip()]
-    return {"path": rel, "rows": rows, "malformed": any(len(r) != len(head) for r in rows)}
+    split = [ln.split("\t") for ln in lines[1:] if ln.strip()]
+    rows = [dict(zip(head, cells)) for cells in split]
+    keys = [(r.get("package"), r.get("architecture")) for r in rows]
+    return {"path": rel, "rows": rows, "malformed": any(len(c) != len(head) or not all(c) for c in split) or len(set(keys)) != len(keys)}
 
 
 # ── the gate's rules on one inventory ───────────────────────────────────────────────────────────────────────────────────────────────
 
 def staged_record_problems(inv: dict, tools: dict) -> list[str]:
-    """A snap built with the staged-packages record (resolver staged-debs): every package the inventory attributes files to is a row of
-    the record with the same version, architecture and source, matched against the bytes of the staged .debs - the two must agree."""
+    """A snap that carries the staged-packages record, whatever resolved it: every package the inventory attributes files to is a row of the
+    record with the same version, architecture and source - the two must agree. With the staged-debs resolver the record is required."""
     a = inv.get("artifact") or {}
-    if a.get("kind") != "snap" or inv.get("resolver") != "staged-debs" or not tools["kinds"]["snap"].get("staged_record"):
+    if a.get("kind") != "snap" or not tools["kinds"]["snap"].get("staged_record"):
         return []
     rec = inv.get("staged_record")
-    if not rec:
-        return [f"the snap carries no record of its staged packages ({tools['kinds']['snap']['staged_record']})"]
+    if not rec:                     # required where the build's own staged .debs are the evidence; a snap built before the record existed has none
+        return [f"the snap carries no record of its staged packages ({tools['kinds']['snap']['staged_record']})"] if inv.get("resolver") == "staged-debs" else []
     if rec.get("malformed"):
         return [f"{rec['path']}: not the staged-packages table"]
     rows = {(r["package"], r["architecture"]): r for r in rec["rows"]}

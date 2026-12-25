@@ -453,5 +453,26 @@ def test_a_snap_whose_record_disagrees_with_its_staged_debs_or_has_none_is_refus
     probs = L.problems({**base, "staged_record": {"path": "x", "rows": rows, "malformed": False}}, TOOLS)
     assert any("libfoo1: the staged-packages record says 1.2-4" in p for p in probs)
     assert any("libbar0 0.9-1: ships files but is not in the snap's staged-packages record" in p for p in probs)
-    # the archive resolver (the 0.1.11 backfill, built before the record existed) does not need it
-    assert not any("staged-packages" in p for p in L.problems({**base, "resolver": "ubuntu-archive"}, TOOLS))
+    # another resolver (the host's dpkg, or the archive for a snap built before the record existed): not required, but checked when present
+    assert not any("staged-packages" in p for p in L.problems({**base, "resolver": "host-dpkg"}, TOOLS))
+    probs = L.problems({**base, "resolver": "host-dpkg", "staged_record": {"path": "x", "rows": rows, "malformed": False}}, TOOLS)
+    assert any("libfoo1: the staged-packages record says 1.2-4" in p for p in probs)
+
+
+def test_a_malformed_or_linked_staged_record_is_refused(tmp_path):
+    d = tmp_path / "usr/share/doc/railsapps"
+    d.mkdir(parents=True)
+    f = d / "staged-packages.tsv"
+    for text in ("pkg\tversion\n", TSV_HEAD + "a\t1\tamd64\ta\t1\textra\n", TSV_HEAD + "a\t1\tamd64\ta\t1\na\t2\tamd64\ta\t2\n",
+                 TSV_HEAD + "a\t1\tamd64\t\t1\n"):
+        f.write_text(text)
+        assert L.staged_record(tmp_path, TOOLS)["malformed"] is True, text
+    f.write_text(TSV_HEAD + "a\t1:2.0-1\tamd64\ta-src\t2.0-1\n")
+    assert L.staged_record(tmp_path, TOOLS) == {"path": "usr/share/doc/railsapps/staged-packages.tsv", "malformed": False,
+                                                "rows": [{"package": "a", "version": "1:2.0-1", "architecture": "amd64", "source": "a-src", "source_version": "2.0-1"}]}
+    f.unlink()
+    f.symlink_to("/etc/passwd")
+    assert L.staged_record(tmp_path, TOOLS) is None
+    inv = {"schema": L.SCHEMA, "artifact": {"kind": "snap", "sha256": "0" * 64}, "resolver": "staged-debs", "files": [], "packages": [],
+           "unresolved": [], "tools": [], "staged_record": {"path": "x", "rows": [], "malformed": True}}
+    assert any("not the staged-packages table" in p for p in L.problems(inv, TOOLS))
