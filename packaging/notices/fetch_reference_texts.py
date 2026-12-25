@@ -2,19 +2,32 @@
 """Fetch the reference licence texts that `texts/` holds beyond the first set, and record each in `texts/MANIFEST.json`.
 
   fetch_reference_texts.py            download every entry below, write texts/<name>, update MANIFEST.json
+  fetch_reference_texts.py --only N   the same for the named entries only (repeatable)
   fetch_reference_texts.py --verify   offline: check every file named in MANIFEST.json against its recorded sha256
 
 Each entry names the exact upstream tag or commit, so that the text is the one of the packaged (or declared) version
 wherever such a version exists; where the text comes from a LATER commit than the packaged one (objc2) the description
-says so. Presence of a text here is not a clearance. Standard library only. Network: raw.githubusercontent.com.
+says so. Presence of a text here is not a clearance. Standard library only. Network: raw.githubusercontent.com and, for the
+Microsoft texts, Microsoft's own hosts (api.nuget.org packages published by Microsoft or the PSF, download.microsoft.com,
+visualstudio.microsoft.com, developer.microsoft.com, learn.microsoft.com).
+
+Most texts are stored as fetched. Where Microsoft publishes a text only inside a container (a NuGet package, an RTF or .docx
+file, a JSON answer holding HTML), the entry names an extraction and the stored file is the text taken out of it, word for
+word, by the functions below (no wording is added); MANIFEST.json then records the extraction and the sha256 of the fetched
+bytes as well. Word's automatic list numbering (.docx) is not reproduced; RTF list labels are kept, they are text in the file.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
+import html.parser
+import io
 import json
+import re
 import sys
 import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -28,7 +41,8 @@ DUCK_THIRD_PARTY = ("brotli", "concurrentqueue", "fast_float", "fastpforlib", "f
                     "ska_sort", "skiplist", "snappy", "snowball", "tdigest", "utf8proc", "vergesort", "yyjson", "zstd",
                     "thrift/thrift")
 
-ENTRIES: dict[str, tuple[str, str]] = {
+# name -> (url, description) or (url, description, extraction); extractions: see extract() below
+ENTRIES: dict[str, tuple] = {
     "objc2-LICENSE-MIT.txt": (
         f"{RAW}/madsmtm/objc2/{OBJC2}/LICENSE-MIT.txt",
         "MIT text of the madsmtm/objc2 repository (Copyright 2026 Mads Marquart) from upstream commit 8a5abacd, which is LATER "
@@ -95,22 +109,248 @@ ENTRIES["duckdb-1.5.5-third_party-tdigest-NOTICES.txt"] = (
     f"{RAW}/duckdb/duckdb/{DUCK}/third_party/tdigest/NOTICES",
     "DuckDB source tree tag v1.5.5, third_party/tdigest/NOTICES (as above: linkage not established)")
 
+# Microsoft parts of the Windows installers (sidecar runtime DLLs, the WebView2 loader linked into the launcher, the WebView2
+# Runtime installer embedded by tauri-bundler's offlineInstaller mode). Versions: what native-packaging run 51438372691
+# (windows-2022, 2026-12-23) shipped, read from the files' version resources and compared byte for byte where a Microsoft or
+# PSF package of that version exists (see each description).
+NUGET = "https://api.nuget.org/v3-flatcontainer"
+ENTRIES.update({
+    "Microsoft.Web.WebView2-1.0.3650.58-LICENSE.txt": (
+        f"{NUGET}/microsoft.web.webview2/1.0.3650.58/microsoft.web.webview2.1.0.3650.58.nupkg",
+        "LICENSE.txt of Microsoft's WebView2 SDK NuGet package Microsoft.Web.WebView2 1.0.3650.58 (its nuspec names it as the "
+        "package licence). webview2-com-sys 0.38.2 statically links WebView2LoaderStatic.lib into the launcher on the MSVC target; "
+        "its x64/WebView2LoaderStatic.lib is byte-identical to build/native/x64/WebView2LoaderStatic.lib of this package (sha256 "
+        "0659b741..., compared 2026-12-23). The package's NOTICE.txt (Antlr3.Runtime, StringTemplate4) is not added: whether any "
+        "of that code is in the static loader was not established",
+        "zip:LICENSE.txt"),
+    "Microsoft-Edge-WebView2-Runtime-license-terms-en-us.txt": (
+        "https://developer.microsoft.com/microsoft-edge/api/eula/webview2?locale=en-us",
+        "MICROSOFT SOFTWARE LICENSE TERMS - MICROSOFT EDGE WEBVIEW2 RUNTIME, as served on 2026-12-23 to the download dialog of "
+        "the Evergreen Standalone Installer at https://developer.microsoft.com/microsoft-edge/webview2/ (field evergreenHtml of "
+        "the JSON answer; the page offers the installer only after this text). The text carries no version or date. The "
+        "installers embed MicrosoftEdgeWebView2RuntimeInstallerX64.exe (Microsoft Edge Update Setup 1.3.329.19, carrying "
+        "WebView2 Runtime 159.0.4402.78 in run 51438372691); tauri-bundler downloads it at bundle time from a moving Microsoft "
+        "link, so a later build can carry another version",
+        "json-html:evergreenHtml"),
+    "Microsoft-Windows-SDK-license-terms-WIN10SDK.txt": (
+        "https://download.microsoft.com/download/0/F/F/0FF2B061-47DD-4F55-89B6-FD1D8C44F14D/sdk_license.rtf",
+        "MICROSOFT SOFTWARE LICENSE TERMS - MICROSOFT WINDOWS SOFTWARE DEVELOPMENT KIT (SDK) FOR WINDOWS 10 (EULAID "
+        "WIN10SDK.RTM.AUG_2018_en-US): the target of https://aka.ms/WinSDKLicenseURL, which the nuspec of Microsoft's NuGet "
+        "package Microsoft.Windows.SDK.CPP 10.0.26100.1742 names as its licence. ucrtbase.dll and the 42 api-ms-win-*.dll in the "
+        "sidecar are byte-identical to c/Redist/10.0.26100.0/ucrt/DLLs/x64 of that package (all 43 compared 2026-12-23). "
+        "UNVERIFIED that the Windows SDK installed on the build image shows the same text",
+        "rtf"),
+    "Microsoft-Windows-SDK-redist-lists.txt": (
+        "https://learn.microsoft.com/en-us/legal/windows-sdk/redist",
+        "Windows SDK redist lists (the REDIST.TXT list that the Windows SDK licence's Distributable Code section points to via "
+        "http://go.microsoft.com/fwlink/?LinkId=524842), page 'UPDATED 10/21/2024', updated_at 2026-12-03, as the Markdown "
+        "learn.microsoft.com serves (stored unchanged: front matter, Markdown escapes such as \\_ and entities such as &lt; as served). It lists Redist\\ucrt\\DLLs\\x64\\ucrtbase.dll and 38 of the 42 api-ms-win-*.dll the sidecar "
+        "ships; api-ms-win-core-fibers-l1-1-0, api-ms-win-core-fibers-l1-1-1, api-ms-win-core-kernel32-legacy-l1-1-1 and "
+        "api-ms-win-core-sysinfo-l1-2-0 are NOT on it (they are in the SDK's ucrt redist folder)",
+        "markdown"),
+    "Microsoft-Visual-Studio-2022-Community-license-terms.txt": (
+        "https://visualstudio.microsoft.com/wp-content/uploads/2026/07/Visual-Studio-2022-Community-License-EN-3-1.docx",
+        "MICROSOFT SOFTWARE LICENSE TERMS - MICROSOFT VISUAL STUDIO COMMUNITY 2022 (EULAID VS_Comm_2022_ENU.1033), the document "
+        "https://visualstudio.microsoft.com/license-terms/vs2022-ga-community/ embeds (fetched 2026-12-23); section DISTRIBUTABLE "
+        "CODE points to the Distributable List https://aka.ms/vs/17/redistribution. One of the two VS 2022 licence texts: the "
+        "edition under which the shipped VCRUNTIME140 copies were redistributed upstream is UNVERIFIED. Word's automatic "
+        "numbering of sections and items is not text in the .docx and is not reproduced (the text calls DISTRIBUTABLE CODE "
+        "'Section 4')",
+        "docx"),
+    "Microsoft-Visual-Studio-2022-Enterprise-Professional-license-terms.txt": (
+        "https://visualstudio.microsoft.com/wp-content/uploads/2026/07/Visual-Studio-2022-Enterprise-Professional-License-EN-2-1.docx",
+        "MICROSOFT SOFTWARE LICENSE TERMS - MICROSOFT VISUAL STUDIO ENTERPRISE 2022, VISUAL STUDIO PROFESSIONAL 2022, AND TRIAL "
+        "EDITION (EULAID VS_EntPro_2022_ENU.1033), the document https://visualstudio.microsoft.com/license-terms/vs2022-ga-"
+        "proenterprise/ embeds (fetched 2026-12-23); see the Community entry for why both are kept. Word's automatic "
+        "numbering is not reproduced (the text calls DISTRIBUTABLE CODE 'Section 5')",
+        "docx"),
+    "Microsoft-Visual-Studio-2022-redistribution.txt": (
+        "https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution",
+        "Distributable Code for Visual Studio 2022 (the Distributable List https://aka.ms/vs/17/redistribution redirects here), "
+        "updated_at 2025-09-11, as the Markdown learn.microsoft.com served on 2026-12-23 (stored unchanged: front matter and "
+        "Markdown escapes such as \\_ as served). Section 'Visual C++ Runtime Files' "
+        "covers [VisualStudioFolder]\\VC\\redist; VCRUNTIME140.dll and VCRUNTIME140_1.dll 14.42.34438.0 are MSVC 14.42 "
+        "(Visual Studio 2022 17.12) runtime files",
+        "markdown"),
+    "CPython-3.12.10-Windows-binary-LICENSE.txt": (
+        f"{NUGET}/python/3.12.10/python.3.12.10.nupkg",
+        "tools/LICENSE.txt of the PSF's NuGet package python 3.12.10 (the Windows binary build's LICENSE.txt, with the section "
+        "'Additional Conditions for this Windows binary build' on Microsoft Distributable Code). VCRUNTIME140.dll and "
+        "VCRUNTIME140_1.dll in the sidecar are byte-identical to tools/vcruntime140.dll and tools/vcruntime140_1.dll of this "
+        "package (compared 2026-12-23); the build froze with actions/setup-python 3.12.10, the python.org Windows build",
+        "zip:tools/LICENSE.txt"),
+})
+
 
 def sha256(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
 
 
-def get(url: str, tries: int = 6) -> bytes:
+def get(url: str, tries: int = 6, accept: str | None = None) -> bytes:
     import time
+    headers = dict(UA, Accept=accept) if accept else UA
     for attempt in range(tries):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60) as r:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60) as r:
                 return r.read()
         except (OSError, TimeoutError):          # includes URLError / HTTPError; a 404 is retried too, then raised
             if attempt == tries - 1:
                 raise
             time.sleep(2 * (attempt + 1))
     raise AssertionError("unreachable")
+
+
+# ------------------------------------------------------------------ extractions (word for word, no wording added)
+
+_BLOCK = {"p", "div", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "table", "ul", "ol", "section", "article",
+          "header", "footer", "td", "th", "dt", "dd", "blockquote", "pre", "hr"}
+
+
+class _HTMLText(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.out: list[str] = []
+        self.skip = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style", "noscript", "svg"):
+            self.skip += 1
+        if tag in _BLOCK:
+            self.out.append("\n")
+        if tag == "li":
+            self.out.append("- ")
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style", "noscript", "svg"):
+            self.skip = max(0, self.skip - 1)
+        if tag in _BLOCK:
+            self.out.append("\n")
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.out.append(re.sub(r"\s+", " ", data))
+
+
+def _tidy(text: str) -> str:
+    text = "\n".join(line.strip() for line in text.split("\n"))
+    return re.sub(r"\n{3,}", "\n\n", text).strip() + "\n"
+
+
+def html_to_text(markup: str) -> str:
+    p = _HTMLText()
+    p.feed(markup)
+    p.close()
+    return _tidy("".join(p.out))
+
+
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+def docx_to_text(data: bytes) -> str:
+    """The paragraph text of word/document.xml, one paragraph per line (Word's automatic list numbering is not text)."""
+    root = ET.fromstring(zipfile.ZipFile(io.BytesIO(data)).read("word/document.xml"))
+    lines = []
+    for p in root.iter(_W + "p"):
+        parts = []
+        for el in p.iter():
+            if el.tag == _W + "t":
+                parts.append(el.text or "")
+            elif el.tag == _W + "tab":
+                parts.append("\t")
+            elif el.tag == _W + "noBreakHyphen":
+                parts.append("\u2011")
+            elif el.tag in (_W + "br", _W + "cr"):
+                parts.append("\n")
+        lines.append("".join(parts).rstrip())
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip() + "\n"
+
+
+_RTF_SKIP = {"fonttbl", "colortbl", "stylesheet", "info", "pict", "listtable", "listoverridetable", "rsidtbl", "generator",
+             "xmlnstbl", "themedata", "colorschememapping", "latentstyles", "datastore", "mmathPr", "pgdsctbl", "revtbl",
+             "filetbl", "object", "fldinst", "header", "headerl", "headerr", "headerf", "footer", "footerl", "footerr",
+             "footerf", "defchp", "defpap", "wgrffmtfilter", "fchars", "lchars", "operator", "author", "title", "company",
+             "pnseclvl"}
+_RTF_CHARS = {"par": "\n", "line": "\n", "row": "\n", "sect": "\n", "page": "\n", "tab": "\t", "cell": "\t",
+              "emdash": "\u2014", "endash": "\u2013", "lquote": "\u2018", "rquote": "\u2019", "ldblquote": "\u201c",
+              "rdblquote": "\u201d", "bullet": "\u2022", "emspace": " ", "enspace": " ", "qmspace": " "}
+_RTF_TOKEN = re.compile(rb"\\([a-zA-Z]+)(-?\d+)? ?|\\'([0-9a-fA-F]{2})|\\(.)|([{}])|(\r\n|\r|\n)|([^\\{}\r\n]+)", re.S)
+
+
+def rtf_to_text(data: bytes) -> str:
+    """The visible text of an RTF document: destinations (font/colour/style tables, metadata, field codes) are skipped,
+    \\uN and \\'hh (cp1252) are decoded, paragraph marks become line ends; list labels (\\listtext) are kept."""
+    out: list[str] = []
+    stack: list[tuple[bool, int]] = []
+    skip, uc, pending = False, 1, 0
+    for m in _RTF_TOKEN.finditer(data):
+        word, arg, hexc, sym, brace, newline, txt = m.groups()
+        if brace == b"{":
+            stack.append((skip, uc))
+            pending = 0
+        elif brace == b"}":
+            skip, uc = stack.pop() if stack else (False, 1)
+            pending = 0
+        elif newline:
+            continue
+        elif word is not None:
+            w = word.decode()
+            if pending and w != "u":
+                pending -= 1
+            elif w in _RTF_SKIP:
+                skip = True
+            elif w == "uc":
+                uc = int(arg)
+            elif w == "u" and not skip:
+                n = int(arg)
+                out.append(chr(n + 65536 if n < 0 else n))
+                pending = uc
+            elif w in _RTF_CHARS and not skip:
+                out.append(_RTF_CHARS[w])
+        elif hexc is not None:
+            if pending:
+                pending -= 1
+            elif not skip:
+                out.append(bytes([int(hexc, 16)]).decode("cp1252", errors="replace"))
+        elif sym is not None:
+            ch = sym.decode("latin-1")
+            if ch == "*":
+                skip = True
+            elif not skip and ch in "\\{}":
+                out.append(ch)
+            elif not skip and ch == "~":
+                out.append("\u00a0")
+            elif not skip and ch == "_":
+                out.append("\u2011")          # RTF's non-breaking hyphen
+        elif txt is not None:
+            if pending:
+                k = min(pending, len(txt))
+                txt, pending = txt[k:], pending - k
+            if not skip and txt:
+                out.append(txt.decode("cp1252", errors="replace"))
+    lines = [line.rstrip() for line in "".join(out).split("\n")]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip() + "\n"
+
+
+def extract(spec: str | None, data: bytes) -> tuple[bytes, str]:
+    """(stored bytes, how they were obtained) for an ENTRIES extraction spec."""
+    if spec is None:
+        return data, ""
+    if spec == "markdown":
+        if data.lstrip()[:1] == b"<":
+            raise ValueError("asked for Markdown, the server sent HTML")
+        return data, ""
+    if spec.startswith("zip:"):
+        member = spec[4:]
+        return zipfile.ZipFile(io.BytesIO(data)).read(member), f"member {member} of the fetched package (zip), unchanged"
+    if spec.startswith("json-html:"):
+        field = spec[len("json-html:"):]
+        text = html_to_text(json.loads(data.decode("utf-8"))[field])
+        return text.encode("utf-8"), f"text of the HTML in field {field} of the fetched JSON (tags removed, whitespace collapsed)"
+    if spec == "docx":
+        return docx_to_text(data).encode("utf-8"), "paragraph text of word/document.xml of the fetched .docx"
+    if spec == "rtf":
+        return rtf_to_text(data).encode("utf-8"), "visible text of the fetched RTF (control words removed)"
+    raise ValueError(f"unknown extraction {spec!r}")
 
 
 def verify() -> int:
@@ -126,16 +366,26 @@ def verify() -> int:
     return 1 if bad else 0
 
 
-def fetch() -> int:
+def fetch(only: list[str] | None = None) -> int:
     mpath = TEXTS / "MANIFEST.json"
     man = json.loads(mpath.read_text(encoding="utf-8"))
-    for name, (url, desc) in ENTRIES.items():
-        data = get(url)
+    unknown = sorted(set(only or []) - set(ENTRIES))
+    if unknown:
+        print(f"not an entry: {', '.join(unknown)}", file=sys.stderr)
+        return 2
+    for name, (url, desc, *rest) in ENTRIES.items():
+        if only and name not in only:
+            continue
+        spec = rest[0] if rest else None
+        fetched = get(url, accept="text/markdown" if spec == "markdown" else None)
+        data, how = extract(spec, fetched)
         if not data.strip():
             print(f"EMPTY {url}", file=sys.stderr)
             return 1
         (TEXTS / name).write_bytes(data)
         man["files"][name] = {"source": url, "description": desc, "sha256": sha256(data), "bytes": len(data)}
+        if how:
+            man["files"][name].update({"extracted": how, "source_sha256": sha256(fetched)})
         print(f"{name}  {len(data)} bytes  {sha256(data)[:16]}")
     man["files"] = dict(sorted(man["files"].items()))
     mpath.write_text(json.dumps(man, indent=2) + "\n", encoding="utf-8")
@@ -145,8 +395,9 @@ def fetch() -> int:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--verify", action="store_true")
+    ap.add_argument("--only", action="append", metavar="NAME", help="fetch only this entry (repeatable)")
     a = ap.parse_args(argv)
-    return verify() if a.verify else fetch()
+    return verify() if a.verify else fetch(a.only)
 
 
 if __name__ == "__main__":
