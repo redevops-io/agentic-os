@@ -169,7 +169,7 @@ def platform_notes(triple: str) -> list[Comp]:
                         limitations=["not bundled; the installer may download Microsoft's bootstrapper at install time (derived from the Tauri schema, UNVERIFIED by observation)"]))
     if "linux" in triple:
         out.append(Comp(key="platform:webkit2gtk", name="WebKitGTK (system)", version=None, kind="platform", scope="excluded",
-                        evidence=["Tauri 2 on Linux uses the system WebKitGTK"], limitations=["not shipped: package dependency of the .deb/AppImage host"]))
+                        evidence=["Tauri 2 on Linux uses the system WebKitGTK"], limitations=["not shipped in the .deb (a package dependency of the host); the AppImage and the snap bundle it, and list it with every other bundled Ubuntu package in their own inventories (linux-appimage-inventory-<arch>.json, snap-inventory-<arch>.json)"]))
     return out
 
 

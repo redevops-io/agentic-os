@@ -470,7 +470,7 @@ def test_a_read_only_exception_does_not_cover_anything_that_writes(name, added):
 
 def test_native_packaging_has_no_release_job_and_a_read_only_token():
     doc = yaml.safe_load((ROOT / ".github/workflows/native-packaging.yml").read_text(encoding="utf-8"))
-    assert set(doc["jobs"]) == {"bundle", "acceptance-ubuntu"}
+    assert set(doc["jobs"]) == {"bundle", "appimage-sources", "acceptance-ubuntu"}      # appimage-sources: a workflow artifact, never published here
     assert doc[True if True in doc else "on"]["push"]["tags"] == ["v*"]          # build trigger unchanged
     assert doc["permissions"] == {"contents": "read"}
     text = (ROOT / ".github/workflows/native-packaging.yml").read_text(encoding="utf-8")

@@ -1,0 +1,483 @@
+"""The operating-system inventory of a built AppImage or snap (packaging/sbom/linux_bundle_inventory.py), the AppImage finishing step that puts the
+packages' licence notices inside it (finalize_appimage.py), and the mirror of their exact Ubuntu source packages (ubuntu_sources.py).
+
+The inventory is made from the artifact: every file is attributed to the application's own .deb, an Ubuntu package (exact version, source package
+and source version), a generated cache or a bundling tool, or it is unresolved and refused. Offline; synthetic ELF, .deb and dpkg fixtures.
+"""
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+from .linux_bundle_fixtures import appimage_runtime, deb, dpkg_root, elf
+
+ROOT = Path(__file__).resolve().parents[1]
+SBOM = ROOT / "packaging" / "sbom"
+
+
+def _load(name: str):
+    if str(SBOM) not in sys.path:
+        sys.path.insert(0, str(SBOM))
+    spec = importlib.util.spec_from_file_location(name, SBOM / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+L = _load("linux_bundle_inventory")
+U = _load("ubuntu_sources")
+F = _load("finalize_appimage")
+TOOLS = L.load_tools()
+COPYRIGHT_A = b"Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\nLicense: LGPL-2.1+\n"
+COPYRIGHT_B = b"License: GPL-2+\n"
+
+
+# ── ELF ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_elf_build_id_needed_and_soname_are_read_from_the_program_headers():
+    data = elf(b"\xab" * 20, needed=("libc.so.6", "libz.so.1"), soname="libfoo.so.1")
+    assert L.elf_info(data) == {"build_id": "ab" * 20, "soname": "libfoo.so.1", "needed": ["libc.so.6", "libz.so.1"]}
+
+
+def test_a_build_id_moved_by_patchelf_is_still_found_in_the_note_section():
+    data = elf(b"\xcd" * 20, note_in_section_only=True)
+    assert L.elf_info(data)["build_id"] == "cd" * 20
+
+
+def test_not_elf_and_truncated_elf_give_none():
+    assert L.elf_info(b"#!/bin/sh\n") is None
+    assert L.elf_info(b"\x7fELF" + b"\0" * 10) is None
+
+
+# ── .deb and dpkg ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_read_deb_gives_package_version_source_and_file_identities(tmp_path):
+    lib = elf(b"\x01" * 20)
+    d = deb(tmp_path / "a.deb", "libfoo1", "1.2-3ubuntu1", {"usr/lib/x86_64-linux-gnu/libfoo.so.1.2": lib,
+                                                              "usr/lib/x86_64-linux-gnu/libfoo.so.1": ("link", "libfoo.so.1.2")},
+            source="foo (1.2-3ubuntu1build2)")
+    r = L.read_deb(d)
+    assert (r["package"], r["version"], r["architecture"], r["source"], r["source_version"]) == ("libfoo1", "1.2-3ubuntu1", "amd64", "foo", "1.2-3ubuntu1build2")
+    assert r["files"]["usr/lib/x86_64-linux-gnu/libfoo.so.1.2"]["build_id"] == "01" * 20
+    assert r["files"]["usr/lib/x86_64-linux-gnu/libfoo.so.1"] == {"type": "symlink", "target": "libfoo.so.1.2"}
+
+
+def test_source_defaults_to_the_package_and_its_version():
+    assert L.source_of({"Package": "zlib1g", "Version": "1:1.3"}) == ("zlib1g", "1:1.3")
+    assert L.source_of({"Package": "libgtk-3-0t64", "Version": "3.24.41-4ubuntu1.3", "Source": "gtk+3.0"}) == ("gtk+3.0", "3.24.41-4ubuntu1.3")
+
+
+# ── a snap: staged .deb files ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def _app_deb(tmp_path, launcher: bytes):
+    return deb(tmp_path / "app.deb", "agentic-r0prime", "0.1.12", {"usr/bin/agentic-r0prime": launcher,
+                                                                    "usr/lib/Agentic Apps R0-prime/Licenses/LICENSE": b"AGPL\n",
+                                                                    "usr/share/icons/hicolor/32x32/apps/agentic-r0prime.png": b"PNG-ICON"})
+
+
+def _write_tree(root: Path, files: dict):
+    for rel, content in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, tuple):
+            p.symlink_to(content[1])
+        else:
+            p.write_bytes(content)
+
+
+def _snap_case(tmp_path, extra=None, copyright_b=COPYRIGHT_B):
+    launcher = elf(b"\x0a" * 20)
+    app = _app_deb(tmp_path, launcher)
+    staged = tmp_path / "stage_packages"
+    staged.mkdir()
+    lib = elf(b"\x02" * 20)
+    deb(staged / "libfoo1.deb", "libfoo1", "1.2-3", {"usr/lib/x86_64-linux-gnu/libfoo.so.1": lib, "usr/share/doc/libfoo1/copyright": COPYRIGHT_A}, source="foo")
+    deb(staged / "tool.deb", "foo-tools", "1.2-3", {"usr/bin/footool": b"#!/usr/bin/python3\nprint(1)\n", "usr/share/doc/foo-tools": ("link", "libfoo1")}, source="foo")
+    deb(staged / "libbar.deb", "libbar0", "0.9-1", {"usr/lib/x86_64-linux-gnu/libbar.so.0": elf(b"\x03" * 20), "usr/share/doc/libbar0/copyright": COPYRIGHT_B})
+    root = tmp_path / "snap"
+    files = {"usr/bin/agentic-r0prime": launcher, "usr/lib/Agentic Apps R0-prime/Licenses/LICENSE": b"AGPL\n",
+             "usr/lib/x86_64-linux-gnu/libfoo.so.1": lib, "usr/share/doc/libfoo1/copyright": COPYRIGHT_A,
+             "usr/bin/footool": b"#!/usr/bin/env python3\nprint(1)\n",                       # rewritten by snapcraft: matches by path only
+             "usr/share/doc/foo-tools": ("link", "libfoo1"),
+             "usr/lib/x86_64-linux-gnu/libbar.so.0": elf(b"\x03" * 20), "usr/share/doc/libbar0/copyright": copyright_b,
+             "bin/agentic-apps-snap": b"#!/bin/sh\n", "meta/snap.yaml": b"name: railsapps\n", "snap/command-chain/desktop-launch": b"#!/bin/bash\n"}
+    files.update(extra or {})
+    _write_tree(root, files)
+    idx = L.debs_index(sorted(staged.glob("*.deb")))
+    body = L.classify(L.walk(root), "snap", "amd64", L.first_party_index(app), idx, TOOLS, root)
+    return body
+
+
+def test_snap_files_are_attributed_to_the_staged_packages_and_the_application(tmp_path):
+    body = _snap_case(tmp_path)
+    by = {f["path"]: f for f in body["files"]}
+    assert by["usr/bin/agentic-r0prime"]["origin"] == "first-party"
+    assert by["usr/lib/x86_64-linux-gnu/libfoo.so.1"] | {} == by["usr/lib/x86_64-linux-gnu/libfoo.so.1"]
+    assert (by["usr/lib/x86_64-linux-gnu/libfoo.so.1"]["package"], by["usr/lib/x86_64-linux-gnu/libfoo.so.1"]["match"]) == ("libfoo1", "sha256")
+    assert (by["usr/bin/footool"]["package"], by["usr/bin/footool"]["match"]) == ("foo-tools", "path")
+    assert by["meta/snap.yaml"]["origin"] == by["snap/command-chain/desktop-launch"]["origin"] == "generated"
+    assert by["bin/agentic-apps-snap"]["origin"] == "first-party"
+    pk = {p["package"]: p for p in body["packages"]}
+    assert pk["libfoo1"]["notice"]["path"] == "usr/share/doc/libfoo1/copyright"
+    assert pk["foo-tools"]["notice"] is not None, "a doc directory that links to another package's is followed"
+    assert (pk["foo-tools"]["source"], pk["foo-tools"]["source_version"]) == ("foo", "1.2-3")
+    assert body["unresolved"] == []
+    inv = {"schema": L.SCHEMA, "artifact": {"kind": "snap", "sha256": "0" * 64}, **body}
+    assert L.problems(inv, TOOLS) == []
+    assert L.sources_of(inv) == [{"source": "foo", "version": "1.2-3", "binaries": ["foo-tools=1.2-3", "libfoo1=1.2-3"]},
+                                 {"source": "libbar0", "version": "0.9-1", "binaries": ["libbar0=0.9-1"]}]
+
+
+def test_a_file_no_staged_package_or_the_application_ships_is_unresolved_and_refused(tmp_path):
+    body = _snap_case(tmp_path, extra={"usr/bin/docker": elf(b"\x77" * 20)})
+    assert body["unresolved"] == ["usr/bin/docker"]
+    inv = {"schema": L.SCHEMA, "artifact": {"kind": "snap", "sha256": "0" * 64}, **body}
+    assert any("usr/bin/docker: not attributed" in p for p in L.problems(inv, TOOLS))
+
+
+def test_a_copyright_file_that_is_not_the_packages_own_is_no_notice(tmp_path):
+    body = _snap_case(tmp_path, copyright_b=b"something else\n")
+    pk = {p["package"]: p for p in body["packages"]}
+    assert pk["libbar0"]["notice"] is None
+    inv = {"schema": L.SCHEMA, "artifact": {"kind": "snap", "sha256": "0" * 64}, **body}
+    assert any("libbar0 0.9-1: no licence notice" in p for p in L.problems(inv, TOOLS))
+
+
+def test_a_package_the_tools_file_does_not_allow_in_an_artifact_kind_is_refused(tmp_path):
+    body = _snap_case(tmp_path)
+    tools = json.loads(json.dumps(TOOLS))
+    tools["not_shipped"] = [{"package": "libbar0", "kinds": ["snap"], "why": "test"}]
+    inv = {"schema": L.SCHEMA, "artifact": {"kind": "snap", "sha256": "0" * 64}, **body}
+    assert any("libbar0 0.9-1: must not be shipped in the snap (test)" in p for p in L.problems(inv, tools))
+
+
+def test_an_inventory_of_another_artifact_is_refused():
+    inv = {"schema": L.SCHEMA, "artifact": {"kind": "snap", "sha256": "a" * 64}, "files": [], "packages": [], "tools": [], "unresolved": []}
+    assert any("not of this artifact" in p for p in L.problems(inv, TOOLS, artifact_sha256="b" * 64))
+
+
+# ── an AppImage: the build machine's package database, flattened layout, patchelf'd binaries ───────────────────────────────────────────
+
+def _appimage_case(tmp_path):
+    host_lib = elf(b"\x05" * 20, soname="libgio-2.0.so.0", payload=b"original-runpath")
+    host = dpkg_root(tmp_path / "host", [
+        {"package": "libglib2.0-0t64", "version": "2.80.0-6ubuntu3.4", "source": "glib2.0",
+         "files": {"usr/lib/x86_64-linux-gnu/libgio-2.0.so.0.8000.0": host_lib,
+                   "usr/lib/x86_64-linux-gnu/libgio-2.0.so.0": ("link", "libgio-2.0.so.0.8000.0"),
+                   "usr/share/doc/libglib2.0-0t64/copyright": COPYRIGHT_A}},
+        {"package": "libglib2.0-dev", "version": "2.80.0-6ubuntu3.4", "source": "glib2.0",
+         "files": {"usr/lib/x86_64-linux-gnu/libgio-2.0.so": ("link", "libgio-2.0.so.0"), "usr/share/doc/libglib2.0-dev/copyright": COPYRIGHT_A}},
+        {"package": "gsettings-desktop-schemas", "version": "46.1-0ubuntu1", "arch": "all",
+         "files": {"usr/share/glib-2.0/schemas/org.gnome.desktop.interface.gschema.xml": b"<schemalist/>",
+                   "usr/share/doc/gsettings-desktop-schemas/copyright": COPYRIGHT_B}},
+    ])
+    launcher = elf(b"\x0a" * 20, payload=b"rpath-a")
+    app = _app_deb(tmp_path, launcher)
+    appdir = tmp_path / "appdir"
+    patched = elf(b"\x05" * 20, soname="libgio-2.0.so.0", payload=b"$ORIGIN-runpath")      # same build ID, other bytes
+    _write_tree(appdir, {"AppRun": b"#! /usr/bin/env bash\n# autogenerated by linuxdeploy\n", "AppRun.wrapped": elf(b"\x0b" * 20),
+                         "apprun-hooks/linuxdeploy-plugin-gtk.sh": b"#! /usr/bin/env bash\n",
+                         "Agentic Apps R0-prime.png": b"PNG-ICON", ".DirIcon": ("link", "Agentic Apps R0-prime.png"),
+                         "usr/bin/agentic-r0prime": elf(b"\x0a" * 20, payload=b"rpath-b"),
+                         "usr/lib/libgio-2.0.so.0": patched, "usr/lib/libgio-2.0.so": patched,
+                         "usr/share/glib-2.0/schemas/org.gnome.desktop.interface.gschema.xml": b"<schemalist/>",
+                         "usr/share/glib-2.0/schemas/gschemas.compiled": b"GVariant",
+                         "usr/share/doc/libglib2.0-0t64/copyright": COPYRIGHT_A})
+    return host, app, appdir
+
+
+def test_appimage_libraries_are_matched_to_the_build_machines_packages_by_build_id(tmp_path):
+    host, app, appdir = _appimage_case(tmp_path)
+    idx = L.host_index(host)
+    body = L.classify(L.walk(appdir), "appimage", "amd64", L.first_party_index(app), idx, TOOLS, appdir)
+    by = {f["path"]: f for f in body["files"]}
+    assert (by["usr/lib/libgio-2.0.so.0"]["package"], by["usr/lib/libgio-2.0.so.0"]["match"]) == ("libglib2.0-0t64", "build-id")
+    assert by["usr/lib/libgio-2.0.so"]["package"] == "libglib2.0-0t64", "a -dev symlink name is attributed to the package of the real file"
+    assert by["usr/bin/agentic-r0prime"]["origin"] == "first-party" and by["usr/bin/agentic-r0prime"]["match"] == "build-id"
+    assert by["Agentic Apps R0-prime.png"]["origin"] == "first-party"
+    assert {by[p]["tool"] for p in ("AppRun", "AppRun.wrapped", "apprun-hooks/linuxdeploy-plugin-gtk.sh")} == \
+        {"linuxdeploy-apprun", "appimagekit-apprun", "linuxdeploy-plugin-gtk"}
+    assert by["usr/share/glib-2.0/schemas/gschemas.compiled"]["origin"] == "generated"
+    pk = {p["package"]: p for p in body["packages"]}
+    assert set(pk) == {"libglib2.0-0t64", "gsettings-desktop-schemas"}
+    assert (pk["libglib2.0-0t64"]["source"], pk["libglib2.0-0t64"]["source_version"]) == ("glib2.0", "2.80.0-6ubuntu3.4")
+    assert pk["libglib2.0-0t64"]["notice"] and pk["gsettings-desktop-schemas"]["notice"] is None
+    assert body["unresolved"] == []
+
+
+def test_an_appimage_library_with_other_bytes_and_another_build_id_is_unresolved(tmp_path):
+    host, app, appdir = _appimage_case(tmp_path)
+    (appdir / "usr/lib/libgio-2.0.so.0").write_bytes(elf(b"\x06" * 20))
+    body = L.classify(L.walk(appdir), "appimage", "amd64", L.first_party_index(app), L.host_index(host), TOOLS, appdir)
+    assert "usr/lib/libgio-2.0.so.0" in body["unresolved"]
+
+
+def test_the_appimage_runtime_is_identified_by_the_commit_in_its_bytes(tmp_path):
+    rt = appimage_runtime("fedfad5")
+    img = tmp_path / "x.AppImage"
+    img.write_bytes(rt + b"hsqs" + b"\0" * 100)
+    facts = L.runtime_facts(img)
+    assert (facts["offset"], facts["type2_runtime_commit"], facts["squashfuse_version"]) == (len(rt), "fedfad5", "0.5.2")
+    assert facts["sha256"] == hashlib.sha256(rt).hexdigest()
+    inv = {"schema": L.SCHEMA, "artifact": {"kind": "appimage", "sha256": "0" * 64}, "files": [], "packages": [], "tools": [], "unresolved": [],
+           "runtime": facts}
+    probs = L.problems(inv, TOOLS)
+    assert not any("type2-runtime commit" in p for p in probs)
+    assert any("libfuse 3.15.0 (LGPL-2.1): no licence text" in p for p in probs)
+    inv["runtime"] = dict(facts, type2_runtime_commit="0000000")
+    assert any("type2-runtime commit 0000000) has no source entry" in p for p in L.problems(inv, TOOLS))
+
+
+def test_an_appimage_without_squashfs_after_the_runtime_is_refused(tmp_path):
+    img = tmp_path / "x.AppImage"
+    img.write_bytes(appimage_runtime() + b"nope")
+    with pytest.raises(L.Refused):
+        L.runtime_facts(img)
+
+
+# ── the tools file and the texts it ships ────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_every_tool_and_runtime_text_in_the_repository_is_the_one_the_tools_file_names():
+    spec = TOOLS["kinds"]["appimage"]
+    texts = [(t["text"], t["text_sha256"]) for t in spec["tools"]] + [(t["text"], t["text_sha256"]) for t in spec["runtime"]["texts"]]
+    for name, sha in texts:
+        assert hashlib.sha256((ROOT / TOOLS["texts_dir"] / name).read_bytes()).hexdigest() == sha, name
+    for t in spec["tools"]:
+        assert t["notice"] == f"{spec['notice_dir']}/{t['text']}"
+    for commit, entry in spec["runtime"]["type2_runtime_commits"].items():
+        assert re.fullmatch(r"[0-9a-f]{40}", commit)
+        assert any(s["kind"] == "git-archive" and s["commit"] == commit for s in entry["sources"])
+        assert all(re.fullmatch(r"[0-9a-f]{64}", s["sha256"]) for s in entry["sources"] if s["kind"] == "url")
+
+
+def test_finalize_refuses_a_tool_text_that_is_not_the_named_one(tmp_path, monkeypatch):
+    tools = json.loads(json.dumps(TOOLS))
+    tools["kinds"]["appimage"]["tools"][0]["text_sha256"] = "0" * 64
+    with pytest.raises(L.Refused):
+        F.add_tool_texts(tmp_path, tools)
+    n = F.add_tool_texts(tmp_path / "ok", TOOLS)
+    assert n == len(TOOLS["kinds"]["appimage"]["tools"]) + len(TOOLS["kinds"]["appimage"]["runtime"]["texts"])
+
+
+def test_finalize_copies_each_attributed_packages_own_copyright_file(tmp_path):
+    host, app, appdir = _appimage_case(tmp_path)
+    left = F.add_package_notices(appdir, L.host_index(host), "amd64", L.first_party_index(app), TOOLS, host)
+    assert left == []
+    assert (appdir / "usr/share/doc/gsettings-desktop-schemas/copyright").read_bytes() == COPYRIGHT_B
+
+
+# ── the wiring ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_build_launcher_finalizes_the_appimage_before_the_manifest_records_its_hash():
+    text = (ROOT / "packaging" / "build-launcher.sh").read_text()
+    assert text.index("finalize_appimage.py") < text.index("build_manifest.py")
+    assert "linux-appimage-inventory-$DARCH.json" in text
+
+
+def test_native_packaging_mirrors_the_appimage_sources_from_both_inventories():
+    wf = (ROOT / ".github" / "workflows" / "native-packaging.yml").read_text()
+    assert "squashfs-tools" in wf and "packaging/dist/linux-bundle/*.json" in wf
+    job = wf.split("  appimage-sources:", 1)[1].split("\n  acceptance-ubuntu:", 1)[0]
+    assert "linux_bundle_inventory.py check" in job and "ubuntu_sources.py fetch" in job and "--online" in job
+    assert "name: linux-appimage-sources" in job
+
+
+def test_the_snap_build_inventories_the_snap_from_the_staged_debs_and_mirrors_their_sources():
+    wf = (ROOT / ".github" / "workflows" / "snap-railsapps.yml").read_text()
+    assert "--resolver debs --debs parts/app/stage_packages" in wf and "--kind snap" in wf
+    job = wf.split("  snap-sources:", 1)[1].split("\n  publish:", 1)[0]
+    assert "ubuntu_sources.py fetch" in job and "--online" in job and "name: snap-sources" in job
+    assert "-usr/share/doc/docker.io" not in (ROOT / "snap" / "snapcraft.yaml").read_text(), "the docker.io copyright and NOTICE files stay in the snap"
+
+
+# ── the source mirror ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def _fake_archive(files: dict, dsc_name="foo_1.2-3.dsc", dsc_extra=""):
+    """files: {name: bytes}; the .dsc lists the other files' sha256 (+ dsc_extra lines)."""
+    lines = [f" {hashlib.sha256(b).hexdigest()} {len(b)} {n}" for n, b in sorted(files.items())]
+    dsc = ("Format: 3.0 (quilt)\nSource: foo\nChecksums-Sha256:\n" + "\n".join(lines) + "\n" + dsc_extra).encode()
+    allf = dict(files, **{dsc_name: dsc})
+    base = "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/foo/1.2-3/"
+
+    def get_json(url):
+        if "getPublishedSources" in url:
+            return {"entries": [{"source_package_name": "foo", "source_package_version": "1.2-3", "self_link": "https://api.launchpad.net/pub/1"}]}
+        return [{"url": base + n, "sha256": hashlib.sha256(b).hexdigest(), "size": len(b)} for n, b in allf.items()]
+
+    def get(url):
+        return allf[url.rsplit("/", 1)[-1]]
+    return get, get_json
+
+
+def test_fetch_writes_the_archives_files_checked_against_the_publishing_record_and_the_dsc(tmp_path):
+    get, get_json = _fake_archive({"foo_1.2.orig.tar.xz": b"orig", "foo_1.2-3~bpo.debian.tar.xz": b"deb"})
+    recs = U.fetch_ubuntu("foo", "1.2-3", tmp_path, get, get_json)
+    names = {r["name"]: r["asset"] for r in recs}
+    assert names["foo_1.2-3~bpo.debian.tar.xz"] == "foo_1.2-3_bpo.debian.tar.xz"
+    assert (tmp_path / "foo_1.2.orig.tar.xz").read_bytes() == b"orig"
+
+
+def test_fetch_refuses_bytes_that_are_not_the_published_ones(tmp_path):
+    get, get_json = _fake_archive({"foo_1.2.orig.tar.xz": b"orig"})
+    with pytest.raises(U.Refused):
+        U.fetch_ubuntu("foo", "1.2-3", tmp_path, lambda url: b"tampered" if "orig" in url else get(url), get_json)
+
+
+def test_fetch_refuses_a_dsc_that_lists_a_file_the_archive_does_not_have(tmp_path):
+    get, get_json = _fake_archive({"foo_1.2.orig.tar.xz": b"orig"}, dsc_extra=f" {'0' * 64} 3 foo_1.2.orig-extra.tar.xz\n")
+    with pytest.raises(U.Refused):
+        U.fetch_ubuntu("foo", "1.2-3", tmp_path, get, get_json)
+
+
+def test_a_version_the_archive_does_not_publish_is_refused(tmp_path):
+    with pytest.raises(U.Refused):
+        U.launchpad_files("foo", "9.9-9", lambda url: {"entries": []})
+
+
+def test_verify_checks_every_file_and_that_each_inventorys_sources_are_in_the_index(tmp_path):
+    get, get_json = _fake_archive({"foo_1.2.orig.tar.xz": b"orig"})
+    inv = {"schema": L.SCHEMA, "artifact": {"name": "x.snap", "sha256": "1" * 64, "kind": "snap", "arch": "amd64"}, "unresolved": [],
+           "packages": [{"package": "libfoo1", "version": "1.2-3", "architecture": "amd64", "source": "foo", "source_version": "1.2-3", "files": []}]}
+    out = tmp_path / "out"
+    index = U.fetch([inv], out, TOOLS, get, get_json)
+    assert U.verify(index, out, [inv], online=True, get_json=get_json) == []
+    (out / "foo_1.2.orig.tar.xz").write_bytes(b"changed")
+    assert any("sha256 or size differs" in p for p in U.verify(index, out, [inv]))
+    other = json.loads(json.dumps(inv))
+    other["packages"][0]["source_version"] = "1.2-4"
+    assert any("needs foo 1.2-4, which is not in the index" in p for p in U.verify(index, out, [other]))
+
+
+def test_fetch_refuses_an_inventory_with_unattributed_files(tmp_path):
+    inv = {"schema": L.SCHEMA, "artifact": {"name": "x.snap", "sha256": "1" * 64, "kind": "snap", "arch": "amd64"}, "unresolved": ["usr/bin/x"], "packages": []}
+    with pytest.raises(U.Refused):
+        U.fetch([inv], tmp_path, TOOLS, lambda u: b"", lambda u: {})
+
+
+def test_downloads_only_from_the_archive_and_github():
+    with pytest.raises(U.Refused):
+        U._get("https://example.org/x.tar.gz")
+
+
+# ── review fixes ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_a_staged_elf_file_with_other_bytes_is_never_attributed_by_path_alone(tmp_path):
+    body = _snap_case(tmp_path, extra={"usr/lib/x86_64-linux-gnu/libbar.so.0": elf(b"\x99" * 20)})
+    assert "usr/lib/x86_64-linux-gnu/libbar.so.0" in body["unresolved"]
+
+
+def test_merged_usr_a_package_listing_lib_is_matched_through_usr_lib(tmp_path):
+    root = tmp_path / "host"
+    (root / "usr" / "lib").mkdir(parents=True)
+    (root / "lib").symlink_to("usr/lib")
+    lib = elf(b"\x31" * 20)
+    dpkg_root(root, [{"package": "libold1", "version": "1.0-1", "files": {"lib/x86_64-linux-gnu/libold.so.1.0": lib,
+                                                                         "lib/x86_64-linux-gnu/libold.so.1": ("link", "libold.so.1.0")}}])
+    idx = L.host_index(root)
+    c, how = idx.match({"path": "usr/lib/libold.so.1", "sha256": hashlib.sha256(lib).hexdigest(), "elf": True, "build_id": "31" * 20}, True, False)
+    assert c is not None and c.pkg["package"] == "libold1" and how == "sha256"
+
+
+def test_the_same_bytes_in_two_packages_are_recorded_as_such(tmp_path):
+    launcher = elf(b"\x0a" * 20)
+    app = _app_deb(tmp_path, launcher)
+    staged = tmp_path / "st"
+    staged.mkdir()
+    deb(staged / "a.deb", "pkg-a", "1", {"usr/share/x/data.txt": b"same", "usr/share/doc/pkg-a/copyright": b"A"})
+    deb(staged / "b.deb", "pkg-b", "1", {"usr/share/x/data.txt": b"same", "usr/share/doc/pkg-b/copyright": b"B"})
+    root = tmp_path / "snap"
+    _write_tree(root, {"usr/share/x/data.txt": b"same"})
+    body = L.classify(L.walk(root), "snap", "amd64", L.first_party_index(app), L.debs_index(sorted(staged.glob("*.deb"))), TOOLS, root)
+    rec = body["files"][0]
+    assert rec["origin"] == "package" and rec["also_in"] == ["pkg-b=1"]
+
+
+def test_the_repacked_runtime_has_its_digest_zeroed_and_nothing_else_changed():
+    rt = bytearray(appimage_runtime())
+    # give the synthetic runtime a .digest_md5 section: rebuild its section table with a name table
+    import struct
+    names = b"\0.shstrtab\0.digest_md5\0"
+    digest = b"\x55" * 16
+    body = bytes(rt[:64]) + b"\0" * 64
+    names_off, digest_off = len(body), len(body) + len(names)
+    body += names + digest
+    body += b"\0" * (-len(body) % 8)
+    shoff = len(body)
+    sh = b"\0" * 64
+    sh += struct.pack("<IIQQQQIIQQ", 1, 3, 0, 0, names_off, len(names), 0, 0, 1, 0)
+    sh += struct.pack("<IIQQQQIIQQ", 11, 1, 0, 0, digest_off, 16, 0, 0, 1, 0)
+    hdr = bytearray(body[:64])
+    struct.pack_into("<Q", hdr, 0x28, shoff)
+    struct.pack_into("<HHH", hdr, 0x3A, 64, 3, 1)
+    full = bytes(hdr) + body[64:] + sh
+    out = F.runtime_without_digest(full)
+    assert len(out) == len(full) and out[digest_off:digest_off + 16] == b"\0" * 16
+    assert out[:digest_off] == full[:digest_off] and out[digest_off + 16:] == full[digest_off + 16:]
+
+
+def test_build_launcher_finalizes_only_this_versions_appimage():
+    text = (ROOT / "packaging" / "build-launcher.sh").read_text()
+    assert '*_"$VER"_*.AppImage' in text and '*_"$VER"_*.deb' in text
+
+
+# -- the snap's own staged-packages record (snap/local/record-staged-packages.sh): versions float with noble-updates ---------------------
+
+TSV_HEAD = "package\tversion\tarchitecture\tsource\tsource_version\n"
+
+
+def test_the_staged_record_and_its_apache_text_are_attributed_and_the_record_is_read(tmp_path):
+    tsv = TSV_HEAD + "foo-tools\t1.2-3\tamd64\tfoo\t1.2-3\nlibbar0\t0.9-1\tamd64\tlibbar0\t0.9-1\nlibfoo1\t1.2-3\tamd64\tfoo\t1.2-3\n"
+    body = _snap_case(tmp_path, extra={"usr/share/doc/railsapps/staged-packages.tsv": tsv.encode(), "usr/share/doc/railsapps/Apache-2.0": b"Apache\n"})
+    by = {f["path"]: f for f in body["files"]}
+    assert by["usr/share/doc/railsapps/staged-packages.tsv"]["origin"] == "generated"
+    assert by["usr/share/doc/railsapps/Apache-2.0"]["origin"] == "notice"
+    rec = L.staged_record(tmp_path / "snap", TOOLS)
+    assert rec["path"] == "usr/share/doc/railsapps/staged-packages.tsv" and len(rec["rows"]) == 3 and not rec["malformed"]
+    inv = {"schema": L.SCHEMA, "artifact": {"kind": "snap", "sha256": "0" * 64}, "resolver": "staged-debs", "staged_record": rec, **body}
+    assert L.problems(inv, TOOLS) == []
+
+
+def test_a_snap_whose_record_disagrees_with_its_staged_debs_or_has_none_is_refused(tmp_path):
+    body = _snap_case(tmp_path)
+    base = {"schema": L.SCHEMA, "artifact": {"kind": "snap", "sha256": "0" * 64}, "resolver": "staged-debs", **body}
+    assert any("carries no record of its staged packages" in p for p in L.problems(base, TOOLS))
+    rows = [{"package": "foo-tools", "version": "1.2-3", "architecture": "amd64", "source": "foo", "source_version": "1.2-3"},
+            {"package": "libfoo1", "version": "1.2-4", "architecture": "amd64", "source": "foo", "source_version": "1.2-4"}]
+    probs = L.problems({**base, "staged_record": {"path": "x", "rows": rows, "malformed": False}}, TOOLS)
+    assert any("libfoo1: the staged-packages record says 1.2-4" in p for p in probs)
+    assert any("libbar0 0.9-1: ships files but is not in the snap's staged-packages record" in p for p in probs)
+    # another resolver (the host's dpkg, or the archive for a snap built before the record existed): not required, but checked when present
+    assert not any("staged-packages" in p for p in L.problems({**base, "resolver": "host-dpkg"}, TOOLS))
+    probs = L.problems({**base, "resolver": "host-dpkg", "staged_record": {"path": "x", "rows": rows, "malformed": False}}, TOOLS)
+    assert any("libfoo1: the staged-packages record says 1.2-4" in p for p in probs)
+
+
+def test_a_malformed_or_linked_staged_record_is_refused(tmp_path):
+    d = tmp_path / "usr/share/doc/railsapps"
+    d.mkdir(parents=True)
+    f = d / "staged-packages.tsv"
+    for text in ("pkg\tversion\n", TSV_HEAD + "a\t1\tamd64\ta\t1\textra\n", TSV_HEAD + "a\t1\tamd64\ta\t1\na\t2\tamd64\ta\t2\n",
+                 TSV_HEAD + "a\t1\tamd64\t\t1\n"):
+        f.write_text(text)
+        assert L.staged_record(tmp_path, TOOLS)["malformed"] is True, text
+    f.write_text(TSV_HEAD + "a\t1:2.0-1\tamd64\ta-src\t2.0-1\n")
+    assert L.staged_record(tmp_path, TOOLS) == {"path": "usr/share/doc/railsapps/staged-packages.tsv", "malformed": False,
+                                                "rows": [{"package": "a", "version": "1:2.0-1", "architecture": "amd64", "source": "a-src", "source_version": "2.0-1"}]}
+    f.unlink()
+    f.symlink_to("/etc/passwd")
+    assert L.staged_record(tmp_path, TOOLS) is None
+    inv = {"schema": L.SCHEMA, "artifact": {"kind": "snap", "sha256": "0" * 64}, "resolver": "staged-debs", "files": [], "packages": [],
+           "unresolved": [], "tools": [], "staged_record": {"path": "x", "rows": [], "malformed": True}}
+    assert any("not the staged-packages table" in p for p in L.problems(inv, TOOLS))
+
+
+def test_source_asset_names_carry_only_characters_github_keeps():
+    assert U.asset_name("gtk+3.0_3.24.41-4ubuntu1.3.debian.tar.xz") == "gtk_3.0_3.24.41-4ubuntu1.3.debian.tar.xz"
+    assert U.asset_name("docker.io-app_29.1.3-0ubuntu3~24.04.2.dsc") == "docker.io-app_29.1.3-0ubuntu3_24.04.2.dsc"

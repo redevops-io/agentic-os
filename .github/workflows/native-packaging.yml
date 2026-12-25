@@ -87,7 +87,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
-            libayatana-appindicator3-dev patchelf rsync
+            libayatana-appindicator3-dev patchelf rsync squashfs-tools
 
       - name: Pins are consistent (pyproject, git pins, locks, frozen CI wheel list, Cargo.lock)
         shell: bash
@@ -193,6 +193,7 @@ jobs:
           path: |
             packaging/dist/build-manifest.json
             packaging/dist/sbom/*
+            packaging/dist/linux-bundle/*.json
             packaging/dist/launcher-tests-windows.log
             packaging/wheelhouse/WHEELS.sha256
             deploy/launcher/src-tauri/target/release/bundle/**/*.deb
@@ -208,6 +209,48 @@ jobs:
           name: ${{ steps.sbomname.outputs.name }}
           path: packaging/dist/sbom-release/*.cdx.json
           if-no-files-found: error
+
+  # The exact corresponding source of what the two AppImages bundle: the Ubuntu source packages (.dsc, .orig, .debian) of every package their
+  # inventories name, at the exact source versions, as the archive published them, and the AppImage runtime's sources. Made here, from the
+  # inventories finalize_appimage.py wrote from the finished AppImages, so the list follows whatever the bundler copied. Nothing is published:
+  # the files are a workflow artifact that release-publish takes, with the AppImages, from this run.
+  appimage-sources:
+    needs: bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with: { name: redevops-ubuntu-24.04, path: dist/amd64 }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with: { name: redevops-ubuntu-24.04-arm, path: dist/arm64 }
+      - name: Each inventory is of the AppImage beside it and passes the inventory checks
+        run: |
+          set -euo pipefail
+          for a in amd64 arm64; do
+            inv="$(find "dist/$a" -name "linux-appimage-inventory-$a.json")"; img="$(find "dist/$a" -name '*.AppImage')"
+            [ "$(printf '%s\n' "$inv" | grep -c .)" = 1 ] && [ "$(printf '%s\n' "$img" | grep -c .)" = 1 ] || { echo "dist/$a: expected one inventory and one AppImage"; exit 1; }
+            python3 -I packaging/sbom/linux_bundle_inventory.py check --inventory "$inv" --artifact "$img"
+            mkdir -p out && cp "$inv" out/
+          done
+      - name: Mirror the exact source packages from the Ubuntu archive (sha256 checked against the archive's publishing record and each .dsc)
+        run: |
+          python3 -I packaging/sbom/ubuntu_sources.py fetch --inventory out/linux-appimage-inventory-amd64.json --inventory out/linux-appimage-inventory-arm64.json \
+            --out out/sources --index out/linux-appimage-sources-index.json
+          python3 -I packaging/sbom/ubuntu_sources.py verify --index out/linux-appimage-sources-index.json --dir out/sources --online \
+            --inventory out/linux-appimage-inventory-amd64.json --inventory out/linux-appimage-inventory-arm64.json
+          mv out/linux-appimage-sources-index.json out/sources/
+          du -sh out/sources
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: linux-appimage-sources
+          path: |
+            out/sources/*
+            out/linux-appimage-inventory-*.json
+          if-no-files-found: error
+          compression-level: 0
 
   acceptance-ubuntu:
     needs: bundle
