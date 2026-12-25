@@ -12,7 +12,8 @@ step (the SBOM, the manifest, the qualification) sees the finished AppImage. Ste
      AppImage tool parts (packaging/source-offer/linux-bundle-tools.json, checked by sha256) under usr/share/doc/appimage-tools/;
   3. attribute every file to its package with the package database of this machine (linux_bundle_inventory.py), and copy each package's own
      /usr/share/doc/<package>/copyright into the AppImage; repeat until every package attributed has its notice;
-  4. pack the squashfs again (zstd, root-owned, fixed timestamps) behind the SAME runtime bytes and replace the AppImage;
+  4. pack the squashfs again (zstd, root-owned, fixed timestamps) behind the SAME runtime bytes and replace the AppImage. Only the runtime's
+     .digest_md5 section (appimagetool's MD5 of the original image, which the repacked image no longer has) is zeroed: no digest;
   5. unpack the finished AppImage and write its inventory (linux_bundle_inventory.py scan); exit 1 if the inventory has a problem
      (an unattributed file, a package without version, source or notice), so a bundle that cannot be accounted for fails its build.
 """
@@ -23,6 +24,7 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -84,6 +86,32 @@ def add_package_notices(appdir: Path, idx: inv_mod.Index, arch: str, first_party
     return [p["package"] for p in body["packages"] if not p.get("notice")]
 
 
+def digest_section(runtime: bytes):
+    """(offset, size) of the runtime's .digest_md5 section, or None."""
+    E = "<" if runtime[5] == 1 else ">"
+    shoff, = struct.unpack_from(E + "Q", runtime, 0x28)
+    shentsize, shnum, shstrndx = struct.unpack_from(E + "HHH", runtime, 0x3A)
+    secs = [struct.unpack_from(E + "IIQQQQ", runtime, shoff + i * shentsize) for i in range(shnum)]
+    if not secs or shstrndx >= len(secs):
+        return None
+    stroff = secs[shstrndx][4]
+    for name, _t, _f, _a, off, size in secs:
+        end = runtime.find(b"\0", stroff + name)
+        if runtime[stroff + name:end] == b".digest_md5":
+            return off, size
+    return None
+
+
+def runtime_without_digest(runtime: bytes) -> bytes:
+    """The runtime bytes with the .digest_md5 section zeroed: appimagetool's MD5 of the original image, which a repacked image no longer has.
+    A zero digest says "no digest"; the runtime itself never reads it."""
+    sec = digest_section(runtime)
+    if sec is None:
+        return runtime
+    off, size = sec
+    return runtime[:off] + b"\0" * size + runtime[off + size:]
+
+
 def repack(appimage: Path, runtime_size: int, appdir: Path, work: Path) -> None:
     exe = shutil.which("mksquashfs")
     if not exe:
@@ -95,19 +123,21 @@ def repack(appimage: Path, runtime_size: int, appdir: Path, work: Path) -> None:
         raise inv_mod.Refused(f"mksquashfs failed ({r.returncode}): {r.stderr.strip()[-400:]}")
     out = work / appimage.name
     with open(appimage, "rb") as src, open(out, "wb") as dst:
-        dst.write(src.read(runtime_size))
+        dst.write(runtime_without_digest(src.read(runtime_size)))
         with open(sqfs, "rb") as s:
             shutil.copyfileobj(s, dst, 1 << 20)
     os.chmod(out, 0o755)
-    os.replace(out, appimage)
+    shutil.move(str(out), str(appimage))
 
 
 def finalize(appimage: Path, arch: str, deb: Path, inventory: Path, dpkg_root: Path = Path("/"), tools_path: Path = inv_mod.TOOLS_FILE) -> list[str]:
     tools = inv_mod.load_tools(tools_path)
     rt = inv_mod.runtime_facts(appimage)
+    with open(appimage, "rb") as f:
+        original_runtime = f.read(rt["offset"])
     first_party = inv_mod.first_party_index(deb)
     idx = inv_mod.host_index(dpkg_root)
-    work = Path(tempfile.mkdtemp(prefix="appimage-finalize-", dir=str(appimage.parent)))
+    work = Path(tempfile.mkdtemp(prefix="appimage-finalize-"))          # not in the bundle directory, whose files build_manifest.py hashes
     try:
         appdir = work / "root"
         inv_mod.unsquash(appimage, rt["offset"], appdir)
@@ -118,8 +148,10 @@ def finalize(appimage: Path, arch: str, deb: Path, inventory: Path, dpkg_root: P
         repack(appimage, rt["offset"], appdir, work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    if inv_mod.runtime_facts(appimage)["sha256"] != rt["sha256"]:
-        raise inv_mod.Refused("the repacked AppImage does not carry the same runtime bytes")
+    with open(appimage, "rb") as f:
+        now = f.read(rt["offset"])
+    if inv_mod.runtime_facts(appimage)["offset"] != rt["offset"] or now != runtime_without_digest(original_runtime):
+        raise inv_mod.Refused("the repacked AppImage does not carry the same runtime bytes (apart from the zeroed .digest_md5)")
     doc = inv_mod.scan(appimage, "appimage", arch, deb, idx, None, tools)
     inventory.parent.mkdir(parents=True, exist_ok=True)
     inventory.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
@@ -139,8 +171,8 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     try:
         probs = finalize(a.appimage, a.arch, a.first_party_deb, a.inventory, a.dpkg_root, a.tools)
-    except (inv_mod.Refused, OSError, ValueError, KeyError) as e:
-        print(f"REFUSED: {e}", file=sys.stderr)
+    except (inv_mod.Refused, OSError, ValueError, KeyError, struct.error, subprocess.CalledProcessError) as e:
+        print(f"REFUSED: {type(e).__name__}: {e}", file=sys.stderr)
         return 2
     for p in probs:
         print(f"PROBLEM: {p}")

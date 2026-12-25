@@ -38,7 +38,8 @@ import linux_bundle_inventory as inv_mod  # noqa: E402
 
 SCHEMA = "redevops.linux-bundle-sources/1"
 LP_API = "https://api.launchpad.net/1.0/ubuntu/+archive/primary"
-ALLOWED_HOSTS = ("launchpad.net", "launchpadlibrarian.net", "github.com", "objects.githubusercontent.com", "codeload.github.com")
+ALLOWED_HOSTS = ("launchpad.net", "launchpadlibrarian.net", "github.com", "objects.githubusercontent.com", "codeload.github.com",
+                 "release-assets.githubusercontent.com")
 UA = {"User-Agent": "linux-bundle-sources/1"}
 
 
@@ -58,7 +59,13 @@ def _get(url: str, tries: int = 4) -> bytes:
     for i in range(tries):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=300) as r:
+                final = urllib.parse.urlparse(r.geturl())               # a redirect must stay on the archive's or GitHub's hosts, over https
+                fh = final.hostname or ""
+                if final.scheme != "https" or not any(fh == h or fh.endswith("." + h) for h in ALLOWED_HOSTS):
+                    raise Refused(f"{url} redirected to {fh} ({final.scheme})")
                 return r.read()
+        except Refused:
+            raise
         except Exception as e:                                          # noqa: BLE001  (network: retried, then refused)
             last = e
             time.sleep(2 * (i + 1))

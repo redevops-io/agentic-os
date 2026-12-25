@@ -14,11 +14,12 @@ unpacked and every regular file and symbolic link in it is attributed, so the in
   package      a file of an Ubuntu package. --resolver host (the AppImage, built on the runner): the package database of THIS machine
                (/var/lib/dpkg/info/*.list and status, the files `dpkg -S` reads), matched by the file's bytes or, for an ELF file, its build
                ID (which the bundler's run-path rewrite keeps); the flattened AppImage layout is matched by file name. --resolver debs (the snap):
-               the .deb files snapcraft staged (parts/<part>/stage_packages), matched by path, then bytes or build ID; a staged file that
-               snapcraft rewrote (shebangs, pkg-config prefixes) matches by path only and says so.
+               the .deb files snapcraft staged (parts/<part>/stage_packages), matched by path, then bytes or build ID; a staged TEXT file that
+               snapcraft rewrote (shebangs, pkg-config prefixes) matches by path only and says so; an ELF file never does.
   generated    a cache the bundler builds from packaged files (gdk-pixbuf loaders.cache, GTK immodules.cache, compiled GSettings schemas)
   tool         a file the bundling tool itself adds (packaging/source-offer/linux-bundle-tools.json: the AppImage runtime, AppRun and the
-               linuxdeploy GTK hook; the snapcraft gnome extension's command-chain scripts), with its licence and source
+               linuxdeploy GTK hook), with its licence and source. The snap's meta/ files and its command-chain scripts are written by snapcraft at
+               pack time (four-line shims that source the gnome content snap's own scripts at run time) and are listed as generated
   unresolved   anything else. `check` refuses an inventory with an unresolved file, a package without its exact version and source version,
                a package or tool without a licence notice in the artifact, or a package that packaging/source-offer/linux-bundle-tools.json
                lists as not to be shipped.
@@ -265,18 +266,18 @@ def read_deb(path: Path) -> dict:
         if name.startswith("control.tar"):
             with _untar(name, blob) as t:
                 for m in t.getmembers():
-                    if m.name.lstrip("./") == "control":
+                    if m.name.removeprefix("./") == "control":
                         control = parse_control(t.extractfile(m).read().decode("utf-8", "replace"))
         elif name.startswith("data.tar"):
             with _untar(name, blob) as t:
                 for m in t.getmembers():
-                    rel = m.name.lstrip("./").lstrip("/")
+                    rel = m.name.removeprefix("./").lstrip("/")
                     if not rel:
                         continue
                     if m.issym():
                         files[rel] = {"type": "symlink", "target": m.linkname}
                     elif m.islnk():
-                        files[rel] = {"type": "hardlink", "target": m.linkname.lstrip("./")}
+                        files[rel] = {"type": "hardlink", "target": m.linkname.removeprefix("./").lstrip("/")}
                     elif m.isfile():
                         b = t.extractfile(m).read()
                         info = elf_info(b)
@@ -324,6 +325,7 @@ class Index:
 
     def __init__(self, name: str):
         self.name, self.by_path, self.by_base, self.packages, self.notices = name, {}, {}, {}, {}
+        self.last_ambiguous = []
 
     def notice_sha256(self, package: str):
         """The sha256 of the package's own usr/share/doc/<package>/copyright (following a doc directory that is a link), or None."""
@@ -339,14 +341,14 @@ class Index:
         """(candidate, how) for a bundled regular file, or (None, why)."""
         exact = [c for c in self.by_path.get(e["path"], []) if c.kind == "file"]
         pool = exact + ([c for c in self.by_base.get(e["path"].rsplit("/", 1)[-1], []) if c.kind == "file" and c not in exact] if flattened else [])
-        for c in pool:
-            if c.sha256 == e["sha256"]:
-                return c, "sha256"
-        if e.get("build_id"):
-            for c in pool:
-                if c.build_id and c.build_id == e["build_id"]:
-                    return c, "build-id"
-        if allow_path_only and exact:
+        hits = [c for c in pool if c.sha256 == e["sha256"]]
+        how = "sha256"
+        if not hits and e.get("build_id"):
+            hits, how = [c for c in pool if c.build_id and c.build_id == e["build_id"]], "build-id"
+        if hits:
+            self.last_ambiguous = sorted({f"{c.pkg['package']}={c.pkg['version']}" for c in hits})
+            return hits[0], how
+        if allow_path_only and exact and not e.get("elf"):           # snapcraft rewrites text files (shebangs, .pc files), never an ELF file
             pkgs = {(c.pkg["package"], c.pkg["version"]) for c in exact}
             if len(pkgs) == 1:
                 return exact[0], "path"
@@ -379,23 +381,30 @@ def host_index(dpkg_root: Path = Path("/"), arch: str = None) -> Index:
             if line and line != "/.":
                 listed.setdefault(line, pkg)
     idx = Index("host-dpkg")
-    root = str(dpkg_root).rstrip("/")
+    root = os.path.realpath(str(dpkg_root)).rstrip("/")
     for (name, _a) in pkgs:
         cp = f"{root}/usr/share/doc/{name}/copyright"
         idx.notices.setdefault(name, (lambda cp=cp: sha256_file(os.path.realpath(cp)) if os.path.isfile(cp) else None))
+    def real_rel(full):
+        """The path relative to the root after resolving every link on the way (merged /usr: /lib is usr/lib)."""
+        return os.path.relpath(os.path.realpath(full), root or "/")
+
     for p, pkg in listed.items():
         full = root + p
         if not os.path.isfile(full) or os.path.islink(full):
             continue
-        rel = p.lstrip("/")
+        rel = real_rel(full)
+        if rel in owner:
+            continue
         owner[rel] = pkg
-        idx.add(Candidate(pkg, rel, loader=(lambda full=full: Path(full).read_bytes()), kind="file"))
+        real = os.path.realpath(full)
+        idx.add(Candidate(pkg, rel, loader=(lambda real=real: Path(real).read_bytes()), kind="file"))
     # a listed symlink (libfoo.so -> libfoo.so.1.2.3) adds its NAME as a candidate for the real file's package
     for p, pkg in listed.items():
         full = root + p
         if os.path.islink(full):
             real = os.path.realpath(full)
-            rrel = os.path.relpath(real, root or "/") if root else real.lstrip("/")
+            rrel = real_rel(full)
             rpkg = owner.get(rrel)
             if rpkg is not None and os.path.isfile(real):
                 c = Candidate(rpkg, rrel, loader=(lambda real=real: Path(real).read_bytes()), kind="file")
@@ -488,6 +497,11 @@ def classify(entries: list[dict], kind: str, arch: str, fp: tuple, idx: Index, t
             # a link is attributed with whatever it points at inside the artifact; a link out of the artifact (a snap's link into the base) is
             # attributed to the package that ships the same link, else it is a link only (no content is distributed by a link)
             rec["origin"] = "link"
+            tgt = resolve_link(e)
+            if e["target"].startswith("/") or tgt.startswith(".."):
+                rec["outside"] = True                                      # a link into the system (a snap's link into its base): ships no content
+            elif root is not None and not (root / tgt).exists():
+                rec["dangling"] = True
             files_out.append(rec)
             continue
         rec.update({"sha256": e["sha256"], "size": e["size"]})
@@ -521,6 +535,8 @@ def classify(entries: list[dict], kind: str, arch: str, fp: tuple, idx: Index, t
                 unresolved.append(p)
             else:
                 rec.update({"origin": "package", "package": c.pkg["package"], "architecture": c.pkg["architecture"], "match": how, "packaged_path": c.path})
+                if how != "path" and len(idx.last_ambiguous) > 1:
+                    rec["also_in"] = [x for x in idx.last_ambiguous if x != f"{c.pkg['package']}={c.pkg['version']}"]   # same bytes in another package
                 k = (c.pkg["package"], c.pkg["architecture"])
                 packages.setdefault(k, dict(c.pkg, files=[]))["files"].append(p)
         files_out.append(rec)
@@ -683,8 +699,8 @@ def main(argv=None) -> int:
         else:
             inv = json.loads(a.inventory.read_text(encoding="utf-8"))
             probs = problems(inv, tools, sha256_file(a.artifact) if a.artifact else None)
-    except (Refused, OSError, ValueError, KeyError) as e:
-        print(f"REFUSED: {e}", file=sys.stderr)
+    except (Refused, OSError, ValueError, KeyError, struct.error, subprocess.CalledProcessError) as e:
+        print(f"REFUSED: {type(e).__name__}: {e}", file=sys.stderr)
         return 2
     for p in probs:
         print(f"PROBLEM: {p}")

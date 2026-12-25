@@ -364,3 +364,64 @@ def test_fetch_refuses_an_inventory_with_unattributed_files(tmp_path):
 def test_downloads_only_from_the_archive_and_github():
     with pytest.raises(U.Refused):
         U._get("https://example.org/x.tar.gz")
+
+
+# ── review fixes ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_a_staged_elf_file_with_other_bytes_is_never_attributed_by_path_alone(tmp_path):
+    body = _snap_case(tmp_path, extra={"usr/lib/x86_64-linux-gnu/libbar.so.0": elf(b"\x99" * 20)})
+    assert "usr/lib/x86_64-linux-gnu/libbar.so.0" in body["unresolved"]
+
+
+def test_merged_usr_a_package_listing_lib_is_matched_through_usr_lib(tmp_path):
+    root = tmp_path / "host"
+    (root / "usr" / "lib").mkdir(parents=True)
+    (root / "lib").symlink_to("usr/lib")
+    lib = elf(b"\x31" * 20)
+    dpkg_root(root, [{"package": "libold1", "version": "1.0-1", "files": {"lib/x86_64-linux-gnu/libold.so.1.0": lib,
+                                                                         "lib/x86_64-linux-gnu/libold.so.1": ("link", "libold.so.1.0")}}])
+    idx = L.host_index(root)
+    c, how = idx.match({"path": "usr/lib/libold.so.1", "sha256": hashlib.sha256(lib).hexdigest(), "elf": True, "build_id": "31" * 20}, True, False)
+    assert c is not None and c.pkg["package"] == "libold1" and how == "sha256"
+
+
+def test_the_same_bytes_in_two_packages_are_recorded_as_such(tmp_path):
+    launcher = elf(b"\x0a" * 20)
+    app = _app_deb(tmp_path, launcher)
+    staged = tmp_path / "st"
+    staged.mkdir()
+    deb(staged / "a.deb", "pkg-a", "1", {"usr/share/x/data.txt": b"same", "usr/share/doc/pkg-a/copyright": b"A"})
+    deb(staged / "b.deb", "pkg-b", "1", {"usr/share/x/data.txt": b"same", "usr/share/doc/pkg-b/copyright": b"B"})
+    root = tmp_path / "snap"
+    _write_tree(root, {"usr/share/x/data.txt": b"same"})
+    body = L.classify(L.walk(root), "snap", "amd64", L.first_party_index(app), L.debs_index(sorted(staged.glob("*.deb"))), TOOLS, root)
+    rec = body["files"][0]
+    assert rec["origin"] == "package" and rec["also_in"] == ["pkg-b=1"]
+
+
+def test_the_repacked_runtime_has_its_digest_zeroed_and_nothing_else_changed():
+    rt = bytearray(appimage_runtime())
+    # give the synthetic runtime a .digest_md5 section: rebuild its section table with a name table
+    import struct
+    names = b"\0.shstrtab\0.digest_md5\0"
+    digest = b"\x55" * 16
+    body = bytes(rt[:64]) + b"\0" * 64
+    names_off, digest_off = len(body), len(body) + len(names)
+    body += names + digest
+    body += b"\0" * (-len(body) % 8)
+    shoff = len(body)
+    sh = b"\0" * 64
+    sh += struct.pack("<IIQQQQIIQQ", 1, 3, 0, 0, names_off, len(names), 0, 0, 1, 0)
+    sh += struct.pack("<IIQQQQIIQQ", 11, 1, 0, 0, digest_off, 16, 0, 0, 1, 0)
+    hdr = bytearray(body[:64])
+    struct.pack_into("<Q", hdr, 0x28, shoff)
+    struct.pack_into("<HHH", hdr, 0x3A, 64, 3, 1)
+    full = bytes(hdr) + body[64:] + sh
+    out = F.runtime_without_digest(full)
+    assert len(out) == len(full) and out[digest_off:digest_off + 16] == b"\0" * 16
+    assert out[:digest_off] == full[:digest_off] and out[digest_off + 16:] == full[digest_off + 16:]
+
+
+def test_build_launcher_finalizes_only_this_versions_appimage():
+    text = (ROOT / "packaging" / "build-launcher.sh").read_text()
+    assert '*_"$VER"_*.AppImage' in text and '*_"$VER"_*.deb' in text
