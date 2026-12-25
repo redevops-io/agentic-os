@@ -354,6 +354,9 @@ def test_rule_a_same_titled_agreement_with_a_party_to_this_contract_is_related(t
     j = _judge(tmp_path, monkeypatch, [("S.txt", "base", "Master Services Agreement", ("Dunmore Retail plc", "Hooli Inc"))], lost_name="Hooli",
                a_docs=msa, more_docs=THREE)
     assert "has the title of this contract" in j.withheld["fam:x#slot:monthly fee"][0][1]
+    j = _judge(tmp_path, monkeypatch, [("S.txt", "base", "Services Agreement", ("Dunmore Retail plc", "Hooli Inc"))], lost_name="Hooli",
+               a_docs=msa, more_docs=THREE)
+    assert j.withheld.get("fam:x#slot:monthly fee")                               # a shorter form of the same title
     j = _judge(tmp_path, monkeypatch, [("S.txt", "base", "Lease", ("Dunmore Retail plc", "Hooli Inc"))], lost_name="Hooli", a_docs=msa, more_docs=THREE)
     assert "fam:x#slot:monthly fee" in j.allowed                                   # control: another kind of agreement
 
@@ -370,7 +373,7 @@ def test_rule_a_vendor_word_inside_a_longer_folder_name_is_not_a_counterparty_na
 def test_a_failure_to_judge_withholds_every_figure_in_words_that_name_no_file(tmp_path, monkeypatch):
     monkeypatch.setattr(coverage, "parts_of", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
     j = coverage.judge_or_withhold([_fact()], _Indexer({}), coverage.Scope())
-    assert j.reason("fam:x#slot:monthly fee").startswith("not shown because the app could not check what it read")
+    assert j.reason("fam:x#slot:monthly fee") == "not shown because the app could not check what it read against what it could not read"
     words = " ".join(coverage.sentences(j, {}, ["Documents"]))
     assert "could not check what it read" in words and "file" not in words and "Not read in" not in words
 

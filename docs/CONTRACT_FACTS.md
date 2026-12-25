@@ -64,7 +64,7 @@ evidence. A disclaimer alone does not make a potentially outdated figure safe to
 | Something that is demonstrably unrelated to a figure | shows that verified figure, and still names what was not read |
 | Something whose relevance cannot be established | treats it as related: the figure is withheld |
 
-**The relevance rule** (`agentic_os/knowledge/coverage.py`, `RULE` `d6/3`; deterministic, no model is asked). A part that was not read is
+**The relevance rule** (`agentic_os/knowledge/coverage.py`, `RULE` `d6/4`; deterministic, no model is asked). A part that was not read is
 *demonstrably unrelated* to a figure only when all four hold; anything else, including anything that cannot be established, makes it
 related, and the figure is withheld:
 
@@ -77,7 +77,8 @@ related, and the figure is withheld:
    incomplete one, or one that found no document: related). No document read there names a party to the figure's contract other than
    the reader's own organisation (the one party to every agreement or restatement the app has read, when it has read three or more
    between different parties, each party named; otherwise none is excepted); no instrument there that changes, replaces or moves an agreement (an amendment, restatement or notice, a title such as
-   novation, assignment, termination or renewal, or the same title as a document the figure rests on) names any party to it, the reader's own organisation included; and every contract
+   novation, assignment, termination or renewal, or the same title as a document the figure rests on, or one
+   whose words are all among its title's or the other way round) names any party to it, the reader's own organisation included; and every contract
    instrument read there names its parties (one that names none could amend by title or date). Only a document that is not a contract
    instrument may name no parties.
 4. **Its own name names another contract's party and none of this one's.** The names the app can still read (the registered folder's

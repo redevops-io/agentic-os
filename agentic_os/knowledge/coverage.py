@@ -30,7 +30,8 @@ anything else, including anything that cannot be established, makes it *related*
    one, or one that found no document: related). No document read there names a party to the figure's contract other than the
    reader's own organisation (the one party to every agreement or restatement the app has read, when it has read three or more
    between different parties, each party named; otherwise no party is excepted); no instrument there that changes, replaces or moves an agreement (an amendment, restatement or notice, a title such
-   as novation, assignment, termination or renewal, or the same title as a document the figure rests on) names any party to it, the reader's own organisation included; and every contract
+   as novation, assignment, termination or renewal, or the same title as a document the figure rests on, or one
+   whose words are all among its title's or the other way round) names any party to it, the reader's own organisation included; and every contract
    instrument read there names its parties (one that names none could amend by title or date). Only a document that is not a
    contract instrument may name no parties.
 4. Its own name names another contract's party and none of this one's. The names the app can still read (the registered folder's
@@ -56,7 +57,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-RULE = "d6/3"
+RULE = "d6/4"
 
 #: Words of a party's name that say what kind of entity it is, not which one (never distinctive).
 _LEGAL = frozenset("""ltd limited plc inc incorporated llc llp lp corp corporation co company gmbh ag sa sas sarl bv nv pty pte oy ab as
@@ -249,6 +250,8 @@ class Judgement:
         if not hits:
             return ""
         phrases = list(dict.fromkeys(p.phrase() for p, _w in hits))
+        if all(p.kind == "error" for p, _w in hits):
+            return f"not shown because {_join(phrases)}"
         return f"not shown because {_join(phrases)}, and what was not read {WITHHELD_TAIL}"
 
     def public(self, labels: Mapping[str, str]) -> Dict[str, Any]:
@@ -326,6 +329,13 @@ def _title_key(title: str) -> str:
     return " ".join(_tokens(title))
 
 
+def _similar_title(title: str, titles: Iterable[str]) -> bool:
+    """The same title as one of ``titles``, or one whose words are all among the other's ("Services Agreement" and "Master Services
+    Agreement"): such an instrument may replace the other."""
+    mine = set(_title_key(title).split())
+    return bool(mine) and any(mine <= set(t.split()) or set(t.split()) <= mine for t in titles if t)
+
+
 def _norm(p: str) -> str:
     """A registered location as text, compared without touching the disk (a lost folder may be a mount that no longer answers); the
     registry already holds each folder's real path."""
@@ -397,7 +407,7 @@ def relation(fact: Any, part: Part, readings: _Readings, scope: Scope) -> Tuple[
     others = contract_brands - set(readings.own)              # this contract's parties but the reader's own organisation
     for path, kind, title, parties in read:
         named = {brand(p) for p in parties if brand(p)}
-        changing = kind in _CHANGING_KINDS or bool(_CHANGING_TITLE.search(title or "")) or (_title_key(title) in titles)
+        changing = kind in _CHANGING_KINDS or bool(_CHANGING_TITLE.search(title or "")) or _similar_title(title, titles)
         doc = os.path.basename(path)
         if not named and kind not in _CONTRACT_KINDS_EXCLUDED:
             return True, f"a document read there ({doc}) does not name its parties, so it could amend this contract by title or date"
