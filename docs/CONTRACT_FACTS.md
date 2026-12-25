@@ -103,7 +103,8 @@ apart. A title or party name with a number in it is left out (the strict free-te
 contract of <parties>", or the bare name when neither can be shown. Figures of one name whose contracts still read the same (two
 statements of work between the same parties, whose titles carry a number) also get the registered folder their documents are in
 ("…, in Fenwick") when that tells them apart; otherwise a letter each, in the order their documents were signed ("…, contract A",
-"…, contract B"; a contract no document of which gives a signing date comes last). The contract is worked out once per contract, so
+"…, contract B"; a contract no document of which gives a date comes last; letters run across the whole answer, so no letter names two
+contracts). The contract is worked out once per contract, so
 every figure of one contract carries the same words and letter within an answer; a letter depends on which such contracts the answer
 names, so it can differ from one answer to the next. When the words with the folder or letter would be too long to show, the folder or
 letter alone is given. The contract is only a name: it never decides whether a figure is
@@ -119,7 +120,8 @@ history, citation or evidence.
 verdict are dropped, with its line annotations and every passage of a document its evidence is in (and those passages' other
 annotations, since an annotation must name a passage of its context). Whatever the producer sent, the cut is refused (no envelope) if it
 still holds a withheld figure's fact ref anywhere, or any of its evidence refs, locators, hashes, clause texts or raw values that no kept
-figure rests on too (anywhere but in members that hold only fixed words or dates), or a kept decision carries an entry not bound to it. The context's identity (`snapshot_id`, `as_of`, `reader_scope`)
+figure rests on too (anywhere but in members that hold only fixed words or dates), or a kept decision carries an entry not bound to it. (The check compares whole strings: it refuses what the
+producer carried over, not a figure rewritten into other text, which the shared free-text rule refuses wherever text is shown.) The context's identity (`snapshot_id`, `as_of`, `reader_scope`)
 and gaps are kept; its document analysis keeps the documents the kept facts, decisions and passages rest on. Nothing is re-signed, because nothing needs to be: the envelope has no digest over the whole; each
 decision's `resolution_version` is sha256 over its own canonical `{contract_version, fact_ref, as_of, snapshot_id, inputs}`, which
 dropping other decisions does not change, and `snapshot_id` names the graph snapshot, not a list of facts. The cut-down envelope is

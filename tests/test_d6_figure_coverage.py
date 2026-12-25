@@ -474,7 +474,7 @@ def test_a_figure_withheld_beside_kept_ones_leaves_the_kept_ones_their_checked_d
     ids = {p["id"] for p in env["context"]["passages"]}
     assert all(a["passage_id"] in ids for a in env["context"]["line_annotations"])
     assert not any(ref in json.dumps(env) for ref in held)
-    _withheld_everywhere(reply, "9000", "USD 500")
+    _withheld_everywhere(reply, "USD 9000", "USD 500")
     # the envelope as sent passes the shared checks on its own, and gives each kept figure the verdict the reply states
     again = decision_adapter.present(env, facts.approved_verifier())
     assert again.withheld_all is None and set(again.verdicts) == kept
@@ -516,7 +516,7 @@ def test_a_cut_down_response_that_does_not_check_out_as_the_whole_one_did_carrie
     assert reply["resolution"] is None and reply["verdict"]["withheld_all"] is None and reply["coverage"]["withheld"]
     assert not {w["fact_ref"] for w in reply["coverage"]["withheld"]} & set(reply["verdict"]["facts"])
     assert f"LIABILITY CAP ({MSA_OF}): in force as of " in reply["text"]
-    _withheld_everywhere(reply, "9000", "USD 500")
+    _withheld_everywhere(reply, "USD 9000", "USD 500")
 
 
 def test_a_contract_is_named_only_in_words_a_screen_shows(tmp_path, monkeypatch):
@@ -572,7 +572,7 @@ def test_a_cut_down_response_never_carries_anything_of_a_withheld_figure_whateve
     monkeypatch.setattr(facts_render, "kept_response", planted)
     _fx, reply = _mixed(world, monkeypatch)
     assert seen["cut"] is None and reply["resolution"] is None and reply["coverage"]["withheld"]
-    _withheld_everywhere(reply, "9000", "USD 500")
+    _withheld_everywhere(reply, "USD 9000", "USD 500")
 
 
 def test_a_cut_down_response_that_cannot_be_checked_again_carries_no_envelope_and_no_error(world, monkeypatch):
@@ -716,6 +716,8 @@ def test_a_withheld_value_that_reads_like_a_date_or_status_word_of_the_cut_does_
         if isinstance(ev["value"], dict):
             ev["value"]["raw"] = env["context"]["as_of"]
         ev["text"] = {**(ev.get("text") or {}), "text": "deleted"}
+        kept = next(d for d in env["decisions"] if d["fact_ref"] not in withheld and d.get("citations"))
+        kept["citations"][0]["label"] = "deleted"                                     # a status word of a kept entry equal to it
     seen = _with_cut(monkeypatch, plant)
     _fx, reply = _mixed(world, monkeypatch)
     assert seen["cut"] is not None and reply["resolution"] is not None
@@ -736,3 +738,33 @@ def test_contract_words_too_long_with_a_letter_give_the_letter_alone(tmp_path, m
     assert 149 <= len(coverage.contract_words(one, coverage._Readings(idx, scope))) <= 160
     assert j.named(one.slot.ref, "Monthly Fee") == "Monthly Fee (contract A)"     # signed first
     assert j.named(two.slot.ref, "Monthly Fee") == "Monthly Fee (contract B)"     # no signing date: last
+
+
+def test_the_document_that_names_a_contract_does_not_depend_on_the_order_of_its_figures(tmp_path, monkeypatch):
+    from agentic_os.knowledge import facts
+    monkeypatch.setattr(facts, "evidence_span", lambda e: (e.span.locator, 0, 1))
+    docs = [("B0.txt", "base", "Master Services Agreement", ("Dunmore Retail plc", "Ivel Freight Ltd")),
+            ("R1.txt", "restatement", "Amended and Restated Agreement", ("Dunmore Retail plc", "Ivel Freight Ltd"))]
+    readings = coverage._Readings(_Indexer({"a": _FI("r-a", docs)}), coverage.Scope(readable=[(None, "main", "a", "Docs")], project="main"))
+    a, b = _fact("r-a", "B0.txt"), _fact("r-a", "R1.txt")
+    assert coverage.contract_words([a, b], readings) == coverage.contract_words([b, a], readings) == \
+        "Amended and Restated Agreement, Dunmore Retail plc and Ivel Freight Ltd"    # the restatement, whichever comes first
+
+
+def test_two_groups_of_contracts_that_read_the_same_never_share_a_letter(tmp_path, monkeypatch):
+    """Review r5 M-1: letters run across the whole answer."""
+    from agentic_os.knowledge import facts
+    monkeypatch.setattr(facts, "evidence_span", lambda e: (e.span.locator, 0, 1))
+    p1, p2 = ("Dunmore Retail plc", "Ivel Freight Ltd"), ("Corbel Media Ltd", "Fenwick Tools plc")
+    docs = [(f"S{n}.txt", "base", f"Statement of Work No. {n}", p1 if n < 3 else p2) for n in range(1, 5)]
+    idx = _Indexer({"a": _FI("r-a", docs)})
+    scope = coverage.Scope(readable=[(None, "main", "a", "Docs")], project="main")
+    figs = []
+    for n in range(1, 5):
+        f = _fact("r-a", f"S{n}.txt")
+        f.slot = SimpleNamespace(ref=f"fam:{n}#slot:monthly fee", label="Monthly Fee")
+        f.evidence[0].signed = f"202{n}-01-01"
+        figs.append(f)
+    j = coverage.judge(figs, [coverage.Part("error", "", "", "", "error", "x")], idx, scope)
+    letters = [j.contracts[f.slot.ref].rsplit("contract ", 1)[-1] for f in figs]
+    assert sorted(letters) == ["A", "B", "C", "D"]

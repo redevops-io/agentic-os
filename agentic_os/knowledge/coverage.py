@@ -565,6 +565,7 @@ def _name_contracts(j: "Judgement", facts: Sequence[Any], readings: "_Readings",
     same: Dict[str, List[str]] = {}
     for fam, w in words.items():
         same.setdefault(w, []).append(fam)
+    letters = iter(_LETTERS)                                   # one letter per contract across the whole answer: no letter names two
     for w, group in same.items():
         if len(group) < 2:
             continue
@@ -573,17 +574,19 @@ def _name_contracts(j: "Judgement", facts: Sequence[Any], readings: "_Readings",
             folders = {_own_name(names.get(readings.sid_of_reg.get(str(e.scope.subject), ""), ""))
                        for f in fams[fam] for e in getattr(f, "evidence", ()) or ()}
             where[fam] = next(iter(folders)) if len(folders) == 1 else ""
-        if len(set(where.values())) == len(group) and all(where.values()) and all(_shown(f"in {where[g]}") for g in group):
-            _suffix(words, w, {fam: f"in {where[fam]}" for fam in group})
+        if len(set(where.values())) == len(group) and all(where.values()) and all(_shown(_with(w, f"in {where[g]}")) for g in group):
+            for fam in group:                                  # (the folder only with the words: a folder alone could name another group)
+                words[fam] = _with(w, f"in {where[fam]}")
             continue
 
         def first_signed(g: str) -> Tuple[int, str]:          # a contract no document of which says when it was signed comes last
             dates = [d for d in (_signed(f) for f in fams[g]) if d]
             return (0, min(dates)) if dates else (1, "")
         order = sorted(group, key=lambda g: (first_signed(g), min((_first_path(f) for f in fams[g]), default=""), g))
-        if len(order) > len(_LETTERS):
+        mine = [next(letters, "") for _ in order]
+        if not all(mine):
             continue                                           # more than the letters: the screen numbers them
-        _suffix(words, w, {fam: f"contract {letter}" for letter, fam in zip(_LETTERS, order)})
+        _suffix(words, w, {fam: f"contract {letter}" for letter, fam in zip(mine, order)})
     for fam, fs in fams.items():
         for f in fs:
             j.contracts[f.slot.ref] = words[fam] if _shown(words[fam]) else ""
