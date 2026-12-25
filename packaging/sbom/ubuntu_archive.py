@@ -10,8 +10,11 @@ Which packages to try: the package names this machine's dpkg database gives for 
 with the application's build dependencies installed: the names are those of the original build machine, the versions are not), and for a snap
 every package whose /usr/share/doc directory the snap carries, starting with the source version its changelog.Debian.gz names. Which version:
 the publications of that binary package in noble (Release, Updates and Security pockets) published before --built-before, newest first; the
-first whose files match every file attributed to it is taken, and only that version is used in the inventory. Each .deb downloaded is checked
-against the sha256 of its publishing record.
+first in which every ELF file it ships under a bundled file's name matches by bytes or build ID (and at least one file matches) is taken, and
+only that version is used in the inventory. For a package whose bundled files are all non-ELF, that is the newest version with identical
+bytes published before --built-before: the same bytes, possibly not the build the bundle saw. An AppImage ELF file found under no packaged
+name (a -dev package's link name, filled with the runtime package's library) matches a chosen package's file with the same bytes or build
+ID. Each .deb downloaded is checked against the sha256 of its publishing record.
 
 --first-party-by-path: the snap's payload was unpacked from a .deb built inside the snap build, which was not published; the payload is then
 recognised by the paths of the published .deb of the same version (the application's own install paths), not by its bytes.
@@ -263,7 +266,8 @@ def scan(artifact: Path, kind: str, arch: str, deb: Path, built_before: datetime
         hints = changelog_hints(root) if kind == "snap" else {}
         cache.mkdir(parents=True, exist_ok=True)
         idx = resolve(entries, kind, arch, fp, tools, built_before, names, hints, cache, get, get_json)
-        # a snap file snapcraft rewrote matches by path only, and only within a package version proven by its other files
+        # a snap file snapcraft rewrote matches by path only, and only within a package version already chosen: by its other files' bytes, or
+        # (a snap package whose doc directory it carries) by the source version its changelog.Debian.gz names
         body = L.classify(entries, kind, arch, fp, idx, tools, root)
         if kind == "snap":
             idx.name = "staged-debs"                   # path-only matching within the proven versions

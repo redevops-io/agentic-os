@@ -109,7 +109,10 @@ def inventory(plan: dict, arch: str, directory: Path, out: Path, names, cache: P
 
 
 def stage(plan: dict, inventories: Path, sources: Path, into: Path) -> list[str]:
-    """inventories/<inventory_asset> for every bundle, sources/<index_asset> and every file it names: copied into `into`, checked."""
+    """inventories/<inventory_asset> for every bundle, sources/<index_asset> and every file it names: copied into `into`, checked.
+    Only attribution is required here (no unresolved file). The distribution checks of linux_bundle_inventory.problems() are not applied:
+    they judge what a NEW build must carry (each package's own copyright file, packages not to ship such as libjbig0), and the published
+    0.1.11 bytes cannot change - what this run adds to the release is their exact sources and inventories, which is what it can add."""
     if into.exists() and any(into.iterdir()):
         raise Refused(f"{into.name} is not empty")
     into.mkdir(parents=True, exist_ok=True)
