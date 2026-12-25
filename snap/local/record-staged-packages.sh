@@ -10,9 +10,12 @@
 # Refuses a snap whose bundled Docker client is too old for current Docker daemons: Ubuntu's docker.io 29.x refuses
 # clients below API 1.44, which made the bundled `docker` command fail (docs/release/SNAP_STORE.md). The Apps screen runs
 # the compose plugin binary directly (main.rs `compose_cli`), so both docker.io and docker-compose-v2 have a floor.
-# Usage: record-staged-packages.sh <directory of the staged .debs> <part install dir>
+# A staged package that packaging/sbom/bundle_prune.py removed whole (libjbig0 and the TIFF chain: none of its files is in the snap) is
+# not shipped, so it is left out of the record; the optional third argument is bundle_prune.py's list of them, one package per line.
+# Usage: record-staged-packages.sh <directory of the staged .debs> <part install dir> [<file of removed packages>]
 set -eu
-DEBS="$1"; INSTALL="$2"
+DEBS="$1"; INSTALL="$2"; REMOVED="${3:-}"
+[ -z "$REMOVED" ] || [ -f "$REMOVED" ] || { echo "record-staged-packages: no list of removed packages at $REMOVED" >&2; exit 1; }
 DOC="$INSTALL/usr/share/doc/railsapps"; OUT="$DOC/staged-packages.tsv"
 set -- "$DEBS"/*.deb
 [ -e "$1" ] || { echo "record-staged-packages: no staged .deb files in $DEBS" >&2; exit 1; }
@@ -21,6 +24,9 @@ ROWS="$DOC/.staged-packages.rows"
 : > "$ROWS"
 for deb in "$@"; do        # a plain loop, not the left side of a pipe: a failing dpkg-deb stops the build (set -e)
   pkg="$(dpkg-deb -f "$deb" Package)"; ver="$(dpkg-deb -f "$deb" Version)"; arch="$(dpkg-deb -f "$deb" Architecture)"
+  if [ -n "$REMOVED" ] && grep -qxF -- "$pkg" "$REMOVED"; then
+    echo "record-staged-packages: $pkg $ver left out: removed from the snap (bundle_prune.py)" >&2; continue
+  fi
   src="$(dpkg-deb -f "$deb" Source)"
   src_name="${src%% *}"; [ -n "$src_name" ] || src_name="$pkg"
   case "$src" in *"("*")"*) src_ver="${src#*(}"; src_ver="${src_ver%)*}" ;; *) src_ver="$ver" ;; esac

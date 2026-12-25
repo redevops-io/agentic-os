@@ -87,6 +87,12 @@ def test_the_staged_packages_are_recorded_in_the_snap_and_the_docker_notice_is_k
     build = SNAP["parts"]["app"]["override-build"]
     recorder = (ROOT / "snap" / "local" / "record-staged-packages.sh").read_text(encoding="utf-8")
     assert 'snap/local/record-staged-packages.sh" "$CRAFT_PART_SRC/../stage_packages" "$CRAFT_PART_INSTALL"' in build
+    # no libjbig (owner ruling 2026-12-25): the TIFF loader chain is taken out of the install directory before the record is written, and the
+    # record is told which staged packages went whole
+    prune = build.index('packaging/sbom/bundle_prune.py" snap --root "$CRAFT_PART_INSTALL"')
+    assert prune < build.index("record-staged-packages.sh") and build.index("build-payload.sh") < prune
+    assert build.count('"$CRAFT_PART_BUILD/removed-packages.txt"') == 2
+    assert "zstd" in SNAP["parts"]["app"]["build-packages"]
     assert "usr/share/doc/railsapps" in recorder and "staged-packages.tsv" in recorder and "dpkg-deb -f" in recorder
     # Apache-2.0 section 4: the copyright and NOTICE files of docker.io travel with the binaries, and the licence text
     # their copyright file points to is copied into the snap
@@ -127,3 +133,22 @@ def test_the_recorder_writes_the_table_and_enforces_the_floors(tmp_path, docker,
     assert f"docker.io\t{docker}\tall\tdocker.io-app\t{docker}" in rows
     assert "libfoo1\t1.2-3build1\tall\tfoo\t1.2-3" in rows
     assert f"docker-compose-v2\t{compose}\tall\tdocker-compose-v2\t{compose}" in rows
+
+
+@pytest.mark.skipif(not shutil.which("dpkg-deb") or not Path("/usr/share/common-licenses/Apache-2.0").exists(),
+                    reason="needs dpkg-deb and base-files (Debian/Ubuntu)")
+def test_the_recorder_leaves_out_what_bundle_prune_removed_whole(tmp_path):
+    debs, install = tmp_path / "debs", tmp_path / "install"
+    debs.mkdir()
+    _fake_deb(debs, "docker.io", "29.1.3-0ubuntu3~24.04.2", "docker.io-app")
+    _fake_deb(debs, "docker-compose-v2", "2.40.3+ds1-0ubuntu1~24.04.1")
+    _fake_deb(debs, "libjbig0", "2.1-6.1ubuntu2", "jbigkit")
+    _fake_deb(debs, "libfoo1", "1.2-3build1", "foo (1.2-3)")
+    removed = tmp_path / "removed-packages.txt"
+    removed.write_text("libjbig0\n", encoding="utf-8")
+    recorder = str(ROOT / "snap" / "local" / "record-staged-packages.sh")
+    run = subprocess.run(["sh", recorder, str(debs), str(install), str(removed)], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    rows = (install / "usr/share/doc/railsapps/staged-packages.tsv").read_text(encoding="utf-8").splitlines()
+    assert not [r for r in rows if r.startswith("libjbig0\t")] and "libfoo1\t1.2-3build1\tall\tfoo\t1.2-3" in rows
+    assert subprocess.run(["sh", recorder, str(debs), str(install), str(tmp_path / "missing.txt")], capture_output=True).returncode != 0

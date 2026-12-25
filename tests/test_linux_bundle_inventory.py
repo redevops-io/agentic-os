@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -534,11 +535,12 @@ def test_a_library_another_file_still_needs_is_kept_and_libjbig_is_then_refused_
     assert any("libjbig0 2.1-6.1ubuntu2: must not be shipped in the appimage" in p for p in L.problems(inv, TOOLS))
 
 
-def test_libjbig_is_listed_as_not_shipped_in_the_appimage_only():
+def test_libjbig_is_listed_as_not_shipped_in_the_appimage_and_the_snap():
     entry = [d for d in TOOLS["not_shipped"] if d["package"] == "libjbig0"]
-    assert entry and entry[0]["kinds"] == ["appimage"]
-    assert "libpixbufloader-tiff.so" in TOOLS["kinds"]["appimage"]["remove"]["loaders"]
-    assert "libjbig.so.0" in TOOLS["kinds"]["appimage"]["remove"]["then_unused"]
+    assert entry and sorted(entry[0]["kinds"]) == ["appimage", "snap"]
+    for kind in ("appimage", "snap"):
+        assert "libpixbufloader-tiff.so" in TOOLS["kinds"][kind]["remove"]["loaders"]
+        assert "libjbig.so.0" in TOOLS["kinds"][kind]["remove"]["then_unused"]
 
 
 def test_an_unreadable_elf_stops_the_removal_and_unrelated_dangling_links_are_left_alone(tmp_path):
@@ -550,3 +552,81 @@ def test_an_unreadable_elf_stops_the_removal_and_unrelated_dangling_links_are_le
     (root2 / "usr/lib/broken.so").write_bytes(b"\x7fELF" + b"\0" * 8)
     with pytest.raises(L.Refused, match="cannot be read"):
         F.remove_unneeded(root2, TOOLS)
+
+
+# ── the snap carries no libjbig either: the staged TIFF loader chain is removed in override-build (bundle_prune.py) ───────────────────
+
+P = _load("bundle_prune")
+TRI = "usr/lib/x86_64-linux-gnu"
+LOADERS = f"{TRI}/gdk-pixbuf-2.0/2.10.0/loaders"
+
+
+def _staged_tiff_chain(tmp_path, webkit_needs=()):
+    """A part install directory as snapcraft unpacks the staged packages into it (the real file behind each SONAME link, the packages' docs),
+    and the staged .deb files those came from."""
+    pkgs = {
+        "libgdk-pixbuf-2.0-0": {f"{LOADERS}/libpixbufloader-tiff.so": elf(b"\x30" * 20, needed=("libtiff.so.6",)),
+                                f"{LOADERS}/libpixbufloader-bmp.so": elf(b"\x31" * 20),
+                                "usr/share/doc/libgdk-pixbuf-2.0-0/copyright": COPYRIGHT_A},
+        "libtiff6": {f"{TRI}/libtiff.so.6.0.1": elf(b"\x32" * 20, needed=("libjbig.so.0", "libLerc.so.4", "libdeflate.so.0", "libjpeg.so.8"),
+                                                     soname="libtiff.so.6"),
+                     f"{TRI}/libtiff.so.6": ("link", "libtiff.so.6.0.1"),
+                     "usr/share/doc/libtiff6/copyright": COPYRIGHT_A, "usr/share/doc/libtiff6/changelog.Debian.gz": b"x"},
+        "libjbig0": {f"{TRI}/libjbig.so.0": elf(b"\x33" * 20, soname="libjbig.so.0"),
+                     "usr/share/doc/libjbig0/copyright": COPYRIGHT_B, "usr/share/doc/libjbig0/changelog.Debian.gz": b"x"},
+        "liblerc4": {f"{TRI}/libLerc.so.4": elf(b"\x34" * 20, soname="libLerc.so.4"),
+                     "usr/share/doc/liblerc4/copyright": COPYRIGHT_A, "usr/share/doc/liblerc4/NOTICE": b"n"},
+        "libdeflate0": {f"{TRI}/libdeflate.so.0": elf(b"\x35" * 20, soname="libdeflate.so.0"),
+                        "usr/share/doc/libdeflate0/copyright": COPYRIGHT_A},
+        "libjpeg-turbo8": {f"{TRI}/libjpeg.so.8.2.2": elf(b"\x36" * 20, soname="libjpeg.so.8"), f"{TRI}/libjpeg.so.8": ("link", "libjpeg.so.8.2.2"),
+                           "usr/share/doc/libjpeg-turbo8/copyright": COPYRIGHT_A},
+        "libwebkit2gtk-4.1-0": {f"{TRI}/libwebkit2gtk-4.1.so.0": elf(b"\x37" * 20, needed=("libjpeg.so.8",) + tuple(webkit_needs)),
+                                "usr/share/doc/libwebkit2gtk-4.1-0/copyright": COPYRIGHT_A},
+    }
+    root, debs = tmp_path / "install", tmp_path / "stage_packages"
+    debs.mkdir(parents=True)
+    for name, files in pkgs.items():
+        deb(debs / f"{name}.deb", name, "1.0-1", files)
+        _write_tree(root, files)
+    _write_tree(root, {"usr/bin/agentic-r0prime": elf(b"\x38" * 20, needed=("libwebkit2gtk-4.1.so.0",))})
+    return root, debs
+
+
+def test_the_snap_loses_the_tiff_loader_and_the_packages_only_it_needed_whole(tmp_path):
+    root, debs = _staged_tiff_chain(tmp_path)
+    removed_pkgs, paths = P.prune_snap(root, debs, TOOLS)
+    assert removed_pkgs == ["libdeflate0", "libjbig0", "liblerc4", "libtiff6"]
+    for rel in (f"{LOADERS}/libpixbufloader-tiff.so", f"{TRI}/libtiff.so.6.0.1", f"{TRI}/libtiff.so.6", f"{TRI}/libjbig.so.0",
+                "usr/share/doc/libjbig0/copyright", "usr/share/doc/liblerc4/NOTICE"):
+        assert rel in paths and not os.path.lexists(root / rel), rel
+    assert not (root / "usr/share/doc/libjbig0").exists() and not (root / "usr/share/doc/libtiff6").exists()
+    assert not [p for p in root.rglob("*") if "jbig" in p.name], "no libjbig anywhere in the snap"
+    assert (root / f"{LOADERS}/libpixbufloader-bmp.so").exists() and (root / "usr/share/doc/libgdk-pixbuf-2.0-0/copyright").exists(), \
+        "a package that keeps files keeps its notice and stays in the record"
+    assert (root / f"{TRI}/libjpeg.so.8").is_symlink() and (root / f"{TRI}/libjpeg.so.8.2.2").exists()
+
+
+def test_a_library_the_snap_still_needs_stays_with_its_package(tmp_path):
+    root, debs = _staged_tiff_chain(tmp_path, webkit_needs=("libdeflate.so.0",))
+    removed_pkgs, _ = P.prune_snap(root, debs, TOOLS)
+    assert removed_pkgs == ["libjbig0", "liblerc4", "libtiff6"]
+    assert (root / f"{TRI}/libdeflate.so.0").exists() and (root / "usr/share/doc/libdeflate0/copyright").exists()
+
+
+def test_the_prune_command_writes_the_packages_removed_whole(tmp_path):
+    root, debs = _staged_tiff_chain(tmp_path)
+    out = tmp_path / "build" / "removed-packages.txt"
+    assert P.main(["snap", "--root", str(root), "--debs", str(debs), "--removed-packages", str(out)]) == 0
+    assert out.read_text().splitlines() == ["libdeflate0", "libjbig0", "liblerc4", "libtiff6"]
+    assert P.main(["snap", "--root", str(root), "--debs", str(tmp_path / "none"), "--removed-packages", str(out)]) == 2
+
+
+def test_the_inventory_refuses_libjbig_in_a_snap_whether_it_ships_files_or_is_only_in_the_record():
+    row = {"package": "libjbig0", "version": "2.1-6.1ubuntu2", "architecture": "amd64", "source": "jbigkit", "source_version": "2.1-6.1ubuntu2"}
+    base = {"schema": L.SCHEMA, "artifact": {"kind": "snap", "sha256": "0" * 64}, "files": [], "tools": [], "unresolved": [], "resolver": "staged-debs"}
+    shipped = dict(base, packages=[dict(row, notice={"path": "usr/share/doc/libjbig0/copyright", "sha256": "0" * 64}, files=[f"{TRI}/libjbig.so.0"])],
+                   staged_record={"path": "usr/share/doc/railsapps/staged-packages.tsv", "rows": [row], "malformed": False})
+    assert any("libjbig0 2.1-6.1ubuntu2: must not be shipped in the snap" in p for p in L.problems(shipped, TOOLS))
+    recorded = dict(base, packages=[], staged_record={"path": "usr/share/doc/railsapps/staged-packages.tsv", "rows": [row], "malformed": False})
+    assert any("listed in the snap's staged-packages record, must not be shipped in the snap" in p for p in L.problems(recorded, TOOLS))
+    assert not L.problems(dict(base, packages=[], staged_record={"path": "usr/share/doc/railsapps/staged-packages.tsv", "rows": [], "malformed": False}), TOOLS)

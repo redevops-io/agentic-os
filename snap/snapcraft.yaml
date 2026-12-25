@@ -108,6 +108,7 @@ parts:
       - libayatana-appindicator3-dev
       - patchelf
       - rsync
+      - zstd                        # packaging/sbom/bundle_prune.py lists the staged .deb files (zstd-compressed members)
     stage-packages:
       - libwebkit2gtk-4.1-0
       - libayatana-appindicator3-1
@@ -148,8 +149,16 @@ parts:
       set -eux
       sh "$CRAFT_PART_SRC/snap/local/build-payload.sh" "$CRAFT_PART_SRC" "$CRAFT_PART_BUILD" "$CRAFT_PART_INSTALL"
       # craft-parts keeps a part's downloaded stage-packages in parts/<part>/stage_packages (not a documented path: the
-      # script fails the build if it finds no .deb there; only this part has stage-packages)
-      sh "$CRAFT_PART_SRC/snap/local/record-staged-packages.sh" "$CRAFT_PART_SRC/../stage_packages" "$CRAFT_PART_INSTALL"
+      # scripts fail the build if they find no .deb there; only this part has stage-packages)
+      # No libjbig (GPL-2.0-or-later; owner ruling 2026-12-25): libwebkit2gtk-4.1-0 stages the gdk-pixbuf TIFF loader, the only user of
+      # libtiff, which alone needs libjbig, libLerc and libdeflate. bundle_prune.py removes the loader, then each of those libraries only
+      # once no ELF file left here needs it (packaging/source-offer/linux-bundle-tools.json 'remove'), and names the staged packages
+      # removed whole; the record below leaves them out. The staged loaders are never loaded anyway: the gnome extension's launcher
+      # builds its loader cache from the gnome content snap's loader directory.
+      python3 -I "$CRAFT_PART_SRC/packaging/sbom/bundle_prune.py" snap --root "$CRAFT_PART_INSTALL" \
+        --debs "$CRAFT_PART_SRC/../stage_packages" --removed-packages "$CRAFT_PART_BUILD/removed-packages.txt"
+      sh "$CRAFT_PART_SRC/snap/local/record-staged-packages.sh" "$CRAFT_PART_SRC/../stage_packages" "$CRAFT_PART_INSTALL" \
+        "$CRAFT_PART_BUILD/removed-packages.txt"
       install -Dm644 "$CRAFT_PART_SRC/deploy/apps/compose.yml" "$CRAFT_PART_INSTALL/apps/compose.yml"
       install -Dm644 "$CRAFT_PART_SRC/deploy/apps/dashboards.yaml" "$CRAFT_PART_INSTALL/apps/dashboards.yaml"
       install -Dm644 "$CRAFT_PART_SRC/deploy/apps/model.defaults.env" "$CRAFT_PART_INSTALL/apps/model.defaults.env"
