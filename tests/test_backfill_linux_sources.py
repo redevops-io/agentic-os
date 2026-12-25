@@ -288,3 +288,16 @@ def test_a_version_is_taken_when_the_elf_files_it_ships_match_even_if_other_grou
         A.binary_publications, A.download_deb = saved, saved_dl
     c, _ = idx.match(entries[0], True, allow_path_only=False)
     assert c is not None and c.pkg["version"] == "2"
+
+
+def test_an_appimage_library_under_a_dev_packages_link_name_matches_the_runtime_packages_file(tmp_path):
+    lib = _elf(b"\x34" * 20, soname="libpango-1.0.so.0")
+    rt = _deb(tmp_path / "libpango.deb", "libpango-1.0-0", "1.52.1", {"usr/lib/aarch64-linux-gnu/libpango-1.0.so.0.5200.1": lib,
+                                                                      "usr/lib/aarch64-linux-gnu/libpango-1.0.so.0": ("link", "libpango-1.0.so.0.5200.1")})
+    idx = A.ArchiveIndex.of(A.L.debs_index([rt]))
+    e = {"path": "usr/lib/libpango-1.0.so", "type": "file", "sha256": "f" * 64, "build_id": "34" * 20, "elf": True}   # the -dev link's name
+    c, how = idx.match(e, True, allow_path_only=False)
+    assert c is not None and c.pkg["package"] == "libpango-1.0-0" and how.startswith("build-id")
+    assert idx.match(e, False, allow_path_only=False)[0] is None, "a snap keeps paths: no match by content alone"
+    text = {"path": "usr/share/x/empty", "type": "file", "sha256": hashlib.sha256(b"").hexdigest(), "build_id": None}
+    assert idx.match(text, True, allow_path_only=False)[0] is None, "not for a non-ELF file"

@@ -127,6 +127,36 @@ def first_party_by_path(deb: Path) -> tuple:
     return ({rel: {"type": "file", "sha256": None, "build_id": None} for rel, f in d["files"].items() if f["type"] == "file"}, {}, {})
 
 
+class ArchiveIndex(L.Index):
+    """The chosen .deb files of the archive. In an AppImage a library can also sit under the name of a link that ANOTHER package ships
+    (a -dev package's libfoo.so -> the runtime package's libfoo.so.0.1.2, copied by linuxdeploy under the link's name): when no packaged
+    file of that name matches, an ELF file with the same sha256 or build ID elsewhere in these packages is the match."""
+
+    @classmethod
+    def of(cls, idx: L.Index) -> "ArchiveIndex":
+        out = cls(idx.name)
+        out.by_path, out.by_base, out.packages, out.notices = idx.by_path, idx.by_base, idx.packages, idx.notices
+        out.by_content = {}
+        for cands in idx.by_path.values():
+            for c in cands:
+                if c.kind == "file":
+                    out.by_content.setdefault(("sha256", c.sha256), []).append(c)
+                    if c.build_id:
+                        out.by_content.setdefault(("build-id", c.build_id), []).append(c)
+        return out
+
+    def match(self, e: dict, flattened: bool, allow_path_only: bool):
+        c, how = super().match(e, flattened, allow_path_only)
+        if c is not None or not flattened or not e.get("elf"):      # an ELF file only: identical small text files are in many packages
+            return c, how
+        for key in (("sha256", e.get("sha256")), ("build-id", e.get("build_id"))):
+            hits = self.by_content.get(key) if key[1] else None
+            if hits:
+                self.last_ambiguous = sorted({f"{h.pkg['package']}={h.pkg['version']}" for h in hits})
+                return hits[0], key[0] + " (under a link's name)"
+        return c, how
+
+
 def _ships(idx: L.Index, path: str, flattened: bool) -> bool:
     """Whether the package (idx: one .deb) has a regular file at that path, or of that file name in an AppImage, whose bundler flattens paths."""
     pool = idx.by_path.get(path, []) + (idx.by_base.get(path.rsplit("/", 1)[-1], []) if flattened else [])
@@ -191,12 +221,12 @@ def resolve(entries: list[dict], kind: str, arch: str, fp: tuple, tools: dict, b
             if pkg not in chosen:
                 groups.setdefault(pkg, []).append(f)
     for pkg, files in sorted(groups.items(), key=lambda kv: -len(kv[1])):
-        idx = L.debs_index(sorted(chosen.values())) if chosen else L.Index("ubuntu-archive")
+        idx = ArchiveIndex.of(L.debs_index(sorted(chosen.values())) if chosen else L.Index("ubuntu-archive"))
         left = [f for f in files if idx.match(by_path[f], flattened, allow_path_only=False)[0] is None]
         if left:
             try_package(pkg, left)
     # what is left: the package names the archive's Contents indexes give for the path (a snap) or the file name (an AppImage)
-    idx = L.debs_index(sorted(chosen.values())) if chosen else L.Index("ubuntu-archive")
+    idx = ArchiveIndex.of(L.debs_index(sorted(chosen.values())) if chosen else L.Index("ubuntu-archive"))
     left = [f for f in pending if idx.match(by_path[f], flattened, allow_path_only=False)[0] is None]
     if left:
         found = contents_names(arch, set() if flattened else set(left), {f.rsplit("/", 1)[-1] for f in left} if flattened else set(), get_index)
@@ -209,11 +239,11 @@ def resolve(entries: list[dict], kind: str, arch: str, fp: tuple, tools: dict, b
             for pkg in sorted(pkgs - set(chosen)):
                 groups.setdefault(pkg, []).append(f)
         for pkg, files in sorted(groups.items(), key=lambda kv: -len(kv[1])):
-            idx = L.debs_index(sorted(chosen.values())) if chosen else L.Index("ubuntu-archive")
+            idx = ArchiveIndex.of(L.debs_index(sorted(chosen.values())) if chosen else L.Index("ubuntu-archive"))
             still = [f for f in files if idx.match(by_path[f], flattened, allow_path_only=False)[0] is None]
             if still:
                 try_package(pkg, still)
-    final = L.debs_index(sorted(chosen.values())) if chosen else L.Index("ubuntu-archive")
+    final = ArchiveIndex.of(L.debs_index(sorted(chosen.values())) if chosen else L.Index("ubuntu-archive"))
     final.name = "ubuntu-archive"
     return final
 
