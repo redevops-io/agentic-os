@@ -425,3 +425,33 @@ def test_the_repacked_runtime_has_its_digest_zeroed_and_nothing_else_changed():
 def test_build_launcher_finalizes_only_this_versions_appimage():
     text = (ROOT / "packaging" / "build-launcher.sh").read_text()
     assert '*_"$VER"_*.AppImage' in text and '*_"$VER"_*.deb' in text
+
+
+# -- the snap's own staged-packages record (snap/local/record-staged-packages.sh): versions float with noble-updates ---------------------
+
+TSV_HEAD = "package\tversion\tarchitecture\tsource\tsource_version\n"
+
+
+def test_the_staged_record_and_its_apache_text_are_attributed_and_the_record_is_read(tmp_path):
+    tsv = TSV_HEAD + "foo-tools\t1.2-3\tamd64\tfoo\t1.2-3\nlibbar0\t0.9-1\tamd64\tlibbar0\t0.9-1\nlibfoo1\t1.2-3\tamd64\tfoo\t1.2-3\n"
+    body = _snap_case(tmp_path, extra={"usr/share/doc/railsapps/staged-packages.tsv": tsv.encode(), "usr/share/doc/railsapps/Apache-2.0": b"Apache\n"})
+    by = {f["path"]: f for f in body["files"]}
+    assert by["usr/share/doc/railsapps/staged-packages.tsv"]["origin"] == "generated"
+    assert by["usr/share/doc/railsapps/Apache-2.0"]["origin"] == "notice"
+    rec = L.staged_record(tmp_path / "snap", TOOLS)
+    assert rec["path"] == "usr/share/doc/railsapps/staged-packages.tsv" and len(rec["rows"]) == 3 and not rec["malformed"]
+    inv = {"schema": L.SCHEMA, "artifact": {"kind": "snap", "sha256": "0" * 64}, "resolver": "staged-debs", "staged_record": rec, **body}
+    assert L.problems(inv, TOOLS) == []
+
+
+def test_a_snap_whose_record_disagrees_with_its_staged_debs_or_has_none_is_refused(tmp_path):
+    body = _snap_case(tmp_path)
+    base = {"schema": L.SCHEMA, "artifact": {"kind": "snap", "sha256": "0" * 64}, "resolver": "staged-debs", **body}
+    assert any("carries no record of its staged packages" in p for p in L.problems(base, TOOLS))
+    rows = [{"package": "foo-tools", "version": "1.2-3", "architecture": "amd64", "source": "foo", "source_version": "1.2-3"},
+            {"package": "libfoo1", "version": "1.2-4", "architecture": "amd64", "source": "foo", "source_version": "1.2-4"}]
+    probs = L.problems({**base, "staged_record": {"path": "x", "rows": rows, "malformed": False}}, TOOLS)
+    assert any("libfoo1: the staged-packages record says 1.2-4" in p for p in probs)
+    assert any("libbar0 0.9-1: ships files but is not in the snap's staged-packages record" in p for p in probs)
+    # the archive resolver (the 0.1.11 backfill, built before the record existed) does not need it
+    assert not any("staged-packages" in p for p in L.problems({**base, "resolver": "ubuntu-archive"}, TOOLS))

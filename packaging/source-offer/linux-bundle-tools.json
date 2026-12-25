@@ -55,8 +55,10 @@
     "snap": {
       "first_party_copies": [],
       "first_party_repo": ["bin/agentic-apps-snap", "apps/*", "meta/gui/*"],
-      "generated": ["meta/snap.yaml", "meta/hooks/*", "snap/command-chain/*", "snap/manifest.yaml"],
+      "generated": ["meta/snap.yaml", "meta/hooks/*", "snap/command-chain/*", "snap/manifest.yaml", "usr/share/doc/railsapps/staged-packages.tsv"],
       "ignore": [],
+      "notice_dir": "usr/share/doc/railsapps",
+      "staged_record": "usr/share/doc/railsapps/staged-packages.tsv",
       "tools": []
     }
   }

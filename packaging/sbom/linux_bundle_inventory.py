@@ -604,6 +604,7 @@ def scan(artifact: Path, kind: str, arch: str, first_party_deb: Path, idx: Index
             unsquash(artifact, rt["offset"] if rt else 0, root)
         entries = walk(root)
         body = classify(entries, kind, arch, first_party_index(first_party_deb), idx, tools, root)
+        record = staged_record(root, tools) if kind == "snap" else None
     finally:
         if tmp:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -613,11 +614,51 @@ def scan(artifact: Path, kind: str, arch: str, first_party_deb: Path, idx: Index
            "resolver": idx.name, "distribution": tools.get("distribution"), **body}
     if rt:
         inv["runtime"] = rt
+    if record is not None:
+        inv["staged_record"] = record
     inv["sources"] = sources_of(inv)
     return inv
 
 
+def staged_record(root: Path, tools: dict):
+    """The snap's own record of what it staged (snap/local/record-staged-packages.sh writes it at build time): {path, rows} or None.
+    Package versions float with the updates pocket, so the record in the built snap, not snapcraft.yaml, says what was staged."""
+    rel = (tools["kinds"]["snap"].get("staged_record") or "")
+    f = root / rel if rel else None
+    if not f or not f.is_file() or f.is_symlink():
+        return None
+    lines = f.read_text(encoding="utf-8").splitlines()
+    head = ["package", "version", "architecture", "source", "source_version"]
+    if not lines or lines[0].split("\t") != head:
+        return {"path": rel, "rows": [], "malformed": True}
+    rows = [dict(zip(head, ln.split("\t"))) for ln in lines[1:] if ln.strip()]
+    return {"path": rel, "rows": rows, "malformed": any(len(r) != len(head) for r in rows)}
+
+
 # ── the gate's rules on one inventory ───────────────────────────────────────────────────────────────────────────────────────────────
+
+def staged_record_problems(inv: dict, tools: dict) -> list[str]:
+    """A snap built with the staged-packages record (resolver staged-debs): every package the inventory attributes files to is a row of
+    the record with the same version, architecture and source, matched against the bytes of the staged .debs - the two must agree."""
+    a = inv.get("artifact") or {}
+    if a.get("kind") != "snap" or inv.get("resolver") != "staged-debs" or not tools["kinds"]["snap"].get("staged_record"):
+        return []
+    rec = inv.get("staged_record")
+    if not rec:
+        return [f"the snap carries no record of its staged packages ({tools['kinds']['snap']['staged_record']})"]
+    if rec.get("malformed"):
+        return [f"{rec['path']}: not the staged-packages table"]
+    rows = {(r["package"], r["architecture"]): r for r in rec["rows"]}
+    out = []
+    for p in inv.get("packages") or []:
+        r = rows.get((p["package"], p.get("architecture")))
+        if r is None:
+            out.append(f"{p['package']} {p.get('version')}: ships files but is not in the snap's staged-packages record")
+        elif (r["version"], r["source"], r["source_version"]) != (p.get("version"), p.get("source"), p.get("source_version")):
+            out.append(f"{p['package']}: the staged-packages record says {r['version']} (source {r['source']} {r['source_version']}), "
+                       f"the staged .deb is {p.get('version')} (source {p.get('source')} {p.get('source_version')})")
+    return out
+
 
 def problems(inv: dict, tools: dict | None = None, artifact_sha256: str | None = None) -> list[str]:
     tools = tools or load_tools()
@@ -631,6 +672,7 @@ def problems(inv: dict, tools: dict | None = None, artifact_sha256: str | None =
         out.append(f"the inventory is of {str(a.get('sha256'))[:12]}, not of this artifact {artifact_sha256[:12]}")
     for p in inv.get("unresolved") or []:
         out.append(f"{p}: not attributed to a package, the application, the bundling tool or a generated cache")
+    out += staged_record_problems(inv, tools)
     denied = {d["package"]: d["why"] for d in tools.get("not_shipped", []) if a.get("kind") in d.get("kinds", KINDS)}
     for p in inv.get("packages") or []:
         label = f"{p.get('package')} {p.get('version')}"
