@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Finish the AppImage the Tauri bundler made, on the machine that built it: put the licence notice of every Ubuntu package it bundles inside it,
+and write its operating-system inventory from the finished file. Standard library only (plus squashfs-tools).
+
+  finalize_appimage.py --appimage FILE --arch amd64|arm64 --first-party-deb APP.deb --inventory OUT.json [--dpkg-root /]
+
+packaging/build-launcher.sh runs it on Linux right after `cargo tauri build`, before build-manifest.json records the bundle hashes, so every later
+step (the SBOM, the manifest, the qualification) sees the finished AppImage. Steps:
+
+  1. unpack the squashfs behind the AppImage runtime;
+  2. add the licence texts: /usr/share/common-licenses of this machine (the full texts the packages' copyright files refer to) and the texts of the
+     AppImage tool parts (packaging/source-offer/linux-bundle-tools.json, checked by sha256) under usr/share/doc/appimage-tools/;
+  3. attribute every file to its package with the package database of this machine (linux_bundle_inventory.py), and copy each package's own
+     /usr/share/doc/<package>/copyright into the AppImage; repeat until every package attributed has its notice;
+  4. pack the squashfs again (zstd, root-owned, fixed timestamps) behind the SAME runtime bytes and replace the AppImage;
+  5. unpack the finished AppImage and write its inventory (linux_bundle_inventory.py scan); exit 1 if the inventory has a problem
+     (an unattributed file, a package without version, source or notice), so a bundle that cannot be accounted for fails its build.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import linux_bundle_inventory as inv_mod  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _copy_text(src: Path, dest: Path) -> bool:
+    if dest.exists():
+        return False
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, dest)
+    os.chmod(dest, 0o644)
+    return True
+
+
+def add_tool_texts(appdir: Path, tools: dict) -> int:
+    spec = tools["kinds"]["appimage"]
+    texts_dir = ROOT / tools["texts_dir"]
+    n = 0
+    wanted = [(t["text"], t["text_sha256"]) for t in spec.get("tools", [])] + [(t["text"], t["text_sha256"]) for t in (spec.get("runtime") or {}).get("texts", [])]
+    for name, sha in wanted:
+        src = texts_dir / name
+        if hashlib.sha256(src.read_bytes()).hexdigest() != sha:
+            raise inv_mod.Refused(f"{src.relative_to(ROOT)} is not the text linux-bundle-tools.json names (sha256)")
+        n += _copy_text(src, appdir / spec["notice_dir"] / name)
+    return n
+
+
+def add_common_licenses(appdir: Path, dpkg_root: Path) -> int:
+    src = dpkg_root / "usr" / "share" / "common-licenses"
+    n = 0
+    if src.is_dir():
+        for p in sorted(src.iterdir()):
+            real = Path(os.path.realpath(p))
+            if real.is_file():
+                n += _copy_text(real, appdir / "usr" / "share" / "common-licenses" / p.name)
+    return n
+
+
+def add_package_notices(appdir: Path, idx: inv_mod.Index, arch: str, first_party: tuple, tools: dict, dpkg_root: Path) -> list[str]:
+    """Copy each attributed package's copyright file in, until no attributed package is without one. Returns the packages still without."""
+    for _ in range(4):
+        body = inv_mod.classify(inv_mod.walk(appdir), "appimage", arch, first_party, idx, tools, appdir)
+        added = 0
+        for p in body["packages"]:
+            if p.get("notice"):
+                continue
+            src = dpkg_root / "usr" / "share" / "doc" / p["package"] / "copyright"
+            real = Path(os.path.realpath(src))
+            if real.is_file():
+                added += _copy_text(real, appdir / "usr" / "share" / "doc" / p["package"] / "copyright")
+        if not added:
+            return [p["package"] for p in body["packages"] if not p.get("notice")]
+    return [p["package"] for p in body["packages"] if not p.get("notice")]
+
+
+def repack(appimage: Path, runtime_size: int, appdir: Path, work: Path) -> None:
+    exe = shutil.which("mksquashfs")
+    if not exe:
+        raise inv_mod.Refused("mksquashfs (squashfs-tools) is needed to pack the AppImage again")
+    sqfs = work / "new.squashfs"
+    r = subprocess.run([exe, str(appdir), str(sqfs), "-comp", "zstd", "-b", "131072", "-root-owned", "-noappend", "-no-xattrs",
+                        "-mkfs-time", "0", "-all-time", "0", "-no-progress", "-quiet"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode != 0:
+        raise inv_mod.Refused(f"mksquashfs failed ({r.returncode}): {r.stderr.strip()[-400:]}")
+    out = work / appimage.name
+    with open(appimage, "rb") as src, open(out, "wb") as dst:
+        dst.write(src.read(runtime_size))
+        with open(sqfs, "rb") as s:
+            shutil.copyfileobj(s, dst, 1 << 20)
+    os.chmod(out, 0o755)
+    os.replace(out, appimage)
+
+
+def finalize(appimage: Path, arch: str, deb: Path, inventory: Path, dpkg_root: Path = Path("/"), tools_path: Path = inv_mod.TOOLS_FILE) -> list[str]:
+    tools = inv_mod.load_tools(tools_path)
+    rt = inv_mod.runtime_facts(appimage)
+    first_party = inv_mod.first_party_index(deb)
+    idx = inv_mod.host_index(dpkg_root)
+    work = Path(tempfile.mkdtemp(prefix="appimage-finalize-", dir=str(appimage.parent)))
+    try:
+        appdir = work / "root"
+        inv_mod.unsquash(appimage, rt["offset"], appdir)
+        n_tools = add_tool_texts(appdir, tools)
+        n_common = add_common_licenses(appdir, dpkg_root)
+        left = add_package_notices(appdir, idx, arch, first_party, tools, dpkg_root)
+        print(f"finalize: added {n_tools} tool licence texts, {n_common} common licence texts; packages without a copyright file: {left or 'none'}")
+        repack(appimage, rt["offset"], appdir, work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if inv_mod.runtime_facts(appimage)["sha256"] != rt["sha256"]:
+        raise inv_mod.Refused("the repacked AppImage does not carry the same runtime bytes")
+    doc = inv_mod.scan(appimage, "appimage", arch, deb, idx, None, tools)
+    inventory.parent.mkdir(parents=True, exist_ok=True)
+    inventory.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    probs = inv_mod.problems(doc, tools)
+    print(f"finalize: {appimage.name}: {len(doc['packages'])} packages from {len(doc['sources'])} source packages -> {inventory}")
+    return probs
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--appimage", required=True, type=Path)
+    ap.add_argument("--arch", required=True, choices=sorted(inv_mod.ARCHES))
+    ap.add_argument("--first-party-deb", required=True, type=Path)
+    ap.add_argument("--inventory", required=True, type=Path)
+    ap.add_argument("--dpkg-root", type=Path, default=Path("/"))
+    ap.add_argument("--tools", type=Path, default=inv_mod.TOOLS_FILE)
+    a = ap.parse_args(argv)
+    try:
+        probs = finalize(a.appimage, a.arch, a.first_party_deb, a.inventory, a.dpkg_root, a.tools)
+    except (inv_mod.Refused, OSError, ValueError, KeyError) as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return 2
+    for p in probs:
+        print(f"PROBLEM: {p}")
+    return 1 if probs else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

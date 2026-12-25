@@ -99,11 +99,64 @@ jobs:
           snap list railsapps
           sudo snap remove --purge railsapps
 
+      # Every file of the snap attributed from the snap itself: the staged Ubuntu packages by the very .deb files snapcraft staged
+      # (parts/app/stage_packages: exact package, version, source package and source version), the application's payload by its own .deb.
+      # A file nothing accounts for, or a package without its licence notice, fails here (packaging/sbom/linux_bundle_inventory.py).
+      - name: Inventory of the built snap (packages, exact versions, sources and notices, read from the snap)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq squashfs-tools zstd
+          app_deb="$(sudo find parts/app -path '*/target/release/bundle/deb/*.deb' -type f)"
+          [ "$(printf '%s\n' "$app_deb" | grep -c .)" = 1 ] || { echo "expected the one application .deb the snap payload was unpacked from"; exit 1; }
+          ls parts/app/stage_packages/*.deb >/dev/null || { echo "no staged .deb files in parts/app/stage_packages"; exit 1; }
+          snap_file=(*.snap)
+          python3 -I packaging/sbom/linux_bundle_inventory.py scan --artifact "${snap_file[0]}" --kind snap --arch "${{ matrix.arch }}" \
+            --first-party-deb "$app_deb" --resolver debs --debs parts/app/stage_packages --out "snap-inventory-${{ matrix.arch }}.json"
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: snap-${{ matrix.arch }}
           path: "*.snap"
           if-no-files-found: error
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: snap-inventory-${{ matrix.arch }}
+          path: "snap-inventory-*.json"
+          if-no-files-found: error
+
+  # The exact Ubuntu source packages of everything the two snaps stage, mirrored from the archive and checked against its publishing record.
+  # A workflow artifact only: release-publish puts it on the GitHub Release next to the other installers.
+  snap-sources:
+    needs: build
+    if: inputs.from_run == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          pattern: snap-inventory-*
+          path: out
+          merge-multiple: true
+      - name: Mirror the exact source packages from the Ubuntu archive
+        run: |
+          python3 -I packaging/sbom/ubuntu_sources.py fetch --inventory out/snap-inventory-amd64.json --inventory out/snap-inventory-arm64.json \
+            --out out/sources --index out/snap-sources-index.json
+          python3 -I packaging/sbom/ubuntu_sources.py verify --index out/snap-sources-index.json --dir out/sources --online \
+            --inventory out/snap-inventory-amd64.json --inventory out/snap-inventory-arm64.json
+          mv out/snap-sources-index.json out/sources/
+          du -sh out/sources
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: snap-sources
+          path: |
+            out/sources/*
+            out/snap-inventory-*.json
+          if-no-files-found: error
+          compression-level: 0
 
   publish:
     needs: build

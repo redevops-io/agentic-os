@@ -100,6 +100,19 @@ LOCK_AFTER="$(shasum -a 256 "$LOCK" 2>/dev/null | cut -d' ' -f1 || sha256sum "$L
 TARGET="${CARGO_TARGET_DIR:-$ROOT/deploy/launcher/src-tauri/target}"
 BIN="$TARGET/release/$(identity main_binary_name)"; [ -f "$BIN.exe" ] && BIN="$BIN.exe"
 MPY="${MANIFEST_PYTHON:-$(command -v python3 || command -v python)}"
+# Linux AppImage: the bundler copies Ubuntu packages' libraries in. finalize_appimage.py puts each package's licence notice inside the AppImage and
+# writes its inventory (package, exact version, source package and version of every file) from the finished file, with this machine's package
+# database; an unattributed file or a package without its notice fails the build. Before build_manifest.py, so the recorded hashes are the final ones.
+if [ "$OS" = linux ]; then
+  for APPIMAGE in "$TARGET"/release/bundle/appimage/*.AppImage; do
+    [ -f "$APPIMAGE" ] || continue
+    DEBS=("$TARGET"/release/bundle/deb/*.deb)
+    [ "${#DEBS[@]}" -eq 1 ] && [ -f "${DEBS[0]}" ] || { echo "ERROR: the AppImage inventory needs the one .deb of this build (its first-party payload)"; exit 1; }
+    DARCH="$(dpkg --print-architecture)"
+    "$MPY" -I "$PK/sbom/finalize_appimage.py" --appimage "$APPIMAGE" --arch "$DARCH" --first-party-deb "${DEBS[0]}" \
+        --inventory "$PK/dist/linux-bundle/linux-appimage-inventory-$DARCH.json"
+  done
+fi
 "$MPY" -I "$PK/tools/build_manifest.py" --root "$ROOT" --out "$PK/dist/build-manifest.json" --stage launcher \
     --artifact "launcher=$BIN" --artifact "launcher_bundles=$TARGET/release/bundle" --artifact "licenses_manifest=$LIC/LICENSES-MANIFEST.json" \
     ${HELPER_STAGED:+--artifact "rails_mcp=$HELPER_STAGED"} \
