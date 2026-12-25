@@ -323,19 +323,56 @@ def test_rule_a_successor_agreement_with_the_readers_own_organisation_is_related
 
 
 def test_rule_another_contract_of_the_readers_own_organisation_is_unrelated_and_its_name_counts_in_full_or_by_a_distinctive_first_word(tmp_path, monkeypatch):
-    globex = [("G.txt", "base", "MSA", ("Dunmore Retail plc", "Globex Corporation"))]
-    initech = [("I.txt", "base", "MSA", ("Dunmore Retail plc", "Initech Ltd"))]
+    globex = [("G.txt", "base", "Supply Agreement", ("Dunmore Retail plc", "Globex Corporation"))]
+    initech = [("I.txt", "base", "Lease", ("Dunmore Retail plc", "Initech Ltd"))]
     j = _judge(tmp_path, monkeypatch, globex, lost_name="Globex")                  # two contracts: whose organisation is shared is not known
     assert j.withheld.get("fam:x#slot:monthly fee")
     j = _judge(tmp_path, monkeypatch, globex, lost_name="Globex", more_docs=initech)  # three: own organisation Dunmore, excepted in rule 3
     assert "fam:x#slot:monthly fee" in j.allowed, j.withheld
     globex = globex + initech
-    j = _judge(tmp_path, monkeypatch, [("M.txt", "base", "MSA", ("Dunmore Retail plc", "Global Payments Inc"))], lost_name="Global",
+    j = _judge(tmp_path, monkeypatch, [("M.txt", "base", "Card Services Agreement", ("Dunmore Retail plc", "Global Payments Inc"))], lost_name="Global",
                more_docs=globex)
     assert j.withheld.get("fam:x#slot:monthly fee")                               # "global" alone is a common word
-    j = _judge(tmp_path, monkeypatch, [("M.txt", "base", "MSA", ("Dunmore Retail plc", "Global Payments Inc"))], lost_name="Global Payments",
+    j = _judge(tmp_path, monkeypatch, [("M.txt", "base", "Card Services Agreement", ("Dunmore Retail plc", "Global Payments Inc"))], lost_name="Global Payments",
                more_docs=globex)
     assert "fam:x#slot:monthly fee" in j.allowed                                   # the full name counts
+
+
+THREE = [("G.txt", "base", "MSA", ("Dunmore Retail plc", "Globex Corporation")), ("I.txt", "base", "MSA", ("Dunmore Retail plc", "Initech Ltd"))]
+
+
+def test_rule_a_counterparty_without_a_distinctive_name_is_related(tmp_path, monkeypatch):
+    """Review N1: "HP Inc" has no word the rule can look for, so nothing can show a folder does not hold its documents."""
+    hp = [("B0.txt", "base", "Master Services Agreement", ("Dunmore Retail plc", "HP Inc"))]
+    j = _judge(tmp_path, monkeypatch, [("H.txt", "base", "Master Services Agreement", ("Dunmore Retail plc", "HP Inc"))], a_docs=hp, more_docs=THREE)
+    assert "no name the app can look for" in j.withheld["fam:x#slot:monthly fee"][0][1]
+
+
+def test_rule_a_same_titled_agreement_with_a_party_to_this_contract_is_related(tmp_path, monkeypatch):
+    """Review N2: a new agreement with the same title between the reader's organisation and a successor may replace this one."""
+    msa = [("B0.txt", "base", "Master Services Agreement", ("Dunmore Retail plc", "Ivel Freight Ltd"))]
+    j = _judge(tmp_path, monkeypatch, [("S.txt", "base", "Master Services Agreement", ("Dunmore Retail plc", "Hooli Inc"))], lost_name="Hooli",
+               a_docs=msa, more_docs=THREE)
+    assert "has the title of this contract" in j.withheld["fam:x#slot:monthly fee"][0][1]
+    j = _judge(tmp_path, monkeypatch, [("S.txt", "base", "Lease", ("Dunmore Retail plc", "Hooli Inc"))], lost_name="Hooli", a_docs=msa, more_docs=THREE)
+    assert "fam:x#slot:monthly fee" in j.allowed                                   # control: another kind of agreement
+
+
+def test_rule_a_vendor_word_inside_a_longer_folder_name_is_not_a_counterparty_name(tmp_path, monkeypatch):
+    """Review N3: "Google Drive" is a sync folder, not the documents of Google LLC."""
+    google = [("W.txt", "base", "Workspace Agreement", ("Dunmore Retail plc", "Google LLC"))]
+    j = _judge(tmp_path, monkeypatch, [("N.txt", "other", "Notes", ())], lost_name="Google Drive", more_docs=THREE + google)
+    assert j.withheld.get("fam:x#slot:monthly fee")
+    j = _judge(tmp_path, monkeypatch, [("N.txt", "other", "Notes", ())], lost_name="Initech contracts", more_docs=THREE)
+    assert "fam:x#slot:monthly fee" in j.allowed                                   # the word plus common words only
+
+
+def test_a_failure_to_judge_withholds_every_figure_in_words_that_name_no_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(coverage, "parts_of", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    j = coverage.judge_or_withhold([_fact()], _Indexer({}), coverage.Scope())
+    assert j.reason("fam:x#slot:monthly fee").startswith("not shown because the app could not check what it read")
+    words = " ".join(coverage.sentences(j, {}, ["Documents"]))
+    assert "could not check what it read" in words and "file" not in words and "Not read in" not in words
 
 
 def test_rule_a_home_folder_named_like_a_counterparty_is_not_evidence(tmp_path, monkeypatch):

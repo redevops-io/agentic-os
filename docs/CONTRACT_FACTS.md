@@ -64,25 +64,26 @@ evidence. A disclaimer alone does not make a potentially outdated figure safe to
 | Something that is demonstrably unrelated to a figure | shows that verified figure, and still names what was not read |
 | Something whose relevance cannot be established | treats it as related: the figure is withheld |
 
-**The relevance rule** (`agentic_os/knowledge/coverage.py`, `RULE` `d6/2`; deterministic, no model is asked). A part that was not read is
+**The relevance rule** (`agentic_os/knowledge/coverage.py`, `RULE` `d6/3`; deterministic, no model is asked). A part that was not read is
 *demonstrably unrelated* to a figure only when all four hold; anything else, including anything that cannot be established, makes it
 related, and the figure is withheld:
 
 1. **Separate folder.** It lies in a registered folder that holds none of the documents the figure rests on (every evidence document,
    any role), and the two folders do not contain one another. A part that was not read in the same folder as one of the figure's
    documents is always related. A folder whose place on disk is not known is related.
-2. **Known parties.** The documents the figure rests on name the contract's parties (Context Runtime's extraction). None named: related.
+2. **Known parties.** The documents the figure rests on name the contract's parties (Context Runtime's extraction), each with a
+   distinctive word the rule can look for ("HP Inc" or "BP plc" has none). Otherwise: related.
 3. **Nothing read there points to this contract.** For a folder the app cannot read now, its last complete reading is used (none, an
    incomplete one, or one that found no document: related). No document read there names a party to the figure's contract other than
-   the reader's own organisation (the one party to every contract the app has read, when it has read three or more with different
-   parties; otherwise none is excepted); no instrument there that changes, replaces or moves an agreement (an amendment, restatement or notice, or a title such as
-   novation, assignment, termination or renewal) names any party to it, the reader's own organisation included; and every contract
+   the reader's own organisation (the one party to every agreement or restatement the app has read, when it has read three or more
+   between different parties, each party named; otherwise none is excepted); no instrument there that changes, replaces or moves an agreement (an amendment, restatement or notice, a title such as
+   novation, assignment, termination or renewal, or the same title as a document the figure rests on) names any party to it, the reader's own organisation included; and every contract
    instrument read there names its parties (one that names none could amend by title or date). Only a document that is not a contract
    instrument may name no parties.
 4. **Its own name names another contract's party and none of this one's.** The names the app can still read (the registered folder's
    name, its folder name and the part's path) name a party to another contract the app has read, taken only from documents that name no
    party to the figure's contract but the reader's own organisation: all the distinctive words of that party's name in order in one name
-   ("Corbel Media" of "Corbel Media Ltd"), or its first distinctive word alone when it has four letters or more and is not a common word
+   ("Corbel Media" of "Corbel Media Ltd"), or its first distinctive word alone, as the whole name but for legal or common words, when it has four letters or more and is not a common word ("Google Drive" never names Google)
    ("Corbel", never "Old" of "Old Mutual plc" or "Global" of "Global Payments"). No distinctive word of any party of the figure's contract
    appears in those names or in the name of any folder above it. "private", "scans" or "notes" name no party: relevance cannot be
    established. The folders above it never count as evidence that it is unrelated (a home folder carries a person's name).

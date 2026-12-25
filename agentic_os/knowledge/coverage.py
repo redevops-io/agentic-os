@@ -24,19 +24,20 @@ anything else, including anything that cannot be established, makes it *related*
 1. Separate folder. The part lies in a registered folder that holds none of the documents the figure rests on (every evidence
    document, any role), and the folders do not contain one another. A part that was not read in the same folder as one of the
    figure's documents is always related. A folder whose place on disk is unknown is related.
-2. Known parties. The documents the figure rests on name the contract's parties (Context Runtime's extraction). None named: related.
+2. Known parties. The documents the figure rests on name the contract's parties (Context Runtime's extraction), each with a
+   distinctive word the rule can look for ("HP Inc" or "BP plc" has none). Otherwise: related.
 3. Nothing read there points to this contract. For a folder it cannot read now, its last complete reading is used (none, an incomplete
    one, or one that found no document: related). No document read there names a party to the figure's contract other than the
-   reader's own organisation (the one party to every contract the app has read, when it has read three or more with different
-   parties; otherwise no party is excepted); no instrument there that changes, replaces or moves an agreement (an amendment, restatement or notice, or a title such
-   as novation, assignment, termination or renewal) names any party to it, the reader's own organisation included; and every contract
+   reader's own organisation (the one party to every agreement or restatement the app has read, when it has read three or more
+   between different parties, each party named; otherwise no party is excepted); no instrument there that changes, replaces or moves an agreement (an amendment, restatement or notice, a title such
+   as novation, assignment, termination or renewal, or the same title as a document the figure rests on) names any party to it, the reader's own organisation included; and every contract
    instrument read there names its parties (one that names none could amend by title or date). Only a document that is not a
    contract instrument may name no parties.
 4. Its own name names another contract's party and none of this one's. The names the app can still read (the registered folder's
    name, its folder name and the part's path) name a party to another contract the app has read, taken only from documents that name
    no party to the figure's contract but the reader's own organisation: all the distinctive words of that party's name in order in
-   one name ("Corbel Media" of "Corbel Media Ltd"), or its first distinctive word alone when that word has four letters or more and is
-   not a common one ("Corbel", but never "Old" of "Old Mutual plc" or "Global" of "Global Payments"). No distinctive word of any party
+   one name ("Corbel Media" of "Corbel Media Ltd"), or its first distinctive word alone, as the whole name but for legal or common words, when
+   that word has four letters or more and is not a common one ("Corbel", but never "Old" of "Old Mutual plc" or "Global" of "Global Payments"). No distinctive word of any party
    of the figure's contract appears in those names or in the name of any folder above it. A name such as "private", "scans" or
    "notes" names no party: relevance cannot be established, so related. The folders above it never count as evidence that it is
    unrelated (a home folder carries a person's name).
@@ -55,7 +56,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-RULE = "d6/2"
+RULE = "d6/3"
 
 #: Words of a party's name that say what kind of entity it is, not which one (never distinctive).
 _LEGAL = frozenset("""ltd limited plc inc incorporated llc llp lp corp corporation co company gmbh ag sa sas sarl bv nv pty pte oy ab as
@@ -75,7 +76,8 @@ financial client clients customer customers supplier suppliers project projects 
 paper papers record records data home desktop downloads public temp tmp mail email inbox north south east west central city capital premier
 prime royal standard universal american british european pacific atlantic asian euro digital media service services system systems solution
 solutions technology technologies tech software consulting management investment investments venture ventures industries industrial products
-retail freight logistics energy health care trading holdings partners group""".split())
+retail freight logistics energy health care trading holdings partners group drive drives dropbox cloud icloud onedrive box sync synced
+google office sharepoint teams workspace storage mount volume disk usb external summit apex blue direct express legacy master""".split())
 
 WITHHELD_TAIL = "could contain a later amendment or a superseding agreement of this contract"
 
@@ -116,6 +118,8 @@ class Part:
     source_id: str = ""
 
     def label(self) -> str:
+        if self.kind == "error":
+            return "what the app read"
         if self.kind == "file":
             return f"{self.path} in {self.folder}"
         return self.folder or self.location or "a registered folder"
@@ -124,6 +128,8 @@ class Part:
         """``<part> could not be read`` / ``<file> in <folder> was not read (<why>)``: true of the part, for a sentence of the app."""
         if self.kind == "folder":
             return f"{self.label()} could not be read"
+        if self.kind == "error":
+            return "the app could not check what it read against what it could not read"
         if self.kind == "incomplete":
             return f"{self.label()} was not read completely"
         if self.why == "pages_unread":
@@ -287,8 +293,8 @@ class _Readings:
                 self.unread_of_reg[reg] = bool(fi.unread()) if hasattr(fi, "unread") else True
         # the reader's own organisation: the one party to every contract the app has read, when it has read three or more with different
         # parties; nothing otherwise (with two, the shared party may as well be the counterparty)
-        sets = {frozenset(b for b in (brand(p) for p in parties) if b) for docs in self.by_reg.values() for _p, _k, _t, parties in docs or ()}
-        sets.discard(frozenset())
+        sets = {frozenset(brand(p) for p in parties) for docs in self.by_reg.values() for _p, kind, _t, parties in docs or ()
+                if kind in ("base", "restatement") and len(parties) >= 2 and all(brand(p) for p in parties)}
         common = frozenset.intersection(*sets) if len(sets) >= 3 else frozenset()
         self.own: frozenset = common if len(common) == 1 else frozenset()
 
@@ -303,11 +309,21 @@ class _Readings:
                     out += list(parties)
         return list(dict.fromkeys(out))
 
+    def title_of(self, reg: str, path: str) -> str:
+        for p, _k, title, _parties in self.by_reg.get(reg) or ():
+            if p == path:
+                return title
+        return ""
+
     def parties_of(self, reg: str, path: str) -> Tuple[str, ...]:
         for p, _k, _t, parties in self.by_reg.get(reg) or ():
             if p == path:
                 return parties
         return ()
+
+
+def _title_key(title: str) -> str:
+    return " ".join(_tokens(title))
 
 
 def _norm(p: str) -> str:
@@ -328,11 +344,14 @@ def _names_party(runs: Sequence[Sequence[str]], party: str) -> bool:
     if not words:
         return False
     n = len(words)
-    for r in runs:
-        if any(list(r[i:i + n]) == words for i in range(len(r) - n + 1)):
-            return True
+    if n >= 2:                                                 # a name of two words or more, in full and in order
+        for r in runs:
+            if any(list(r[i:i + n]) == words for i in range(len(r) - n + 1)):
+                return True
     b = words[0]
-    return len(b) >= 4 and b not in _COMMON and any(b in r for r in runs)
+    if len(b) < 4 or b in _COMMON:
+        return False
+    return any(b in r and set(r) - {b} <= (_LEGAL | _COMMON) for r in runs)   # the word as the name, not inside a longer one
 
 
 def relation(fact: Any, part: Part, readings: _Readings, scope: Scope) -> Tuple[bool, str]:
@@ -363,6 +382,9 @@ def relation(fact: Any, part: Part, readings: _Readings, scope: Scope) -> Tuple[
     contract = list(dict.fromkeys(p for r, path in docs for p in readings.parties_of(r, path)))
     if not any(brand(p) for p in contract):
         return True, "the documents this figure rests on do not name the contract's parties"
+    if not all(brand(p) for p in contract):                    # "HP Inc", "BP plc": a name the rule cannot look for
+        return True, "a party to this contract has no name the app can look for in other documents"
+    titles = {_title_key(readings.title_of(r, path)) for r, path in docs} - {""}
     # 3. nothing read there points to this contract
     read = readings.by_reg.get(part_reg) if part_reg else None
     if read is None:
@@ -375,12 +397,13 @@ def relation(fact: Any, part: Part, readings: _Readings, scope: Scope) -> Tuple[
     others = contract_brands - set(readings.own)              # this contract's parties but the reader's own organisation
     for path, kind, title, parties in read:
         named = {brand(p) for p in parties if brand(p)}
-        changing = kind in _CHANGING_KINDS or bool(_CHANGING_TITLE.search(title or ""))
+        changing = kind in _CHANGING_KINDS or bool(_CHANGING_TITLE.search(title or "")) or (_title_key(title) in titles)
         doc = os.path.basename(path)
         if not named and kind not in _CONTRACT_KINDS_EXCLUDED:
             return True, f"a document read there ({doc}) does not name its parties, so it could amend this contract by title or date"
         if changing and named & contract_brands:
-            return True, f"a document read there ({doc}) changes, replaces or moves an agreement and names a party to this contract"
+            return True, (f"a document read there ({doc}) changes, replaces or moves an agreement, or has the title of this contract, and names "
+                          f"a party to this contract")
         if named & others:
             return True, f"a document read there ({doc}) names a party to this contract"
     # 4. its own name names another contract's party and none of this one's
@@ -403,7 +426,7 @@ def judge_or_withhold(facts: Sequence[Any], indexer: Any, scope: Scope) -> Judge
         return judge(facts, parts_of(indexer, scope), indexer, scope)
     except Exception as e:                                     # noqa: BLE001 - what could not be judged is withheld
         logging.getLogger(__name__).warning("coverage: judging what was not read failed (%s): every figure withheld", type(e).__name__)
-        part = Part("incomplete", "your registered folders", "", "", "error", "what was read could not be checked")
+        part = Part("error", "", "", "", "error", "what was read could not be checked")
         j = Judgement(parts=[part])
         for f in facts or ():
             j.withheld[f.slot.ref] = [(part, "what was read could not be checked")]
@@ -480,6 +503,9 @@ def sentences(j: Judgement, labels: Mapping[str, str], searched_names: Sequence[
         out.append(f"Searched in full: {', '.join(dict.fromkeys(searched_names))}.")
     files = _file_entries(j)
     out += unread_sentences(files, quoted=False)
+    if any(p.kind == "error" for p in j.parts):
+        out.append("The app could not check what it read against what it could not read, so every figure is withheld. Ask again; if it "
+                   "happens again, the app's log says why.")
     for ref, hits in j.allowed.items():
         out.append(f"{labels.get(ref, 'A figure')} is shown although {_join([p.phrase() for p, _w in hits])}: "
                    + "; ".join(f"{p.label()}: {w}" for p, w in hits) + ".")
