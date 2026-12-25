@@ -60,6 +60,24 @@ def test_a_route_that_is_hidden_inside_an_included_router_is_still_seen():
     assert ("POST", "/x/hidden") in seen
 
 
+def test_nested_and_websocket_routes_inside_included_routers_are_seen_with_their_full_paths():
+    from fastapi import APIRouter, FastAPI
+    outer = APIRouter()
+    outer.add_api_route("/hidden", lambda: None, methods=["POST"], include_in_schema=False)
+    inner = APIRouter()
+    inner.add_api_route("/deep", lambda: None, methods=["GET"])
+    outer.include_router(inner, prefix="/in")
+    ws = APIRouter()
+    ws.add_api_websocket_route("/sock", lambda w: None)
+    app = FastAPI()
+    app.include_router(outer, prefix="/x")
+    app.include_router(ws, prefix="/w")
+    seen: set = set()
+    inv.walk_routes(app.router.routes, seen)
+    assert {("POST", "/x/hidden"), ("GET", "/x/in/deep"), ("WS", "/w/sock")} <= seen
+    assert not {("POST", "/hidden"), ("GET", "/deep"), ("GET", "/in/deep")} & seen      # never an unprefixed path
+
+
 def test_a_ui_call_is_matched_to_a_route_or_left_visibly_unmatched():
     routes = [("GET", "/api/items/{item}"), ("GET", "/api/v1/cases"), ("GET", "/health")]
     assert inv.match_ui_call("/api/items/", routes) == "/api/items/{item}"
