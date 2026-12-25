@@ -9,9 +9,11 @@
 # and the publish job refuses. To publish: dispatch from main, typing PUBLISH SOURCES TO <tag>. The publish job runs in the `release`
 # environment, only adds assets (an asset of the same name with other bytes refuses the run; nothing on the release is replaced, edited
 # or removed), and checks afterwards that the release holds exactly what it held before plus the staged files.
-name: Backfill Linux bundle sources
+name: Backfill Linux bundle sources (DRY RUN branch, no publish job)
 
 on:
+  push:
+    branches: [lic/backfill-dryrun]
   workflow_dispatch:
     inputs:
       plan:
@@ -27,7 +29,7 @@ permissions:
   contents: read
 
 env:
-  PLAN: ${{ inputs.plan }}
+  PLAN: ${{ inputs.plan || 'packaging/release/backfill/r0prime-v0.1.12-linux-sources.json' }}
   CONFIRM: ${{ inputs.confirm }}
 
 jobs:
@@ -90,48 +92,3 @@ jobs:
           path: publish/*
           if-no-files-found: error
           compression-level: 0
-
-  publish:
-    needs: sources
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    environment: release
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        with:
-          persist-credentials: false
-      - name: Check the branch and the confirmation
-        run: |
-          TAG="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["release_tag"])' "$PLAN")"
-          [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "dispatch from main only (got $GITHUB_REF)"; exit 1; }
-          [ "$CONFIRM" = "PUBLISH SOURCES TO $TAG" ] || { echo "dry run, or the confirmation does not match: type PUBLISH SOURCES TO $TAG"; exit 1; }
-          echo "TAG=$TAG" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
-        with: { name: backfill-publish, path: publish }
-      - name: What to add (an identical asset already there is skipped; one with other bytes refuses the run)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"
-          id="$(python3 -I -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["id"]))' "$RUNNER_TEMP/release.json")"
-          echo "RELEASE_ID=$id" >> "$GITHUB_ENV"
-          gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$id/assets?per_page=100" --jq '.[] | {name, digest}' > "$RUNNER_TEMP/before.jsonl"
-          python3 -I scripts/release/backfill_linux_sources.py upload-plan --plan "$PLAN" --release-json "$RUNNER_TEMP/release.json" --assets "$RUNNER_TEMP/before.jsonl" --staged publish > "$RUNNER_TEMP/todo.txt"
-          wc -l < "$RUNNER_TEMP/todo.txt"
-      - name: Add the files to the release (never replacing an asset; the release's notes and other assets are not touched)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          while IFS= read -r name; do
-            [ -n "$name" ] && gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "publish/$name"
-          done < "$RUNNER_TEMP/todo.txt"
-      - name: The release holds what it held before plus exactly the staged files
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" --jq '.[] | {name, digest}' > "$RUNNER_TEMP/after.jsonl"
-          python3 -I scripts/release/backfill_linux_sources.py published-check --plan "$PLAN" --before "$RUNNER_TEMP/before.jsonl" --after "$RUNNER_TEMP/after.jsonl" --staged publish
