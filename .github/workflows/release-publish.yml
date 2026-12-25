@@ -138,8 +138,10 @@ jobs:
               --pin "${PIN%% *}" --signing-run-id "$RUN_ID" --repo . </dev/null
           done < "$RUNNER_TEMP/sources.tsv"
 
-      - name: Gate 4 (tools) - what opens the installers (the stage step reads each installer's release state, Gate 4 scans inside them)
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools squashfs-tools
+      - name: Gate 4 (tools) - what opens the installers (the stage step reads each installer's release state, the source gate and Gate 4 open every one)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools squashfs-tools
+          sudo apt-get install -y -qq zstd
 
       - name: Download each group's files from its build run, and stage exactly the files the manifest names
         env:
@@ -184,11 +186,6 @@ jobs:
           python3 -I packaging/signing/presign_record.py gate-report-check --report packaging/signing/presign/release-gate-report.json --sig packaging/signing/presign/release-gate-report.json.sig \
             --pubkey packaging/signing/release-signing-key.pub --repo . --commit "$WIN_COMMIT" --record packaging/signing/presign/postsign-record.json \
             --require-gate windows-nsis-script-person --require-gate windows-signing-link --require-gate windows-signed-qualification
-
-      - name: Gate 4 (tools) - what opens the installers (the source gate below and the privacy scan open every one)
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools squashfs-tools
-          sudo apt-get install -y -qq zstd
 
       # validate --files also runs the source gate (scripts/release/source_gate.py, owner ruling 2026-12-25): every staged installer is opened and its
       # Licenses folder must hold SOURCE-OFFER.md naming the group's commit, THIRD_PARTY_NOTICES.txt and an empty NOTICES_MISSING.json; an AppImage or

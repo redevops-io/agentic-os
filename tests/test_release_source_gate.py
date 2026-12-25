@@ -657,14 +657,21 @@ def test_the_hand_staged_dmg_is_staged_by_the_command_that_runs_the_source_gate(
 
 
 def stage_cmd(tmp_path, *args):
-    tool = [sys.executable, "-I", str(ROOT / "scripts" / "release" / "privacy_scan.py"), "stage", "--into", str(tmp_path / "upload")]
+    """privacy_scan.py stage for a prerelease: the release-state gate (packaging/release_state.py) and the source gate both run."""
+    tool = [sys.executable, "-I", str(ROOT / "scripts" / "release" / "privacy_scan.py"), "stage", "--channel", "github-prerelease", "--into", str(tmp_path / "upload")]
     return subprocess.run([*tool, *map(str, args)], capture_output=True, text=True, cwd=tmp_path)
+
+
+def rc_licenses(**kw) -> dict:
+    """A Licenses folder of a release candidate: the source offer and notices, and the About record that names its release state."""
+    from .test_release_state import _raw, _record
+    return dict(licenses(**kw), **{"usr/lib/Agentic Apps R0-prime/Licenses/about.json": _raw(_record("release-candidate"))})
 
 
 def test_privacy_stage_refuses_an_installer_without_a_passing_source_gate(tmp_path):
     src = tmp_path / "src"
     src.mkdir()
-    deb = make_deb(src / "App_amd64.deb", licenses())
+    deb = make_deb(src / "App_amd64.deb", rc_licenses())
     notes = src / "notes.md"
     notes.write_text("release notes\n")
     m = tmp_path / "m.json"
@@ -682,7 +689,7 @@ def test_privacy_stage_refuses_an_installer_without_a_passing_source_gate(tmp_pa
     manifest("0" * 64)
     q = stage_cmd(tmp_path, "--source-manifest", m, "--source-groups", "linux-deb", notes, deb)
     assert q.returncode == 1 and "not an installer of linux-deb with this sha256" in q.stderr and not (tmp_path / "upload").exists()
-    make_deb(deb, licenses(missing=[{"name": "libfoo", "version": "1"}]))
+    make_deb(deb, rc_licenses(missing=[{"name": "libfoo", "version": "1"}]))
     manifest(INV.sha256_file(deb))
     q = stage_cmd(tmp_path, "--source-manifest", m, "--source-groups", "linux-deb", notes, deb)
     assert q.returncode == 1 and "without their licence text: libfoo 1" in q.stderr and not (tmp_path / "upload").exists()
@@ -823,7 +830,7 @@ def test_installers_are_recognised_by_their_bytes(tmp_path):
 def test_privacy_stage_refuses_an_installer_under_another_name(tmp_path):
     src = tmp_path / "src"
     src.mkdir()
-    deb = make_deb(src / "App_amd64.deb", licenses())
+    deb = make_deb(src / "App_amd64.deb", rc_licenses())
     m = tmp_path / "m.json"
     g = {"status": "qualified", "source": {"commit": COMMIT}, "artifacts": [{"file": deb.name, "role": "installer", "sha256": INV.sha256_file(deb)}]}
     m.write_text(json.dumps({"schema": RM.SCHEMA, "release_tag": "r0prime-v0.1.13", "groups": {"linux-deb": g, "macos-dmg": {"artifacts": []}}}))
