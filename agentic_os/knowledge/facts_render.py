@@ -412,8 +412,9 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
     if affected and ctx is not None:
         kept = {ref: v for ref, v in ((presented.public() if presented is not None else {}).get("facts") or {}).items() if ref not in affected}
         everything = not [f for f in ctx.facts if f.slot.ref not in affected]
+        whole = presented.withheld_all if presented is not None and presented.withheld_all else None
         out = Rendered(context={"as_of": ctx.as_of, "snapshot_id": getattr(ctx, "snapshot_id", "")}, envelope=None,
-                       verdicts={"withheld_all": "not_indexed" if everything else None, "facts": {} if everything else kept},
+                       verdicts={"withheld_all": whole or ("not_indexed" if everything else None), "facts": {} if (everything or whole) else kept},
                        facts_withheld_for=list(held))
     else:
         out = Rendered(context=ctx.to_dict() if ctx is not None else None, envelope=envelope,
@@ -557,6 +558,8 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
             reg = ev.scope.subject
             if any(r == reg and q == path and a < y and x < b for r, q, x, y in shown_spans):
                 continue                                         # already quoted
+            if any(x < b and a < y for x, y, slot, _ref in spans.get((reg, path), []) if slot in affected):
+                continue                                         # it would quote the evidence of a figure withheld for what was not read
             text = resolution.texts.get((reg, path))
             if not text or not (0 <= a < b <= len(text)):
                 continue
@@ -598,9 +601,10 @@ def resolve_and_render(indexer: Any, readable: Sequence[Tuple[Any, str, str, str
         res = _read_in_full_only(indexer, readable, question, passages, e)
         if res is None:
             return None, unavailable(e)
-    parts = coverage.parts_of(indexer, scope)
-    if parts and res.context is not None:
-        res = replace(res, judgement=coverage.judge(res.context.facts, parts, indexer, scope))
+    if res.context is not None:
+        judged = coverage.judge_or_withhold(res.context.facts, indexer, scope)
+        if judged.parts:
+            res = replace(res, judgement=judged)
     names = {}
     for _s, pid, sid, name in readable:
         fi = indexer.facts_of(pid, sid) if hasattr(indexer, "facts_of") else None

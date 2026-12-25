@@ -107,9 +107,8 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
         except facts.FactsUnavailable as e:
             raise _refused(409, e.reason, f"The figure cannot be checked now: {e.words}.") from None
         fact = res.context.fact(slot)
-        parts = coverage.parts_of(authority.indexer, scope) if fact is not None else []
-        if parts:                                                 # owner decision D6: a folder it cannot read now may bear on this figure
-            judged = coverage.judge([fact], parts, authority.indexer, scope)
+        if fact is not None:                                      # owner decision D6: what could not be read may bear on this figure
+            judged = coverage.judge_or_withhold([fact], authority.indexer, scope)
             if slot in judged.withheld:
                 raise _refused(409, "not_indexed", f"The figure cannot be checked now: it is {judged.reason(slot)}.")
         presented = getattr(res, "presented", None)

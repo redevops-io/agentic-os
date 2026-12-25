@@ -64,7 +64,7 @@ evidence. A disclaimer alone does not make a potentially outdated figure safe to
 | Something that is demonstrably unrelated to a figure | shows that verified figure, and still names what was not read |
 | Something whose relevance cannot be established | treats it as related: the figure is withheld |
 
-**The relevance rule** (`agentic_os/knowledge/coverage.py`, `RULE` `d6/1`; deterministic, no model is asked). A part that was not read is
+**The relevance rule** (`agentic_os/knowledge/coverage.py`, `RULE` `d6/2`; deterministic, no model is asked). A part that was not read is
 *demonstrably unrelated* to a figure only when all four hold; anything else, including anything that cannot be established, makes it
 related, and the figure is withheld:
 
@@ -72,27 +72,36 @@ related, and the figure is withheld:
    any role), and the two folders do not contain one another. A part that was not read in the same folder as one of the figure's
    documents is always related. A folder whose place on disk is not known is related.
 2. **Known parties.** The documents the figure rests on name the contract's parties (Context Runtime's extraction). None named: related.
-3. **Nothing read there points to this contract.** No document the app read in that folder (for a folder it cannot read now: its last
-   complete reading; none, or an incomplete one: related) names parties that include every party of the figure's contract, whatever its
-   kind, and every contract instrument read there names its parties: one that names none could amend by title or date, so it is related.
-   Only a document that is not a contract instrument may name no parties.
+3. **Nothing read there points to this contract.** For a folder the app cannot read now, its last complete reading is used (none, an
+   incomplete one, or one that found no document: related). No document read there names a party to the figure's contract other than
+   the reader's own organisation (the one party to every contract the app has read, when it has read three or more with different
+   parties; otherwise none is excepted); no instrument there that changes, replaces or moves an agreement (an amendment, restatement or notice, or a title such as
+   novation, assignment, termination or renewal) names any party to it, the reader's own organisation included; and every contract
+   instrument read there names its parties (one that names none could amend by title or date). Only a document that is not a contract
+   instrument may name no parties.
 4. **Its own name names another contract's party and none of this one's.** The names the app can still read (the registered folder's
-   name, its folder name and the part's path) contain the distinctive name (the first word that is not a legal form: "Globex" of "Globex
-   Corporation") of a party to another contract the app has read, and no distinctive word of any party of the figure's contract appears
-   in those names or in the name of any folder above it. "private", "scans" or "notes" name no party: relevance cannot be established.
-   The folders above it never count as evidence that it is unrelated (a home folder carries a person's name).
+   name, its folder name and the part's path) name a party to another contract the app has read, taken only from documents that name no
+   party to the figure's contract but the reader's own organisation: all the distinctive words of that party's name in order in one name
+   ("Corbel Media" of "Corbel Media Ltd"), or its first distinctive word alone when it has four letters or more and is not a common word
+   ("Corbel", never "Old" of "Old Mutual plc" or "Global" of "Global Payments"). No distinctive word of any party of the figure's contract
+   appears in those names or in the name of any folder above it. "private", "scans" or "notes" name no party: relevance cannot be
+   established. The folders above it never count as evidence that it is unrelated (a home folder carries a person's name).
 
 The rule trusts one thing: that a person keeps a counterparty's documents under that counterparty's name, apart from the folder of the
-contract asked about. It never trusts the absence of a name, the size of a folder or how long ago it was readable.
+contract asked about. A folder's last complete reading counts only together with that name (rule 4), and a reading that found nothing
+counts as none; the absence of a name and the size of a folder never count. If the reader's own organisation is in the name of every
+folder (for example a synced company folder), rule 4 never holds and every such figure is withheld.
 
 **What the person is told.** Each withheld figure has its own line: "MONTHLY FEE: withheld as of <date>: not shown because QA-Denied could
 not be read, and what was not read could contain a later amendment or a superseding agreement of this contract." The answer then says
 what was searched in full ("Searched in full: …"), each part that was not read and why ("Not read in <folder>: <part> (<why>)", or "Not
 searched: <folder>, because the app cannot read it now" with the access fix from `agentic_os/folder_access.py`), each figure shown although
-something was not read and why that cannot bear on it, and what to do. A withheld figure appears nowhere in the reply: its record carries
+something was not read and why that cannot bear on it, and what to do. A withheld figure is not stated anywhere the app states figures: its record carries
 the slot, `presentable: false`, `value: null`, `reasons: ["access_incomplete"]` and the `withheld_reason`, and no decision, candidate,
 history, citation or evidence; the reply carries no envelope (`resolution` is null) while any figure is withheld, and the verdict lists
-only the figures shown. `coverage` (in the reply, in `contract_facts`, in `knowledge.search` and in the answer export) lists every part
+only the figures shown. A clause the app would add is skipped when it overlaps the evidence of a withheld figure. A quoted line of a folder
+read in full that repeats a figure outside the evidence its facts are read from is still quoted as written, as for every figure; and on
+the model path the passages offered to the model are the same as before (what it chooses is filtered the same way). `coverage` (in the reply, in `contract_facts`, in `knowledge.search` and in the answer export) lists every part
 not read and, per figure, the parts that withhold it (`related`: why) or that it is shown despite (`unrelated`: why). When no figure is
 shown, `contract_facts_partial` lists the parts (a folder the app cannot read now as `file` "all of it") with what to do. A person cannot
 review or confirm a figure that is withheld this way (`GET /api/knowledge/fact-candidate` answers 409 `not_indexed`).

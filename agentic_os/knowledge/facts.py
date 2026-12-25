@@ -284,6 +284,11 @@ class FactsIndex:
                             tuple(str(p) for p in (getattr(inst, "parties", ()) or ()))))
             return out
 
+    def reading(self) -> Tuple[Optional[List[Tuple[str, str, str, Tuple[str, ...]]]], Tuple[str, ...]]:
+        """(:meth:`instruments`, :meth:`unread`) of the same pass, read under one lock."""
+        with self._lock:
+            return self.instruments(), tuple(self._unread)
+
     def unread(self) -> Tuple[str, ...]:
         """The files of the last pass that were not read (empty: every document was read); a failed pass names itself here."""
         with self._lock:

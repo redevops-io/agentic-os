@@ -98,7 +98,7 @@ def test_a_wholly_unreadable_folder_of_another_counterparty_lets_the_verified_fi
     assert reply["resolution"] is not None and reply["verdict"]["withheld_all"] is None
     assert "MONTHLY FEE: in force as of " in text
     assert ("MONTHLY FEE is shown although Corbel could not be read: Corbel: its name names Corbel Media Ltd, a party to another contract, "
-            "and none of this contract's parties, and no document the app read there is between this contract's parties.") in text
+            "and none of this contract's parties, and no document the app read there names a party to this contract.") in text
     assert "Not searched: Corbel, because the app cannot read it now." in text
     assert "contract_facts_partial" not in reply
     shown = {s["slot"]: s for s in reply["coverage"]["shown_despite"]}
@@ -120,7 +120,7 @@ def test_a_folder_named_for_another_counterparty_whose_last_reading_held_an_amen
     assert fee["value"] is None and "not shown because Corbel could not be read" in reply["text"]
     _withheld_everywhere(reply, "16400", "17100")
     because = {w["slot"]: w["because"][0]["related"] for w in reply["coverage"]["withheld"]}
-    assert because["MONTHLY FEE"].startswith("a document read there (A2_Amendment_No_2.txt) is between this contract's parties")
+    assert because["MONTHLY FEE"].startswith("a document read there (A2_Amendment_No_2.txt) changes, replaces or moves an agreement")
 
 
 def test_a_folder_whose_name_shares_a_word_with_this_contracts_parties_withholds_the_figure(world, monkeypatch):
@@ -266,12 +266,12 @@ DUNMORE = [("B0.txt", "base", "MSA", ("Dunmore Retail plc", "Ivel Freight Ltd"))
 CORBEL_DOCS = [("C0.txt", "base", "MSA", ("Corbel Media Ltd", "Fenwick Tools plc"))]
 
 
-def _judge(tmp_path, monkeypatch, lost_docs, lost_name="Corbel", lost_loc=None, a_loc=None, a_docs=DUNMORE, lost_unread=()):
+def _judge(tmp_path, monkeypatch, lost_docs, lost_name="Corbel", lost_loc=None, a_loc=None, a_docs=DUNMORE, lost_unread=(), more_docs=None):
     from agentic_os.knowledge import facts
     monkeypatch.setattr(facts, "evidence_span", lambda e: (e.span.locator, 0, 1))
     a_loc = a_loc or str(tmp_path / "Documents")
     lost_loc = lost_loc if lost_loc is not None else str(tmp_path / lost_name)
-    idx = _Indexer({"a": _FI("r-a", a_docs), "c": _FI("r-c", lost_docs, lost_unread)})
+    idx = _Indexer({"a": _FI("r-a", list(a_docs) + list(more_docs or [])), "c": _FI("r-c", lost_docs, lost_unread)})
     scope = coverage.Scope(readable=[(None, "main", "a", "Documents")], locations={"a": a_loc}, project="main",
                            lost=[{"source_id": "c", "name": lost_name, "location": lost_loc, "access": {"state": "denied", "reason": "denied"}}])
     parts = coverage.parts_of(idx, scope)
@@ -286,6 +286,13 @@ def test_rule_another_counterpartys_folder_read_in_full_is_unrelated(tmp_path, m
 @pytest.mark.parametrize("case, kw, why", [
     ("no party in its name", {"lost_name": "scans"}, "nothing shows it cannot hold"),
     ("never read", {"lost_docs": None}, "the app has no reading of that folder"),
+    ("a reading that found nothing", {"lost_docs": []}, "found no document in it"),
+    ("a novation that names one of this contract's parties", {"lost_name": "NewCo", "lost_docs": [("N.txt", "other", "Novation Agreement",
+                                                                                                  ("Ivel Freight Ltd", "NewCo Ltd"))]},
+     "names a party to this contract"),
+    ("a generic first word only", {"lost_name": "Old contracts", "lost_docs": [("L.txt", "other", "Letter", ())],
+                                   "more_docs": [("O.txt", "base", "MSA", ("Old Mutual plc", "Fenwick Tools plc"))]},
+     "nothing shows it cannot hold"),
     ("last reading incomplete", {"lost_unread": ("big.pdf",)}, "last reading of that folder was not complete"),
     ("a contract without parties", {"lost_docs": [("X.txt", "amendment", "Amendment", ())]}, "does not name its parties"),
     ("the contract's parties unknown", {"a_docs": [("B0.txt", "base", "MSA", ())]}, "do not name the contract's parties"),
@@ -295,13 +302,40 @@ def test_rule_another_counterpartys_folder_read_in_full_is_unrelated(tmp_path, m
 def test_rule_whatever_cannot_be_established_is_related(tmp_path, monkeypatch, case, kw, why):
     kw = dict(kw)
     lost_docs = kw.pop("lost_docs", CORBEL_DOCS)
+    kw.setdefault("lost_name", None)
+    if kw["lost_name"] is None:
+        kw.pop("lost_name")
     if kw.get("lost_loc") == "INSIDE":
         kw["lost_loc"] = str(tmp_path / "Documents" / "Corbel")
     j = _judge(tmp_path, monkeypatch, lost_docs, **kw)
     hits = j.withheld.get("fam:x#slot:monthly fee")
     assert hits and why in hits[0][1], (case, hits)
-    assert j.reason("fam:x#slot:monthly fee").startswith("not shown because Corbel could not be read" if kw.get("lost_name") is None
-                                                          else f"not shown because {kw['lost_name']} could not be read")
+    assert j.reason("fam:x#slot:monthly fee").startswith(f"not shown because {kw.get('lost_name', 'Corbel')} could not be read")
+
+
+def test_rule_a_successor_agreement_with_the_readers_own_organisation_is_related(tmp_path, monkeypatch):
+    """The reader is Dunmore (a party to both contracts read). A restatement between Dunmore and a successor of Ivel, in a folder named
+    for the successor, names the reader's own organisation only: as an instrument that replaces an agreement, that is enough to relate it."""
+    own_too = [("G.txt", "base", "MSA", ("Dunmore Retail plc", "Globex Corporation")), ("I.txt", "base", "MSA", ("Dunmore Retail plc", "Initech Ltd"))]
+    j = _judge(tmp_path, monkeypatch, [("R.txt", "restatement", "Amended and Restated MSA", ("Dunmore Retail plc", "Hooli Inc"))],
+               lost_name="Hooli", more_docs=own_too)
+    assert "changes, replaces or moves an agreement" in j.withheld["fam:x#slot:monthly fee"][0][1]
+
+
+def test_rule_another_contract_of_the_readers_own_organisation_is_unrelated_and_its_name_counts_in_full_or_by_a_distinctive_first_word(tmp_path, monkeypatch):
+    globex = [("G.txt", "base", "MSA", ("Dunmore Retail plc", "Globex Corporation"))]
+    initech = [("I.txt", "base", "MSA", ("Dunmore Retail plc", "Initech Ltd"))]
+    j = _judge(tmp_path, monkeypatch, globex, lost_name="Globex")                  # two contracts: whose organisation is shared is not known
+    assert j.withheld.get("fam:x#slot:monthly fee")
+    j = _judge(tmp_path, monkeypatch, globex, lost_name="Globex", more_docs=initech)  # three: own organisation Dunmore, excepted in rule 3
+    assert "fam:x#slot:monthly fee" in j.allowed, j.withheld
+    globex = globex + initech
+    j = _judge(tmp_path, monkeypatch, [("M.txt", "base", "MSA", ("Dunmore Retail plc", "Global Payments Inc"))], lost_name="Global",
+               more_docs=globex)
+    assert j.withheld.get("fam:x#slot:monthly fee")                               # "global" alone is a common word
+    j = _judge(tmp_path, monkeypatch, [("M.txt", "base", "MSA", ("Dunmore Retail plc", "Global Payments Inc"))], lost_name="Global Payments",
+               more_docs=globex)
+    assert "fam:x#slot:monthly fee" in j.allowed                                   # the full name counts
 
 
 def test_rule_a_home_folder_named_like_a_counterparty_is_not_evidence(tmp_path, monkeypatch):

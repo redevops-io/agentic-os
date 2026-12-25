@@ -1478,7 +1478,7 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
     searched, why, and what to do (``DesktopSourceAuthority.unreadable_for``). Such a folder never holds up the answer from the others."""
     reply = _documents_reply(context, text, ctx, provider)
     lost, words = _unreadable_folders(context, ctx, provider)
-    if not lost:
+    if not lost and not (reply and any(p.get("kind") == "folder" for p in ((reply.get("coverage") or {}).get("not_read") or []))):
         return reply
     if reply is None:
         if not _ASKS_ABOUT_THEIR_CONTENT.search(text or ""):
@@ -1486,6 +1486,10 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
         return {"text": "\n".join(["I could not look in the documents you registered."] + words), "topic": "Your documents", "citations": [],
                 "unreadable_folders": lost}
     reply = dict(reply, unreadable_folders=lost)
+    # a folder the answer itself could not read, that a later look found readable again: still said, as the figures' lines say it
+    named = {f["name"] for f in lost}
+    words += [f"Not searched: {p['folder']}, because the app could not read it while this answer was prepared. {p.get('message', '')}".rstrip()
+              for p in ((reply.get("coverage") or {}).get("not_read") or []) if p.get("kind") == "folder" and p.get("folder") not in named]
     reply["text"] = str(reply.get("text", "")) + "\n\n" + "\n".join(words)
     return reply
 
@@ -1540,9 +1544,13 @@ def _documents_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
             why += facts.unread_sentences(unread, quoted=False)
             withheld_all["recovery"] = " ".join(why[1 + len(unread):])
         elif judged is not None and judged.parts and reason == "not_indexed":
-            withheld_all["recovery"] = " ".join(p.message for p in judged.parts if p.message) or recovery
+            withheld_all["recovery"] = " ".join(coverage.remedies(judged, folders=True)) or recovery
         elif recovery:
             why.append(recovery)
+        if judged is not None and judged.parts:                 # what was searched in full, and each folder not read at all
+            names = coverage.searched(authority.indexer, readable, held)
+            why += [f"Searched in full: {', '.join(dict.fromkeys(names))}."] if names else []
+            withheld_all["unread"] = list(withheld_all.get("unread") or []) + coverage.unread_folders(judged)
         body = answer.document_text(lead, "\n".join(why), [*facts_block, *notes])
         out = {"text": body, "topic": "Your documents", "grounded": False, "extractive": True, "model_selected": False, "citations": [], "notes": notes,
                "provenance": answer.provenance("evidence"), "app_state": state, "contract_facts": closest.summary(), "resolution": closest.resolution(), "verdict": closest.verdict(),
