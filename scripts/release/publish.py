@@ -2,7 +2,7 @@
 """The publication command: scan the exact bytes, upload those bytes, prove by hash that they are what is public.
 
   publish.py github --repo OWNER/NAME --tag TAG [--create --target REF --title TITLE [--latest]] [--prerelease]
-                    [--notes-file FILE] --receipt NEWFILE [PUBLISHED_NAME=]FILE...
+                    [--notes-file FILE] [--source-manifest M --source-groups G] --receipt NEWFILE [PUBLISHED_NAME=]FILE...
   publish.py r2     --bucket B --prefix KEY/PREFIX/ --endpoint-url URL --public-url URL --receipt NEWFILE [PUBLISHED_NAME=]FILE...
   publish.py watch  --repo OWNER/NAME [--tag TAG] [--full-within-hours N] [--require-denylist] [--json OUT]      (read only)
 
@@ -14,6 +14,8 @@ WHAT IT GUARANTEES, WHEN IT IS THE THING USED
   4. A new GitHub release is created as a DRAFT and made public only after GitHub reports, for every asset, the sha256 and size that were
      scanned, no other asset, and the scanned notes. Then the public downloads are compared once more, without a credential.
   5. A receipt records names, sizes, hashes, the scanner's own hash and what was verified.
+  6. An installer (by name, by its bytes, or by a manifest installer's sha256) is sent only with --source-manifest/--source-groups, as a role installer of
+     those groups under its asset name, after the source gate passed on the snapshot (owner ruling 2026-12-25; privacy_scan.stage_source_problems).
 
 WHAT IT CANNOT DO. It is a gate only for those who run it. Anyone with write access can still use the web page or `gh`/the API directly, and
 anyone holding a storage token can write to the bucket. Only repository and storage settings close those routes. `watch` finds such an
@@ -170,6 +172,18 @@ def verify_public(rel: dict, snap: Snapshot) -> None:
             raise Refused("PUBLISHED BYTES DIFFER: a public download is not what was scanned")
 
 
+def source_gate(snap: Snapshot, a) -> None:
+    """Owner ruling 2026-12-25: an installer (by name, by its bytes, or by a manifest installer's sha256) is published only with --source-manifest and
+    --source-groups, as a role installer of those groups under its asset name, after the source gate passed on the snapshot (privacy_scan.py
+    stage_source_problems, the same check `privacy_scan.py stage` runs). Before anything is sent."""
+    problems = privacy_scan.stage_source_problems(sorted(snap.files.items()), a.source_manifest, a.source_groups)
+    for p in problems:
+        print(f"SOURCE GATE REFUSED: {p}", file=sys.stderr)
+    if problems:
+        raise Refused("the source gate refused the set: nothing was sent")
+    snap.unchanged()
+
+
 def publish_github(a, where: Path) -> int:
     s = scanner(require=True)
     before = release_by_tag(a.repo, a.tag)
@@ -184,6 +198,7 @@ def publish_github(a, where: Path) -> int:
     if clash:
         raise Refused(f"{len(clash)} asset name(s) already exist on the release; nothing is overwritten")
     snap.scan(s)
+    source_gate(snap, a)
     uploads = [str(p) for p in snap.files.values()]
     if a.create:
         args = ["release", "create", a.tag, "--repo", a.repo, "--draft", "--latest=false", "--target", a.target, "--title", a.title]
@@ -218,6 +233,7 @@ def publish_r2(a, where: Path) -> int:
         raise Refused("--prefix must end with /")
     snap = Snapshot(where, a.files, None, None)
     snap.scan(s)
+    source_gate(snap, a)
     s3 = ["--endpoint-url", a.endpoint_url, "--no-cli-pager"]
     for name in snap.hashes:                                                          # every key is checked before the first write
         q = run("aws", "s3api", "head-object", "--bucket", a.bucket, "--key", a.prefix + name, *s3, ok=(0, 254, 255))
@@ -358,6 +374,8 @@ def _command(argv) -> int:
         r2.add_argument(flag, required=True)
     for p in (gh, r2):
         p.add_argument("--receipt", type=Path, required=True)
+        p.add_argument("--source-manifest", type=Path, help="the release manifest: required when an installer is published (the source gate runs on it first)")
+        p.add_argument("--source-groups", help="the manifest's groups of the files published, comma-separated")
         p.add_argument("files", nargs="*")
     w = sub.add_parser("watch")
     w.add_argument("--repo", required=True)

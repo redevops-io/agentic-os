@@ -789,3 +789,71 @@ def test_an_installer_published_under_another_name_is_refused():
 def test_the_header_says_a_half_finished_or_rebuilt_group_cannot_simply_be_rerun():
     head = (ROOT / ".github" / "workflows" / "release-publish.yml").read_text().split("\nname:")[0]
     assert "cannot simply be re-run" in head and "rebuilt snap" in head and "owner's decision" in head
+
+
+# ── third review: installers recognised by their bytes and their sha256; publish.py runs the same gate ─────────────────────────────
+
+PS = _load("privacy_scan_for_gate", ROOT / "scripts" / "release" / "privacy_scan.py")
+
+
+def test_installers_are_recognised_by_their_bytes(tmp_path):
+    import zipfile as zf
+
+    def f(name, data):
+        p = tmp_path / name
+        p.write_bytes(data)
+        return p
+    pe = bytearray(256)
+    pe[:2], pe[60:64], pe[128:132] = b"MZ", (128).to_bytes(4, "little"), b"PE\x00\x00"
+    elf = bytearray(b"\x7fELF\x02\x01\x01\x00AI\x02" + b"\x00" * 100)
+    msix = tmp_path / "m.bin"
+    with zf.ZipFile(msix, "w") as z:
+        z.writestr("AppxManifest.xml", "<x/>")
+    plain_zip = tmp_path / "p.bin"
+    with zf.ZipFile(plain_zip, "w") as z:
+        z.writestr("readme.txt", "x")
+    yes = [make_deb(tmp_path / "a.bin", licenses()), f("b.bin", b"\xed\xab\xee\xdb" + b"\x00" * 90), f("c.bin", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 90),
+           f("d.bin", bytes(pe)), f("e.bin", b"xar!" + b"\x00" * 90), f("g.bin", b"hsqs" + b"\x00" * 90), f("h.bin", bytes(elf)),
+           f("i.bin", b"\x00" * 1000 + b"koly" + b"\x00" * 508), msix]
+    no = [f("n1.txt", b"MZ is a postal code\n" * 10), f("n2.bin", b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 100), plain_zip, f("n3.txt", b"koly")]
+    assert [p.name for p in yes if not PS.installer_by_content(p)] == []
+    assert [p.name for p in no if PS.installer_by_content(p)] == []
+
+
+def test_privacy_stage_refuses_an_installer_under_another_name(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    deb = make_deb(src / "App_amd64.deb", licenses())
+    m = tmp_path / "m.json"
+    g = {"status": "qualified", "source": {"commit": COMMIT}, "artifacts": [{"file": deb.name, "role": "installer", "sha256": INV.sha256_file(deb)}]}
+    m.write_text(json.dumps({"schema": RM.SCHEMA, "release_tag": "r0prime-v0.1.13", "groups": {"linux-deb": g, "macos-dmg": {"artifacts": []}}}))
+    q = stage_cmd(tmp_path, f"App.deb.bin={deb}")
+    assert q.returncode == 1 and "name the release manifest" in q.stderr and not (tmp_path / "upload").exists()
+    q = stage_cmd(tmp_path, "--source-manifest", m, "--source-groups", "linux-deb", f"App.deb.bin={deb}")
+    assert q.returncode == 1 and "App.deb.bin: the manifest's installer App_amd64.deb staged under another name" in q.stderr
+    q = stage_cmd(tmp_path, "--source-manifest", m, "--source-groups", "macos-dmg", f"notes.txt={deb}")   # another group named: still refused
+    assert q.returncode == 1 and "staged under another name" in q.stderr and not (tmp_path / "upload").exists()
+
+
+def test_publish_github_runs_the_source_gate_before_anything_is_sent(tmp_path):
+    from .test_publish_command import World, create
+    w = World(tmp_path)
+    deb = make_deb(w.file("App_amd64.deb", b""), licenses())
+    m = tmp_path / "m.json"
+
+    def manifest(d):
+        g = {"status": "qualified", "source": {"commit": COMMIT}, "artifacts": [{"file": "App_amd64.deb", "role": "installer", "sha256": INV.sha256_file(d)}]}
+        m.write_text(json.dumps({"schema": RM.SCHEMA, "release_tag": "v9.9.9", "groups": {"linux-deb": g}}))
+    manifest(deb)
+    q = create(w, str(deb))
+    assert q.returncode == 1 and "name the release manifest" in q.stderr and "nothing was sent" in q.stderr and w.changes() == []
+    q = create(w, f"App.bin={deb}", extra=("--source-manifest", str(m), "--source-groups", "linux-deb"))
+    assert q.returncode == 1 and "staged under another name" in q.stderr and w.changes() == []
+    bad = make_deb(w.file("App_amd64.deb", b""), licenses(partial=True))
+    manifest(bad)
+    q = create(w, str(bad), extra=("--source-manifest", str(m), "--source-groups", "linux-deb"))
+    assert q.returncode == 1 and "SOURCE-OFFER.md.partial ships" in q.stderr and w.changes() == []
+    manifest(deb)
+    q = create(w, str(deb), extra=("--source-manifest", str(m), "--source-groups", "linux-deb"))
+    assert q.returncode == 0, q.stdout + q.stderr
+    assert [a["name"] for a in w.doc["releases"]["v9.9.9"]["assets"]] == ["App_amd64.deb"]
