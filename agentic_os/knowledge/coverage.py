@@ -243,6 +243,14 @@ class Judgement:
     parts: List[Part] = field(default_factory=list)
     withheld: Dict[str, List[Tuple[Part, str]]] = field(default_factory=dict)
     allowed: Dict[str, List[Tuple[Part, str]]] = field(default_factory=dict)
+    #: per fact ref, the contract it belongs to in the app's words (:func:`contract_words`): two figures of one name from two contracts
+    #: ("MONTHLY FEE" of each) are told apart wherever this answer names them; "" when the documents do not say it in words a screen shows
+    contracts: Dict[str, str] = field(default_factory=dict)
+
+    def named(self, fact_ref: str, label: str) -> str:
+        """``label`` with the figure's contract: "MONTHLY FEE (Master Services Agreement, Dunmore Retail plc and Ivel Freight Ltd)"."""
+        c = self.contracts.get(fact_ref, "")
+        return f"{label} ({c})" if c else label
 
     def reason(self, fact_ref: str) -> str:
         """Why a withheld figure is not shown, in the app's words ("" when it is not withheld here)."""
@@ -257,10 +265,10 @@ class Judgement:
     def public(self, labels: Mapping[str, str]) -> Dict[str, Any]:
         return {"rule": RULE, "complete": not self.parts,
                 "not_read": [p.public() for p in self.parts],
-                "withheld": [{"fact_ref": ref, "slot": labels.get(ref, ""), "words": self.reason(ref),
+                "withheld": [{"fact_ref": ref, "slot": self.named(ref, labels.get(ref, "")) if labels.get(ref) else "", "words": self.reason(ref),
                               "because": [{"kind": p.kind, "folder": p.folder, "part": p.path, "related": w} for p, w in hits]}
                              for ref, hits in self.withheld.items()],
-                "shown_despite": [{"fact_ref": ref, "slot": labels.get(ref, ""),
+                "shown_despite": [{"fact_ref": ref, "slot": self.named(ref, labels.get(ref, "")) if labels.get(ref) else "",
                                    "unrelated": [{"kind": p.kind, "folder": p.folder, "part": p.path, "unrelated": w} for p, w in hits]}
                                   for ref, hits in self.allowed.items()]}
 
@@ -323,6 +331,44 @@ class _Readings:
             if p == path:
                 return parties
         return ()
+
+
+def _shown(text: str) -> bool:
+    """Words a screen shows as they are (runtime-contracts' strict free-text rule, the UI's ``freeTextProblem``): no figure in them."""
+    from .decision_adapter import free_text_problem
+    return bool(text.strip()) and not free_text_problem(text) and len(text) <= 160
+
+
+def contract_words(fact: Any, readings: "_Readings") -> str:
+    """The contract a figure belongs to, in the app's words, from the documents it rests on as Context Runtime read them: the agreement's
+    title and its parties ("Master Services Agreement, Dunmore Retail plc and Ivel Freight Ltd"); the title alone, or "the contract of"
+    its parties, when only one of them can be shown; "" when neither can (a title or a party name with a number in it is never shown,
+    so no figure travels as a name). Only to tell figures of one name apart; never a reason to show or withhold one."""
+    from .facts import evidence_span
+    docs = []
+    for e in getattr(fact, "evidence", ()) or ():
+        sp = evidence_span(e)
+        reg, path = str(e.scope.subject), (sp[0] if sp else "")
+        for p, kind, title, parties in readings.by_reg.get(reg) or ():
+            if p == path:
+                docs.append((kind, title, tuple(parties)))
+    main = [d for d in docs if d[0] in ("base", "restatement")] or docs
+    title = next((t for _k, t, _p in main if _shown(t)), "")
+    parties: List[str] = []
+    for _k, _t, ps in main:
+        for q in ps:
+            if q not in parties and _shown(q):
+                parties.append(q)
+    named = _join_and(parties[:4]) if parties else ""
+    for words in ((f"{title}, {named}" if title and named else ""), title, (f"the contract of {named}" if named else "")):
+        if words and _shown(words):
+            return words
+    return ""
+
+
+def _join_and(items: Sequence[str]) -> str:
+    items = list(items)
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
 
 
 def _title_key(title: str) -> str:
@@ -451,6 +497,7 @@ def judge(facts: Sequence[Any], parts: Sequence[Part], indexer: Any, scope: Scop
     readings = _Readings(indexer, scope)
     for f in facts or ():
         ref = f.slot.ref
+        j.contracts[ref] = contract_words(f, readings)
         rel, unrel = [], []
         for part in parts:
             related, why = relation(f, part, readings, scope)
@@ -517,7 +564,7 @@ def sentences(j: Judgement, labels: Mapping[str, str], searched_names: Sequence[
         out.append("The app could not check what it read against what it could not read, so every figure is withheld. Ask again; if it "
                    "happens again, the app's log says why.")
     for ref, hits in j.allowed.items():
-        out.append(f"{labels.get(ref, 'A figure')} is shown although {_join([p.phrase() for p, _w in hits])}: "
+        out.append(f"{j.named(ref, labels.get(ref) or 'A figure')} is shown although {_join([p.phrase() for p, _w in hits])}: "
                    + "; ".join(f"{p.label()}: {w}" for p, w in hits) + ".")
     out += list(dict.fromkeys(p.message for p in j.parts if p.kind == "file" and p.message))
     return out

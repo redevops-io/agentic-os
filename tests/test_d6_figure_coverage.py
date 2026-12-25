@@ -19,6 +19,8 @@ from agentic_os.knowledge import coverage
 
 needs_non_root = pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads a mode-000 folder")
 Q = "What Monthly Fee applies under the Master Services Agreement?"
+#: the contract of the figures asked about, as the answer names it beside each figure (coverage.contract_words)
+MSA_OF = "MASTER SERVICES AGREEMENT, Dunmore Retail plc and Ivel Freight Ltd"
 
 
 @pytest.fixture
@@ -64,7 +66,7 @@ def test_a_wholly_unreadable_folder_that_may_hold_an_amendment_withholds_the_fig
     assert fee["presentable"] is False and fee["value"] is None and fee["reasons"] == ["access_incomplete"]
     assert fee["withheld_reason"] == ("not shown because QA-Denied could not be read, and what was not read could contain a later amendment "
                                       "or a superseding agreement of this contract")
-    assert "MONTHLY FEE: withheld as of " in text and fee["withheld_reason"] in text
+    assert f"MONTHLY FEE ({MSA_OF}): withheld as of " in text and fee["withheld_reason"] in text
     _withheld_everywhere(reply, "16400", "47200")
     # what was searched, what was not, and what to do (the access fix in this platform's words)
     assert "Searched in full: Documents (this session only)." in text
@@ -79,7 +81,7 @@ def test_a_wholly_unreadable_folder_that_may_hold_an_amendment_withholds_the_fig
     assert reply["verdict"]["withheld_all"] == "not_indexed"
     cov = reply["coverage"]
     assert cov["rule"] == coverage.RULE and cov["complete"] is False and cov["not_read"][0]["folder"] == "QA-Denied"
-    assert {w["slot"] for w in cov["withheld"]} >= {"MONTHLY FEE"} and not cov["shown_despite"]
+    assert {w["slot"] for w in cov["withheld"]} >= {f"MONTHLY FEE ({MSA_OF})"} and not cov["shown_despite"]
     assert cov["withheld"][0]["because"][0]["related"] == "nothing shows it cannot hold a document of this contract"
 
 
@@ -96,13 +98,13 @@ def test_a_wholly_unreadable_folder_of_another_counterparty_lets_the_verified_fi
     fees = [f for f in reply["contract_facts"]["facts"] if f["slot"].casefold() == "monthly fee"]
     assert [f["value"] for f in fees] == ["USD 16400"] and fees[0]["presentable"] is True
     assert reply["resolution"] is not None and reply["verdict"]["withheld_all"] is None
-    assert "MONTHLY FEE: in force as of " in text
-    assert ("MONTHLY FEE is shown although Corbel could not be read: Corbel: its name names Corbel Media Ltd, a party to another contract, "
+    assert f"MONTHLY FEE ({MSA_OF}): in force as of " in text
+    assert (f"MONTHLY FEE ({MSA_OF}) is shown although Corbel could not be read: Corbel: its name names Corbel Media Ltd, a party to another contract, "
             "and none of this contract's parties, and no document the app read there names a party to this contract.") in text
     assert "Not searched: Corbel, because the app cannot read it now." in text
     assert "contract_facts_partial" not in reply
     shown = {s["slot"]: s for s in reply["coverage"]["shown_despite"]}
-    assert shown["MONTHLY FEE"]["unrelated"][0]["folder"] == "Corbel"
+    assert shown[f"MONTHLY FEE ({MSA_OF})"]["unrelated"][0]["folder"] == "Corbel"
 
 
 def test_a_folder_named_for_another_counterparty_whose_last_reading_held_an_amendment_of_this_contract_withholds_the_figure(world, monkeypatch):
@@ -120,7 +122,7 @@ def test_a_folder_named_for_another_counterparty_whose_last_reading_held_an_amen
     assert fee["value"] is None and "not shown because Corbel could not be read" in reply["text"]
     _withheld_everywhere(reply, "16400", "17100")
     because = {w["slot"]: w["because"][0]["related"] for w in reply["coverage"]["withheld"]}
-    assert because["MONTHLY FEE"].startswith("a document read there (A2_Amendment_No_2.txt) changes, replaces or moves an agreement")
+    assert because[f"MONTHLY FEE ({MSA_OF})"].startswith("a document read there (A2_Amendment_No_2.txt) changes, replaces or moves an agreement")
 
 
 def test_a_folder_whose_name_shares_a_word_with_this_contracts_parties_withholds_the_figure(world, monkeypatch):
@@ -134,7 +136,7 @@ def test_a_folder_whose_name_shares_a_word_with_this_contracts_parties_withholds
         reply = fx.ask(world, Q)
     assert fx.facts_of(reply)["monthly fee"]["value"] is None
     because = {w["slot"]: w["because"][0]["related"] for w in reply["coverage"]["withheld"]}
-    assert because["MONTHLY FEE"].startswith("its name, or the name of a folder it is in, shares a word with the name of a party")
+    assert because[f"MONTHLY FEE ({MSA_OF})"].startswith("its name, or the name of a folder it is in, shares a word with the name of a party")
 
 
 # ── partially locked ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -179,7 +181,7 @@ def test_a_locked_subfolder_named_for_another_counterparty_lets_the_verified_fig
     text = reply["text"]
     fees = [f for f in reply["contract_facts"]["facts"] if f["slot"].casefold() == "monthly fee"]
     assert [f["value"] for f in fees] == ["USD 16400"]
-    assert "MONTHLY FEE is shown although Corbel/ in Archive (this session only) was not read" in text
+    assert f"MONTHLY FEE ({MSA_OF}) is shown although Corbel/ in Archive (this session only) was not read" in text
     assert "Not read in Archive (this session only): Corbel/ (it could not be opened)." in text
     assert not any(c.get("source", "").startswith("Archive") for c in reply["citations"])     # KN-5: that folder is still not quoted
 
@@ -427,3 +429,96 @@ def test_a_figure_a_folder_that_cannot_be_read_may_bear_on_cannot_be_reviewed_or
     assert r.status_code == 409, r.text
     detail = r.json()["detail"]
     assert detail["code"] == "not_indexed" and "not shown because QA-Denied could not be read" in json.dumps(detail)
+
+
+# ── a figure withheld beside figures kept: the kept ones keep their checked decisions (D6 follow-up) ──────────────────────────────────
+CORBEL_OF = "MASTER SERVICES AGREEMENT, Corbel Media Ltd and Fenwick Tools plc"
+
+
+def _mixed(world, monkeypatch):
+    """Two contracts with figures of the same names: Dunmore-Ivel (Documents) and Corbel-Fenwick (Fenwick). The folder "Corbel Media"
+    cannot be read: its name shares a word with a party of the Corbel-Fenwick contract (related: those figures are withheld), and names
+    Corbel Media Ltd, a party to another contract, and none of Dunmore-Ivel's (unrelated: those figures are shown)."""
+    from tests.test_folder_access import denying
+    fx = _fixtures()
+    _contracts(world, fx)
+    assert world.register(world.folder("Fenwick", {"B0_Corbel_MSA.txt": fx.CORBEL})).status_code == 200
+    lost = world.folder("Corbel Media", {"B0_Corbel_MSA.txt": fx.CORBEL})
+    assert world.register(lost).status_code == 200
+    with monkeypatch.context() as m:
+        denying(m, lost)
+        return fx, fx.ask(world, Q)
+
+
+def test_a_figure_withheld_beside_kept_ones_leaves_the_kept_ones_their_checked_decisions_and_the_withheld_one_nothing(world, monkeypatch):
+    from runtime_contracts.graph.resolved import SlotRef
+
+    from agentic_os.knowledge import decision_adapter, facts
+    fx, reply = _mixed(world, monkeypatch)
+    cov = reply["coverage"]
+    held = {w["fact_ref"] for w in cov["withheld"]}
+    kept = {s["fact_ref"] for s in cov["shown_despite"]}
+    assert held and kept and not held & kept
+    env, verdict = reply["resolution"], reply["verdict"]
+    # an envelope, with the kept figures only: no fact, decision, verdict, line or passage of a withheld one
+    assert env is not None and verdict["withheld_all"] is None
+    assert {SlotRef.from_dict(f["slot"]).ref for f in env["context"]["facts"]} == kept
+    assert {d["fact_ref"] for d in env["decisions"]} == kept and set(verdict["facts"]) == kept
+    assert not any(a["slot"] in held for a in env["context"]["line_annotations"])
+    ids = {p["id"] for p in env["context"]["passages"]}
+    assert all(a["passage_id"] in ids for a in env["context"]["line_annotations"])
+    assert not any(ref in json.dumps(env) for ref in held)
+    _withheld_everywhere(reply, "9000", "USD 500")
+    # the envelope as sent passes the shared checks on its own, and gives each kept figure the verdict the reply states
+    again = decision_adapter.present(env, facts.approved_verifier())
+    assert again.withheld_all is None and set(again.verdicts) == kept
+    for ref in kept:
+        assert again.verdicts[ref].presentable is verdict["facts"][ref]["presentable"]
+        assert again.verdicts[ref].decision["resolution_version"] == verdict["facts"][ref]["resolution_version"]
+    shown = {f["slot"]: f["value"] for f in reply["contract_facts"]["facts"] if f["presentable"]}
+    assert shown["TERMINATION NOTICE"] == "90 days" and shown["LIABILITY CAP"] == "USD 120400"
+
+
+def test_two_figures_of_one_name_from_two_contracts_are_told_apart_by_their_contract_in_the_coverage_and_the_text(world, monkeypatch):
+    fx, reply = _mixed(world, monkeypatch)
+    text, cov = reply["text"], reply["coverage"]
+    assert {w["slot"] for w in cov["withheld"]} == {f"MONTHLY FEE ({CORBEL_OF})", f"LATE FEE ({CORBEL_OF})"}
+    assert f"MONTHLY FEE ({MSA_OF})" in {s["slot"] for s in cov["shown_despite"]}
+    assert f"MONTHLY FEE ({CORBEL_OF}): withheld as of " in text
+    assert f"MONTHLY FEE ({MSA_OF}) is shown although Corbel Media could not be read" in text
+    assert "\nMONTHLY FEE:" not in text and "\nMONTHLY FEE is shown" not in text      # never the bare name of two figures
+
+
+def test_a_cut_down_response_that_does_not_check_out_as_the_whole_one_did_carries_no_envelope(world, monkeypatch):
+    """Fail closed: when the shared checks over the cut-down response differ from the whole one's for any kept figure, the reply has no
+    envelope, so no screen shows a kept figure's value (the shape before this change)."""
+    from dataclasses import replace
+
+    from agentic_os.knowledge import facts
+    real = facts.present_again
+
+    def differs(res, cut):
+        p = real(res, cut)
+        ref = next(iter(p.verdicts))
+        p.verdicts[ref] = replace(p.verdicts[ref], reasons=("changed",) + tuple(p.verdicts[ref].reasons))
+        return p
+    monkeypatch.setattr(facts, "present_again", differs)
+    _fx, reply = _mixed(world, monkeypatch)
+    assert reply["resolution"] is None and reply["verdict"]["withheld_all"] is None and reply["coverage"]["withheld"]
+    assert not {w["fact_ref"] for w in reply["coverage"]["withheld"]} & set(reply["verdict"]["facts"])
+
+
+def test_a_contract_is_named_only_in_words_a_screen_shows(tmp_path, monkeypatch):
+    from agentic_os.knowledge import facts
+    monkeypatch.setattr(facts, "evidence_span", lambda e: (e.span.locator, 0, 1))
+    scope = coverage.Scope(readable=[(None, "main", "a", "Documents")], project="main")
+
+    def words(docs):
+        return coverage.contract_words(_fact(), coverage._Readings(_Indexer({"a": _FI("r-a", docs)}), scope))
+    assert words(DUNMORE) == "MSA, Dunmore Retail plc and Ivel Freight Ltd"
+    assert words([("B0.txt", "base", "Agreement No. 2", ("Dunmore Retail plc", "Ivel Freight Ltd"))]) == \
+        "the contract of Dunmore Retail plc and Ivel Freight Ltd"                  # a title with a number in it is never shown
+    assert words([("B0.txt", "base", "MSA", ("Fund 7 LP",))]) == "MSA"
+    assert words([("B0.txt", "base", "", ())]) == ""
+    j = coverage.Judgement(contracts={"r": ""})
+    assert j.named("r", "MONTHLY FEE") == "MONTHLY FEE"

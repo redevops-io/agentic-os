@@ -102,6 +102,21 @@ def envelope_of(result: Any) -> Dict[str, Any]:
     return {"schema": ENVELOPE_SCHEMA, "contract_version": None, "context": ctx, "decisions": []}
 
 
+def slot_ref_of(fact_wire: Any) -> str:
+    """The fact ref of a fact as the response carries it (runtime-contracts ``SlotRef``); raises when it cannot be read."""
+    from runtime_contracts.graph.resolved import SlotRef
+    return SlotRef.from_dict(fact_wire["slot"]).ref
+
+
+def free_text_problem(text: Any) -> str:
+    """runtime-contracts' strict free-text rule (what a screen shows as it is states no figure): why not, or "". Without it, nothing is."""
+    try:
+        from runtime_contracts.graph.resolved import free_text_problem as rule
+    except ImportError:
+        return "the shared free-text rule is not available"
+    return rule(text)
+
+
 def present(envelope: Any, verifier_version: Optional[str] = None, confirmation_verifier: Any = None) -> Presented:
     """The shared consumer verdicts of one response: runtime-contracts ``validate_resolved.present``, and a current figure only from
     ``decision.presentable_value``. Any error withholds the whole response; nothing is rendered past it."""

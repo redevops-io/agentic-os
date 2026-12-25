@@ -612,7 +612,7 @@ def test_a_folder_read_in_full_is_quoted_while_a_folder_with_an_unread_file_is_w
     recs = (fee.get("contract_facts") or {}).get("facts") or []
     assert recs and all(f["presentable"] is False and f["value"] is None and f["reasons"] == ["access_incomplete"] for f in recs)
     assert fee.get("resolution") is None
-    assert ("MONTHLY FEE: withheld as of " in fee["text"] and "not shown because Z9_Scan.txt in scans (this session only) was not read "
+    assert ("MONTHLY FEE (MASTER SERVICES AGREEMENT, Dunmore Retail plc and Ivel Freight Ltd): withheld as of " in fee["text"] and "not shown because Z9_Scan.txt in scans (this session only) was not read "
             "(it is scanned (no text layer)), and what was not read could contain a later amendment or a superseding agreement" in fee["text"])
     assert (fee.get("verdict") or {}).get("withheld_all") == "not_indexed"
     assert not any(c.get("source", "").startswith("scans") for c in fee.get("citations") or [])
