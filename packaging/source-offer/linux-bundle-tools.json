@@ -2,7 +2,9 @@
   "_comment": "What packaging/sbom/linux_bundle_inventory.py needs to know besides the package database: the parts of an AppImage or a snap that are not Ubuntu package files and not the application's own .deb payload. Facts only; no legal wording. 'tools' are files the bundling tool adds, with their licence, source and the licence text that ships for them ('notice', a path inside the artifact; packaging/sbom/finalize_appimage.py copies texts/<file> there). 'generated' are caches built at bundle time from packaged files. 'not_shipped' lists packages the gate refuses in an artifact kind. The AppImage runtime is matched by the type2-runtime commit it names in its own bytes; its 'sources' are mirrored next to the AppImage (packaging/sbom/ubuntu_sources.py).",
   "distribution": {"id": "ubuntu", "codename": "noble", "archive": {"amd64": "http://archive.ubuntu.com/ubuntu", "arm64": "http://ports.ubuntu.com/ubuntu-ports"}},
   "texts_dir": "packaging/notices/texts/linux-bundle-tools",
-  "not_shipped": [],
+  "not_shipped": [
+    {"package": "libjbig0", "kinds": ["appimage"], "why": "GPL-2.0-or-later; owner ruling 2026-12-25: not bundled in the AppImage. Only libtiff needs it, and only the gdk-pixbuf TIFF loader needs libtiff; finalize_appimage.py removes that chain ('remove')"}
+  ],
   "kinds": {
     "appimage": {
       "first_party_copies": ["*.png"],
@@ -13,6 +15,11 @@
         "usr/share/glib-2.0/schemas/gschemas.compiled"
       ],
       "ignore": [],
+      "remove": {
+        "why": "the gdk-pixbuf TIFF loader is the only user of libtiff, and libtiff the only user of libjbig (GPL-2.0-or-later), libLerc and libdeflate; nothing in the application opens TIFF images through GTK (WebKitGTK decodes web images itself and has no TIFF decoder; the application's documents are read by the sidecar)",
+        "loaders": ["libpixbufloader-tiff.so"],
+        "then_unused": ["libtiff.so.6", "libjbig.so.0", "libLerc.so.4", "libdeflate.so.0"]
+      },
       "notice_dir": "usr/share/doc/appimage-tools",
       "tools": [
         {"id": "appimagekit-apprun", "name": "AppImageKit AppRun (the AppImage entry binary)", "licence": "MIT", "files": ["AppRun.wrapped"],
