@@ -4,8 +4,11 @@ The snap's permission set is a security decision: a change to it is an owner dec
 these tests pin it and fail on any widening until the test and the document are changed together on purpose."""
 from __future__ import annotations
 
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,3 +67,63 @@ def test_the_snap_builds_both_architectures_and_is_named_for_the_owners_register
     # installed command is plain `railsapps`, not `railsapps.<something>`
     assert SNAP["name"] == "railsapps"
     assert set(SNAP["apps"]) == {"railsapps"}
+
+
+def test_the_bundled_docker_client_speaks_an_api_current_ubuntu_daemons_accept():
+    """Ubuntu's docker.io 29.x daemon refuses clients below API 1.44 (Docker 25.0). The first pins (docker.io 24.0.7 =
+    API 1.43, docker-compose-v2 2.24.6, from the never-changing release pocket) made the bundled `docker` command (the
+    `docker login` the Apps screen tells the user to run) fail against it. An exact pin from noble-updates stops building
+    at Ubuntu's next update, so the packages are unpinned and the build refuses anything below the floors (and records
+    what it staged)."""
+    staged = SNAP["parts"]["app"]["stage-packages"]
+    assert "docker.io" in staged and "docker-compose-v2" in staged, "unpinned: the newest noble-updates build"
+    assert not [p for p in staged if str(p).startswith(("docker.io=", "docker-compose-v2="))]
+    recorder = (ROOT / "snap" / "local" / "record-staged-packages.sh").read_text(encoding="utf-8")
+    assert 'at_least docker.io 25 0 ' in recorder, "the build refuses a Docker client below API 1.44"
+    assert 'at_least docker-compose-v2 2 40 ' in recorder, "the Apps screen runs the compose plugin itself: it has a floor too"
+
+
+def test_the_staged_packages_are_recorded_in_the_snap_and_the_docker_notice_is_kept():
+    build = SNAP["parts"]["app"]["override-build"]
+    recorder = (ROOT / "snap" / "local" / "record-staged-packages.sh").read_text(encoding="utf-8")
+    assert 'snap/local/record-staged-packages.sh" "$CRAFT_PART_SRC/../stage_packages" "$CRAFT_PART_INSTALL"' in build
+    assert "usr/share/doc/railsapps" in recorder and "staged-packages.tsv" in recorder and "dpkg-deb -f" in recorder
+    # Apache-2.0 section 4: the copyright and NOTICE files of docker.io travel with the binaries, and the licence text
+    # their copyright file points to is copied into the snap
+    assert not any(p.startswith("-usr/share/doc/") for p in SNAP["parts"]["app"]["prime"])
+    assert "/usr/share/common-licenses/Apache-2.0" in recorder
+    for forbidden in ("sudo", "chmod 777", "setcap", "pkexec", "curl", "wget"):
+        assert forbidden not in recorder, forbidden
+
+
+def _fake_deb(where: Path, package: str, version: str, source: str = "") -> None:
+    root = where / f"{package}-{version}"
+    (root / "DEBIAN").mkdir(parents=True)
+    fields = [f"Package: {package}", f"Version: {version}", "Architecture: all", "Maintainer: test <test@invalid>",
+              "Description: test"] + ([f"Source: {source}"] if source else [])
+    (root / "DEBIAN" / "control").write_text("\n".join(fields) + "\n", encoding="utf-8")
+    subprocess.run(["dpkg-deb", "-b", "--root-owner-group", str(root), str(where / f"{package}.deb")],
+                   check=True, capture_output=True)
+
+
+@pytest.mark.skipif(not shutil.which("dpkg-deb") or not Path("/usr/share/common-licenses/Apache-2.0").exists(),
+                    reason="needs dpkg-deb and base-files (Debian/Ubuntu)")
+@pytest.mark.parametrize("docker, compose, ok", [
+    ("29.1.3-0ubuntu3~24.04.2", "2.40.3+ds1-0ubuntu1~24.04.1", True),
+    ("24.0.7-0ubuntu4", "2.40.3+ds1-0ubuntu1~24.04.1", False),
+    ("29.1.3-0ubuntu3~24.04.2", "2.24.6+ds1-0ubuntu2", False),
+])
+def test_the_recorder_writes_the_table_and_enforces_the_floors(tmp_path, docker, compose, ok):
+    debs, install = tmp_path / "debs", tmp_path / "install"
+    debs.mkdir()
+    _fake_deb(debs, "docker.io", docker, "docker.io-app")
+    _fake_deb(debs, "docker-compose-v2", compose)
+    _fake_deb(debs, "libfoo1", "1.2-3build1", "foo (1.2-3)")
+    run = subprocess.run(["sh", str(ROOT / "snap" / "local" / "record-staged-packages.sh"), str(debs), str(install)],
+                         capture_output=True, text=True)
+    assert (run.returncode == 0) is ok, run.stderr
+    rows = (install / "usr/share/doc/railsapps/staged-packages.tsv").read_text(encoding="utf-8").splitlines()
+    assert rows[0] == "package\tversion\tarchitecture\tsource\tsource_version"
+    assert f"docker.io\t{docker}\tall\tdocker.io-app\t{docker}" in rows
+    assert "libfoo1\t1.2-3build1\tall\tfoo\t1.2-3" in rows
+    assert f"docker-compose-v2\t{compose}\tall\tdocker-compose-v2\t{compose}" in rows

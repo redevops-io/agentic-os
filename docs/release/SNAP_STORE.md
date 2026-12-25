@@ -275,7 +275,8 @@ scope): add the `docker` plug and let the launcher's new "Apps" screen drive `do
 * `docker` grants socket access only (confirmed again: strict confinement cannot exec a host binary at all) — a Docker
   CLI and the `docker compose` plugin are bundled INTO the snap as exact-pinned `stage-packages`
   (`docker.io=24.0.7-0ubuntu4`, `docker-compose-v2=2.24.6+ds1-0ubuntu2`, chosen and verified by downloading the real
-  `.deb`s from the noble archive and listing their contents — not guessed). `dockerd` itself is dropped via `prime`
+  `.deb`s from the noble archive and listing their contents — not guessed; superseded 2026-12-25, see the last update
+  below: its `docker` command was too old for Ubuntu 24.04's current docker.io daemon). `dockerd` itself is dropped via `prime`
   (this snap never runs its own daemon; it only ever talks to the HOST's via the `docker` interface's socket).
 * **Real bug found and fixed**: `docker compose ...` is not discovered as a subcommand inside the snap's confinement
   at all — reproduced exactly (`unknown shorthand flag: 'f' in -f`, because `compose` itself was never recognised).
@@ -347,3 +348,35 @@ the `docker` group. First the released 0.1.10 from the Store, then a snap built 
 * **Not the real thing in this run:** the private images came from a throwaway registry with its own password, not
   from GHCR (using the owner's GitHub credential in the test VM was not authorised), and the console image was a
   placeholder (no arm64 console image was at hand). Pulling from GHCR goes through the same client-side login.
+
+**Update 2026-12-25: the bundled Docker client and current Ubuntu daemons.** Ubuntu's docker.io daemon is now 29.1.3 in
+noble-updates and jammy-updates (Launchpad, 2026-12-25), and it refuses clients below Docker API 1.44 (Docker 25.0). The snap bundled docker.io
+24.0.7 (API 1.43) and docker-compose-v2 2.24.6 from the noble release pocket. Checked in an Ubuntu 24.04 arm64 VM, with
+the published 0.1.12 snap and then a snap built from the fix with `snapcraft pack --destructive-mode`, both installed
+with `--dangerous`, `snap connect railsapps:docker` to the system slot, and the user in the `docker` group:
+
+* **Published 0.1.12 against docker.io 29.1.3:** the bundled `docker` command fails ("client version 1.43 is too old.
+  Minimum supported API version is 1.44") for everything that talks to the daemon, including `docker login` from the
+  snap's shell, the sign-in path for private images documented on 2026-12-11. `docker logout` only edits the local login
+  file and worked.
+  The Apps screen itself listed the apps and started Security & Compliance, because it runs the compose plugin binary,
+  and compose 2.24.6 negotiated an accepted API version.
+* **Fix:** `docker.io` and `docker-compose-v2` are staged unpinned, from noble-updates. They were docker.io
+  29.1.3-0ubuntu3~24.04.2 and docker-compose-v2 2.40.3+ds1-0ubuntu1~24.04.1 in this build. An exact pin from an updates
+  pocket stops building at Ubuntu's next update, because the pocket keeps only its newest version.
+  `snap/local/record-staged-packages.sh` refuses a build below docker.io 25.0 and compose 2.40. It also writes every
+  staged package, with its exact version and source package, to `usr/share/doc/railsapps/staged-packages.tsv` in the
+  snap, and copies the Apache-2.0 text there. docker.io's `copyright` and `NOTICE` are no longer pruned.
+* **Fixed snap against docker.io 29.1.3:** `docker version` reports client and server at API 1.52. The Apps screen read
+  the running state, stopped the unticked app and started it again.
+* **Fixed snap against docker.io 24.0.7** (downgraded in the same VM): the Apps screen listed the apps and started
+  Security & Compliance. The bundled `docker` command 29.x does not negotiate below API 1.44, so `docker version` and
+  `docker login` from the snap's shell fail there with Docker's own message ("client version 1.52 is too new. Maximum
+  supported API version is 1.43"). That affects only daemons older than Docker 25 (2024-01); the Apps screen does not
+  use that command.
+* **SNAP-m3:** when Docker refuses, the Apps screen now puts the remedy first in plain words, with Docker's own text
+  after it. Seen in the VM: with the daemon stopped, it says to start Docker; without membership of the `docker` group,
+  it says to connect the docker permission and join the group. When the docker interface is not connected at all, the
+  screen keeps its existing explanation and offers no Apply.
+
+Evidence (screenshots and logs) is kept with the release qualification records, not in this repository.
