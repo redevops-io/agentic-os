@@ -510,6 +510,8 @@ def classify(entries: list[dict], kind: str, arch: str, fp: tuple, idx: Index, t
         p = e["path"]
         if _glob_any(p, ignore):
             rec["origin"] = "empty-or-ignored"
+        elif p in fp_path and fp_path[p]["sha256"] is None:            # an index of the application's install paths only (ubuntu_archive.py)
+            rec["origin"], rec["match"] = "first-party", "path"
         elif (p in fp_path and (fp_path[p]["sha256"] == e["sha256"] or (e.get("build_id") and fp_path[p].get("build_id") == e["build_id"]))) \
                 or (e.get("build_id") and e["build_id"] in fp_bid and p.rsplit("/", 1)[-1] == fp_bid[e["build_id"]].rsplit("/", 1)[-1]):
             rec["origin"], rec["match"] = "first-party", ("sha256" if fp_path.get(p, {}).get("sha256") == e["sha256"] else "build-id")

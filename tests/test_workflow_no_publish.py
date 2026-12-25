@@ -136,6 +136,7 @@ OIDC_SIGNING_WORKFLOWS = {
 # publishes only already-signed, already-gate-checked artifacts. This is still "no workflow may publish by
 # accident": every OTHER file in the tree is still held to the full, zero-exception check below.
 PUBLISH_ALLOWED_WORKFLOWS = {
+    "backfill-linux-sources.yml": "adds the exact Ubuntu sources (and inventories) of the Linux bundles an EXISTING release already distributes to that release, from main only, in the release environment; add-only, never installers (tests/test_backfill_linux_sources.py pins its guards)",
     "oci-edge-sentinel.yml": "signed GHCR publish of the Edge Sentinel standalone image",
     "oci-maintenance-release.yml": "signed GHCR publish of a patch of already published runtime and Projects images, dispatched from main only and approved in the maintenance-release environment; never installers",
     "oci-redevops-ts.yml": "signed GHCR publish of the single-pull bundle, from main only; container images and a compose artifact, never installers",
@@ -173,13 +174,16 @@ def test_the_tree_has_workflows_and_none_can_publish():
 
 
 def test_only_the_signed_desktop_publisher_creates_a_github_release():
-    """Whatever else may publish an image or a store listing, installers reach a release through one workflow."""
+    """Whatever else may publish an image or a store listing, installers reach a release through one workflow. The one other file that
+    writes to a release, the sources backfill, only uploads source files to a release that exists (never creates, edits or deletes)."""
     makers = []
     for p in workflows():
         code = "\n".join(l for l in p.read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("#"))
         if re.search(r"gh\s+release\s+(create|upload)", code) or any(a in code for a in PUBLISH_ACTIONS[:5]):
             makers.append(p.name)
-    assert makers == ["release-publish.yml"]
+    assert sorted(makers) == ["backfill-linux-sources.yml", "release-publish.yml"]
+    backfill = "\n".join(l for l in (ROOT / ".github/workflows/backfill-linux-sources.yml").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("#"))
+    assert not re.search(r"gh\s+release\s+(create|edit|delete)|--clobber|action-gh-release", backfill)
 
 
 def test_the_bundle_publisher_runs_from_main_only_signs_by_digest_and_overwrites_nothing():
