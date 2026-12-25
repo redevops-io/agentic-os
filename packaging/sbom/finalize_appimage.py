@@ -33,6 +33,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import linux_bundle_inventory as inv_mod  # noqa: E402
+from bundle_prune import remove_unneeded  # noqa: E402,F401  (the same step takes the TIFF loader chain out of the snap)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -44,69 +45,6 @@ def _copy_text(src: Path, dest: Path) -> bool:
     shutil.copyfile(src, dest)
     os.chmod(dest, 0o644)
     return True
-
-
-def _drop_loader_from_cache(cache: Path, loader: str) -> bool:
-    """Remove the block of `loader` from a gdk-pixbuf loaders.cache (blocks are separated by blank lines; the first line names the module)."""
-    text = cache.read_text(encoding="utf-8")
-    blocks = text.split("\n\n")
-
-    def module(block: str) -> str:
-        first = next((ln for ln in block.strip().splitlines() if ln.strip() and not ln.lstrip().startswith("#")), "")
-        return first.strip().strip('"').rsplit("/", 1)[-1]
-    kept = [b for b in blocks if module(b) != loader]
-    if len(kept) == len(blocks):
-        return False
-    cache.write_text("\n\n".join(kept), encoding="utf-8")
-    return True
-
-
-def remove_unneeded(appdir: Path, tools: dict) -> list[str]:
-    """The 'remove' entry of linux-bundle-tools.json: delete the named gdk-pixbuf loaders (and their entries in loaders.cache), then each library of
-    'then_unused' that no remaining ELF file of the AppImage needs (DT_NEEDED), until nothing more can go. A library still needed stays: the
-    inventory check then refuses it if the package is listed as not shipped. Returns the removed paths."""
-    spec = (tools["kinds"]["appimage"].get("remove") or {})
-    removed = []
-
-    def delete(name: str):
-        gone = set()
-        for p in sorted(appdir.rglob(name)):
-            if p.is_symlink() or p.is_file():
-                removed.append(p.relative_to(appdir).as_posix())
-                gone.add(os.path.normpath(p))
-                p.unlink()
-        for p in sorted(appdir.rglob("*")):                             # only links that pointed at what was just removed
-            if p.is_symlink():
-                target = os.readlink(p)
-                dest = os.path.normpath(os.path.join(p.parent, target)) if not os.path.isabs(target) else os.path.normpath(appdir / target.lstrip("/"))
-                if dest in gone:
-                    removed.append(p.relative_to(appdir).as_posix())
-                    p.unlink()
-
-    for loader in spec.get("loaders", []):
-        delete(loader)
-        for cache in sorted(appdir.rglob("loaders.cache")):
-            if _drop_loader_from_cache(cache, loader):
-                removed.append(f"{cache.relative_to(appdir).as_posix()} (entry {loader})")
-    pending = list(spec.get("then_unused", []))
-    while True:
-        needed = set()
-        for p in appdir.rglob("*"):
-            if p.is_file() and not p.is_symlink():
-                with open(p, "rb") as f:
-                    if f.read(4) != b"\x7fELF":
-                        continue
-                info = inv_mod.elf_info(p.read_bytes())
-                if not info:                                        # fail closed: what it needs is unknown, so nothing is removed
-                    raise inv_mod.Refused(f"{p.relative_to(appdir).as_posix()}: an ELF file whose dependencies cannot be read")
-                needed |= set(info["needed"])
-        gone = [s for s in pending if s not in needed]
-        if not gone:
-            break
-        for s in gone:
-            delete(s)
-            pending.remove(s)
-    return removed
 
 
 def add_tool_texts(appdir: Path, tools: dict) -> int:

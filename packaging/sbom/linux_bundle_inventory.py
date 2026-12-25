@@ -22,7 +22,7 @@ unpacked and every regular file and symbolic link in it is attributed, so the in
                pack time (four-line shims that source the gnome content snap's own scripts at run time) and are listed as generated
   unresolved   anything else. `check` refuses an inventory with an unresolved file, a package without its exact version and source version,
                a package or tool without a licence notice in the artifact, or a package that packaging/source-offer/linux-bundle-tools.json
-               lists as not to be shipped.
+               lists as not to be shipped (shipping files, or named in a snap's staged-packages record).
 
 Exit codes: 0 written / passed; 1 the inventory has problems (it is still written, so the problems can be read); 2 usage or unreadable input.
 """
@@ -699,6 +699,10 @@ def problems(inv: dict, tools: dict | None = None, artifact_sha256: str | None =
             out.append(f"{label}: no licence notice (usr/share/doc/{p.get('package')}/copyright) in the artifact")
         if p.get("package") in denied:
             out.append(f"{label}: must not be shipped in the {a.get('kind')} ({denied[p['package']]})")
+    for r in (inv.get("staged_record") or {}).get("rows") or []:       # the snap's own record must not claim it either
+        if r.get("package") in denied:
+            out.append(f"{r['package']} {r.get('version')}: listed in the snap's staged-packages record, must not be shipped in the "
+                       f"{a.get('kind')} ({denied[r['package']]})")
     for t in inv.get("tools") or []:
         if not t.get("notice"):
             out.append(f"{t.get('name')}: no licence notice in the artifact")

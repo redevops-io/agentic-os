@@ -3,7 +3,7 @@
   "distribution": {"id": "ubuntu", "codename": "noble", "archive": {"amd64": "http://archive.ubuntu.com/ubuntu", "arm64": "http://ports.ubuntu.com/ubuntu-ports"}},
   "texts_dir": "packaging/notices/texts/linux-bundle-tools",
   "not_shipped": [
-    {"package": "libjbig0", "kinds": ["appimage"], "why": "GPL-2.0-or-later; owner ruling 2026-12-25: not bundled in the AppImage. Only libtiff needs it, and only the gdk-pixbuf TIFF loader needs libtiff; finalize_appimage.py removes that chain ('remove')"}
+    {"package": "libjbig0", "kinds": ["appimage", "snap"], "why": "GPL-2.0-or-later; owner ruling 2026-12-25: not bundled in the AppImage or the snap. Only libtiff needs it, and only the gdk-pixbuf TIFF loader needs libtiff; bundle_prune.py removes that chain ('remove': finalize_appimage.py for the AppImage, snapcraft.yaml's override-build for the snap)"}
   ],
   "kinds": {
     "appimage": {
@@ -66,6 +66,11 @@
       "ignore": [],
       "notice_dir": "usr/share/doc/railsapps",
       "staged_record": "usr/share/doc/railsapps/staged-packages.tsv",
+      "remove": {
+        "why": "libwebkit2gtk-4.1-0 stages libgdk-pixbuf-2.0-0, whose TIFF loader is the only user of libtiff, and libtiff the only user of libjbig (GPL-2.0-or-later), libLerc and libdeflate. The staged loaders are never loaded: the gnome extension's launcher points GDK_PIXBUF_MODULE_FILE at a cache it builds from the gnome content snap's own loader directory. A package left with no file is removed whole and left out of the staged-packages record",
+        "loaders": ["libpixbufloader-tiff.so"],
+        "then_unused": ["libtiff.so.6", "libjbig.so.0", "libLerc.so.4", "libdeflate.so.0"]
+      },
       "tools": []
     }
   }
