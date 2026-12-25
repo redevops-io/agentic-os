@@ -154,6 +154,11 @@ class World:
         for a in arts:
             a["qualification"] = [p, r, self.audit_ref(a["sha256"], commit)]
         arts.append({"file": f"sbom-{name}.cdx.json", "role": "sbom", "sha256": "4" * 64, "size": 10, "build_artifact": ci})
+        if name in ("linux-appimage", "snap"):                    # what they bundle: per installer its inventory, one source index, the sources
+            for v in variants:
+                arts.append({"file": f"{name}-inventory-{v.split()[0]}.json", "role": "source-inventory", "sha256": h("inv" + v), "size": 10, "build_artifact": ci})
+            arts.append({"file": f"{name}-sources-index.json", "role": "source-index", "sha256": "5" * 64, "size": 10, "build_artifact": ci})
+            arts.append({"file": "foo_1.2-3.dsc", "role": "source", "sha256": "6" * 64, "size": 10, "build_artifact": ci})
         return {"status": "qualified", "channel": "github-release", "source": {"commit": commit, "tree": tree},
                 "build": [{"workflow": workflow, "run_id": run, "artifacts": [ci]}],
                 "records": {"postsign": {k: p[k] for k in ("path", "sha256")}, "release_gate_report": {k: r[k] for k in ("path", "sha256")}}, "artifacts": arts}
@@ -220,7 +225,9 @@ def guard_step():
     ("windows", "", False),                             # the windows group names its signing run
     ("linux-deb", "12345", False),                      # and only the windows group takes one
     ("macos-dmg", "", False),                           # the notarized dmg is staged by hand
-    ("snap", "", False),
+    ("snap", "", True),                                 # its inventories and sources only; the .snap goes to the Snap Store
+    ("snap", "12345", False),
+    ("linux-appimage,snap", "", True),
     ("linux-deb;rm -rf", "", False),
     ("linux-deb,linux-deb", "", False),                 # each group once
     ("windows,linux-deb,windows", "12345", False),

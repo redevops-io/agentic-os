@@ -236,12 +236,18 @@ def test_build_record_refuses_a_release_state_without_the_distribution_gate(tmp_
 
 
 # ------------------------------------------------------------------------------------------------------ publication check
-def _deb(path: Path, about: bytes | None) -> Path:
+def _deb(path: Path, about: bytes | None, licences: str | None = None) -> Path:
+    """licences: a source commit; the Licenses folder then also holds a complete source offer of it and its notices (what the source gate
+    of scripts/release/source_gate.py requires of every installer staged for publication)."""
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode="w:gz") as t:
         files = {"./usr/bin/agentic-r0prime": b"\x7fELF"}
         if about is not None:
             files["./usr/lib/Agentic Apps R0-prime/Licenses/about.json"] = about
+        if licences is not None:
+            lic = "./usr/lib/Agentic Apps R0-prime/Licenses/"
+            files.update({lic + "THIRD_PARTY_NOTICES.txt": b"notices\n", lic + "SOURCE-OFFER.md": f"source commit `{licences}`\n".encode(),
+                          lic + "NOTICES_MISSING.json": b"[]"})
         for name, body in files.items():
             info = tarfile.TarInfo(name)
             info.size = len(body)
@@ -477,11 +483,26 @@ def test_staging_an_installer_by_hand_needs_the_channel_and_the_matching_state(t
         q = subprocess.run([sys.executable, "-I", str(ROOT / "scripts/release/privacy_scan.py"), "stage", "--into", str(up), *args],
                            capture_output=True, text=True)
         assert q.returncode == code and "nothing was staged" in q.stdout and not up.exists(), (args, q.stdout, q.stderr)
+    # the right channel and state, and the source gate passes (scripts/release/source_gate.py): staged
+    commit = "c" * 40
+    (tmp_path / "ok-src").mkdir()
+    good = _deb(tmp_path / "ok-src" / "App_0.1.12_amd64.deb", _raw(_record("release-candidate")), licences=commit)
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"schema": "redevops.release-manifest/2", "release_tag": "r0prime-v0.1.13", "groups": {"linux-deb": {
+        "status": "qualified", "source": {"commit": commit},
+        "artifacts": [{"file": good.name, "role": "installer", "sha256": hashlib.sha256(good.read_bytes()).hexdigest()}]}}}))
     up = tmp_path / "ok"
     q = subprocess.run([sys.executable, "-I", str(ROOT / "scripts/release/privacy_scan.py"), "stage", "--into", str(up),
-                        "--channel", "github-prerelease", str(rc), str(sums)], capture_output=True, text=True)
+                        "--channel", "github-prerelease", "--source-manifest", str(manifest), "--source-groups", "linux-deb", str(good), str(sums)],
+                       capture_output=True, text=True)
     assert q.returncode == 0, q.stdout + q.stderr
     assert sorted(p.name for p in up.iterdir()) == ["App_0.1.12_amd64.deb", "SHA256SUMS"]
+    # the right channel and state, but no source offer in it: the source gate refuses (both gates run)
+    up = tmp_path / "no-offer"
+    q = subprocess.run([sys.executable, "-I", str(ROOT / "scripts/release/privacy_scan.py"), "stage", "--into", str(up),
+                        "--channel", "github-prerelease", "--source-manifest", str(manifest), "--source-groups", "linux-deb", str(rc), str(sums)],
+                       capture_output=True, text=True)
+    assert q.returncode == 1 and "SOURCE GATE REFUSED" in q.stderr and not up.exists(), q.stdout + q.stderr
 
 
 def test_release_publish_and_its_notes_name_what_it_publishes_a_release_candidate():
