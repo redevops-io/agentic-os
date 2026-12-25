@@ -603,7 +603,8 @@ def kept_response(resolution: Resolution, presented: Any, withheld: set) -> Opti
     every passage of a document its evidence is in (a passage's ``quote_hash`` is a hash of text that may state the figure), with the
     other annotations of such a passage (an annotation must name a passage of its context). Whatever the producer sent, a cut that still
     holds the withheld figure's fact ref anywhere, or any of its evidence refs, locators, hashes, clause texts or raw values that no kept
-    fact rests on too, is refused. The context's identity (``snapshot_id``,
+    fact rests on too (anywhere but members that hold only fixed words or dates), and a kept decision with an entry not bound to it, are
+    refused. The context's identity (``snapshot_id``,
     ``as_of``, ``reader_scope``) and its gaps are kept as they are (they name documents, never a figure); its document analysis keeps the
     documents what is kept rests on, against which a kept decision is checked.
 
@@ -661,9 +662,9 @@ def kept_response(resolution: Resolution, presented: Any, withheld: set) -> Opti
         # included), and none of its evidence refs, locators, hashes, clause texts or raw values, unless a kept fact rests on the same
         held_w = [fw for fw, ref in zip(facts_w, refs) if ref in withheld] + [d for d in decisions if d["fact_ref"] in withheld]
         own = _leaves([fw for fw, ref in zip(facts_w, refs) if ref not in withheld], _RESIDUE_KEYS)
-        # (its fact refs anywhere; its evidence and values wherever the cut carries evidence or values, so a status word such as
-        # "deleted" or a date elsewhere is never mistaken for one)
-        if _leaves([cut], None) & set(withheld) or _leaves([cut], _RESIDUE_KEYS) & (_leaves(held_w, _RESIDUE_KEYS) - own):
+        # (its fact refs anywhere; its evidence and values anywhere but in members that hold only fixed words or dates, so a status word
+        # such as "deleted" or a date there is never mistaken for one)
+        if _leaves([cut], None) & set(withheld) or _leaves_except([cut], _FIXED_WORD_KEYS) & (_leaves(held_w, _RESIDUE_KEYS) - own):
             return None
         # every entry of a kept decision is bound to it: an entry of another figure (which the shared checks would drop unread) is not sent
         for d in cut["decisions"]:
@@ -689,6 +690,26 @@ def kept_response(resolution: Resolution, presented: Any, withheld: set) -> Opti
 
 #: the members of a fact or decision that point to or state its figure: what of a withheld one may not remain in a cut-down response
 _RESIDUE_KEYS = frozenset({"ref", "fact_ref", "locator", "quote_hash", "content_hash", "text", "raw"})
+
+
+#: members that hold only fixed words or dates (a withheld figure's "deleted" or its date may equal one of them without being it)
+_FIXED_WORD_KEYS = frozenset({"status", "role", "kind", "verification", "label", "schema", "contract_version", "as_of", "signed",
+                              "effective_from", "applies_from", "date", "reasons", "uncertainty", "analysed_at"})
+
+
+def _leaves_except(objs: Any, keys: frozenset) -> set:
+    """Every string in ``objs`` (nested) but those held under one of ``keys``."""
+    out: set = set()
+    stack: List[Tuple[Any, Optional[str]]] = [(objs, None)]
+    while stack:
+        o, k = stack.pop()
+        if isinstance(o, dict):
+            stack.extend((v, kk) for kk, v in o.items())
+        elif isinstance(o, (list, tuple)):
+            stack.extend((v, k) for v in o)
+        elif isinstance(o, str) and k not in keys:
+            out.add(o)
+    return out
 
 
 def _leaves(objs: Any, keys: Optional[frozenset]) -> set:

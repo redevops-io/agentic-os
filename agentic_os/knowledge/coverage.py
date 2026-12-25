@@ -346,7 +346,7 @@ def contract_words(fact: Any, readings: "_Readings") -> str:
 
 def _contract_words(facts: Sequence[Any], readings: "_Readings") -> str:
     """The contract a figure belongs to, in the app's words, from ONE document it rests on as Context Runtime read them (its agreement or
-    restatement, the one its controlling evidence is in when there are several; otherwise its controlling document): the title and the
+    restatement: the latest restatement, else the earliest agreement; otherwise a controlling document): the title and the
     parties ("Master Services Agreement, Dunmore Retail plc and Ivel Freight Ltd", parties in alphabetical order); the title alone, or "the
     contract of" its parties, when only one of them can be shown; "" when neither can (a title or a party name with a number in it is never
     shown, so no figure travels as a name). Only to tell figures of one name apart; never a reason to show or withhold one."""
@@ -356,12 +356,17 @@ def _contract_words(facts: Sequence[Any], readings: "_Readings") -> str:
         sp = evidence_span(e)
         reg, path = str(e.scope.subject), (sp[0] if sp else "")
         controlling = str(getattr(getattr(e, "role", None), "value", getattr(e, "role", "")) or "") == "controlling"
+        signed = str(getattr(e, "signed", "") or "")
         for p, kind, title, parties in readings.by_reg.get(reg) or ():
             if p == path:
-                docs.append((str(kind or ""), title if isinstance(title, str) else "", tuple(q for q in parties if isinstance(q, str)), controlling))
-    agreements = [d for d in docs if d[0] in ("base", "restatement")]
-    doc = (next((d for d in agreements if d[3]), None) or (agreements[0] if agreements else None)
-           or next((d for d in docs if d[3]), None) or (docs[0] if docs else None))
+                docs.append((str(kind or ""), title if isinstance(title, str) else "", tuple(q for q in parties if isinstance(q, str)),
+                             controlling, signed, f"{reg}/{p}"))
+    # one fixed choice, whatever order the figures come in: the latest restatement, else the earliest agreement, else a controlling
+    # document, else any (ties by where it is)
+    rest = sorted((d for d in docs if d[0] == "restatement"), key=lambda d: (d[4], d[5]), reverse=True)
+    base = sorted((d for d in docs if d[0] == "base"), key=lambda d: (d[4] or "~", d[5]))
+    ctrl = sorted((d for d in docs if d[3]), key=lambda d: d[5])
+    doc = (rest or base or ctrl or sorted(docs, key=lambda d: d[5]) or [None])[0]
     if doc is None:
         return ""
     title = doc[1] if _shown(doc[1]) else ""
@@ -539,10 +544,11 @@ def judge(facts: Sequence[Any], parts: Sequence[Part], indexer: Any, scope: Scop
 
 
 def _family(fact: Any) -> str:
-    return str(fact.slot.ref).split("#slot:")[0]
+    fam = getattr(fact.slot, "family", None)
+    return str(fam) if isinstance(fam, str) and fam else str(fact.slot.ref).rsplit("#slot:", 1)[0]
 
 
-#: letters that name contracts apart; never one the strict free-text rule reads as a number or unit (I, K, M, O)
+#: letters that name contracts apart: never K or M (the strict free-text rule reads them as numbers), nor I or O (read as one and nought)
 _LETTERS = "ABCDEFGHJLNPQRSTUVWXYZ"
 
 
@@ -567,18 +573,29 @@ def _name_contracts(j: "Judgement", facts: Sequence[Any], readings: "_Readings",
             folders = {_own_name(names.get(readings.sid_of_reg.get(str(e.scope.subject), ""), ""))
                        for f in fams[fam] for e in getattr(f, "evidence", ()) or ()}
             where[fam] = next(iter(folders)) if len(folders) == 1 else ""
-        if len(set(where.values())) == len(group) and all(where.values()) and all(_shown(_with(w, f"in {where[g]}")) for g in group):
-            for fam in group:
-                words[fam] = _with(w, f"in {where[fam]}")
+        if len(set(where.values())) == len(group) and all(where.values()) and all(_shown(f"in {where[g]}") for g in group):
+            _suffix(words, w, {fam: f"in {where[fam]}" for fam in group})
             continue
-        order = sorted(group, key=lambda g: (min((_signed(f) for f in fams[g]), default=""), min((_first_path(f) for f in fams[g]), default=""), g))
+
+        def first_signed(g: str) -> Tuple[int, str]:          # a contract no document of which says when it was signed comes last
+            dates = [d for d in (_signed(f) for f in fams[g]) if d]
+            return (0, min(dates)) if dates else (1, "")
+        order = sorted(group, key=lambda g: (first_signed(g), min((_first_path(f) for f in fams[g]), default=""), g))
         if len(order) > len(_LETTERS):
             continue                                           # more than the letters: the screen numbers them
-        for letter, fam in zip(_LETTERS, order):
-            words[fam] = _with(w, f"contract {letter}")
+        _suffix(words, w, {fam: f"contract {letter}" for letter, fam in zip(_LETTERS, order)})
     for fam, fs in fams.items():
         for f in fs:
             j.contracts[f.slot.ref] = words[fam] if _shown(words[fam]) else ""
+
+
+def _suffix(words: Dict[str, str], w: str, more: Dict[str, str]) -> None:
+    """Each contract's words with what tells it apart; only that, for every one of them, when the words with it would be too long to
+    show (never the words alone, which name them all the same)."""
+    whole = {fam: _with(w, m) for fam, m in more.items()}
+    use = whole if all(_shown(x) for x in whole.values()) else more
+    for fam, x in use.items():
+        words[fam] = x
 
 
 def _own_name(name: str) -> str:

@@ -663,3 +663,76 @@ def test_one_contract_gets_one_letter_for_every_figure_of_it(tmp_path, monkeypat
     assert j.named("fam:one#slot:x", "ONE-OFF FEE") == "ONE-OFF FEE"            # no contract known for it: the name alone
     j.contracts["fam:one#slot:one-off fee"] = "MSA, Acme Ltd and Fenwick plc"
     assert j.named("fam:one#slot:one-off fee", "ONE-OFF FEE") == "ONE-OFF FEE (MSA, Acme Ltd and Fenwick plc)"
+
+
+def _stub_present_again(monkeypatch, presented, withheld):
+    """The shared re-check stands aside (the kept verdicts as they were): only the guard a test plants for is left to refuse the cut."""
+    from agentic_os.knowledge import decision_adapter, facts
+    monkeypatch.setattr(facts, "present_again", lambda res, cut: decision_adapter.Presented(
+        None, {k: v for k, v in presented.verdicts.items() if k not in withheld}, cut))
+
+
+def _with_cut(monkeypatch, plant):
+    from agentic_os.knowledge import facts_render
+    real, seen = facts_render.kept_response, {}
+
+    def wrapped(resolution, presented, withheld):
+        plant(resolution.envelope, withheld)
+        _stub_present_again(monkeypatch, presented, withheld)
+        seen["cut"] = real(resolution, presented, withheld)
+        return seen["cut"]
+    monkeypatch.setattr(facts_render, "kept_response", wrapped)
+    return seen
+
+
+def _withheld_fact(env, withheld):
+    from agentic_os.knowledge import decision_adapter
+    return next(f for f in env["context"]["facts"] if decision_adapter.slot_ref_of(f) in withheld)
+
+
+def test_only_the_bound_entries_check_refuses_a_kept_decision_entry_of_another_resolution(world, monkeypatch):
+    def plant(env, withheld):
+        d = next(d for d in env["decisions"] if d["fact_ref"] not in withheld and d.get("citations"))
+        d["citations"].append({**d["citations"][0], "resolution_version": "0" * 64})    # its own figure, another resolution: no trace
+    seen = _with_cut(monkeypatch, plant)
+    _fx, reply = _mixed(world, monkeypatch)
+    assert seen["cut"] is None and reply["resolution"] is None
+
+
+def test_only_the_residue_check_refuses_a_withheld_clause_copied_into_a_kept_decision(world, monkeypatch):
+    def plant(env, withheld):
+        text = _withheld_fact(env, withheld)["evidence"][0]["text"]["text"]
+        d = next(d for d in env["decisions"] if d["fact_ref"] not in withheld)
+        d["inputs"] = {**(d.get("inputs") or {}), "note": text}                      # bound entries only; the clause under another member
+    seen = _with_cut(monkeypatch, plant)
+    _fx, reply = _mixed(world, monkeypatch)
+    assert seen["cut"] is None and reply["resolution"] is None
+
+
+def test_a_withheld_value_that_reads_like_a_date_or_status_word_of_the_cut_does_not_refuse_it(world, monkeypatch):
+    def plant(env, withheld):
+        ev = _withheld_fact(env, withheld)["evidence"][0]
+        ev.setdefault("value", {})
+        if isinstance(ev["value"], dict):
+            ev["value"]["raw"] = env["context"]["as_of"]
+        ev["text"] = {**(ev.get("text") or {}), "text": "deleted"}
+    seen = _with_cut(monkeypatch, plant)
+    _fx, reply = _mixed(world, monkeypatch)
+    assert seen["cut"] is not None and reply["resolution"] is not None
+
+
+def test_contract_words_too_long_with_a_letter_give_the_letter_alone(tmp_path, monkeypatch):
+    """Review r4 M1: words of 149-160 characters plus ", contract A" are too long; the letter alone still tells the contracts apart."""
+    from agentic_os.knowledge import facts
+    monkeypatch.setattr(facts, "evidence_span", lambda e: (e.span.locator, 0, 1))
+    four = ("Dunmore Retail Holdings International plc", "Ivel Freight Logistics Services Ltd", "Corbel Media Group Holdings Ltd", "Fenwick Tools plc")
+    docs = [("S1.txt", "base", "Statement of Work No. 1", four), ("S2.txt", "base", "Statement of Work No. 2", four)]
+    idx = _Indexer({"a": _FI("r-a", docs)})
+    scope = coverage.Scope(readable=[(None, "main", "a", "Ivel")], project="main")
+    one, two = _fact("r-a", "S1.txt"), _fact("r-a", "S2.txt")
+    one.evidence[0].signed, two.evidence[0].signed = "2023-01-15", ""
+    two.slot = SimpleNamespace(ref="fam:y#slot:monthly fee", label="Monthly Fee")
+    j = coverage.judge([two, one], [coverage.Part("error", "", "", "", "error", "x")], idx, scope)
+    assert 149 <= len(coverage.contract_words(one, coverage._Readings(idx, scope))) <= 160
+    assert j.named(one.slot.ref, "Monthly Fee") == "Monthly Fee (contract A)"     # signed first
+    assert j.named(two.slot.ref, "Monthly Fee") == "Monthly Fee (contract B)"     # no signing date: last
