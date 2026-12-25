@@ -61,11 +61,26 @@ is distributed first and backfilled later.
      build commit, the pinned first-party repositories, the Projects UI source) works as written for anyone: at upload time an
      anonymous clone of `<url>` (every branch and tag, no credentials) holds `<commit>`. A commit only in a fork, on a deleted
      branch, or in a private repository fails; so does a `git clone` line spelled any other way.
+  5. every third-party component each snap's `SOURCE-OFFER.md` names has its source at the exact version, at the address the
+     offer gives or the registry's own address for that version (`scripts/release/third_party_sources.py`): PyPI lists the
+     offered sdist with the offered sha256 and serves it; the crates.io index lists the crate version with the offered checksum
+     and static.crates.io serves the `.crate`; the npm registry names the offered tarball and integrity; Launchpad publishes the
+     exact Ubuntu source version and serves its files; any other https address is served, and downloaded and hashed when the
+     offer gives a sha256. A component named without a source (section 4 of the offer), a version the address does not carry,
+     a digest that differs or an address that is not served refuses; nothing is substituted. The requests are anonymous,
+     retried with backoff, time-limited and capped at 16 at once; the JSON report (each component, address, HTTP status, the
+     registry's digest next to the offered one) is kept as the run's `third-party-sources-report` artifact, refusal or not.
+     A copyleft component (MPL, LGPL, GPL, EPL, AGPL) whose source address is upstream's, not a copy this project hosts, is
+     marked `upstream_only` in the report and does not refuse (owner decision pending).
   Only when every check passes does it write the sha256 list of the snaps it passed; the upload step uploads exactly the files in
   that list, after checking they are the bytes the privacy gate scanned and that no other `.snap` is in the directory.
-* What it does not check: the third-party language-package sources the offer lists by upstream address (PyPI sdists, crates,
-  npm, runtime tarballs, with their sha256) are named, not fetched, at upload time. The exact Ubuntu sources of the staged
-  packages are the ones mirrored onto the GitHub Release.
+* What it does not check: the parts the SBOM itself says it cannot enumerate (the `L-...` limits in section 4 of the offer,
+  for example the libraries CPython's extension modules or the DuckDB extension link statically) have no row and so no source
+  to check; the report lists them under `not_enumerated`. The exact Ubuntu sources of the staged packages are the ones
+  mirrored onto the GitHub Release.
+* The same third-party check runs before every other installer is published: `release-publish` (`release_manifest.py validate
+  --files`, groups windows, linux-deb, linux-appimage, keeping the same report artifact) and the hand-staged files
+  (`release_manifest.py source-check`, and `privacy_scan.py stage --source-manifest`, which the notarized DMG goes through).
 * Manual uploads are not allowed. No `snapcraft upload` (or `push`) by hand, from another workflow, from a script, or to another
   channel: those would skip the gates. `tests/test_snap_upload_paths_gated.py` fails if another Store write appears in this
   repository. The owner's own `snapcraft release` is allowed only for a revision that a gated run of this workflow uploaded

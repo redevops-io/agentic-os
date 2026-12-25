@@ -350,7 +350,7 @@ An evidence file that is published must not carry the operator's account name, h
 Every file added to a release by hand, and the release notes, are staged through the privacy gate and uploaded only from the staged directory; a finding stages nothing. The same staging step runs the source gate (owner ruling 2026-12-25, the check `release-publish` runs in `validate --files`). It refuses to stage any installer (`.dmg .msi .exe .deb .AppImage .snap .rpm .pkg .msix`) unless both of these hold:
 
 - the installer is a role-installer artifact of the named groups of the release manifest, with the same sha256;
-- the source check passes on the files being staged. The gate opens the dmg with `hdiutil`, so run this on the operator's Mac. Its Licenses folder must hold `SOURCE-OFFER.md` naming the macos-dmg group's source commit (not only `SOURCE-OFFER.md.partial`), `THIRD_PARTY_NOTICES.txt`, and a `NOTICES_MISSING.json` that lists nothing.
+- the source check passes on the files being staged. The gate opens the dmg with `hdiutil`, so run this on the operator's Mac. Its Licenses folder must hold `SOURCE-OFFER.md` naming the macos-dmg group's source commit (not only `SOURCE-OFFER.md.partial`), `THIRD_PARTY_NOTICES.txt`, and a `NOTICES_MISSING.json` that lists nothing; and every third-party component that `SOURCE-OFFER.md` names must have its source at the exact version where the offer says (anonymous registry checks, `scripts/release/third_party_sources.py`; a component named without a source refuses).
 
 Without `--source-manifest` and `--source-groups`, an installer is not staged:
 
