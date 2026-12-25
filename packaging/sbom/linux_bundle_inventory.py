@@ -414,7 +414,7 @@ def host_index(dpkg_root: Path = Path("/"), arch: str = None) -> Index:
 
 def debs_index(paths) -> Index:
     idx = Index("staged-debs")
-    links, contents = {}, {}
+    links, contents, owners = {}, {}, {}
     for p in sorted(paths):
         d = read_deb(Path(p))
         pkg = {k: d[k] for k in ("package", "version", "architecture", "source", "source_version")}
@@ -427,8 +427,21 @@ def debs_index(paths) -> Index:
         for rel, f in d["files"].items():
             if f["type"] == "file":
                 idx.add(Candidate(pkg, rel, sha256=f["sha256"], build_id=f["build_id"]))
+                owners[rel] = (pkg, f["sha256"], f["build_id"])
             else:
                 idx.add(Candidate(pkg, rel, kind="symlink"))
+    # a listed symlink (libfoo.so.1 -> libfoo.so.1.2.3) adds its NAME as a candidate for the real file's package: linuxdeploy copies the real
+    # file under the name the binaries ask for (the same rule host_index applies)
+    for rel in sorted(links):
+        cur = rel
+        for _ in range(8):
+            tgt = links.get(cur)
+            if tgt is None:
+                break
+            cur = tgt.lstrip("/") if tgt.startswith("/") else os.path.normpath(os.path.join(cur.rpartition("/")[0], tgt))
+        if cur in owners and cur != rel:
+            pkg, sha, bid = owners[cur]
+            idx.add(Candidate(pkg, rel, sha256=sha, build_id=bid))
 
     def doc_sha(name):
         path = f"usr/share/doc/{name}/copyright"
@@ -510,6 +523,8 @@ def classify(entries: list[dict], kind: str, arch: str, fp: tuple, idx: Index, t
         p = e["path"]
         if _glob_any(p, ignore):
             rec["origin"] = "empty-or-ignored"
+        elif p in fp_path and fp_path[p]["sha256"] is None:            # an index of the application's install paths only (ubuntu_archive.py)
+            rec["origin"], rec["match"] = "first-party", "path"
         elif (p in fp_path and (fp_path[p]["sha256"] == e["sha256"] or (e.get("build_id") and fp_path[p].get("build_id") == e["build_id"]))) \
                 or (e.get("build_id") and e["build_id"] in fp_bid and p.rsplit("/", 1)[-1] == fp_bid[e["build_id"]].rsplit("/", 1)[-1]):
             rec["origin"], rec["match"] = "first-party", ("sha256" if fp_path.get(p, {}).get("sha256") == e["sha256"] else "build-id")

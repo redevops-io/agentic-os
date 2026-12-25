@@ -1,0 +1,137 @@
+# Publish, on an EXISTING release, the exact Ubuntu sources of the Linux bundles that release already distributes (owner ruling 2026-12-25:
+# release r0prime-v0.1.12, desktop 0.1.11, whose AppImages and snaps went out without them). Nothing is rebuilt. The plan
+# (packaging/release/backfill/<tag>-linux-sources.json) names each published file and its digest; each is downloaded from where it was
+# published and checked, its inventory is made from its own bytes (every bundled file matched by sha256 or ELF build ID against the
+# Ubuntu archive's .deb of the version published before the bundle was), and the source packages of exactly those versions are
+# mirrored from the archive, each checked against the archive's publishing record and its .dsc.
+#
+# Manual dispatch only. With an empty confirmation it is a dry run: the inventories and the sources are made and kept as run artifacts,
+# and the publish job refuses. To publish: dispatch from main, typing PUBLISH SOURCES TO <tag>. The publish job runs in the `release`
+# environment, only adds assets (an asset of the same name with other bytes refuses the run; nothing on the release is replaced, edited
+# or removed), and checks afterwards that the release holds exactly what it held before plus the staged files.
+name: Backfill Linux bundle sources
+
+on:
+  workflow_dispatch:
+    inputs:
+      plan:
+        description: The backfill plan
+        required: true
+        default: packaging/release/backfill/r0prime-v0.1.12-linux-sources.json
+      confirm:
+        description: Empty for a dry run. To publish, dispatch from main and type PUBLISH SOURCES TO <the plan's release tag>
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  PLAN: ${{ inputs.plan }}
+  CONFIRM: ${{ inputs.confirm }}
+
+jobs:
+  inventory:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+      # The application's build dependencies give the package NAMES of the bundled files (the versions come from the archive's record of
+      # what it had published before the bundle was, never from this machine).
+      - name: Tools, and the package names of the build machine
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y squashfs-tools zstd libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev
+      - name: Download the published files (sha256, and the Snap Store's sha3-384 for a snap)
+        run: python3 -I scripts/release/backfill_linux_sources.py fetch --plan "$PLAN" --arch "${{ matrix.arch }}" --out published
+      - name: Inventory each bundle from its own bytes
+        run: python3 -I scripts/release/backfill_linux_sources.py inventory --plan "$PLAN" --arch "${{ matrix.arch }}" --dir published --out inventories --cache "$RUNNER_TEMP/debs"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: backfill-inventory-${{ matrix.arch }}
+          path: inventories/*.json
+          if-no-files-found: error
+
+  sources:
+    needs: inventory
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with: { pattern: backfill-inventory-*, path: inventories, merge-multiple: true }
+      - name: Mirror the exact source packages from the Ubuntu archive, and check them again online
+        run: |
+          set -euo pipefail
+          index="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["index_asset"])' "$PLAN")"
+          args=(); for f in inventories/*.json; do args+=(--inventory "$f"); done
+          python3 -I packaging/sbom/ubuntu_sources.py fetch "${args[@]}" --out sources --index "sources/$index"
+          python3 -I packaging/sbom/ubuntu_sources.py verify --index "sources/$index" --dir sources --online "${args[@]}"
+      - name: Stage exactly the files to add to the release
+        run: |
+          python3 -I scripts/release/backfill_linux_sources.py stage --plan "$PLAN" --inventories inventories --sources sources --into publish
+          du -sh publish; ls publish | wc -l
+      # The generated files are scanned; the source files are the Ubuntu archive's bytes, each checked above against its sha256 there.
+      - name: No personal or secret data in the generated files
+        run: python3 -I scripts/release/privacy_scan.py scan publish/*.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: backfill-publish
+          path: publish/*
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: sources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+      - name: Check the branch and the confirmation
+        run: |
+          TAG="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["release_tag"])' "$PLAN")"
+          [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "dispatch from main only (got $GITHUB_REF)"; exit 1; }
+          [ "$CONFIRM" = "PUBLISH SOURCES TO $TAG" ] || { echo "dry run, or the confirmation does not match: type PUBLISH SOURCES TO $TAG"; exit 1; }
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with: { name: backfill-publish, path: publish }
+      - name: What to add (an identical asset already there is skipped; one with other bytes refuses the run)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"
+          id="$(python3 -I -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["id"]))' "$RUNNER_TEMP/release.json")"
+          echo "RELEASE_ID=$id" >> "$GITHUB_ENV"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$id/assets?per_page=100" --jq '.[] | {name, digest}' > "$RUNNER_TEMP/before.jsonl"
+          python3 -I scripts/release/backfill_linux_sources.py upload-plan --plan "$PLAN" --release-json "$RUNNER_TEMP/release.json" --assets "$RUNNER_TEMP/before.jsonl" --staged publish > "$RUNNER_TEMP/todo.txt"
+          wc -l < "$RUNNER_TEMP/todo.txt"
+      - name: Add the files to the release (never replacing an asset; the release's notes and other assets are not touched)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r name; do
+            [ -n "$name" ] && gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "publish/$name"
+          done < "$RUNNER_TEMP/todo.txt"
+      - name: The release holds what it held before plus exactly the staged files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" --jq '.[] | {name, digest}' > "$RUNNER_TEMP/after.jsonl"
+          python3 -I scripts/release/backfill_linux_sources.py published-check --plan "$PLAN" --before "$RUNNER_TEMP/before.jsonl" --after "$RUNNER_TEMP/after.jsonl" --staged publish
