@@ -252,3 +252,39 @@ def test_the_publish_job_uploads_only_the_planned_files_and_checks_the_release_a
     assert plan_i < up_i < check_i == len(runs) - 1
     assert "todo.txt" in runs[up_i] and "--clobber" not in runs[up_i]
     assert sum("gh release" in r for r in runs) == 1
+
+
+# -- the 0.1.11 arm64 dry run: linuxdeploy copies a real file under its soname link's name ----------------------------------------------
+
+sys.path.insert(0, str(ROOT / "tests"))
+from linux_bundle_fixtures import deb as _deb, elf as _elf  # noqa: E402
+
+
+def test_a_soname_link_of_a_deb_is_a_candidate_for_the_real_file(tmp_path):
+    lib = _elf(b"\x31" * 20, soname="libXau.so.6")
+    d = _deb(tmp_path / "libxau6.deb", "libxau6", "1:1.0.9-1build6", {
+        "usr/lib/aarch64-linux-gnu/libXau.so.6.0.0": lib, "usr/lib/aarch64-linux-gnu/libXau.so.6": ("link", "libXau.so.6.0.0")}, arch="arm64")
+    idx = A.L.debs_index([d])
+    e = {"path": "usr/lib/libXau.so.6", "sha256": "f" * 64, "build_id": "31" * 20, "elf": True}       # patchelf changed the bytes
+    c, how = idx.match(e, True, allow_path_only=False)
+    assert c is not None and c.pkg["package"] == "libxau6" and how == "build-id"
+
+
+def test_a_version_is_taken_when_the_elf_files_it_ships_match_even_if_other_grouped_files_are_not_its(tmp_path):
+    lib = _elf(b"\x32" * 20, soname="libfoo.so.1")
+    good = _deb(tmp_path / "libfoo1_2.deb", "libfoo1", "2", {"usr/lib/x86_64-linux-gnu/libfoo.so.1": lib, "usr/share/foo/index.theme": b"theirs"})
+    old = _deb(tmp_path / "libfoo1_1.deb", "libfoo1", "1", {"usr/lib/x86_64-linux-gnu/libfoo.so.1": _elf(b"\x33" * 20, soname="libfoo.so.1")})
+    entries = [{"path": "usr/lib/libfoo.so.1", "type": "file", "sha256": hashlib.sha256(lib).hexdigest(), "build_id": "32" * 20, "elf": True, "size": len(lib), "mode": 0o644},
+               {"path": "usr/share/icons/index.theme", "type": "file", "sha256": "e" * 64, "build_id": None, "size": 6, "mode": 0o644}]
+    pubs = [{"version": "2", "source": "foo", "source_version": "2", "date": "2025-01-01", "self_link": "2"},
+            {"version": "1", "source": "foo", "source_version": "1", "date": "2024-01-01", "self_link": "1"}]
+    names = A.L.debs_index([good])
+    A.binary_publications, saved = (lambda *a, **k: list(pubs)), A.binary_publications
+    A.download_deb, saved_dl = (lambda pub, *a, **k: good if pub["version"] == "2" else old), A.download_deb
+    try:
+        idx = A.resolve(entries, "appimage", "amd64", ({}, {}, {}), A.L.load_tools(), datetime(2026, 1, 1, tzinfo=timezone.utc), names, {},
+                        tmp_path / "c", log=lambda *_: None, get_index=lambda url: gzip.compress(b""))
+    finally:
+        A.binary_publications, A.download_deb = saved, saved_dl
+    c, _ = idx.match(entries[0], True, allow_path_only=False)
+    assert c is not None and c.pkg["version"] == "2"
