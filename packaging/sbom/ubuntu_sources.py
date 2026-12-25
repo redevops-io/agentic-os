@@ -17,7 +17,9 @@ keeps the archive name; rename the files back before `dpkg-source -x`). INDEX.js
 asset name, archive name, sha256, size and origin URL, and which artifacts (by sha256) need which source package.
 
 verify: every file of the index is in DIR with its sha256 and size, every source package an inventory needs is in the index, and (--online) every
-Ubuntu file's sha256 is still the one Launchpad publishes for that source version: the files are the archive's own bytes, not ours.
+file is upstream's own bytes: an Ubuntu file has the sha256 Launchpad publishes for that source version; an AppImage runtime file has the sha256
+linux-bundle-tools.json pins, or is a `git archive` of the pinned commit made again. Those files are not ours, so the release privacy scan does not
+read them (release_manifest.py verbatim-sources); this check is what lets it skip them.
 """
 from __future__ import annotations
 
@@ -140,6 +142,24 @@ def fetch_ubuntu(source: str, version: str, out: Path, get=_get, get_json=_json)
     return recs
 
 
+def git_archive(url: str, commit: str, name: str) -> bytes:
+    """`git archive` (tar, no compression) of exactly `commit`: the same commit gives the same bytes, so it can be made again to check a mirror."""
+    with tempfile.TemporaryDirectory() as td:
+        subprocess.run(["git", "init", "-q", td], check=True)
+        subprocess.run(["git", "-C", td, "fetch", "-q", "--depth", "1", url, commit], check=True)
+        got = subprocess.run(["git", "-C", td, "rev-parse", "FETCH_HEAD"], check=True, capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
+        if got != commit:
+            raise Refused(f"{url}: fetched {got}, wanted {commit}")
+        return subprocess.run(["git", "-C", td, "archive", "--format=tar", f"--prefix={name.removesuffix('.tar')}/", commit],
+                              check=True, capture_output=True).stdout
+
+
+def runtime_pins(tools: dict) -> dict:
+    """{file name: source entry} of every AppImage runtime source linux-bundle-tools.json names."""
+    commits = ((tools.get("kinds") or {}).get("appimage", {}).get("runtime") or {}).get("type2_runtime_commits") or {}
+    return {s["name"]: s for entry in commits.values() for s in entry["sources"]}
+
+
 def fetch_runtime(entry: dict, out: Path, get=_get) -> list[dict]:
     recs = []
     for s in entry["sources"]:
@@ -152,14 +172,7 @@ def fetch_runtime(entry: dict, out: Path, get=_get) -> list[dict]:
                 dest.write_bytes(data)
             recs.append({"name": s["name"], "asset": dest.name, "sha256": s["sha256"], "size": len(data), "url": s["url"]})
         elif s["kind"] == "git-archive":
-            with tempfile.TemporaryDirectory() as td:
-                subprocess.run(["git", "init", "-q", td], check=True)
-                subprocess.run(["git", "-C", td, "fetch", "-q", "--depth", "1", s["url"], s["commit"]], check=True)
-                got = subprocess.run(["git", "-C", td, "rev-parse", "FETCH_HEAD"], check=True, capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
-                if got != s["commit"]:
-                    raise Refused(f"{s['url']}: fetched {got}, wanted {s['commit']}")
-                data = subprocess.run(["git", "-C", td, "archive", "--format=tar", f"--prefix={s['name'].removesuffix('.tar')}/", s["commit"]],
-                                      check=True, capture_output=True).stdout
+            data = git_archive(s["url"], s["commit"], s["name"])
             dest.write_bytes(data)
             recs.append({"name": s["name"], "asset": dest.name, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data),
                          "url": f"{s['url']}/tree/{s['commit']}", "commit": s["commit"]})
@@ -206,7 +219,56 @@ def fetch(inventories: list[dict], out: Path, tools: dict, get=_get, get_json=_j
             "packages": packages}
 
 
-def verify(index: dict, directory: Path, inventories=(), online: bool = False, get_json=_json) -> list[str]:
+def anchor_problems(p: dict, tools: dict, get_json=_json, archive=git_archive) -> list[str]:
+    """Are the index's files of this source package upstream's own bytes? Ubuntu files: the sha256 Launchpad publishes for that exact source version.
+    AppImage runtime files: the sha256 linux-bundle-tools.json pins (release tarballs), or a `git archive` of the pinned commit made again here."""
+    out = []
+    if p.get("origin") == "ubuntu-archive":
+        try:
+            pub = {f["name"]: f["sha256"] for f in launchpad_files(p["source"], p["version"], get_json)}
+        except Refused as e:
+            return [str(e)]
+        for f in p.get("files") or []:
+            if pub.get(f["name"]) != f["sha256"]:
+                out.append(f"{p['source']} {p['version']}: {f['name']} is not the archive's file")
+    elif p.get("origin") == "appimage-runtime":
+        pins = runtime_pins(tools)
+        for f in p.get("files") or []:
+            pin = pins.get(f["name"])
+            if pin is None:
+                out.append(f"{f['name']}: not a runtime source linux-bundle-tools.json names")
+            elif pin["kind"] == "url":
+                if pin["sha256"] != f["sha256"]:
+                    out.append(f"{f['name']}: not the pinned release tarball (sha256)")
+            elif pin["kind"] == "git-archive":
+                try:
+                    again = archive(pin["url"], pin["commit"], pin["name"])
+                except (Refused, OSError, subprocess.CalledProcessError) as e:
+                    out.append(f"{f['name']}: the pinned commit could not be archived again ({type(e).__name__})")
+                    continue
+                if hashlib.sha256(again).hexdigest() != f["sha256"]:
+                    out.append(f"{f['name']}: not a git archive of the pinned commit {pin['commit'][:12]}")
+    else:
+        out.append(f"{p.get('source')} {p.get('version')}: unknown origin {p.get('origin')!r}")
+    return out
+
+
+def verified_sha256s(index: dict, tools: dict | None = None, get_json=_json, archive=git_archive) -> tuple[set, list[str]]:
+    """The sha256 values of the index's files whose bytes are upstream's own (anchor_problems), and the problems. A file is verbatim upstream bytes
+    only if its whole source package is: one failing file withholds the package."""
+    if index.get("schema") != SCHEMA:
+        return set(), [f"not a {SCHEMA} document"]
+    tools = tools or inv_mod.load_tools()
+    ok, probs = set(), []
+    for p in index.get("packages") or []:
+        bad = anchor_problems(p, tools, get_json, archive)
+        probs += bad
+        if not bad:
+            ok |= {f["sha256"] for f in p.get("files") or []}
+    return ok, probs
+
+
+def verify(index: dict, directory: Path, inventories=(), online: bool = False, get_json=_json, tools: dict | None = None, archive=git_archive) -> list[str]:
     out = []
     if index.get("schema") != SCHEMA:
         return [f"not a {SCHEMA} document"]
@@ -219,15 +281,8 @@ def verify(index: dict, directory: Path, inventories=(), online: bool = False, g
                 out.append(f"{f['asset']}: not in {directory.name}")
             elif path.stat().st_size != f["size"] or inv_mod.sha256_file(path) != f["sha256"]:
                 out.append(f"{f['asset']}: sha256 or size differs from the index")
-        if online and p.get("origin") == "ubuntu-archive":
-            try:
-                pub = {f["name"]: f["sha256"] for f in launchpad_files(p["source"], p["version"], get_json)}
-            except Refused as e:
-                out.append(str(e))
-                continue
-            for f in p["files"]:
-                if pub.get(f["name"]) != f["sha256"]:
-                    out.append(f"{p['source']} {p['version']}: {f['name']} is not the archive's file")
+        if online:
+            out += anchor_problems(p, tools or inv_mod.load_tools(), get_json, archive)
     by_src = {(p["source"], p["version"]): p for p in index.get("packages") or []}
     for inv in inventories:
         for s in inv_mod.sources_of(inv):

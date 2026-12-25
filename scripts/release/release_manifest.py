@@ -5,6 +5,8 @@
     release_manifest.py sources  --manifest M --groups G,..                   one line per build run artifact to fetch: group, workflow, run id, artifact
     release_manifest.py stage    --manifest M --groups G,.. --from DIR --into NEWDIR --channel CH   CH: github-prerelease (what release-publish makes) or github-release
     release_manifest.py verify-records --manifest M --groups G,.. --staged DIR --repo DIR [--pubkey K]
+    release_manifest.py source-check --manifest M --groups G,.. --files DIR    source offer, exact versions and notices of the staged files (source_gate.py)
+    release_manifest.py verbatim-sources --manifest M --groups G,.. --files DIR   the staged source files verified as upstream's bytes (not privacy-scanned)
     release_manifest.py notes    --manifest M --groups G,.. [--published-assets FILE]
     release_manifest.py check-run --group G --workflow W --run-id N --run-json FILE --pin COMMIT [--signing-run-id N] --repo DIR
     release_manifest.py existing --before RELEASE.json --publish DIR          before the upload: still a prerelease, nothing replaced
@@ -71,13 +73,17 @@ GROUPS = ("macos-dmg", "mas", "windows", "linux-deb", "linux-appimage", "snap")
 GITHUB_GROUPS = ("macos-dmg", "windows", "linux-deb", "linux-appimage")
 CHANNELS = {"macos-dmg": "github-release", "windows": "github-release", "linux-deb": "github-release", "linux-appimage": "github-release",
             "mas": "app-store-connect", "snap": "snap-store"}
-#: what release-publish fetches from a workflow run by itself; the notarized dmg is made on the owner's machine and is staged by hand (SIGNING-PROCEDURE-R0PRIME.md)
-WORKFLOW_PUBLISHABLE = ("windows", "linux-deb", "linux-appimage")
+#: what release-publish fetches from a workflow run by itself; the notarized dmg is made on the owner's machine and is staged by hand (SIGNING-PROCEDURE-R0PRIME.md).
+#: snap: only its source files (inventories, source index, mirrored sources) go to the GitHub Release; the .snap itself goes to the Snap Store (snap-railsapps.yml)
+WORKFLOW_PUBLISHABLE = ("windows", "linux-deb", "linux-appimage", "snap")
+#: groups whose INSTALLERS are not files of the GitHub Release (their other files may be)
+INSTALLERS_ELSEWHERE = ("snap",)
 #: pending: nothing of it is out; qualified: ready to publish; published: on its channel, not yet verified there; released: published AND verified after publication
 #: (the file downloaded back from the channel has the manifest's sha256, and a basic operational journey passed on an install of that download)
 STATUSES = ("pending", "qualified", "published", "released")
 POST_PUBLICATION_WORKFLOW = "published-artifacts-acceptance.yml"
-ROLES = ("installer", "sbom", "evidence", "checksums")
+#: source-inventory, source-index, source: the AppImage and snap groups' operating-system inventories, source index and mirrored sources (scripts/release/source_gate.py)
+ROLES = ("installer", "sbom", "evidence", "checksums", "source-inventory", "source-index", "source")
 KINDS = ("presign-record", "postsign-record", "release-gate-report", "integrated-journey", "blackbox-result", "real-build-audit")
 SEVERITIES = ("blocker", "major", "minor", "cosmetic")
 BLOCKING_SEVERITIES = ("blocker", "major")
@@ -121,6 +127,17 @@ CLEARED = (FIXED, "harness-defect")
 
 class Refused(Exception):
     pass
+
+
+def _gate():
+    """scripts/release/source_gate.py: source availability, exact versions and notices (loaded on use; it loads the packaging/sbom modules)."""
+    if "source_gate" not in sys.modules:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("source_gate", HERE / "source_gate.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["source_gate"] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules["source_gate"]
 
 
 class Git:
@@ -577,7 +594,7 @@ def group_problems(name: str, g: dict, repo, roots: list, draft: bool, freeze: d
         label = f"{name}/{a.get('file')}"
         if not (a.get("file") and SAFE_NAME.match(str(a["file"]))):
             bad(f"{label}: no plain file name")
-        elif g.get("channel") == "github-release" and asset_problem(a):
+        elif on_release(name, g, a) and asset_problem(a):
             bad(f"{label}: {asset_problem(a)}")
         if a.get("role") not in ROLES:
             bad(f"{label}: role {a.get('role')!r} is not one of {ROLES}")
@@ -589,7 +606,13 @@ def group_problems(name: str, g: dict, repo, roots: list, draft: bool, freeze: d
             out += installer_problems(label, a, name, commit, records, roots, draft, gh, git, repo)
             if g.get("status") == "released":
                 out += post_publication_problems(label, a, g.get("channel"))
+    out += _gate().roles_problems(name, g)
     return out
+
+
+def on_release(name: str, g: dict, a: dict) -> bool:
+    """Is this file one of the GitHub Release? Every file of a github-release group; of a snap group, all but the .snap installers."""
+    return g.get("channel") == "github-release" or (name in INSTALLERS_ELSEWHERE and a.get("role") != "installer")
 
 
 def post_publication_problems(label: str, a: dict, channel: str) -> list:
@@ -644,12 +667,13 @@ def validate(doc: dict, groups=None, repo=None, evidence=(), draft=False, freeze
         if g.get("status") == "pending":
             continue
         problems += group_problems(name, g, repo, roots, draft, freeze or {}, variants_of, git)
-    names = [asset_name(a) for g in gs.values() if isinstance(g, dict) and g.get("channel") == "github-release" for a in g.get("artifacts") or [] if isinstance(a, dict)]
+    names = [asset_name(a) for n, g in gs.items() if isinstance(g, dict) for a in g.get("artifacts") or [] if isinstance(a, dict) and on_release(n, g, a)]
     dup = sorted({n for n in names if names.count(n) > 1})
     if dup:
         problems.append(f"two files would have the same name on the release: {dup}")
     if files is not None:
         problems += file_problems(doc, wanted, Path(files))
+        problems += source_problems(doc, wanted, Path(files))
     commits: dict = {}
     for name, g in gs.items():
         if isinstance(g, dict) and g.get("status") != "pending":
@@ -657,9 +681,28 @@ def validate(doc: dict, groups=None, repo=None, evidence=(), draft=False, freeze
     return {"problems": problems, "groups": wanted, "commits": commits}
 
 
+def source_problems(doc: dict, groups: list, directory: Path) -> list:
+    """Source availability, exact versions and notices (owner ruling 2026-12-25), on the files to be published: every staged installer is opened and its
+    Licenses folder checked (SOURCE-OFFER.md naming the group's commit, THIRD_PARTY_NOTICES.txt, nothing in NOTICES_MISSING.json); an AppImage or snap
+    group's inventories, source index and source files are checked against each other and against its installers (scripts/release/source_gate.py)."""
+    gate, out = _gate(), []
+    for n in groups:
+        g = doc["groups"].get(n) or {}
+        if not isinstance(g, dict) or g.get("status") == "pending":
+            continue
+        commit = str((g.get("source") or {}).get("commit"))
+        for a in g.get("artifacts") or []:
+            if isinstance(a, dict) and a.get("role") == "installer" and n not in INSTALLERS_ELSEWHERE:
+                p = directory / asset_name(a)
+                out += gate.licences_problems(p, commit) if p.is_file() else [f"{n}/{asset_name(a)}: not staged, so its source offer and notices cannot be checked"]
+        out += gate.bundle_problems(n, g, directory)
+    return out
+
+
 def file_problems(doc: dict, groups: list, directory: Path) -> list:
-    """The directory holds exactly the files of these groups, under their release names, with the manifest's sha256 and size (and the groups' manifest slices)."""
-    want = {asset_name(a): a for n in groups for a in (doc["groups"].get(n) or {}).get("artifacts") or []}
+    """The directory holds exactly the files of these groups, under their release names, with the manifest's sha256 and size (and the groups' manifest slices).
+    A snap group's .snap installers are not among them: they go to the Snap Store."""
+    want = {asset_name(a): a for n in groups for a in (doc["groups"].get(n) or {}).get("artifacts") or [] if on_release(n, doc["groups"][n], a)}
     slices = {f"release-manifest.{n}.json" for n in groups}
     have = {p.name: p for p in directory.iterdir()} if directory.is_dir() else {}
     out = [f"{n}: not among the files to be published" for n in sorted(set(want) - set(have))]
@@ -683,7 +726,7 @@ def sources(doc: dict, groups: list) -> list:
             raise Refused(f"{n}: not published by the workflow ({'the notarized dmg is staged by hand' if n == 'macos-dmg' else 'distributed through ' + CHANNELS[n]})")
         g = doc["groups"][n]
         runs = {art: (b["workflow"], str(b["run_id"])) for b in g["build"] if "workflow" in b for art in b["artifacts"]}
-        mine = [(n, *runs[art], art) for art in sorted({a["build_artifact"] for a in g["artifacts"]})]
+        mine = [(n, *runs[art], art) for art in sorted({a["build_artifact"] for a in g["artifacts"] if on_release(n, g, a)})]
         if n == "windows" and not any(wf == WINDOWS_SIGNING_WORKFLOW for _, wf, _, _ in mine):
             raise Refused("windows: the signed installers come from a windows-signing-r0prime.yml run")
         if n != "windows" and any(wf == WINDOWS_SIGNING_WORKFLOW for _, wf, _, _ in mine):
@@ -754,6 +797,8 @@ def stage(doc: dict, groups: list, src: Path, into: Path, channel: str | None = 
     for n in groups:
         g = doc["groups"][n]
         for a in g["artifacts"]:
+            if not on_release(n, g, a):
+                continue                                         # a .snap goes to the Snap Store, not to the GitHub Release
             if asset_problem(a):
                 raise Refused(f"{n}/{a['file']}: {asset_problem(a)}")
             base = src / a["build_artifact"]
@@ -796,6 +841,9 @@ def verify_records(doc: dict, groups: list, staged: Path, repo: Path, pubkey: Pa
     tool = REPO_ROOT / "packaging" / "signing" / "presign_record.py"        # the verifier beside this script (in the workflow: the same checkout as --repo)
     failures = []
     for n in groups:
+        if n not in GITHUB_GROUPS:
+            print(f"{n}: no installer of this group is published here (its installers go to {CHANNELS[n]}): no owner-signed GitHub record to verify")
+            continue
         g = doc["groups"][n]
         commit, tree = g["source"]["commit"], g["source"]["tree"]
         post, report = g["records"]["postsign"], g["records"]["release_gate_report"]
@@ -972,7 +1020,7 @@ def main(argv=None) -> int:
     d.add_argument("--repo", required=True)
     d.add_argument("--commit", required=True)
     d.add_argument("scripts", nargs="+")
-    for name in ("sources", "notes", "stage", "verify-records"):
+    for name in ("sources", "notes", "stage", "verify-records", "source-check", "verbatim-sources"):
         p = sub.add_parser(name)
         p.add_argument("--manifest", required=True)
         p.add_argument("--groups", required=True)
@@ -983,6 +1031,8 @@ def main(argv=None) -> int:
             p.add_argument("--into", required=True)
             p.add_argument("--channel", required=True, choices=("github-prerelease", "github-release"),
                            help="where the staged files go: each installer must carry the release state that channel takes (packaging/release_state.py)")
+        if name in ("source-check", "verbatim-sources"):
+            p.add_argument("--files", required=True, help="the files to be published, under their release names")
         if name == "verify-records":
             p.add_argument("--staged", required=True)
             p.add_argument("--repo", required=True)
@@ -1018,6 +1068,21 @@ def main(argv=None) -> int:
             return 1 if failures else 0
         elif a.cmd == "notes":
             sys.stdout.write(notes(doc, groups, published_groups(a.published_assets)))
+        elif a.cmd == "source-check":
+            found = source_problems(doc, groups, Path(a.files))
+            for f in found:
+                print("SOURCE GATE REFUSED: " + f, file=sys.stderr)
+            if found:
+                return 1
+            print(f"source availability, exact versions and notices: ok for {', '.join(groups)}")
+        elif a.cmd == "verbatim-sources":
+            names, found = _gate().verbatim_assets(doc, groups, Path(a.files))
+            for f in found:
+                print("VERBATIM SOURCES REFUSED: " + f, file=sys.stderr)
+            if found:
+                return 1
+            for nm in names:
+                print(nm)
         return 0
     except Refused as e:
         print(f"RELEASE MANIFEST REFUSED: {e}", file=sys.stderr)

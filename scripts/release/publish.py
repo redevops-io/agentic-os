@@ -250,6 +250,35 @@ def _releases(repo: str, tag: str | None) -> list[dict]:
     return out
 
 
+def verbatim_source_digests(rel: dict, d: Path) -> tuple[set, list]:
+    """The sha256 values of a release's mirrored source files that are verified as upstream's own bytes (scripts/release/source_gate.py): the release's
+    *-sources-index.json assets are downloaded (and scanned like any asset by the caller), and each source package they list is checked against
+    Launchpad's published sha256 or the pinned runtime sources. Those files are not ours; they are not downloaded or scanned. No index: nothing."""
+    indexes = [x for x in rel.get("assets") or [] if str(x.get("name", "")).endswith("-sources-index.json")]
+    if not indexes:
+        return set(), []
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("source_gate", HERE / "source_gate.py")
+    gate = sys.modules.get("source_gate") or importlib.util.module_from_spec(spec)
+    if "source_gate" not in sys.modules:
+        sys.modules["source_gate"] = gate
+        spec.loader.exec_module(gate)
+    ok, probs = set(), []
+    for x in indexes:
+        p = d / ("index-" + x["name"])
+        with urllib.request.urlopen(urllib.request.Request(x["browser_download_url"], headers={"User-Agent": "release-check"}), timeout=300) as r, p.open("wb") as f:
+            shutil.copyfileobj(r, f)
+        try:
+            good, bad = gate.SRC.verified_sha256s(json.loads(p.read_text(encoding="utf-8")))
+        except ValueError:
+            good, bad = set(), ["not JSON"]
+        finally:
+            p.unlink()
+        ok |= good
+        probs += [f"{x['name']}: {b}" for b in bad]
+    return ok, probs
+
+
 def watch(a, where: Path) -> int:
     """Scan what is public now. Installers are downloaded and opened for the named release, and for releases changed within --full-within-hours."""
     refused, report = [], []
@@ -269,13 +298,19 @@ def watch(a, where: Path) -> int:
         s.scan_file(page, NOTES)
         # PX-1: the six old pages named in privacy_scan.NOTES_PINS, by tag + release id + page hash + line; nothing else is allowed, here or anywhere
         s.allow_pinned_notes(rel["tag_name"], rel.get("id"), page.read_bytes())
-        skipped = 0
+        skipped = verbatim = 0
+        upstream, unverified = verbatim_source_digests(rel, d)
+        for problem in unverified:
+            print(f"source index not verified (its files are scanned like any other): {problem}")
         for asset in rel["assets"]:
             name = asset["name"]
             if "/" in name or name in (".", ".."):
                 raise Refused("an asset name is not a file name")
             if not full and name.lower().endswith(privacy_scan.INSTALLER_SUFFIXES):
                 skipped += 1
+                continue
+            if str(asset.get("digest") or "").removeprefix("sha256:") in upstream:
+                verbatim += 1                                  # upstream's own source bytes (GitHub's digest is their sha256): not ours, not scanned
                 continue
             p = d / name
             with urllib.request.urlopen(urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": "release-check"}), timeout=900) as r, p.open("wb") as f:
@@ -285,9 +320,10 @@ def watch(a, where: Path) -> int:
             s.scan_file(p, name)
             p.unlink()
         tag = s.safe(rel["tag_name"])
-        print(f"== {tag}: {'all assets' if full else f'notes and non-installer assets ({skipped} installers not re-opened)'}")
+        print(f"== {tag}: {'all assets' if full else f'notes and non-installer assets ({skipped} installers not re-opened)'}"
+              + (f"; {verbatim} mirrored source files verified as upstream's bytes, not scanned" if verbatim else ""))
         bad = privacy_scan.print_report(s)
-        report.append({"tag": tag, "full": full, "installers_skipped": skipped, **s.report()})
+        report.append({"tag": tag, "full": full, "installers_skipped": skipped, "verbatim_sources_skipped": verbatim, **s.report()})
         if bad:
             refused.append(tag)
     if a.json:
