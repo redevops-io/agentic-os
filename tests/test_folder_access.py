@@ -310,7 +310,10 @@ def test_one_unreadable_folder_does_not_hold_up_the_answer_from_a_readable_one_a
         reply = ask(w, q)
         blob = json.dumps(reply)
         assert "changed twice" not in blob and "snapshot_changed" not in blob
-        assert facts_of(reply)["monthly fee"]["value"] == "USD 16400"
+        # owner decision D6: the readable folder is still quoted, but the figure is withheld: usb-docs names no other contract's party,
+        # so nothing shows it cannot hold an amendment (tests/test_d6_figure_coverage.py)
+        assert facts_of(reply)["monthly fee"]["value"] is None and "not shown because usb-docs could not be read" in reply["text"]
+        assert any(c.get("source", "").startswith("contracts") for c in reply["citations"])
         assert "Not searched: usb-docs" in reply["text"] and reply["unreadable_folders"][0]["name"] == "usb-docs"
     finally:
         os.chmod(b, 0o700)
@@ -557,7 +560,10 @@ def test_w1_a_folder_denied_after_registration_leaves_the_answer_from_the_readab
             reply = ask(w, q)
             blob = json.dumps(reply)
             assert "changed twice" not in blob and "snapshot_changed" not in blob, reply.get("text")
-            assert facts_of(reply)["monthly fee"]["value"] == "USD 16400"           # the readable folder is still quoted
+            # the readable folder is still quoted; the figure it may bear on is withheld, and why (owner decision D6)
+            assert any(c.get("source", "").startswith("Documents") for c in reply["citations"])
+            assert facts_of(reply)["monthly fee"]["value"] is None and "16400" not in blob
+            assert "not shown because QA-Denied could not be read" in reply["text"]
             assert "Not searched: QA-Denied" in reply["text"] and reply["unreadable_folders"][0]["name"] == "QA-Denied"
 
 
@@ -580,7 +586,7 @@ def test_w1_a_folder_denied_before_registration_is_refused_and_the_other_folders
 @needs_non_root
 def test_w1_a_folder_with_one_locked_subfolder_never_makes_the_answer_unstable(tmp_path, monkeypatch):
     """Partly readable (Degraded): the locked part is named as not read, and the readable folder is still quoted; the answer is never
-    "changed twice, ask again"."""
+    "changed twice, ask again". (The figures it may bear on are withheld: tests/test_d6_figure_coverage.py.)"""
     pytest.importorskip("context_runtime.contracts", reason="needs the projects extra (context-runtime) on Python 3.12+")
     from tests._desktop_world import DesktopWorld
     from tests.test_contract_facts_consumer import A1, MSA, ask

@@ -80,12 +80,14 @@ registered with 0 files and called healthy. Now (`agentic_os/folder_access.py`):
 * **At the scan**, a folder or file inside that the process is refused is counted (`stats.unreadable`) and the source is `degraded`; a root it
   cannot list is `error`. Never `healthy`. The refused parts are reported to the contract facts as not read (`unreadable`, "it could not be
   opened"), as any document that was not read is: the answer names them, quotes the folders read in full, and withholds the figures they
-  could amend (Windows audit W-1: before, a folder the account was denied made every answer "changed twice … ask again").
+  may bear on (owner decision D6, docs/CONTRACT_FACTS.md "What could not be read"; Windows audit W-1: before, a folder the account was
+  denied made every answer "changed twice … ask again").
 * **At every read** (the listing, the overview, Sidekick, the gateway, connected agents), each registered folder is verified again. One the
   process can no longer read (the portal permission removed, `snap disconnect`, permissions changed, the drive taken out) is listed with
   `health.state` `error` and `access: {"state": "denied", "reason", "message", "remedy"}`; it is not searched and is left out of the
   contract-facts scope, so it does not hold up the answers from the other folders; Sidekick's answer adds "Not searched: <folder>, because
-  the app cannot read it now" with the remedy (`unreadable_folders` in the reply). It comes back by itself when the access does. Each change
+  the app cannot read it now" with the remedy (`unreadable_folders` in the reply). Every contract figure it may bear on is withheld,
+  unless it is demonstrably unrelated (owner decision D6, docs/CONTRACT_FACTS.md "What could not be read"). It comes back by itself when the access does. Each change
   is recorded in the audit (`action` `access`, `result` `lost` or `restored`).
 
 What needs the Projects UI (a separate bundle): it shows a refusal's `message`, a source's `health`, and Sidekick's text, so the explanation
@@ -196,7 +198,8 @@ A page without a text layer (a scan) cannot be read that way. Such a page is nev
 * **A PDF with only scanned pages** is not read (`no_text_layer`), as before.
 * **A PDF with some scanned pages** is read except for those pages. The registration's report lists it under `index_partially_read`, with the
   page numbers. Its folder is treated like a folder with a file that was not read: a scanned page could be an amendment, so nothing from that
-  folder is quoted and every contract figure is withheld until the file is read in full, fixed or removed. An answer then says `Partly read in <folder>: <file> (some of its pages are scanned images that were not read)` and how to
+  folder is quoted and every contract figure it may bear on (docs/CONTRACT_FACTS.md "What could not be read") is withheld until the file
+  is read in full, fixed or removed. An answer then says `Partly read in <folder>: <file> (some of its pages are scanned images that were not read)` and how to
   read them.
 
 **Optional: a document worker for scanned pages.** With Context Runtime 0.7.5's Granite Docling worker running (`deploy/docling` in

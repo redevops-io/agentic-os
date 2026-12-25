@@ -583,10 +583,11 @@ def _skip_scans(monkeypatch, names=("Z9_Scan.txt",)):
     monkeypatch.setattr(fts_store.FtsStore, "_extract", skipping)
 
 
-def test_a_folder_read_in_full_is_quoted_while_a_folder_with_an_unread_file_is_withheld_and_every_figure_too(w, monkeypatch):
+def test_a_folder_read_in_full_is_quoted_while_a_folder_with_an_unread_file_is_withheld_and_every_figure_it_may_bear_on_too(w, monkeypatch):
     """The two-folder reproduction (acceptance 2026-12-09): one unreadable file must not switch off every document answer. The clean
-    folder is quoted; the folder with the unread file quotes nothing (even its readable files); every contract figure is withheld, in
-    every folder, and the reply says so in words that are true here."""
+    folder is quoted; the folder with the unread file quotes nothing (even its readable files); every contract figure the unread file
+    may bear on is withheld, in every folder (owner decision D6: a file named "Z9_Scan" names no other contract's party, so relevance
+    cannot be established), and the reply says so in words that are true here."""
     _skip_scans(monkeypatch)
     w.register(w.folder("notes", {"probe.txt": GULLS}))
     w.register(w.folder("contracts", {"B0_Master_Services_Agreement.txt": MSA, "A1_Amendment_No_1.txt": A1}))
@@ -601,13 +602,18 @@ def test_a_folder_read_in_full_is_quoted_while_a_folder_with_an_unread_file_is_w
     text = r["text"]
     assert "Not read in scans (this session only): Z9_Scan.txt (it is scanned (no text layer))." in text
     assert "nothing from that folder is quoted until the file is fixed or removed from the folder" in text
-    assert "Every contract figure is withheld, in every folder, until Z9_Scan.txt is fixed or removed" in text
-    assert "could amend a contract in another folder" in text and "nothing is quoted" not in text
-    # every contract figure withheld, also from the folder read in full: no fact, no decision, no envelope, no status line, no figure
+    assert "Searched in full: notes (this session only), contracts (this session only)." in text
+    assert "Every contract figure is withheld" not in text and "nothing is quoted" not in text
+    # every contract figure withheld, also from the folder read in full: no value, no decision, no envelope, no status line, no figure;
+    # each says it is withheld and why
     fee = ask(w, "What Monthly Fee applies under the Master Services Agreement?")
     dumped = json.dumps(fee)
     assert "47200" not in dumped and "16400" not in dumped
-    assert not (fee.get("contract_facts") or {}).get("facts") and fee.get("resolution") is None
+    recs = (fee.get("contract_facts") or {}).get("facts") or []
+    assert recs and all(f["presentable"] is False and f["value"] is None and f["reasons"] == ["access_incomplete"] for f in recs)
+    assert fee.get("resolution") is None
+    assert ("MONTHLY FEE: withheld as of " in fee["text"] and "not shown because Z9_Scan.txt in scans (this session only) was not read "
+            "(it is scanned (no text layer)), and what was not read could contain a later amendment or a superseding agreement" in fee["text"])
     assert (fee.get("verdict") or {}).get("withheld_all") == "not_indexed"
     assert not any(c.get("source", "").startswith("scans") for c in fee.get("citations") or [])
     assert not any(c.get("line_status") or c.get("added_by_app") for c in fee.get("citations") or [])
@@ -621,8 +627,9 @@ def test_an_agent_sees_which_folders_were_quoted_and_which_were_withheld_with_th
     assert out["passages"] and all(p["source"].startswith("notes") for p in out["passages"])
     wh = out["withheld"]
     assert wh["reason"] == "not_indexed" and [q["folder"] for q in wh["quoted"]] == ["notes (this session only)"]
-    assert [u["file"] for u in wh["unread"]] == ["Z9_Scan.txt"] and "Every contract figure is withheld" in wh["recovery"]
-    assert out["facts"] == [] and out["resolution"] is None
+    assert [u["file"] for u in wh["unread"]] == ["Z9_Scan.txt"] and "nothing from that folder is quoted" in wh["recovery"]
+    assert "Searched in full: notes (this session only)." in wh["recovery"] and "Every contract figure is withheld" not in wh["recovery"]
+    assert out["facts"] == [] and not (out["resolution"] or {}).get("decisions")      # no figure in this scope, so none to withhold
 
 
 def test_two_folders_with_unread_files_are_named_as_those_folders(w, monkeypatch):
@@ -632,7 +639,7 @@ def test_two_folders_with_unread_files_are_named_as_those_folders(w, monkeypatch
     w.register(w.folder("more scans", {"Y8_Scan.txt": "scan"}))
     text = ask(w, "how many gulls does the lighthouse keeper log")["text"]
     assert "nothing from those folders is quoted until those files are fixed or removed from their folders" in text and "that folder" not in text
-    assert "until Z9_Scan.txt and Y8_Scan.txt are fixed or removed" in text or "until Y8_Scan.txt and Z9_Scan.txt are fixed or removed" in text
+    assert "Every contract figure" not in text and "Searched in full: notes (this session only)." in text
 
 
 def test_control_with_no_unread_file_facts_flow_as_before_across_folders(w):
