@@ -20,7 +20,7 @@ The brain is `agentic_os/mission/bootstrap.py`:
 - `bootstrap(outcome, catalog, …)` runs the full vertical — **device posture (P0.2) → default LLM
   (no creds needed) → resolve plan (P0.3) → governed install: park/approve/execute (P0.3.5) →
   auto-provision app keys on-device → plain-language notices**.
-- `python -m agentic_os.mission.bootstrap` prints a device-readiness report (exit 0 = VERIFIED).
+- `python -m agentic_os.mission.bootstrap` prints a device-readiness report: "verified" or "not verified", one line per check with its reason (exit 0 once printed).
 
 ## Why a launcher (and what it is NOT)
 "One-click" honestly means *one action* that runs an agent-guided sequence — not that every

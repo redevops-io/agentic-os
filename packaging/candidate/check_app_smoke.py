@@ -341,13 +341,14 @@ def main() -> int:
         with open(outp, "wb") as fo:
             r = subprocess.run([sidecar, "bootstrap"], env=e.env(RDO_DISABLE_PAIR="1", **extra), stdin=subprocess.DEVNULL, stdout=fo, stderr=subprocess.PIPE, timeout=120)
         data = outp.read_bytes()
-        sha = hashlib.sha256(data).hexdigest()
+        # the containers line reports a live engine ping (it may answer in one run and not the next); the locale cannot change it
+        sha = hashlib.sha256(re.sub(rb"(?m)^ +containers .*\n", b"", data)).hexdigest()
         if base is None:
             base = (sha, r.returncode, len(data))
-        ok = (sha, r.returncode) == base[:2] and b"UnicodeEncodeError" not in r.stderr and b"Traceback" not in r.stderr and len(data) > 0
+        ok = r.returncode == 0 and (sha, r.returncode) == base[:2] and b"UnicodeEncodeError" not in r.stderr and b"Traceback" not in r.stderr and len(data) > 0
         check(f"bootstrap > file under {name}", ok, f"rc {r.returncode}, {len(data)} bytes, sha256 {sha[:12]}")
         reap(None, sidecar, e, "boot")
-    log(f"  (rc {base[1]} is the device verdict of THIS Mac, not a failure of the binary)")
+    log(f"  (rc {base[1]}: the report exits 0 once printed, whatever it says; any other rc is a crash)")
     log(f"  non-UTF-8 locales installed on this host: {[l for l in locs if 'UTF-8' not in l and l not in ('C','POSIX')][:8]}")
 
     # ---------------------------------------------------------------- SIGKILL

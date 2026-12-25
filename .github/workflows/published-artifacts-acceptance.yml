@@ -200,7 +200,11 @@ jobs:
           # the dashboards session's independent API checks run inside native_check.py and write dashboards_check.json
           DASH_CHECK_PLATFORM: ${{ matrix.name }}
           DASH_CHECK_RELEASE: "${{ inputs.release_tag || 'current-release' }}"
-        run: python packaging/acceptance/native_check.py "$SIDECAR" native_result.json
+        run: |
+          # Releases up to r0prime-v0.1.12 (and v0.6.1) print "deny" rows for checks they never ran and exit 1 on an unverified device
+          # (NEW-B5-1, SNAP-m2): recorded as a known defect of those releases, not as a pass. Any later release must pass the check.
+          case "$TAG" in v0.6.1|r0prime-v0.1.[0-9]|r0prime-v0.1.1[0-2]) export KNOWN_DEFECTS=device-report ;; esac
+          python packaging/acceptance/native_check.py "$SIDECAR" native_result.json
       # The same build, in a real browser on this operating system: first workflows, keyboard, accessibility, the session boundary.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:

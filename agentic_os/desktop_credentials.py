@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import errno
 import hashlib
 import hmac
 import json
@@ -84,19 +85,55 @@ KEY_PLACE = {
 KEY_PLACE_UNKNOWN = "The key that unlocks them is kept outside the app's own storage."
 
 
-def snap_confined() -> bool:
-    """Whether this process runs under a strict snap's confinement, asked of the kernel (its AppArmor label ``snap.<name>.<app>``), not read
-    from an environment variable: the launcher starts the sidecar with an allowlisted environment, so SNAP and SNAP_NAME do not reach it."""
+#: A snap's systemd scope as the kernel names it in /proc/self/cgroup: ``snap.<snap name>.<app>-<uuid>.scope`` (one path segment).
+_SNAP_SCOPE = re.compile(r"^snap\.([a-z0-9](?:-?[a-z0-9])*)\.[A-Za-z0-9][A-Za-z0-9-]*-[0-9a-f-]+\.scope$")
+
+
+def _snap_from_cgroup() -> str:
+    """The snap name from this process's cgroup, or "": a segment ``snap.<name>.<app>-<uuid>.scope`` (what snapd starts every app in)."""
+    try:
+        with open("/proc/self/cgroup", encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        for segment in line.rpartition(":")[2].split("/"):
+            m = _SNAP_SCOPE.match(segment)
+            if m:
+                return m.group(1)
+    return ""
+
+
+def snap_name() -> str:
+    """The name of the strict snap this process is confined in, or "" when it is not in one. Asked of the kernel, never of an environment
+    variable (the launcher starts the sidecar with an allowlisted environment, so SNAP and SNAP_NAME do not reach it).
+
+    First the AppArmor label (``snap.<name>.<app>``). A strict snap's own profile may refuse that read: railsapps 0.1.12 gets EACCES on both
+    attr files (``apparmor="DENIED" ... name="/proc/<pid>/attr/apparmor/current"``). Only when a security module refused that read (EACCES or
+    EPERM) and no label could be read is the cgroup asked: snapd starts every app in a scope named ``snap.<name>.<app>-<uuid>.scope``. A
+    classic snap's children share that scope but can read their label (``unconfined``), and a host with no security module answers the read
+    with another error, so neither is taken for a strict snap. A label that can be read decides alone."""
     if not sys.platform.startswith("linux"):
-        return False
+        return ""
+    refused = False
     for path in ("/proc/self/attr/apparmor/current", "/proc/self/attr/current"):
         try:
             with open(path, encoding="utf-8", errors="replace") as f:
                 label = f.read().strip()
-        except OSError:
+        except OSError as e:
+            refused = refused or e.errno in (errno.EACCES, errno.EPERM)
             continue
-        return label.startswith("snap.")
-    return False
+        if not label.startswith("snap."):
+            return ""
+        return label.split(" ", 1)[0].split(".")[1]
+    return _snap_from_cgroup() if refused else ""
+
+
+def snap_confined() -> bool:
+    """Whether this process runs under a strict snap's confinement (see :func:`snap_name` for how that is asked of the kernel)."""
+    return bool(snap_name())
+
+
 KEY_LEN = 32
 #: One record line is small; anything longer is not a key record.
 MAX_LINE = 1024
@@ -542,4 +579,4 @@ def feed(line: bytes, credentials: Optional[DesktopCredentials] = None) -> bool:
 
 
 __all__ = ["CREDENTIALS", "CredentialsUnavailable", "DesktopCredentials", "KEY_FILE_SNAP_WORDS", "KEY_MISMATCH", "KEY_PLACE", "KEY_PLACE_UNKNOWN", "RECORD_KEY", "STORE_FIELD", "STORE_KINDS", "STORE_WORDS", "UNAVAILABLE", "UNAVAILABLE_REMEDY", "unavailable_remedy",
-           "decode_key", "default_root", "feed", "is_record", "parse_record", "parse_store", "snap_confined", "store_kind", "valid_name"]
+           "decode_key", "default_root", "feed", "is_record", "parse_record", "parse_store", "snap_confined", "snap_name", "store_kind", "valid_name"]

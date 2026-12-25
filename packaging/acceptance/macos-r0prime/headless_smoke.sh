@@ -201,8 +201,9 @@ if [ "$SKIP_BOOT" = 1 ]; then rec SKIP SM-40 "bootstrap skipped (--skip-bootstra
     wait "$bp" 2>/dev/null; brc=$?
     L "    bootstrap [$loc]: exit $brc, $(wc -c <"$o" | tr -d ' ') bytes stdout, $(wc -c <"$e" | tr -d ' ') bytes stderr"
     grep -q 'UnicodeEncodeError' "$e" && rec FAIL SM-40 "bootstrap under $loc raised UnicodeEncodeError" || rec PASS SM-40 "bootstrap under $loc: no UnicodeEncodeError"
-    case "$brc" in 0|1) rec PASS SM-41 "bootstrap under $loc: exit $brc (0 = ready, 1 = blocked verdict; both are verdicts)";; *) rec FAIL SM-41 "bootstrap under $loc: exit $brc (crash?)";; esac
-    eval "BOOT_$(printf '%s' "$loc" | tr -c 'A-Za-z0-9' _)=$(wc -c <"$o" | tr -d ' ')"
+    case "$brc" in 0) rec PASS SM-41 "bootstrap under $loc: exit 0 (the report was printed; it says verified or not verified)";; *) rec FAIL SM-41 "bootstrap under $loc: exit $brc (the report exits 0 whatever it says; anything else is a crash, and the window would show it as Error)";; esac
+    # the containers line reports a live engine ping, which the locale cannot change: it is left out of the comparison
+    eval "BOOT_$(printf '%s' "$loc" | tr -c 'A-Za-z0-9' _)=$(grep -v '^ *containers ' "$o" | wc -c | tr -d ' ')"
   done
   [ "${BOOT_en_US_UTF_8:-x}" = "${BOOT_en_US_ISO8859_1:-y}" ] && rec PASS SM-42 "bootstrap output byte count identical under both locales" || rec FAIL SM-42 "bootstrap output differs between locales (UTF-8: ${BOOT_en_US_UTF_8:-?}, ISO8859-1: ${BOOT_en_US_ISO8859_1:-?})"
 fi
