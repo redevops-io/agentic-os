@@ -1,5 +1,5 @@
 {
- "_comment": "HISTORICAL SOURCE-COMPLIANCE RELEASE for the withdrawn 0.1.12 edge test builds of the railsapps snap (owner approval 2026-12-25): Snap Store revision 11 (amd64) and revision 12 (arm64), uploaded to the edge channel by snap-railsapps run 51369123057 from the artifacts of build run 51332913038 (head 026d34e0) and withdrawn when edge was closed. Not a supported binary release: no snap or other binary is attached, nothing is rebuilt, no Store channel is touched. Each snap is downloaded from the Store by revision and checked against the sha256 the publish run logged and the sha3-384, and the Store's snap-revision assertion for that sha3-384 (headers checked; put on the release) must name the same snap, revision and size. built_before is the end of that architecture's build job in run 51332913038 (the archive versions searched are those published by then; the version is taken only when bytes or ELF build IDs match). No 0.1.12 .deb was published: the application's install paths are taken from the published 0.1.11 .debs of r0prime-v0.1.12 (matched by path only; a path they do not have stays unresolved and refuses the run). The sidecar is a PyInstaller executable whose archive holds the build machine's GCC runtime: those libraries are inventoried too, so their exact gcc-14 source is mirrored. application_sources: git archives of the exact first-party commits; component_sources: the exact-version sources of the application components under a source-obligation licence family (MPL, GPL, LGPL options), each checked against the registry's sha256. artifacts[].about: each snap's own about.json is checked against the plan (its source and UI commits are application sources; every component it lists under a source-obligation licence family is covered), and meta/snap.yaml must give the plan's name, version and architecture.",
+ "_comment": "HISTORICAL SOURCE-COMPLIANCE RELEASE for the withdrawn 0.1.12 edge test builds of the railsapps snap (owner approval 2026-12-25): Snap Store revision 11 (amd64) and revision 12 (arm64), uploaded to the edge channel by snap-railsapps run 51369123057 from the artifacts of build run 51332913038 (head 026d34e0) and withdrawn when edge was closed. Not a supported binary release: no snap or other binary is attached, nothing is rebuilt, no Store channel is touched. Each snap is downloaded from the Store by revision and checked against the sha256 the publish run logged and the sha3-384, and the Store's snap-revision assertion for that sha3-384 (headers checked; put on the release) must name the same snap, revision and size. built_before is the end of that architecture's build job in run 51332913038 (the archive versions searched are those published by then; the version is taken only when bytes or ELF build IDs match). No 0.1.12 .deb was published: the application's install paths are taken from the published 0.1.11 .debs of r0prime-v0.1.12 (matched by path only; a path they do not have stays unresolved and refuses the run, except usr/bin/rails-mcp, added in 0.1.12, which first_party_paths names with its evidence). The sidecar is a PyInstaller executable whose archive holds the build machine's GCC runtime: those libraries are inventoried too, so their exact gcc-14 source is mirrored. application_sources: git archives of the exact first-party commits; component_sources: the exact-version sources of the application components under a source-obligation licence family (MPL, GPL, LGPL options), each checked against the registry's sha256. artifacts[].about: each snap's own about.json is checked against the plan (its source and UI commits are application sources; every component it lists under a source-obligation licence family is covered), and meta/snap.yaml must give the plan's name, version and architecture.",
  "schema": "redevops.linux-sources-backfill/1",
  "repository": "redevops-io/agentic-os",
  "release_tag": "railsapps-0.1.12-edge-r11-r12-sources",
@@ -48,7 +48,10 @@
      }
     }
    ],
-   "about": "usr/lib/Agentic Apps R0-prime/Licenses/about.json"
+   "about": "usr/lib/Agentic Apps R0-prime/Licenses/about.json",
+   "first_party_paths": {
+    "usr/bin/rails-mcp": "the agent MCP helper (deploy/mcp-helper, staged by packaging/stage-sidecar.sh): deploy/launcher/src-tauri/tauri.conf.json at the application commit lists binaries/rails-mcp in externalBin beside binaries/redevops-sidecar, which the .deb installs at usr/bin/<name>; about.json lists 'rails-mcp (agent MCP helper) 1.0.0' as not third-party. Added after 0.1.11, so the 0.1.11 .deb does not have the path"
+   }
   },
   {
    "name": "railsapps_0.1.12_arm64.snap",
@@ -74,7 +77,10 @@
      }
     }
    ],
-   "about": "usr/lib/Agentic Apps R0-prime/Licenses/about.json"
+   "about": "usr/lib/Agentic Apps R0-prime/Licenses/about.json",
+   "first_party_paths": {
+    "usr/bin/rails-mcp": "the agent MCP helper (deploy/mcp-helper, staged by packaging/stage-sidecar.sh): deploy/launcher/src-tauri/tauri.conf.json at the application commit lists binaries/rails-mcp in externalBin beside binaries/redevops-sidecar, which the .deb installs at usr/bin/<name>; about.json lists 'rails-mcp (agent MCP helper) 1.0.0' as not third-party. Added after 0.1.11, so the 0.1.11 .deb does not have the path"
+   }
   }
  ],
  "application_sources": [

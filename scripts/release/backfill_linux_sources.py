@@ -24,6 +24,8 @@ Optional plan parts (added for the withdrawn 0.1.12 edge snaps, owner approval 2
                            sources of the plan and each component under a source-obligation licence family must be covered (`covers`) by an
                            application or component source; otherwise the run refuses. A snap read for any of these parts must also name the
                            plan's snap, version and architecture in meta/snap.yaml
+  artifacts[].first_party_paths   {path: evidence}: application install paths the first-party .deb does not have; only an unresolved file at
+                           exactly that path is taken, as first-party (a path that is not one refuses)
   artifacts[].embedded     archives inside the bundle whose members came from the build machine (a PyInstaller executable: the shared
                            libraries it collected, such as the GCC runtime). Each top-level library is matched like an AppImage file (by bytes or
                            ELF build ID against the archive's .deb files published before the build); its package joins the inventory's
@@ -309,6 +311,21 @@ def coverage_problems(plan: dict, a: dict, root: Path) -> list[str]:
     return out
 
 
+def first_party_paths(inv: dict, paths: dict) -> None:
+    """Install paths of the application that the first-party .deb of the plan does not have (a binary added in a later version), each with the
+    evidence the plan gives: an unresolved regular file at exactly that path becomes first-party (match "plan path"). A path that is not an
+    unresolved file of the bundle refuses (the plan is stale), so nothing else can be attributed this way."""
+    by_path = {f["path"]: f for f in inv["files"]}
+    for path, why in sorted(paths.items()):
+        f = by_path.get(path)
+        if f is None or f.get("origin") != "unresolved" or f.get("type") != "file" or path not in inv["unresolved"]:
+            raise Refused(f"{path}: first_party_paths names a path that is not an unresolved file of the bundle (the plan is stale)")
+        f.pop("why", None)
+        f.update(origin="first-party", match="plan path", evidence=why)
+        inv["unresolved"].remove(path)
+    inv["first_party_paths"] = dict(sorted(paths.items()))
+
+
 def inventory(plan: dict, arch: str, directory: Path, out: Path, names, cache: Path, scan=A.scan, embedded=embedded_inventory) -> list[Path]:
     out.mkdir(parents=True, exist_ok=True)
     deb = directory / plan["debs"][arch]["asset"]
@@ -330,6 +347,8 @@ def inventory(plan: dict, arch: str, directory: Path, out: Path, names, cache: P
             inv = scan(directory / a["name"], a["kind"], arch, deb, when, cache, bool(a.get("first_party_by_path")), root, names)
             if inv["artifact"]["sha256"] != a["sha256"]:
                 raise Refused(f"{a['name']}: the inventory is of another file")
+            if a.get("first_party_paths"):
+                first_party_paths(inv, a["first_party_paths"])
             if a.get("embedded"):
                 inv["embedded"] = []
                 for spec in a["embedded"]:

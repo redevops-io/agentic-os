@@ -632,3 +632,15 @@ def test_the_cli_stage_refuses_a_plan_with_extras_when_the_extras_directory_is_m
     assert B.main(["stage", "--plan", str(pf), "--inventories", str(inv_dir), "--sources", str(src), "--extras", str(tmp_path / "none"),
                    "--into", str(tmp_path / "out")]) == 2
     assert "--extras is required" in capsys.readouterr().err
+
+
+def test_a_first_party_path_of_the_plan_takes_only_that_unresolved_file():
+    inv = {"files": [{"path": "usr/bin/rails-mcp", "type": "file", "origin": "unresolved", "why": "x"},
+                     {"path": "usr/lib/libz.so.1", "type": "file", "origin": "unresolved"}], "unresolved": ["usr/bin/rails-mcp", "usr/lib/libz.so.1"]}
+    B.first_party_paths(inv, {"usr/bin/rails-mcp": "externalBin"})
+    assert inv["unresolved"] == ["usr/lib/libz.so.1"] and inv["files"][0] == {"path": "usr/bin/rails-mcp", "type": "file", "origin": "first-party",
+                                                                               "match": "plan path", "evidence": "externalBin"}
+    with pytest.raises(B.Refused, match="stale"):
+        B.first_party_paths(inv, {"usr/bin/rails-mcp": "again"})
+    with pytest.raises(B.Refused, match="stale"):
+        B.first_party_paths(inv, {"usr/bin/other": "x"})
