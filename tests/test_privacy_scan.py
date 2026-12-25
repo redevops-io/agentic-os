@@ -249,7 +249,7 @@ def test_ordinary_evidence_text_is_not_a_finding(tmp_path, text):
 
 def test_the_adduser_allowance_is_that_one_name_only(tmp_path):
     assert rules(scan(tmp_path, "usr/share/doc/adduser/examples/adduser.local\n")) == {}
-    for text in ("ping build-adduser.local", "nas.local", "adduser.lan", "adduser.internal"):
+    for text in ("ping build-adduser.local", "x.adduser.local", "nas.local", "adduser.lan", "adduser.internal"):
         assert "net.internal-host" in rules(scan(tmp_path, text + "\n")), text
 
 
