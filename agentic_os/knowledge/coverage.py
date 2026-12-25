@@ -250,7 +250,7 @@ class Judgement:
     def named(self, fact_ref: str, label: str) -> str:
         """``label`` with the figure's contract: "MONTHLY FEE (Master Services Agreement, Dunmore Retail plc and Ivel Freight Ltd)"."""
         c = self.contracts.get(fact_ref, "")
-        return f"{label} ({c})" if c and _shown(f"{label} ({c})") else label
+        return f"{label} ({c})" if c and _shown(c) else label
 
     def reason(self, fact_ref: str) -> str:
         """Why a withheld figure is not shown, in the app's words ("" when it is not withheld here)."""
@@ -340,6 +340,11 @@ def _shown(text: str) -> bool:
 
 
 def contract_words(fact: Any, readings: "_Readings") -> str:
+    """(``fact``: one figure, or every figure of one contract.)"""
+    return _contract_words(list(fact) if isinstance(fact, (list, tuple)) else [fact], readings)
+
+
+def _contract_words(facts: Sequence[Any], readings: "_Readings") -> str:
     """The contract a figure belongs to, in the app's words, from ONE document it rests on as Context Runtime read them (its agreement or
     restatement, the one its controlling evidence is in when there are several; otherwise its controlling document): the title and the
     parties ("Master Services Agreement, Dunmore Retail plc and Ivel Freight Ltd", parties in alphabetical order); the title alone, or "the
@@ -347,7 +352,7 @@ def contract_words(fact: Any, readings: "_Readings") -> str:
     shown, so no figure travels as a name). Only to tell figures of one name apart; never a reason to show or withhold one."""
     from .facts import evidence_span
     docs: List[Tuple[str, str, Tuple[str, ...], bool]] = []
-    for e in getattr(fact, "evidence", ()) or ():
+    for e in [e for fact in facts for e in (getattr(fact, "evidence", ()) or ())]:
         sp = evidence_span(e)
         reg, path = str(e.scope.subject), (sp[0] if sp else "")
         controlling = str(getattr(getattr(e, "role", None), "value", getattr(e, "role", "")) or "") == "controlling"
@@ -518,10 +523,6 @@ def judge(facts: Sequence[Any], parts: Sequence[Part], indexer: Any, scope: Scop
     readings = _Readings(indexer, scope)
     for f in facts or ():
         ref = f.slot.ref
-        try:
-            j.contracts[ref] = contract_words(f, readings)
-        except Exception:                                      # noqa: BLE001 - only a name: never a reason to withhold a figure
-            j.contracts[ref] = ""
         rel, unrel = [], []
         for part in parts:
             related, why = relation(f, part, readings, scope)
@@ -531,41 +532,58 @@ def judge(facts: Sequence[Any], parts: Sequence[Part], indexer: Any, scope: Scop
         elif unrel:
             j.allowed[ref] = unrel
     try:
-        _tell_apart(j, facts or (), readings, scope)
-    except Exception:                                          # noqa: BLE001 - only a name
-        pass
+        _name_contracts(j, facts or (), readings, scope)
+    except Exception:                                          # noqa: BLE001 - only a name: never a reason to withhold a figure
+        j.contracts = {}
     return j
 
 
-def _tell_apart(j: "Judgement", facts: Sequence[Any], readings: "_Readings", scope: Scope) -> None:
-    """Figures of one name whose contracts read the same ("the contract of A and B" of two statements of work, whose titles carry a
-    number): each is also named by the registered folder its documents are in, when that tells them apart and can be shown."""
-    names = {sid: name for _s, _p, sid, name in scope.readable}
-    groups: Dict[Tuple[str, str], List[Any]] = {}
+def _family(fact: Any) -> str:
+    return str(fact.slot.ref).split("#slot:")[0]
+
+
+#: letters that name contracts apart; never one the strict free-text rule reads as a number or unit (I, K, M, O)
+_LETTERS = "ABCDEFGHJLNPQRSTUVWXYZ"
+
+
+def _name_contracts(j: "Judgement", facts: Sequence[Any], readings: "_Readings", scope: Scope) -> None:
+    """Each figure's contract in words (:func:`contract_words`), worked out once per contract (the figure's family), so every figure of
+    one contract reads the same. Contracts whose words read the same (two statements of work between the same parties, whose titles carry
+    a number) are also named by the registered folder their documents are in when that tells them apart, otherwise by a letter each, in
+    the order their documents were signed: one letter per contract, the same for every figure of it."""
+    fams: Dict[str, List[Any]] = {}
     for f in facts:
-        groups.setdefault((f.slot.label.casefold(), j.contracts.get(f.slot.ref, "")), []).append(f)
-    for same in groups.values():
-        if len(same) < 2:
+        fams.setdefault(_family(f), []).append(f)
+    words = {fam: contract_words(fs, readings) for fam, fs in fams.items()}
+    names = {sid: name for _s, _p, sid, name in scope.readable}
+    same: Dict[str, List[str]] = {}
+    for fam, w in words.items():
+        same.setdefault(w, []).append(fam)
+    for w, group in same.items():
+        if len(group) < 2:
             continue
         where: Dict[str, str] = {}
-        for f in same:
-            folders = set()
-            for e in getattr(f, "evidence", ()) or ():
-                name = names.get(readings.sid_of_reg.get(str(e.scope.subject), ""), "")
-                folders.add(re.sub(r"\s*\([^()]*\)$", "", name).strip())
-            where[f.slot.ref] = next(iter(folders)) if len(folders) == 1 else ""
-        if len(set(where.values())) == len(same) and all(where.values()) \
-                and all(_shown(_with(j.contracts.get(f.slot.ref, ""), f"in {where[f.slot.ref]}")) for f in same):
-            for f in same:
-                j.contracts[f.slot.ref] = _with(j.contracts.get(f.slot.ref, ""), f"in {where[f.slot.ref]}")
+        for fam in group:
+            folders = {_own_name(names.get(readings.sid_of_reg.get(str(e.scope.subject), ""), ""))
+                       for f in fams[fam] for e in getattr(f, "evidence", ()) or ()}
+            where[fam] = next(iter(folders)) if len(folders) == 1 else ""
+        if len(set(where.values())) == len(group) and all(where.values()) and all(_shown(_with(w, f"in {where[g]}")) for g in group):
+            for fam in group:
+                words[fam] = _with(w, f"in {where[fam]}")
             continue
-        # the folders do not tell them apart either: a letter each, in the order the documents were signed (then by where they are), so the
-        # answer text and coverage name each one apart as the screen does
-        if len(same) > 24:
-            continue
-        order = sorted(same, key=lambda f: (_signed(f), _first_path(f), f.slot.ref))
-        for letter, f in zip("ABCDEFGHJKLMNPQRSTUVWXYZ", order):
-            j.contracts[f.slot.ref] = _with(j.contracts.get(f.slot.ref, ""), f"contract {letter}")
+        order = sorted(group, key=lambda g: (min((_signed(f) for f in fams[g]), default=""), min((_first_path(f) for f in fams[g]), default=""), g))
+        if len(order) > len(_LETTERS):
+            continue                                           # more than the letters: the screen numbers them
+        for letter, fam in zip(_LETTERS, order):
+            words[fam] = _with(w, f"contract {letter}")
+    for fam, fs in fams.items():
+        for f in fs:
+            j.contracts[f.slot.ref] = words[fam] if _shown(words[fam]) else ""
+
+
+def _own_name(name: str) -> str:
+    """A registered folder's name without the app's own " (this session only)" note."""
+    return re.sub(r"\s*\(this session only\)$", "", name or "").strip()
 
 
 def searched(indexer: Any, readable: Sequence[Tuple[Any, str, str, str]], held: Iterable[str]) -> List[str]:

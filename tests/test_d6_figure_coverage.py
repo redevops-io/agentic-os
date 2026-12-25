@@ -453,7 +453,13 @@ def _mixed(world, monkeypatch):
 def test_a_figure_withheld_beside_kept_ones_leaves_the_kept_ones_their_checked_decisions_and_the_withheld_one_nothing(world, monkeypatch):
     from runtime_contracts.graph.resolved import SlotRef
 
-    from agentic_os.knowledge import decision_adapter, facts
+    from agentic_os.knowledge import decision_adapter, facts, facts_render
+    real, whole = facts_render.kept_response, {}
+
+    def spy(resolution, presented, withheld):
+        whole.update(presented.verdicts)                       # the WHOLE response's verdicts, before the cut
+        return real(resolution, presented, withheld)
+    monkeypatch.setattr(facts_render, "kept_response", spy)
     fx, reply = _mixed(world, monkeypatch)
     cov = reply["coverage"]
     held = {w["fact_ref"] for w in cov["withheld"]}
@@ -472,9 +478,12 @@ def test_a_figure_withheld_beside_kept_ones_leaves_the_kept_ones_their_checked_d
     # the envelope as sent passes the shared checks on its own, and gives each kept figure the verdict the reply states
     again = decision_adapter.present(env, facts.approved_verifier())
     assert again.withheld_all is None and set(again.verdicts) == kept
-    for ref in kept:
-        assert again.verdicts[ref].presentable is verdict["facts"][ref]["presentable"]
-        assert again.verdicts[ref].decision["resolution_version"] == verdict["facts"][ref]["resolution_version"]
+    for ref in kept:                                            # exactly the verdict the whole response gave each kept figure
+        w, v = again.verdicts[ref], whole[ref]
+        assert (w.presentable, w.value, tuple(w.reasons), w.decision["resolution_version"]) == \
+            (v.presentable, v.value, tuple(v.reasons), v.decision["resolution_version"])
+        assert verdict["facts"][ref]["resolution_version"] == v.decision["resolution_version"]
+    assert any(again.verdicts[ref].presentable for ref in kept)
     shown = {f["slot"]: f["value"] for f in reply["contract_facts"]["facts"] if f["presentable"]}
     assert shown["TERMINATION NOTICE"] == "90 days" and shown["LIABILITY CAP"] == "USD 120400"
 
@@ -626,3 +635,31 @@ def test_a_cut_drops_every_passage_of_a_withheld_figures_document_and_refuses_an
     monkeypatch.setattr(facts_render, "kept_response", planted_ref)
     _fx, reply = _mixed(world, monkeypatch)
     assert seen["cut2"] is None and reply["resolution"] is None
+
+
+def test_one_contract_gets_one_letter_for_every_figure_of_it(tmp_path, monkeypatch):
+    """Review r3 M1: the letter belongs to the contract, not to each group of same-named figures."""
+    from agentic_os.knowledge import facts
+    monkeypatch.setattr(facts, "evidence_span", lambda e: (e.span.locator, 0, 1))
+    docs = [("S1.txt", "base", "Statement of Work No. 1", ("Dunmore Retail plc", "Ivel Freight Ltd")),
+            ("S2.txt", "base", "Statement of Work No. 2", ("Dunmore Retail plc", "Ivel Freight Ltd")),
+            ("A9.txt", "amendment", "Amendment", ("Dunmore Retail plc", "Ivel Freight Ltd"))]
+    idx = _Indexer({"a": _FI("r-a", docs)})
+    scope = coverage.Scope(readable=[(None, "main", "a", "Ivel (this session only)")], project="main")
+
+    def fig(fam, label, path, signed):
+        f = _fact("r-a", path)
+        f.slot = SimpleNamespace(ref=f"{fam}#slot:{label.lower()}", label=label)
+        f.evidence[0].signed = signed
+        return f
+    figs = [fig("fam:one", "Monthly Fee", "S1.txt", "2023-01-15"), fig("fam:one", "Late Fee", "A9.txt", "2025-06-01"),
+            fig("fam:two", "Monthly Fee", "S2.txt", "2024-03-01"), fig("fam:two", "Late Fee", "S2.txt", "2024-03-01"),
+            fig("fam:one", "Termination Notice", "S1.txt", "2023-01-15")]
+    j = coverage.judge(figs, [coverage.Part("error", "", "", "", "error", "x")], idx, scope)
+    one = {j.contracts[f.slot.ref] for f in figs if f.slot.ref.startswith("fam:one")}
+    two = {j.contracts[f.slot.ref] for f in figs if f.slot.ref.startswith("fam:two")}
+    assert one == {"the contract of Dunmore Retail plc and Ivel Freight Ltd, contract A"}
+    assert two == {"the contract of Dunmore Retail plc and Ivel Freight Ltd, contract B"}
+    assert j.named("fam:one#slot:x", "ONE-OFF FEE") == "ONE-OFF FEE"            # no contract known for it: the name alone
+    j.contracts["fam:one#slot:one-off fee"] = "MSA, Acme Ltd and Fenwick plc"
+    assert j.named("fam:one#slot:one-off fee", "ONE-OFF FEE") == "ONE-OFF FEE (MSA, Acme Ltd and Fenwick plc)"

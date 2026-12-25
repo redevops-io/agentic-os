@@ -661,8 +661,16 @@ def kept_response(resolution: Resolution, presented: Any, withheld: set) -> Opti
         # included), and none of its evidence refs, locators, hashes, clause texts or raw values, unless a kept fact rests on the same
         held_w = [fw for fw, ref in zip(facts_w, refs) if ref in withheld] + [d for d in decisions if d["fact_ref"] in withheld]
         own = _leaves([fw for fw, ref in zip(facts_w, refs) if ref not in withheld], _RESIDUE_KEYS)
-        if _leaves([cut], None) & ((_leaves(held_w, _RESIDUE_KEYS) - own) | set(withheld)):
+        # (its fact refs anywhere; its evidence and values wherever the cut carries evidence or values, so a status word such as
+        # "deleted" or a date elsewhere is never mistaken for one)
+        if _leaves([cut], None) & set(withheld) or _leaves([cut], _RESIDUE_KEYS) & (_leaves(held_w, _RESIDUE_KEYS) - own):
             return None
+        # every entry of a kept decision is bound to it: an entry of another figure (which the shared checks would drop unread) is not sent
+        for d in cut["decisions"]:
+            for k in ("citations", "candidates", "history", "confirmations"):
+                for e in d.get(k) or []:
+                    if not isinstance(e, dict) or e.get("fact_ref") != d["fact_ref"] or e.get("resolution_version") != d.get("resolution_version"):
+                        return None
         again = present_again(resolution, cut)
         if again.withheld_all is not None:
             return None

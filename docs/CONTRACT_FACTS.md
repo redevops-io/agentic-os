@@ -103,7 +103,7 @@ apart. A title or party name with a number in it is left out (the strict free-te
 contract of <parties>", or the bare name when neither can be shown. Figures of one name whose contracts still read the same (two
 statements of work between the same parties, whose titles carry a number) also get the registered folder their documents are in
 ("…, in Fenwick") when that tells them apart; otherwise a letter each, in the order their documents were signed ("…, contract A",
-"…, contract B"). The contract is only a name: it never decides whether a figure is
+"…, contract B"). The contract is worked out once per contract, so every figure of one contract carries the same words and letter. The contract is only a name: it never decides whether a figure is
 shown. The answer then says
 what was searched in full ("Searched in full: …"), each part that was not read and why ("Not read in <folder>: <part> (<why>)", or "Not
 searched: <folder>, because the app cannot read it now" with the access fix from `agentic_os/folder_access.py`), each figure shown although
