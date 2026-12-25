@@ -70,7 +70,7 @@ Signing is not publication, a signature is not a licence, and a notarization tic
 | G10 The evidence set matches the identity | the evidence set that describes the dmg being signed is for the R0-prime identity (see 3.3) | owner |
 | G13 Pre-sign qualification record | `python3 -I packaging/acceptance/gate_retention.py --scope presign ... --record-out presign-record.json` reports plain QUALIFIED, and the owner signs the record (`ssh-keygen -Y sign -n redevops-presign@v1`) with the release key. The macOS script (`--presign-record`, `--presign-sig`, `--real`), both Windows signing workflows and `release-publish` run `packaging/signing/presign_record.py verify` and refuse without a record for this commit, tree and these artifact hashes, with every mandatory gate, an independent black-box result bound to the package and the seven installer hashes, and no invalid evidence (`PRESIGN-RECORD.md`). A rebuilt installer is a different artifact and is refused. **Enforced by code, not by this table**; what stays procedural: who may change the verifier and the workflows (branch protection and review), the owner's key, and the black-box party's independence. | signer, reviewer |
 
-### 3.2 Private candidate versus DISTRIBUTION candidate
+### 3.2 Private candidate versus DISTRIBUTION candidate, and the release state a build shows
 
 * **Signing a private candidate** (the signed dmg/installers stay on the owner's machines; nothing is published, uploaded to a release, linked, mirrored or sent to a
   third party) needs gates G1 to G10. The licence decisions of `packaging/distribution-gate.json` may be OPEN. The signature states origin of the bytes
@@ -79,11 +79,63 @@ Signing is not publication, a signature is not a licence, and a notarization tic
 * **A signed DISTRIBUTION candidate** (anything that leaves the owner's control: download page, release asset, package index, customer, public repo, store) needs, in addition,
   `python3 -I packaging/check-distribution-gate.py --platform <macos|windows> --distribution` to exit 0, i.e. every distribution-blocking decision DECIDED in writing
   (`docs/legal/OWNER_DECISION_FORM.md`, recorded in `packaging/distribution-gate.json` with hash, decider and date, counsel reference where counsel decides).
-  At the date of this document (checked on the integration tip) the gate REFUSES both platforms:
-  * macOS: 15 OPEN: D-LIC-1, -2, -3, -4, -5, -6, -8, -10, -11, -12, -13, -15, -18, pins-03, pins-04.
-  * Windows: 16 OPEN: D-LIC-1, -2, -3, -4, -5, -6, -8, -9, -10, -11, -12, -13, -15, pins-03, pins-04, pins-08.
+  When this section was first written the gate refused both platforms (macOS 15 OPEN, Windows 16 OPEN). Checked on `main` on 2026-12-23, all 18 distribution-blocking
+  decisions are DECIDED (decision dates 2026-11-12 and 2026-11-28) with a written record and a valid detached signature, and
+  `--platform all --distribution --about-slots` exits 0. Run it again before every signing: the answer is the gate file's and can change.
   The gate does not judge licences; it checks that written decisions exist. Nothing in this procedure, in a signature, in a notarization ticket or in a passing
   script says that anything is cleared, compliant or permitted.
+* **The release state the build says it is** (owner decision D1, 2026-12-23). Every desktop build except the Mac App Store build shows one of three states on the
+  launcher's first screen ("<state>, release line r0-prime."), in the About note and as the About "Build" value. It is fixed when the build is made, by ONE build
+  input, `REDEVOPS_RELEASE_STATE` (the `release_state` input of `native-packaging.yml` and both `windows-prebuild-r0prime` workflows; `snap-railsapps.yml` always
+  builds `release-candidate`, because it uploads to edge only), and written into the About record (`build.release_state`) by `generate_about.py`:
+
+  | State | Value | Meaning | Where it may be published |
+  |---|---|---|---|
+  | Private candidate | `private-candidate` (the default: unset or empty) | internal testing | nowhere public |
+  | Release candidate | `release-candidate` | public pre-release testing | a GitHub prerelease; the snap's edge, beta or candidate channel |
+  | Release | `release` | qualified production distribution | a GitHub release that is not a prerelease; the snap's stable channel; the Microsoft Store |
+
+  No gate moves with the label. A release candidate or a release is a DISTRIBUTION build (the gate above is enforced at build time, as with
+  `REDEVOPS_DISTRIBUTION_BUILD=1`), is built from a clean checkout, and only by a push or dispatch run of `main` or `release/*` in this repository (a
+  release only of `release/*`: `main` builds release candidates); a local or
+  pull-request build can only be a private candidate (`packaging/release_state.py`; any other value is refused). Every qualification, signing and publication gate of
+  this procedure applies to it unchanged: a label says what a build was made to be, not that it qualified. Before anything is published,
+  `python3 -I packaging/release_state.py check --channel <channel> <files>` reads the About record inside every installer and refuses a build whose state is not the
+  one that channel takes: a private candidate goes to no public channel, and a release candidate or a release to no channel but its own. `release-publish` runs it with
+  `--channel github-prerelease` on exactly the files it uploads, and `snap-railsapps` with `--channel snap-edge`; every file added to a release by hand (the DMG,
+  the Linux packages) is staged with `privacy_scan.py stage --channel <channel>`, which refuses an installer without a channel or with the wrong state ("Publishing
+  what was signed" below). Run `check --channel github-release` on every asset before a prerelease is promoted to a release, and `check --channel snap-stable`
+  before `snapcraft release` to stable. GitHub cannot refuse an edit of a release page, nor an asset uploaded to it by hand, so those are caught after the
+  fact, by `release_state.py check-release` (prerelease: every installer a release candidate; release: every installer a release; and the signing evidence,
+  below): `release-state-check.yml`
+  runs it on every `release` event (published, prereleased, released, edited; GitHub runs it from the release's tagged commit and sends no event for an
+  uploaded asset or for a change made by a workflow's own token) and daily from `main` over every release, so a hand upload or a promotion is found within a
+  day at the latest; `release-publish` runs it on the installers already on a page before it adds a group to it; `published-artifacts-acceptance` runs it
+  too. A failure is reported to the owner, and the page is put back by the owner's decision. The releases that carry desktop installers and were published
+  before this existed (v0.3.2, v0.6.1, r0prime-v0.1.2 to r0prime-v0.1.12, all private-candidate builds) are listed in `PRE_STATE_TAGS` and reported, not
+  refused. Promotion does not change the files: a release-candidate build is refused there, and the release is built again as `release` from the same commit
+  and qualified as that build. A build made as a release that then fails qualification is simply never published. No tool publishes a `release` yet:
+  `release-publish` makes prereleases only (Gate 6 takes release candidates only), so publishing a GA build needs that workflow extended with a
+  `github-release` channel under the same gates first; until then nothing labelled "Release" is published.
+  Where a public build comes from: a DMG, deb or AppImage that is published is the artifact of a `native-packaging` dispatch on `main` or a `release/*` branch
+  with the `release_state` input set (a local build, including `build-local-macos-candidate.sh` and the VM builds of `scripts/release/release_orchestrate.py`,
+  can only be a private candidate, so that path no longer produces anything a public channel takes); the Windows installers come from a
+  `windows-prebuild-r0prime` dispatch with the same input; the snap from `snap-railsapps` (edge). No workflow builds a `release` snap yet: stable takes none
+  until one does. The branch rule reads the branch a run was dispatched from (`GITHUB_REF`), not the commit it builds (the Windows prebuild builds the
+  frozen `BUILD_COMMIT`): a tripwire against mistakes, as the CI-context rule is. What the tools check on a file staged by hand is its label; that it is the
+  artifact of the named CI run is the operator's step: download it from that run (`gh run download <run-id>`) and compare its sha256 with the run's build
+  report before staging. The label is a plain field of the About record, so a person who edits it or fakes the CI context in a local build defeats the label
+  check; the CI-built paths (`release-publish`, the snap workflow) take their files only from runs they verify themselves.
+  Precondition: `release-publish` and `snap-railsapps` run from `release/0.6.0` and use that branch's tools, and a release's tag is made on it, so these checks
+  take effect only once `release/0.6.0` is fast-forwarded to a `main` that has them. Do that before the first release-candidate publication.
+  Signing: a release candidate or a release is signed in distribution mode (`--distribution`, scope `distribution=yes`), so the distribution gate and the
+  distribution About check run again at signing. Every publishing tool given a channel (`release_state.py check` and `check-release`,
+  `release_manifest.py stage --channel`, `privacy_scan.py stage --channel`) takes a signed installer (dmg, pkg, msi, msix, appx, exe) only next to signing
+  evidence (`EVIDENCE*.txt`), and takes signing evidence only when it records distribution-mode signing (the "gate enforced (--distribution) and passed"
+  line) and not private-candidate signing (the "PRIVATE-CANDIDATE signing" line); the daily check reads the evidence on each page too. Open point (signing,
+  for the owner): `windows-signing-r0prime(-arm64).yml` still write `distribution=no` into their scope files, so a Windows release candidate signed there
+  cannot be published until they sign in distribution mode for a build whose state is not `private-candidate`; the macOS DMG of a release candidate is signed
+  with `--distribution` by hand.
 * **Signing a private candidate does not imply permission to distribute it.** Notarization uploads the signed dmg to Apple (an Apple-held copy); that is not a distribution
   to users but it is a disclosure to a third party, so it needs its own approval (A-05 of `SIGNING_REQUEST.md`).
 * The scripts are distribution-neutral: they never publish, tag, release or upload except the one explicit notarization submission.
@@ -293,8 +345,12 @@ Every file added to a release by hand, and the release notes, are staged through
 
 ```sh
 # after the two named files, list every other file to be published (here: everything in a directory that holds exactly those)
-python3 -I scripts/release/privacy_scan.py stage --into "$BASE/upload" "EVIDENCE-macos.txt=$BASE/out-macos/EVIDENCE.txt" "release-notes.md=$BASE/release-notes.md" "$BASE/to-publish"/*
+python3 -I scripts/release/privacy_scan.py stage --into "$BASE/upload" --channel github-prerelease "EVIDENCE-macos.txt=$BASE/out-macos/EVIDENCE.txt" "release-notes.md=$BASE/release-notes.md" "$BASE/to-publish"/*
 ```
+
+`--channel` names where the files go (`github-prerelease` for a prerelease, `github-release` for a release; §3.2). It is required as soon as an installer is staged,
+and an installer whose About record states another release state (a private candidate, or a release candidate staged for a release) stages nothing. A signed
+installer (the DMG) is staged only together with its `EVIDENCE*.txt`, which must record distribution-mode signing (§3.2).
 
 Run it on the operator's machine (the running account name is then checked too) with `PRIVACY_DENYLIST_FILE` naming a private list of terms kept outside the repository, if there is one. The same gate runs in `verify_signed.py release-manifest`, in `release-publish` before anything is published, and in `published-artifacts-acceptance` over the live release. A finding on a file that is already published is reported to the owner; published files are not replaced without the owner's decision.
 
@@ -414,7 +470,7 @@ The release manifest `packaging/release/manifests/<tag>.json` (`redevops.release
 
 Every record reference carries the harness revision (`git:<commit>` of a clean checkout, or `sha256:` of the hand-run driver scripts, named with their paths and commit; `release_manifest.py harness-digest` prints it; the scripts must be acceptance drivers under `packaging/acceptance/integrated_journey/`, `functional_pack/`, `ui_audit/` (where the real-build UI audit drivers are committed) `packaging/acceptance/*_ui.mjs`, or the drivers' own modules named in `release_manifest.HARNESS_SCRIPT_HELPERS` (a closed list, so a gate tool can never be named), each a regular file at that commit, never a directory or a symbolic link) separately from the artifact. The harness commit must be reachable from `refs/remotes/origin/main` or `refs/remotes/origin/release/0.6.0` (fully qualified: a tag named `origin/main` is not a branch) (also in the integrated journey and in `gate_retention.py`'s journey gate). A corrected, published harness re-qualifies the SAME installer sha256 under the new revision, without a product rebuild. A dirty, unrecorded or unpublished harness is refused; so is a record for another sha256. A product-wide gate that ran on another group's installer counts only if that installer is of the same build and commit (`host_bindings` in the group record).
 
-Publication: dispatch `release-publish` from `release/0.6.0` with `release_tag`, `groups` (any of `windows`, `linux-deb`, `linux-appimage`), `signing_run_id` (the Windows signing run, ONLY when `windows` is named; empty otherwise) and the confirmation `PUBLISH <tag> <groups>`. A Linux-only publication needs no Windows signing run. Every run keeps the distribution gate, the UI lock, the per-group freeze pins, the owner-signed records, the privacy scan of exactly the files published, and the post-publication comparison. A build run counts only if it is a completed, successful `workflow_dispatch` run of the group's workflow (`native-packaging.yml` for Linux; its push builds are tag builds and are always refused) on `main` or `release/0.6.0`, the branches that change only through review and fast-forward (the Actions cache is per branch, so a run on another branch could restore a cache that branch saved; the release build workflows also run `setup-uv` with `enable-cache: false`, and the Windows signing workflows check the prebuild run's branch the same way), built the group's frozen commit, and that commit is reachable from a reviewed branch. Every group's source commit must be reachable from a reviewed branch and pinned in `freeze.json`. The first group creates the prerelease; a later group adds its assets only while it is still a prerelease, and refuses any asset name that is already there: a published asset is never replaced without the owner's decision. The notarized DMG is staged by hand through the same gates: `python3 -I scripts/release/release_manifest.py validate --manifest packaging/release/manifests/<tag>.json --groups macos-dmg --tag <tag> --repo . --freeze packaging/signing/freeze.json --files <staged dir>` (the `macos-dmg` pin in `freeze.json` is required), then `privacy_scan.py`; the Store app and the snap go through their stores and are recorded in the manifest with their channel.
+Publication: dispatch `release-publish` from `release/0.6.0` with `release_tag`, `groups` (any of `windows`, `linux-deb`, `linux-appimage`), `signing_run_id` (the Windows signing run, ONLY when `windows` is named; empty otherwise) and the confirmation `PUBLISH <tag> <groups>`. A Linux-only publication needs no Windows signing run. Every run keeps the distribution gate, the UI lock, the per-group freeze pins, the owner-signed records, the privacy scan of exactly the files published, the release state of every installer (a release candidate, the one state a prerelease takes: `release_manifest.py stage --channel github-prerelease` and Gate 6, §3.2), and the post-publication comparison. A build run counts only if it is a completed, successful `workflow_dispatch` run of the group's workflow (`native-packaging.yml` for Linux; its push builds are tag builds and are always refused) on `main` or `release/0.6.0`, the branches that change only through review and fast-forward (the Actions cache is per branch, so a run on another branch could restore a cache that branch saved; the release build workflows also run `setup-uv` with `enable-cache: false`, and the Windows signing workflows check the prebuild run's branch the same way), built the group's frozen commit, and that commit is reachable from a reviewed branch. Every group's source commit must be reachable from a reviewed branch and pinned in `freeze.json`. The first group creates the prerelease; a later group adds its assets only while it is still a prerelease, and refuses any asset name that is already there: a published asset is never replaced without the owner's decision. The notarized DMG is staged by hand through the same gates: `python3 -I scripts/release/release_manifest.py validate --manifest packaging/release/manifests/<tag>.json --groups macos-dmg --tag <tag> --repo . --freeze packaging/signing/freeze.json --files <staged dir>` (the `macos-dmg` pin in `freeze.json` is required), then `privacy_scan.py stage --channel github-prerelease` ("Publishing what was signed"); the Store app and the snap go through their stores and are recorded in the manifest with their channel.
 
 A group is `released` only after post-publication verification: the asset is downloaded from its channel (the GitHub release, the Snap Store revision), its sha256 equals the manifest's, and a basic operational journey passes on an install of that download (`published-artifacts-acceptance`, which writes `downloaded.json` with the downloaded and the installed file's sha256). Each installer's `post_publication.journey.installed_sha256` is that installed sha256 and must equal the manifest's. The manifest records that result per artifact; `validate` refuses `released` without it.
 

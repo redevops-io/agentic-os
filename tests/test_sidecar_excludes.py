@@ -104,7 +104,7 @@ def test_serve_and_bootstrap_run_with_knowledge_frontier_imports_blocked():
     assert line, (p.stdout[-1500:], p.stderr[-1500:])
     res = json.loads(line[len("RESULT "):])
     assert all(code == 200 for code in res["codes"].values()), res
-    assert res["guides"] >= 1 and res["bootstrap_rc"] in (0, 1, 2)     # the exit code is the device verdict
+    assert res["guides"] >= 1 and res["bootstrap_rc"] == 0     # the report exits 0 once printed; the verdict is in its text
     assert res["loaded"] == []
 
 

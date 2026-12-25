@@ -43,6 +43,7 @@ import re
 import secrets
 import socket
 import ssl
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -67,6 +68,11 @@ CATEGORY_WORDS = {"question": "the words you type to Sidekick", "context": "entr
 MAX_ENDPOINTS = 10
 _KEY_ENV = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 ENV_ENDPOINTS = ("SIDEKICK_MODEL_BASE_URL", "REDEVOPS_LLM_BASE_URL")
+#: For each address variable: the variable that names its model, and the variables that may hold its key, in the order its readers take them
+#: (agentic_os/sidekick_assistant.py, agentic_os/llm_env.py). Only names: a value is read where it is used, never shown.
+ENV_FAMILY = {"SIDEKICK_MODEL_BASE_URL": ("SIDEKICK_MODEL_NAME", ("SIDEKICK_MODEL_API_KEY",)),
+              "REDEVOPS_LLM_BASE_URL": ("REDEVOPS_LLM_MODEL", ("REDEVOPS_LLM_API_KEY", "OPENAI_API_KEY"))}
+_NO_KEY = ("", "EMPTY", "none", "None", "-")          # what some deployments put in a key variable for a keyless server (agentic_os/llm_env.py)
 #: The longest key accepted (real API keys are far shorter).
 MAX_KEY = 4096
 #: Where a model server on this computer listens by default: (name, base address). Loopback only. Several servers share a port (8080: llama.cpp's
@@ -84,6 +90,13 @@ _LOCAL_WAIT = 1.5
 _READ_CAP = 256 * 1024
 _MAX_MODELS = 50
 _MODEL_ID = re.compile(r"^[\x21-\x7e][\x20-\x7e]{0,199}$")
+
+
+#: How long a held write of a new key or settings file waits before it is tried again (seconds): an antivirus scan of a new file, slow when the
+#: scan's cloud lookup cannot be reached, is the usual holder (Windows audit W-2). About 4 s of waits per file (each try may also spend about
+#: 1 s in files.replace_file's own retries). An Authorize writes two files under the settings lock, so in the worst case another writer's
+#: 10 s wait for that lock runs out first: it is then told store_busy (409), never a bare error.
+WRITE_WAITS_S = (0.25, 0.5, 1.0, 2.0)
 
 
 def credential_name(auth_id: str) -> str:
@@ -201,6 +214,8 @@ class ModelEgress:
         self._clock, self._in_boundary = clock, in_boundary
         self._environ = environ
         self._credentials = credentials
+        #: whether the screen this answers can name an environment variable (the web Models page); the launcher's Model view cannot
+        self.env_field = True
 
     @property
     def credentials(self):
@@ -224,7 +239,55 @@ class ModelEgress:
                 out["words"] = said["words"]
             if said.get("problem") == "key_mismatch" and not available:
                 out["problem"] = "key_mismatch"                     # the screens say why no key can be kept, and the save refuses with it
+        if not available:
+            # what the person can do about it (a desktop build: a new start with the computer's secret store answering), and whether a key
+            # named by an environment variable can reach this app at all, so that a screen offers only the way that works (DMG audit MJ-5)
+            if self._packaged() and out.get("problem") != "key_mismatch":
+                from agentic_os.desktop_credentials import unavailable_remedy
+                remedy = unavailable_remedy()
+                if remedy:
+                    out["remedy"] = remedy
+            out["env_keys"] = self.env_keys_reach()
+            out["env_words"] = self._env_words()
         return out
+
+    # ── a key named by an environment variable: where it can reach this app ──────────────────────────────────────
+    def _env(self) -> Dict[str, str]:
+        return os.environ if self._environ is None else self._environ          # type: ignore[return-value]
+
+    def _packaged(self) -> bool:
+        """An installed desktop app: a launcher hands this process the store's key (DesktopCredentials.expect_launcher) and starts it with an
+        allowlisted environment (deploy/launcher/src-tauri/src/sidecar_env.rs). Not a server image, which is a packaged build too."""
+        return bool(getattr(self.credentials, "launcher", False))
+
+    def env_keys_reach(self) -> bool:
+        """Whether naming an environment variable is a way a key can reach this app. Not in an installed macOS build: an app opened from Finder,
+        the Dock or the Mac App Store gets launchd's environment, not a shell's, so no variable a person sets reaches it. Elsewhere it can:
+        a server or a command started from a shell, an AppImage, deb or snap started from a shell, Windows user variables; the launcher
+        passes on only the names the runtime reads and those listed in AGENTIC_OS_SIDECAR_ENV."""
+        return not (self._packaged() and sys.platform == "darwin")
+
+    def _env_words(self) -> str:
+        if not self._packaged():
+            return "The variable must be set in the environment this service is started with."
+        if sys.platform == "darwin":
+            return "An app opened from Finder, the Dock or the App Store does not receive variables set in a shell, so a key cannot be named that way here."
+        return ("The variable must be set where the app is started, and its name listed in AGENTIC_OS_SIDECAR_ENV there too (a name the app reads "
+                "itself, such as OPENAI_API_KEY, needs no listing); then quit the app and open it again.")
+
+    def key_help(self, key_env: str = "") -> str:
+        """Where the key of a server that asks for one can be given in this app now (it follows "The server asks for a key"): the API key field
+        when the credential store is open; else a named variable, when one can reach this app; else what to do to open the store."""
+        cs = self.credentials_state()
+        if cs["available"]:
+            return "Enter its key in the API key field, then try again."
+        name = str(key_env or "")
+        if name and _KEY_ENV.match(name) and not self._env().get(name):
+            return f"No key was sent: the variable {name} is not set for this app. {cs['env_words']}"
+        if cs["env_keys"] and self.env_field:
+            return f"Name the environment variable that holds its key (the name, not the key). {cs['env_words']}"
+        return ("This app cannot keep a key right now, so a server that needs one cannot be used yet. "
+                + (cs.get("remedy") or cs.get("words") or "")).strip()
 
     # ── the person's authorizations ───────────────────────────────────────────────────────────────────────
     def _read(self) -> Tuple[List[Authorization], str]:
@@ -283,6 +346,10 @@ class ModelEgress:
                                                 + ", ".join(CATEGORY_WORDS[c] for c in missing) + ".")
         if key_env and not _KEY_ENV.match(str(key_env)):
             raise ContextError("bad_key_env", "Name the environment variable that holds the key (upper-case letters, digits and underscores), not the key itself.")
+        if key_env and self._packaged() and not self._env().get(str(key_env)):
+            # an installed app's environment was fixed when it started: a variable that is not set now never will be in this run, so an
+            # endpoint saved with it would send no key (DMG audit MJ-5). A server or command keeps the old behaviour (set it, start again).
+            raise ContextError("key_env_unset", f"The variable {key_env} is not set for this app, so no key can be read from it. {self._env_words()}")
         if key is not None and not isinstance(key, str):
             raise ContextError("bad_key", "The key must be text.")
         key = (key or "").strip()
@@ -309,6 +376,17 @@ class ModelEgress:
             raise ContextError("external_not_allowed", "That address is outside your trust boundary: what you authorize would leave this computer's network. "
                                                       "Confirm that you want this explicitly.")
         files.ensure_private_dir(self.dir)
+        try:
+            a, replaced = self._authorize_locked(u, model, cats, inside, key, key_env, keep_key, note, actor, role_list)
+        except locks.LockTimeout:
+            raise ContextError("store_busy", "Another change to the model settings is still running, so nothing was changed. Try again in a "
+                                             "moment.") from None
+        self.audit("authorize", endpoint=a.id, boundary=a.boundary, categories=",".join(cats), actor=actor, key_stored=a.key_stored, roles=",".join(role_list))
+        self._notify()
+        return a
+
+    def _authorize_locked(self, u: str, model: str, cats: tuple, inside: bool, key: str, key_env: str, keep_key: bool, note: Any, actor: str,
+                          role_list: tuple) -> Tuple["Authorization", list]:
         with locks.file_lock(str(self._lock), timeout=10.0):
             rows, st = self._read()
             if st == "corrupt":
@@ -326,9 +404,13 @@ class ModelEgress:
             a = Authorization("me_" + secrets.token_hex(5), u, model[:100], "inside" if inside else "outside", cats, key_env, str(note)[:200],
                               round(self._clock(), 3), actor, bool(secret), role_list)
             if secret:
-                self.credentials.put(credential_name(a.id), secret)      # the key first: no authorization ever names a key that is not kept
+                self._keep_key(a.id, secret)                              # the key first: no authorization ever names a key that is not kept
             try:
-                self._write(rows + [a])
+                self._retry_held(lambda: self._write(rows + [a]))       # the settings file, as new on a first Authorize as the key file (W-2)
+            except OSError as e:
+                if secret:
+                    self._forget_key(a.id)
+                raise self._not_written(e, "settings", "settings_not_saved", a.id) from None
             except BaseException:
                 if secret:
                     self._forget_key(a.id)
@@ -336,9 +418,46 @@ class ModelEgress:
             for r in replaced:
                 if r.key_stored:
                     self._forget_key(r.id)
-        self.audit("authorize", endpoint=a.id, boundary=a.boundary, categories=",".join(cats), actor=actor, key_stored=a.key_stored, roles=",".join(role_list))
-        self._notify()
-        return a
+        return a, replaced
+
+    @staticmethod
+    def _held(e: BaseException) -> bool:
+        """A Windows sharing violation or refused access on a file another program holds (an antivirus scan of a new file): it passes once
+        the holder lets go. A POSIX permission problem (no ``winerror``) does not, and is not waited for."""
+        return isinstance(e, PermissionError) and getattr(e, "winerror", None) in (5, 32, 33)
+
+    def _retry_held(self, op: Callable[[], None]) -> None:
+        """Run ``op``, trying again for a few seconds (WRITE_WAITS_S) while its file is held (:meth:`_held`); the last error is raised."""
+        waits = list(WRITE_WAITS_S)
+        while True:
+            try:
+                op()
+                return
+            except OSError as e:
+                if not (self._held(e) and waits):
+                    raise
+                time.sleep(waits.pop(0))
+
+    def _not_written(self, e: OSError, what: str, code: str, auth_id: str, action: str = "Authorize") -> ContextError:
+        why = (f"another program, often an antivirus scan, held the new {what} file, or access to it was refused" if self._held(e) else
+               f"the {what} file could not be written (the disk is full or read-only, or the folder cannot be used)")
+        _log.warning("model egress: %s for %s not written: %s", what, auth_id, type(e).__name__)
+        done = "Nothing was authorized and nothing was saved" if action == "Authorize" else "Nothing was revoked; the address is still authorized"
+        return ContextError(code, f"The {'key was not kept' if what == 'key' else 'settings were not saved'}: {why}. {done}. {action} again "
+                                  "to retry.")
+
+    def _keep_key(self, auth_id: str, secret: str) -> None:
+        """Write the key into the credential store, or raise ContextError ``key_not_kept`` with words that say so: never a bare error, which the
+        page can only show as "error 500" (Windows audit W-2). A new file that an antivirus scan holds is tried again for a few seconds; a key
+        file half-written is never left (atomic write), and one that landed before a later attempt failed is removed."""
+        from agentic_os.desktop_credentials import CredentialsUnavailable
+        try:
+            self._retry_held(lambda: self.credentials.put(credential_name(auth_id), secret))
+        except CredentialsUnavailable as e:
+            raise ContextError("credentials_unavailable", str(e)) from None
+        except OSError as e:
+            self._forget_key(auth_id)
+            raise self._not_written(e, "key", "key_not_kept", auth_id) from None
 
     # ── who is told about a change (the suite's generated environment, agentic_os/installation_config.py) ──────────
     _listeners: List[Callable[["ModelEgress"], None]] = []
@@ -391,7 +510,10 @@ class ModelEgress:
             keep = [r for r in rows if r.id != auth_id]
             if st == "corrupt" or len(keep) == len(rows):
                 return False
-            self._write(keep)
+            try:
+                self._retry_held(lambda: self._write(keep))             # a held settings file is said, never a bare 500 (W-2 review)
+            except OSError as e:
+                raise self._not_written(e, "settings", "settings_not_saved", auth_id, action="Revoke") from None
             if any(r.key_stored for r in rows if r.id == auth_id):
                 self._forget_key(auth_id)
         self.audit("revoke", endpoint=auth_id, actor=actor)
@@ -452,7 +574,8 @@ class ModelEgress:
         never shown, logged or returned by a route."""
         return self._key_for(a)
 
-    def list_models(self, *, url: Any = None, key: Any = None, auth_id: str = "", allow_external: bool = False, timeout: float = 10.0) -> Dict[str, Any]:
+    def list_models(self, *, url: Any = None, key: Any = None, auth_id: str = "", allow_external: bool = False, timeout: float = 10.0,
+                    no_key_words: str = "") -> Dict[str, Any]:
         """The models an address serves (``GET /v1/models``), for a screen that lets the person pick one. ``auth_id``: an authorized endpoint
         (its address and its key). Else ``url`` and an optional ``key`` that is used for this one request and not kept. An address outside the
         person's trust boundary is asked only with ``allow_external`` (the person confirmed that this address is outside and may be asked), the
@@ -465,8 +588,8 @@ class ModelEgress:
                 return {"ok": False, "models": [], "words": NEEDS_CONSENT}
             k = self._key_for(a)
             if k is None:
-                return {"ok": False, "models": [], "words": "The key kept for this address cannot be read on this computer. Enter the key again."}
-            return list_models(a.url, k, timeout=timeout)
+                return {"ok": False, "models": [], "words": self._kept_key_unreadable()}
+            return list_models(a.url, k, timeout=timeout, no_key_words=self.key_help(a.key_env))
         u = _clean_url(url)
         if key is not None and not isinstance(key, str):
             raise ContextError("bad_key", "The key must be text.")
@@ -481,7 +604,15 @@ class ModelEgress:
         if allow_external is not True and not self._in_boundary(u):
             raise ContextError("external_not_allowed", "That address is outside your trust boundary. Confirm that it may be asked (the same "
                                                        "confirmation as for authorizing it), then list its models.")
-        return list_models(u, k, timeout=timeout)
+        return list_models(u, k, timeout=timeout, no_key_words=no_key_words or self.key_help())
+
+    def _kept_key_unreadable(self) -> str:
+        """A key is kept for this endpoint and cannot be read now: while the store is closed, entering it again is not possible either."""
+        cs = self.credentials_state()
+        if cs["available"]:
+            return "The key kept for this address cannot be read on this computer. Enter the key again."
+        return ("The key kept for this address cannot be read now: " + (cs.get("words") or "this app's credential store is not open.")
+                + (" " + cs["remedy"] if cs.get("remedy") else ""))
 
     def check_before_save(self, url: Any, *, model: str = "", key: Any = None, key_env: str = "", keep_key: bool = False,
                           allow_external: bool = False, timeout: float = 15.0) -> Dict[str, Any]:
@@ -499,8 +630,9 @@ class ModelEgress:
             elif key_env:
                 env = os.environ if self._environ is None else self._environ
                 k = env.get(str(key_env), "") if _KEY_ENV.match(str(key_env)) else ""
-        listed = self.list_models(url=u, key=k, allow_external=allow_external, timeout=timeout)
-        chat = probe_chat(u, str(model), k, timeout=timeout) if model else None
+        help_words = self.key_help(str(key_env or ""))
+        listed = self.list_models(url=u, key=k, allow_external=allow_external, timeout=timeout, no_key_words=help_words)
+        chat = probe_chat(u, str(model), k, timeout=timeout, no_key_words=help_words) if model else None
         if not listed.get("ok"):
             words = "The address did not answer like a model server: " + listed["words"]
         elif chat is not None and not chat["ok"]:
@@ -512,11 +644,56 @@ class ModelEgress:
         ok = bool(listed.get("ok")) and (chat is None or bool(chat["ok"]))
         return {"ok": ok, "words": words, "models": listed, "chat": chat}
 
-    def environment(self) -> List[Dict[str, str]]:
+    def _env_key_name(self, address_var: str) -> str:
+        """The variable whose key the readers of ``address_var`` send with it (its family only), or "": the name, never the value. Exactly as
+        they choose it: the first variable that has a value, and none when that value is a keyless placeholder ("EMPTY"), never a later one
+        (review of #1262: REDEVOPS_LLM_API_KEY=EMPTY with an OPENAI_API_KEY for other tools must not offer that key to this address)."""
         env = os.environ if self._environ is None else self._environ
-        authorized = {a.url for a in self.list()}
-        return [{"name": n, "url": normalize_base(env[n]), "state": "authorized" if normalize_base(env[n]) in authorized else "configured, not authorized: nothing is sent to it"}
-                for n in ENV_ENDPOINTS if (env.get(n) or "").strip()]
+        if address_var == "REDEVOPS_LLM_BASE_URL":
+            from agentic_os import llm_env
+            return llm_env.read(env).api_key_from
+        for n in ENV_FAMILY.get(address_var, ("", ()))[1]:
+            v = (env.get(n) or "").strip()
+            if v:
+                return "" if v in _NO_KEY else n
+        return ""
+
+    def environment(self) -> List[Dict[str, str]]:
+        """The addresses configured through environment variables (an installation upgraded from 0.1.11 has them): each with its state, the
+        model its family names (``model``), and the NAME of the variable that holds its key (``key_env``), so that Authorize can fill them in
+        and offer to move that key into the credential store (Windows audit W-4). Once a key is kept for that address, ``key_env_words`` says
+        the variable may be removed: this app never changes a person's environment variables itself."""
+        env = os.environ if self._environ is None else self._environ
+        rows = self.list()
+        authorized = {a.url for a in rows}
+        kept = {a.url for a in rows if a.key_stored}
+        out: List[Dict[str, str]] = []
+        for n in ENV_ENDPOINTS:
+            if not (env.get(n) or "").strip():
+                continue
+            url = normalize_base(env[n])
+            e = {"name": n, "url": url, "state": "authorized" if url in authorized else "configured, not authorized: nothing is sent to it",
+                 "model": (env.get(ENV_FAMILY[n][0]) or "").strip()[:200], "key_env": self._env_key_name(n)}
+            if e["key_env"] and url in kept:
+                e["key_env_words"] = (f"The key for this address is now kept encrypted by this app, which no longer needs the variable "
+                                      f"{e['key_env']}: you can remove it if nothing else of yours uses it. This app never changes your "
+                                      "environment variables itself.")
+            elif e["key_env"] and self.credentials_state()["available"]:
+                e["key_env_words"] = (f"Its key is in the variable {e['key_env']}. Authorize moves a copy of it into this app's encrypted store; "
+                                      "the variable itself is left as it is.")
+            out.append(e)
+        return out
+
+    def key_from_environment(self, url: Any, name: Any) -> str:
+        """The key held by the variable ``name``, for moving it into the credential store when ``url`` is authorized: only the key variable of an
+        address configured through the environment and equal to ``url`` (never an arbitrary variable). The value goes to the store, never back."""
+        u = _clean_url(url)
+        env = os.environ if self._environ is None else self._environ
+        for n in ENV_ENDPOINTS:
+            if (env.get(n) or "").strip() and normalize_base(env[n]) == u and name and self._env_key_name(n) == name:
+                return (env.get(str(name)) or "").strip()
+        raise ContextError("bad_key_env", "Only the key variable of an address configured for this app can be moved into its store, for that "
+                                          "address.")
 
     # ── the call, audited ─────────────────────────────────────────────────────────────────────────────────
     def chat_model(self, decision: Decision, *, parts: Dict[str, int]):
@@ -575,8 +752,8 @@ class ModelEgress:
             return {"ok": False, "words": NEEDS_CONSENT, "status": None, "ms": 0}
         key = self._key_for(a)
         if key is None:
-            return {"ok": False, "words": "The key kept for this address cannot be read on this computer. Enter the key again.", "status": None, "ms": 0}
-        out = probe_chat(a.url, a.model, key, timeout=timeout)
+            return {"ok": False, "words": self._kept_key_unreadable(), "status": None, "ms": 0}
+        out = probe_chat(a.url, a.model, key, timeout=timeout, no_key_words=self.key_help(a.key_env))
         self.audit("test", endpoint=a.id, ok=bool(out["ok"]), status=int(out["status"] or 0), ms=int(out["ms"]), actor=actor)
         return out
 
@@ -625,7 +802,11 @@ def _why_not(e: BaseException, timeout: float) -> str:
     return "The server could not be reached. Check the address and your network connection."
 
 
-def probe_chat(url: str, model: str, key: str, *, timeout: float = 20.0) -> Dict[str, Any]:
+#: After "The server asks for a key (HTTP 401)." when no key was sent and the caller does not say where one can be given (ModelEgress.key_help does).
+ADD_KEY = "Add the key."
+
+
+def probe_chat(url: str, model: str, key: str, *, timeout: float = 20.0, no_key_words: str = ADD_KEY) -> Dict[str, Any]:
     """One minimal ``/v1/chat/completions`` request. Plain words for each outcome; the reply text itself is never returned."""
     base = normalize_base(url)
     body: Dict[str, Any] = {"messages": [{"role": "user", "content": "Reply with the single word: ready"}], "max_tokens": 16, "temperature": 0,
@@ -663,7 +844,7 @@ def probe_chat(url: str, model: str, key: str, *, timeout: float = 20.0) -> Dict
         if 300 <= e.code < 400:
             words = f"The server sent the request elsewhere (HTTP {e.code}); that was not followed. Use the address it serves the API at."
         elif e.code in (401, 403) or (e.code == 400 and _BAD_KEY.search(said)):
-            words = (f"The server refused the key (HTTP {e.code}). Check the key." if key else f"The server asks for a key (HTTP {e.code}). Add the key.")
+            words = (f"The server refused the key (HTTP {e.code}). Check the key." if key else f"The server asks for a key (HTTP {e.code}). {no_key_words or ADD_KEY}")
         elif e.code == 404:
             words = "The server has no such model, or no OpenAI-compatible chat endpoint at this address (HTTP 404). Check the model name and the address."
         elif e.code == 429:
@@ -717,7 +898,7 @@ def _models_of(raw: bytes, *, strict: bool = False) -> Optional[List[str]]:
     return out
 
 
-def list_models(url: str, key: str = "", *, timeout: float = 10.0) -> Dict[str, Any]:
+def list_models(url: str, key: str = "", *, timeout: float = 10.0, no_key_words: str = ADD_KEY) -> Dict[str, Any]:
     """``GET <base>/v1/models`` once: ``{"ok", "models", "words"}``. No redirect is followed (a key must not travel elsewhere); a loopback address is
     asked directly, never through a proxy. Nothing the server says is shown back except the model ids, checked one by one."""
     base = normalize_base(url)
@@ -736,7 +917,7 @@ def list_models(url: str, key: str = "", *, timeout: float = 10.0) -> Dict[str, 
         if 300 <= e.code < 400:
             words = f"The server sent the request elsewhere (HTTP {e.code}); that was not followed. Use the address it serves the API at."
         elif e.code in (401, 403):
-            words = (f"The server refused the key (HTTP {e.code}). Check the key." if key else f"The server asks for a key (HTTP {e.code}). Add the key.")
+            words = (f"The server refused the key (HTTP {e.code}). Check the key." if key else f"The server asks for a key (HTTP {e.code}). {no_key_words or ADD_KEY}")
         elif e.code == 404:
             words = "No OpenAI-compatible model list at this address (HTTP 404). Check the address, or type the model name."
         else:

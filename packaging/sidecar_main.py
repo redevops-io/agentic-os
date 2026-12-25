@@ -102,7 +102,7 @@ commands:
                                 (--exit-on-stdin-eof: stop cleanly when standard input reaches end of file;
                                 --folder-grants-on-stdin: also read the granted-folder records sent on it;
                                 --credentials-key-on-stdin: also read the credential store's key record sent on it)
-  bootstrap                     print the device-readiness report (exit 0 = verified)
+  bootstrap                     print the device-readiness report (exit 0 once it is printed; the report says verified or not)
   agent connect|list|disconnect|status
                                 connect an external agent (Claude Desktop, Gemini CLI, a local model) to this installation with
                                 its own scoped, expiring credential; list or revoke them (agent --help for the options)
@@ -217,6 +217,9 @@ def main(argv=None) -> int:
         sys.argv = ["agentic_os.mission.bootstrap"]
         runpy.run_module("agentic_os.mission.bootstrap", run_name="__main__")
         return 0
+    if "--credentials-key-on-stdin" in flags:
+        from agentic_os import desktop_credentials
+        desktop_credentials.CREDENTIALS.expect_launcher()      # the screens then say what to do while its key has not arrived
     if "--exit-on-stdin-eof" in flags:
         threading.Thread(target=_watch_stdin, args=("--folder-grants-on-stdin" in flags, "--credentials-key-on-stdin" in flags),
                          name="launcher-tether", daemon=True).start()

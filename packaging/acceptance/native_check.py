@@ -7,7 +7,7 @@ Starts the installed control plane natively (no Docker), then exercises it as a 
 feed loads, a note is captured and turns up, an approval-gated item waits and is approved, the process stops cleanly, and unknown commands start
 nothing. Every check is recorded with its duration; a check that cannot run on this platform is recorded as `unsupported`, never as passed.
 """
-import json, os, platform, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+import json, os, platform, re, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 side, out_path = sys.argv[1], sys.argv[2]
 home = tempfile.mkdtemp(prefix="aa-home-")
@@ -35,15 +35,27 @@ def http(method, path, body=None, timeout=20, headers=None, anonymous=False):
         return e.code, e.read()
 
 
-def check(name, fn):
+#: Checks a release is known to fail, named by the workflow for exactly those releases (comma-separated check names in KNOWN_DEFECTS).
+#: Only the known symptom (a check raises KnownDefect) is recorded as "known_defect", which is neither a pass nor a new failure; any other
+#: failure of the same check (a crash, no output, a timeout) still fails. A known check that passes is a pass.
+KNOWN = {n.strip() for n in os.environ.get("KNOWN_DEFECTS", "").split(",") if n.strip()}
+
+
+class KnownDefect(AssertionError):
+    """The specific symptom a KNOWN_DEFECTS entry names; a plain failure everywhere else."""
+
+
+def check(name, fn, key=""):
     t = time.time()
     try:
         detail = fn()
         status = "unsupported" if isinstance(detail, str) and detail.startswith("UNSUPPORTED") else "pass"
     except Exception as e:  # noqa: BLE001
         status, detail = "fail", f"{type(e).__name__}: {e}"[:300]
+        if isinstance(e, KnownDefect) and key and key in KNOWN:
+            status = "known_defect"
     results.append({"check": name, "status": status, "seconds": round(time.time() - t, 2), "detail": str(detail)[:300] if detail is not None else ""})
-    print(f"{status.upper():11} {name}  {str(detail or '')[:140]}", flush=True)
+    print(f"{status.upper():12} {name}  {str(detail or '')[:140]}", flush=True)
 
 
 def J(raw):
@@ -57,13 +69,30 @@ def t_unknown():
     r = subprocess.run([side, "definitely-not-a-command"], capture_output=True, text=True, timeout=60, env=env)
     assert r.returncode == 2, r.returncode
 def t_bootstrap():
+    # What the launcher's "Check this device" shows. The report exits 0 whatever it says (the window shows any other exit as "Error:"), names
+    # a verdict, gives the container line a state with a reason, and shows no check as denied: a check it did not run reads "not checked" or
+    # "not verified", and only an engine that answered reads "verified" (NEW-B5-1, SNAP-m2: this check used to pass on any exit code).
     r = subprocess.run([side, "bootstrap"], capture_output=True, text=True, timeout=180, env=env)
-    assert r.stdout.strip(), "no readiness report"
-    return f"exit {r.returncode}: {r.stdout.strip().splitlines()[-1][:120]}"
+    out = r.stdout
+    # a crash is never the known defect of an older release
+    assert out.strip() and "device readiness" in out, f"no readiness report (exit {r.returncode}): {r.stderr.strip()[-200:]}"
+    assert "Traceback" not in out + r.stderr, r.stderr[-200:]
+    # the old report (published releases up to r0prime-v0.1.12): exit 1 on an unverified device, "deny" rows, a "blocked" verdict
+    deny = re.findall(r"^\s+(\w+)\s+deny\s*$", out, re.M)
+    old = re.search(r"^\s*device\s*:\s*(blocked|native_process_only)\b", out, re.M)
+    if r.returncode == 1 or deny or old:
+        raise KnownDefect(f"exit {r.returncode}; checks shown as denied: {deny}; verdict {old.group(1) if old else '-'} (the window would show "
+                          "'Error:' and deny rows for checks never run)")
+    assert r.returncode == 0, f"exit {r.returncode}: {(out + r.stderr).strip()[-200:]}"
+    verdict = re.search(r"^\s*device\s*:\s*(verified|not verified)\b", out, re.M)
+    assert verdict, f"no verdict line: {out[:200]}"
+    containers = re.search(r"^\s+containers\s+(verified|not verified|not checked|not found): (.+)$", out, re.M)
+    assert containers and containers.group(2).strip(), f"no container line with a reason: {out[:300]}"
+    return f"exit 0: device {verdict.group(1)}; containers {containers.group(1)}"
 
 check("the sidecar explains itself (--help exits 0)", t_help)
 check("an unknown command starts nothing (exit 2)", t_unknown)
-check("device-readiness report runs from the installed binary", t_bootstrap)
+check("device-readiness report runs from the installed binary", t_bootstrap, key="device-report")
 
 import re, threading
 proc = subprocess.Popen([side, "serve", "--exit-on-stdin-eof"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
@@ -263,7 +292,7 @@ def t_port_free():
         time.sleep(0.05)
 check("nothing is left listening afterwards", t_port_free)
 
-summary = {s: sum(1 for r in results if r["status"] == s) for s in ("pass", "fail", "unsupported")}
+summary = {s: sum(1 for r in results if r["status"] == s) for s in ("pass", "fail", "unsupported", "known_defect")}
 json.dump({"platform": platform.platform(), "machine": platform.machine(), "sidecar": side, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "summary": summary,
            "seconds": round(sum(r["seconds"] for r in results), 1), "results": results}, open(out_path, "w"), indent=1)
 print(summary)

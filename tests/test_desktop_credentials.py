@@ -379,7 +379,7 @@ def test_the_launcher_sends_the_key_first_in_every_flavour():
     assert "\n    let key = credentials_master_key_async(&app).await;" in start and ")]\n    let key = credentials_master_key_async" not in start
     assert start.index("credentials_master_key_async(&app).await") < start.index("let mut guard = server.lock();")
     assert "\n    if let Ok((key, kind)) = &key {" in start and ")]\n    if let Ok((key, kind))" not in start
-    assert key_at < start.index("folder_grants::Grants>().record()")
+    assert key_at < start.index("send_line(&folders_record(&app))")   # the chosen folders (Store build, snap) follow the key
     waited = rs.split("async fn credentials_master_key_async")[1].split("\n}\n")[0]
     assert "std::thread::spawn" in waited and "recv_timeout(KEY_WAIT)" in waited and "spawn_blocking" in waited
     helper = rs.split("fn credentials_master_key")[1].split("\n}\n")[0]

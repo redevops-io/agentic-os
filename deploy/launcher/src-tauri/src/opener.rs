@@ -1,16 +1,23 @@
-// Opening the UI without putting a credential on any command line (security review SR-01).
+// Opening the UI in the user's browser.
 //
-// The launch code is single use and lives 60 s, but a URL passed to `open` / `xdg-open` / `cmd /C start`
-// sits in that process's argv, which every other local user can read (`ps`, /proc/<pid>/cmdline) while
-// the opener (or, on Linux, a freshly started browser) runs. So the opener is given only the PATH of a
-// small local HTML file; the file (mode 0600, in a private 0700 directory of the current user) holds the
-// URL with the code in its fragment and redirects the browser to it. The file is deleted after the code's
-// lifetime (60 s) and on exit, and stale files are swept before each write.
+// What the browser is given carries no credential (docs/LOCAL_API_SECURITY.md 4.3): the URL holds only a sign-in
+// transaction id (`#tx=`), which is not a secret. It may be seen in an opener's argument list, in a system log (snapd and
+// dbus record the command lines of what they start; journald records Firefox's) and in the browser's history; with it alone
+// nobody is signed in. The page commits to a verifier it keeps in memory, and its request is approved only when its
+// connection belongs to this OS account or the person approves it in the app window.
 //
-// Redirect semantics: `location.replace("http://127.0.0.1:<port>/#lc=<code>")` from a file: page is a
-// top-level navigation from file: to http:, which Chromium, WebKit and Gecko allow (a file: page may not
-// LOAD subresources from other origins, but navigating away is not restricted); the fragment is part of
-// the target URL and survives. See the stage 3 report for what was observed in headless browsers.
+// Linux (deb, AppImage, snap): the browser is given the loopback URL itself (`url_opener_command`; SNAP-B1). A local
+// redirect FILE cannot work there: Ubuntu's default browser is the Firefox snap, whose confinement does not let it read a
+// file under another snap's directory or a hidden folder of the home directory, so it showed "Access to the file was denied".
+//
+// macOS (Developer ID) and Windows keep the private redirect file below (written 0600 in a 0700 per-user directory, deleted
+// after 60 s and on exit): their browsers read it, and the opener's argument list holds only its path.
+//
+// Every platform reports what the opener said (`wait_opener`): the window says "opened in your browser" only when the OS
+// opener reported success; otherwise it shows the page's plain address, where a browser can ask to be signed in.
+//
+// Redirect semantics: `location.replace("http://127.0.0.1:<port>/#tx=<id>")` from a file: page is a top-level navigation from
+// file: to http:, which Chromium, WebKit and Gecko allow; the fragment is part of the target URL and survives.
 
 // The mas flavour opens through LaunchServices (launch_services below); the file-redirect opener is not used there.
 #![cfg_attr(feature = "mas", allow(dead_code))]
@@ -21,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
-/// A redirect file is useless after the code expires (60 s); keep it that long and no longer.
+/// A redirect file is useless after the transaction expires (60 s); keep it that long and no longer.
 pub const FILE_LIFETIME: Duration = Duration::from_secs(60);
 /// Files older than this are removed whenever a new one is written (crash leftovers).
 const STALE_AFTER: Duration = Duration::from_secs(120);
@@ -36,20 +43,20 @@ fn pending() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
 }
 
 /// The launch URL is built by this program (`capability::launch_url`) from a port, a validated base path and a
-/// base64url code. It is still refused unless it is exactly the URL those parts give: it is split into a port, a base
-/// path and a code, each part is checked (port 1-65535 written without a leading zero, a base path by the rules of
-/// `capability::valid_base_path`, a 22-86 character base64url code after `#lc=`), and the URL rebuilt from the parts
-/// must equal the input. So the host is 127.0.0.1, there is one `#` and it starts `lc=`, and every character is inert
+/// base64url transaction id. It is still refused unless it is exactly the URL those parts give: it is split into a port, a
+/// base path and an id, each part is checked (port 1-65535 written without a leading zero, a base path by the rules of
+/// `capability::valid_base_path`, a 16-64 character base64url id after `#tx=`), and the URL rebuilt from the parts
+/// must equal the input. So the host is 127.0.0.1, there is one `#` and it starts `tx=`, and every character is inert
 /// in an HTML attribute, a JavaScript string literal and a URL (no `%`, `?`, `&`, `@`, `\`, quote, space or angle
 /// bracket).
 pub fn launch_url_ok(url: &str) -> bool {
-    launch_url_parts(url).is_some_and(|(port, base, code)| format!("http://127.0.0.1:{port}{base}/#lc={code}") == url)
+    launch_url_parts(url).is_some_and(|(port, base, code)| format!("http://127.0.0.1:{port}{base}/#tx={code}") == url)
 }
 
-/// `(port, base path, code)` of a launch-shaped URL, each part valid on its own (see `launch_url_ok`).
+/// `(port, base path, transaction id)` of a launch-shaped URL, each part valid on its own (see `launch_url_ok`).
 fn launch_url_parts(url: &str) -> Option<(u16, &str, &str)> {
     let rest = url.strip_prefix("http://127.0.0.1:")?;
-    let (head, code) = rest.split_once("/#lc=")?;
+    let (head, code) = rest.split_once("/#tx=")?;
     let digits = head.bytes().take_while(u8::is_ascii_digit).count();
     let (port, base) = head.split_at(digits);
     let port = port.parse::<u16>().ok().filter(|p| *p != 0)?;
@@ -59,7 +66,7 @@ fn launch_url_parts(url: &str) -> Option<(u16, &str, &str)> {
             && !base.contains("//")
             && base.len() <= 128
             && base.bytes().all(|c| c.is_ascii_alphanumeric() || b"/-._~".contains(&c)));
-    let code_ok = (22..=86).contains(&code.len()) && code.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_');
+    let code_ok = (16..=64).contains(&code.len()) && code.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_');
     (base_ok && code_ok).then_some((port, base, code))
 }
 
@@ -80,7 +87,7 @@ pub fn redirect_html(url: &str) -> Result<String, &'static str> {
     ))
 }
 
-/// The program and arguments handed to the OS: only the FILE PATH, never the URL or any code.
+/// macOS and Windows: the program and arguments handed to the OS: only the FILE PATH, never the URL.
 pub fn opener_command(path: &Path) -> (&'static str, Vec<OsString>) {
     let p: OsString = path.as_os_str().to_owned();
     if cfg!(target_os = "windows") {
@@ -92,11 +99,117 @@ pub fn opener_command(path: &Path) -> (&'static str, Vec<OsString>) {
     }
 }
 
+/// Whether this platform hands the browser the URL itself (Linux) instead of a redirect file (macOS, Windows).
+pub const OPENS_URL_DIRECTLY: bool = cfg!(target_os = "linux");
+
+/// Inside a snap: snapd's own opener, by absolute path (a PATH lookup would find whatever the snap stages first, as the staged
+/// xdg-utils did). `snapctl user-open <url>` asks snapd's user session agent to open the address with the host's default
+/// browser; it needs no desktop portal and no file access by the browser, and it reports a failure in its exit status.
+pub const SNAP_OPENER: &str = "/usr/bin/snapctl";
+
+/// This app's snap name (snap/snapcraft.yaml `name:`).
+pub const SNAP_NAME: &str = "railsapps";
+
+/// Whether the launcher runs inside ITS OWN snap. `$SNAP` alone is not enough: a program started from another snap's
+/// terminal (the VS Code snap, for one) inherits that snap's `$SNAP`, and a deb or AppImage launcher started there would then
+/// ask `snapctl`, which refuses outside a snap. So: `$SNAP_NAME` is this snap's name, or this executable lives under `$SNAP`.
+pub fn in_snap() -> bool {
+    let snap = std::env::var_os("SNAP");
+    let name = std::env::var_os("SNAP_NAME");
+    let exe = std::env::current_exe().ok();
+    in_own_snap(snap.as_deref(), name.as_deref(), exe.as_deref())
+}
+
+/// `in_snap` on given values (tests).
+pub fn in_own_snap(snap: Option<&std::ffi::OsStr>, snap_name: Option<&std::ffi::OsStr>, exe: Option<&Path>) -> bool {
+    let Some(snap) = snap.filter(|s| !s.is_empty()) else { return false };
+    snap_name.is_some_and(|n| n == SNAP_NAME) || exe.is_some_and(|e| e.starts_with(Path::new(snap)))
+}
+
+/// Linux: the program and arguments that hand `url` to the desktop. With `launch`, only a launch URL (`launch_url_ok`);
+/// otherwise only a linked app's canonical address (`link_url_ok`). Either way the argument is one inert word that no opener
+/// can take for an option (it starts `http`). Inside a snap the address goes to snapd (`snapctl user-open`), which hands it to
+/// the host's default browser; elsewhere `xdg-open`.
+pub fn url_opener_command(url: &str, launch: bool, in_snap: bool) -> Result<(&'static str, Vec<OsString>), &'static str> {
+    let ok = if launch { launch_url_ok(url) } else { link_url_ok(url) };
+    if !ok {
+        return Err("refusing to open an unexpected address");
+    }
+    Ok(if in_snap {
+        (SNAP_OPENER, vec!["user-open".into(), url.into()])
+    } else {
+        ("xdg-open", vec![url.into()])
+    })
+}
+
+/// How long to wait for the opener's answer. `xdg-open`, `gio`, `snapctl user-open`, `open` and `cmd /C start` hand the address
+/// over and exit at once; an opener still running after this is running the browser itself (see `Opened::Started`).
+pub const OPENER_WAIT: Duration = Duration::from_secs(5);
+
+/// What the OS opener reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Opened {
+    /// It exited with success: the desktop accepted the address and handed it to the browser.
+    Confirmed,
+    /// It still ran after the wait, so it gave no answer. On a desktop that `xdg-open` does not recognise it runs the browser
+    /// itself and returns only when the browser closes; on Windows the launcher may start a Chromium browser directly. The
+    /// address was handed over, but nothing confirmed that a browser shows it.
+    Started,
+    /// It could not be started, or it exited with an error: nothing was opened.
+    Failed(String),
+}
+
+/// Start the opener with no input and its output and errors discarded: an error message of `xdg-open` or `gio` repeats the
+/// address; it carries no credential, but the person's terminal and the launcher's own log are not the place for it either.
+pub fn spawn_quiet(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    use std::process::Stdio;
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+}
+
+/// Wait up to `wait` for a started opener and say what it reported. A child still running is left to finish on a
+/// background thread (it is reaped there, never killed: it may be the user's browser).
+pub fn wait_opener(mut child: std::process::Child, wait: Duration) -> Opened {
+    let end = std::time::Instant::now() + wait;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Opened::Confirmed,
+            Ok(Some(status)) => return Opened::Failed(exit_reason(status)),
+            Ok(None) if std::time::Instant::now() >= end => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return Opened::Started;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(e) => return Opened::Failed(format!("its state could not be read ({})", e.kind())),
+        }
+    }
+}
+
+/// Start `cmd` quietly and wait for its answer (`spawn_quiet`, `wait_opener`).
+pub fn run_opener(mut cmd: std::process::Command, wait: Duration) -> Opened {
+    match spawn_quiet(&mut cmd) {
+        Ok(child) => wait_opener(child, wait),
+        Err(e) => Opened::Failed(format!("the program that opens it could not be started ({})", e.kind())),
+    }
+}
+
+/// A person-readable reason for an opener's failure, from its exit status (the `xdg-open` codes where they apply).
+fn exit_reason(status: std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(2) => "the opener could not find what it was asked to open (exit status 2)".to_string(),
+        Some(3) => "no program that opens web pages was found (exit status 3)".to_string(),
+        Some(4) => "the desktop could not open it (exit status 4)".to_string(),
+        Some(c) => format!("the opener reported an error (exit status {c})"),
+        None => "the opener stopped unexpectedly".to_string(),
+    }
+}
+
 /// Mac App Store flavour (cargo feature `mas`, macOS only; docs/LOCAL_API_SECURITY.md section 4.3.1). Inside the App
 /// Sandbox the redirect file above would sit in the app's own container, which the browser (another app) may not read,
 /// and "App Data" privacy protection may block it. So this flavour writes no file and spawns no process: it hands the
 /// URL to LaunchServices (`NSWorkspace openURL:`), which passes it to the user's default browser as an Apple Event, not
-/// on any command line. The one-time code stays in the fragment, which the browser never sends to a server.
+/// on any command line. The transaction id stays in the fragment, which the browser never sends to a server.
 #[cfg(all(feature = "mas", target_os = "macos"))]
 pub mod launch_services {
     use objc2_app_kit::NSWorkspace;
@@ -289,7 +402,8 @@ pub fn link_url_ok(url: &str) -> bool {
 }
 
 /// The redirect page for a linked app's address (see `link_url_ok`). The default flavour opens a linked app the way it opens
-/// the UI: the OS opener gets only the path of this private file, never the address itself on a command line.
+/// the UI: on macOS and Windows the OS opener gets only the path of this private file, never the address itself on a command
+/// line (on Linux it gets the address: `url_opener_command`).
 pub fn link_redirect_html(url: &str) -> Result<String, &'static str> {
     if !link_url_ok(url) {
         return Err("refusing to write a redirect page for an unexpected address");
@@ -343,7 +457,7 @@ pub fn remove(path: &Path) {
     pending().retain(|p| p != path);
 }
 
-/// Delete `path` after `delay` on a background thread (the code is dead by then anyway).
+/// Delete `path` after `delay` on a background thread (the transaction is over by then anyway).
 pub fn remove_after(path: PathBuf, delay: Duration) {
     std::thread::spawn(move || {
         std::thread::sleep(delay);
@@ -363,7 +477,7 @@ pub fn cleanup_all() {
 mod tests {
     use super::*;
 
-    const URL: &str = "http://127.0.0.1:50123/#lc=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE";
+    const URL: &str = "http://127.0.0.1:50123/#tx=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE";
 
     fn tmp_dir(tag: &str) -> PathBuf {
         let mut r = [0u8; 6];
@@ -378,7 +492,7 @@ mod tests {
         let (prog, args) = opener_command(p);
         let joined = format!("{prog} {}", args.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" "));
         assert!(joined.contains("open-0123.html"));
-        assert!(!joined.contains("lc="), "{joined}");
+        assert!(!joined.contains("tx="), "{joined}");
         assert!(!joined.contains("http"), "no URL at all on the command line: {joined}");
         assert!(!joined.contains('#'));
     }
@@ -395,13 +509,13 @@ mod tests {
     #[test]
     fn redirect_page_refuses_urls_that_could_break_out_of_the_markup() {
         for bad in [
-            "http://127.0.0.1:1/#lc=a\"+alert(1)+\"",
-            "http://127.0.0.1:1/#lc=a'b",
-            "http://127.0.0.1:1/#lc=<script>",
-            "http://127.0.0.1:1/#lc=a b",
-            "http://127.0.0.1:1/#lc=a\\b",
-            "https://evil.example/#lc=abc",
-            "http://evil.example/#lc=abc",
+            "http://127.0.0.1:1/#tx=a\"+alert(1)+\"",
+            "http://127.0.0.1:1/#tx=a'b",
+            "http://127.0.0.1:1/#tx=<script>",
+            "http://127.0.0.1:1/#tx=a b",
+            "http://127.0.0.1:1/#tx=a\\b",
+            "https://evil.example/#tx=abc",
+            "http://evil.example/#tx=abc",
             "javascript:alert(1)",
             "file:///etc/passwd",
         ] {
@@ -443,7 +557,7 @@ mod tests {
         let p = write_redirect(&dir, URL).unwrap();
         assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
-        assert!(std::fs::read_to_string(&p).unwrap().contains("#lc="));
+        assert!(std::fs::read_to_string(&p).unwrap().contains("#tx="));
         remove(&p);
         assert!(!p.exists());
         std::fs::remove_dir(&dir).unwrap();
@@ -547,9 +661,105 @@ mod tests {
         let _ = live.wait();
         assert!(seen.contains("stand-in-opener"), "the poller did see the stand-in's argv");
         assert!(seen.contains(p.to_str().unwrap()), "...including the file path");
-        assert!(!seen.contains("#lc=AbCdEfGh") && !seen.contains(&URL[URL.find('#').unwrap()..]), "but no code");
+        assert!(!seen.contains("#tx=AbCdEfGh") && !seen.contains(&URL[URL.find('#').unwrap()..]), "but no code");
         remove(&p);
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    /// SNAP-B1: on Linux the browser gets the loopback URL itself, never a file it may not be allowed to read; inside a snap it
+    /// goes to snapd's opener by absolute path, so nothing the snap stages can stand in for it.
+    #[test]
+    fn linux_hands_the_browser_the_loopback_url_and_a_snap_hands_it_to_snapd() {
+        assert_eq!(OPENS_URL_DIRECTLY, cfg!(target_os = "linux"));
+        let (prog, args) = url_opener_command(URL, true, false).unwrap();
+        assert_eq!((prog, args), ("xdg-open", vec![OsString::from(URL)]));
+        let (prog, args) = url_opener_command(URL, true, true).unwrap();
+        assert_eq!((prog, args), ("/usr/bin/snapctl", vec![OsString::from("user-open"), OsString::from(URL)]));
+        let link = "https://apps.example.invalid/revenue";
+        assert_eq!(url_opener_command(link, false, false).unwrap().1, vec![OsString::from(link)]);
+        // the shape must match the kind of open: a launch URL is never opened as a link, nor a link as a launch URL
+        assert!(url_opener_command(URL, false, false).is_err() && url_opener_command(link, true, false).is_err());
+        for bad in [
+            "/home/u/.cache/app/launch/open-0123.html", // a file: the confined default browser may not read it
+            "file:///home/u/.cache/app/launch/open-0123.html",
+            "--help",
+            "-x",
+            "javascript:alert(1)",
+            "http://evil.example/#tx=abc",
+            "http://127.0.0.1:1/#tx=a b",
+            "",
+        ] {
+            for (launch, snap) in [(true, false), (true, true), (false, false), (false, true)] {
+                assert!(url_opener_command(bad, launch, snap).is_err(), "{bad}");
+            }
+        }
+    }
+
+    /// Review of #1246: only this app's own snap uses snapd's opener. A launcher started from another snap's terminal
+    /// inherits that snap's `$SNAP` (and its `$SNAP_NAME`), and must still use `xdg-open`.
+    #[test]
+    fn only_this_apps_own_snap_counts_as_inside_a_snap() {
+        use std::ffi::OsStr;
+        let snap = Some(OsStr::new("/snap/railsapps/x2"));
+        let ours = Some(Path::new("/snap/railsapps/x2/usr/bin/redevops-launcher"));
+        let deb = Some(Path::new("/usr/bin/redevops-launcher"));
+        assert!(in_own_snap(snap, Some(OsStr::new("railsapps")), ours));
+        assert!(in_own_snap(snap, Some(OsStr::new("railsapps")), None), "the name alone");
+        assert!(in_own_snap(snap, None, ours), "the executable under $SNAP alone");
+        let code = Some(OsStr::new("/snap/code/180"));
+        assert!(!in_own_snap(code, Some(OsStr::new("code")), deb), "VS Code's snap terminal, deb launcher");
+        assert!(!in_own_snap(code, None, deb));
+        assert!(!in_own_snap(None, Some(OsStr::new("railsapps")), ours), "no $SNAP at all");
+        assert!(!in_own_snap(Some(OsStr::new("")), Some(OsStr::new("railsapps")), ours));
+        assert!(!in_own_snap(Some(OsStr::new("/snap/railsapps/x2")), Some(OsStr::new("railsappsX")),
+            Some(Path::new("/snap/railsapps/x20/usr/bin/redevops-launcher"))), "a path prefix is not a parent directory");
+    }
+
+    #[cfg(unix)]
+    fn sh(script: &str) -> std::process::Command {
+        let mut c = std::process::Command::new("sh");
+        c.arg("-c").arg(script);
+        c
+    }
+
+    /// "Opened in your browser" only when the opener said so: success, an error exit, a crash, no such program, and an
+    /// opener that is still running (it runs the browser itself) are told apart.
+    #[cfg(unix)]
+    #[test]
+    fn the_openers_answer_is_reported_not_assumed() {
+        assert_eq!(run_opener(sh("exit 0"), Duration::from_secs(5)), Opened::Confirmed);
+        match run_opener(sh("exit 4"), Duration::from_secs(5)) {
+            Opened::Failed(why) => assert!(why.contains("exit status 4"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        match run_opener(sh("exit 3"), Duration::from_secs(5)) {
+            Opened::Failed(why) => assert!(why.contains("no program that opens web pages"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        match run_opener(sh("kill -ABRT $$"), Duration::from_secs(5)) {
+            // `gio open` without a desktop portal inside a snap aborted (SNAP-B1): that is a failure, not an open
+            Opened::Failed(why) => assert!(why.contains("stopped unexpectedly"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        match run_opener(std::process::Command::new("/nonexistent/opener-for-test"), Duration::from_secs(5)) {
+            Opened::Failed(why) => assert!(why.contains("could not be started"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        let t0 = std::time::Instant::now();
+        assert_eq!(run_opener(sh("sleep 3"), Duration::from_millis(300)), Opened::Started);
+        assert!(t0.elapsed() < Duration::from_secs(2), "the wait is bounded: {:?}", t0.elapsed());
+    }
+
+    /// The opener's output and errors go nowhere: `xdg-open` / `gio` repeat the address in their messages, and
+    /// the launcher's own output may be a log (the user journal for a desktop launch).
+    #[cfg(unix)]
+    #[test]
+    fn the_openers_input_output_and_errors_are_discarded() {
+        let r = run_opener(
+            sh("[ /dev/stdin -ef /dev/null ] && [ /dev/stdout -ef /dev/null ] && [ /dev/stderr -ef /dev/null ]"),
+            Duration::from_secs(5),
+        );
+        assert_eq!(r, Opened::Confirmed);
     }
 
     /// Emit a real redirect page for an out-of-process browser check:
@@ -566,7 +776,7 @@ mod tests {
     #[test]
     fn the_launch_url_check_is_the_one_the_redirect_page_uses() {
         assert!(launch_url_ok(URL));
-        for bad in ["http://127.0.0.1:1/#lc=a%22b", "http://127.0.0.1:1/?lc=a&b=c", "https://127.0.0.1:1/#lc=a", "http://localhost:1/#lc=a", "http://127.0.0.1.example.invalid/#lc=a"] {
+        for bad in ["http://127.0.0.1:1/#tx=a%22b", "http://127.0.0.1:1/?lc=a&b=c", "https://127.0.0.1:1/#tx=a", "http://localhost:1/#tx=a", "http://127.0.0.1.example.invalid/#tx=a"] {
             assert!(!launch_url_ok(bad), "{bad}");
         }
     }
@@ -578,41 +788,92 @@ mod tests {
         // what capability::launch_url builds
         for port in [1u16, 80, 50123, 65535] {
             for base in ["", "/app", "/a/b-c_d.e~f"] {
-                let u = format!("http://127.0.0.1:{port}{base}/#lc={code}");
+                let u = format!("http://127.0.0.1:{port}{base}/#tx={code}");
                 assert!(launch_url_ok(&u), "{u}");
                 assert_eq!(launch_url_parts(&u), Some((port, base, code)));
             }
         }
-        assert!(launch_url_ok(&format!("http://127.0.0.1:1/#lc={}", "a".repeat(22))), "shortest code");
-        assert!(launch_url_ok(&format!("http://127.0.0.1:1/#lc={}", "a".repeat(86))), "longest code");
+        assert!(launch_url_ok(&format!("http://127.0.0.1:1/#tx={}", "a".repeat(16))), "shortest id");
+        assert!(launch_url_ok(&format!("http://127.0.0.1:1/#tx={}", "a".repeat(64))), "longest id");
         for bad in [
-            format!("http://127.0.0.1:/#lc={code}"),                 // empty port (would become 80)
-            format!("http://127.0.0.1:0/#lc={code}"),                // port 0
-            format!("http://127.0.0.1:65536/#lc={code}"),            // past u16
-            format!("http://127.0.0.1:99999/#lc={code}"),
-            format!("http://127.0.0.1:050123/#lc={code}"),           // leading zero: not what launch_url writes
-            format!("http://127.0.0.1:+1/#lc={code}"),
-            format!("http://127.0.0.1:80.example.invalid/#lc={code}"),
-            format!("http://127.0.0.1://example.invalid/#lc={code}"),
-            format!("http://127.0.0.1:1//#lc={code}"),               // base path "/" and "//"
-            format!("http://127.0.0.1:1/app//#lc={code}"),
-            format!("http://127.0.0.1:1/app/#lc={code}#x"),          // a second '#'
-            format!("http://127.0.0.1:1/app/#lc={code}#lc={code}"),
-            format!("http://127.0.0.1:1/#lc={}", "a".repeat(21)),    // code too short
-            format!("http://127.0.0.1:1/#lc={}", "a".repeat(87)),    // code too long
-            format!("http://127.0.0.1:1/#lc={}=", &code[..42]),      // padding is not base64url
-            format!("http://127.0.0.1:1/#xx={code}"),                // no #lc=
+            format!("http://127.0.0.1:/#tx={code}"),                 // empty port (would become 80)
+            format!("http://127.0.0.1:0/#tx={code}"),                // port 0
+            format!("http://127.0.0.1:65536/#tx={code}"),            // past u16
+            format!("http://127.0.0.1:99999/#tx={code}"),
+            format!("http://127.0.0.1:050123/#tx={code}"),           // leading zero: not what launch_url writes
+            format!("http://127.0.0.1:+1/#tx={code}"),
+            format!("http://127.0.0.1:80.example.invalid/#tx={code}"),
+            format!("http://127.0.0.1://example.invalid/#tx={code}"),
+            format!("http://127.0.0.1:1//#tx={code}"),               // base path "/" and "//"
+            format!("http://127.0.0.1:1/app//#tx={code}"),
+            format!("http://127.0.0.1:1/app/#tx={code}#x"),          // a second '#'
+            format!("http://127.0.0.1:1/app/#tx={code}#tx={code}"),
+            format!("http://127.0.0.1:1/#tx={}", "a".repeat(15)),    // id too short
+            format!("http://127.0.0.1:1/#tx={}", "a".repeat(65)),    // id too long
+            format!("http://127.0.0.1:1/#tx={}=", &code[..42]),      // padding is not base64url
+            format!("http://127.0.0.1:1/#xx={code}"),                // no #tx=
             "http://127.0.0.1:1/".to_string(),
             "http://127.0.0.1:1".to_string(),
-            format!("http://127.0.0.1:1/#lc={code}/"),
-            format!("http://127.0.0.1:1/a@example.invalid/#lc={code}"),
-            format!("http://127.0.0.1:1/a\\b/#lc={code}"),
-            format!("http://192.0.2.1:1/#lc={code}"),
-            format!("http://127.0.0.1:1/{}/#lc={code}", "a".repeat(128)), // base path over 128 characters
+            format!("http://127.0.0.1:1/#tx={code}/"),
+            format!("http://127.0.0.1:1/a@example.invalid/#tx={code}"),
+            format!("http://127.0.0.1:1/a\\b/#tx={code}"),
+            format!("http://192.0.2.1:1/#tx={code}"),
+            format!("http://127.0.0.1:1/{}/#tx={code}", "a".repeat(128)), // base path over 128 characters
         ] {
             assert!(!launch_url_ok(&bad), "{bad}");
             assert!(redirect_html(&bad).is_err(), "{bad}");
         }
+    }
+
+    /// macOS / Windows default flavour, against the REAL opener and the REAL default browser (the path `main.rs::open_address`
+    /// takes there): a redirect page for a launch-shaped URL with a dummy code, pointing at a throwaway local server, is handed to
+    /// `open` (macOS) / `cmd /C start` (Windows) through `run_opener`. The opener must report success, and the browser must
+    /// arrive at the server without the fragment. It opens a browser tab, so it is ignored; run it by hand:
+    /// `cargo test redirect_open_is_confirmed_by_the_real_opener -- --ignored --nocapture`.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    #[ignore]
+    fn redirect_open_is_confirmed_by_the_real_opener_and_the_browser_arrives() {
+        use std::io::Read;
+        let mut r = [0u8; 16];
+        getrandom::fill(&mut r).unwrap();
+        let code: String = r.iter().map(|b| format!("{b:02x}")).collect();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            l.set_nonblocking(true).unwrap();
+            let end = std::time::Instant::now() + Duration::from_secs(20);
+            let mut first = String::new();
+            while std::time::Instant::now() < end && first.is_empty() {
+                if let Ok((mut c, _)) = l.accept() {
+                    c.set_nonblocking(false).unwrap();
+                    c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                    let mut b = [0u8; 4096];
+                    let n = c.read(&mut b).unwrap_or(0);
+                    first = String::from_utf8_lossy(&b[..n]).lines().next().unwrap_or("").to_string();
+                    let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 31\r\nConnection: close\r\n\r\nlaunch test page: close the tab");
+                } else {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            first
+        });
+        let dir = tmp_dir("real-open");
+        let file = write_redirect(&dir, &format!("http://127.0.0.1:{port}/#tx={code}")).unwrap();
+        let (prog, args) = opener_command(&file);
+        let mut cmd = std::process::Command::new(prog);
+        cmd.args(args);
+        let t0 = std::time::Instant::now();
+        let opened = run_opener(cmd, OPENER_WAIT);
+        let took = t0.elapsed();
+        let first = server.join().unwrap();
+        remove(&file);
+        let _ = std::fs::remove_dir(&dir);
+        eprintln!("opener: {opened:?} after {took:?}; browser request line: {first:?}");
+        assert_eq!(opened, Opened::Confirmed, "the real opener reported success");
+        assert!(took < OPENER_WAIT, "and answered within the wait: {took:?}");
+        assert!(first.starts_with("GET / HTTP/1."), "the browser arrived at the URL: {first:?}");
+        assert!(!first.contains(&code), "the fragment is never sent to the server");
     }
 
     /// M3 (mas flavour), against the REAL LaunchServices: a launch-shaped URL with a dummy code pointing at a throwaway local
@@ -661,7 +922,7 @@ mod tests {
             }
             Ok(polls)
         });
-        let url = format!("http://127.0.0.1:{port}/#lc={code}");
+        let url = format!("http://127.0.0.1:{port}/#tx={code}");
         launch_services::open_launch_url(&url).expect("LaunchServices opened the URL");
         let polls = poller.join().unwrap();
         let first = server.join().unwrap();

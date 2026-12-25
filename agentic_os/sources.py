@@ -397,9 +397,12 @@ class LocalFilesConnector:
         discovered = 0
         eligible: List[str] = []
         skipped = 0
+        unreadable = 0                                             # folders and files this process was refused (never "0 files, healthy")
         seen: List[Tuple[str, int]] = []
         real_root = os.path.realpath(root)
-        for dirpath, _dirs, files in os.walk(root, followlinks=False):
+        denied: List[str] = []
+        refused: List[str] = []                                    # files of an eligible type this process may not open
+        for dirpath, _dirs, files in os.walk(root, followlinks=False, onerror=lambda e: denied.append(getattr(e, "filename", "") or "")):
             for name in files:
                 discovered += 1
                 if discovered > self.max_files:
@@ -417,6 +420,11 @@ class LocalFilesConnector:
                             size = os.fstat(fd).st_size
                         finally:
                             os.close(fd)
+                    except PermissionError:
+                        skipped += 1
+                        unreadable += 1
+                        refused.append(full)
+                        continue
                     except (OSError, ValueError):
                         skipped += 1
                         continue
@@ -432,7 +440,13 @@ class LocalFilesConnector:
         if spec.indexing_policy != IndexingPolicy.AUTOMATIC:
             indexed = 0
         elif callable(report_fn):                                  # a real indexer says what it indexed and what it could not read
-            rep = report_fn(project_id, source_id, eligible)
+            # what the walk was refused (a locked subfolder, a file it may not open) is a part of the folder that was not read: the
+            # contract facts treat it as they treat any file that was not read (it could hold an amendment), never as absent
+            parts = [p for p in denied if p and os.path.normpath(p) != os.path.normpath(root)] + refused
+            try:
+                rep = report_fn(project_id, source_id, eligible, unreadable=parts) if parts else report_fn(project_id, source_id, eligible)
+            except TypeError:                                      # an indexer that does not take them
+                rep = report_fn(project_id, source_id, eligible)
             indexed, skipped = rep.files, skipped + rep.skipped
             extra = {"chunks": rep.chunks, "index_skipped": dict(rep.skipped_reasons)}
             if rep.skipped_detail:
@@ -450,11 +464,22 @@ class LocalFilesConnector:
         else:
             indexed = self.indexer.index(project_id, source_id, eligible)
         fingerprint = content_hash({"files": sorted(seen)})
+        unreadable += len(denied)
+        skipped += len(denied)                                     # a folder it may not list is counted as skipped, not left out of the numbers
+        if denied and os.path.normpath(denied[0] or root) == os.path.normpath(root) and not discovered:
+            health = SourceHealth(SourceHealthState.ERROR, "the app cannot read this folder (access denied)", now)
+        elif unreadable:
+            health = SourceHealth(SourceHealthState.DEGRADED, f"{len(eligible)} eligible files; {unreadable} folders or files inside could not be "
+                                                              "read (access denied)", now)
+        else:
+            health = SourceHealth(SourceHealthState.HEALTHY, f"{len(eligible)} eligible files", now)
+        if unreadable:
+            extra["unreadable"] = unreadable
         return ContextSource(
             source_id=source_id, project_id=project_id, name=spec.display_name(),
             kind=SourceKind.FILES, location=spec.location, credential_ref=credential_ref,
             grant=grant, indexing_policy=spec.indexing_policy,
-            health=SourceHealth(SourceHealthState.HEALTHY, f"{len(eligible)} eligible files", now),
+            health=health,
             stats={"discovered": discovered, "indexed": indexed, "skipped": skipped, **extra},
             last_observed_at=now, source_fingerprint=fingerprint,
         )

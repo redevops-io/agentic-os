@@ -174,26 +174,61 @@ def render_summary(result: BootstrapResult) -> str:
     return "\n".join(lines)
 
 
-def device_report() -> int:
-    """Standalone device-readiness check — the launcher's first screen / `rdo doctor`-style.
+_OS_NAMES = (("darwin", "macOS"), ("win", "Windows"), ("cygwin", "Windows"), ("linux", "Linux"))
 
-    Needs no catalog or deployer: it inspects the device posture and resolves the default LLM,
-    then prints a plain report. Returns 0 when the device is VERIFIED, else 1. Invoked by the
-    native launcher via `python -m agentic_os.mission.bootstrap`.
+
+def _os_name(plat: str) -> str:
+    if "-wsl2-" in plat:
+        return "Linux (WSL2)"                 # the limits come from WSL2's Linux kernel, not from Windows
+    return next((n for p, n in _OS_NAMES if plat.startswith(p)), plat)
+
+
+def _step_limits_line(reason: str, plat: str) -> str:
+    """Whether this system applies the limits the app sets on an agent step. Decided from the platform (it is not tried), so it says
+    "supported", never "verified"; on macOS and Windows it is "not supported", a property of the system, not a failed check."""
+    if not reason:
+        return f"supported: {_os_name(plat)} applies the memory, CPU-time and process limits the app sets on an agent step."
+    if plat.startswith("darwin"):
+        why = "macOS does not let an app cap a process's memory (RLIMIT_AS)"
+    elif plat.startswith(("win", "cygwin")) and "-wsl2-" not in plat:
+        why = "Windows does not have the process limits the app uses (they need Linux, or WSL2 on Windows)"
+    else:
+        why = reason
+    return (f"not supported on this system: {why}. Agent steps that need these limits are refused here; "
+            "the rest of the app is not affected.")
+
+
+def device_report() -> int:
+    """Standalone device-readiness check: what the launcher's "Check this device" shows (``redevops-sidecar bootstrap``).
+
+    Needs no catalog or deployer. Each line is one check with its state: "verified" only after an actual check succeeded (the container
+    engine answered on its socket), "supported" or "not supported" for what the platform decides, "not verified" with the reason and what
+    to do when a check could not succeed, and "not checked" for what this version does not read. Nothing that was not checked is reported
+    as denied or failed. Returns 0 once the report is printed, whatever it says: a device that is not verified is an answer, not an error
+    (the launcher shows a non-zero exit as "Error:"). Invoked by the native launcher via `python -m agentic_os.mission.bootstrap`.
     """
-    from .device_posture import inspect
+    from . import container_runtime
+    from .device_posture import containment_unsupported_reason, derive, probe_device
     print("ReDevOps — device readiness")
-    posture = inspect()
-    print(f"  device : {posture.verdict.value}  ({posture.facts.platform})")
-    for cls, dec in sorted(posture.classes.items(), key=lambda kv: kv[0].value):
-        print(f"    {cls.value:<22} {dec.value}")
-    for r in posture.reasons:
-        print(f"    note: {r}")
+    engine = container_runtime.check()
+    posture = derive(probe_device(runtime_check=engine))
+    plat = posture.facts.platform
+    verified = posture.verdict.value == "verified"
+    print(f"  device : {'verified' if verified else 'not verified'}  ({plat})")
+    print(f"    containers        {container_runtime.describe(engine)}")
+    print(f"    step limits       {_step_limits_line(containment_unsupported_reason(), plat)}")
+    print("    disk encryption   not checked: this version does not read it.")
+    print("    network exposure  not checked: this version does not read it.")
+    if not verified:
+        print("    note: the device is verified only when a container engine answered and the system supports the step limits.")
+    if not engine.verified:
+        print("    note: containers are optional. The app works without them; only the optional container features (local containers "
+              "and the Apps suite) need them.")
     llm = resolve_llm()
     print(f"  llm    : {llm.message}")
     if llm.needs_setup:
         print(f"           → get a free key: {llm.signup_url}")
-    return 0 if posture.verdict.value == "verified" else 1
+    return 0
 
 
 if __name__ == "__main__":

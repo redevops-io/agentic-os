@@ -14,6 +14,8 @@ const APP_COMMANDS: &[&str] = &[
     "start_native",
     "stop_native",
     "open_ui",
+    "signin_requests",
+    "signin_decide",
     "legacy_service_warning",
     "device_report",
     "agents_list",
@@ -32,6 +34,10 @@ const APP_COMMANDS: &[&str] = &[
     "model_test",
     "model_remove",
     "config_action",
+    "folders_available",
+    "folders_list",
+    "folders_choose",
+    "folders_remove",
 ];
 
 /// The Docker and apps-compose commands: compiled into the default flavour only.
@@ -45,13 +51,10 @@ const DEFAULT_ONLY_COMMANDS: &[&str] = &[
     "apply_selected_apps",
 ];
 
-/// The Folders view (folders the user lets the sandboxed app read) and the Store identity the About view shows (the bundle's own
-/// identifier, version and build number): the mas flavour only. The connected-client Apps view, the Model view and the
-/// connections are in APP_COMMANDS: the same in both flavours.
+/// The Store identity the About view shows (the bundle's own identifier, version and build number): the mas flavour only. The
+/// connected-client Apps view, the Model view, the connections and the Folders view (folders a confined build may read: the Mac App
+/// Store flavour's bookmarks, the strict snap's portal grants; `folders_available` is false in every other build) are in APP_COMMANDS.
 const MAS_ONLY_COMMANDS: &[&str] = &[
-    "folders_list",
-    "folders_choose",
-    "folders_remove",
     "store_identity",
 ];
 

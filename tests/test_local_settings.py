@@ -202,12 +202,20 @@ def test_security_names_the_key_store_that_actually_holds_the_key_on_each_platfo
         assert row["tone"] == ("warn" if kind == "key-file" else "ok")
 
 
-def test_a_strict_snap_says_it_reads_only_its_own_folder(w, monkeypatch):
+def test_a_strict_snap_says_what_it_can_read_its_folder_the_chosen_folders_and_drives_once_allowed(w, monkeypatch):
+    """SNAP-B2: the snap reads its own folder, the folders chosen through the desktop's file chooser (portal), and removable drives once
+    ``removable-media`` is connected; the row says that, and that the rest of the home folder is not readable."""
     from agentic_os import desktop_credentials as dc
     monkeypatch.setattr(dc, "snap_confined", lambda: True)
+    monkeypatch.setenv("SNAP", "/snap/railsapps/x1")
+    monkeypatch.setenv("SNAP_NAME", "railsapps")
+    monkeypatch.delenv("SNAP_INSTANCE_NAME", raising=False)
     rows = {r["label"]: r for r in settings(w)["security"]["rows"]}
-    assert rows["Access to your files"]["value"] == "Only the snap's own folder"
-    assert "~/snap/railsapps" in rows["Access to your files"]["detail"] and "user account's permissions" not in rows["Access to your files"]["detail"]
+    row = rows["Access to your files"]
+    assert row["value"] == "Its own folder and the folders you choose"
+    assert "~/snap/railsapps" in row["detail"] and "Folders" in row["detail"] and "file chooser" in row["detail"]
+    assert "snap connect railsapps:removable-media" in row["detail"] and "Other folders in your home" in row["detail"]
+    assert "only its own folder" not in row["detail"] and "user account's permissions" not in row["detail"]
     monkeypatch.setattr(dc, "snap_confined", lambda: False)
     rows = {r["label"]: r for r in settings(w)["security"]["rows"]}
     assert rows["Access to your files"]["value"] == "Folders you register"

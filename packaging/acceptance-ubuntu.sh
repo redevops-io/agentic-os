@@ -53,5 +53,5 @@ code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/api/project
 echo "PASS: the API needs the session (401 without it)."
 
 echo "== device-readiness brain runs from the frozen binary =="
-"$SIDE" bootstrap || true   # exit code is the device verdict; we assert it RUNS
+"$SIDE" bootstrap || true   # exits 0 once the report is printed (the verdict is in the text); we assert it RUNS
 echo "ACCEPTANCE (scriptable slice) PASS"

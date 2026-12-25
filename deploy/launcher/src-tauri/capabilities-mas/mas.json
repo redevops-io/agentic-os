@@ -8,6 +8,8 @@
     "allow-start-native",
     "allow-stop-native",
     "allow-open-ui",
+    "allow-signin-requests",
+    "allow-signin-decide",
     "allow-legacy-service-warning",
     "allow-device-report",
     "allow-agents-list",
@@ -29,6 +31,7 @@
     "allow-linked-urls-status",
     "allow-linked-url-open",
     "allow-model-list",
-    "allow-config-action"
+    "allow-config-action",
+    "allow-folders-available"
   ]
 }

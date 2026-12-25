@@ -49,6 +49,9 @@ jobs:
     env:
       TAG: ${{ inputs.tag }}
       CONFIRM: ${{ inputs.confirm }}
+      # This workflow uploads to edge only, a public pre-release channel: the snap is built as a release candidate (packaging/release_state.py).
+      # A snap for the stable channel is a release, built and qualified as one; promoting it is the owner's snapcraft release.
+      REDEVOPS_RELEASE_STATE: release-candidate
     steps:
       - name: Check the confirmation, the tag, and the branch
         run: |
@@ -65,12 +68,18 @@ jobs:
           IDENTITY_VERSION="$(python3 -I packaging/tools/identity.py get version)"
           [ "$IDENTITY_VERSION" = "$TAG" ] || { echo "tag $TAG does not match packaging/identity.json's version $IDENTITY_VERSION"; exit 1; }
           python3 -I packaging/check-distribution-gate.py --platform linux --distribution
+          python3 -I packaging/release_state.py check-build
 
       - name: "Install snapcraft and build (destructive mode: this runner IS the build VM)"
         run: |
           sudo snap install snapcraft --classic
-          sudo snapcraft pack --destructive-mode
+          # the release state and the CI context it is checked against reach the build (snap/local/build-payload.sh passes them on)
+          sudo --preserve-env=REDEVOPS_RELEASE_STATE,GITHUB_ACTIONS,GITHUB_REPOSITORY,GITHUB_EVENT_NAME,GITHUB_REF snapcraft pack --destructive-mode
           ls -la *.snap
+      - name: The snap says it is a release candidate (the one state the edge channel takes)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq squashfs-tools
+          python3 -I packaging/release_state.py check --channel snap-edge ./*.snap
 
       - name: Local review-tools check (not a Store decision; informational, same discipline as the Lima VM run)
         run: |
@@ -164,6 +173,9 @@ jobs:
             || { echo "expected exactly the amd64 and arm64 snaps of $TAG"; ls snaps; exit 1; }
           cat "$RUNNER_TEMP/scanned.sha256"
 
+      - name: Release state - every snap about to go to edge is a release candidate (a private candidate goes to no public channel)
+        if: env.publish_skipped != '1'
+        run: python3 -I packaging/release_state.py check --channel snap-edge snaps
       - name: Install snapcraft
         if: env.publish_skipped != '1'
         run: sudo snap install snapcraft --classic

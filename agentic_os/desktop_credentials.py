@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import errno
 import hashlib
 import hmac
 import json
@@ -84,19 +85,55 @@ KEY_PLACE = {
 KEY_PLACE_UNKNOWN = "The key that unlocks them is kept outside the app's own storage."
 
 
-def snap_confined() -> bool:
-    """Whether this process runs under a strict snap's confinement, asked of the kernel (its AppArmor label ``snap.<name>.<app>``), not read
-    from an environment variable: the launcher starts the sidecar with an allowlisted environment, so SNAP and SNAP_NAME do not reach it."""
+#: A snap's systemd scope as the kernel names it in /proc/self/cgroup: ``snap.<snap name>.<app>-<uuid>.scope`` (one path segment).
+_SNAP_SCOPE = re.compile(r"^snap\.([a-z0-9](?:-?[a-z0-9])*)\.[A-Za-z0-9][A-Za-z0-9-]*-[0-9a-f-]+\.scope$")
+
+
+def _snap_from_cgroup() -> str:
+    """The snap name from this process's cgroup, or "": a segment ``snap.<name>.<app>-<uuid>.scope`` (what snapd starts every app in)."""
+    try:
+        with open("/proc/self/cgroup", encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        for segment in line.rpartition(":")[2].split("/"):
+            m = _SNAP_SCOPE.match(segment)
+            if m:
+                return m.group(1)
+    return ""
+
+
+def snap_name() -> str:
+    """The name of the strict snap this process is confined in, or "" when it is not in one. Asked of the kernel, never of an environment
+    variable (the launcher starts the sidecar with an allowlisted environment, so SNAP and SNAP_NAME do not reach it).
+
+    First the AppArmor label (``snap.<name>.<app>``). A strict snap's own profile may refuse that read: railsapps 0.1.12 gets EACCES on both
+    attr files (``apparmor="DENIED" ... name="/proc/<pid>/attr/apparmor/current"``). Only when a security module refused that read (EACCES or
+    EPERM) and no label could be read is the cgroup asked: snapd starts every app in a scope named ``snap.<name>.<app>-<uuid>.scope``. A
+    classic snap's children share that scope but can read their label (``unconfined``), and a host with no security module answers the read
+    with another error, so neither is taken for a strict snap. A label that can be read decides alone."""
     if not sys.platform.startswith("linux"):
-        return False
+        return ""
+    refused = False
     for path in ("/proc/self/attr/apparmor/current", "/proc/self/attr/current"):
         try:
             with open(path, encoding="utf-8", errors="replace") as f:
                 label = f.read().strip()
-        except OSError:
+        except OSError as e:
+            refused = refused or e.errno in (errno.EACCES, errno.EPERM)
             continue
-        return label.startswith("snap.")
-    return False
+        if not label.startswith("snap."):
+            return ""
+        return label.split(" ", 1)[0].split(".")[1]
+    return _snap_from_cgroup() if refused else ""
+
+
+def snap_confined() -> bool:
+    """Whether this process runs under a strict snap's confinement (see :func:`snap_name` for how that is asked of the kernel)."""
+    return bool(snap_name())
+
+
 KEY_LEN = 32
 #: One record line is small; anything longer is not a key record.
 MAX_LINE = 1024
@@ -110,6 +147,31 @@ _B64URL = re.compile(r"^[A-Za-z0-9_-]{43}$")          # 32 bytes, base64url with
 
 UNAVAILABLE = ("This app's credential store is not open, so a key cannot be kept here. Open the app from its launcher window (Start & open); "
                "if this stays, the computer's keychain did not give the app its key.")
+#: What a person can do while the store is not open (no key was handed over at Start), by the platform the app runs on. The launcher reads its
+#: key again when Start & open is pressed in its window while the app runs (or its Model view acts), and hands it to the running app, so the
+#: way back needs no restart: the computer's secret store has to answer that time. Shown after :data:`UNAVAILABLE`.
+UNAVAILABLE_REMEDY = {
+    "darwin": ("To keep a key: press Start & open in the app's window again. If macOS asks whether the app may use its key in your keychain, "
+               "enter your password and choose Always Allow (Deny or Cancel leaves the store closed). If this stays, quit the app and open it "
+               "again."),
+    "win32": ("To keep a key: press Start & open in the app's window again. If this stays, Windows Credential Manager did not give the app its "
+              "key: quit the app and open it again."),
+    "linux": ("If your desktop's keyring is locked (or its unlock prompt was cancelled), unlock it, then press Start & open in the app's window "
+              "again: the running app then gets its key, with no restart. If this stays, quit the app and open it again."),
+    # the strict snap keeps the key in a file in its own folder (KEY_FILE_SNAP_WORDS): no keyring to unlock
+    "snap": ("To keep a key: press Start & open in the app's window again. If this stays, the app's key file could not be read: the app's "
+             "window says why when you open its Model view."),
+}
+
+
+def unavailable_remedy(platform: Optional[str] = None) -> str:
+    """:data:`UNAVAILABLE_REMEDY` for ``platform`` (``sys.platform`` by default); "" for a platform without a desktop build."""
+    p = sys.platform if platform is None else platform
+    if p.startswith("linux") and platform is None and snap_confined():
+        return UNAVAILABLE_REMEDY["snap"]
+    return UNAVAILABLE_REMEDY.get("win32" if p.startswith("win") else "linux" if p.startswith("linux") else p, "")
+
+
 #: The launcher handed over a key, and none of the saved credentials opens with it: they were saved under another key (the keychain item was
 #: replaced or a second key was made). The store is NOT opened, so nothing is saved over them and nothing is shown as empty.
 KEY_MISMATCH = ("The keys saved in this app were locked with a different key than the one your computer's keychain gave the app now, so they "
@@ -217,6 +279,13 @@ class DesktopCredentials:
         self._kind = ""
         self._mismatch = False
         self._words = ""                                     # why the store stays closed, when it is not the plain mismatch
+        self.launcher = False                                # a desktop launcher hands this process its key (expect_launcher)
+
+    def expect_launcher(self) -> None:
+        """This process was started by a desktop launcher that hands it the store's key (``serve --credentials-key-on-stdin``, or its
+        ``model`` command): a closed store is then the launcher's key that did not arrive, and the screens say what to do about it. A
+        server or a container (which may be a packaged build too) never calls this."""
+        self.launcher = True
 
     @property
     def available(self) -> bool:
@@ -509,5 +578,5 @@ def feed(line: bytes, credentials: Optional[DesktopCredentials] = None) -> bool:
     return True
 
 
-__all__ = ["CREDENTIALS", "CredentialsUnavailable", "DesktopCredentials", "KEY_FILE_SNAP_WORDS", "KEY_MISMATCH", "KEY_PLACE", "KEY_PLACE_UNKNOWN", "RECORD_KEY", "STORE_FIELD", "STORE_KINDS", "STORE_WORDS", "UNAVAILABLE",
-           "decode_key", "default_root", "feed", "is_record", "parse_record", "parse_store", "snap_confined", "store_kind", "valid_name"]
+__all__ = ["CREDENTIALS", "CredentialsUnavailable", "DesktopCredentials", "KEY_FILE_SNAP_WORDS", "KEY_MISMATCH", "KEY_PLACE", "KEY_PLACE_UNKNOWN", "RECORD_KEY", "STORE_FIELD", "STORE_KINDS", "STORE_WORDS", "UNAVAILABLE", "UNAVAILABLE_REMEDY", "unavailable_remedy",
+           "decode_key", "default_root", "feed", "is_record", "parse_record", "parse_store", "snap_confined", "snap_name", "store_kind", "valid_name"]

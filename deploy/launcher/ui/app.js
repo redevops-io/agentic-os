@@ -15,16 +15,136 @@
 
   $("check").onclick = run("device_report");
 
-  // Native-first: start the control plane from the frozen sidecar (no Docker), then open it.
-  $("start").onclick = async () => {
-    say("Starting the control plane…");
-    try {
-      const url = await invoke("start_native");
-      await invoke("open_ui");
-      say("Running at " + url + " — opened in your browser." + (await legacyNote()));
-    } catch (e) { say("Error:\n" + e); }
+  // Native-first: start the control plane from the frozen sidecar (no Docker), then open it. The window says "opened in your
+  // browser" only when the system's opener reported success (open_ui's answer). Otherwise it says what happened and shows the
+  // app's plain address to open by hand: it carries no secret; the page that opens it asks to be signed in and shows a code,
+  // which the person types under "Sign-in requests" (docs/LOCAL_API_SECURITY.md 4.3).
+  // Every Start & open, address request and Stop takes a new generation; an answer that arrives after a newer action (a late
+  // open after Stop, the first of a double click) is dropped instead of overwriting what the window says now.
+  let openGen = 0, starting = false, linkGen = -1;   // linkGen: the generation an address request is in flight for
+  const hideLink = () => {
+    $("signin-link-url").value = "";
+    $("signin-link-msg").textContent = "";
+    $("signin-link").hidden = true;
   };
-  $("stop").onclick = run("stop_native");
+  const showLink = (link) => {
+    hideLink();
+    if (!link) return false;
+    $("signin-link-url").value = link;
+    $("signin-link").hidden = false;
+    // the window is short (640 px): bring the address into view under the status text
+    try { $("signin-link").scrollIntoView({ block: "nearest" }); } catch (e) { /* not essential */ }
+    return true;
+  };
+  $("signin-link-copy").onclick = async () => {
+    const v = $("signin-link-url").value;
+    if (!v) return;
+    try { await navigator.clipboard.writeText(v); $("signin-link-msg").textContent = "Copied. Paste it into your browser's address bar."; }
+    catch (e) { $("signin-link-url").select(); $("signin-link-msg").textContent = "Could not copy: the address is selected, copy it with the keyboard."; }
+  };
+  $("signin-link-get").onclick = async () => {
+    if (linkGen === openGen || starting) return;   // one request at a time; Start & open brings its own address
+    const gen = openGen;
+    linkGen = gen;
+    try {
+      const r = openAnswer(await invoke("open_ui", { linkOnly: true }));
+      if (gen !== openGen) return;
+      if (!showLink(r.link)) say("The app's address is not available. Press “Start & open” to try again.");
+    } catch (e) { if (gen === openGen) { hideLink(); say("Could not show the app's address:\n" + e); } }
+    finally { if (linkGen === gen) linkGen = -1; }
+  };
+  const openAnswer = (raw) => {
+    try { const r = JSON.parse(raw); if (r && typeof r.opened === "string") return r; } catch (e) { /* below */ }
+    return { opened: "failed", detail: "the launcher gave an unexpected answer", link: "" };
+  };
+
+  // Sign-in requests (docs/LOCAL_API_SECURITY.md 4.3): while the control plane this window started runs, it is asked every
+  // SIGNIN_POLL_MS how many browser pages wait to be signed in. This window never shows their codes: the person types the code
+  // their own page shows, so nobody else's request can be put in front of them to approve. Sign in and Deny all go to the
+  // control plane over the launcher's authenticated channel.
+  const SIGNIN_POLL_MS = 2000;
+  const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  let signinTimer = null;
+  const normaliseCode = (typed) => {
+    const raw = String(typed || "").toUpperCase().replace(/[\s-]/g, "");
+    if (raw.length !== 6 || [...raw].some((c) => !CODE_ALPHABET.includes(c))) return "";
+    return raw.slice(0, 3) + "-" + raw.slice(3);
+  };
+  const renderRequests = (r) => {
+    const waiting = r && Number.isInteger(r.waiting) && r.waiting > 0 ? r.waiting : 0;
+    $("signin-requests-count").textContent = waiting === 0 ? "No browser page is waiting to be signed in." :
+      waiting === 1 ? "1 browser page is waiting to be signed in." : waiting + " browser pages are waiting to be signed in.";
+    $("signin-requests-contested").hidden = !(waiting && r.contested);
+    // stays in view while there is something to say about the last decision
+    $("signin-requests").hidden = waiting === 0 && !$("signin-requests-msg").textContent;
+  };
+  const decideSignin = async (code, approve) => {
+    $("signin-approve").disabled = $("signin-deny-all").disabled = true;
+    const msg = $("signin-requests-msg");
+    try {
+      const n = Number(JSON.parse(await invoke("signin_decide", { code, approve })).decided) || 0;
+      msg.textContent = code === "*" ? (n === 1 ? "Denied 1 waiting request." : "Denied " + n + " waiting requests.") :
+        n ? "Signed in: the page that shows " + code + " opens in a moment." :
+        "No waiting page shows " + code + ". Check the code on your browser page; it is valid for two minutes.";
+      if (n && code !== "*") $("signin-code").value = "";
+    } catch (e) { msg.textContent = String(e); }
+    $("signin-approve").disabled = $("signin-deny-all").disabled = false;
+    pollRequests();
+  };
+  const approveTyped = () => {
+    const code = normaliseCode($("signin-code").value);
+    if (!code) { $("signin-requests-msg").textContent = "That is not a sign-in code: a code has six letters and digits, like ABC-DEF."; return; }
+    decideSignin(code, true);
+  };
+  $("signin-approve").addEventListener("click", approveTyped);
+  $("signin-code").addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); approveTyped(); } });
+  $("signin-deny-all").addEventListener("click", () => decideSignin("*", false));
+  const pollRequests = async () => {
+    clearTimeout(signinTimer);
+    signinTimer = null;
+    const gen = openGen;
+    let r = null;
+    try { r = JSON.parse(await invoke("signin_requests")); } catch (e) { r = null; }
+    if (gen !== openGen) return;
+    if (r && r.running === false) { renderRequests(null); return; }    // stopped: nothing to ask about, no more polling
+    if (r) renderRequests(r);
+    signinTimer = setTimeout(pollRequests, SIGNIN_POLL_MS);
+  };
+  const stopRequests = () => { clearTimeout(signinTimer); signinTimer = null; $("signin-requests-msg").textContent = ""; $("signin-code").value = ""; renderRequests(null); };
+
+  $("start").onclick = async () => {
+    if (starting) return;                  // a double click starts and opens once
+    const gen = ++openGen;
+    starting = true;
+    try { await startAndOpen(gen); } finally { if (gen === openGen) starting = false; }
+  };
+  const startAndOpen = async (gen) => {
+    const current = () => gen === openGen;
+    hideLink();
+    say("Starting the control plane…");
+    let url;
+    try { url = await invoke("start_native"); } catch (e) { if (current()) say("Error:\n" + e); return; }
+    if (current()) $("signin-code-origin").textContent = String(url).replace(/\/+$/, "");   // the exact origin a page must show
+    if (!current()) return;
+    $("signin-link-get").hidden = false;
+    pollRequests();
+    say("Running at " + url + ". Opening your browser…");
+    let r;
+    try { r = openAnswer(await invoke("open_ui")); }
+    catch (e) { if (current()) say("Running at " + url + ", but the app was not opened.\nError:\n" + e); return; }
+    const note = await legacyNote();
+    if (!current()) return;
+    if (r.opened === "confirmed") { say("Running at " + url + " — opened in your browser." + note); return; }
+    const linked = showLink(r.link);
+    const next = (linked ? "\nOpen the address below in your browser, then type the code it shows into this window." : "\nPress “Start & open” to try again.") +
+      (r.revoke_failed ? "\nThe app could not cancel the link it tried to open. If a sign-in request appears that you did not make, press “Deny all waiting”." : "");
+    if (r.opened === "started") {
+      say("Running at " + url + ". Your browser was asked to open it, but did not confirm. If no browser window shows the app:" + next + note);
+    } else {
+      say("Running at " + url + ", but your browser could not be opened: " + (r.detail || "no reason given") + "." + next + note);
+    }
+  };
+  $("stop").onclick = async () => { openGen++; starting = false; hideLink(); stopRequests(); $("signin-link-get").hidden = true; await run("stop_native")(); };
 
   // Advanced Docker controls appear only when Docker is actually present.
   $("docker-up").onclick = run("advanced_docker_up");
@@ -121,6 +241,13 @@
     applyStoreText(); $("open-folders").hidden = false;
     try { storeIdentity = obj(JSON.parse(await invoke("store_identity"))); } catch (e) { storeIdentity = {}; }
   })();
+  // Strict snap (Linux): the app reads only the folders the person chose through the desktop's file chooser, so it gets the Folders view
+  // too. Every other build reads with the user's own permissions and has none.
+  flavourKnown.then(async () => {
+    if (isMas) return;
+    try { if (await invoke("folders_available")) { portalFolders = true; $("open-folders").hidden = false; applyPortalText(); } }
+    catch (e) { /* no Folders view */ }
+  });
   flavourKnown.then(async () => {
     if (isMas) return;
     try { if (await invoke("docker_available")) { hasDocker = true; $("advanced").hidden = false; $("apps-docker").hidden = false; if (!$("view-apps").hidden) loadApps(); } }
@@ -221,9 +348,18 @@
   // ── Folders, Mac App Store build: the folders this sandboxed app may read ───────────────────
   // folders_choose shows the system's folder panel (the launcher keeps a bookmark and holds the access), folders_list returns
   // {id, path, state} per folder, folders_remove takes the access away. The page sends only ids; paths are shown as text.
+  let portalFolders = false;
   const FOLDER_STATES = {
     ok: "Readable.",
     unavailable: "Not available: the folder was moved to the Trash, deleted, or is on a disk that is not connected. Remove it, then choose it again.",
+  };
+  // The strict snap: the access comes from the desktop's file chooser (XDG Desktop Portal) and stays in the desktop's own permission store.
+  const applyPortalText = () => {
+    FOLDER_STATES.unavailable = "Not available: the permission for this folder was removed in your desktop's settings, or the folder was moved, deleted or is on a drive that is not connected. Remove it, then choose it again.";
+    $("folders-note").textContent = "This app is a confined snap: it can read only the folders you choose here, through your desktop's file chooser, and the folders inside them. " +
+      "To use one in the app: Connections, Data sources, Add source, Local files, enter the folder's path on your disk, or the path of a folder inside it (not a path under /run/user), then Connect & scan. " +
+      "Removing a folder here ends the sources made from it; your desktop keeps the permission until you remove it in its settings. " +
+      "A USB drive can also be allowed for the whole app with: snap connect railsapps:removable-media";
   };
   const foldersSetStatus = (t) => { $("folders-status").textContent = t; };
   const foldersShowError = (message) => {
@@ -701,8 +837,9 @@
       open.onclick = async () => {
         $("conn-error").hidden = true;
         try {
-          await invoke("linked_url_open", { url: r.url });
-          connSetStatus("Opened " + r.label + " in your browser.");
+          const how = await invoke("linked_url_open", { url: r.url });
+          connSetStatus(how === "confirmed" ? "Opened " + r.label + " in your browser."
+            : "Asked your browser to open " + r.label + "; it did not confirm. If nothing opened, open " + r.url + " in your browser yourself.");
         } catch (e) { connShowError("Could not open it: " + e); }
       };
       const unlink = el("button", { type: "button", text: "Remove", "aria-label": "Remove the link to " + r.label });
@@ -1084,6 +1221,44 @@
   };
 
   let record = null;       // the parsed build record, once loaded
+  let recordRead = null;   // the about_info answer (a promise): read once for the release line and About / Legal; "Try again" reads anew
+  const readRecord = (again) => {
+    if (again || !recordRead) recordRead = invoke("about_info");
+    return recordRead;
+  };
+
+  // The build's release state (redevops.about/1 build.release_state), fixed when the build was made by its one build input
+  // REDEVOPS_RELEASE_STATE (packaging/release_state.py): a private candidate (internal testing; also what a record without the field
+  // is), a release candidate (public pre-release testing) or a release (qualified production distribution). The first screen's
+  // release line, the About note and the About "Build" value say it. A release candidate or a release is shown only when the record
+  // also says that the distribution gate was enforced (mode "distribution"); any other value, and a record that cannot be read, leave
+  // "Private candidate", the page's own words and the least a build can claim. The Store build shows none of this (applyStoreText).
+  const RELEASE_STATE_LABELS = { "private-candidate": "Private candidate", "release-candidate": "Release candidate", "release": "Release" };
+  const releaseLabel = (rec) => {
+    const b = obj(obj(rec).build), st = str(b.release_state) || "private-candidate";
+    if (!Object.prototype.hasOwnProperty.call(RELEASE_STATE_LABELS, st) || (st !== "private-candidate" && b.mode !== "distribution")) {
+      return RELEASE_STATE_LABELS["private-candidate"];
+    }
+    return RELEASE_STATE_LABELS[st];
+  };
+  // A release candidate or a release is a public build: like the Store build (B4-02), its About shows each approved legal text under a plain
+  // heading and says what the view holds, without the slot machinery (slot ids, review tags, the private candidate's checking note). A
+  // text that is not approved keeps its tag in every build, so a missing approval stays visible (a distribution record has none).
+  const PRIVATE_NOTE = "This view shows the build's licence information and the state of each legal slot. Nothing in it is a legal statement or clearance.";
+  const PUBLIC_NOTE = "Licence, warranty and source-code information for this version.";
+  let publicBuild = false; // a release candidate or a release, from the record (never in the Store build, which has its own words)
+  const showReleaseState = (rec) => {
+    if (isMas || obj(rec).schema !== ABOUT_SCHEMA) return;
+    const label = releaseLabel(rec), line = $("release-line");
+    publicBuild = label !== RELEASE_STATE_LABELS["private-candidate"];
+    if (line) line.textContent = label + ", release line " + (str(obj(obj(rec).product).release_line) || "r0-prime") + ".";
+    $("about-private-note").textContent = label + ". " + (publicBuild ? PUBLIC_NOTE : PRIVATE_NOTE);
+  };
+  flavourKnown.then(async () => {
+    if (isMas) return; // the Store build has its own words and reads its record only when About / Legal is opened, as before
+    try { showReleaseState(JSON.parse(await readRecord(false))); }
+    catch (e) { recordRead = null; /* the page keeps its own words ("Private candidate"); About / Legal reads the record anew */ }
+  });
   let noticesBytes = null; // THIRD_PARTY_NOTICES.txt as UTF-8 bytes, once loaded
   let viewerOpener = null; // the button that opened the viewer (focus returns there)
 
@@ -1131,7 +1306,7 @@
   // The state is a visible text tag (not colour alone) and part of the group's accessible name.
   const slotBlock = (key, slot) => {
     const st = slotState(slot), tag = slotTag(slot);
-    if (isMas && st === "approved-verified" && SLOT_LABELS[key]) {
+    if ((isMas || publicBuild) && st === "approved-verified" && SLOT_LABELS[key]) {
       return el("div", { class: "legal-text", role: "group", "aria-label": SLOT_LABELS[key], "data-slot": key },
         el("h3", { class: "legal-head", text: SLOT_LABELS[key] }),
         el("span", { class: "slot-text", text: slotText(key, slot) }));
@@ -1150,7 +1325,7 @@
       ["Product", isMas ? STORE_NAME : str(p.name)],
       ["Version", isMas ? str(st.version) : str(p.version)],
       ["Release line", isMas ? "" : str(p.release_line)],
-      ["Build", isMas ? str(st.build) : str(b.mode)],
+      ["Build", isMas ? str(st.build) : releaseLabel(rec)],
       ["Platform", str(b.platform)],
       ["Bundle identifier", isMas ? str(st.bundle_identifier) : str(p.bundle_identifier)],
       ["Launcher version", isMas ? "" : str(obj(p.launcher).version)],
@@ -1352,6 +1527,7 @@
   const section = (id, title, ...kids) => el("section", { "aria-labelledby": id }, el("h3", { id, text: title }), ...kids);
 
   const renderAbout = (rec) => {
+    showReleaseState(rec);
     $("about-error").hidden = true;
     $("about-body").replaceChildren(
       section("h-product", "Product and version", factRows(rec)),
@@ -1370,7 +1546,7 @@
     setStatus("Loading build information…");
     await flavourKnown;
     let raw;
-    try { raw = await invoke("about_info"); }
+    try { raw = await readRecord(force); }
     catch (e) { showError(String(e)); return; }
     let rec;
     try { rec = JSON.parse(raw); } catch (e) { showError("ABOUT_RECORD_INVALID: the build record is not valid JSON."); return; }

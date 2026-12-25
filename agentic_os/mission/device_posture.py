@@ -69,10 +69,10 @@ class Decision(str, Enum):
 
 
 class Verdict(str, Enum):
-    #: The mandatory floor is met: a container runtime binary (docker or podman) is on PATH and the platform can apply POSIX resource limits to
-    #: a child process. It does NOT mean the membrane uses that runtime or that execution is isolated: the membrane runs the same child
-    #: process, with an environment scrub, a throwaway working directory and resource limits, on every platform. Nothing probes whether the
-    #: runtime's daemon is running.
+    #: The mandatory floor is met: a container runtime's engine (docker or podman) answered on its socket (:mod:`.container_runtime`; a
+    #: command on PATH alone is not enough) and the platform can apply POSIX resource limits to a child process. It does NOT mean the membrane
+    #: uses that runtime or that execution is isolated: the membrane runs the same child process, with an environment scrub, a throwaway
+    #: working directory and resource limits, on every platform.
     VERIFIED = "verified"
     BLOCKED = "blocked"     #: the floor is not met; no execution class is granted
     #: No container runtime (docker/podman) was found on a native desktop host (Windows or macOS, outside WSL). Steps could only run
@@ -90,7 +90,7 @@ class DeviceFacts:
     """What was observed about the host. Conservative defaults = an unknown, untrusted box."""
 
     platform: str = "unknown"
-    #: "docker" | "podman" | "" (none found).
+    #: "docker" | "podman" whose engine answered (:func:`.container_runtime.check`), or "" (none found, or not reachable).
     container_runtime: str = ""
     disk_encryption: bool = False
     secure_credential_store: bool = False
@@ -290,11 +290,12 @@ def _probe_platform() -> str:
     return f"{sysname or 'unknown'}-{arch or 'unknown'}"
 
 
-def _probe_container_runtime() -> str:
-    for rt in ("docker", "podman"):
-        if shutil.which(rt):
-            return rt
-    return ""
+def _probe_container_runtime(result=None) -> str:
+    """The runtime whose engine answered, or "": a ``docker`` command on PATH whose engine cannot be reached (the strict snap without its
+    docker interface, a user outside the docker group, an engine that is not started) is not a container runtime this device can use."""
+    from .container_runtime import check
+    result = check() if result is None else result
+    return result.runtime if result.verified else ""
 
 
 def _probe_tailscale() -> bool:
@@ -380,7 +381,7 @@ def _probe_containment_supported() -> bool:
     return containment_unsupported_reason() == ""
 
 
-def probe_device() -> DeviceFacts:
+def probe_device(runtime_check=None) -> DeviceFacts:
     """Inspect the real host. Each probe is best-effort; failures fall back to the
     conservative default, so a probe error narrows authority rather than widening it.
 
@@ -388,11 +389,14 @@ def probe_device() -> DeviceFacts:
     and safer under-reported): :attr:`DeviceFacts.disk_encryption` and
     :attr:`DeviceFacts.network_exposure`. A launcher with platform-specific rights
     (``fdesetup``/``manage-bde``, interface inspection) supplies these explicitly.
+
+    ``runtime_check`` is a :class:`.container_runtime.RuntimeCheck` already made (the device report shows it), so the engine is asked once.
     """
     platform_str = _probe_platform()
     return DeviceFacts(
         platform=platform_str,
-        container_runtime=_probe_container_runtime(),
+        # called without an argument when none is given: tests replace this probe with a zero-argument stand-in
+        container_runtime=_probe_container_runtime() if runtime_check is None else _probe_container_runtime(runtime_check),
         secure_credential_store=_probe_secure_credential_store(platform_str),
         gpu=_probe_gpu(),
         tailscale_connected=_probe_tailscale(),

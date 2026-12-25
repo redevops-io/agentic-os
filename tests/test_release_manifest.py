@@ -629,6 +629,69 @@ def test_stage_takes_exactly_the_named_files_and_refuses_another_build(tmp_path,
         RM.sources(doc, ["macos-dmg"])
 
 
+@pytest.mark.parametrize("state,channel,ok", [("release-candidate", "github-prerelease", True), ("private-candidate", "github-prerelease", False),
+                                              ("release", "github-prerelease", False), ("release-candidate", "github-release", False),
+                                              ("release", "github-release", True), (None, "github-prerelease", False)])
+def test_stage_refuses_an_installer_whose_release_state_is_not_the_channels(tmp_path, world, state, channel, ok):
+    from .test_release_state import _deb, _raw, _record                 # owner decision D1: the label inside each installer against the channel
+    doc = copy.deepcopy(world.doc)
+    g = doc["groups"]["linux-deb"]
+    src = tmp_path / "dl" / "redevops-ubuntu-24.04" / "deploy" / "bundle"
+    src.mkdir(parents=True)
+    for i, a in enumerate(g["artifacts"]):
+        if a["role"] == "installer":
+            a["file"] = a["asset"] = f"App_0.1.12_{i}.deb"                     # a real deb, opened as one
+            body = _deb(tmp_path / "deb.tmp", _raw(_record(state))).read_bytes()
+        elif a["role"] == "sbom":
+            body = json.dumps({"bomFormat": "CycloneDX", "components": [{"name": "x"}], "metadata": {"component": {"properties": [{"name": "redevops:source-commit", "value": A}]}}}).encode()
+        else:
+            body = b"x"
+        a["sha256"], a["size"] = hashlib.sha256(body).hexdigest(), len(body)
+        (src / a["file"]).write_bytes(body)
+    out = tmp_path / "publish"
+    if ok:
+        assert RM.stage(doc, ["linux-deb"], tmp_path / "dl", out, channel)
+    else:
+        with pytest.raises(RM.Refused, match="release state"):
+            RM.stage(doc, ["linux-deb"], tmp_path / "dl", out, channel)
+        assert not out.exists()                                         # nothing is left staged
+
+
+def test_stage_refuses_signing_evidence_of_a_private_candidate_run(tmp_path, world):
+    from .test_release_state import _deb, _raw, _record
+    doc = copy.deepcopy(world.doc)
+    g = doc["groups"]["linux-deb"]
+    src = tmp_path / "dl" / "redevops-ubuntu-24.04" / "deploy" / "bundle"
+    src.mkdir(parents=True)
+    g["artifacts"].append({**g["artifacts"][-1], "file": "EVIDENCE-linux.txt", "asset": "EVIDENCE-linux.txt", "role": "evidence"})
+    for i, a in enumerate(g["artifacts"]):
+        if a["role"] == "installer":
+            a["file"] = a["asset"] = f"App_0.1.12_{i}.deb"
+            body = _deb(tmp_path / "deb.tmp", _raw(_record("release-candidate"))).read_bytes()
+        elif a["role"] == "sbom":
+            body = json.dumps({"bomFormat": "CycloneDX", "components": [{"name": "x"}], "metadata": {"component": {"properties": [{"name": "redevops:source-commit", "value": A}]}}}).encode()
+        elif a["role"] == "evidence":
+            body = b"distribution:    PRIVATE-CANDIDATE signing: signing does NOT imply permission to distribute\n"
+        else:
+            body = b"x"
+        a["sha256"], a["size"] = hashlib.sha256(body).hexdigest(), len(body)
+        (src / a["file"]).write_bytes(body)
+    with pytest.raises(RM.Refused, match="private-candidate signing"):
+        RM.stage(doc, ["linux-deb"], tmp_path / "dl", tmp_path / "publish", "github-prerelease")
+    assert not (tmp_path / "publish").exists()
+
+
+def test_the_command_always_names_the_channel_and_release_publish_stages_for_a_prerelease():
+    with pytest.raises(SystemExit):
+        RM.main(["stage", "--manifest", "m.json", "--groups", "linux-deb", "--from", "dl", "--into", "publish"])
+    t = (ROOT / ".github" / "workflows" / "release-publish.yml").read_text()
+    assert '--from dl --into publish --channel github-prerelease' in t
+    steps = t.split("\n      - name: ")[1:]
+    tools = [i for i, s in enumerate(steps) if "apt-get install" in s and "msitools" in s]
+    stage = [i for i, s in enumerate(steps) if "release_manifest.py stage" in s]
+    assert tools and stage and tools[0] < stage[0]                      # the tools that open the installers are there before staging reads them
+
+
 def test_the_notes_name_the_groups_already_on_the_release(tmp_path, world):
     before = tmp_path / "before.json"
     before.write_text(json.dumps({"assets": [{"name": "release-manifest.linux-deb.json"}, {"name": "App.deb"}]}))

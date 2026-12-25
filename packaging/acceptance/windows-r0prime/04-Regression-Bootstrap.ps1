@@ -74,20 +74,20 @@ function Test-BootstrapResult {
   $outLatin = [Text.Encoding]::GetEncoding(28591).GetString([byte[]]$R.Out)   # byte-transparent view for pattern checks
   $crash = ($errText -match 'UnicodeEncodeError|Traceback|PYI-\d+') 
   $hasHeader = ($outLatin -match 'device readiness')
-  $exitOk = ($R.Exit -eq 0 -or $R.Exit -eq 1)
+  $exitOk = ($R.Exit -eq 0)   # the report exits 0 whatever it says; a device that is not verified is an answer, not an error
   $arrow = $false; $ascii = $false
   $b = [byte[]]$R.Out
   for ($i = 0; $i -lt ($b.Length - 2); $i++) { if ($b[$i] -eq 0xE2 -and $b[$i + 1] -eq 0x86 -and $b[$i + 2] -eq 0x92) { $arrow = $true; break } }
   if ($outLatin -match '->\s+get a free key') { $ascii = $true }
-  $verdictLine = ([regex]::Match($outLatin, 'device\s*:\s*(\w+)')).Groups[1].Value
+  $verdictLine = ([regex]::Match($outLatin, 'device\s*:\s*(verified|not verified)\b')).Groups[1].Value
   $detail = "exit={0}; stdout={1} bytes; stderr={2} bytes; header={3}; device-verdict='{4}'; U+2192 as UTF-8={5}; ascii-arrow='->'={6}; crash-text-on-stderr={7}" -f $R.Exit, $b.Length, ([byte[]]$R.Err).Length, $hasHeader, $verdictLine, $arrow, $ascii, $crash
   if ($crash) { $detail += ' :: ' + ($errText.Substring(0, [Math]::Min(300, $errText.Length)) -replace '\s+', ' ') }
   $ok = (-not $crash) -and $hasHeader -and $exitOk
   Add-Result $Id $Label $(if ($ok) { 'PASS' } else { 'FAIL' }) $detail
-  # exit code meaning (the report says it: verified => 0, anything else => 1)
-  if ($ok -and $verdictLine) {
-    $expectExit = $(if ($verdictLine -eq 'verified') { 0 } else { 1 })
-    Add-Result ($Id + 'x') ($Label + ': exit code matches the printed verdict') $(if ($R.Exit -eq $expectExit) { 'PASS' } else { 'FAIL' }) ("verdict '{0}' implies exit {1}; got {2}" -f $verdictLine, $expectExit, $R.Exit)
+  # what the report says: a verdict line, and no check shown as denied (a check it did not run reads "not checked" or "not verified", NEW-B5-1)
+  if ($ok) {
+    $denyRow = ($outLatin -match '(?m)^\s+\w+\s+deny\s*$')
+    Add-Result ($Id + 'x') ($Label + ': a verdict line and no deny row') $(if ($verdictLine -and -not $denyRow) { 'PASS' } else { 'FAIL' }) ("verdict '{0}'; deny row present={1}; exit {2}" -f $verdictLine, $denyRow, $R.Exit)
   }
 }
 

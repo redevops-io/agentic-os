@@ -60,7 +60,7 @@ def test_every_command_the_ui_invokes_is_registered_in_the_rust_handler():
     assert {"device_report", "start_native", "stop_native", "docker_available", "about_info", "about_text", "flavour"} <= used
     # B-M4: the Apps view has no fixed list of apps or ports of its own; its rows are the configuration's (the imported manifest)
     assert not used & {"linked_apps_list", "linked_apps_set_url", "linked_apps_status", "linked_app_open"}
-    assert {"folders_list", "folders_choose", "folders_remove"} <= used
+    assert {"folders_available", "folders_list", "folders_choose", "folders_remove"} <= used
     assert {"model_status", "model_detect", "model_list", "model_use_local", "model_set_remote", "model_test", "model_remove"} <= used
     assert {"config_action", "linked_urls_status", "linked_url_open"} <= used
     default, mas = _handler_commands("default"), _handler_commands("mas")
@@ -253,8 +253,15 @@ def test_every_item_that_drives_docker_or_compose_is_compiled_out_of_the_mas_fla
     assert gated_region >= 20, gated_region                            # the Docker and Apps sections, item by item
     assert f"{NOT_MAS_CFG}\nuse std::collections::HashSet;" in rs      # used by apps_status only
     # the mas-only code (deployment mechanics: the sandbox's folders, LaunchServices, the Store identity) is gated the other way
-    for name in ("open_with_launch_services", "folders_list", "folders_choose", "folders_remove", "notify_sidecar_of_folders", "store_identity"):
+    for name in ("open_with_launch_services", "store_identity"):
         assert re.search(rf'#\[cfg\(feature = "mas"\)\]\n(?:#\[tauri::command\]\n)?(?:async )?fn {name}\b', rs), name
+    # the Folders view is in both flavours since release finding SNAP-B2 (the strict snap reads the folders the person chose through the
+    # desktop's file chooser): each command is ungated and picks its store inside, the bookmarks in the mas flavour, the portal on Linux
+    for name in ("folders_available", "folders_list", "folders_choose", "folders_remove", "folders_record"):
+        m = re.search(rf'\n((?:#\[[^\n]*\]\n)*)(?:async )?fn {name}\b', rs)
+        assert m and "feature" not in m.group(1) and "target_os" not in m.group(1), name
+        body = rs[m.end():].split("\n}\n")[0]
+        assert 'cfg(feature = "mas")' in body and 'cfg(all(target_os = "linux", not(feature = "mas")))' in body, name
     # ... and the views a person configures the installation with are the same in both flavours: never gated
     for name in ("linked_urls_status", "linked_url_open", "credentials_master_key", "run_sidecar_command", "sidecar_action", "model_action", "model_status",
                  "model_detect", "model_list", "model_use_local", "model_set_remote", "model_test", "model_remove", "config_action"):
@@ -263,12 +270,14 @@ def test_every_item_that_drives_docker_or_compose_is_compiled_out_of_the_mas_fla
     for module in ("linked_apps", "model_config", "credentials_key", "config_cmd"):
         assert f"\nmod {module};" in rs and f'))]\nmod {module};' not in rs, module
     assert '#[cfg(any(feature = "mas", test))]\nmod folder_grants;' in rs
-    # opening a linked app: LaunchServices in the Store flavour, the private redirect file (never the address on a command line)
-    # in the default one
-    assert '#[cfg(feature = "mas")]\nfn open_link(' in rs and '#[cfg(not(feature = "mas"))]\nfn open_link(' in rs
-    default_open = rs.split('#[cfg(not(feature = "mas"))]\nfn open_link(')[1].split("\n}\n")[0]
-    assert "opener::write_link_redirect(&dir, &url)" in default_open and "open_in_browser(&file)" in default_open
+    # opening a linked app: LaunchServices in the Store flavour; in the default one `open_address` (the address itself on Linux,
+    # SNAP-B1; the private redirect file on macOS and Windows), with the opener's answer reported
+    assert '#[cfg(feature = "mas")]\nasync fn open_link(' in rs and '#[cfg(not(feature = "mas"))]\nasync fn open_link(' in rs
+    default_open = rs.split('#[cfg(not(feature = "mas"))]\nasync fn open_link(')[1].split("\n}\n")[0]
+    assert "open_address(&app, &url, false)" in default_open and "spawn_blocking" in default_open
     assert "Command" not in default_open
+    address = rs.split("fn open_address(")[1].split("\n}\n")[0]
+    assert "opener::write_link_redirect(&dir, url)" in address and "open_in_browser(&file)" in address
     assert '#[cfg(all(feature = "mas", not(target_os = "macos")))]\ncompile_error!' in rs
 
 
@@ -276,11 +285,13 @@ def test_the_mas_opener_writes_no_file_and_spawns_no_process():
     """M3 / SR-01 for the mas flavour: open_ui hands the launch URL to LaunchServices (NSWorkspace openURL:); no redirect
     file, no `open` process, no Command. The default flavour keeps the redirect file (test_launcher_lifecycle_static.py)."""
     rs = MAIN_RS.read_text(encoding="utf-8")
-    body = rs.split("async fn open_ui")[1].split("async fn legacy_service_warning")[0]
+    body = rs.split("async fn open_ui")[1].split("\n}\n")[0]
     mas_arm, default_arm = body.split('#[cfg(feature = "mas")]')[1].split(NOT_MAS_CFG)
-    assert "open_with_launch_services(&app, capability::launch_url(port, &base_path, &code), true)" in mas_arm
+    assert "open_with_launch_services(&app, url, true)" in mas_arm
+    assert body.index("let url = capability::launch_url(port, &base_path, &signin);") < body.index('#[cfg(feature = "mas")]')
     assert "write_redirect" not in mas_arm and "Command" not in mas_arm and "open_in_browser" not in mas_arm
-    assert "opener::write_redirect" in default_arm and "open_in_browser(&file)" in default_arm
+    assert "open_address" not in mas_arm
+    assert "open_address(&app, &url, true)" in default_arm
     helper = rs.split("fn open_with_launch_services")[1].split("\n}\n")[0]
     assert "run_on_main_thread" in helper and "Command" not in helper
     assert "opener::launch_services::open_launch_url(&url)" in helper
@@ -324,8 +335,9 @@ def test_the_mas_folders_view_uses_the_system_panel_a_bookmark_and_the_tether_pi
     assert '#[cfg(feature = "mas")]\npub use native::Grants;' in fg and '#[cfg(feature = "mas")]\nmod native {' in fg
     rs = MAIN_RS.read_text(encoding="utf-8")
     assert rs.count('"--folder-grants-on-stdin"') == 1
-    assert '#[cfg(feature = "mas")]\n    cmd.arg("--folder-grants-on-stdin");' in rs
-    assert '#[cfg(feature = "mas")]\n    let _ = running.child.send_line(&app.state::<folder_grants::Grants>().record());' in rs
+    # the flag and the record: the mas flavour and the strict snap (folders_available), never another build
+    assert 'if folders_available() {\n        cmd.arg("--folder-grants-on-stdin");\n    }' in rs
+    assert 'if folders_available() {\n        let _ = running.child.send_line(&folders_record(&app));\n    }' in rs
     assert '#[cfg(feature = "mas")]\n        if let tauri::RunEvent::Opened { urls } = &event {' in rs
     # the tether pipe carries only the key record and the grants records; the other send_line is the `model` command's own request pipe
     assert "send_line" not in rs.replace("running.child.send_line", "").replace("if child.send_line(input).is_err()", "")
@@ -353,7 +365,7 @@ def test_the_mas_build_names_itself_as_its_store_record_and_shows_no_candidate_o
     # identifier (store_identity), and no release line, candidate build mode or launcher version
     facts = js.split("const factRows = (rec) => {")[1].split("\n  };")[0]
     for needle in ('["Product", isMas ? STORE_NAME : str(p.name)]', '["Version", isMas ? str(st.version) : str(p.version)]',
-                   '["Release line", isMas ? "" : str(p.release_line)]', '["Build", isMas ? str(st.build) : str(b.mode)]',
+                   '["Release line", isMas ? "" : str(p.release_line)]', '["Build", isMas ? str(st.build) : releaseLabel(rec)]',
                    '["Bundle identifier", isMas ? str(st.bundle_identifier) : str(p.bundle_identifier)]',
                    '["Launcher version", isMas ? "" : str(obj(p.launcher).version)]', "if (!v) continue;"):
         assert needle in facts, needle
@@ -418,7 +430,7 @@ def test_posix_signals_are_turned_into_a_graceful_exit_and_the_handler_only_writ
 
 
 def test_the_deb_depends_on_the_program_the_launcher_uses_to_open_the_browser():
-    """LNX-03: opener.rs hands the private redirect page to `xdg-open` on Linux. A minimal Ubuntu install (server image,
+    """LNX-03: opener.rs hands the loopback URL to `xdg-open` on Linux (outside a snap; SNAP-B1). A minimal Ubuntu install (server image,
     container, some desktop spins) does not have xdg-utils, and the package did not depend on it, so "Start & open" failed with
     "could not open the browser: entity not found" (observed on Ubuntu 24.04 aarch64). The generated Depends (libwebkit2gtk,
     libgtk) comes from Tauri; this pins the one the launcher needs for the opener."""

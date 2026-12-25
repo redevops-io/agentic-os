@@ -20,7 +20,7 @@ AXE = os.environ.get("RDO_AXE_JS", "")
 if os.environ.get("RDO_BROWSER_TESTS") == "1" and not (AXE and Path(AXE).is_file()):
     pytestmark = pytest.mark.skip(reason="set RDO_AXE_JS to the path of axe.min.js")
 
-from .about_fixture import Signer, decide, make_notices, make_root, run_generate, stage_folder, trust  # noqa: E402
+from .about_fixture import ALL_SLOT_DECISIONS, Signer, decide, make_notices, make_root, run_generate, stage_folder, trust  # noqa: E402
 
 AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"]
 
@@ -435,3 +435,41 @@ def test_the_default_build_keeps_the_records_release_line_and_candidate_tag(brow
     assert page.inner_text("#source p") == "Source access for this build is not published yet (private candidate)."
     assert errors == [], errors
     ctx.close()
+
+
+@pytest.mark.parametrize("state,tag", [("release-candidate", "release candidate"), ("release", "release")])
+def test_a_public_build_names_its_release_state_and_shows_its_legal_texts_plainly(browser, tmp_path_factory, monkeypatch, state, tag):
+    """Owner decision D1 and B4-02 for the desktop download: a release candidate or a release (built past the distribution gate, every
+    text approved and signed) names its state beside the release line and shows each legal text under a plain heading, like the Store
+    build: no review tag, no slot id."""
+    import subprocess
+    tmp = tmp_path_factory.mktemp("public-" + state)
+    for v in ("REDEVOPS_DISTRIBUTION_BUILD",):
+        monkeypatch.delenv(v, raising=False)
+    root, notices = make_root(tmp), make_notices(tmp)
+    decide(root, ALL_SLOT_DECISIONS)
+    signer = Signer(tmp)
+    trust(root, signer)
+    env = {"PATH": "/usr/bin:/bin:/opt/homebrew/bin", "HOME": str(tmp), "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
+    for args in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "decided"]):
+        subprocess.run(["git", "-C", str(root), *args], check=True, env=env, capture_output=True)
+    for k, v in {"REDEVOPS_RELEASE_STATE": state, "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "redevops-io/agentic-os",
+                 "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/release/0.6.0"}.items():
+        monkeypatch.setenv(k, v)
+    assert run_generate(root, notices) == 0
+    lic = stage_folder(root, notices, tmp / "Licenses")
+    signer.cleanup()
+    s = Server(lic, None)
+    try:
+        ctx, page, errors, _ = open_page(browser, s.base, bypass_csp=False)
+        ready(page)
+        facts = _facts(page)
+        assert facts["Release line"] == "r0-prime" + tag, facts
+        body = page.inner_text("body")
+        assert "Slot LEGAL." not in body and "signature verified" not in body and "Pending a decision" not in body
+        assert page.locator("#legal .slot").count() == 0 and page.locator("#legal small").count() == 0
+        assert {"Copyright", "Licence", "Warranty"} <= set(page.locator("#legal h3.legal-head").all_inner_texts())
+        assert errors == [], errors
+        ctx.close()
+    finally:
+        s.stop()

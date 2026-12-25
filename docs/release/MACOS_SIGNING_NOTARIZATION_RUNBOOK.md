@@ -12,7 +12,7 @@ added to it: the Developer ID identity string, the notarytool profile name, Appl
 | | |
 |---|---|
 | Package | `Agentic Apps R0-prime_0.1.1_aarch64.dmg` (arm64 only; product `Agentic Apps R0-prime`, bundle id `io.redevops.agentic-apps.r0prime`, version 0.1.1; `packaging/identity.json`) |
-| How it is built | `packaging/candidate/build-local-macos-candidate.sh OUT_DIR` (wheelhouse, PyInstaller sidecar twice, notices, stage, `tauri build --bundles app,dmg`); see `packaging/BUILD-hosts.md` |
+| How it is built | `packaging/candidate/build-local-macos-candidate.sh OUT_DIR` (wheelhouse, PyInstaller sidecar twice, notices, stage, `tauri build --bundles app,dmg`); see `packaging/BUILD-hosts.md`. A local build is always a private candidate (internal testing; `packaging/release_state.py`): a DMG for a public channel is the artifact of a `native-packaging` dispatch with the `release_state` input (`SIGNING-PROCEDURE-R0PRIME.md` 3.2) |
 | State of the input | UNSIGNED for release. The build seals the `.app` with the AD-HOC identity only (`LAUNCHER_ADHOC_SIGN=1`, `packaging/candidate/check_adhoc_seal.py`): no Developer ID, no hardened runtime, no entitlement, no timestamp. Signing below replaces every signature (`--force`). |
 | Binding facts | the dmg sha256, the build commit (the `source.commit` in `Contents/Resources/Licenses/about.json`), `packaging/identity.json`, the entitlement plist and the script hashes go into the scope file; the exact values of a given build are in its build report and `SHA256SUMS`, not here |
 

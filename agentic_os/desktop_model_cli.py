@@ -59,12 +59,14 @@ def handle(req: Dict[str, Any], *, egress: Optional[ModelEgress] = None, credent
            detect: Callable[[], Dict[str, Any]] = detect_local) -> Dict[str, Any]:
     """Answer one request (already parsed)."""
     creds = desktop_credentials.CREDENTIALS if credentials is None else credentials
+    creds.expect_launcher()                                          # only the launcher runs this command
     key = desktop_credentials.decode_key(req.get("credentials_key"))
     if key is not None:
         creds.open(key, desktop_credentials.store_kind(req.get(desktop_credentials.STORE_FIELD)))
     eg = egress if egress is not None else _egress()
     if credentials is not None and eg._credentials is None:          # noqa: SLF001 - a test injects its own store
         eg._credentials = credentials                                  # noqa: SLF001
+    eg.env_field = False                                             # the launcher's Model view has a key field, never a variable's name
     op = req.get("op")
     try:
         if op == "status":

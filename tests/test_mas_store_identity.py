@@ -151,7 +151,7 @@ def test_the_page_script_shows_the_store_identity_instead_of_the_records_default
     # the release line and the candidate tag are in the non-Store branch only
     store_branch, default_branch = render.split("if (STORE) {")[1].split("} else {")[:2]
     assert "release_line" not in store_branch and "private candidate" not in store_branch
-    assert '"private candidate"' in default_branch.split("\n    }\n")[0]
+    assert 'rl.appendChild(el("span", { "class": "tag", text: RELEASE_TAGS[releaseState()] }));' in default_branch.split("\n    }\n")[0]
     assert 'STORE ? "Source access for this build is not published yet." : "Source access for this build is not published yet (private candidate)."' in js
 
 
@@ -160,7 +160,9 @@ def test_the_store_builds_sign_in_panel_and_notices_name_the_store_window(mas):
     raw = (ROOT / "agentic_os" / "local_capability_shim.js").read_bytes()
     src = shim_source()
     assert b"R0-prime" not in src and b"Agentic Apps" not in src
-    assert src.count(b"rAIls Apps window") == raw.count(b"Agentic Apps R0-prime window") == 4
+    # 6 places name the window: the heading, the "ask the window" line, the two "go back and press Start & open" errors, and
+    # (#1246) the typed-code instruction and the "too many requests: press Deny all waiting" refusal. Each must name the Store window
+    assert src.count(b"rAIls Apps window") == raw.count(b"Agentic Apps R0-prime window") == 6
     assert src.count(b"local rAIls Apps service") == raw.count(b"local Agentic Apps service") == 3
     assert b"var IN_CONTAINER = false;" in src
     # TF-10: the panel does not offer the developer path ("Running the server yourself?"): the Store app's server is started only by its window

@@ -14,6 +14,7 @@ on:
     paths:
       - .github/workflows/published-artifacts-acceptance.yml
       - scripts/release/privacy_scan.py
+      - packaging/release_state.py
       - packaging/acceptance/native_check.py
       - packaging/acceptance/release_assets_check.py
       - packaging/acceptance/compat_check.py
@@ -91,6 +92,12 @@ jobs:
           PRIVACY_DENYLIST: ${{ github.event_name == 'workflow_dispatch' && secrets.PRIVACY_DENYLIST || '' }}
           REQUIRE_DENYLIST: ${{ github.event_name == 'workflow_dispatch' && '--require-denylist' || '' }}
         run: python3 -I scripts/release/privacy_scan.py scan --require-open ${REQUIRE_DENYLIST} --json privacy_scan.json published
+      # A prerelease carries release-candidate installers and a release carries release installers (packaging/release_state.py): a
+      # prerelease promoted without a rebuild, or a private candidate uploaded by hand, fails here. Releases published before the
+      # release state existed are named in release_state.PRE_STATE_TAGS and reported, not refused.
+      - name: The installers' release state is the one the release page states
+        if: ${{ !cancelled() }}
+        run: python3 -I packaging/release_state.py check-release --release-json release.json published/assets
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: always()
         with:
@@ -200,7 +207,11 @@ jobs:
           # the dashboards session's independent API checks run inside native_check.py and write dashboards_check.json
           DASH_CHECK_PLATFORM: ${{ matrix.name }}
           DASH_CHECK_RELEASE: "${{ inputs.release_tag || 'current-release' }}"
-        run: python packaging/acceptance/native_check.py "$SIDECAR" native_result.json
+        run: |
+          # Releases up to r0prime-v0.1.12 (and v0.6.1) print "deny" rows for checks they never ran and exit 1 on an unverified device
+          # (NEW-B5-1, SNAP-m2): recorded as a known defect of those releases, not as a pass. Any later release must pass the check.
+          case "$TAG" in v0.6.1|r0prime-v0.1.[0-9]|r0prime-v0.1.1[0-2]) export KNOWN_DEFECTS=device-report ;; esac
+          python packaging/acceptance/native_check.py "$SIDECAR" native_result.json
       # The same build, in a real browser on this operating system: first workflows, keyboard, accessibility, the session boundary.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:

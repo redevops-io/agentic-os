@@ -166,6 +166,11 @@ def resolve(comp: dict, entries: dict, site_dirs, crate_dirs, texts_dir: Path) -
     key = f"{comp['type']}:{norm(comp['name'])}"
     rkey = comp["props"].get("redevops:key", "")         # the SBOM generator's stable key, e.g. npm:react, certifi-bundle
     entry = entries.get(key_exact) or entries.get(key) or entries.get(f"key:{rkey}") or (entries.get(rkey) if ":" in rkey else None) or {}
+    if entry.get("for_versions") and comp["version"] not in entry["for_versions"]:
+        # the entry's evidence (provenance, byte comparison) was made for other versions: its texts are not shown for this one
+        entry = {"decision": entry.get("decision"), "missing_reason": (
+            f"components.json entry was written for version {', '.join(entry['for_versions'])}; this build ships "
+            f"{comp['version'] or '(no version)'}: check where the shipped file comes from and which texts apply, then update the entry")}
     from_pypi_dist = comp["type"] == "pypi" or rkey.startswith("pypi:")   # first-party wheels carry a pkg:github purl
     files: list[tuple[str, Path, str]] = []   # (label, path, kind: licence|notice)
     hint = ""

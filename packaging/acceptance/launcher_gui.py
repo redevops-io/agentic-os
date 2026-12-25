@@ -143,11 +143,14 @@ def t_check():
     driver.find_element(By.ID, "check").click()
     WebDriverWait(driver, 120).until(lambda d: text("out") and "Working" not in text("out"))
     t = text("out")
-    # The report ends with a verdict. "blocked" is a verdict, not a failure of the button (Windows has no containment layer, and the report
-    # says so); the window shows it under "Error:" because the command exits 1. What must hold: the report itself is shown.
-    assert "device readiness" in t and re.search(r"device\s*:\s*(verified|blocked|degraded)", t), t[:300].replace("\n", " / ")
-    verdict = re.search(r"device\s*:\s*(\w+)", t).group(1)
-    return f"verdict {verdict}" + (" (shown under 'Error:' because the report exits 1)" if t.startswith("Error") else "")
+    # The report states "verified" or "not verified" with each check's reason. A device that is not verified is an answer, not a failure: the
+    # report exits 0 and the window must not show it under "Error:", and no check it did not run may read "deny" (NEW-B5-1, SNAP-m2).
+    assert not t.startswith("Error"), t[:300].replace("\n", " / ")
+    m = re.search(r"device\s*:\s*(verified|not verified)\b", t)
+    assert "device readiness" in t and m, t[:300].replace("\n", " / ")
+    assert not re.search(r"^\s+\w+\s+deny\s*$", t, re.M), t[:300].replace("\n", " / ")
+    assert re.search(r"^\s+containers\s+(verified|not verified|not checked|not found):", t, re.M), t[:300].replace("\n", " / ")
+    return f"verdict {m.group(1)}"
 
 
 def t_start():
@@ -179,7 +182,12 @@ def t_handoff():
         time.sleep(0.5)
     target = open(opened).read().strip().splitlines()[-1]
     assert target, "nothing was handed to the browser"
-    assert "#lc=" not in target or target.startswith(("file:", "/")), "the one-time code was put on a command line: " + target[:80]
+    if sys.platform.startswith("linux"):                 # SNAP-B1: the loopback URL itself (a confined browser cannot read a local file)
+        # docs/LOCAL_API_SECURITY.md 4.3: the URL carries only a sign-in transaction id (not a credential), never a launch code
+        assert re.fullmatch(r"http://127\.0\.0\.1:\d+(/[A-Za-z0-9._~/-]*)?/#tx=[A-Za-z0-9_-]{16,64}", target), "not a launch URL: " + target[:30]
+        WebDriverWait(driver, 30).until(lambda d: "opened in your browser" in text("out"))   # the stub opener exited 0
+    else:
+        assert target.startswith(("file:", "/")) and "#" not in target, "the opener got more than the redirect file's path: " + target[:80]
     return "handed to the browser: " + re.sub(r"[A-Za-z0-9_-]{20,}", "…", target)[:120]
 
 

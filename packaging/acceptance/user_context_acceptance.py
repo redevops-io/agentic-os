@@ -231,6 +231,29 @@ def run(binary: str, out: str) -> int:
         check("KN-2 a confirmed folder appears in the listing", s == 200 and s2 == 200 and any(x.get("location", "").endswith("my notes") for x in listing), f"{s} {s2} {len(listing)} {json.dumps(reg)[:200] if s2 != 200 else ''}")
         if s2 != 200:
             raise RuntimeError("the folder was not registered; nothing after this can be judged: " + json.dumps(reg)[:300])
+        # ── a folder this process may not read (release findings SNAP-B2, DMG-i1): it was "Added: 0 indexed", Healthy, and the setup step Done ──
+        def refused_unreadable(folder: str, cid: str, words: str) -> None:
+            sc.http("POST", "/api/sources/propose", {"project_id": "main", "text": f'use the files in "{folder}" as context'})
+            s3, ref = sc.http("POST", "/api/sources/confirm", {"project_id": "main", "confirmed_by": "acceptance", "sources": [{"kind": "files", "location": folder}]})
+            dd = ref.get("detail") if isinstance(ref, dict) and isinstance(ref.get("detail"), dict) else {}
+            after = sc.http("GET", "/api/projects/main/sources")[1]
+            check(cid, s3 == 403 and dd.get("code") == "not_readable" and words in str(dd.get("message", "")) and isinstance(dd.get("remedy"), list)
+                  and not any(os.path.normcase(x.get("location", "")) == os.path.normcase(folder) for x in after), f"{s3} {json.dumps(ref)[:240]}")
+        if os.name == "posix" and os.geteuid() != 0:                       # root reads a mode-000 folder
+            locked = os.path.join(home, "locked folder")
+            os.makedirs(locked)
+            open(os.path.join(locked, "terms.md"), "w").write("The heron fee is 12 EUR.\n")
+            os.chmod(locked, 0)
+            try:
+                refused_unreadable(locked, "KN-6 a folder the app may not read (mode 000) is refused with the reason and what to do, and is not listed", "cannot read")
+            finally:
+                os.chmod(locked, 0o700)
+        else:
+            print("NOTE KN-6 mode-000 folder: not run here (Windows, or running as root)", flush=True)
+        tcc = os.environ.get("AOS_ACCEPT_TCC_FOLDER", "")                  # on a real Mac: a folder macOS privacy protection refuses this app
+        if tcc and sys.platform == "darwin":                               # (Don't Allow answered); CI runners have no such folder
+            refused_unreadable(tcc, "KN-6 a folder macOS privacy protection refuses is refused and names System Settings › Privacy & Security",
+                               "Privacy & Security")
         stats = (reg[0].get("stats") if isinstance(reg, list) and reg else {}) or {}
         check("KN-3 unreadable, binary and secret-bearing files are skipped and counted, real files indexed",
               stats.get("indexed") == 6 and stats.get("skipped", 0) + sum((stats.get("index_skipped") or {}).values()) >= 3 and (stats.get("index_skipped") or {}).get("malformed") == 1,

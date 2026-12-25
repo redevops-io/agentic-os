@@ -126,6 +126,8 @@ STUB = """
 (() => {
   const fixture = %(fixture)s;
   window.__calls = [];
+  window.__polls = 0;                 // signin_requests is polled while the control plane runs: counted here, not in __calls
+  window.__decisions = [];
   // another client of the same installation adds a copy waiting for removal (review of #1200, D-1)
   window.__otherClientAddsPending = (p) => { fixture.suiteEnv = fixture.suiteEnv || {}; (fixture.suiteEnv.pending = fixture.suiteEnv.pending || []).push(p); };
   window.__setAgents = (agents) => { fixture.agents = agents; };
@@ -136,12 +138,29 @@ STUB = """
     endpoints: fixture.modelEndpoints, categories: {question: "the words you type to Sidekick", context: "entries from Your context",
     knowledge: "passages from documents you registered", app_state: "records and figures from your applications"}});
   window.__TAURI__ = { core: { invoke: (name, args) => {
-    window.__calls.push({name, args: args || {}});
+    if (name === "signin_requests") window.__polls += 1; else window.__calls.push({name, args: args || {}});
     const mode = fixture.mode;
     switch (name) {
+      case "signin_requests": {
+        const w = fixture.signinRequests || {codes: [], contested: false};
+        return Promise.resolve(JSON.stringify({running: true, waiting: w.codes.length, contested: w.contested}));
+      }
+      case "signin_decide": {           // the control plane's answer: how many waiting requests that code (or "*") decided
+        window.__decisions.push(args);
+        const w = fixture.signinRequests || {codes: [], contested: false};
+        const before = w.codes.length;
+        w.codes = args.code === "*" ? [] : w.codes.filter((c) => c !== args.code);
+        if (!w.codes.length) w.contested = false;
+        return Promise.resolve(JSON.stringify({decided: before - w.codes.length}));
+      }
       case "device_report": return Promise.resolve("device report: ok");
       case "start_native": return Promise.resolve("http://127.0.0.1:55555/");
-      case "open_ui": return Promise.resolve(null);
+      case "open_ui": {
+        const answer = args && args.linkOnly
+          ? JSON.stringify({opened: "link", detail: "", link: "http://127.0.0.1:55555/"})
+          : fixture.openUi || JSON.stringify({opened: "confirmed", detail: "", link: ""});
+        return fixture.openUiDelayMs ? new Promise((r) => setTimeout(() => r(answer), fixture.openUiDelayMs)) : Promise.resolve(answer);
+      }
       case "stop_native": return Promise.resolve("Stopped.");
       case "legacy_service_warning": return Promise.resolve(null);
       case "flavour": return Promise.resolve(fixture.flavour || "default");
@@ -287,7 +306,7 @@ STUB = """
       case "linked_urls_status":
         if (window.__holdProbe) return new Promise((resolve) => { (window.__held = window.__held || []).push({urls: args.urls, resolve}); });
         return Promise.resolve(JSON.stringify(args.urls.map((u) => ({url: u, ...((fixture.urlStatus || {})[u] || {state: "up", text: "Running."})}))));
-      case "linked_url_open": return Promise.resolve(null);
+      case "linked_url_open": return Promise.resolve("confirmed");
       case "model_list": {
         if (/^https:/.test(args.url) && args.url.indexOf("outside-list") >= 0 && !args.allowExternal) return Promise.resolve(JSON.stringify({ok: false,
           error: "external_not_allowed", words: "That address is outside your trust boundary: what you authorize would leave this computer's network. Confirm that you want this explicitly."}));
@@ -349,7 +368,7 @@ STORE_IDENTITY = {"bundle_identifier": "io.redevops.agentic-apps.r0prime.mas", "
 
 def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choose_fails: bool = False, store_identity=None,
           agent_port_held: bool = True, config_mode: str = "ok", suite=None, suite_env=None, apps_unavailable: str = "",
-          apps_fail: str = "", apps_list_delay_ms: int = 0) -> str:
+          apps_fail: str = "", apps_list_delay_ms: int = 0, open_ui=None, open_ui_delay_ms: int = 0, signin_requests=None) -> str:
     record = (FIXTURE / "about.json").read_text(encoding="utf-8")
     if record_override is not None:
         rec = json.loads(record)
@@ -366,7 +385,9 @@ def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choo
                                           "connections": json.loads(json.dumps(CONNECTIONS)),
                                           "linkedServices": json.loads(json.dumps(LINKED_SERVICES)),
                                           "appsUnavailable": apps_unavailable, "appsFail": apps_fail,
-                                          "appsListDelayMs": apps_list_delay_ms})}
+                                          "appsListDelayMs": apps_list_delay_ms,
+                                          "openUi": None if open_ui is None else json.dumps(open_ui),
+                                          "openUiDelayMs": open_ui_delay_ms, "signinRequests": signin_requests or {"codes": [], "contested": False}})}
 
 
 @pytest.fixture(scope="module")
@@ -457,6 +478,115 @@ def test_page_loads_styled_with_no_violation_and_no_external_request(browser, se
     assert _viol(page) == [] and problems == []
     assert all(u.startswith(a.base) or u.startswith("data:") for u in requested), requested
     assert other.hits == []
+    ctx.close()
+
+
+LINK = "http://127.0.0.1:55555/"
+
+
+@pytest.mark.parametrize("answer,said", [
+    ({"opened": "failed", "detail": "the desktop could not open it (exit status 4)", "link": LINK},
+     "your browser could not be opened: the desktop could not open it (exit status 4)."),
+    ({"opened": "started", "detail": "", "link": LINK}, "Your browser was asked to open it, but did not confirm."),
+    ({"opened": "failed", "detail": "no browser", "link": LINK, "revoke_failed": True},
+     "The app could not cancel the link it tried to open. If a sign-in request appears that you did not make, press “Deny all waiting”."),
+])
+def test_snap_b1_start_and_open_never_claims_an_open_the_opener_did_not_report(browser, served, answer, said):
+    """SNAP-B1: "opened in your browser" only when open_ui says the opener confirmed it; otherwise the reason and the app's plain
+    address to open by hand, whose page the person then signs in by typing its code here (4.3); and, when the failed open's
+    transaction could not be revoked, a word about that."""
+    ctx, page, problems, _ = _open(browser, served, _stub(open_ui=answer))
+    assert page.locator("#signin-link").is_hidden()
+    page.click("#start")
+    _wait(page, "(t) => document.getElementById('out').textContent.includes(t)", said)
+    out = page.locator("#out").inner_text()
+    assert "opened in your browser" not in out and "then type the code it shows into this window." in out
+    assert ("could not cancel the link" in out) is bool(answer.get("revoke_failed"))
+    assert page.locator("#signin-link").is_visible() and page.locator("#signin-link-url").input_value() == LINK
+    page.click("#start")                                                     # a new attempt clears the old link first
+    _wait(page, "(t) => document.getElementById('signin-link-url').value === t", LINK)
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_a_late_open_answer_never_overwrites_stopped_and_a_double_click_opens_once(browser, served):
+    """Review of #1246: Stop during an open wins (the late answer of the open is dropped, the window keeps "Stopped." and shows
+    no link); a double click on Start & open starts and opens once."""
+    answer = {"opened": "failed", "detail": "the desktop could not open it (exit status 4)", "link": LINK}
+    ctx, page, problems, _ = _open(browser, served, _stub(open_ui=answer, open_ui_delay_ms=600))
+    page.evaluate("window.__calls.length = 0")
+    page.dblclick("#start")
+    _wait(page, "(t) => document.getElementById('out').textContent.includes(t)", "Opening your browser")
+    page.click("#stop")
+    _wait(page, "(t) => document.getElementById('out').textContent === t", "Stopped.")
+    page.wait_for_timeout(900)                                                # the open's answer arrives now, and is dropped
+    assert page.locator("#out").inner_text() == "Stopped."
+    assert page.locator("#signin-link").is_hidden() and page.locator("#signin-link-url").input_value() == ""
+    calls = _calls(page)
+    assert calls.count("start_native") == 1 and calls.count("open_ui") == 1, calls
+    assert problems == []
+    ctx.close()
+
+
+def test_waiting_sign_in_requests_are_counted_never_shown_and_approved_by_the_code_the_person_types(browser, served):
+    """docs/LOCAL_API_SECURITY.md 4.3: the window says how many pages wait and never shows their codes (so nobody else's request
+    can be put in front of the person to approve); the person types the code their own page shows; Deny all clears the rest."""
+    waiting = {"codes": ["ABC-DEF", "XYZ-234"], "contested": True}
+    ctx, page, problems, _ = _open(browser, served, _stub(signin_requests=waiting))
+    assert page.locator("#signin-requests").is_hidden()                   # nothing runs yet: nothing is asked for
+    page.click("#start")
+    _wait(page, "() => !document.getElementById('signin-requests').hidden")
+    text = page.locator("#signin-requests").inner_text()
+    assert "2 browser pages are waiting to be signed in." in text and "one of them is not yours" in text
+    assert "ABC-DEF" not in text and "XYZ-234" not in text                 # codes are never shown here
+    assert "at http://127.0.0.1:55555 (type only a code from a page at exactly this address)" in text   # re-review N2: the exact origin
+    page.fill("#signin-code", "abc def0")                                    # not a code: refused here, nothing is sent
+    page.click("#signin-approve")
+    _wait(page, "() => document.getElementById('signin-requests-msg').textContent.includes('not a sign-in code')")
+    assert page.evaluate("window.__decisions.length") == 0
+    page.fill("#signin-code", "zzz-999")                                     # a code no page shows: nothing is signed in
+    page.press("#signin-code", "Enter")
+    _wait(page, "() => window.__decisions.length === 1")
+    assert page.evaluate("window.__decisions[0]") == {"code": "ZZZ-999", "approve": True}
+    _wait(page, "() => document.getElementById('signin-requests-msg').textContent.includes('No waiting page shows ZZZ-999')")
+    page.fill("#signin-code", " abc def ")                                   # typed loosely, sent canonical
+    page.click("#signin-approve")
+    _wait(page, "() => window.__decisions.length === 2")
+    assert page.evaluate("window.__decisions[1]") == {"code": "ABC-DEF", "approve": True}
+    _wait(page, "() => document.getElementById('signin-requests-msg').textContent.includes('Signed in: the page that shows ABC-DEF')")
+    assert page.locator("#signin-code").input_value() == ""
+    _wait(page, "() => document.getElementById('signin-requests-count').textContent.startsWith('1 browser page is waiting')")
+    page.click("#signin-deny-all")
+    _wait(page, "() => window.__decisions.length === 3")
+    assert page.evaluate("window.__decisions[2]") == {"code": "*", "approve": False}
+    _wait(page, "() => document.getElementById('signin-requests-msg').textContent === 'Denied 1 waiting request.'")
+    polls = page.evaluate("window.__polls")
+    assert polls >= 1
+    page.click("#stop")                                                        # stopped: no more asking
+    _wait(page, "(t) => document.getElementById('out').textContent === t", "Stopped.")
+    after = page.evaluate("window.__polls")
+    page.wait_for_timeout(2500)
+    assert page.evaluate("window.__polls") == after
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_snap_b1_a_confirmed_open_shows_no_link_but_offers_one(browser, served):
+    ctx, page, problems, _ = _open(browser, served, _stub())
+    assert page.locator("#signin-link-get").is_hidden()                     # nothing runs yet: nothing to sign in to
+    page.click("#start")
+    _wait(page, "(t) => document.getElementById('out').textContent.includes(t)", "opened in your browser.")
+    assert page.locator("#signin-link").is_hidden() and page.locator("#signin-link-url").input_value() == ""
+    # the fallback is always offered after a start: a browser can fail to show a page the opener handed over
+    page.evaluate("window.__calls.length = 0")
+    page.click("#signin-link-get")
+    _wait(page, "() => document.getElementById('signin-link-url').value === 'http://127.0.0.1:55555/'")
+    assert _calls(page) == ["open_ui"] and page.evaluate("window.__calls[0].args") == {"linkOnly": True}
+    assert page.locator("#signin-link").is_visible()
+    page.click("#stop")                                                      # stopped: the link and the offer go away
+    _wait(page, "() => document.getElementById('signin-link').hidden && document.getElementById('signin-link-get').hidden")
+    assert page.locator("#signin-link-url").input_value() == ""
+    assert _viol(page) == [] and problems == []
     ctx.close()
 
 
@@ -761,7 +891,8 @@ def test_about_legal_works_from_the_keyboard_and_shows_the_record_as_text(browse
     assert page.evaluate("document.activeElement.id") == "about-title" or page.evaluate("document.activeElement.id") == ""   # focus moved into the view
     assert page.locator("#view-main").is_hidden() and page.locator("#view-about").is_visible()
     body = page.locator("#about-body").inner_text()
-    assert "Agentic Apps R0-prime" in body and "0.1.1" in body and "r0-prime" in body and "private-candidate" in body
+    assert "Agentic Apps R0-prime" in body and "0.1.1" in body and "r0-prime" in body and "Private candidate" in body
+    assert _facts(page)["Build"] == "Private candidate"                  # the record has no release_state: a private candidate
     # legal slots: placeholders only, with the decision they wait for; nothing that implies clearance
     for marker in ("Legal text pending decision D-LIC-1. This is a private candidate; nothing here is a legal statement or clearance.",
                    "Legal text pending decision D-LIC-10.", "Legal text pending decision D-LIC-5."):
@@ -800,6 +931,68 @@ def test_about_legal_works_from_the_keyboard_and_shows_the_record_as_text(browse
     assert _viol(page) == [] and problems == []
     assert all(u.startswith(a.base) or u.startswith("data:") for u in requested), requested
     assert other.hits == []
+    ctx.close()
+
+
+def _public_record(state: str, mode: str = "distribution"):
+    """The fixture record as a release candidate or a release: a distribution record whose every legal text is approved."""
+    def change(rec):
+        rec["build"]["release_state"], rec["build"]["mode"] = state, mode
+        for sid, s in rec["legal"]["slots"].items():
+            text = f"Approved fixture text for {sid.split('.')[1].lower()}."
+            rec["legal"]["slots"][sid] = {"state": "approved-verified", "tag": "Approved text, signature verified", "decisions": s["decisions"],
+                                          "pending": [], "text": text, "text_sha256": hashlib.sha256(text.encode()).hexdigest()}
+        rec["source_access"] = {"state": "offer-recorded"}
+    return change
+
+
+@pytest.mark.parametrize("state,label", [("release-candidate", "Release candidate"), ("release", "Release")])
+def test_a_public_build_names_its_release_state_and_shows_its_legal_texts_without_the_slot_machinery(browser, served, state, label):
+    """Owner decision D1 and B4-02 for the desktop download: the first screen, the About note and the About "Build" value say the record's
+    release state; the approved texts are shown under plain headings, as in the Store build, with no slot id, review tag or checking note."""
+    ctx, page, problems, _ = _open(browser, served, _stub(record_override=_public_record(state)))
+    _wait(page, "(t) => document.getElementById('release-line').textContent === t", f"{label}, release line r0-prime.")
+    page.click("#open-about")
+    page.wait_for_selector("#about-body dl.facts")
+    assert _facts(page)["Build"] == label
+    note = page.locator("#about-private-note").inner_text()
+    assert note == f"{label}. Licence, warranty and source-code information for this version.", note
+    body = page.locator("#about-body").inner_text()
+    assert "LEGAL." not in body and "Approved text, signature verified" not in body and "candidate" not in body.lower().replace(label.lower(), "")
+    assert page.locator(".slot").count() == 0 and page.locator(".legal-text h3").count() == 5
+    assert page.locator(".legal-text h3").first.inner_text() == "Copyright"
+    assert _calls(page).count("about_info") == 1
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+@pytest.mark.parametrize("mode,override", [
+    ("record claims a release without the gate", lambda rec: rec["build"].update(release_state="release")),
+    ("unknown state", lambda rec: rec["build"].update(release_state="Release", mode="distribution")),
+    ("missing record", None),
+])
+def test_a_state_the_record_does_not_support_leaves_the_private_candidate_words(browser, served, mode, override):
+    stub = _stub("missing") if override is None else _stub(record_override=override)
+    ctx, page, problems, _ = _open(browser, served, stub)
+    _wait(page, "() => window.__calls.some((c) => c.name === 'about_info')")
+    page.wait_for_timeout(200)
+    assert page.locator("#release-line").inner_text() == "Private candidate, release line r0-prime.", mode
+    assert page.locator("#about-private-note").text_content().startswith("Private candidate."), mode
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_mas_flavour_shows_no_release_state_even_from_a_release_record(browser, served):
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas", record_override=_public_record("release")))
+    _wait(page, "() => document.title === 'rAIls Apps'")
+    page.wait_for_timeout(200)
+    assert page.locator("#release-line").count() == 0
+    assert page.locator("#about-private-note").inner_text() == "Licence, warranty and source-code information for this version."
+    assert "about_info" not in _calls(page)               # the Store build reads its record only when About / Legal is opened, as before
+    page.click("#open-about")
+    page.wait_for_selector("#about-body dl.facts")
+    assert _facts(page)["Build"] == "3"
+    assert _viol(page) == [] and problems == []
     ctx.close()
 
 
@@ -1255,8 +1448,8 @@ def test_the_mas_flavour_shows_no_docker_controls_and_never_calls_a_docker_comma
 
 
 def test_the_mas_flavour_does_not_offer_the_agent_runtime_device_report_and_the_desktop_build_still_does(browser, served):
-    # "Check this device" runs `redevops-sidecar bootstrap`: the agent runtime's containment verdicts (always BLOCKED on macOS,
-    # shown as "Error:") and a model line read only from environment variables; no hardware or model discovery (that is the Model
+    # "Check this device" runs `redevops-sidecar bootstrap`: the agent runtime's readiness checks (the device is "not verified" on
+    # macOS) and a model line read only from environment variables; no hardware or model discovery (that is the Model
     # view's "Look for a model server"). The Store build must not show it; the desktop builds keep it (launcher-window gates).
     ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas"))
     _wait(page, "() => document.title === 'rAIls Apps'")
@@ -1361,10 +1554,10 @@ def test_the_default_about_view_keeps_the_records_name_release_line_and_build_mo
     page.click("#open-about")
     page.wait_for_selector("#about-body dl.facts")
     facts = page.locator("#about-body dl.facts").inner_text()
-    assert "Agentic Apps R0-prime" in facts and "Release line" in facts and "r0-prime" in facts and "private-candidate" in facts, facts
+    assert "Agentic Apps R0-prime" in facts and "Release line" in facts and "r0-prime" in facts and "Private candidate" in facts, facts
     assert "rAIls Apps" not in facts
     d = _facts(page)
-    assert d["Version"] == "0.1.1" and d["Build"] == "private-candidate" and d["Launcher version"] == "0.1.1", d
+    assert d["Version"] == "0.1.1" and d["Build"] == "Private candidate" and d["Launcher version"] == "0.1.1", d
     assert d["Bundle identifier"] == "io.redevops.agentic-apps.r0prime", d
     source = page.locator("#about-body section[aria-labelledby='h-source'] > div > p").first.inner_text()
     assert source == "Source access for this build is not published yet (private candidate).", source

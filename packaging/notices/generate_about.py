@@ -21,9 +21,17 @@ A hash match between a DECIDED entry and its files proves consistency only, not 
 DISTRIBUTION build therefore also needs a valid detached signature (packaging/legal-allowed-signers) on every decision record and
 approved text it relies on; a private build prints a warning when one does not verify.
 
-Exit codes: 0 = record written; 2 = inputs or gate file malformed, or a DECIDED slot whose approved text is missing or does not
-match (an error in EVERY build mode); 3 = DISTRIBUTION build (REDEVOPS_DISTRIBUTION_BUILD anything other than empty or exactly 0,
-or --distribution) with a slot that is still a placeholder or a record without a valid signature: nothing is written and any older about.json in the output directory is
+RELEASE STATE. build.release_state is the one build input REDEVOPS_RELEASE_STATE (packaging/release_state.py): private-candidate
+(unset or empty), release-candidate or release, nothing else. A release candidate or a release is a DISTRIBUTION build (the gate
+is enforced as with REDEVOPS_DISTRIBUTION_BUILD=1), is built from a clean checkout, and only by a GitHub Actions push or dispatch run
+of main or a release/* branch (a release only of a release/* branch); anywhere else the record is refused. The field is written only
+for a release candidate or a release: a record without it is a private candidate. The launcher and the web About page show this state.
+
+Exit codes: 0 = record written; 2 = inputs or gate file malformed, a DECIDED slot whose approved text is missing or does not
+match (an error in EVERY build mode), or a REDEVOPS_RELEASE_STATE value that is not allowed; 3 = DISTRIBUTION build
+(REDEVOPS_DISTRIBUTION_BUILD anything other than empty or exactly 0, --distribution, or a release candidate or release) with a slot
+that is still a placeholder or a record without a valid signature, or a release candidate or release built from a changed checkout
+or outside a CI build of main or release/*: nothing is written and any older about.json in the output directory is
 removed. Standard library only.
 """
 from __future__ import annotations
@@ -66,6 +74,12 @@ def load_record_module(root: Path = ROOT):
 
 def load_gate(root: Path = ROOT):
     return _load(root / "packaging" / "check-distribution-gate.py", "_about_gate")
+
+
+def load_release_state():
+    """packaging/release_state.py beside this script (the build input and its rules; main() only, so check_about.py, which loads this
+    module for its helpers, needs nothing more)."""
+    return _load(HERE.parent / "release_state.py", "_about_release_state")
 
 
 def ascii_safe(s: object, limit: int = 300) -> str:
@@ -269,8 +283,16 @@ def pyproject_version(root: Path) -> str:
 
 # ----------------------------------------------------------------------------------------------------- the record
 def build_record(*, notices_dir: Path, root: Path = ROOT, gate_path: Path | None = None, identity_path: Path | None = None,
-                 platform: str, distribution: bool, ui_dir: Path | None = None, source: dict | None = None) -> dict:
-    """Return the record, or raise Refused(code, messages). `source` overrides the git facts (tests)."""
+                 platform: str, distribution: bool, ui_dir: Path | None = None, source: dict | None = None,
+                 release_state: str = "private-candidate") -> dict:
+    """Return the record, or raise Refused(code, messages). `source` overrides the git facts (tests). `release_state` is the
+    build's state (main() reads it from REDEVOPS_RELEASE_STATE and checks the build context): a release candidate or a release must be
+    a distribution build from a clean checkout."""
+    rec = load_record_module(root)
+    if release_state not in rec.RELEASE_STATES:
+        raise Refused(2, [f"release state must be one of {rec.RELEASE_STATES}"])
+    if release_state != rec.DEFAULT_RELEASE_STATE and not distribution:
+        raise Refused(2, ["a release candidate or a release is a distribution build: the distribution gate must be enforced"])
     gate = load_gate(root)
     gate_path = gate_path or (root / "packaging" / "distribution-gate.json")
     try:
@@ -317,6 +339,9 @@ def build_record(*, notices_dir: Path, root: Path = ROOT, gate_path: Path | None
     except (OSError, KeyError, ValueError, TypeError) as e:
         raise Refused(2, [f"input problem: {e.__class__.__name__}: {str(e)[:200]}"])
 
+    if release_state != rec.DEFAULT_RELEASE_STATE and src["dirty_files"] != 0:
+        raise Refused(3, [f"RELEASE STATE REFUSED: a {rec.RELEASE_STATE_LABELS[release_state].lower()} is built from a clean checkout; "
+                          f"{src['dirty_files']} file(s) differ from the commit"])
     try:
         ui_rec = ui_bundle_for_record(root, ui_dir)
     except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as e:
@@ -352,7 +377,8 @@ def build_record(*, notices_dir: Path, root: Path = ROOT, gate_path: Path | None
         "source_access": {"state": "offer-recorded" if slots["LEGAL.SOURCE_OFFER"]["state"] == "approved-verified" else "not-published"},
         "ui": {"entry": True, "locales": ["en"]},
     }
-    rec = load_record_module(root)
+    if release_state != rec.DEFAULT_RELEASE_STATE:    # the default is left out: a record without the field is a private candidate, so
+        doc["build"]["release_state"] = release_state  # a private-candidate (and the Mac App Store) record stays byte for byte what it was
     problems = rec.validate_record(doc)
     if problems:
         raise Refused(2, [f"generated record is invalid: {p}" for p in problems])
@@ -374,9 +400,17 @@ def main(argv=None) -> int:
     out = (a.out or a.notices_dir) / "about.json"
     gate = load_gate(a.root)
     dist = gate.is_distribution(a.distribution)
+    rs = load_release_state()
     try:
+        try:
+            state = rs.state_from_env()
+        except rs.Refused as r:
+            raise Refused(r.code, [str(r)])
+        context = rs.build_context_problems(state)
+        if context:
+            raise Refused(3, ["RELEASE STATE REFUSED: " + p for p in context])
         doc = build_record(notices_dir=a.notices_dir, root=a.root, gate_path=a.gate, platform=a.platform,
-                           distribution=dist, ui_dir=a.ui_dir)
+                           distribution=dist, ui_dir=a.ui_dir, release_state=state)
     except Refused as r:
         try:
             out.unlink()
@@ -390,7 +424,7 @@ def main(argv=None) -> int:
     out.write_bytes(rec.canonical_bytes(doc))
     n = sum(1 for s in doc["legal"]["slots"].values() if s["state"] == "pending")
     print(f"about.json: {len(doc['notices']['components'])} components, {n} of {len(doc['legal']['slots'])} legal slots are "
-          f"placeholders, mode {doc['build']['mode']} -> {out}")
+          f"placeholders, mode {doc['build']['mode']}, release state {doc['build'].get('release_state', 'private-candidate')} -> {out}")
     return 0
 
 

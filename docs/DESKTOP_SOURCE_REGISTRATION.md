@@ -49,8 +49,47 @@ Mac App Store build only: a folder the user granted in the launcher's Folders vi
 condition 1 without a proposal. The launcher holds the sandbox access and tells the sidecar which folders those are on its stdin
 (`agentic_os/desktop_folder_grants.py`; `docs/release/MAC_APP_STORE.md` section 12). Condition 2 still applies in full. In the App Sandbox `~` is the
 app's container, so the policy also runs a second time against the account's real home folder, and a folder this process cannot list is refused as
-`not_found` before anything is scanned. A registration admitted by a grant ends when the grant is withdrawn (audit reason `grant_withdrawn`). The
-default build has no grants and behaves as above.
+`not_granted` or `grant_unreadable` before anything is scanned. A registration admitted by a grant ends when the grant is withdrawn (audit reason
+`grant_withdrawn`). The default build has no grants and behaves as above.
+
+Strict snap: the same channel carries the folders the person chose through the desktop's file chooser (XDG Desktop Portal) in the
+launcher's Folders view, as `{"path": <portal path>, "host": <the folder on disk>}` (`docs/release/SNAP_STORE.md` section 2.1). A typed path
+that is a chosen folder on disk, or inside one, is read where the document portal exposes it (`/run/user/<uid>/doc/<id>/<name>`), shown as
+typed, and needs no proposal; the policy judges both places, and against the account's real home folder (in the snap `~` is the snap's own
+folder, so a typed `~/...` means the account's home).
+
+### Verifying access (every build)
+
+Release finding SNAP-B2 (owner decision 2026-12-23): text rules and `stat()` do not prove that the app can read a folder. A strict snap, the App
+Sandbox and plain file modes all let `stat()` through for a folder whose contents the process may not read, and such a folder was
+registered with 0 files and called healthy. Now (`agentic_os/folder_access.py`):
+
+* **At confirm**, after the policy, the sidecar lists the folder and reads one byte of a file in it (up to three files are tried), as its own
+  process. A folder it cannot read is refused with `not_readable` (403) before anything is scanned. The body carries `remedy`, a list of
+  `{"kind": "choose_folder"}` (the app window's Folders view), `{"kind": "command", "command": "snap connect <snap>:removable-media"}` or
+  `{"kind": "open_settings", "url": "x-apple.systempreferences:…Privacy_FilesAndFolders"}` or `{"kind": "permissions"}` (the operating
+  system's own), and the message says the same in words, for the platform: on macOS (the DMG) a refusal by its privacy protection
+  (TCC, `EPERM`; release finding DMG-i1) names System Settings › Privacy & Security › Files and Folders, or Full Disk Access, and a file
+  permission refusal (`EACCES`) the folder's permissions; on Windows, the folder's Properties › Security. In the Mac App Store build the
+  codes `not_granted` / `grant_unreadable` keep their wording. The check runs only for a folder the policy allowed (a refused folder is
+  never opened, so it never brings up an operating-system prompt), and confirm waits for it at most `VERIFY_WAIT` (10 s, under the page's
+  15 s request limit): a check still waiting, most often on macOS's "would like to access files in your Documents folder" prompt, is
+  refused as `not_readable` with words that name the prompt and the setting, instead of the page's "The runtime took too long to answer."
+  Acceptance: `packaging/acceptance/user_context_acceptance.py` KN-6 registers a mode-000 folder on every POSIX runner, and on a real Mac
+  a folder privacy protection refuses (`AOS_ACCEPT_TCC_FOLDER`).
+* **At the scan**, a folder or file inside that the process is refused is counted (`stats.unreadable`) and the source is `degraded`; a root it
+  cannot list is `error`. Never `healthy`. The refused parts are reported to the contract facts as not read (`unreadable`, "it could not be
+  opened"), as any document that was not read is: the answer names them, quotes the folders read in full, and withholds the figures they
+  could amend (Windows audit W-1: before, a folder the account was denied made every answer "changed twice … ask again").
+* **At every read** (the listing, the overview, Sidekick, the gateway, connected agents), each registered folder is verified again. One the
+  process can no longer read (the portal permission removed, `snap disconnect`, permissions changed, the drive taken out) is listed with
+  `health.state` `error` and `access: {"state": "denied", "reason", "message", "remedy"}`; it is not searched and is left out of the
+  contract-facts scope, so it does not hold up the answers from the other folders; Sidekick's answer adds "Not searched: <folder>, because
+  the app cannot read it now" with the remedy (`unreadable_folders` in the reply). It comes back by itself when the access does. Each change
+  is recorded in the audit (`action` `access`, `result` `lost` or `restored`).
+
+What needs the Projects UI (a separate bundle): it shows a refusal's `message`, a source's `health`, and Sidekick's text, so the explanation
+reaches the person today. A button for each `remedy` (open the Folders view, copy the command) would be a UI change.
 
 | Refusal code | Rule |
 |---|---|
@@ -63,6 +102,7 @@ default build has no grants and behaves as above.
 | `protected_location` (403) | `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gcloud`, `~/.docker`, `~/.azure`, `~/.config/gh`, macOS keychains, cookies, mail, Safari and browser profiles, Linux and Windows browser profiles, `Microsoft\Credentials|Protect|Vault`, `/etc`, `/dev`, `/proc`, `/sys`, `/System`, `%SystemRoot%`, and the application's own data, state, grant, audit, key and secrets directories (including those named by the environment), and anything inside them |
 | `contains_protected_location` (403) | a folder that holds one of the above (the directory above home, `~/.config`, `~/Library`, `%APPDATA%`, `%LOCALAPPDATA%`, the directory that holds the audit log ...) |
 | `not_found` (422), `not_a_directory` (422) | missing or unreadable; a file, device node, socket or pipe |
+| `not_readable` (403) | it exists, but this process cannot list it or read a file in it (see "Verifying access") |
 | `outside_allowed_roots` (403) | outside an explicit `$PROJECTS_SOURCE_ROOTS` |
 | `not_proposed` (403) | not offered in this session's proposal for this project |
 
@@ -71,7 +111,7 @@ the real path (symlinks, junctions and 8.3 short names resolved by the operating
 the code, fixed wording and the normalised requested path, never the real path (the audit has both). Windows rules are text rules tested on every host
 through an injected resolver; the 8.3 and junction behaviour of the real Windows `realpath` was not exercised here.
 
-Refusal body (status 403 or 422): `{"detail": {"code": "<code>", "message": "<fixed wording>", "path": "<normalised requested path or empty>"}}`.
+Refusal body (status 403 or 422): `{"detail": {"code": "<code>", "message": "<fixed wording>", "path": "<normalised requested path or empty>"}}`; a `not_readable` refusal also carries `"remedy"`.
 Unauthenticated: 401 (gate `{"error": ...}` or `{"detail": {"code": "session_required", ...}}`; also a confirm whose session ended while it ran). Registration that cannot be
 recorded: 503 `audit_unavailable`, nothing registered. Removal of a source that is unknown, another session's, another project's or already removed: the same 404
 `source_not_found` (no answer differs, so existence does not leak across sessions).
@@ -81,7 +121,7 @@ recorded: 503 `audit_unavailable`, nothing registered. Removal of a source that 
 `<application data>/io.redevops.agentic-apps/audit/source-registrations.jsonl` (macOS `~/Library/Application Support`, Windows `%LOCALAPPDATA%`, elsewhere
 `$XDG_STATE_HOME` or `~/.local/state`; `AGENTIC_OS_SOURCES_AUDIT_PATH` overrides with an absolute path), directory 0700, file 0600. One line per registration,
 refusal and removal: `receipt_id`, `ts`, `kind`, `principal` (`local-owner`), `method` (`local-capability`), `scope` (project), `action`
-(`register`, `refuse`, `remove`, `session_end`), `result`, `reason` (`ok`, a refusal code, `user_request`, `session_ended`, `shutdown`, `audit_unavailable`, `failed`), `path` (normalised), `real_path`, `source_id`,
+(`register`, `refuse`, `remove`, `session_end`, `access`), `result`, `reason` (`ok`, a refusal code, `user_request`, `session_ended`, `shutdown`, `audit_unavailable`, `failed`, and for `access` lost: `denied` or `missing`), `path` (normalised), `real_path`, `source_id`,
 `derived` on a `remove` (`dropped`, `drop_failed`, `shared`, `none`: what became of the scanned and indexed content), `count` on a `session_end`, plus `prev` and `hash` (each line hashes its predecessor).
 When a session ends with registrations, one `session_end` record (`reason` `session_ended`, `count` = how many) precedes one `remove` record per registration. A second file, `source-registrations.jsonl.anchor`, records the line count and the last hash
 (`mission/integrity.py`, MAC with `AGENTIC_OS_ANCHOR_KEY` when set). `SourceAuditLog.verify()` reports `ok`, `lagging`, `unanchored`, `truncated`,

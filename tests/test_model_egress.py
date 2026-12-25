@@ -81,7 +81,8 @@ def test_a_configured_endpoint_receives_nothing_until_the_person_authorizes_it(w
     assert model.requests == [] and "grounded" not in r                      # no call of any kind, not even the model-id lookup
     view = w.get("/api/model-egress").json()
     assert view["local_only"] is True and view["environment"] == [{"name": "SIDEKICK_MODEL_BASE_URL", "url": model.url,
-                                                                   "state": "configured, not authorized: nothing is sent to it"}]
+                                                                   "state": "configured, not authorized: nothing is sent to it",
+                                                                   "model": "", "key_env": ""}]          # names only, never a key (W-4)
     assert any(json.loads(l)["event"] == "refused" for l in w.app.state.user_context.egress.audit_path.read_text().splitlines())
 
 

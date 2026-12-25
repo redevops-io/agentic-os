@@ -110,9 +110,10 @@ class RagIndexer:
         """Index the source's content and return the chunk count (see :meth:`index_report` for what was left out and why)."""
         return self.index_report(project_id, source_id, paths).chunks
 
-    def index_report(self, project_id: str, source_id: str, paths: Sequence[str]) -> IndexReport:
+    def index_report(self, project_id: str, source_id: str, paths: Sequence[str], unreadable: Sequence[str] = ()) -> IndexReport:
         """Index the source's content. A store that offers ``index_files`` indexes exactly ``paths`` (so the source's grant decides); any
-        other (``redevops_rag`` indexes a folder) gets the common root of the eligible files."""
+        other (``redevops_rag`` indexes a folder) gets the common root of the eligible files. ``unreadable``: the folders and files of the
+        source this process was refused; they are reported as not read (``unreadable``), as an unreadable document is."""
         with self._store_lock:
             self._dropped.discard((project_id, source_id))             # indexing (again) is a new registration's own content
         paths = [p for p in paths if p]
@@ -123,7 +124,17 @@ class RagIndexer:
             root = os.path.dirname(root)
         store = self._store(project_id, source_id)
         index_files = getattr(store, "index_files", None)
-        stats = index_files(root, list(paths)) if callable(index_files) else store.index(root)
+        before = None
+        if unreadable and callable(index_files):
+            from agentic_os.knowledge.fts_store import _Skips
+            before = _Skips()
+            for u in unreadable:
+                rel = os.path.relpath(os.path.abspath(u), root).replace(os.sep, "/")
+                before.add(rel + ("/" if not os.path.splitext(rel)[1] else ""), "unreadable")
+        if before is not None:
+            stats = index_files(root, list(paths), before)
+        else:
+            stats = index_files(root, list(paths)) if callable(index_files) else store.index(root)
         reasons = dict(stats.get("skipped_by_reason") or {})
         if not reasons:
             for item in stats.get("skipped") or []:

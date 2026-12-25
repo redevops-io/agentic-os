@@ -50,7 +50,7 @@ const pageErrors = [];
 const find = (name) => { const hits = []; const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else if (e.name === name) hits.push(f); } }; walk(home); assert(hits.length === 1, `expected one ${name} under the profile, found ${hits.length}`); return hits[0]; };
 const body = async (pg) => ((await pg.locator('body').innerText({ timeout: 3000 }).catch(() => '')) || '').replace(/\s+/g, ' ').trim();
 const shot = async (pg, label) => { if (evDir) await pg.screenshot({ path: path.join(evDir, label.replace(/[^a-z0-9]+/gi, '-').toLowerCase() + '.png') }).catch(() => { }); };
-const WORDS = 'Remind me to call John tomorrow';
+const WORDS = 'Remind me to call John tomorrow at 15:30';   // a time of day: the reminder must be set for it, not for 09:00 (Linux audit M3)
 let ctx = null, p = null, firstFeeds = [], loads = 0, drawnLoads = 0;
 let label = 'A';
 const openToday = async (url, which = 'A') => {
@@ -77,12 +77,17 @@ try {
   assert(await until(async () => (await box().count()) === 1, 30000), 'there is no Quick capture box on a healthy installation: ' + (await body(p)).slice(0, 300));
 
   await check('C0 a healthy installation: the box is there, a reminder is saved and acknowledged, and no line says the notes cannot be read', async () => {
+    const typedOn = new Date(); typedOn.setHours(12, 0, 0, 0); typedOn.setDate(typedOn.getDate() + 1);   // tomorrow's calendar date, as typed
     await box().fill(WORDS); await p.getByRole('button', { name: 'Capture' }).click();
     assert(await until(async () => /Reminder set for/.test(await body(p))), 'the reminder was not acknowledged: ' + (await body(p)).slice(0, 300));
     assert((await p.getByTestId('captures-unavailable').count()) === 0, 'a warning is shown on a healthy installation');
     const saved = (await api('GET', '/api/projects/main/capture')).json;
     assert(Array.isArray(saved) && saved.some((c) => /call John/i.test(c.content)), 'the note is not in the saved list: ' + JSON.stringify(saved).slice(0, 200));
-    return 'saved';
+    // the time typed is the time set, on the clock of the browser that typed it (this machine's): tomorrow, 15:30
+    const due = (saved.find((c) => /call John/i.test(c.content)).routing || {}).due;
+    const at = new Date((due || 0) * 1000);
+    assert(at.getHours() === 15 && at.getMinutes() === 30 && at.toDateString() === typedOn.toDateString(), 'the reminder is not set for tomorrow at 15:30: ' + at.toString());
+    return 'saved for ' + at.toString();
   });
   await ctx.close();
 

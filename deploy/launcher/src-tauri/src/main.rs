@@ -31,6 +31,8 @@ mod lifecycle;
 mod linked_apps;
 mod model_config;
 mod opener;
+#[cfg(target_os = "linux")]
+mod portal_folders;
 mod sidecar_env;
 #[cfg(unix)]
 mod signals;
@@ -113,8 +115,25 @@ fn run_wait(cmd: &mut Command) -> Result<String, String> {
 /// plain URL (no launch code). Nothing is opened here; `open_ui` mints a fresh launch code per open.
 #[tauri::command]
 async fn start_native(app: tauri::AppHandle, server: State<'_, Server>) -> Result<String, String> {
-    if let Some(url) = running_url(&mut server.lock()) {
-        return Ok(url); // OUR authenticated child
+    let already = running_url(&mut server.lock());
+    if let Some(url) = already {
+        // OUR authenticated child. If it started without the credential store's key (a locked keyring, a cancelled Keychain
+        // prompt), this Start reads the key again and hands it over: unlocking and pressing Start & open is enough, no restart.
+        // The read runs on its own task, so the window is opened at once and never waits for a keychain prompt.
+        if app.state::<KeylessStart>().0.load(std::sync::atomic::Ordering::SeqCst) {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let key = credentials_master_key_async(&app).await;
+                if key.is_ok() {
+                    let server = app.state::<Server>();
+                    let mut guard = server.lock();
+                    if let Some(running) = guard.as_mut() {
+                        hand_key_to_keyless(&app, running, &key);
+                    }
+                }
+            });
+        }
+        return Ok(url);
     }
     // The credential store's key is read before the server lock is taken and off the async runtime: a keyring's unlock prompt
     // may wait for the person, and Stop or quit must not wait for it.
@@ -136,9 +155,11 @@ async fn start_native(app: tauri::AppHandle, server: State<'_, Server>) -> Resul
     cmd.args(["serve", "--exit-on-stdin-eof"]);
     // Every flavour: the same pipe first carries the master key of the app's encrypted credential store (src/credentials_key.rs) ...
     cmd.arg("--credentials-key-on-stdin");
-    // ... and, in the Mac App Store flavour, the folders the user granted in the Folders view (src/folder_grants.rs).
-    #[cfg(feature = "mas")]
-    cmd.arg("--folder-grants-on-stdin");
+    // ... and, where the app reads only the folders the person chose (the Mac App Store flavour, src/folder_grants.rs; the strict
+    // snap, src/portal_folders.rs), the folders chosen in the Folders view.
+    if folders_available() {
+        cmd.arg("--folder-grants-on-stdin");
+    }
     let mut running = launch::start_sidecar(&mut cmd, launch::READY_TIMEOUT).map_err(|e| e.to_string())?;
     // A key store that cannot be read does not stop the start: the sidecar then runs without a credential store and says so
     // where a credential would be entered. Remembered, so that a key that can be read later is not used by actions whose
@@ -147,11 +168,33 @@ async fn start_native(app: tauri::AppHandle, server: State<'_, Server>) -> Resul
     if let Ok((key, kind)) = &key {
         let _ = running.child.send_line(&key.record_line(*kind));
     }
-    #[cfg(feature = "mas")]
-    let _ = running.child.send_line(&app.state::<folder_grants::Grants>().record());
+    if folders_available() {
+        let _ = running.child.send_line(&folders_record(&app));
+    }
     let url = capability::plain_url(running.port, &running.base_path);
     *guard = Some(running);
     Ok(url)
+}
+
+/// A service that started without the credential store's key (KeylessStart) gets it on the same stdin pipe that carried the first
+/// key record, once the OS store gives it: the sidecar reads every key record line (packaged/sidecar_main.py) and opens its store
+/// with the first key it receives, so a keyring unlocked or a Keychain prompt answered later takes effect without a restart
+/// (Linux audit M1, B5-03). True when the key was handed over.
+fn hand_key_to_keyless(
+    app: &tauri::AppHandle,
+    running: &mut Running,
+    key: &Result<(credentials_key::MasterKey, credentials_key::StoreKind), String>,
+) -> bool {
+    let flag = &app.state::<KeylessStart>().0;
+    let Ok((key, kind)) = key else { return false };
+    if !flag.load(std::sync::atomic::Ordering::SeqCst) || !running.child.is_running() {
+        return false;
+    }
+    if running.child.send_line(&key.record_line(*kind)).is_err() {
+        return false;
+    }
+    flag.store(false, std::sync::atomic::Ordering::SeqCst);
+    true
 }
 
 /// The address of the control plane this launcher started, when it still runs (a dead handle is dropped by the caller).
@@ -184,15 +227,21 @@ async fn stop_native(server: State<'_, Server>) -> Result<String, String> {
     })
 }
 
-/// Open the control plane in the user's browser with a FRESH single-use launch code. The launcher
-/// window stays the control panel; the sidecar origin is never loaded into this webview. Every click
-/// re-proves the sidecar (handshake) and mints a new code (they live 60 s and work once). The code is
-/// never put on a command line: the OS opener is given only the path of a private (0600, in a 0700
-/// per-user directory) redirect page that carries the URL with the code in its fragment, and that file
-/// is deleted after the code's lifetime and on exit (security review SR-01). The Mac App Store flavour
-/// writes no file and spawns no process: LaunchServices gets the URL (docs/LOCAL_API_SECURITY.md 4.3.1).
+/// Open the control plane in the user's browser and sign that browser in (docs/LOCAL_API_SECURITY.md 4.3). The launcher window
+/// stays the control panel; the sidecar origin is never loaded into this webview. Every click re-proves the sidecar (handshake)
+/// and opens a new sign-in TRANSACTION: the URL carries only its id (`#tx=`), which is not a secret and may end up in an opener's
+/// command line, a system log or the browser's history. The page signs in by committing to a verifier it keeps in memory; the
+/// request is approved without a question only when its connection belongs to this OS account (agentic_os/local_peer.py), and
+/// otherwise waits for the person in this window (`signin_requests` / `signin_decide`). How the URL reaches the browser: Linux
+/// hands the opener the URL itself (SNAP-B1: a confined default browser cannot read a local file); macOS and Windows give it
+/// the path of a private redirect page (4.3.1); the Mac App Store flavour hands it to LaunchServices.
+///
+/// The answer (JSON) says what the OS opener reported, never more: `{"opened":"confirmed"}` when it reported success;
+/// otherwise `"started"` (it gave no answer) or `"failed"` with a `detail` (the transaction is then revoked at once), and a
+/// `link`: the plain address of the app's page (no secret, no transaction), where a browser asks to be signed in and this window
+/// shows the request. With `link_only`, nothing is opened and no transaction is made: `{"opened":"link","link":...}`.
 #[tauri::command]
-async fn open_ui(app: tauri::AppHandle, server: State<'_, Server>) -> Result<(), String> {
+async fn open_ui(app: tauri::AppHandle, server: State<'_, Server>, link_only: Option<bool>) -> Result<String, String> {
     let (port, base_path, secret) = {
         let mut guard = server.lock();
         let alive = guard.as_mut().map(|r| r.child.is_running()).unwrap_or(false);
@@ -201,8 +250,16 @@ async fn open_ui(app: tauri::AppHandle, server: State<'_, Server>) -> Result<(),
             None => return Err("The control plane is not running. Press \"Start & open\" first.".to_string()),
         }
     };
-    let code = match capability::fresh_launch_code(port, &secret) {
-        Ok(c) => c,
+    let page = capability::plain_url(port, &base_path) + "/";
+    if link_only == Some(true) {
+        return Ok(serde_json::json!({ "opened": "link", "detail": "", "link": page }).to_string());
+    }
+    let sec = secret.clone();
+    let signin = match tauri::async_runtime::spawn_blocking(move || capability::open_signin(port, &sec))
+        .await
+        .map_err(|e| format!("could not reach the control plane: {e}"))?
+    {
+        Ok(t) => t,
         Err(e @ capability::OpenError::Untrusted(_)) => {
             // The handshake proof failed: something that does not hold this launch's secret answers on
             // the port. Final for that process: stop it and do not open.
@@ -215,27 +272,106 @@ async fn open_ui(app: tauri::AppHandle, server: State<'_, Server>) -> Result<(),
         Err(capability::OpenError::Busy) => {
             return Err("The local service is busy. Nothing was opened; try again in a moment.".to_string())
         }
-        Err(e) => return Err(format!("Could not get a launch code: {e}. Try again, or Stop and Start.")),
+        Err(e) => return Err(format!("Could not prepare the sign-in: {e}. Try again, or Stop and Start.")),
     };
+    let url = capability::launch_url(port, &base_path, &signin);
     // Mac App Store flavour: the browser cannot read a file in the app's container; LaunchServices gets the URL.
     #[cfg(feature = "mas")]
-    return open_with_launch_services(&app, capability::launch_url(port, &base_path, &code), true);
+    let opened = match open_with_launch_services(&app, url, true) {
+        Ok(()) => opener::Opened::Confirmed,
+        Err(e) => opener::Opened::Failed(e),
+    };
     #[cfg(not(feature = "mas"))]
-    {
-        let dir = app
-            .path()
-            .app_cache_dir()
-            .map_err(|e| format!("no per-user cache directory: {e}"))?
-            .join("launch");
-        let file = opener::write_redirect(&dir, &capability::launch_url(port, &base_path, &code))
-            .map_err(|e| format!("could not prepare the private launch page: {}", e.kind()))?;
-        opener::remove_after(file.clone(), opener::FILE_LIFETIME);
-        if let Err(e) = open_in_browser(&file) {
-            opener::remove(&file);
-            return Err(e);
-        }
-        Ok(())
+    let opened = tauri::async_runtime::spawn_blocking(move || open_address(&app, &url, true))
+        .await
+        .map_err(|e| format!("could not open the browser: {e}"))??;
+    // A failed hand-off: no browser will come for this transaction, so nobody else may use it either (a copy of its id may be
+    // in a system log); the sidecar also denies every request that already named it. A Started one is on its way to a browser
+    // and is left alone. When the revoke itself does not get through, the window says so.
+    let mut revoke_failed = false;
+    if matches!(opened, opener::Opened::Failed(_)) {
+        let r = tauri::async_runtime::spawn_blocking(move || capability::revoke_signin(port, &secret, &signin)).await;
+        revoke_failed = !matches!(r, Ok(Ok(_)));
     }
+    Ok(open_answer(&opened, &page, revoke_failed))
+}
+
+/// The JSON answer of `open_ui` (see there).
+fn open_answer(opened: &opener::Opened, link: &str, revoke_failed: bool) -> String {
+    let (state, detail) = match opened {
+        opener::Opened::Confirmed => ("confirmed", ""),
+        opener::Opened::Started => ("started", ""),
+        opener::Opened::Failed(why) => ("failed", why.as_str()),
+    };
+    let link = if matches!(opened, opener::Opened::Confirmed) { "" } else { link };
+    serde_json::json!({ "opened": state, "detail": detail, "link": link, "revoke_failed": revoke_failed }).to_string()
+}
+
+/// The port and secret of the control plane this launcher started, when it still runs.
+fn live_params(server: &State<'_, Server>) -> Option<(u16, String, capability::Secret)> {
+    let mut guard = server.lock();
+    let alive = guard.as_mut().map(|r| r.child.is_running()).unwrap_or(false);
+    guard.as_ref().filter(|_| alive).map(|r| r.open_params())
+}
+
+/// How many sign-in requests wait for the person (docs/LOCAL_API_SECURITY.md 4.3): browser pages that could not be signed in
+/// by themselves (the connection could not be matched to this OS account, the transaction was used, revoked or expired, or two
+/// pages claimed the same one). JSON `{"running":bool,"waiting":n,"contested":bool}`. No codes: the person types the code
+/// their own page shows (`signin_decide`).
+#[tauri::command]
+async fn signin_requests(server: State<'_, Server>) -> Result<String, String> {
+    let Some((port, _base, secret)) = live_params(&server) else {
+        return Ok(serde_json::json!({ "running": false, "waiting": 0, "contested": false }).to_string());
+    };
+    match tauri::async_runtime::spawn_blocking(move || capability::signin_requests(port, &secret)).await {
+        Ok(Ok(v)) => Ok(serde_json::json!({ "running": true, "waiting": v["waiting"], "contested": v["contested"] }).to_string()),
+        Ok(Err(e)) => Err(format!("Could not read the sign-in requests: {e}")),
+        Err(e) => Err(format!("Could not read the sign-in requests: {e}")),
+    }
+}
+
+/// The person's decision: sign in (`approve: true`) the waiting page that shows `code` (as typed), or deny every waiting
+/// request (`code: "*"`, `approve: false`). JSON `{"decided": n}`; 0 means no waiting page shows that code.
+#[tauri::command]
+async fn signin_decide(server: State<'_, Server>, code: String, approve: bool) -> Result<String, String> {
+    let Some((port, _base, secret)) = live_params(&server) else {
+        return Err("The control plane is not running.".to_string());
+    };
+    if !(code == "*" && !approve) && capability::normalise_code(&code).is_none() {
+        return Err("That is not a sign-in code: a code has six letters and digits, like ABC-DEF.".to_string());
+    }
+    match tauri::async_runtime::spawn_blocking(move || capability::decide_signin(port, &secret, &code, approve)).await {
+        Ok(Ok(n)) => Ok(serde_json::json!({ "decided": n }).to_string()),
+        Ok(Err(e)) => Err(format!("Could not record the decision: {e}")),
+        Err(e) => Err(format!("Could not record the decision: {e}")),
+    }
+}
+
+/// Default flavour: hand `url` (a launch URL when `launch`, else a linked app's address) to the user's browser and report
+/// what the OS opener said. Linux: the URL itself (`opener::url_opener_command`). macOS and Windows: the path of a private
+/// redirect page (`opener::write_redirect` / `write_link_redirect`), deleted after its lifetime, and at once when the
+/// opener failed. Blocks for at most `opener::OPENER_WAIT`: call it off the async runtime.
+#[cfg(not(feature = "mas"))]
+fn open_address(app: &tauri::AppHandle, url: &str, launch: bool) -> Result<opener::Opened, String> {
+    if opener::OPENS_URL_DIRECTLY {
+        let (prog, args) = opener::url_opener_command(url, launch, opener::in_snap()).map_err(str::to_string)?;
+        let mut cmd = Command::new(prog);
+        cmd.args(args);
+        return Ok(opener::run_opener(cmd, opener::OPENER_WAIT));
+    }
+    let dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("no per-user cache directory: {e}"))?
+        .join("launch");
+    let file = if launch { opener::write_redirect(&dir, url) } else { opener::write_link_redirect(&dir, url) }
+        .map_err(|e| format!("could not prepare the private page: {}", e.kind()))?;
+    opener::remove_after(file.clone(), opener::FILE_LIFETIME);
+    let opened = open_in_browser(&file);
+    if matches!(opened, opener::Opened::Failed(_)) {
+        opener::remove(&file);
+    }
+    Ok(opened)
 }
 
 /// Mac App Store flavour: hand `url` to LaunchServices on the main thread (AppKit) and wait for its answer. `launch`
@@ -313,21 +449,25 @@ async fn legacy_service_warning() -> Option<String> {
 }
 
 #[cfg(not(feature = "mas"))]
-/// Hand the redirect page's PATH to the OS opener. The argv holds a file path only: no URL, no code, no
-/// secret (see opener.rs). Windows only: if the user's default browser is a known Chromium build, spawn
-/// it directly with `--no-first-run` instead of going through `cmd /C start`, so a brand-new Windows
-/// profile's first-ever Edge launch doesn't let its First Run Experience take over instead of the
-/// handed-off page (see opener::windows_chromium). Any failure to spawn that way falls back to the
-/// normal cross-platform opener unchanged.
-fn open_in_browser(file: &std::path::Path) -> Result<(), String> {
+/// macOS and Windows: hand the redirect page's PATH to the OS opener and report its answer (`opener::wait_opener`). The argv
+/// holds a file path only: no URL, no code, no secret (see opener.rs). Windows only: if the user's default browser is a known
+/// Chromium build, spawn it directly with `--no-first-run` instead of going through `cmd /C start`, so a brand-new Windows
+/// profile's first-ever Edge launch doesn't let its First Run Experience take over instead of the handed-off page (see
+/// opener::windows_chromium). If it cannot be spawned that way, the normal cross-platform opener is used unchanged.
+fn open_in_browser(file: &std::path::Path) -> opener::Opened {
     #[cfg(windows)]
     {
         if let Some((exe, args)) = opener::windows_chromium::override_command(file) {
             let mut cmd = Command::new(exe);
             cmd.args(args);
             lifecycle::hide_console(&mut cmd);
-            if cmd.spawn().is_ok() {
-                return Ok(());
+            if let Ok(child) = opener::spawn_quiet(&mut cmd) {
+                // Here the "opener" is the browser itself: still running after the wait means it is up with the page (a
+                // fresh Edge stays running), so that counts as confirmed; an exit with an error is still a failure.
+                return match opener::wait_opener(child, opener::OPENER_WAIT) {
+                    opener::Opened::Started => opener::Opened::Confirmed,
+                    other => other,
+                };
             }
         }
     }
@@ -335,7 +475,7 @@ fn open_in_browser(file: &std::path::Path) -> Result<(), String> {
     let mut cmd = Command::new(prog);
     cmd.args(args);
     lifecycle::hide_console(&mut cmd);
-    cmd.spawn().map(|_| ()).map_err(|e| format!("could not open the browser: {}", e.kind()))
+    opener::run_opener(cmd, opener::OPENER_WAIT)
 }
 
 /// "Check this device" — device readiness via the FROZEN brain (posture + default LLM). No system Python.
@@ -837,33 +977,33 @@ async fn linked_urls_status(urls: Vec<String>, health: Option<Vec<String>>) -> R
 }
 
 /// Open a linked suite service's address (from the sidecar's configuration) in the user's browser, parsed again here.
+/// `"confirmed"` when the OS opener reported success, `"started"` when it gave no answer; an error when it failed (the error
+/// names the address, which carries no credential, so the person can open it by hand).
 #[tauri::command]
-async fn linked_url_open(app: tauri::AppHandle, url: String) -> Result<(), String> {
+async fn linked_url_open(app: tauri::AppHandle, url: String) -> Result<String, String> {
     let url = linked_apps::parse(&url).map_err(str::to_string)?.url();
-    open_link(&app, url)
+    open_link(app, url).await
 }
 
 /// Mac App Store flavour: LaunchServices gets the address.
 #[cfg(feature = "mas")]
-fn open_link(app: &tauri::AppHandle, url: String) -> Result<(), String> {
-    open_with_launch_services(app, url, false)
+async fn open_link(app: tauri::AppHandle, url: String) -> Result<String, String> {
+    open_with_launch_services(&app, url, false).map(|()| "confirmed".to_string())
 }
 
-/// Default flavour: as for the UI, the OS opener gets only the path of a private redirect page, never the address.
+/// Default flavour: as for the UI (`open_address`): the address itself on Linux, the path of a private redirect page on macOS
+/// and Windows.
 #[cfg(not(feature = "mas"))]
-fn open_link(app: &tauri::AppHandle, url: String) -> Result<(), String> {
-    let dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|e| format!("no per-user cache directory: {e}"))?
-        .join("launch");
-    let file = opener::write_link_redirect(&dir, &url).map_err(|e| format!("could not prepare the private page: {}", e.kind()))?;
-    opener::remove_after(file.clone(), opener::FILE_LIFETIME);
-    if let Err(e) = open_in_browser(&file) {
-        opener::remove(&file);
-        return Err(e);
+async fn open_link(app: tauri::AppHandle, url: String) -> Result<String, String> {
+    let shown = url.clone();
+    let opened = tauri::async_runtime::spawn_blocking(move || open_address(&app, &url, false))
+        .await
+        .map_err(|e| format!("could not open the browser: {e}"))??;
+    match opened {
+        opener::Opened::Confirmed => Ok("confirmed".to_string()),
+        opener::Opened::Started => Ok("started".to_string()),
+        opener::Opened::Failed(why) => Err(format!("your browser could not be opened: {why}. Open {shown} in your browser yourself.")),
     }
-    Ok(())
 }
 
 // ── Credentials, every flavour: the master key of the app's encrypted credential store (src/credentials_key.rs) ──
@@ -938,6 +1078,14 @@ async fn sidecar_action(
 ) -> Result<(String, Option<String>), String> {
     let key = credentials_master_key_async(&app).await;
     let op = req.get("op").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+    // a service that started keyless gets the key now that it can be read (never waiting on a Start that holds the lock)
+    if key.is_ok() && app.state::<KeylessStart>().0.load(std::sync::atomic::Ordering::SeqCst) {
+        if let Ok(mut guard) = app.state::<Server>().0.try_lock() {
+            if let Some(running) = guard.as_mut() {
+                hand_key_to_keyless(&app, running, &key);
+            }
+        }
+    }
     let started_keyless = app.state::<KeylessStart>().0.load(std::sync::atomic::Ordering::SeqCst);
     let running = app.state::<Server>().running_now();
     if let Some(words) = model_config::keyless_refusal(started_keyless && running, key.is_ok(), &op) {
@@ -1034,55 +1182,124 @@ async fn config_action(app: tauri::AppHandle, op: String, args: serde_json::Valu
     Ok(config_cmd::answer(&out, problem.as_deref()))
 }
 
-// ── Folders, Mac App Store flavour: the folders the user lets the sandboxed app read (src/folder_grants.rs) ──────
-// The launcher shows the system's open panel, keeps a security-scoped bookmark per folder in the container and holds the
-// access; the sidecar, which shares the launcher's sandbox, is told which folders those are on its stdin.
+// ── Folders: the folders a confined build may read, chosen by the person ────────────────────────────────────────
+// Mac App Store flavour (src/folder_grants.rs): the system's open panel; the launcher keeps a security-scoped bookmark per folder in the
+// container and holds the access; the sidecar, which shares the launcher's sandbox, is told which folders those are on its stdin.
+// Strict snap (src/portal_folders.rs): the desktop's file chooser through the XDG Desktop Portal; the document portal gives the whole
+// snap the access and keeps it across restarts; the sidecar is told the same way. Every other build reads with the user's own
+// permissions: no Folders view (folders_available is false), and the sidecar still verifies every folder before it registers it.
 
-/// Tell a running sidecar which folders are granted now (after a change; at start, start_native does it).
-#[cfg(feature = "mas")]
+/// Whether this build has a Folders view (and passes `--folder-grants-on-stdin`).
+#[tauri::command]
+fn folders_available() -> bool {
+    #[cfg(feature = "mas")]
+    {
+        true
+    }
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    {
+        portal_folders::available()
+    }
+    #[cfg(not(any(feature = "mas", target_os = "linux")))]
+    {
+        false
+    }
+}
+
+/// The sidecar's record of the chosen folders (an empty list in a build without a Folders view).
+#[allow(unused_variables)]
+fn folders_record(app: &tauri::AppHandle) -> String {
+    #[cfg(feature = "mas")]
+    {
+        app.state::<folder_grants::Grants>().record()
+    }
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    {
+        app.state::<portal_folders::Grants>().record()
+    }
+    #[cfg(not(any(feature = "mas", target_os = "linux")))]
+    {
+        "{\"folder_grants\":[]}\n".to_string()
+    }
+}
+
+/// Tell a running sidecar which folders are chosen now (after a change; at start, start_native does it).
 fn notify_sidecar_of_folders(app: &tauri::AppHandle) {
-    let line = app.state::<folder_grants::Grants>().record();
+    if !folders_available() {
+        return;
+    }
+    let line = folders_record(app);
     if let Some(running) = app.state::<Server>().lock().as_mut() {
         let _ = running.child.send_line(&line);
     }
 }
 
-#[cfg(feature = "mas")]
+#[allow(unused_variables)]
 #[tauri::command]
 fn folders_list(app: tauri::AppHandle) -> String {
-    app.state::<folder_grants::Grants>().list_json()
+    #[cfg(feature = "mas")]
+    {
+        app.state::<folder_grants::Grants>().list_json()
+    }
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    {
+        app.state::<portal_folders::Grants>().list_json()
+    }
+    #[cfg(not(any(feature = "mas", target_os = "linux")))]
+    {
+        "[]".to_string()
+    }
 }
 
-/// Show the system's folder panel (AppKit, main thread) and keep what the user picks. Returns how many folders were added.
-#[cfg(feature = "mas")]
+/// Show the folder chooser and keep what the person picks. Returns how many folders were added. Mac App Store flavour: the system's
+/// folder panel (AppKit, main thread). Strict snap: the desktop's file chooser through the portal (a D-Bus call that waits for the person).
 #[tauri::command]
 async fn folders_choose(app: tauri::AppHandle) -> Result<usize, String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let handle = app.clone();
-    app.run_on_main_thread(move || {
-        let r = match objc2::MainThreadMarker::new() {
-            Some(mtm) => handle.state::<folder_grants::Grants>().choose(mtm),
-            None => Err("The folder panel could not be shown.".to_string()),
-        };
-        let _ = tx.send(r);
-    })
-    .map_err(|e| format!("The folder panel could not be shown: {e}"))?;
-    // The person may take as long as they like in the panel: wait off the async runtime.
-    let added = tauri::async_runtime::spawn_blocking(move || rx.recv())
-        .await
-        .map_err(|e| format!("The folder panel failed: {e}"))?
-        .map_err(|_| "The folder panel closed unexpectedly.".to_string())??;
+    #[cfg(feature = "mas")]
+    let added = {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            let r = match objc2::MainThreadMarker::new() {
+                Some(mtm) => handle.state::<folder_grants::Grants>().choose(mtm),
+                None => Err("The folder panel could not be shown.".to_string()),
+            };
+            let _ = tx.send(r);
+        })
+        .map_err(|e| format!("The folder panel could not be shown: {e}"))?;
+        // The person may take as long as they like in the panel: wait off the async runtime.
+        tauri::async_runtime::spawn_blocking(move || rx.recv())
+            .await
+            .map_err(|e| format!("The folder panel failed: {e}"))?
+            .map_err(|_| "The folder panel closed unexpectedly.".to_string())??
+    };
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    let added = {
+        if !portal_folders::available() {
+            return Err("This build reads folders with your own permissions: no folder needs to be chosen here.".to_string());
+        }
+        let handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || handle.state::<portal_folders::Grants>().choose())
+            .await
+            .map_err(|e| format!("The file chooser failed: {e}"))??
+    };
+    #[cfg(not(any(feature = "mas", target_os = "linux")))]
+    let added: usize = 0;
     if added > 0 {
         notify_sidecar_of_folders(&app);
     }
     Ok(added)
 }
 
-/// Remove a folder: the launcher stops accessing it first, then the sidecar is told (it ends what it registered from it).
-#[cfg(feature = "mas")]
+/// Remove a folder: the launcher stops using it first, then the sidecar is told (it ends what it registered from it).
 #[tauri::command]
 fn folders_remove(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    #[cfg(feature = "mas")]
     app.state::<folder_grants::Grants>().remove(&id)?;
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    app.state::<portal_folders::Grants>().remove(&id)?;
+    #[cfg(not(any(feature = "mas", target_os = "linux")))]
+    let _ = &id;
     notify_sidecar_of_folders(&app);
     Ok(())
 }
@@ -1110,6 +1327,14 @@ fn main() {
         }
         Ok(())
     });
+    // Strict snap: the folders chosen through the desktop's file chooser are loaded before the window can start the sidecar.
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    let builder = builder.manage(portal_folders::Grants::default()).setup(|app| {
+        if let Ok(dir) = app.path().app_config_dir() {
+            app.state::<portal_folders::Grants>().init(&dir);
+        }
+        Ok(())
+    });
     let app = builder
         .plugin(guard::plugin())
         // One list for both flavours: an entry marked `#[cfg(not(feature = "mas"))]` exists in the default flavour only,
@@ -1118,6 +1343,8 @@ fn main() {
             start_native,
             stop_native,
             open_ui,
+            signin_requests,
+            signin_decide,
             legacy_service_warning,
             device_report,
             #[cfg(not(feature = "mas"))]
@@ -1136,11 +1363,9 @@ fn main() {
             apply_selected_apps,
             linked_urls_status,
             linked_url_open,
-            #[cfg(feature = "mas")]
+            folders_available,
             folders_list,
-            #[cfg(feature = "mas")]
             folders_choose,
-            #[cfg(feature = "mas")]
             folders_remove,
             #[cfg(feature = "mas")]
             store_identity,
@@ -1530,7 +1755,11 @@ mod tests {
             for c in SHARED_VIEW_COMMANDS {
                 assert!(perms.contains(&permission(c)), "{c} is in both flavours");
             }
-            for c in ["folders_list", "folders_choose", "folders_remove", "store_identity"] {
+            // the Folders view is in both flavours since release finding SNAP-B2 (the strict snap's portal folders)
+            for c in ["folders_available", "folders_list", "folders_choose", "folders_remove"] {
+                assert!(perms.contains(&permission(c)), "{c} is in both flavours");
+            }
+            for c in ["store_identity"] {
                 assert!(!perms.contains(&permission(c)), "{c} belongs to the mas flavour only");
                 assert!(!ACL_MANIFESTS.contains(&format!("\"{c}\"")), "{c} is defined in the default ACL");
             }
@@ -1832,7 +2061,12 @@ mod tests {
         assert!(html.contains("<title>Agentic Apps R0-prime</title>"));
         assert!(html.contains("<h1>Agentic Apps R0-prime</h1>"));
         assert!(!html.contains("ReDevOps"), "the old heading must be gone");
-        assert!(html.contains("Private candidate, release line r0-prime."));
+        // The release line says the build's release state, from its About record (build.release_state, packaging/release_state.py):
+        // the page's own words are only the fallback for a record that cannot be read, and they are the least a build can claim.
+        assert!(html.contains("<p class=\"sub\" id=\"release-line\">Private candidate, release line r0-prime.</p>"));
+        let js = text_of(&*ctx.assets, "/app.js");
+        assert!(js.contains("line.textContent = label + \", release line \""), "the line is set from the record's release state");
+        assert!(js.contains("st !== \"private-candidate\" && b.mode !== \"distribution\""), "a public state only from a distribution record");
         assert!(!html.contains("<img") && !html.contains("<svg") && !html.contains("icon.") && !html.contains(".png") && !html.contains(".icns"));
         assert!(html.contains("<link rel=\"icon\" href=\"data:,\">"), "an empty data: favicon so no icon request is made");
     }

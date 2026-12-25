@@ -1,0 +1,4 @@
+# Reference licence texts are stored byte for byte as fetched (texts/MANIFEST.json records their sha256); some upstream
+# texts use CRLF line ends, so no end-of-line conversion may touch them on commit or checkout.
+texts/* -text
+texts/MANIFEST.json text eol=lf

@@ -79,6 +79,13 @@ the About page and the launcher view. Each slot also carries a fixed `tag` ("Pen
 "Unverified draft, not an approved text") that the page shows as a visible state tag next to the slot. `text` is always the FINAL display
 text: a renderer that ignores `state` and `tag` and shows `text` verbatim still shows the label of a draft.
 
+**What a public build shows** (owner decision D1). The record's `build.release_state` (`release-candidate` or `release`; left out for a
+private candidate) is what the build was made as (`packaging/release_state.py`). A release candidate or a release is always a distribution
+build, so every slot is `approved-verified` or `not-applicable`. The launcher and the web About page then show each text under a plain
+heading, as the Mac App Store build does (B4-02): no slot id, no state tag, no checking note; the note reads "<state>. Licence, warranty
+and source-code information for this version." A state they do not know, or one without `build.mode: distribution`, is shown as a private
+candidate with the full slot view.
+
 The checks run in `check-distribution-gate.py` (every distribution build, `--distribution` or `REDEVOPS_DISTRIBUTION_BUILD`),
 `generate_about.py` (exit 3), `check_about.py --distribution` and the signing scripts (below). No private key is ever generated or handled by
 these tools. **Choose a separate legal-decision key.** The owner's ssh-agent signs any namespace, so a key that is also the release signer would make the legal gate only as trustworthy as access to the release key. The gate REFUSES the published release fingerprint (`SHA256:wUoE8wxKJpmtTH7GqWXMIl9/BW0SH1Isc5/w9HEiwqA`) in `legal_signer_fingerprints` or in `legal-allowed-signers`, in every build mode (exit 2; the About generator and checker refuse it too); the owner picks a separate legal-decision key, ideally hardware-backed with touch confirmation.
