@@ -66,9 +66,11 @@ is distributed first and backfilled later.
      offered sdist with the offered sha256 and serves it; the crates.io index lists the crate version with the offered checksum
      and static.crates.io serves the `.crate`; the npm registry names the offered tarball and integrity; Launchpad publishes the
      exact Ubuntu source version and serves its files; any other https address is served, and downloaded and hashed when the
-     offer gives a sha256. A component named without a source (section 4 of the offer), a version the address does not carry,
-     a digest that differs or an address that is not served refuses; nothing is substituted. The requests are anonymous,
-     retried with backoff, time-limited and capped at 16 at once; the JSON report (each component, address, HTTP status, the
+     offer gives a sha256 or integrity value (one is required there). A component named without a source (section 4 of the
+     offer, including any statement there that is not one of the inventory statements the snap and AppImage gates check), a
+     row whose address is of another project or version, a digest that differs or cannot be read, or an address that is not
+     served refuses; nothing is substituted. The requests are anonymous, retried with backoff, time-limited (20 minutes for
+     the whole check), 8 at once by default and never more than 16; the JSON report (each component, address, HTTP status, the
      registry's digest next to the offered one) is kept as the run's `third-party-sources-report` artifact, refusal or not.
      A copyleft component (MPL, LGPL, GPL, EPL, AGPL) whose source address is upstream's, not a copy this project hosts, is
      marked `upstream_only` in the report and does not refuse (owner decision pending).
@@ -78,9 +80,15 @@ is distributed first and backfilled later.
   for example the libraries CPython's extension modules or the DuckDB extension link statically) have no row and so no source
   to check; the report lists them under `not_enumerated`. The exact Ubuntu sources of the staged packages are the ones
   mirrored onto the GitHub Release.
-* The same third-party check runs before every other installer is published: `release-publish` (`release_manifest.py validate
-  --files`, groups windows, linux-deb, linux-appimage, keeping the same report artifact) and the hand-staged files
-  (`release_manifest.py source-check`, and `privacy_scan.py stage --source-manifest`, which the notarized DMG goes through).
+* The other installers: `release_manifest.py validate --files` and `source-check` can run the same check (`--third-party-check`,
+  `--third-party-report`), but `release-publish` and the hand-staging paths do not require it yet. Today it would refuse every
+  installer for `scheduler` (below), and the Windows installers also for what their offer names without a checkable source:
+  the Microsoft runtime DLLs and the WebView2 runtime (binary-only redistributables, an owner ruling is needed on how to record
+  them), NSIS (its source cell gives two addresses) and WiX (its file name does not carry its version). The Mac App Store upload
+  (`packaging/macos/owner-sign-upload-mas.sh`) has no source check at all.
+* Known blocker (2026-12-26): every current offer names `scheduler` (npm, MIT, inside the Projects UI bundle) in section 4 with
+  no version and no source, so the next snap upload is refused until the offer names it. The UI's `package-lock.json` at the
+  pinned UI source commit resolves it to `scheduler 0.23.2`; the SBOM and offer need to take npm versions from that lockfile.
 * Manual uploads are not allowed. No `snapcraft upload` (or `push`) by hand, from another workflow, from a script, or to another
   channel: those would skip the gates. `tests/test_snap_upload_paths_gated.py` fails if another Store write appears in this
   repository. The owner's own `snapcraft release` is allowed only for a revision that a gated run of this workflow uploaded

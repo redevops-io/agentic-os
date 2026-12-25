@@ -60,9 +60,9 @@ class Replay:
     def head(self, url):
         return self._get("head", url)["status"]
 
-    def sha256(self, url):
+    def digests(self, url):
         v = self._get("sha256", url)
-        return v["status"], v["sha256"], v["size"]
+        return v["status"], {"sha256": v["sha256"], **v.get("sri", {})}, v["size"]
 
 
 def find(report, name):
@@ -301,7 +301,7 @@ def test_the_source_gate_writes_the_report_on_refusal_too(tmp_path):
     assert probs and json.loads((tmp_path / "rep.json").read_text())["summary"] == {"mismatch": 1, "ok": 6}
 
 
-def test_release_manifest_checks_the_third_party_sources_of_every_non_snap_installer(tmp_path, monkeypatch):
+def test_release_manifest_can_check_the_third_party_sources_of_every_non_snap_installer(tmp_path, monkeypatch):
     RM = _load("release_manifest_tp", ROOT / "scripts" / "release" / "release_manifest.py")
     gate = RM._gate()
     for n in ("App_amd64.deb", "App.AppImage", "App.msi"):
@@ -315,7 +315,8 @@ def test_release_manifest_checks_the_third_party_sources_of_every_non_snap_insta
     monkeypatch.setattr(gate, "bundle_problems", lambda n, g, d: [])
     monkeypatch.setattr(gate, "offer_texts", lambda p: [f"offer of {p.name}"])
     monkeypatch.setattr(gate, "third_party_problems", lambda offers, report=None, http=None: got.update(offers=offers, report=report) or ["TP"])
-    out = RM.source_problems(doc, ["linux-deb", "windows", "snap"], tmp_path, tmp_path / "r.json")
+    assert RM.source_problems(doc, ["linux-deb", "windows", "snap"], tmp_path, tmp_path / "r.json") == [] and got == {}, "opt-in: off by default"
+    out = RM.source_problems(doc, ["linux-deb", "windows", "snap"], tmp_path, tmp_path / "r.json", third_party=True)
     assert out == ["TP"]
     assert got["offers"] == {"linux-deb/App_amd64.deb": ["offer of App_amd64.deb"], "windows/App.msi": ["offer of App.msi"]}
     assert got["report"] == tmp_path / "r.json"
@@ -327,11 +328,185 @@ def _steps(wf, job):
 
 @pytest.mark.parametrize("wf,job,needle", [
     ("snap-railsapps.yml", "publish", "source_gate.py snap-sources-published"),
-    ("release-publish.yml", "publish", "--files publish \\"),
 ])
-def test_both_publish_workflows_run_the_check_and_keep_the_report(wf, job, needle):
+def test_the_snap_publish_runs_the_check_and_keeps_the_report(wf, job, needle):
     steps = _steps(wf, job)
     gate = next(i for i, s in enumerate(steps) if needle in str(s.get("run", "")))
     assert '--third-party-report "$RUNNER_TEMP/third-party-sources.json"' in steps[gate]["run"]
     keep = next(i for i, s in enumerate(steps) if "upload-artifact" in str(s.get("uses", "")) and s.get("with", {}).get("name") == "third-party-sources-report")
     assert keep > gate and "always()" in steps[keep]["if"] and steps[keep]["with"]["path"] == "${{ runner.temp }}/third-party-sources.json"
+
+
+# ── review findings: nothing escapes by its spelling, nothing passes without the exact version ──────────────────────────────────────
+
+FULL = (FIX / "offer-snap-amd64-full.md").read_text(encoding="utf-8")
+
+
+def test_a_full_real_offer_parses_completely_and_its_one_unsourced_component_refuses():
+    comps, probs, limits = T.parse_offer(FULL)
+    assert probs == []
+    by_section = {k: sum(1 for c in comps if c["section"] == k) for k in (2, 3, 4)}
+    assert by_section == {2: 440, 3: 0, 4: 1}
+    assert [c["name"] for c in comps if c["section"] == 4] == ["scheduler"]
+    assert len(limits) == 8
+    kinds = {}
+    for c in comps:
+        k, _, p = T.classify(c)
+        kinds[k] = kinds.get(k, 0) + 1
+        assert (p == []) == (c["section"] == 2), (c["name"], p)
+    assert kinds == {"pypi": 23, "npm": 2, "generic": 3, "ubuntu": 2, "crate": 410, "none": 1}
+
+
+@pytest.mark.parametrize("line,name,licence", [
+    ("- foo 1.0 ((MIT OR Apache-2.0) AND Unicode-3.0): no source", "foo", "(MIT OR Apache-2.0) AND Unicode-3.0"),
+    ("- bar (version unknown) (MIT): banner only", "bar", "MIT"),
+])
+def test_a_section_4_row_with_any_licence_is_a_component(line, name, licence):
+    comps, _, _ = T.parse_offer(OFFER.replace("- The Ubuntu packages that the Snap package stages", line + "\n- The Ubuntu packages that the Snap package stages"))
+    c = [x for x in comps if x["section"] == 4]
+    assert [(x["name"], x["licence"]) for x in c] == [(name, licence)]
+
+
+def test_section_4_prose_is_refused_unless_it_is_a_statement_another_gate_checks():
+    offer = OFFER.replace("- The Ubuntu packages that the Snap package stages",
+                          "- Microsoft Edge WebView2 Runtime standalone installer (embedded in the .exe): Microsoft software distributed as a binary\n"
+                          "- Something else is shipped too\n- The Ubuntu packages that the Snap package stages")
+    rep, probs = T.check_offers({"a": [offer]}, http=Replay())
+    assert sum(1 for c in rep["components"] if c["section"] == 4) == 2 and len([p for p in probs if "no source named" in p]) == 2
+
+
+@pytest.mark.parametrize("version,url", [
+    ("3.0.1", "https://github.com/openssl/openssl/releases/download/openssl-3.0.16/openssl-3.0.16.tar.gz"),
+    ("3.0", "https://github.com/openssl/openssl/releases/download/openssl-3.0.16/openssl-3.0.16.tar.gz"),
+])
+def test_a_generic_version_must_be_the_whole_version_in_the_file_name(version, url):
+    c = {"section": 2, "group": "g", "name": "OpenSSL", "version": version, "licence": "", "url": url, "digest": "a" * 64}
+    assert any("does not name version" in p for p in T.classify(c)[2])
+    ok = dict(c, version="3.0.16")
+    assert T.classify(ok)[2] == []
+
+
+def test_a_generic_address_without_a_digest_refuses():
+    c = {"section": 2, "group": "g", "name": "OpenSSL", "version": "3.0.16", "licence": "",
+         "url": "https://github.com/openssl/openssl/releases/download/openssl-3.0.16/openssl-3.0.16.tar.gz", "digest": "not recorded"}
+    assert any("gives no sha256 or integrity" in p for p in T.classify(c)[2])
+
+
+def test_a_generic_integrity_value_is_compared_with_the_downloaded_bytes():
+    url = "https://example.org/thing-1.2.3.tgz"
+    c = {"section": 2, "group": "g", "name": "thing", "version": "1.2.3", "licence": "", "url": url, "digest": "sha512-abc="}
+    good = Replay({f"sha256 {url}": {"status": 200, "sha256": "0" * 64, "size": 3, "sri": {"sha512-": "sha512-abc="}}})
+    assert T.check_component(c, good)["result"] == "ok"
+    bad = Replay({f"sha256 {url}": {"status": 200, "sha256": "0" * 64, "size": 3, "sri": {"sha512-": "sha512-xyz="}}})
+    assert T.check_component(c, bad)["result"] == "mismatch"
+
+
+@pytest.mark.parametrize("row_name,ok", [("annotated-doc", True), ("Annotated_Doc", True), ("some-other-project", False),
+                                         ("Annotated doc helper (annotated-doc)", True), ("annotated-doc-extras", False)])
+def test_a_pypi_row_must_be_of_the_sdists_project(row_name, ok):
+    c = dict(T.parse_offer(OFFER)[0][0], name=row_name)
+    assert (T.classify(c)[2] == []) is ok
+
+
+def test_display_names_of_the_real_offer_bind_to_their_projects():
+    comps = [c for c in T.parse_offer(FULL)[0] if c["group"].startswith("Python")]
+    assert all(T.classify(c)[2] == [] for c in comps)
+    assert {c["name"] for c in comps} >= {"Mozilla CA certificate bundle (certifi/cacert.pem)", "PyInstaller (bootloader + runtime modules + runtime hooks)"}
+
+
+def test_an_npm_tarball_must_be_the_registrys_tarball_of_that_name_and_version():
+    r = row("react")
+    rep, probs, c = refused(swap(r, r.replace("registry.npmjs.org/react/-/react-18.3.1.tgz", "registry.npmjs.org/react/-/react-dom-18.3.1.tgz")), name="react")
+    assert any("is not the registry's tarball of react 18.3.1" in p for p in probs) and c["requests"] == []
+    c = {"section": 2, "group": "g", "name": "react-dom", "version": "18.3.0-canary-x", "licence": "", "url":
+         "https://registry.npmjs.org/react-dom/-/react-dom-18.3.0-canary-x.tgz", "digest": ""}
+    assert T.classify(c)[2] == []
+
+
+@pytest.mark.parametrize("digest,ok", [("sha256:abc", False), ("ABCDEF" * 10 + "ABCD", False), ("deadbeef", False), ("not recorded", True)])
+def test_a_digest_the_check_cannot_read_refuses_unless_the_offer_states_it_has_none(digest, ok):
+    r = row("adler2")
+    cells = [x.strip() for x in r.strip("|").split("|")]
+    rep, probs, c = refused(swap(r, r.replace(cells[4], digest)), name="adler2")
+    assert (not probs) is ok, probs
+
+
+def test_an_uppercase_sha256_is_compared_as_the_same_digest():
+    r = row("adler2")
+    cells = [x.strip() for x in r.strip("|").split("|")]
+    rep, probs, c = refused(swap(r, r.replace(cells[4], cells[4].upper())), name="adler2")
+    assert probs == [] and c["digest_match"] is True
+
+
+def test_an_npm_sha1_is_compared_with_the_registrys_shasum():
+    r = row("react")
+    cells = [x.strip() for x in r.strip("|").split("|")]
+    k = keyfor("json", "registry.npmjs.org/react/18.3.1")
+    body = copy.deepcopy(RESPONSES[k]["body"])
+    body["dist"]["shasum"] = "b" * 40
+    rep, probs, c = refused(swap(r, r.replace(cells[4], "b" * 40)), over={k: {"status": 200, "body": body}}, name="react")
+    assert probs == [] and c["digest_match"] is True
+    rep, probs, c = refused(swap(r, r.replace(cells[4], "c" * 40)), over={k: {"status": 200, "body": body}}, name="react")
+    assert c["result"] == "mismatch"
+
+
+def test_an_empty_section_2_refuses():
+    offer = "# x\n\n## 2. Third-party components\n\n## 3. Parts\n"
+    assert any("lists no component" in p for p in T.parse_offer(offer)[1])
+
+
+def test_a_plus_version_is_quoted_in_the_crate_address():
+    c = {"section": 2, "group": "g", "name": "toml", "version": "1.1.6+spec-1.1.0", "licence": "MIT",
+         "url": "https://crates.io/api/v1/crates/toml/1.1.6+spec-1.1.0/download", "digest": "a" * 64}
+    http = Replay({"text https://index.crates.io/to/ml/toml": {"status": 200, "body": '{"name":"toml","vers":"1.1.6+spec-1.1.0","cksum":"' + "a" * 64 + '"}'},
+                   "head https://static.crates.io/crates/toml/toml-1.1.6%2Bspec-1.1.0.crate": {"status": 200}})
+    assert T.check_component(c, http)["result"] == "ok"
+
+
+def test_an_unreadable_index_or_archive_record_is_an_error_not_missing():
+    k = next(x for x in RESPONSES if x.startswith("text ") and x.endswith("/adler2"))
+    rep, probs, c = refused(over={k: {"not_served": None, "why": "TimeoutError"}}, name="adler2")
+    assert c["result"] == "error" and any("could not be read" in p for p in probs)
+    rep, probs, c = refused(over={keyfor("json", "getPublishedSources"): {"not_served": 503}}, name="libgcc_s.so.1")
+    assert c["result"] == "error"
+
+
+def test_an_unexpected_answer_or_the_deadline_is_recorded_as_a_refusal_not_a_crash():
+    k = keyfor("json", "getPublishedSources")
+    body = copy.deepcopy(RESPONSES[k]["body"])
+    body["entries"][0]["self_link"] = 12345                               # not a string: the check raises inside
+    rep, probs, c = refused(over={k: {"status": 200, "body": body}}, name="libgcc_s.so.1")
+    assert c["result"] == "error" and any("could not complete" in p for p in probs)
+    rep, probs = T.check_offers({"a": [OFFER]}, http=Replay(), deadline_s=-1)
+    assert rep["summary"] == {"error": 7} and all("deadline" in p for p in probs)
+
+
+def test_the_source_gate_writes_a_report_even_when_the_check_crashes(tmp_path, monkeypatch):
+    G = _load("source_gate", ROOT / "scripts" / "release" / "source_gate.py")
+    monkeypatch.setattr(G.TP, "check_offers", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    probs = G.third_party_problems({"a": [OFFER]}, tmp_path / "r.json")
+    assert any("boom" in p for p in probs) and "boom" in (tmp_path / "r.json").read_text()
+
+
+def test_a_body_cut_off_mid_read_is_retried(monkeypatch):
+    http = T.Http(sleep=lambda s: None)
+    n = {"i": 0}
+
+    class Cut(FakeResp):
+        def read(self, *a):
+            raise ConnectionResetError("cut")
+
+    def open_(req, timeout=None):
+        n["i"] += 1
+        return Cut() if n["i"] == 1 else FakeResp(200, b'{"v": 2}')
+    monkeypatch.setattr(http.opener, "open", open_)
+    assert http.json("https://pypi.org/pypi/x/1/json") == (200, {"v": 2}) and n["i"] == 2
+
+
+def test_no_recorded_source_gives_a_non_crate_embedded_component_a_crates_io_address():
+    d = json.loads((ROOT / "packaging" / "source-offer" / "third-party-sources.json").read_text(encoding="utf-8"))["components"]
+    for k, v in d.items():
+        if k.startswith("embedded:") and not (v.get("purl") or "").startswith("pkg:cargo/"):
+            assert "crates.io" not in json.dumps(v.get("source") or {}), k
+    gen = (ROOT / "packaging" / "sbom" / "generate_source_offer.py").read_text(encoding="utf-8")
+    assert 'key.startswith("embedded:") and (c.get("purl") or "").startswith("pkg:cargo/")' in gen

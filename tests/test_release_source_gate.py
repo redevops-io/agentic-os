@@ -49,8 +49,7 @@ def licenses(commit=COMMIT, missing=(), offer=True, partial=False, notices=True)
     if notices:
         out[d + "THIRD_PARTY_NOTICES.txt"] = b"notices\n"
     if offer:
-        # a generated offer always has section 2; these synthetic ones list no third-party component, so the registry check asks nothing
-        out[d + "SOURCE-OFFER.md"] = f"- agentic-os source commit: `{commit}`\n\n## 2. Third-party components\n".encode()
+        out[d + "SOURCE-OFFER.md"] = f"- agentic-os source commit: `{commit}`\n".encode()
     if partial:
         out[d + "SOURCE-OFFER.md.partial"] = b"incomplete\n"
     out[d + "NOTICES_MISSING.json"] = json.dumps(list(missing)).encode()

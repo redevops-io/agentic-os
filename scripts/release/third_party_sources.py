@@ -9,11 +9,15 @@ own source address for that exact version:
   pypi     the offered files.pythonhosted.org sdist; PyPI's JSON API for that project and version must list that file, with the offered sha256
   crate    the crates.io .crate of that name and version: the sparse index (index.crates.io) must list the version with the offered checksum, and
            static.crates.io must serve the .crate (the offered crates.io API download address redirects there)
-  npm      the offered registry.npmjs.org tarball; the registry's record of that version must name it, with the offered integrity
+  npm      the registry's own tarball address for that name and version, which the offer must give; the registry's record of that version must
+           name it, with the offered integrity (or sha1)
   ubuntu   the offered launchpad.net/ubuntu/+source/<source>/<version>: the archive must publish that exact source version, and serve every file of it
-  generic  any other https address: it must be served, and when the offer gives a sha256 the bytes are downloaded and hashed
+  generic  any other https address whose file name carries the whole version: the offer must give a sha256 or integrity value, and the bytes
+           are downloaded and hashed
 A component section 4 names without a source, an address that does not carry the row's exact version, a file the registry does not publish, a
-digest that differs, or an address that is not served refuses: no newer or older version is ever substituted.
+row whose address is of another project, a digest that differs or is not one the check can read (only an explicit "not recorded" is
+accepted in its place), or an address that is not served refuses: no newer or older version is ever substituted. Section 4 statements other than
+the ones about the AppImage and snap inventories (which their own gates check) refuse too, so nothing shipped escapes by being written as prose.
 
 Every request is anonymous (no credentials, no token), bounded (timeouts, retries with backoff on 429/5xx/network errors, a concurrency cap) and
 recorded: the JSON report lists each component, each address asked, the HTTP status, and the registry's digest next to the offered one. A copyleft
@@ -24,11 +28,13 @@ that does not refuse (owner decision pending).
 """
 from __future__ import annotations
 
+import base64
 import concurrent.futures
 import hashlib
 import json
 import re
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -37,21 +43,34 @@ from pathlib import Path
 
 SCHEMA = "redevops.third-party-sources/1"
 USER_AGENT = "agentic-os-source-gate (+https://github.com/redevops-io/agentic-os)"
-COPYLEFT = re.compile(r"\b(?:AGPL|LGPL|GPL|MPL|EPL)\b|General Public License|Mozilla Public|Eclipse Public", re.I)
+COPYLEFT = re.compile(r"\b(?:AGPL|LGPL|GPL|MPL|EPL|CPL|MS-RL|CDDL|EUPL)\b|General Public License|Mozilla Public|Eclipse Public|Common Public", re.I)
 #: where a copy hosted by this project would live (a release asset of one of its repositories)
 OWN_HOSTED = re.compile(r"https://github\.com/redevops-io/[A-Za-z0-9_.-]+/releases/download/")
 SHA256 = re.compile(r"[0-9a-f]{64}")
+SHA1 = re.compile(r"[0-9a-f]{40}")
+#: what the generator writes in the digest column when it has none to give; anything else must be a digest the check can compare
+NO_DIGEST = re.compile(r"(?:not recorded|no checksum recorded in the SBOM|Ubuntu source package \S+ \S+;.*)", re.S)
 INTEGRITY = re.compile(r"sha(?:256|384|512)-[A-Za-z0-9+/=]+")
 SECTION2 = "## 2."
 TP_HEADER = ["component", "version", "declared licence", "source", "sha256 / integrity"]
 INSTALLER_HEADER = ["component", "version", "declared licence", "in", "source", "evidence"]
 #: section 4, a generated row of a component that ships with no source named: "- <name> <version|(version unknown)> (<licence>): <why>"
-NO_SOURCE_ROW = re.compile(r"^- (?P<name>.+?) (?P<version>\(version unknown\)|\S+) \((?P<licence>[^()]*)\): (?P<why>.*)$")
+NO_SOURCE_ROW = re.compile(r"^- (?P<name>.+?) (?P<version>\(version unknown\)|\S+) \((?P<licence>.*?)\): (?P<why>.*)$")
+#: section 4 statements that name no single component but a set another gate already checks file by file (the AppImage and snap inventories,
+#: source_gate.bundle_problems / snap_sources_published); any other bullet there is a problem, so nothing shipped escapes by being prose
+INVENTORY_STATEMENTS = (
+    "- Operating-system libraries that the AppImage bundler copies from the build machine into the AppImage",
+    "- The AppImage runtime that the AppImage tools put in front of the AppImage",
+    "- The Ubuntu packages that the Snap package stages",
+)
 LIMIT_ROW = re.compile(r"^- (L-[A-Z0-9-]+): (.*)$")
 TIMEOUT = 60
 DOWNLOAD_TIMEOUT = 900
 MAX_DOWNLOAD = 1 << 30
 RETRIES = 3
+MAX_WORKERS = 16
+#: the whole check stops starting new components after this many seconds (each one then refuses); the jobs that run it time out at 30-60 min
+DEADLINE = 20 * 60
 
 
 class NotServed(Exception):
@@ -135,12 +154,19 @@ def parse_offer(text: str) -> tuple[list[dict], list[str], list[dict]]:
         elif section.startswith("## 4.") and line.startswith("- "):
             if (lm := LIMIT_ROW.match(line)):
                 limits.append({"id": lm.group(1), "text": lm.group(2)})
+            elif line.startswith(INVENTORY_STATEMENTS):
+                continue
             elif (m := NO_SOURCE_ROW.match(line)):
                 comps.append({"section": 4, "group": "no source named", "name": m.group("name"), "version": m.group("version"),
                               "licence": m.group("licence"), "url": "", "digest": "", "why": m.group("why")})
+            else:
+                comps.append({"section": 4, "group": "no source named", "name": line[2:80], "version": "", "licence": "", "url": "", "digest": "",
+                              "why": "a statement of something shipped without a source that no other gate checks"})
     close_group()
-    if not any(c["section"] == 2 for c in comps) and SECTION2 not in text:
+    if SECTION2 not in text:
         probs.append("the source offer has no section 2 (third-party components): its third-party sources cannot be checked")
+    elif not any(c["section"] == 2 for c in comps):
+        probs.append("section 2 of the source offer lists no component: a build ships third-party code, so an empty list is not believed")
     return comps, probs, limits
 
 
@@ -159,6 +185,20 @@ def _norm(v: str) -> str:
     return v.strip().lower().replace("_", "-")
 
 
+def _pep503(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _names_project(row_name: str, project: str) -> bool:
+    """The row is of that PyPI project: the same name (PEP 503), or a display name that starts with it or names it in parentheses
+    ("PyInstaller (bootloader + ...)", "Mozilla CA certificate bundle (certifi/cacert.pem)")."""
+    want = _pep503(project)
+    if _pep503(row_name) == want or _pep503(row_name.split(" (", 1)[0]) == want:
+        return True
+    inner = re.findall(r"\(([^()]*)\)", row_name)
+    return any(want in re.split(r"[^a-z0-9-]+", _pep503(x)) for x in inner)
+
+
 def classify(c: dict) -> tuple[str, dict, list[str]]:
     """(kind, facts, problems): which registry the address is, and the name and version the address itself carries, against the row's version."""
     url, version = c["url"], c["version"]
@@ -172,8 +212,10 @@ def classify(c: dict) -> tuple[str, dict, list[str]]:
         if not s:
             return "pypi", {"file": f}, [f"{c['name']} {version}: {f} is not a source distribution (sdist)"]
         facts = {"file": f, "project": s.group("project"), "version": s.group("version")}
-        return "pypi", facts, ([] if _norm(s.group("version")) == _norm(version) else
-                               [f"{c['name']} {version}: the offered sdist {f} is version {s.group('version')}, not {version}"])
+        p = [] if _norm(s.group("version")) == _norm(version) else [f"{c['name']} {version}: the offered sdist {f} is version {s.group('version')}, not {version}"]
+        if not _names_project(c["name"], s.group("project")):
+            p.append(f"{c['name']} {version}: the offered sdist {f} is of project {s.group('project')}, not of {c['name']}")
+        return "pypi", facts, p
     for rx in (CRATE_API, CRATE_STATIC):
         if (m := rx.fullmatch(url)):
             facts = {"name": m.group("name"), "version": m.group("version")}
@@ -182,15 +224,23 @@ def classify(c: dict) -> tuple[str, dict, list[str]]:
                 p.append(f"{c['name']} {version}: the offered crate address is crate {m.group('name')}")
             return "crate", facts, p
     if (m := NPM_URL.fullmatch(url)):
-        facts = {"name": m.group("name"), "version": m.group("version")}
-        return "npm", facts, ([] if m.group("version") == version else [f"{c['name']} {version}: the offered npm tarball is version {m.group('version')}"])
+        name = m.group("name")
+        facts = {"name": name, "version": version}
+        want = f"https://registry.npmjs.org/{name}/-/{name.rsplit('/', 1)[-1]}-{version}.tgz"
+        p = [] if url == want else [f"{c['name']} {version}: the offered npm tarball {url} is not the registry's tarball of {name} {version} ({want})"]
+        if name != c["name"]:
+            p.append(f"{c['name']} {version}: the offered npm tarball is of package {name}")
+        return "npm", facts, p
     if (m := UBUNTU_URL.fullmatch(url)):
         facts = {"source": m.group("source"), "version": m.group("version")}
         return "ubuntu", facts, ([] if m.group("version") == version else
                                  [f"{c['name']} {version}: the offered Ubuntu source is version {m.group('version')}"])
     leaf = urllib.parse.unquote(urllib.parse.urlparse(url).path.rsplit("/", 1)[-1])
-    if not version or version not in leaf:
+    if not version or not re.search(rf"(?<![0-9A-Za-z]){re.escape(version)}(?![0-9A-Za-z]|\.\d)", leaf):
         return "generic", {}, [f"{c['name']} {version}: the offered address {url} does not name version {version!r} in its file name"]
+    if not (SHA256.fullmatch((c.get("digest") or "").lower()) or INTEGRITY.fullmatch(c.get("digest") or "")):
+        return "generic", {"file": leaf}, [f"{c['name']} {version}: the offer gives no sha256 or integrity for {url}, so the bytes served there cannot be "
+                                           "shown to be that exact version"]
     return "generic", {"file": leaf}, []
 
 
@@ -207,21 +257,25 @@ class _HttpsOnly(urllib.request.HTTPRedirectHandler):
 
 
 class Http:
-    """The live client: no credentials of any kind (no Authorization header, no netrc, no cookies), https only, retries with backoff."""
+    """The live client: no credentials of any kind (no Authorization header, no netrc, no cookies), https only. Each request, its body read
+    included, is tried up to `retries` times with backoff on 429/5xx and network errors; every socket operation has a timeout."""
 
     def __init__(self, timeout: int = TIMEOUT, retries: int = RETRIES, sleep=time.sleep):
         self.timeout, self.retries, self.sleep = timeout, retries, sleep
         self.opener = urllib.request.build_opener(_HttpsOnly, urllib.request.ProxyHandler())
 
-    def _open(self, url: str, method: str = "GET", headers: dict | None = None, timeout: int | None = None):
+    def _do(self, url: str, read, method: str = "GET", headers: dict | None = None, timeout: int | None = None):
+        """read(response) -> value, inside the retry loop (a body cut off mid-read is retried like a refused connection)."""
         if not url.startswith("https://"):
             raise NotServed(url, None, "not an https address")
         last: Exception | None = None
         for i in range(self.retries):
             req = urllib.request.Request(url, method=method, headers={"User-Agent": USER_AGENT, **(headers or {})})
             try:
-                return self.opener.open(req, timeout=timeout or self.timeout)
+                with self.opener.open(req, timeout=timeout or self.timeout) as r:
+                    return read(r)
             except urllib.error.HTTPError as e:
+                e.close()
                 if e.code in (429, 500, 502, 503, 504) and i + 1 < self.retries:
                     last = e
                     self.sleep(2 ** i)
@@ -229,41 +283,47 @@ class Http:
                 raise NotServed(url, e.code) from None
             except NotServed:
                 raise
-            except Exception as e:                                       # noqa: BLE001  (network: retried, then reported)
+            except Exception as e:                                       # noqa: BLE001  (network, cut-off body: retried, then reported)
                 last = e
                 if i + 1 < self.retries:
                     self.sleep(2 ** i)
         raise NotServed(url, None, f"{type(last).__name__}: {last}")
 
     def json(self, url: str) -> tuple[int, object]:
-        with self._open(url, headers={"Accept": "application/json"}) as r:
-            return r.status, json.loads(r.read().decode("utf-8"))
+        def read(r):
+            body = r.read()
+            try:
+                return r.status, json.loads(body.decode("utf-8"))
+            except ValueError:
+                raise NotServed(url, r.status, "the answer is not JSON") from None
+        return self._do(url, read, headers={"Accept": "application/json"})
 
     def text(self, url: str) -> tuple[int, str]:
-        with self._open(url) as r:
-            return r.status, r.read().decode("utf-8")
+        return self._do(url, lambda r: (r.status, r.read().decode("utf-8", errors="replace")))
 
     def head(self, url: str) -> int:
         """The status of the address (after redirects); a server that refuses HEAD is asked for its first byte."""
         try:
-            with self._open(url, method="HEAD") as r:
-                return r.status
+            return self._do(url, lambda r: r.status, method="HEAD")
         except NotServed as e:
             if e.status not in (403, 405, 501):
                 raise
-        with self._open(url, headers={"Range": "bytes=0-0"}) as r:
-            return r.status
+        return self._do(url, lambda r: r.status, headers={"Range": "bytes=0-0"})
 
-    def sha256(self, url: str) -> tuple[int, str, int]:
-        h, n = hashlib.sha256(), 0
-        with self._open(url, timeout=DOWNLOAD_TIMEOUT) as r:
-            status = r.status
+    def digests(self, url: str) -> tuple[int, dict, int]:
+        """Downloads the address (at most MAX_DOWNLOAD bytes) and returns its sha256 (hex) and its sha256/384/512 integrity values (SRI)."""
+        def read(r):
+            hs, n = {a: hashlib.new(a) for a in ("sha256", "sha384", "sha512")}, 0
             while chunk := r.read(1 << 20):
                 n += len(chunk)
                 if n > MAX_DOWNLOAD:
-                    raise NotServed(url, status, f"larger than {MAX_DOWNLOAD} bytes")
-                h.update(chunk)
-        return status, h.hexdigest(), n
+                    raise NotServed(url, r.status, f"larger than {MAX_DOWNLOAD} bytes")
+                for h in hs.values():
+                    h.update(chunk)
+            out = {"sha256": hs["sha256"].hexdigest()}
+            out.update({f"{a}-": f"{a}-" + base64.b64encode(h.digest()).decode() for a, h in hs.items()})
+            return r.status, out, n
+        return self._do(url, read, timeout=DOWNLOAD_TIMEOUT)
 
 
 # ── checking one component ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -301,6 +361,11 @@ def check_component(c: dict, http, cache: dict | None = None) -> dict:
     rec["upstream_only"] = bool(COPYLEFT.search(c["licence"] or "")) and not OWN_HOSTED.match(c["url"] or "")
     label = f"{c['name']} {c['version']}"
     offered = (c.get("digest") or "").strip()
+    if SHA256.fullmatch(offered.lower()) or SHA1.fullmatch(offered.lower()):
+        offered = offered.lower()
+    elif offered and not INTEGRITY.fullmatch(offered) and not NO_DIGEST.fullmatch(offered) and c["section"] == 2:
+        probs = probs + [f"{label}: the offered digest {offered[:40]!r} is neither a sha256, a sha1, an integrity value nor a stated absence of one"]
+        rec["problems"] = list(probs)
     if probs:
         rec["result"] = "no-source" if kind == "none" else "mismatch"
         return rec
@@ -320,9 +385,9 @@ def check_component(c: dict, http, cache: dict | None = None) -> dict:
         rec["registry_digest"] = registry
         if registry is None:
             return
-        if not (SHA256.fullmatch(offered) or INTEGRITY.fullmatch(offered)):
+        if not (SHA256.fullmatch(offered) or SHA1.fullmatch(offered) or INTEGRITY.fullmatch(offered)):
             rec["digest_match"] = None
-            rec["notes"] = f"the offer gives no {what} to compare; the registry's is recorded"
+            rec["notes"] = f"the offer gives no {what} to compare ({offered or 'empty'}); the registry's is recorded"
             return
         rec["digest_match"] = offered == registry
         if not rec["digest_match"]:
@@ -344,11 +409,15 @@ def check_component(c: dict, http, cache: dict | None = None) -> dict:
             fail("unserved", f"{label}: the offered sdist is not served")
     elif kind == "crate":
         path = _crate_index_path(facts["name"])
-        if path not in cache:
-            cache[path] = _ask(rec, f"https://index.crates.io/{path}", http.text)
-        else:
-            rec["requests"].append({"url": f"https://index.crates.io/{path}", "status": cache[path][0] if cache[path] else None, "cached": True})
+        with cache.setdefault(("lock", path), threading.Lock()):       # one fetch of an index file, however many versions of the crate are asked
+            if path not in cache:
+                cache[path] = _ask(rec, f"https://index.crates.io/{path}", http.text)
+            else:
+                rec["requests"].append({"url": f"https://index.crates.io/{path}", "status": cache[path][0] if cache[path] else None, "cached": True})
         idx = cache[path]
+        if idx is None:
+            last = rec["requests"][-1].get("status")
+            fail("missing" if isinstance(last, int) and 400 <= last < 500 else "error", f"{label}: the crates.io index of {facts['name']} could not be read")
         entry = None
         if idx is not None:
             for line in idx[1].splitlines():
@@ -358,12 +427,14 @@ def check_component(c: dict, http, cache: dict | None = None) -> dict:
                     continue
                 if e.get("name", "").lower() == facts["name"].lower() and e.get("vers") == facts["version"]:
                     entry = e
-        if entry is None:
+        if entry is None and idx is not None:
             fail("missing", f"{label}: the crates.io index does not list {facts['name']} {facts['version']}")
+        elif entry is None:
+            pass
         else:
             rec["yanked"] = bool(entry.get("yanked"))
             compare(entry.get("cksum"), "sha256")
-        static = f"https://static.crates.io/crates/{facts['name']}/{facts['name']}-{facts['version']}.crate"
+        static = f"https://static.crates.io/crates/{facts['name']}/{facts['name']}-{urllib.parse.quote(facts['version'], safe='')}.crate"
         if _ask(rec, static, http.head) is None:
             fail("unserved", f"{label}: static.crates.io does not serve {facts['name']}-{facts['version']}.crate")
     elif kind == "npm":
@@ -373,7 +444,10 @@ def check_component(c: dict, http, cache: dict | None = None) -> dict:
         if not dist:
             fail("unserved", f"{label}: the npm registry does not publish {facts['name']} {facts['version']}")
         else:
-            compare(dist.get("integrity"), "integrity")
+            if SHA1.fullmatch(offered):
+                compare(dist.get("shasum"), "sha1")
+            else:
+                compare(dist.get("integrity"), "integrity")
             if dist.get("tarball") != c["url"]:
                 fail("mismatch", f"{label}: the npm registry names {dist.get('tarball')} as the tarball, not the offered address")
         if _ask(rec, c["url"], http.head) is None:
@@ -383,40 +457,56 @@ def check_component(c: dict, http, cache: dict | None = None) -> dict:
                                     "ws.size": "10"})
         got = _ask(rec, f"https://api.launchpad.net/1.0/ubuntu/+archive/primary?{q}", http.json)
         pubs = [p for p in ((got[1].get("entries") or []) if got and isinstance(got[1], dict) else [])
-                if p.get("source_package_name") == facts["source"] and p.get("source_package_version") == facts["version"]]
-        if not pubs:
+                if p.get("source_package_name") == facts["source"] and p.get("source_package_version") == facts["version"] and p.get("self_link")]
+        if got is None:
+            fail("unserved", f"{label}: the Ubuntu archive's publishing record could not be read")
+        elif not pubs:
             fail("missing", f"{label}: the Ubuntu archive does not publish source {facts['source']} {facts['version']}")
         else:
             files = _ask(rec, pubs[0]["self_link"] + "?ws.op=sourceFileUrls&include_meta=true", http.json)
             listed = files[1] if files and isinstance(files[1], list) else []
             if not listed:
                 fail("missing", f"{label}: the archive lists no file of source {facts['source']} {facts['version']}")
+            listed = [f for f in listed if isinstance(f, dict) and str(f.get("url", "")).startswith("https://")] if files else []
+            if files and not listed:
+                fail("missing", f"{label}: the archive lists no https file of source {facts['source']} {facts['version']}")
             rec["registry_files"] = [{"url": f.get("url"), "sha256": f.get("sha256")} for f in listed]
             for f in listed:
                 if _ask(rec, f["url"], http.head) is None:
                     fail("unserved", f"{label}: the archive does not serve {f['url']}")
         if _ask(rec, c["url"], http.head) is None:
             fail("unserved", f"{label}: the offered Launchpad page is not served")
-    else:                                                               # generic: served, and hashed when the offer gives a sha256
-        if SHA256.fullmatch(offered):
-            got = _ask(rec, c["url"], http.sha256)
-            if got is None:
-                fail("unserved", f"{label}: the offered address is not served")
-            else:
-                rec["registry_digest"], rec["size"] = got[1], got[2]
-                rec["digest_match"] = got[1] == offered
-                rec["digest_source"] = "downloaded and hashed"
-                if not rec["digest_match"]:
-                    fail("mismatch", f"{label}: the bytes served at the offered address have sha256 {got[1][:16]}..., not the offered {offered[:16]}...")
-        elif _ask(rec, c["url"], http.head) is None:
+    else:                                                               # generic: downloaded and hashed (classify required a digest)
+        got = _ask(rec, c["url"], http.digests)
+        if got is None:
             fail("unserved", f"{label}: the offered address is not served")
+        else:
+            have = got[1]["sha256"] if SHA256.fullmatch(offered) else got[1].get(offered.split("-", 1)[0] + "-")
+            rec["registry_digest"], rec["size"], rec["digest_source"] = have, got[2], "downloaded and hashed"
+            rec["digest_match"] = have == offered
+            if not rec["digest_match"]:
+                fail("mismatch", f"{label}: the bytes served at the offered address hash to {str(have)[:24]}..., not the offered {offered[:24]}...")
     rec["result"] = ("mismatch" if "mismatch" in cats else "missing" if "missing" in cats else "error") if rec["problems"] else "ok"
     return rec
 
 
+def _checked(c: dict, http, cache: dict, deadline: float | None) -> dict:
+    """check_component that cannot crash the run: an unexpected answer (a missing field, a body that is not what the registry documents) or the
+    run's deadline becomes this component's refusal, recorded like any other."""
+    base = {"name": c["name"], "version": c["version"], "licence": c["licence"], "group": c["group"], "section": c["section"], "url": c["url"],
+            "kind": None, "offered_digest": c.get("digest", ""), "registry_digest": None, "digest_match": None, "requests": [],
+            "upstream_only": bool(COPYLEFT.search(c["licence"] or "")) and not OWN_HOSTED.match(c["url"] or ""), "result": "error"}
+    if deadline is not None and time.monotonic() > deadline:
+        return {**base, "problems": [f"{c['name']} {c['version']}: not checked before the run's deadline"]}
+    try:
+        return check_component(c, http, cache)
+    except Exception as e:                                               # noqa: BLE001  (recorded and refused, never swallowed)
+        return {**base, "problems": [f"{c['name']} {c['version']}: the check could not complete ({type(e).__name__}: {e})"]}
+
+
 # ── a whole set of offers ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-def check_offers(offers: dict, http=None, workers: int = 8) -> tuple[dict, list[str]]:
+def check_offers(offers: dict, http=None, workers: int = 8, deadline_s: float | None = DEADLINE) -> tuple[dict, list[str]]:
     """offers: {installer name: [SOURCE-OFFER.md texts] or None}. (report, problems). Each distinct component (kind, address, version, digest) is
     asked once and its problems attributed to every installer whose offer names it."""
     http = http or Http()
@@ -441,11 +531,11 @@ def check_offers(offers: dict, http=None, workers: int = 8) -> tuple[dict, list[
                 seen.setdefault(key, c)
                 named.setdefault(key, set()).add(inst)
     cache: dict = {}
-    # crates first sorted by index path, so one index file serves every version of a crate before the pool asks again
     keys = sorted(seen, key=lambda k: (k[3], k[1], k[2]))
     records: dict[tuple, dict] = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(workers, 16))) as pool:
-        futs = {pool.submit(check_component, seen[k], http, cache): k for k in keys}
+    deadline = time.monotonic() + deadline_s if deadline_s else None
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(workers, MAX_WORKERS))) as pool:
+        futs = {pool.submit(_checked, seen[k], http, cache, deadline): k for k in keys}
         for f in concurrent.futures.as_completed(futs):
             records[futs[f]] = f.result()
     comps_out = []
@@ -460,6 +550,7 @@ def check_offers(offers: dict, http=None, workers: int = 8) -> tuple[dict, list[
         summary[r["result"]] = summary.get(r["result"], 0) + 1
     report = {"schema": SCHEMA, "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "anonymous": True,
               "installers": sorted(offers), "summary": summary, "upstream_only": sorted({f"{r['name']} {r['version']}" for r in comps_out if r["upstream_only"]}),
+              "yanked": sorted(f"{r['name']} {r['version']}" for r in comps_out if r.get("yanked")),
               "components": comps_out, "not_enumerated": [{"id": k, "text": v} for k, v in sorted(limits.items())], "problems": probs}
     return report, probs
 

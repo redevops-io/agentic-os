@@ -17,8 +17,8 @@ Before a Snap Store upload, to ANY channel (snap-sources-published; there is no 
     first-party address each snap's SOURCE-OFFER.md gives (`git clone <url> && git checkout <commit>`) works as written without credentials (an
     anonymous clone holds that commit), the snap's own build commit among them;
   * every third-party component the offers name has its source at the exact version where the offer says (scripts/release/third_party_sources.py:
-    PyPI, crates.io, npm, runtime tarballs, Ubuntu sources; a component named without a source refuses). The same check runs for every other
-    installer group before release-publish (release_manifest.py source_problems).
+    PyPI, crates.io, npm, runtime tarballs, Ubuntu sources; a component named without a source refuses). release_manifest.py source_problems can run
+    it for the other installer groups (third_party=True, --third-party-check); release-publish does not require it yet.
 A missing or unreachable source refuses the publication: nothing is distributed first and backfilled later.
 
 Files of role source are upstream's own bytes (verified_sha256s: Launchpad's published sha256 for that exact source version, or the pinned runtime
@@ -483,10 +483,16 @@ def public_source_problems(release: dict, repository: str, tag: str, commit: str
 def third_party_problems(offers: dict, report: Path | None = None, http=None) -> list[str]:
     """Every third-party component the installers' SOURCE-OFFER.md name has its source at the exact version, where the offer says (anonymous,
     bounded; scripts/release/third_party_sources.py). offers: {installer name: [texts] or None}. The JSON report is written whatever the outcome."""
-    rep, probs = TP.check_offers(offers, http=http)
-    if report is not None:
-        report.write_text(json.dumps(rep, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    return probs
+    rep: dict = {"schema": TP.SCHEMA, "problems": ["the third-party check did not finish"]}
+    try:
+        rep, probs = TP.check_offers(offers, http=http)
+        return probs
+    except Exception as e:                                               # noqa: BLE001  (refused, and the report says why)
+        rep["problems"] = [f"the third-party source check could not complete ({type(e).__name__}: {e})"]
+        return list(rep["problems"])
+    finally:
+        if report is not None:
+            report.write_text(json.dumps(rep, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def snap_sources_published(release: dict, snaps: list, assets_dir: Path, commit: str | None, tools: dict | None = None, *, repository: str, tag: str,

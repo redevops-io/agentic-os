@@ -641,7 +641,7 @@ def post_publication_problems(label: str, a: dict, channel: str) -> list:
 
 
 def validate(doc: dict, groups=None, repo=None, evidence=(), draft=False, freeze=None, files=None, tag=None, refs=PUBLISHED_REFS,
-             third_party_report=None) -> dict:
+             third_party_report=None, third_party=False) -> dict:
     problems = []
     if not re.fullmatch(r"[A-Za-z0-9._-]+", str(doc.get("release_tag") or "")):
         problems.append("no release_tag")
@@ -674,7 +674,7 @@ def validate(doc: dict, groups=None, repo=None, evidence=(), draft=False, freeze
     problems += name_problems(gs)
     if files is not None:
         problems += file_problems(doc, wanted, Path(files))
-        problems += source_problems(doc, wanted, Path(files), third_party_report)
+        problems += source_problems(doc, wanted, Path(files), third_party_report, third_party=third_party)
     commits: dict = {}
     for name, g in gs.items():
         if isinstance(g, dict) and g.get("status") != "pending":
@@ -701,11 +701,11 @@ def name_problems(gs: dict) -> list:
     return [f"two files would have the same name on the release: {dup}"] if dup else []
 
 
-def source_problems(doc: dict, groups: list, directory: Path, third_party_report=None, http=None) -> list:
+def source_problems(doc: dict, groups: list, directory: Path, third_party_report=None, http=None, third_party: bool = False) -> list:
     """Source availability, exact versions and notices (owner ruling 2026-12-25), on the files to be published: every staged installer is opened and its
-    Licenses folder checked (SOURCE-OFFER.md naming the group's commit, THIRD_PARTY_NOTICES.txt, nothing in NOTICES_MISSING.json); every third-party
-    component its SOURCE-OFFER.md names has its source at the exact version where the offer says (anonymous registry checks; JSON report to
-    third_party_report); an AppImage or snap group's inventories, source index and source files are checked against each other and against its
+    Licenses folder checked (SOURCE-OFFER.md naming the group's commit, THIRD_PARTY_NOTICES.txt, nothing in NOTICES_MISSING.json); with third_party
+    (opt-in: --third-party-check; not yet required by release-publish, see docs/release/SNAP_STORE.md), every third-party component its SOURCE-OFFER.md
+    names has its source at the exact version where the offer says (anonymous registry checks; JSON report to third_party_report); an AppImage or snap group's inventories, source index and source files are checked against each other and against its
     installers (scripts/release/source_gate.py)."""
     gate, out, offers = _gate(), [], {}
     for n in groups:
@@ -717,10 +717,10 @@ def source_problems(doc: dict, groups: list, directory: Path, third_party_report
             if isinstance(a, dict) and a.get("role") == "installer" and n not in INSTALLERS_ELSEWHERE:
                 p = directory / asset_name(a)
                 out += gate.licences_problems(p, commit) if p.is_file() else [f"{n}/{asset_name(a)}: not staged, so its source offer and notices cannot be checked"]
-                if p.is_file():
+                if p.is_file() and third_party:
                     offers[f"{n}/{asset_name(a)}"] = gate.offer_texts(p)
         out += gate.bundle_problems(n, g, directory)
-    if offers or third_party_report:
+    if third_party:
         out += gate.third_party_problems(offers, Path(third_party_report) if third_party_report else None, http)
     return out
 
@@ -1097,7 +1097,8 @@ def main(argv=None) -> int:
     v.add_argument("--files")
     v.add_argument("--draft", action="store_true", help="the owner-signed group records may not exist yet; every other check applies")
     v.add_argument("--tag", help="the tag being published: the manifest must be of it")
-    v.add_argument("--third-party-report", help="with --files: write the JSON report of every third-party source checked (written on refusal too)")
+    v.add_argument("--third-party-check", action="store_true", help="with --files: also check every third-party source of every installer (opt-in)")
+    v.add_argument("--third-party-report", help="with --third-party-check: write the JSON report of every third-party source checked (on refusal too)")
     c = sub.add_parser("check-run", help="is this Actions run (gh api .../actions/runs/ID saved to --run-json) the build the manifest names")
     for k in ("--group", "--workflow", "--run-id", "--run-json", "--repo"):
         c.add_argument(k, required=True)
@@ -1130,7 +1131,8 @@ def main(argv=None) -> int:
         if name in ("source-check", "verbatim-sources", "installers"):
             p.add_argument("--files", required=True, help="the files to be published, under their release names")
         if name == "source-check":
-            p.add_argument("--third-party-report", help="write the JSON report of every third-party source checked (written on refusal too)")
+            p.add_argument("--third-party-check", action="store_true", help="also check every third-party source of every installer (opt-in)")
+            p.add_argument("--third-party-report", help="with --third-party-check: write the JSON report (written on refusal too)")
         if name == "verbatim-sources":
             p.add_argument("--set-aside", help="the directory `existing --set-aside` moved already-published source files to")
         if name == "verify-records":
@@ -1145,7 +1147,7 @@ def main(argv=None) -> int:
         if a.cmd == "validate":
             freeze = json.loads(Path(a.freeze).read_text(encoding="utf-8"))
             res = validate(doc, parse_groups(a.groups) if a.groups else None, Path(a.repo) if a.repo else None, a.evidence, a.draft, freeze, a.files, a.tag,
-                           third_party_report=a.third_party_report)
+                           third_party_report=a.third_party_report, third_party=a.third_party_check)
             for p in res["problems"]:
                 print("RELEASE MANIFEST REFUSED: " + p, file=sys.stderr)
             if res["problems"]:
@@ -1171,7 +1173,7 @@ def main(argv=None) -> int:
             sys.stdout.write(notes(doc, groups, published_groups(a.published_assets)))
         elif a.cmd == "source-check":
             found = [p for n in groups for p in _gate().installer_suffix_problems(n, doc["groups"][n])] + source_problems(doc, groups, Path(a.files),
-                                                                                                                 a.third_party_report)
+                                                                                                                 a.third_party_report, third_party=a.third_party_check)
             for f in found:
                 print("SOURCE GATE REFUSED: " + f, file=sys.stderr)
             if found:

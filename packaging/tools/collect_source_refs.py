@@ -79,7 +79,7 @@ def main() -> int:
                 url = f"https://github.com/openssl/openssl/releases/download/openssl-{ver}/openssl-{ver}.tar.gz"
                 h = next((x["content"] for x in c.get("hashes", []) if x["alg"] == "SHA-256"), None)
                 ent["source"] = {"type": "release-tarball", "url": url, "sha256": h or (None if a.no_download else sha256_url(url))}
-            elif key.startswith("embedded:") and purl and not purl.startswith("pkg:cargo/"):
+            elif key.startswith("embedded:") and not (purl or "").startswith("pkg:cargo/"):
                 ent["unresolved"] = f"declared by a wheel's embedded SBOM as {purl}, which is not a crate: its source is not named"
             elif key.startswith(("cargo:", "embedded:")):
                 n = name

@@ -246,7 +246,7 @@ def _deb(path: Path, about: bytes | None, licences: str | None = None) -> Path:
             files["./usr/lib/Agentic Apps R0-prime/Licenses/about.json"] = about
         if licences is not None:
             lic = "./usr/lib/Agentic Apps R0-prime/Licenses/"
-            files.update({lic + "THIRD_PARTY_NOTICES.txt": b"notices\n", lic + "SOURCE-OFFER.md": f"source commit `{licences}`\n\n## 2. Third-party components\n".encode(),
+            files.update({lic + "THIRD_PARTY_NOTICES.txt": b"notices\n", lic + "SOURCE-OFFER.md": f"source commit `{licences}`\n".encode(),
                           lic + "NOTICES_MISSING.json": b"[]"})
         for name, body in files.items():
             info = tarfile.TarInfo(name)

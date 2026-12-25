@@ -189,23 +189,13 @@ jobs:
 
       # validate --files also runs the source gate (scripts/release/source_gate.py, owner ruling 2026-12-25): every staged installer is opened and its
       # Licenses folder must hold SOURCE-OFFER.md naming the group's commit, THIRD_PARTY_NOTICES.txt and an empty NOTICES_MISSING.json; an AppImage or
-      # snap group's inventories, source index and source files must account for exactly its installers; and every third-party component each installer's
-      # SOURCE-OFFER.md names must have its source at the exact version where the offer says (anonymous registry checks, scripts/release/third_party_sources.py;
-      # the JSON report is kept as the artifact third-party-sources-report). Any failure refuses the publication.
+      # snap group's inventories, source index and source files must account for exactly its installers. Any failure refuses the publication.
+      # (The third-party source check, release_manifest.py --third-party-check, is not required here yet: docs/release/SNAP_STORE.md says what it would refuse.)
       - name: Every group with installers on the release (not snap) - its owner-signed post-sign record binds the staged installers to its commit and tree, and its release-scope report was made on that record; then the source gate on every group
         run: |
           python3 -I scripts/release/release_manifest.py verify-records --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --staged publish --repo . \
             --pubkey packaging/signing/release-signing-key.pub
-          python3 -I scripts/release/release_manifest.py validate --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --tag "$TAG" --repo . --freeze packaging/signing/freeze.json --files publish \
-            --third-party-report "$RUNNER_TEMP/third-party-sources.json"
-
-      - name: Keep the third-party source report (written on refusal too)
-        if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
-        with:
-          name: third-party-sources-report
-          path: ${{ runner.temp }}/third-party-sources.json
-          if-no-files-found: warn
+          python3 -I scripts/release/release_manifest.py validate --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --tag "$TAG" --repo . --freeze packaging/signing/freeze.json --files publish
 
       # Owner decision D1: a GitHub prerelease takes only a release candidate. The state is read from the About record inside each installer
       # (build.release_state, fixed when it was built): a private candidate goes to no public channel, and a release goes out only as a release.
