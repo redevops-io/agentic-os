@@ -63,6 +63,9 @@ def app_names(root: Path) -> List[str]:
 # ── reading one app (run in its own process: apps share module names and install process-wide gates) ─────────
 def walk_routes(routes, out: set) -> None:
     for r in routes:
+        if hasattr(r, "effective_route_contexts"):                    # a lazily included router (FastAPI 0.16x): its contexts are
+            walk_routes(r.effective_route_contexts(), out)            # flattened and carry the full, prefixed path; its candidates
+            continue                                                  # may not be built yet and then have no path
         if hasattr(r, "effective_candidates"):                        # a lazily included router has no path of its own
             walk_routes(r.effective_candidates(), out)
             continue
