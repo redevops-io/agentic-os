@@ -864,3 +864,74 @@ def test_publish_github_runs_the_source_gate_before_anything_is_sent(tmp_path):
     q = create(w, str(deb), extra=("--source-manifest", str(m), "--source-groups", "linux-deb"))
     assert q.returncode == 0, q.stdout + q.stderr
     assert [a["name"] for a in w.doc["releases"]["v9.9.9"]["assets"]] == ["App_amd64.deb"]
+
+
+# ── Gate 6 on a run that stages no installer (group snap alone) ─────────────────────────────────────────────────────────────────────
+
+def test_gate6_a_snap_only_staged_set_has_no_installer_and_passes(snapcase, tmp_path, capsys):
+    doc = {"schema": RM.SCHEMA, "release_tag": "r0prime-v0.1.13", "groups": {"snap": snapcase["group"]}}
+    publish = tmp_path / "publish"
+    shutil.copytree(snapcase["files"], publish)
+    (publish / "release-manifest.snap.json").write_text("{}")
+    assert RM.staged_installers(doc, ["snap"], publish) == ([], [])
+    m = tmp_path / "m.json"
+    m.write_text(json.dumps(doc))
+    capsys.readouterr()
+    assert RM.main(["installers", "--manifest", str(m), "--groups", "snap", "--files", str(publish)]) == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_gate6_a_mixed_set_still_lists_its_installers_for_the_state_check(snapcase, tmp_path):
+    doc, _ = two_groups(snapcase)
+    publish = tmp_path / "publish"
+    shutil.copytree(snapcase["files"], publish)
+    for a in doc["groups"]["linux-appimage"]["artifacts"]:
+        if a["role"] == "installer":
+            (publish / a["file"]).write_bytes(b"\x7fELF\x02\x01\x01\x00AI\x02" + b"\x00" * 64)
+    paths, probs = RM.staged_installers(doc, ["snap", "linux-appimage"], publish)
+    assert probs == [] and sorted(Path(p).name for p in paths) == ["railsapps_0.1.12_amd64.AppImage", "railsapps_0.1.12_arm64.AppImage"]
+
+
+@pytest.mark.parametrize("name,how", [("notes.bin", "bytes"), ("Extra_amd64.AppImage", "name"), ("App.deb.zip", "name"), ("about.json", "name")])
+def test_gate6_an_installer_the_manifest_does_not_list_is_refused_in_a_snap_only_set(snapcase, tmp_path, name, how):
+    doc = {"schema": RM.SCHEMA, "release_tag": "r0prime-v0.1.13", "groups": {"snap": snapcase["group"]}}
+    publish = tmp_path / "publish"
+    shutil.copytree(snapcase["files"], publish)
+    data = make_deb(tmp_path / "x.deb", licenses()).read_bytes() if how == "bytes" else b"{}"
+    (publish / name).write_bytes(data)
+    paths, probs = RM.staged_installers(doc, ["snap"], publish)
+    assert paths == [] and probs == [f"{name}: an installer (by its name or its bytes) that the manifest does not list with role installer for snap"]
+
+
+def test_gate6_signing_evidence_without_an_installer_is_refused(snapcase, tmp_path):
+    doc = {"schema": RM.SCHEMA, "release_tag": "r0prime-v0.1.13", "groups": {"snap": snapcase["group"]}}
+    publish = tmp_path / "publish"
+    shutil.copytree(snapcase["files"], publish)
+    (publish / "EVIDENCE-windows.txt").write_text("PRIVATE-CANDIDATE signing\n")
+    assert RM.staged_installers(doc, ["snap"], publish)[1] == ["EVIDENCE-windows.txt: signing evidence, but no installer is staged"]
+
+
+def test_gate6_reads_the_state_of_every_staged_file_whenever_an_installer_is_staged(tmp_path):
+    run = next(str(s["run"]) for s in steps_of("release-publish.yml", "publish") if "packaging/release_state.py check --channel github-prerelease" in str(s.get("run", "")))
+    assert 'release_manifest.py installers --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --files publish' in run
+    lines = [ln.strip() for ln in run.splitlines()]
+    assert lines[lines.index('if [ -s "$RUNNER_TEMP/installers.txt" ]; then') + 1] == "python3 -I packaging/release_state.py check --channel github-prerelease publish/*"
+    assert "||" not in run
+    # the shell logic itself, with stand-ins for the two tools
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "python3").write_text('#!/bin/sh\ncase "$*" in *"release_manifest.py installers"*) printf "%s" "$FAKE_INSTALLERS"; exit "${FAKE_RC:-0}";; '
+                                  '*"release_state.py check"*) echo STATE-CHECKED; exit "${FAKE_STATE_RC:-0}";; esac\n')
+    (bin_ / "python3").chmod(0o755)
+    (tmp_path / "publish").mkdir()
+    (tmp_path / "publish" / "a").write_text("x")
+
+    def sh(**env):
+        return subprocess.run(["bash", "-e", "-c", run], cwd=tmp_path, capture_output=True, text=True,
+                              env={"PATH": f"{bin_}:/usr/bin:/bin", "RUNNER_TEMP": str(tmp_path), "TAG": "t", "GROUPS": "snap", **env})
+    q = sh(FAKE_INSTALLERS="")
+    assert q.returncode == 0 and "STATE-CHECKED" not in q.stdout and "no installer is staged" in q.stdout
+    q = sh(FAKE_INSTALLERS="publish/App.AppImage\n")
+    assert q.returncode == 0 and "STATE-CHECKED" in q.stdout
+    assert sh(FAKE_INSTALLERS="publish/App.AppImage\n", FAKE_STATE_RC="3").returncode == 3
+    assert sh(FAKE_INSTALLERS="", FAKE_RC="1").returncode == 1

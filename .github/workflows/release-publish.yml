@@ -198,8 +198,18 @@ jobs:
 
       # Owner decision D1: a GitHub prerelease takes only a release candidate. The state is read from the About record inside each installer
       # (build.release_state, fixed when it was built): a private candidate goes to no public channel, and a release goes out only as a release.
+      # A run of group snap alone stages no installer (its .snap goes to the Snap Store, where snap-railsapps checks its state): `installers` then
+      # prints nothing and there is no state to read. It refuses any staged file that is an installer by name or by bytes without being a role
+      # installer of these groups in the manifest, and signing evidence without an installer, so nothing escapes the check this way.
       - name: Gate 6 - release state - every installer about to be published is a release candidate, the one state a prerelease takes
-        run: python3 -I packaging/release_state.py check --channel github-prerelease publish/*
+        run: |
+          python3 -I scripts/release/release_manifest.py installers --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --files publish \
+            > "$RUNNER_TEMP/installers.txt"
+          if [ -s "$RUNNER_TEMP/installers.txt" ]; then
+            python3 -I packaging/release_state.py check --channel github-prerelease publish/*
+          else
+            echo "Gate 6: no installer is staged in this run (group snap: its inventories and sources only); no release state to read"
+          fi
 
       # Source files the AppImage and snap groups both need are one asset: when another group published it first with the same sha256 (its digest), it is
       # set aside here and not uploaded again (not a replacement); the source gate above counted it present. A different file under that name is refused.

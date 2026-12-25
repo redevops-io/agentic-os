@@ -7,6 +7,7 @@
     release_manifest.py verify-records --manifest M --groups G,.. --staged DIR --repo DIR [--pubkey K]
     release_manifest.py source-check --manifest M --groups G,.. --files DIR    source offer, exact versions and notices of the staged files (source_gate.py)
     release_manifest.py verbatim-sources --manifest M --groups G,.. --files DIR [--set-aside DIR]   the staged source files verified as upstream's bytes (not privacy-scanned)
+    release_manifest.py installers --manifest M --groups G,.. --files DIR   Gate 6: the staged role-installer files (another installer staged: refused)
     release_manifest.py notes    --manifest M --groups G,.. [--published-assets FILE]
     release_manifest.py check-run --group G --workflow W --run-id N --run-json FILE --pin COMMIT [--signing-run-id N] --repo DIR
     release_manifest.py existing --before RELEASE.json --publish DIR          before the upload: still a prerelease, nothing replaced
@@ -717,6 +718,38 @@ def source_problems(doc: dict, groups: list, directory: Path) -> list:
     return out
 
 
+def _release_state():
+    """packaging/release_state.py (owner decision D1): what it counts as an installer or as signing evidence."""
+    if "release_state" not in sys.modules:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("release_state", REPO_ROOT / "packaging" / "release_state.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["release_state"] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules["release_state"]
+
+
+def staged_installers(doc: dict, groups: list, directory: Path) -> tuple:
+    """(paths, problems) for Gate 6: the staged files the manifest lists with role installer for these groups (the files whose release state is read).
+    Any other staged file that is an installer by its name (release_state.is_installer_name, or an about.json) or by its bytes (privacy_scan
+    installer_by_content) is a problem: it would be published without the installer's gates. With no installer staged (a snap-only run: its
+    inventories and sources), signing evidence is a problem too: Gate 6 checks evidence only next to the installers it belongs to."""
+    rs, privacy = _release_state(), _gate().PRIVACY
+    listed = {asset_name(a) for n in groups for a in (doc["groups"].get(n) or {}).get("artifacts") or []
+              if isinstance(a, dict) and a.get("role") == "installer" and on_release(n, doc["groups"][n], a)}
+    paths, out = [], []
+    for p in sorted(directory.iterdir()) if directory.is_dir() else []:
+        if not p.is_file() or p.is_symlink():
+            continue
+        if p.name in listed:
+            paths.append(str(p))
+        elif rs.is_installer_name(p.name) or p.name == "about.json" or privacy.installer_by_content(p):
+            out.append(f"{p.name}: an installer (by its name or its bytes) that the manifest does not list with role installer for {', '.join(groups)}")
+    if not paths:
+        out += [f"{p.name}: signing evidence, but no installer is staged" for p in sorted(directory.iterdir()) if rs.is_evidence_name(p.name)]
+    return paths, out
+
+
 def file_problems(doc: dict, groups: list, directory: Path) -> list:
     """The directory holds exactly the files of these groups, under their release names, with the manifest's sha256 and size (and the groups' manifest slices).
     A snap group's .snap installers are not among them: they go to the Snap Store."""
@@ -1075,7 +1108,7 @@ def main(argv=None) -> int:
     d.add_argument("--repo", required=True)
     d.add_argument("--commit", required=True)
     d.add_argument("scripts", nargs="+")
-    for name in ("sources", "notes", "stage", "verify-records", "source-check", "verbatim-sources"):
+    for name in ("sources", "notes", "stage", "verify-records", "source-check", "verbatim-sources", "installers"):
         p = sub.add_parser(name)
         p.add_argument("--manifest", required=True)
         p.add_argument("--groups", required=True)
@@ -1086,7 +1119,7 @@ def main(argv=None) -> int:
             p.add_argument("--into", required=True)
             p.add_argument("--channel", required=True, choices=("github-prerelease", "github-release"),
                            help="where the staged files go: each installer must carry the release state that channel takes (packaging/release_state.py)")
-        if name in ("source-check", "verbatim-sources"):
+        if name in ("source-check", "verbatim-sources", "installers"):
             p.add_argument("--files", required=True, help="the files to be published, under their release names")
         if name == "verbatim-sources":
             p.add_argument("--set-aside", help="the directory `existing --set-aside` moved already-published source files to")
@@ -1132,6 +1165,14 @@ def main(argv=None) -> int:
             if found:
                 return 1
             print(f"source availability, exact versions and notices: ok for {', '.join(groups)}")
+        elif a.cmd == "installers":
+            paths, found = staged_installers(doc, groups, Path(a.files))
+            for f in found:
+                print("GATE 6 REFUSED: " + f, file=sys.stderr)
+            if found:
+                return 1
+            for pth in paths:
+                print(pth)
         elif a.cmd == "verbatim-sources":
             names, found = _gate().verbatim_assets(doc, groups, Path(a.files), aside=Path(a.set_aside) if a.set_aside else None)
             for f in found:
