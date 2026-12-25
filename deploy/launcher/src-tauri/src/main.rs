@@ -836,7 +836,7 @@ fn with_docker_hint(err: String, in_snap: bool) -> String {
         }
     } else if l.contains("cannot connect to the docker daemon")
         || l.contains("is the docker daemon running")
-        || l.contains("failed to connect to the docker api")
+        || (l.contains("failed to connect to the docker api") && l.contains("daemon is running"))
     {
         "Docker is not running on this computer. Start it (sudo systemctl start docker, or start Docker Desktop) and try again."
     } else if l.contains("is too old") && l.contains("minimum supported api version") {
@@ -1557,7 +1557,7 @@ mod tests {
         let cases = [
             ("exit 1\n\npermission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: Get \"http://%2Fvar%2Frun%2Fdocker.sock/v1.51/containers/json\": dial unix /var/run/docker.sock: connect: permission denied", "docker group"),
             ("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?", "Docker is not running"),
-            // the wording of Docker 28 and later clients (the bundled compose plugin among them)
+            // the wording of newer docker CLIs; the bundled compose 2.40.3 still printed the older text (the case above)
             ("failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory", "Docker is not running"),
             ("permission denied while trying to connect to the docker API at unix:///var/run/docker.sock", "docker group"),
             ("Error response from daemon: client version 1.43 is too old. Minimum supported API version is 1.44, please upgrade your client to a newer version", "newer than"),
