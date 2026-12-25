@@ -275,7 +275,9 @@ jobs:
       # these sha256, the inventory of each snap below, the source index and every source file it lists, and each snap's own Licenses folder passes
       # (SOURCE-OFFER.md naming the commit it was built from, THIRD_PARTY_NOTICES.txt, nothing in NOTICES_MISSING.json). It also refuses unless that release is
       # published (not a draft) on this public repository and every first-party `git clone <url> && git checkout <commit>` the snaps' offers give works as
-      # written without credentials (an anonymous clone of every branch and tag holds the commit; the build commit among them). Only on success it writes source-gated.sha256, the one list the upload step uploads.
+      # written without credentials (an anonymous clone of every branch and tag holds the commit; the build commit among them). Every third-party component the offers name
+      # must have its source at the exact version where the offer says (scripts/release/third_party_sources.py: anonymous registry checks; the JSON report is
+      # kept as the artifact third-party-sources-report, refusal or not). Only on success it writes source-gated.sha256, the one list the upload step uploads.
       # scripts/release/source_gate.py
       - name: Source gate - the snaps' inventories and exact sources are on the GitHub Release, and their notices are complete
         if: env.publish_skipped != '1'
@@ -291,7 +293,7 @@ jobs:
           rm -f "$RUNNER_TEMP/source-gated.sha256"
           python3 -I scripts/release/source_gate.py snap-sources-published --release-json "$RUNNER_TEMP/release.json" --snaps snaps \
             --assets-dir "$RUNNER_TEMP/release-assets" --commit "$COMMIT" --repository "$GITHUB_REPOSITORY" --release-tag "$RELEASE_TAG" \
-            --gated-out "$RUNNER_TEMP/source-gated.sha256"
+            --third-party-report "$RUNNER_TEMP/third-party-sources.json" --gated-out "$RUNNER_TEMP/source-gated.sha256"
 
       - name: Install snapcraft
         if: env.publish_skipped != '1'
@@ -313,6 +315,14 @@ jobs:
             echo "uploading snaps/$name to channel candidate"
             snapcraft upload "snaps/$name" --release=candidate </dev/null
           done < "$RUNNER_TEMP/source-gated.sha256"
+
+      - name: Keep the third-party source report (written on refusal too)
+        if: ${{ always() && env.publish_skipped != '1' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: third-party-sources-report
+          path: ${{ runner.temp }}/third-party-sources.json
+          if-no-files-found: warn
 
       - name: Release record
         if: env.publish_skipped != '1'

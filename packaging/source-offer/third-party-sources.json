@@ -2810,10 +2810,9 @@
    "version": "4.0.2",
    "purl": "pkg:generic/openssl@4.0.2",
    "source": {
-    "type": "crate",
-    "url": "https://crates.io/api/v1/crates/openssl/4.0.2/download",
-    "sha256": "736b467530f916737b7031310ccb21d8218c6229e61e8e160cd1d3458cd543a8",
-    "note": ""
+    "type": "release-tarball",
+    "url": "https://github.com/openssl/openssl/releases/download/openssl-4.0.2/openssl-4.0.2.tar.gz",
+    "sha256": "736b467530f916737b7031310ccb21d8218c6229e61e8e160cd1d3458cd543a8"
    }
   },
   "embedded:cryptography:pem@4.0.0": {

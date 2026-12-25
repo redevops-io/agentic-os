@@ -392,7 +392,7 @@ def test_the_command_writes_the_gated_list_only_when_every_check_passes(tmp_path
     seen = {}
     monkeypatch.setattr(G, "snap_sources_published", lambda rel, snaps, assets, commit, tools=None, **kw: seen.update(commit=commit, **kw) or ["NO SOURCE"])
     assert G._main(argv) == 1 and not (tmp_path / "gated.sha256").exists()
-    assert seen == {"commit": COMMIT, "repository": REPO, "tag": TAG}
+    assert seen == {"commit": COMMIT, "repository": REPO, "tag": TAG, "third_party_report": None}
     monkeypatch.setattr(G, "snap_sources_published", lambda *a, **k: [])
     assert G._main(argv) == 0
     import hashlib

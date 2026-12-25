@@ -74,6 +74,13 @@ def main() -> int:
                     ent["source"] = ({"type": "sdist", "url": sd["url"], "sha256": sd["digests"]["sha256"]} if sd else
                                      {"type": "none-on-pypi", "note": "no sdist published for this version", "project_url": f"https://pypi.org/project/{dist}/{ver}/"})
                     ent["upstream"] = (d["info"].get("project_urls") or {}).get("Source") or (d["info"].get("project_urls") or {}).get("Homepage") or d["info"].get("home_page")
+            elif key.startswith("embedded:") and purl.startswith("pkg:generic/openssl@"):
+                # the OpenSSL C library a wheel vendors (cryptography's embedded SBOM): its source is OpenSSL's release tarball, not a crate
+                url = f"https://github.com/openssl/openssl/releases/download/openssl-{ver}/openssl-{ver}.tar.gz"
+                h = next((x["content"] for x in c.get("hashes", []) if x["alg"] == "SHA-256"), None)
+                ent["source"] = {"type": "release-tarball", "url": url, "sha256": h or (None if a.no_download else sha256_url(url))}
+            elif key.startswith("embedded:") and purl and not purl.startswith("pkg:cargo/"):
+                ent["unresolved"] = f"declared by a wheel's embedded SBOM as {purl}, which is not a crate: its source is not named"
             elif key.startswith(("cargo:", "embedded:")):
                 n = name
                 h = next((x["content"] for x in c.get("hashes", []) if x["alg"] == "SHA-256"), None)
