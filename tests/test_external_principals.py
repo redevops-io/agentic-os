@@ -1219,6 +1219,8 @@ def test_m11_behind_the_sign_in_gate_a_customer_agents_token_reaches_the_gateway
     app = create_app(SampleProjectionProvider())
     svc = app.state.agent_gateway_delegations
     assert svc is not None and svc.ledger is not None and ext.sealed()
+    # The golden grant expires 2026-12-24T00:00:00Z; judge it at the file's fixed NOW, not the wall clock.
+    svc.clock = lambda: NOW
     c0 = make_ceiling()
     svc.set_ceiling(c0)
     token = svc.mint(make_grant(c0), requested_by="cust-42")
