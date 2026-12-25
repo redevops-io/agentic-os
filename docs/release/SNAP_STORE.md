@@ -8,7 +8,7 @@ release and not a statement that anything is cleared.
 
 * Name: `railsapps`, registered by the owner (section 7).
 * Published (2026-12-16): version `0.1.11` (desktop release `r0prime-v0.1.12`) on **stable, candidate, beta and edge**, `amd64`
-  revision 9 and `arm64` revision 10 on every channel. The revisions were uploaded to edge by `.github/workflows/snap-railsapps.yml`
+  revision 9 and `arm64` revision 10 on every channel (edge was closed on 2026-12-25 and now follows beta). The revisions were uploaded to edge by `.github/workflows/snap-railsapps.yml`
   (from the build run that produced the tested snaps, no rebuild) and promoted with `snapcraft release railsapps <rev>
   beta,candidate,stable` when the desktop release became the current one. Before promotion the Store revisions were installed from
   edge on GitHub-hosted ubuntu-24.04 and ubuntu-24.04-arm (the launcher window paints; only the known AppArmor denials for
@@ -26,12 +26,14 @@ release and not a statement that anything is cleared.
   workflow builds `release-candidate` snaps (the state the candidate channel takes), so until a `release` snap can be built and
   uploaded through these gates, no candidate revision passes it (packaging/signing/SIGNING-PROCEDURE-R0PRIME.md, "The release
   state the build says it is"). Revisions 1-12 were
-  uploaded to edge under the earlier edge-first progression; edge revisions 11 (amd64) and 12 (arm64) were withdrawn when edge
-  was closed. Every existing gate stays: the confirmation phrase, the branch check, the `release` environment, the privacy gate,
+  uploaded to edge under the earlier edge-first progression, before the source gate; the 0.1.12 edge test revisions 11 and 12
+  were withdrawn when edge was closed and must not be released to any channel. Every existing gate stays: the confirmation phrase, the branch check, the `release` environment, the privacy gate,
   the release-state check, the source gate and the sha256 checks.
 * Where the change takes effect: `snap-railsapps` is dispatched from `release/0.6.0`, so it runs that branch's copy of the
-  workflow and of `scripts/release/source_gate.py`. Candidate uploads and the stricter source gate below apply from the
-  first dispatch after `release/0.6.0` is fast-forwarded to a `main` commit that has them (the release owner does that).
+  workflow and of `scripts/release/source_gate.py`. Candidate uploads and the source gate below apply from the first dispatch
+  after `release/0.6.0` is fast-forwarded to a `main` commit that has them (the release owner does that). **Until then, do not
+  dispatch `snap-railsapps` with a publish (`build_only` false):** the older copy on that branch uploads to edge, which would
+  reopen the closed channel, and has no source gate.
 * Re-publishing without a rebuild (2026-12-09): the workflow's optional `from_run` input names an earlier `snap-railsapps` run on
   `release/0.6.0` whose two build jobs passed. The publish job then takes that run's snaps instead of building new ones, and
   the privacy gate scans them here before upload. A rebuild changes the notices file (it names the SBOM sha256, which follows
@@ -56,14 +58,18 @@ is distributed first and backfilled later.
   3. each inventory matches its snap file for file, and each snap's Licenses folder has a complete `SOURCE-OFFER.md` naming the
      build commit, `THIRD_PARTY_NOTICES.txt` and an empty `NOTICES_MISSING.json`;
   4. every first-party address each snap's `SOURCE-OFFER.md` gives (`git clone <url> && git checkout <commit>`: agentic-os at the
-     build commit, the pinned first-party repositories, the Projects UI source) is a commit of a public GitHub repository, read from
-     the GitHub API at upload time.
+     build commit, the pinned first-party repositories, the Projects UI source) works as written for anyone: at upload time an
+     anonymous clone of `<url>` (every branch and tag, no credentials) holds `<commit>`. A commit only in a fork, on a deleted
+     branch, or in a private repository fails; so does a `git clone` line spelled any other way.
   Only when every check passes does it write the sha256 list of the snaps it passed; the upload step uploads exactly the files in
-  that list, after checking they are the bytes the privacy gate scanned and that nothing else is in the directory.
+  that list, after checking they are the bytes the privacy gate scanned and that no other `.snap` is in the directory.
+* What it does not check: the third-party language-package sources the offer lists by upstream address (PyPI sdists, crates,
+  npm, runtime tarballs, with their sha256) are named, not fetched, at upload time. The exact Ubuntu sources of the staged
+  packages are the ones mirrored onto the GitHub Release.
 * Manual uploads are not allowed. No `snapcraft upload` (or `push`) by hand, from another workflow, from a script, or to another
   channel: those would skip the gates. `tests/test_snap_upload_paths_gated.py` fails if another Store write appears in this
-  repository. The owner's own `snapcraft release` only moves a revision that this workflow already uploaded through the gates,
-  so the gate at upload time is what governs what the public can install.
+  repository. The owner's own `snapcraft release` is allowed only for a revision that a gated run of this workflow uploaded
+  (the upload log of that run names the revision); releasing any other revision (revisions 1-12 predate the gate) to any channel is not allowed.
 * Order of a release: build only (`build_only: true`), qualify the snap group, `release-publish` with group `snap` (the inventories,
   the index and the sources go on the GitHub Release), then `snap-railsapps` with `from_run` and `release_tag` (the gate passes,
   the same bytes go to candidate). The header of `snap-railsapps.yml` gives the details.

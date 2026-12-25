@@ -285,7 +285,7 @@ def test_the_snap_upload_also_checks_each_snaps_own_notices_and_its_inventory_ag
     monkeypatch.setattr(G, "licences_problems", lambda snap, commit: seen.append((snap.name, commit)) or ["NOTICE PROBLEM"])
     monkeypatch.setattr(G, "completeness_problems", lambda snap, inv: seen.append((snap.name, inv["artifact"]["arch"])) or ["COMPLETENESS PROBLEM"])
     monkeypatch.setattr(G, "offer_texts", lambda snap: [])
-    monkeypatch.setattr(G, "public_source_problems", lambda release, repo, tag, commit, offers, get_json=None: seen.append(("public", repo, tag, sorted(offers)))
+    monkeypatch.setattr(G, "public_source_problems", lambda release, repo, tag, commit, offers, *rest: seen.append(("public", repo, tag, sorted(offers)))
                         or ["PUBLIC PROBLEM"])
     files = snapcase["files"]
     snaps = tmp_path / "snaps"

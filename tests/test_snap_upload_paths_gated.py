@@ -30,7 +30,8 @@ REPO = "redevops-io/agentic-os"
 TAG = "r0prime-v9.9.9"
 
 #: a command that writes to the Snap Store (a revision, a channel, or the listing), in a shell line or an argv list
-STORE_WRITE = re.compile(r"\bsnapcraft\b[\"',\s\[\]]+(upload-metadata|upload|push|release|promote|close|set-default-track)\b")
+STORE_WRITE = re.compile(r"\bsnapcraft\b[\"',\s\[\]\\()]+(?:-{1,2}[\w-]+(?:=\S+)?[\"',\s\[\]\\()]+)*"
+                         r"(upload-metadata|upload|push|release|promote|close|set-default-track)\b")
 STORE_ACTION = re.compile(r"(snapcore|canonical)/action-publish|snapcraft-store", re.I)
 UPLOAD = ("snap-railsapps.yml", "publish")
 METADATA = ("snap-railsapps-metadata.yml", "push-metadata")
@@ -77,6 +78,20 @@ def test_the_only_store_writes_are_the_gated_upload_and_the_listing_text_push():
     assert sorted((w, j, v) for w, j, _i, v in writes) == [(*METADATA, "upload-metadata"), (*UPLOAD, "upload")], writes
 
 
+def test_store_write_pattern_sees_through_options_continuations_and_argv_lists():
+    for cmd in ('snapcraft upload "$f"', "snapcraft \\\n  upload x.snap", "snapcraft --verbose upload x", "snapcraft -v --quiet push x",
+                '["snapcraft", "upload", path]', 'run("snapcraft", "release", "railsapps")', "snapcraft release railsapps 11 candidate"):
+        assert STORE_WRITE.search(re.sub(r"\\\n\s*", " ", cmd)), cmd
+    for cmd in ("snapcraft pack --destructive-mode", "sudo snap install snapcraft --classic", "snapcraft login"):
+        assert not STORE_WRITE.search(cmd), cmd
+
+
+def test_no_workflow_hands_all_secrets_to_another_workflow_or_dumps_them():
+    for path in sorted(WF.glob("*.y*ml")):
+        text = path.read_text(encoding="utf-8")
+        assert not re.search(r"secrets:\s*inherit|toJSON\(\s*secrets\s*\)", text), path.name
+
+
 def test_store_credentials_reach_only_the_upload_and_the_listing_push_steps():
     for path in sorted(WF.glob("*.y*ml")):
         text = path.read_text(encoding="utf-8")
@@ -116,12 +131,11 @@ def test_no_script_or_tool_outside_the_workflows_writes_to_the_snap_store():
             text = p.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        for n, line in enumerate(text.splitlines(), 1):
-            code = re.split(r"\s#\s", line.strip(), maxsplit=1)[0]    # a trailing comment says, it does not do
-            if code.startswith(("#", "//", "*", "<!--")):
-                continue
-            if STORE_WRITE.search(code) or STORE_ACTION.search(code):
-                hits.append(f"{rel}:{n}: {code[:120]}")
+        # whole-line comments say, they do not do; continuation lines are folded so a command split over lines is still one command
+        code = "\n".join(line for line in text.splitlines() if not line.strip().startswith(("#", "//", "*", "<!--")))
+        code = re.sub(r"\\\n\s*", " ", code)
+        for m in list(STORE_WRITE.finditer(code)) + list(STORE_ACTION.finditer(code)):
+            hits.append(f"{rel}: {code[max(0, m.start() - 40):m.end() + 40]!r}")
     assert hits == [], hits
 
 
@@ -243,33 +257,41 @@ def release(**over) -> dict:
             **over}
 
 
-def fake_github(private=(), absent=(), commits=None):
-    commits = {REPO: {COMMIT}, "redevops-io/runtime-contracts": {PIN}} if commits is None else commits
+def fake_github(private=()):
     seen = []
 
     def get_json(url):
         seen.append(url)
-        m = re.fullmatch(r"https://api\.github\.com/repos/([^/]+/[^/]+)(?:/commits/([0-9a-f]{40}))?", url)
+        m = re.fullmatch(r"https://api\.github\.com/repos/([^/]+/[^/]+)", url)
         assert m, url
-        repo, sha = m.groups()
-        if repo in absent:
-            raise OSError("HTTP Error 404: Not Found")
-        if sha is None:
-            return {"full_name": repo, "private": repo in private}
-        if sha not in commits.get(repo, set()):
-            raise OSError("HTTP Error 422: No commit found")
-        return {"sha": sha}
+        return {"full_name": m.group(1), "private": m.group(1) in private}
     get_json.seen = seen
     return get_json
 
 
-GOOD = {"railsapps_9.9.9_amd64.snap": [offer((f"https://github.com/{REPO}", COMMIT), ("https://github.com/redevops-io/runtime-contracts.git", PIN))]}
+def fake_clone(have=None, unclonable=()):
+    """clone_has as an anonymous clone would answer: `have` maps a clone address to the commits its branches and tags reach."""
+    have = {f"https://github.com/{REPO}": {COMMIT}, "https://github.com/redevops-io/runtime-contracts.git": {PIN}} if have is None else have
+    calls = []
+
+    def clone_has(url, shas):
+        calls.append((url, tuple(shas)))
+        if url in unclonable:
+            return {s: f"`git clone {url}` fails without credentials (Repository not found)" for s in shas}
+        return {s: None if s in have.get(url, set()) else f"a plain clone of {url} does not contain commit {s}" for s in shas}
+    clone_has.calls = calls
+    return clone_has
 
 
-def test_published_sources_at_public_addresses_pass():
-    gj = fake_github()
-    assert G.public_source_problems(release(), REPO, TAG, COMMIT, GOOD, gj) == []
-    assert f"https://api.github.com/repos/redevops-io/runtime-contracts/commits/{PIN}" in gj.seen
+GOOD = {"railsapps_9.9.9_amd64.snap": [offer((f"https://github.com/{REPO}", COMMIT), ("https://github.com/redevops-io/runtime-contracts.git", PIN))],
+        "railsapps_9.9.9_arm64.snap": [offer((f"https://github.com/{REPO}", COMMIT), ("https://github.com/redevops-io/runtime-contracts.git", PIN))]}
+
+
+def test_published_sources_at_public_addresses_pass_with_one_clone_per_address():
+    gj, ch = fake_github(), fake_clone()
+    assert G.public_source_problems(release(), REPO, TAG, COMMIT, GOOD, gj, ch) == []
+    assert gj.seen == [f"https://api.github.com/repos/{REPO}"]
+    assert sorted(ch.calls) == [(f"https://github.com/{REPO}", (COMMIT,)), ("https://github.com/redevops-io/runtime-contracts.git", (PIN,))]
 
 
 @pytest.mark.parametrize("label,kw,text", [
@@ -278,19 +300,25 @@ def test_published_sources_at_public_addresses_pass():
     ("another repository's release", {"release": release(html_url=f"https://github.com/someone/else/releases/tag/{TAG}")}, "is not redevops-io/agentic-os's release"),
     ("another tag", {"release": release(tag_name="v0")}, "is not redevops-io/agentic-os's release"),
     ("private repository", {"gj": fake_github(private={REPO})}, "redevops-io/agentic-os is not a public GitHub repository"),
-    ("first-party pin private", {"gj": fake_github(absent={"redevops-io/runtime-contracts"})}, "runtime-contracts could not be read as a public"),
-    ("first-party commit not published", {"gj": fake_github(commits={REPO: {COMMIT}})}, f"commit {PIN[:12]} could not be read"),
-    ("build commit not published", {"gj": fake_github(commits={"redevops-io/runtime-contracts": {PIN}})}, f"commit {COMMIT[:12]} could not be read"),
-    ("offer gives another commit", {"offers": {"a.snap": [offer().replace(COMMIT, PIN)]}, "gj": fake_github(commits={REPO: {PIN}})},
+    ("API unreachable", {"gj": lambda url: (_ for _ in ()).throw(OSError("network down"))}, "could not be read as a public GitHub repository"),
+    ("first-party repository not clonable", {"ch": fake_clone(unclonable={"https://github.com/redevops-io/runtime-contracts.git"})},
+     "runtime-contracts.git` fails without credentials"),
+    ("first-party commit only in a fork or deleted branch", {"ch": fake_clone(have={f"https://github.com/{REPO}": {COMMIT}})},
+     f"does not contain commit {PIN}"),
+    ("build commit not reachable", {"ch": fake_clone(have={"https://github.com/redevops-io/runtime-contracts.git": {PIN}})},
+     f"does not contain commit {COMMIT}"),
+    ("offer gives another commit", {"offers": {"a.snap": [offer().replace(COMMIT, PIN)]}, "ch": fake_clone(have={f"https://github.com/{REPO}": {PIN}})},
      "does not give `git clone https://github.com/redevops-io/agentic-os && git checkout"),
-    ("not a GitHub address", {"offers": {"a.snap": [offer(("https://git.example.org/x.git", PIN))]}}, "not a GitHub repository address"),
+    ("not an https address", {"offers": {"a.snap": [offer(("git@github.com:redevops-io/x.git", PIN))]}}, "not a plain https address"),
     ("unpinned address", {"offers": {"a.snap": [offer(("https://github.com/redevops-io/runtime-contracts.git", "?"))]}}, "not a full commit id"),
+    ("a clone spelled otherwise", {"offers": {"a.snap": [offer() + "`git clone --depth 1 https://github.com/redevops-io/x && git checkout " + PIN + "`\n"]}},
+     "2 `git clone` instructions and only 1 read as"),
     ("snap could not be opened", {"offers": {"a.snap": None}}, "could not be opened"),
     ("snap has no offer", {"offers": {"a.snap": []}}, "no SOURCE-OFFER.md"),
-    ("API unreachable", {"gj": lambda url: (_ for _ in ()).throw(OSError("network down"))}, "could not be read as a public GitHub repository"),
 ])
 def test_a_source_that_is_not_published_at_a_public_address_refuses_the_upload(label, kw, text):
-    probs = G.public_source_problems(kw.get("release", release()), REPO, TAG, COMMIT, kw.get("offers", GOOD), kw.get("gj", fake_github()))
+    probs = G.public_source_problems(kw.get("release", release()), REPO, TAG, COMMIT, kw.get("offers", GOOD), kw.get("gj", fake_github()),
+                                     kw.get("ch", fake_clone()))
     assert any(text in p for p in probs), (label, probs)
 
 
@@ -301,7 +329,34 @@ def test_a_source_that_is_not_published_at_a_public_address_refuses_the_upload(l
     (REPO, TAG, "abc", "is not a full commit id"),
 ])
 def test_the_public_check_refuses_unusable_arguments(repo, tag, commit, text):
-    assert any(text in p for p in G.public_source_problems(release(), repo, tag, commit, GOOD, fake_github()))
+    assert any(text in p for p in G.public_source_problems(release(), repo, tag, commit, GOOD, fake_github(), fake_clone()))
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="git not installed")
+def test_the_anonymous_clone_answers_for_the_commits_its_branches_and_tags_reach(tmp_path, monkeypatch):
+    """The real clone_has against local repositories (file:// is refused by protocol.allow, so it is reached through a patched base): a commit on a
+    branch is held, one left only on a deleted branch is not, and a repository that cannot be cloned fails every commit."""
+    src = tmp_path / "src"
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@example.invalid", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    git = lambda *a: subprocess.run(["git", "-C", str(src), *a], env=env, check=True, capture_output=True, text=True).stdout.strip()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(src)], env=env, check=True)
+    git("commit", "-q", "--allow-empty", "-m", "one")
+    on_main = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "gone")
+    git("commit", "-q", "--allow-empty", "-m", "two")
+    gone = git("rev-parse", "HEAD")
+    git("checkout", "-q", "main")
+    git("branch", "-q", "-D", "gone")
+    real_run = subprocess.run
+
+    def run(cmd, *a, **k):     # let this test's local file:// source through the https-only protocol rule
+        cmd = [c.replace("protocol.allow=never", "protocol.allow=always") for c in cmd]
+        return real_run(cmd, *a, **k)
+    monkeypatch.setattr(G.subprocess, "run", run)
+    got = G._anonymous_clone_has(src.as_uri(), [on_main, gone])
+    assert got[on_main] is None and "does not contain commit" in got[gone]
+    assert all("fails without credentials" in p for p in G._anonymous_clone_has((tmp_path / "absent").as_uri(), [on_main]).values())
 
 
 def test_offer_texts_reads_every_licenses_folders_source_offer(tmp_path):

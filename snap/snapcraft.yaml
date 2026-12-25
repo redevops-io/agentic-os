@@ -71,7 +71,7 @@ description: |
   Windows x64 at https://github.com/redevops-io/agentic-os/releases.
 
   Licence: source-available (family licence: AGPL-3.0-or-later with the Commons Clause). Not open source.
-grade: stable                       # owner decision 2026-12-06 ("Switch to stable"); CI uploads to candidate only, stable promotion is the owner's `snapcraft release`
+grade: stable                       # owner decision 2026-12-06 ("Switch to stable"); CI uploads to candidate only, promotion to stable is the owner's own
 confinement: strict
 platforms:
   amd64:

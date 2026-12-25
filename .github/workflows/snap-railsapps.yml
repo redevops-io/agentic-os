@@ -13,9 +13,10 @@
 # channel input: no run of this workflow can choose edge, beta or stable, and none can skip a gate by choosing a channel.
 # snap/snapcraft.yaml has `grade: stable` (owner decision 2026-12-06), which the Store requires on candidate. Promoting a candidate
 # revision to stable is the owner's own `snapcraft release railsapps <revision> stable` per architecture, after the real-build audit
-# of that revision, never this workflow; `snapcraft release` only moves a revision that this workflow's gates already passed.
+# of that revision, never this workflow.
 # This publish job is the ONLY way a railsapps revision reaches the Store: an upload by hand, from any other workflow or script,
-# or to any other channel is not allowed (docs/release/SNAP_STORE.md, "Source availability before every upload";
+# or to any other channel is not allowed, and so is `snapcraft release` of a revision no gated run uploaded (revisions 1-12 predate the
+# gate) (docs/release/SNAP_STORE.md, "Source availability before every upload";
 # tests/test_snap_upload_paths_gated.py fails if another upload path appears in this repository).
 #
 # Credentials: SNAPCRAFT_STORE_CREDENTIALS (an exported `snapcraft export-login` token) must exist as a GitHub
@@ -29,7 +30,8 @@
 #   3. release-publish with groups=snap: the inventories, the source index and every source file go to the GitHub Release <release_tag>.
 #   4. snap-railsapps with from_run=<the run of step 1> and release_tag=<release_tag>: the source gate refuses the upload unless that release carries
 #      each snap's inventory and every source file (source_gate.py snap-sources-published), and unless every first-party source address the snaps'
-#      own SOURCE-OFFER.md gives is a public commit; then exactly the bytes it passed are uploaded to candidate.
+#      own SOURCE-OFFER.md gives works without credentials (an anonymous clone holds that commit); then exactly the bytes it passed are uploaded
+#      to candidate.
 # A run that builds and publishes at once fails its source gate until step 3 has happened for exactly those bytes; use the order above.
 name: snap-railsapps
 on:
@@ -272,8 +274,8 @@ jobs:
       # The release-publish run of group snap put them on the GitHub Release first; this refuses the upload unless that release carries, as assets with
       # these sha256, the inventory of each snap below, the source index and every source file it lists, and each snap's own Licenses folder passes
       # (SOURCE-OFFER.md naming the commit it was built from, THIRD_PARTY_NOTICES.txt, nothing in NOTICES_MISSING.json). It also refuses unless that release is
-      # published (not a draft) on this public repository and every first-party `git clone <url> && git checkout <commit>` the snaps' offers give is a commit
-      # of a public GitHub repository (the build commit among them). Only on success it writes source-gated.sha256, the one list the upload step uploads.
+      # published (not a draft) on this public repository and every first-party `git clone <url> && git checkout <commit>` the snaps' offers give works as
+      # written without credentials (an anonymous clone of every branch and tag holds the commit; the build commit among them). Only on success it writes source-gated.sha256, the one list the upload step uploads.
       # scripts/release/source_gate.py
       - name: Source gate - the snaps' inventories and exact sources are on the GitHub Release, and their notices are complete
         if: env.publish_skipped != '1'

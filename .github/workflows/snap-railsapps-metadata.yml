@@ -11,7 +11,8 @@
 # its meta/snap.yaml summary/description in place from this branch's snap/snapcraft.yaml, and feeds that patched copy
 # to `snapcraft upload-metadata`. The patched file is never installed or uploaded as a revision - only read back out
 # for its yaml text - so this is not an upload path for a snap and the source gate of snap-railsapps.yml does not
-# apply; it must never call `snapcraft upload`/`push`/`release` (tests/test_snap_upload_paths_gated.py).
+# apply; it must never call `snapcraft upload`/`push`/`release` (tests/test_snap_upload_paths_gated.py). It needs a revision on
+# candidate to read: with the candidate channel empty or closed, the download step fails and nothing is pushed.
 #
 # Credentials: SNAPCRAFT_STORE_CREDENTIALS, same secret and same owner-authenticated-export origin as
 # snap-railsapps.yml. Skipped entirely if it is not set.

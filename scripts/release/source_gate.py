@@ -14,8 +14,8 @@ Every AppImage and snap group (they bundle Ubuntu packages) also carries, as fil
   * every file of that index (role source), with the index's asset name, sha256 and size: the exact corresponding source next to the installers.
 Before a Snap Store upload, to ANY channel (snap-sources-published; there is no upload path without it, tests/test_snap_upload_paths_gated.py):
   * all of the above for the exact bytes about to be uploaded, read from the published (not draft) release of the public repository, and every
-    first-party address each snap's SOURCE-OFFER.md gives (`git clone <url> && git checkout <commit>`) is a commit of a public GitHub repository,
-    the snap's own build commit among them. A missing or unreachable source refuses the upload: nothing is distributed first and backfilled later.
+    first-party address each snap's SOURCE-OFFER.md gives (`git clone <url> && git checkout <commit>`) works as written without credentials (an
+    anonymous clone holds that commit), the snap's own build commit among them. A missing or unreachable source refuses the upload: nothing is distributed first and backfilled later.
 
 Files of role source are upstream's own bytes (verified_sha256s: Launchpad's published sha256 for that exact source version, or the pinned runtime
 sources). They hold upstream maintainers' addresses and test keys that are not ours, so the privacy scan does not read them; everything we generate
@@ -352,23 +352,52 @@ _TAG = re.compile(r"[A-Za-z0-9._-]+")
 _SHA = re.compile(r"[0-9a-f]{40}")
 #: what a source offer gives as the address of first-party corresponding source: `git clone <url> && git checkout <commit>`
 _CLONE = re.compile(r"git clone (\S+?) && git checkout ([^`\s;]+)")
-_GITHUB_REPO_URL = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?")
+_HTTPS_URL = re.compile(r"https://[A-Za-z0-9.-]+(?::[0-9]+)?/[A-Za-z0-9_./~-]+")
 
 
 def _github_json(url: str):
-    """GET a GitHub REST API document (api.github.com only, https). GH_TOKEN, when set, only raises the rate limit: the workflow's token cannot read
-    another repository that is private, and a public one answers either way, so a private repository fails here as it would for the public."""
-    import urllib.parse
+    """GET a GitHub REST API document (api.github.com only, https; a redirect anywhere else is refused before it is followed, so the token never
+    leaves the host). GH_TOKEN, when set, only raises the rate limit."""
     import urllib.request
     if not url.startswith(GITHUB_API + "/"):
         raise ValueError(f"not a GitHub API address: {url}")
+
+    class _StayOnHost(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+            if not newurl.startswith(GITHUB_API + "/"):
+                raise ValueError(f"{url} redirected off api.github.com to {newurl}")
+            return super().redirect_request(req, fp, code, msg, hdrs, newurl)
+
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "source-gate", "X-GitHub-Api-Version": "2022-11-28"}
     if os.environ.get("GH_TOKEN"):
         headers["Authorization"] = f"Bearer {os.environ['GH_TOKEN']}"
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60) as r:
-        if urllib.parse.urlparse(r.geturl()).hostname != "api.github.com":
-            raise ValueError(f"{url} redirected off api.github.com")
+    with urllib.request.build_opener(_StayOnHost).open(urllib.request.Request(url, headers=headers), timeout=60) as r:
         return json.loads(r.read().decode("utf-8"))
+
+
+def _anonymous_clone_has(url: str, shas: list[str]) -> dict[str, str | None]:
+    """What the offer tells the public to do, done without credentials: a plain clone of `url` (every branch and tag, commits only) and, for each
+    sha, whether that clone holds it as a commit. {sha: None if it does, else the problem}. A private or missing repository, a commit that is only
+    in a fork, or one on a deleted branch fails here as it would for the reader of the offer."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GH_", "GITHUB_TOKEN"))}
+    env.update({"GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/bin/false", "SSH_ASKPASS": "/bin/false", "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": os.devnull})
+    base = ["git", "-c", "credential.helper=", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always"]
+    with tempfile.TemporaryDirectory(prefix="source-gate-clone-") as td:
+        try:
+            r = subprocess.run(base + ["clone", "--quiet", "--bare", "--filter=tree:0", "--", url, f"{td}/r"], env=env, capture_output=True,
+                               text=True, timeout=1800)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return {s: f"`git clone {url}` could not be run ({type(e).__name__}: {e})" for s in shas}
+        if r.returncode:
+            return {s: f"`git clone {url}` fails without credentials ({(r.stderr or '').strip()[-200:]})" for s in shas}
+        # the commits its branches and tags reach, listed from the clone itself: asking for one object (cat-file) would make the partial clone
+        # fetch it lazily from the server by its id, which GitHub answers for a commit of any fork, so that would prove nothing
+        q = subprocess.run(base + ["-C", f"{td}/r", "rev-list", "--all"], env=env, capture_output=True, text=True)
+        if q.returncode:
+            return {s: f"the clone of {url} could not be listed ({(q.stderr or '').strip()[-200:]})" for s in shas}
+        reached = set(q.stdout.split())
+        return {s: None if s in reached else f"a plain clone of {url} does not contain commit {s} (no branch or tag reaches it)" for s in shas}
 
 
 def offer_texts(installer: Path) -> list[str] | None:
@@ -381,14 +410,17 @@ def offer_texts(installer: Path) -> list[str] | None:
                 for dp, _dn, fn in sorted(os.walk(root)) if LICENSES_MARKER in fn and "SOURCE-OFFER.md" in fn]
 
 
-def public_source_problems(release: dict, repository: str, tag: str, commit: str, offers: dict, get_json=None) -> list[str]:
+def public_source_problems(release: dict, repository: str, tag: str, commit: str, offers: dict, get_json=None, clone_has=None) -> list[str]:
     """The sources are where the snap says they are, and that place is public (owner ruling 2026-12-25, extended to every public channel):
-      * the GitHub Release is the published (not draft) release `tag` of `repository`, and `repository` is public: its assets are the source
-        files snap_sources_published matched;
-      * every first-party address each snap's SOURCE-OFFER.md gives (`git clone <url> && git checkout <commit>`) is a commit of a public GitHub
-        repository, and the offer gives `repository` at `commit` (the commit the snaps were built from) among them.
-    offers: {snap name: [SOURCE-OFFER.md texts] or None (could not be opened)}. get_json(url) reads the GitHub REST API (tests inject it)."""
+      * the GitHub Release is the published (not draft) release `tag` of `repository`, and `repository` is public (GitHub API): its assets are the
+        source files snap_sources_published matched;
+      * every first-party address each snap's SOURCE-OFFER.md gives (`git clone <url> && git checkout <commit>`) works as written for anyone: an
+        anonymous clone of <url> holds <commit> (clone_has), and the offer gives `repository` at `commit` (the commit the snaps were built from)
+        among them. A `git clone` the gate cannot read as exactly that form refuses too, so a row cannot slip past by its spelling.
+    offers: {snap name: [SOURCE-OFFER.md texts] or None (could not be opened)}. get_json(url) reads the GitHub REST API and clone_has(url, shas)
+    does the clone (tests inject both)."""
     get_json = get_json or _github_json
+    clone_has = clone_has or _anonymous_clone_has
     out: list[str] = []
     if not _REPO.fullmatch(repository or ""):
         return [f"repository {repository!r} is not owner/name"]
@@ -400,21 +432,15 @@ def public_source_problems(release: dict, repository: str, tag: str, commit: str
         out.append(f"release {tag} is a draft (or the API does not say it is not): a draft is not public, so its files are not published sources")
     if release.get("tag_name") != tag or release.get("html_url") != f"https://github.com/{repository}/releases/tag/{tag}":
         out.append(f"the release read is not {repository}'s release {tag} (tag_name {release.get('tag_name')!r}, html_url {release.get('html_url')!r})")
-    public: dict = {}
-
-    def is_public(repo: str) -> str | None:
-        if repo not in public:
-            try:
-                doc = get_json(f"{GITHUB_API}/repos/{repo}")
-                public[repo] = None if isinstance(doc, dict) and doc.get("private") is False and doc.get("full_name", "").lower() == repo.lower() \
-                    else f"{repo} is not a public GitHub repository"
-            except Exception as e:            # 404 (private or absent), network, JSON: fail closed
-                public[repo] = f"{repo} could not be read as a public GitHub repository ({type(e).__name__}: {e})"
-        return public[repo]
-
-    if (p := is_public(repository)) is not None:
-        out.append(p)
-    checked: dict = {}
+    try:
+        doc = get_json(f"{GITHUB_API}/repos/{repository}")
+        if not (isinstance(doc, dict) and doc.get("private") is False and str(doc.get("full_name", "")).lower() == repository.lower()):
+            out.append(f"{repository} is not a public GitHub repository, so its release files are not published sources")
+    except Exception as e:                    # 404, network, JSON: fail closed
+        out.append(f"{repository} could not be read as a public GitHub repository ({type(e).__name__}: {e})")
+    own = {f"https://github.com/{repository}".lower(), f"https://github.com/{repository}.git".lower()}
+    wanted: dict[str, set] = {}
+    named_by: dict[str, list] = {}
     for snap, texts in sorted(offers.items()):
         if texts is None:
             out.append(f"{snap}: could not be opened, so the source addresses it gives cannot be checked (the gate fails closed)")
@@ -423,45 +449,42 @@ def public_source_problems(release: dict, repository: str, tag: str, commit: str
             out.append(f"{snap}: no SOURCE-OFFER.md, so it gives no source address")
             continue
         for text in texts:
-            pairs = set(_CLONE.findall(text))
-            named = set()
-            for url, sha in sorted(pairs):
+            pairs = _CLONE.findall(text)
+            if len(pairs) != text.count("git clone"):
+                out.append(f"{snap}: the source offer has {text.count('git clone')} `git clone` instructions and only {len(pairs)} read as "
+                           "`git clone <url> && git checkout <commit>`: every first-party address is checked, so none may be spelled otherwise")
+            has_own = False
+            for url, sha in sorted(set(pairs)):
                 if not _SHA.fullmatch(sha):
                     out.append(f"{snap}: the source offer gives {url} at {sha!r}, not a full commit id: that is not an exact version")
                     continue
-                m = _GITHUB_REPO_URL.fullmatch(url)
-                if m is None:
-                    out.append(f"{snap}: the source offer gives {url} at {sha[:12]}, not a GitHub repository address this gate can check is public")
+                if not _HTTPS_URL.fullmatch(url):
+                    out.append(f"{snap}: the source offer gives {url!r} at {sha[:12]}, not a plain https address anyone can clone")
                     continue
-                repo = f"{m.group(1)}/{m.group(2)}"
-                named.add((repo.lower(), sha))
-                if (repo, sha) not in checked:
-                    prob = is_public(repo)
-                    if prob is None:
-                        try:
-                            doc = get_json(f"{GITHUB_API}/repos/{repo}/commits/{sha}")
-                            prob = None if isinstance(doc, dict) and doc.get("sha") == sha else f"{repo} has no commit {sha}"
-                        except Exception as e:
-                            prob = f"{repo} commit {sha[:12]} could not be read ({type(e).__name__}: {e})"
-                    checked[(repo, sha)] = prob
-                if checked[(repo, sha)] is not None:
-                    out.append(f"{snap}: the source offer gives {url} at {sha[:12]}, but {checked[(repo, sha)]}")
-            if (repository.lower(), commit) not in named:
+                wanted.setdefault(url, set()).add(sha)
+                named_by.setdefault(f"{url} {sha}", []).append(snap)
+                has_own |= url.lower().rstrip("/") in own and sha == commit
+            if not has_own:
                 out.append(f"{snap}: the source offer does not give `git clone https://github.com/{repository} && git checkout {commit}`, the commit the "
                            "snap was built from")
+    for url, shas in sorted(wanted.items()):
+        for sha, prob in sorted(clone_has(url, sorted(shas)).items()):
+            if prob is not None:
+                for snap in sorted(set(named_by[f"{url} {sha}"])):
+                    out.append(f"{snap}: the source offer gives {url} at {sha[:12]}, but {prob}")
     return out
 
 
 def snap_sources_published(release: dict, snaps: list, assets_dir: Path, commit: str | None, tools: dict | None = None, *, repository: str, tag: str,
-                           get_json=None) -> list[str]:
+                           get_json=None, clone_has=None) -> list[str]:
     """The GitHub Release (gh api .../releases/tags/T) already carries, as assets whose API digest is their sha256, the inventory of each snap about
     to be uploaded, the snap source index and every file it lists; each inventory passes; each snap's Licenses folder passes licences_problems; and
     public_source_problems: that release is the published release `tag` of the public `repository`, and every first-party source address the snaps'
-    offers give is a public commit. assets_dir holds the inventories and the index downloaded from that release."""
+    offers give works without credentials. assets_dir holds the inventories and the index downloaded from that release."""
     tools = tools or INV.load_tools()
     if not isinstance(release, dict) or not release.get("assets"):
         return ["the GitHub Release has no assets: the snap's sources are published there first (release-publish, group snap)"]
-    pub = public_source_problems(release, repository, tag, commit or "", {s.name: offer_texts(s) for s in snaps}, get_json)
+    pub = public_source_problems(release, repository, tag, commit or "", {s.name: offer_texts(s) for s in snaps}, get_json, clone_has)
     digests = {}
     for a in release["assets"]:
         d = str(a.get("digest") or "")
