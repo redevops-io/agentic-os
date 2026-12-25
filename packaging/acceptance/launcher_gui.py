@@ -179,7 +179,12 @@ def t_handoff():
         time.sleep(0.5)
     target = open(opened).read().strip().splitlines()[-1]
     assert target, "nothing was handed to the browser"
-    assert "#lc=" not in target or target.startswith(("file:", "/")), "the one-time code was put on a command line: " + target[:80]
+    if sys.platform.startswith("linux"):                 # SNAP-B1: the loopback URL itself (a confined browser cannot read a local file)
+        # docs/LOCAL_API_SECURITY.md 4.3: the URL carries only a sign-in transaction id (not a credential), never a launch code
+        assert re.fullmatch(r"http://127\.0\.0\.1:\d+(/[A-Za-z0-9._~/-]*)?/#tx=[A-Za-z0-9_-]{16,64}", target), "not a launch URL: " + target[:30]
+        WebDriverWait(driver, 30).until(lambda d: "opened in your browser" in text("out"))   # the stub opener exited 0
+    else:
+        assert target.startswith(("file:", "/")) and "#" not in target, "the opener got more than the redirect file's path: " + target[:80]
     return "handed to the browser: " + re.sub(r"[A-Za-z0-9_-]{20,}", "…", target)[:120]
 
 

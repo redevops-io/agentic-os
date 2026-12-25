@@ -101,7 +101,9 @@ parts:
     stage-packages:
       - libwebkit2gtk-4.1-0
       - libayatana-appindicator3-1
-      - xdg-utils
+      # No xdg-utils (SNAP-B1): a staged xdg-open came first on PATH and replaced the base's snap-aware one
+      # (core24 /usr/bin/xdg-open = `exec snapctl user-open "$@"`); without a desktop portal it ran `gio open`, which aborted.
+      # The launcher opens the browser with /usr/bin/snapctl user-open <loopback URL> (deploy/launcher/src-tauri/src/opener.rs).
       # Pinned exact versions (verified present in the core24/noble archive, 2026-11-20 - see
       # docs/release/SNAP_STORE.md's O-SNAP-2 update for how these were chosen and confirmed). docker.io also pulls
       # in dockerd, which this snap never runs (it only ever talks to the HOST's daemon via the docker interface's

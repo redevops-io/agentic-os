@@ -14,6 +14,8 @@ const APP_COMMANDS: &[&str] = &[
     "start_native",
     "stop_native",
     "open_ui",
+    "signin_requests",
+    "signin_decide",
     "legacy_service_warning",
     "device_report",
     "agents_list",

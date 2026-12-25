@@ -222,15 +222,21 @@ async fn stop_native(server: State<'_, Server>) -> Result<String, String> {
     })
 }
 
-/// Open the control plane in the user's browser with a FRESH single-use launch code. The launcher
-/// window stays the control panel; the sidecar origin is never loaded into this webview. Every click
-/// re-proves the sidecar (handshake) and mints a new code (they live 60 s and work once). The code is
-/// never put on a command line: the OS opener is given only the path of a private (0600, in a 0700
-/// per-user directory) redirect page that carries the URL with the code in its fragment, and that file
-/// is deleted after the code's lifetime and on exit (security review SR-01). The Mac App Store flavour
-/// writes no file and spawns no process: LaunchServices gets the URL (docs/LOCAL_API_SECURITY.md 4.3.1).
+/// Open the control plane in the user's browser and sign that browser in (docs/LOCAL_API_SECURITY.md 4.3). The launcher window
+/// stays the control panel; the sidecar origin is never loaded into this webview. Every click re-proves the sidecar (handshake)
+/// and opens a new sign-in TRANSACTION: the URL carries only its id (`#tx=`), which is not a secret and may end up in an opener's
+/// command line, a system log or the browser's history. The page signs in by committing to a verifier it keeps in memory; the
+/// request is approved without a question only when its connection belongs to this OS account (agentic_os/local_peer.py), and
+/// otherwise waits for the person in this window (`signin_requests` / `signin_decide`). How the URL reaches the browser: Linux
+/// hands the opener the URL itself (SNAP-B1: a confined default browser cannot read a local file); macOS and Windows give it
+/// the path of a private redirect page (4.3.1); the Mac App Store flavour hands it to LaunchServices.
+///
+/// The answer (JSON) says what the OS opener reported, never more: `{"opened":"confirmed"}` when it reported success;
+/// otherwise `"started"` (it gave no answer) or `"failed"` with a `detail` (the transaction is then revoked at once), and a
+/// `link`: the plain address of the app's page (no secret, no transaction), where a browser asks to be signed in and this window
+/// shows the request. With `link_only`, nothing is opened and no transaction is made: `{"opened":"link","link":...}`.
 #[tauri::command]
-async fn open_ui(app: tauri::AppHandle, server: State<'_, Server>) -> Result<(), String> {
+async fn open_ui(app: tauri::AppHandle, server: State<'_, Server>, link_only: Option<bool>) -> Result<String, String> {
     let (port, base_path, secret) = {
         let mut guard = server.lock();
         let alive = guard.as_mut().map(|r| r.child.is_running()).unwrap_or(false);
@@ -239,8 +245,16 @@ async fn open_ui(app: tauri::AppHandle, server: State<'_, Server>) -> Result<(),
             None => return Err("The control plane is not running. Press \"Start & open\" first.".to_string()),
         }
     };
-    let code = match capability::fresh_launch_code(port, &secret) {
-        Ok(c) => c,
+    let page = capability::plain_url(port, &base_path) + "/";
+    if link_only == Some(true) {
+        return Ok(serde_json::json!({ "opened": "link", "detail": "", "link": page }).to_string());
+    }
+    let sec = secret.clone();
+    let signin = match tauri::async_runtime::spawn_blocking(move || capability::open_signin(port, &sec))
+        .await
+        .map_err(|e| format!("could not reach the control plane: {e}"))?
+    {
+        Ok(t) => t,
         Err(e @ capability::OpenError::Untrusted(_)) => {
             // The handshake proof failed: something that does not hold this launch's secret answers on
             // the port. Final for that process: stop it and do not open.
@@ -253,27 +267,106 @@ async fn open_ui(app: tauri::AppHandle, server: State<'_, Server>) -> Result<(),
         Err(capability::OpenError::Busy) => {
             return Err("The local service is busy. Nothing was opened; try again in a moment.".to_string())
         }
-        Err(e) => return Err(format!("Could not get a launch code: {e}. Try again, or Stop and Start.")),
+        Err(e) => return Err(format!("Could not prepare the sign-in: {e}. Try again, or Stop and Start.")),
     };
+    let url = capability::launch_url(port, &base_path, &signin);
     // Mac App Store flavour: the browser cannot read a file in the app's container; LaunchServices gets the URL.
     #[cfg(feature = "mas")]
-    return open_with_launch_services(&app, capability::launch_url(port, &base_path, &code), true);
+    let opened = match open_with_launch_services(&app, url, true) {
+        Ok(()) => opener::Opened::Confirmed,
+        Err(e) => opener::Opened::Failed(e),
+    };
     #[cfg(not(feature = "mas"))]
-    {
-        let dir = app
-            .path()
-            .app_cache_dir()
-            .map_err(|e| format!("no per-user cache directory: {e}"))?
-            .join("launch");
-        let file = opener::write_redirect(&dir, &capability::launch_url(port, &base_path, &code))
-            .map_err(|e| format!("could not prepare the private launch page: {}", e.kind()))?;
-        opener::remove_after(file.clone(), opener::FILE_LIFETIME);
-        if let Err(e) = open_in_browser(&file) {
-            opener::remove(&file);
-            return Err(e);
-        }
-        Ok(())
+    let opened = tauri::async_runtime::spawn_blocking(move || open_address(&app, &url, true))
+        .await
+        .map_err(|e| format!("could not open the browser: {e}"))??;
+    // A failed hand-off: no browser will come for this transaction, so nobody else may use it either (a copy of its id may be
+    // in a system log); the sidecar also denies every request that already named it. A Started one is on its way to a browser
+    // and is left alone. When the revoke itself does not get through, the window says so.
+    let mut revoke_failed = false;
+    if matches!(opened, opener::Opened::Failed(_)) {
+        let r = tauri::async_runtime::spawn_blocking(move || capability::revoke_signin(port, &secret, &signin)).await;
+        revoke_failed = !matches!(r, Ok(Ok(_)));
     }
+    Ok(open_answer(&opened, &page, revoke_failed))
+}
+
+/// The JSON answer of `open_ui` (see there).
+fn open_answer(opened: &opener::Opened, link: &str, revoke_failed: bool) -> String {
+    let (state, detail) = match opened {
+        opener::Opened::Confirmed => ("confirmed", ""),
+        opener::Opened::Started => ("started", ""),
+        opener::Opened::Failed(why) => ("failed", why.as_str()),
+    };
+    let link = if matches!(opened, opener::Opened::Confirmed) { "" } else { link };
+    serde_json::json!({ "opened": state, "detail": detail, "link": link, "revoke_failed": revoke_failed }).to_string()
+}
+
+/// The port and secret of the control plane this launcher started, when it still runs.
+fn live_params(server: &State<'_, Server>) -> Option<(u16, String, capability::Secret)> {
+    let mut guard = server.lock();
+    let alive = guard.as_mut().map(|r| r.child.is_running()).unwrap_or(false);
+    guard.as_ref().filter(|_| alive).map(|r| r.open_params())
+}
+
+/// How many sign-in requests wait for the person (docs/LOCAL_API_SECURITY.md 4.3): browser pages that could not be signed in
+/// by themselves (the connection could not be matched to this OS account, the transaction was used, revoked or expired, or two
+/// pages claimed the same one). JSON `{"running":bool,"waiting":n,"contested":bool}`. No codes: the person types the code
+/// their own page shows (`signin_decide`).
+#[tauri::command]
+async fn signin_requests(server: State<'_, Server>) -> Result<String, String> {
+    let Some((port, _base, secret)) = live_params(&server) else {
+        return Ok(serde_json::json!({ "running": false, "waiting": 0, "contested": false }).to_string());
+    };
+    match tauri::async_runtime::spawn_blocking(move || capability::signin_requests(port, &secret)).await {
+        Ok(Ok(v)) => Ok(serde_json::json!({ "running": true, "waiting": v["waiting"], "contested": v["contested"] }).to_string()),
+        Ok(Err(e)) => Err(format!("Could not read the sign-in requests: {e}")),
+        Err(e) => Err(format!("Could not read the sign-in requests: {e}")),
+    }
+}
+
+/// The person's decision: sign in (`approve: true`) the waiting page that shows `code` (as typed), or deny every waiting
+/// request (`code: "*"`, `approve: false`). JSON `{"decided": n}`; 0 means no waiting page shows that code.
+#[tauri::command]
+async fn signin_decide(server: State<'_, Server>, code: String, approve: bool) -> Result<String, String> {
+    let Some((port, _base, secret)) = live_params(&server) else {
+        return Err("The control plane is not running.".to_string());
+    };
+    if !(code == "*" && !approve) && capability::normalise_code(&code).is_none() {
+        return Err("That is not a sign-in code: a code has six letters and digits, like ABC-DEF.".to_string());
+    }
+    match tauri::async_runtime::spawn_blocking(move || capability::decide_signin(port, &secret, &code, approve)).await {
+        Ok(Ok(n)) => Ok(serde_json::json!({ "decided": n }).to_string()),
+        Ok(Err(e)) => Err(format!("Could not record the decision: {e}")),
+        Err(e) => Err(format!("Could not record the decision: {e}")),
+    }
+}
+
+/// Default flavour: hand `url` (a launch URL when `launch`, else a linked app's address) to the user's browser and report
+/// what the OS opener said. Linux: the URL itself (`opener::url_opener_command`). macOS and Windows: the path of a private
+/// redirect page (`opener::write_redirect` / `write_link_redirect`), deleted after its lifetime, and at once when the
+/// opener failed. Blocks for at most `opener::OPENER_WAIT`: call it off the async runtime.
+#[cfg(not(feature = "mas"))]
+fn open_address(app: &tauri::AppHandle, url: &str, launch: bool) -> Result<opener::Opened, String> {
+    if opener::OPENS_URL_DIRECTLY {
+        let (prog, args) = opener::url_opener_command(url, launch, opener::in_snap()).map_err(str::to_string)?;
+        let mut cmd = Command::new(prog);
+        cmd.args(args);
+        return Ok(opener::run_opener(cmd, opener::OPENER_WAIT));
+    }
+    let dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("no per-user cache directory: {e}"))?
+        .join("launch");
+    let file = if launch { opener::write_redirect(&dir, url) } else { opener::write_link_redirect(&dir, url) }
+        .map_err(|e| format!("could not prepare the private page: {}", e.kind()))?;
+    opener::remove_after(file.clone(), opener::FILE_LIFETIME);
+    let opened = open_in_browser(&file);
+    if matches!(opened, opener::Opened::Failed(_)) {
+        opener::remove(&file);
+    }
+    Ok(opened)
 }
 
 /// Mac App Store flavour: hand `url` to LaunchServices on the main thread (AppKit) and wait for its answer. `launch`
@@ -351,21 +444,25 @@ async fn legacy_service_warning() -> Option<String> {
 }
 
 #[cfg(not(feature = "mas"))]
-/// Hand the redirect page's PATH to the OS opener. The argv holds a file path only: no URL, no code, no
-/// secret (see opener.rs). Windows only: if the user's default browser is a known Chromium build, spawn
-/// it directly with `--no-first-run` instead of going through `cmd /C start`, so a brand-new Windows
-/// profile's first-ever Edge launch doesn't let its First Run Experience take over instead of the
-/// handed-off page (see opener::windows_chromium). Any failure to spawn that way falls back to the
-/// normal cross-platform opener unchanged.
-fn open_in_browser(file: &std::path::Path) -> Result<(), String> {
+/// macOS and Windows: hand the redirect page's PATH to the OS opener and report its answer (`opener::wait_opener`). The argv
+/// holds a file path only: no URL, no code, no secret (see opener.rs). Windows only: if the user's default browser is a known
+/// Chromium build, spawn it directly with `--no-first-run` instead of going through `cmd /C start`, so a brand-new Windows
+/// profile's first-ever Edge launch doesn't let its First Run Experience take over instead of the handed-off page (see
+/// opener::windows_chromium). If it cannot be spawned that way, the normal cross-platform opener is used unchanged.
+fn open_in_browser(file: &std::path::Path) -> opener::Opened {
     #[cfg(windows)]
     {
         if let Some((exe, args)) = opener::windows_chromium::override_command(file) {
             let mut cmd = Command::new(exe);
             cmd.args(args);
             lifecycle::hide_console(&mut cmd);
-            if cmd.spawn().is_ok() {
-                return Ok(());
+            if let Ok(child) = opener::spawn_quiet(&mut cmd) {
+                // Here the "opener" is the browser itself: still running after the wait means it is up with the page (a
+                // fresh Edge stays running), so that counts as confirmed; an exit with an error is still a failure.
+                return match opener::wait_opener(child, opener::OPENER_WAIT) {
+                    opener::Opened::Started => opener::Opened::Confirmed,
+                    other => other,
+                };
             }
         }
     }
@@ -373,7 +470,7 @@ fn open_in_browser(file: &std::path::Path) -> Result<(), String> {
     let mut cmd = Command::new(prog);
     cmd.args(args);
     lifecycle::hide_console(&mut cmd);
-    cmd.spawn().map(|_| ()).map_err(|e| format!("could not open the browser: {}", e.kind()))
+    opener::run_opener(cmd, opener::OPENER_WAIT)
 }
 
 /// "Check this device" — device readiness via the FROZEN brain (posture + default LLM). No system Python.
@@ -875,33 +972,33 @@ async fn linked_urls_status(urls: Vec<String>, health: Option<Vec<String>>) -> R
 }
 
 /// Open a linked suite service's address (from the sidecar's configuration) in the user's browser, parsed again here.
+/// `"confirmed"` when the OS opener reported success, `"started"` when it gave no answer; an error when it failed (the error
+/// names the address, which carries no credential, so the person can open it by hand).
 #[tauri::command]
-async fn linked_url_open(app: tauri::AppHandle, url: String) -> Result<(), String> {
+async fn linked_url_open(app: tauri::AppHandle, url: String) -> Result<String, String> {
     let url = linked_apps::parse(&url).map_err(str::to_string)?.url();
-    open_link(&app, url)
+    open_link(app, url).await
 }
 
 /// Mac App Store flavour: LaunchServices gets the address.
 #[cfg(feature = "mas")]
-fn open_link(app: &tauri::AppHandle, url: String) -> Result<(), String> {
-    open_with_launch_services(app, url, false)
+async fn open_link(app: tauri::AppHandle, url: String) -> Result<String, String> {
+    open_with_launch_services(&app, url, false).map(|()| "confirmed".to_string())
 }
 
-/// Default flavour: as for the UI, the OS opener gets only the path of a private redirect page, never the address.
+/// Default flavour: as for the UI (`open_address`): the address itself on Linux, the path of a private redirect page on macOS
+/// and Windows.
 #[cfg(not(feature = "mas"))]
-fn open_link(app: &tauri::AppHandle, url: String) -> Result<(), String> {
-    let dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|e| format!("no per-user cache directory: {e}"))?
-        .join("launch");
-    let file = opener::write_link_redirect(&dir, &url).map_err(|e| format!("could not prepare the private page: {}", e.kind()))?;
-    opener::remove_after(file.clone(), opener::FILE_LIFETIME);
-    if let Err(e) = open_in_browser(&file) {
-        opener::remove(&file);
-        return Err(e);
+async fn open_link(app: tauri::AppHandle, url: String) -> Result<String, String> {
+    let shown = url.clone();
+    let opened = tauri::async_runtime::spawn_blocking(move || open_address(&app, &url, false))
+        .await
+        .map_err(|e| format!("could not open the browser: {e}"))??;
+    match opened {
+        opener::Opened::Confirmed => Ok("confirmed".to_string()),
+        opener::Opened::Started => Ok("started".to_string()),
+        opener::Opened::Failed(why) => Err(format!("your browser could not be opened: {why}. Open {shown} in your browser yourself.")),
     }
-    Ok(())
 }
 
 // ── Credentials, every flavour: the master key of the app's encrypted credential store (src/credentials_key.rs) ──
@@ -1164,6 +1261,8 @@ fn main() {
             start_native,
             stop_native,
             open_ui,
+            signin_requests,
+            signin_decide,
             legacy_service_warning,
             device_report,
             #[cfg(not(feature = "mas"))]

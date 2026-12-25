@@ -251,7 +251,7 @@ pub fn start_sidecar(cmd: &mut Command, ready_timeout: Duration) -> Result<Runni
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capability::{fresh_launch_code, handshake, http_request, launch_url, HttpResponse};
+    use crate::capability::{handshake, http_request, launch_url, open_signin, HttpResponse};
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::sync::Arc;
@@ -271,6 +271,28 @@ mod tests {
         c.arg(root.join("packaging/sidecar_main.py")).args(["serve", "--exit-on-stdin-eof"]);
         c.env("PYTHONPATH", &root).current_dir(&root);
         c
+    }
+
+    /// What the page's script does with `#tx=` (agentic_os/local_capability_shim.js): a fresh verifier kept in memory, a claim
+    /// with its SHA-256, then the redemption. Returns (claim answer, verifier).
+    fn page_claims(port: u16, tx: Option<&str>) -> (serde_json::Value, String) {
+        use sha2::{Digest, Sha256};
+        let mut raw = [0u8; 32];
+        getrandom::fill(&mut raw).unwrap();
+        let verifier = capability::b64url_encode(&raw);
+        let challenge = capability::b64url_encode(&Sha256::digest(verifier.as_bytes()));
+        let body = match tx {
+            Some(t) => format!("{{\"tx\":\"{t}\",\"challenge\":\"{challenge}\"}}"),
+            None => format!("{{\"challenge\":\"{challenge}\"}}"),
+        };
+        let r = http_request(port, "POST", "/api/local/claim", &[], Some(&body), Duration::from_secs(10)).unwrap();
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        (serde_json::from_slice(&r.body).unwrap(), verifier)
+    }
+
+    fn page_redeems(port: u16, claim: &serde_json::Value, verifier: &str) -> HttpResponse {
+        let body = format!("{{\"claim\":\"{}\",\"verifier\":\"{verifier}\"}}", claim["claim"].as_str().unwrap());
+        http_request(port, "POST", "/api/local/claim/redeem", &[], Some(&body), Duration::from_secs(5)).unwrap()
     }
 
     /// The session the page's script gets from the exchange: since the cookie was removed
@@ -507,10 +529,10 @@ mod tests {
     #[test]
     fn open_path_treats_a_handshake_429_as_busy_not_untrusted() {
         let srv = hs_server(key(), vec![], Hs::Status(429, "rate_limited"));
-        let r = capability::fresh_launch_code_with(srv.port, &key(), 3, &|_| ());
+        let r = capability::open_signin_with(srv.port, &key(), 3, &|_| ());
         assert_eq!(r.unwrap_err(), capability::OpenError::Busy);
         let srv = hs_server(key(), vec![], Hs::Status(404, ""));
-        assert!(matches!(capability::fresh_launch_code_with(srv.port, &key(), 3, &|_| ()), Err(capability::OpenError::Untrusted(_))));
+        assert!(matches!(capability::open_signin_with(srv.port, &key(), 3, &|_| ()), Err(capability::OpenError::Untrusted(_))));
     }
 
     /// A damaged approval record: the real sidecar does not start, and what the launcher shows is its full
@@ -552,9 +574,10 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    /// Normal start -> handshake OK -> launch URL has #lc= -> the code yields a working session ->
-    /// the code is single use -> another open mints another code -> Stop leaves nothing.
-    /// `RDO_SIDECAR=<frozen> | RDO_TEST_PYTHON=<python>  cargo test real_sidecar -- --ignored`
+    /// Normal start -> handshake OK -> the launch URL carries only a transaction id -> the page signs in through it (its
+    /// connection is this account's, the test process's) -> the id alone, replayed, signs nobody in -> a revoked transaction
+    /// needs the person -> the person's approval through the launcher's channel signs a page in -> Stop leaves nothing.
+    /// docs/LOCAL_API_SECURITY.md 4.3. `RDO_SIDECAR=<frozen> | RDO_TEST_PYTHON=<python>  cargo test real_sidecar -- --ignored`
     #[test]
     #[ignore]
     fn real_sidecar_start_handshake_open_exchange_stop() {
@@ -566,31 +589,27 @@ mod tests {
         // before a session nothing is served
         assert_eq!(get(port, "/api/projects", None).status, 401);
 
-        // open: verified handshake + fresh code; the URL carries it in the fragment only
-        let code = fresh_launch_code(port, running.secret()).expect("fresh launch code");
-        let url = launch_url(port, &running.base_path, &code);
-        assert!(url.starts_with(&format!("http://127.0.0.1:{port}/#lc=")));
+        // open: verified handshake + a new transaction; the URL carries its id in the fragment only
+        let tx = open_signin(port, running.secret()).expect("sign-in transaction");
+        let url = launch_url(port, &running.base_path, &tx);
+        assert!(url.starts_with(&format!("http://127.0.0.1:{port}/#tx=")));
 
-        // SR-01: the opener only ever gets a file PATH. The redirect page carries the URL; the code the
-        // browser would read from its fragment is what gets exchanged below.
-        let dir = std::env::temp_dir().join(format!("rdo-launch-it-{}", std::process::id()));
-        let file = crate::opener::write_redirect(&dir, &url).expect("redirect page");
-        let (_prog, args) = crate::opener::opener_command(&file);
-        assert!(args.iter().all(|a| !a.to_string_lossy().contains("lc=")), "no code in the opener argv");
-        let page = std::fs::read_to_string(&file).unwrap();
-        let frag_code = page.split("#lc=").nth(1).unwrap().split('"').next().unwrap().to_string();
-        assert_eq!(frag_code, code.expose(), "the fragment in the redirect page is the minted code");
-        crate::opener::remove(&file);
-        std::fs::remove_dir(&dir).unwrap();
+        // the id is not a credential: as a launch code it is refused, and a claim without a verifier is refused
+        let as_code = format!("{{\"code\":\"{}\"}}", tx.tx());
+        assert_eq!(http_request(port, "POST", "/api/local/session", &[], Some(&as_code), Duration::from_secs(5)).unwrap().status, 401);
+        let bare = format!("{{\"tx\":\"{}\"}}", tx.tx());
+        assert_eq!(http_request(port, "POST", "/api/local/claim", &[], Some(&bare), Duration::from_secs(5)).unwrap().status, 400);
 
-        // what the page's script does with the fragment: exchange it for a session
-        let body = format!("{{\"code\":\"{frag_code}\"}}");
-        let ex = http_request(port, "POST", "/api/local/session", &[], Some(&body), Duration::from_secs(5)).unwrap();
-        assert_eq!(ex.status, 200, "exchanging the launch code must yield a session");
+        // what the page's script does: claim with its commitment, redeem with its verifier. This connection is this account's.
+        let (claim, verifier) = page_claims(port, Some(tx.tx()));
+        assert_eq!(claim["state"], "approved", "a connection of this OS account is signed in without a question: {claim}");
+        let ex = page_redeems(port, &claim, &verifier);
+        assert_eq!(ex.status, 200, "the verifier collects the session");
         let (token, _csrf) = session_of(&ex);
         let projects = get(port, "/api/projects", Some(&token));
         assert_eq!(projects.status, 200, "the session works");
-        assert!(String::from_utf8_lossy(&projects.body).contains("customer-ops"));
+        // the projects list itself (its content depends on the installation; it used to name a sample project)
+        assert!(serde_json::from_slice::<serde_json::Value>(&projects.body).is_ok_and(|v| v.is_array()), "{}", String::from_utf8_lossy(&projects.body));
         // the old cookie credential is gone: presenting it as a cookie authenticates nothing
         let as_cookie = http_request(
             port,
@@ -602,23 +621,40 @@ mod tests {
         )
         .unwrap();
         assert_eq!(as_cookie.status, 401);
+        // the request is collected once
+        assert_eq!(page_redeems(port, &claim, &verifier).status, 401);
 
-        // single use
-        let again = http_request(port, "POST", "/api/local/session", &[], Some(&body), Duration::from_secs(5)).unwrap();
-        assert_eq!(again.status, 401);
+        // the id replayed (from a log): even from this account, the used transaction only reaches the person
+        let (replay, v2) = page_claims(port, Some(tx.tx()));
+        assert_eq!(replay["state"], "pending");
+        assert_eq!(page_redeems(port, &replay, &v2).status, 202);
 
-        // every open mints a different code, which also works
-        let code2 = fresh_launch_code(port, running.secret()).unwrap();
-        assert_ne!(code.expose(), code2.expose());
-        let body2 = format!("{{\"code\":\"{}\"}}", code2.expose());
-        let ex2 = http_request(port, "POST", "/api/local/session", &[], Some(&body2), Duration::from_secs(5)).unwrap();
-        assert_eq!(ex2.status, 200);
+        // a failed browser launch: the launcher revokes the transaction, so a page that names it waits for the person
+        let tx2 = open_signin(port, running.secret()).unwrap();
+        assert_ne!(tx, tx2);
+        assert_eq!(capability::revoke_signin(port, running.secret(), &tx2), Ok(true));
+        let (late, v3) = page_claims(port, Some(tx2.tx()));
+        assert_eq!(late["state"], "pending");
 
-        // a launcher that does not hold this launch's secret cannot mint, and cannot even handshake
+        // the window learns how many pages wait, never their codes; the person types the code their page shows
+        let waiting = capability::signin_requests(port, running.secret()).unwrap();
+        // (the replay named the used transaction after its page: two pages used that link, and the window says so)
+        assert_eq!(waiting, serde_json::json!({ "waiting": 2, "contested": true }));
+        let miss = if late["code"] == "ZZZ-999" || replay["code"] == "ZZZ-999" { "YYY-999" } else { "ZZZ-999" };
+        assert_eq!(capability::decide_signin(port, running.secret(), miss, true), Ok(0), "a code no page shows signs nothing in");
+        let typed = late["code"].as_str().unwrap().to_lowercase().replace('-', " ");
+        assert_eq!(capability::decide_signin(port, running.secret(), &typed, true), Ok(1));
+        assert_eq!(page_redeems(port, &late, &v3).status, 200);
+        // and Deny all: the replayed one gets nothing
+        assert_eq!(capability::decide_signin(port, running.secret(), "*", false), Ok(1));
+        assert_eq!(page_redeems(port, &replay, &v2).status, 401);
+
+        // a launcher that does not hold this launch's secret cannot open, list or decide: it cannot even handshake
         let other = capability::Secret::from_bytes([1; 32]);
         assert_eq!(handshake(port, &other), Err(capability::CapabilityError::ProofMismatch));
+        assert!(capability::signin_requests(port, &other).is_err());
 
-        // Stop: whole tree gone, port closed
+        // Stop: whole tree gone, port closed, and every transaction and request with it
         assert_eq!(running.stop(), StopOutcome::Graceful);
         assert!(gone(port, pid), "no process left in the group and the port is closed");
     }
@@ -649,7 +685,7 @@ mod tests {
                 .collect();
             let (mut ok, mut busy, mut untrusted, mut other) = (0, 0, 0, 0);
             for _ in 0..opens {
-                match fresh_launch_code(port, running.secret()) {
+                match open_signin(port, running.secret()) {
                     Ok(_) => ok += 1,
                     Err(capability::OpenError::Busy) => busy += 1,
                     Err(capability::OpenError::Untrusted(_)) => untrusted += 1,
@@ -676,15 +712,15 @@ mod tests {
             }
             assert!(running.child.is_running(), "the user's sidecar is still running");
             std::thread::sleep(Duration::from_millis(500));
-            assert!(fresh_launch_code(port, running.secret()).is_ok(), "and works after the flood");
+            assert!(open_signin(port, running.secret()).is_ok(), "and works after the flood");
         }
         assert_eq!(running.stop(), StopOutcome::Graceful);
     }
 
-    /// End to end through a real (headless) browser, for SR-01: mint a code with the real sidecar, write the
-    /// private redirect page, let a headless browser open THE FILE (as the OS opener would), and require
-    /// that it lands on the sidecar origin, signs in from the fragment (the UI script strips it) and gets
-    /// data from the API. `RDO_BROWSER_CMD` is a command line `<program> <args...>`; it receives
+    /// End to end through a real (headless) browser: open a sign-in transaction with the real sidecar, write the private
+    /// redirect page, let a headless browser open THE FILE (as the OS opener would), and require that it lands on the sidecar
+    /// origin, signs in through the transaction (the UI script strips `#tx=` and proves its verifier; the browser runs as this
+    /// account) and gets data from the API. `RDO_BROWSER_CMD` is a command line `<program> <args...>`; it receives
     /// `<redirect file> <port>` as the last two arguments and prints one JSON line.
     #[test]
     #[ignore]
@@ -692,9 +728,9 @@ mod tests {
         let cmdline = std::env::var("RDO_BROWSER_CMD").expect("set RDO_BROWSER_CMD");
         let mut cmd = real_sidecar_cmd();
         let running = start_sidecar(&mut cmd, READY_TIMEOUT).expect("start");
-        let code = fresh_launch_code(running.port, running.secret()).unwrap();
+        let tx = open_signin(running.port, running.secret()).unwrap();
         let dir = std::env::temp_dir().join(format!("rdo-launch-browser-{}", std::process::id()));
-        let file = crate::opener::write_redirect(&dir, &launch_url(running.port, &running.base_path, &code)).unwrap();
+        let file = crate::opener::write_redirect(&dir, &launch_url(running.port, &running.base_path, &tx)).unwrap();
         let mut parts = cmdline.split_whitespace();
         let out = Command::new(parts.next().unwrap())
             .args(parts)
@@ -703,17 +739,16 @@ mod tests {
             .output()
             .expect("run browser driver");
         let text = String::from_utf8_lossy(&out.stdout).to_string();
-        println!("browser driver output: {}", text.replace(code.expose(), "<code>"));
+        println!("browser driver output: {text}");
         crate::opener::remove(&file);
         let _ = std::fs::remove_dir(&dir);
         let v: serde_json::Value = serde_json::from_str(text.lines().last().unwrap_or("{}")).expect("driver JSON");
         assert_eq!(v["landedOnSidecar"], true);
-        assert_eq!(v["fragmentGone"], true, "the UI script removed #lc= from the address bar");
+        assert_eq!(v["fragmentGone"], true, "the UI script removed #tx= from the address bar");
         assert_eq!(v["apiStatus"], 200, "the page is signed in and gets data");
-        // the code was used by the browser: it is dead now
-        let body = format!("{{\"code\":\"{}\"}}", code.expose());
-        let again = http_request(running.port, "POST", "/api/local/session", &[], Some(&body), Duration::from_secs(5)).unwrap();
-        assert_eq!(again.status, 401);
+        // the transaction was used by the browser: the id replayed only reaches the person
+        let (replay, _v) = page_claims(running.port, Some(tx.tx()));
+        assert_eq!(replay["state"], "pending");
         running.stop();
     }
 
@@ -748,7 +783,7 @@ mod tests {
         // ... and the secret of this launch is useless against the stale process: it is refused
         let err = handshake(free, running.secret()).unwrap_err();
         assert!(matches!(err, capability::CapabilityError::Untrusted(_)), "stale sidecar must be untrusted: {err:?}");
-        assert!(fresh_launch_code(free, running.secret()).is_err(), "no launch code from a stale sidecar");
+        assert!(open_signin(free, running.secret()).is_err(), "no sign-in transaction from a stale sidecar");
 
         // a foreign listener that answers 200 with a made-up proof
         let l = TcpListener::bind("127.0.0.1:0").unwrap();

@@ -26,7 +26,10 @@ use std::time::{Duration, Instant};
 
 pub const PROTO: &str = "agentic-os-local-capability/1";
 const HANDSHAKE_CONTEXT: &str = "agentic-os-handshake-v1";
-const MINT_CONTEXT: &str = "agentic-os-mint-v1";
+const SIGNIN_CONTEXT: &str = "agentic-os-signin-v1";
+const SIGNIN_REVOKE_CONTEXT: &str = "agentic-os-signin-revoke-v1";
+const SIGNIN_LIST_CONTEXT: &str = "agentic-os-signin-list-v1";
+const SIGNIN_DECIDE_CONTEXT: &str = "agentic-os-signin-decide-v1";
 /// A `ready` line is about 330 bytes; an `error` line may carry a diagnostic for the person to read
 /// (`report`, at most 16,000 bytes on the wire). Anything past this is refused instead of buffered.
 pub const MAX_HANDOFF_LINE: usize = 16 * 1024;
@@ -134,9 +137,15 @@ pub fn handshake_proof(secret: &Secret, port: u16, client_nonce: &str) -> String
     proof(secret, HANDSHAKE_CONTEXT, port, client_nonce)
 }
 
-/// Proof the launcher sends to mint a launch code for `server_nonce` (4.4).
-pub fn mint_proof(secret: &Secret, port: u16, server_nonce: &str) -> String {
-    proof(secret, MINT_CONTEXT, port, server_nonce)
+/// Proof the launcher sends with a sign-in operation (4.3): the operation's context, the port, the single-use `server_nonce` and
+/// what it acts on (`binding`: a transaction id; a request id and the decision), one per line. agentic_os.local_capability.op_proof.
+pub fn op_proof(secret: &Secret, context: &str, port: u16, server_nonce: &str, binding: &[&str]) -> String {
+    let mut nonce_and_binding = server_nonce.to_string();
+    for b in binding {
+        nonce_and_binding.push('\n');
+        nonce_and_binding.push_str(b);
+    }
+    proof(secret, context, port, &nonce_and_binding)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -167,16 +176,14 @@ impl Drop for Secret {
     }
 }
 
-/// A single-use launch code. Debug never prints it.
-pub struct LaunchCode(String);
-impl LaunchCode {
-    pub fn expose(&self) -> &str {
+/// A sign-in transaction (4.3). Its id is NOT a secret: it goes into the URL the browser opens (and so into an opener's command
+/// line, system logs and browser history). It signs nobody in by itself: the page that presents it must also hold the verifier it
+/// committed to, and the request is approved only when its connection belongs to this OS account or the person approves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignIn(String);
+impl SignIn {
+    pub fn tx(&self) -> &str {
         &self.0
-    }
-}
-impl fmt::Debug for LaunchCode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("LaunchCode(<redacted>)")
     }
 }
 
@@ -562,7 +569,7 @@ pub fn handshake_budgeted(
     Ok(server_nonce.to_string())
 }
 
-/// Why one mint attempt did not give a code.
+/// Why one launcher operation attempt did not get an answer.
 #[derive(Debug, PartialEq, Eq)]
 pub enum MintError {
     /// 429 (`Retry-After` seconds when present) or 401 `invalid_proof` (`None`): the challenge expired or
@@ -575,11 +582,26 @@ pub enum MintError {
     Refused(&'static str),
 }
 
-/// POST /api/local/launch-code with the proof for `server_nonce` (from a verified handshake).
-pub fn mint_launch_code(port: u16, secret: &Secret, server_nonce: &str) -> Result<LaunchCode, MintError> {
-    let p = mint_proof(secret, port, server_nonce);
-    let body = format!("{{\"server_nonce\":\"{server_nonce}\"}}");
-    let r = match http_request(port, "POST", "/api/local/launch-code", &[("X-Launcher-Proof", &p)], Some(&body), HTTP_TIMEOUT) {
+/// One of the launcher's sign-in operations (agentic_os.local_capability._LAUNCHER_OPS).
+pub struct LauncherOp<'a> {
+    pub path: &'static str,
+    pub context: &'static str,
+    /// What the proof binds besides the challenge, in order.
+    pub binding: Vec<&'a str>,
+    /// The body's fields besides `server_nonce`.
+    pub fields: Vec<(&'static str, &'a str)>,
+}
+
+/// POST `op.path` with the proof for `server_nonce` (from a verified handshake); the answer's JSON object.
+pub fn launcher_op_once(port: u16, secret: &Secret, server_nonce: &str, op: &LauncherOp) -> Result<serde_json::Map<String, Value>, MintError> {
+    let p = op_proof(secret, op.context, port, server_nonce, &op.binding);
+    let mut body = serde_json::Map::new();
+    body.insert("server_nonce".into(), Value::String(server_nonce.to_string()));
+    for (k, v) in &op.fields {
+        body.insert((*k).to_string(), Value::String((*v).to_string()));
+    }
+    let body = Value::Object(body).to_string();
+    let r = match http_request(port, "POST", op.path, &[("X-Launcher-Proof", &p)], Some(&body), HTTP_TIMEOUT) {
         Ok(r) => r,
         Err(HttpError::Io(e)) => return Err(MintError::Unreachable(e)),
         Err(HttpError::BadResponse(w)) => return Err(MintError::Refused(w)),
@@ -591,18 +613,12 @@ pub fn mint_launch_code(port: u16, secret: &Secret, server_nonce: &str) -> Resul
             return Err(MintError::Busy(ra, 429));
         }
         401 if error_code(&r).as_deref() == Some("invalid_proof") => return Err(MintError::Busy(None, 401)),
-        _ => return Err(MintError::Refused("launch code refused")),
+        _ => return Err(MintError::Refused("the local service refused the request")),
     }
-    let m = serde_json::from_slice::<Value>(&r.body)
+    serde_json::from_slice::<Value>(&r.body)
         .ok()
         .and_then(|v| v.as_object().cloned())
-        .ok_or(MintError::Refused("answer is not a JSON object"))?;
-    let code = m
-        .get("launch_code")
-        .and_then(Value::as_str)
-        .filter(|c| is_b64url(c, 22, 86))
-        .ok_or(MintError::Refused("bad launch_code"))?;
-    Ok(LaunchCode(code.to_string()))
+        .ok_or(MintError::Refused("answer is not a JSON object"))
 }
 
 fn error_code(r: &HttpResponse) -> Option<String> {
@@ -635,24 +651,19 @@ impl fmt::Display for OpenError {
     }
 }
 
-/// At most this many (handshake + mint) attempts per user action (4.7).
+/// At most this many (handshake + operation) attempts per user action (4.7).
 pub const MAX_OPEN_ATTEMPTS: usize = 3;
 
-/// Verified handshake, then a fresh launch code: what every "open" does (the 60 s lifetime means a code
-/// is never kept). Follows 4.7: after a VERIFIED handshake, a 429 or `401 invalid_proof` on the mint (and a
-/// network error) is retried with a whole new handshake, waiting min(Retry-After, 5) s (429) or
-/// 0.25/0.5/1 s (plain 401, network error), at most 3 attempts; then `Busy`/`Unreachable`. A handshake
-/// whose proof does not verify is final (`Untrusted`).
-pub fn fresh_launch_code(port: u16, secret: &Secret) -> Result<LaunchCode, OpenError> {
-    fresh_launch_code_with(port, secret, MAX_OPEN_ATTEMPTS, &std::thread::sleep)
-}
-
-pub fn fresh_launch_code_with(
+/// Verified handshake, then the operation. Follows 4.7: after a VERIFIED handshake, a 429 or `401 invalid_proof` (and a network
+/// error) is retried with a whole new handshake, waiting min(Retry-After, 5) s (429) or 0.25/0.5/1 s (plain 401, network error),
+/// at most `attempts`; then `Busy`/`Unreachable`. A handshake whose proof does not verify is final (`Untrusted`).
+pub fn launcher_op_with(
     port: u16,
     secret: &Secret,
+    op: &LauncherOp,
     attempts: usize,
     sleep: &dyn Fn(Duration),
-) -> Result<LaunchCode, OpenError> {
+) -> Result<serde_json::Map<String, Value>, OpenError> {
     let backoff = |i: usize| Duration::from_millis(250u64 << i.min(2));
     let mut last = OpenError::Busy;
     for i in 0..attempts {
@@ -666,7 +677,7 @@ pub fn fresh_launch_code_with(
                 continue;
             }
             Err(CapabilityError::Transient(_)) => {
-                // 429/5xx on the handshake: a busy sidecar, not a foreign one (same rule as the mint)
+                // 429/5xx on the handshake: a busy sidecar, not a foreign one (same rule as the operation)
                 last = OpenError::Busy;
                 if i + 1 < attempts {
                     sleep(backoff(i));
@@ -675,8 +686,8 @@ pub fn fresh_launch_code_with(
             }
             Err(e) => return Err(OpenError::Untrusted(e)),
         };
-        match mint_launch_code(port, secret, &server_nonce) {
-            Ok(code) => return Ok(code),
+        match launcher_op_once(port, secret, &server_nonce, op) {
+            Ok(m) => return Ok(m),
             Err(MintError::Busy(ra, _status)) => {
                 last = OpenError::Busy;
                 if i + 1 < attempts {
@@ -698,9 +709,84 @@ pub fn fresh_launch_code_with(
     Err(last)
 }
 
-/// 4.3: the code travels only in the fragment, which the browser never sends to a server.
-pub fn launch_url(port: u16, base_path: &str, code: &LaunchCode) -> String {
-    format!("http://127.0.0.1:{port}{base_path}/#lc={}", code.expose())
+fn is_tx(s: &str) -> bool {
+    is_b64url(s, 16, 64)
+}
+
+/// Open a sign-in transaction for one "Start & open" (4.3): what every open does.
+pub fn open_signin(port: u16, secret: &Secret) -> Result<SignIn, OpenError> {
+    open_signin_with(port, secret, MAX_OPEN_ATTEMPTS, &std::thread::sleep)
+}
+
+/// `open_signin` with a given number of attempts and sleep (tests).
+pub fn open_signin_with(port: u16, secret: &Secret, attempts: usize, sleep: &dyn Fn(Duration)) -> Result<SignIn, OpenError> {
+    let op = LauncherOp { path: "/api/local/signin", context: SIGNIN_CONTEXT, binding: vec![], fields: vec![] };
+    let m = launcher_op_with(port, secret, &op, attempts, sleep)?;
+    m.get("tx").and_then(Value::as_str).filter(|t| is_tx(t)).map(|t| SignIn(t.to_string())).ok_or(OpenError::Refused("bad tx"))
+}
+
+/// The browser could not be opened: no request can be approved through `signin`'s transaction any more (4.3). Ok(true) when it
+/// was still live. Best effort for the caller: if it fails, the transaction ends by itself within its 60 s.
+pub fn revoke_signin(port: u16, secret: &Secret, signin: &SignIn) -> Result<bool, OpenError> {
+    let op = LauncherOp {
+        path: "/api/local/signin/revoke",
+        context: SIGNIN_REVOKE_CONTEXT,
+        binding: vec![signin.tx()],
+        fields: vec![("tx", signin.tx())],
+    };
+    let m = launcher_op_with(port, secret, &op, MAX_OPEN_ATTEMPTS, &std::thread::sleep)?;
+    m.get("revoked").and_then(Value::as_bool).ok_or(OpenError::Refused("answer has no revoked flag"))
+}
+
+/// How many sign-in requests wait for the person, and whether two pages used the same link (4.3): `{waiting, contested}`.
+/// Deliberately no codes and no request ids: the person approves by typing the code their own page shows, so this window can
+/// never be steered into approving a request somebody else made. One attempt: the window asks again in a moment.
+pub fn signin_requests(port: u16, secret: &Secret) -> Result<Value, OpenError> {
+    let op = LauncherOp { path: "/api/local/signin/requests", context: SIGNIN_LIST_CONTEXT, binding: vec![], fields: vec![] };
+    let m = launcher_op_with(port, secret, &op, 1, &|_| ())?;
+    let waiting = m.get("waiting").and_then(Value::as_u64).ok_or(OpenError::Refused("answer has no waiting count"))?;
+    let contested = m.get("contested").and_then(Value::as_bool).unwrap_or(false);
+    Ok(serde_json::json!({ "waiting": waiting, "contested": contested }))
+}
+
+/// The display-code alphabet of 4.3 (no 0/O, 1/I/L).
+const CODE_ALPHABET: &str = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+/// What the person typed (`abc def`, `ABC-DEF`, `abcdef`) as the canonical `ABC-DEF`, or None when it is not a display code.
+pub fn normalise_code(typed: &str) -> Option<String> {
+    if typed.len() > 32 {
+        return None;
+    }
+    let raw: String = typed.chars().filter(|c| !matches!(c, ' ' | '-' | '\t')).map(|c| c.to_ascii_uppercase()).collect();
+    if raw.chars().count() != 6 || !raw.chars().all(|c| CODE_ALPHABET.contains(c)) {
+        return None;
+    }
+    Some(format!("{}-{}", &raw[..3], &raw[3..]))
+}
+
+/// The person's decision (4.3): approve or deny the waiting request whose page shows `code` (as typed; normalised here), or,
+/// with `code == "*"` and `approve == false`, deny every waiting request. Ok(n): how many requests it decided (0: no waiting
+/// request shows that code).
+pub fn decide_signin(port: u16, secret: &Secret, code: &str, approve: bool) -> Result<u64, OpenError> {
+    let code = if code == "*" && !approve {
+        "*".to_string()
+    } else {
+        normalise_code(code).ok_or(OpenError::Refused("not a sign-in code"))?
+    };
+    let decision = if approve { "approve" } else { "deny" };
+    let op = LauncherOp {
+        path: "/api/local/signin/decide",
+        context: SIGNIN_DECIDE_CONTEXT,
+        binding: vec![&code, decision],
+        fields: vec![("code", &code), ("decision", decision)],
+    };
+    let m = launcher_op_with(port, secret, &op, MAX_OPEN_ATTEMPTS, &std::thread::sleep)?;
+    m.get("decided").and_then(Value::as_u64).ok_or(OpenError::Refused("answer has no decided count"))
+}
+
+/// 4.3: the page's address with the transaction id in the fragment (not a secret; the browser never sends a fragment).
+pub fn launch_url(port: u16, base_path: &str, signin: &SignIn) -> String {
+    format!("http://127.0.0.1:{port}{base_path}/#tx={}", signin.tx())
 }
 
 /// The URL without any code (what the UI may show).
@@ -733,11 +819,16 @@ pub(crate) mod tests {
         );
     }
 
+    /// docs/LOCAL_API_SECURITY.md 4.4 and tests/test_local_signin.py (computed independently of both implementations).
     #[test]
-    fn pinned_mint_vector() {
+    fn pinned_signin_vectors() {
+        let (k, c) = (vector_key(), "C".repeat(22));
+        assert_eq!(op_proof(&k, SIGNIN_CONTEXT, 8787, &c, &[]), "Dt_l4nkRFVv6jMT6NQt6w104CsJnNWxWOdExn7QmIdY");
+        assert_eq!(op_proof(&k, SIGNIN_LIST_CONTEXT, 8787, &c, &[]), "xQgotXBO4LBIiRX_hsLEqYExIDL12raEXVNhKFzTTTE");
+        assert_eq!(op_proof(&k, SIGNIN_REVOKE_CONTEXT, 8787, &c, &[&"T".repeat(22)]), "8isUNorzXT13NKOiIkcpzgt2zCMwBlDAgBtohe4OPGs");
         assert_eq!(
-            mint_proof(&vector_key(), 8787, "BBBBBBBBBBBBBBBBBBBBBB"),
-            "JYxsI49qlI_AzpnZPgZwDLjyQLNRgueAarKpIxB19VQ"
+            op_proof(&k, SIGNIN_DECIDE_CONTEXT, 8787, &c, &["ABC-DEF", "approve"]),
+            "znmPFvDUbpQIp49v4qxlksXZadVnESFKq7S5GmJ0ass"
         );
     }
 
@@ -745,7 +836,10 @@ pub(crate) mod tests {
     fn proofs_depend_on_context_port_nonce_and_key() {
         let k = vector_key();
         let base = handshake_proof(&k, 8787, "AAAAAAAAAAAAAAAAAAAAAA");
-        assert_ne!(base, mint_proof(&k, 8787, "AAAAAAAAAAAAAAAAAAAAAA"), "context is bound");
+        assert_ne!(base, op_proof(&k, SIGNIN_CONTEXT, 8787, "AAAAAAAAAAAAAAAAAAAAAA", &[]), "context is bound");
+        let r = op_proof(&k, SIGNIN_DECIDE_CONTEXT, 8787, "AAAAAAAAAAAAAAAAAAAAAA", &["r", "approve"]);
+        assert_ne!(r, op_proof(&k, SIGNIN_DECIDE_CONTEXT, 8787, "AAAAAAAAAAAAAAAAAAAAAA", &["r", "deny"]), "the decision is bound");
+        assert_ne!(r, op_proof(&k, SIGNIN_DECIDE_CONTEXT, 8787, "AAAAAAAAAAAAAAAAAAAAAA", &["s", "approve"]), "the request is bound");
         assert_ne!(base, handshake_proof(&k, 8788, "AAAAAAAAAAAAAAAAAAAAAA"), "port is bound");
         assert_ne!(base, handshake_proof(&k, 8787, "AAAAAAAAAAAAAAAAAAAAAB"), "nonce is bound");
         assert_ne!(base, handshake_proof(&Secret::from_bytes([7; 32]), 8787, "AAAAAAAAAAAAAAAAAAAAAA"));
@@ -799,7 +893,6 @@ pub(crate) mod tests {
     fn secret_and_code_never_print() {
         let s = format!("{:?}", vector_key());
         assert!(s.contains("redacted") && !s.contains("0, 1, 2"));
-        assert!(format!("{:?}", LaunchCode("secretcode".into())).contains("redacted"));
         let h = parse_handoff_line(ready_line("127.0.0.1", 5000, "").as_bytes()).unwrap();
         assert!(!format!("{h:?}").contains(&ok_secret()));
     }
@@ -1099,12 +1192,12 @@ pub(crate) mod tests {
                         "S".repeat(22)
                     );
                     let _ = s.write_all(&json_200(&body));
-                } else if req.starts_with("POST /api/local/launch-code") {
+                } else if req.starts_with("POST /api/local/signin ") {
                     mi2.fetch_add(1, Ordering::SeqCst);
                     let step = script.lock().unwrap().pop_front().unwrap_or(Mint::Code);
                     match step {
                         Mint::Code => {
-                            let body = format!("{{\"v\":1,\"launch_code\":\"{}\",\"expires_in\":60}}", "C".repeat(43));
+                            let body = format!("{{\"v\":1,\"tx\":\"{}\",\"expires_in\":60}}", "T".repeat(22));
                             let _ = s.write_all(&json_200(&body));
                         }
                         Mint::Status(st, code, ra) => {
@@ -1123,9 +1216,9 @@ pub(crate) mod tests {
         Scripted { port, handshakes: hs, mints: mi, stop }
     }
 
-    fn run_open(sc: &Scripted) -> (Result<LaunchCode, OpenError>, Vec<Duration>) {
+    fn run_open(sc: &Scripted) -> (Result<SignIn, OpenError>, Vec<Duration>) {
         let sleeps = Mutex::new(Vec::new());
-        let r = fresh_launch_code_with(sc.port, &vector_key(), MAX_OPEN_ATTEMPTS, &|d| sleeps.lock().unwrap().push(d));
+        let r = open_signin_with(sc.port, &vector_key(), MAX_OPEN_ATTEMPTS, &|d| sleeps.lock().unwrap().push(d));
         (r, sleeps.into_inner().unwrap())
     }
 
@@ -1173,7 +1266,7 @@ pub(crate) mod tests {
         // nothing listening at all: retried, then Unreachable
         let port = { TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port() };
         let slept = Mutex::new(0usize);
-        let r = fresh_launch_code_with(port, &vector_key(), 3, &|_| *slept.lock().unwrap() += 1);
+        let r = open_signin_with(port, &vector_key(), 3, &|_| *slept.lock().unwrap() += 1);
         assert!(matches!(r, Err(OpenError::Unreachable(_))), "{r:?}");
         assert_eq!(*slept.lock().unwrap(), 2);
     }
@@ -1193,22 +1286,75 @@ pub(crate) mod tests {
         for st in [403u16, 404, 500, 415] {
             let sc = scripted_sidecar(vector_key(), true, vec![Mint::Status(st, "whatever", None), Mint::Code]);
             let (r, _) = run_open(&sc);
-            assert_eq!(r.unwrap_err(), OpenError::Refused("launch code refused"), "{st}");
+            assert_eq!(r.unwrap_err(), OpenError::Refused("the local service refused the request"), "{st}");
             assert_eq!(sc.mints.load(Ordering::SeqCst), 1);
         }
         // 401 with another error code is not "busy" either
         let sc = scripted_sidecar(vector_key(), true, vec![Mint::Status(401, "auth_required", None), Mint::Code]);
-        assert_eq!(run_open(&sc).0.unwrap_err(), OpenError::Refused("launch code refused"));
+        assert_eq!(run_open(&sc).0.unwrap_err(), OpenError::Refused("the local service refused the request"));
     }
 
     #[test]
-    fn launch_url_puts_the_code_in_the_fragment_only() {
-        let code = LaunchCode("c".repeat(43));
-        assert_eq!(launch_url(50123, "", &code), format!("http://127.0.0.1:50123/#lc={}", "c".repeat(43)));
-        assert_eq!(launch_url(50123, "/app", &code), format!("http://127.0.0.1:50123/app/#lc={}", "c".repeat(43)));
+    fn launch_url_carries_the_transaction_id_in_the_fragment_and_nothing_else() {
+        let t = SignIn("t".repeat(22));
+        assert_eq!(launch_url(50123, "", &t), format!("http://127.0.0.1:50123/#tx={}", "t".repeat(22)));
+        assert_eq!(launch_url(50123, "/app", &t), format!("http://127.0.0.1:50123/app/#tx={}", "t".repeat(22)));
         assert_eq!(plain_url(50123, "/app"), "http://127.0.0.1:50123/app");
-        let u = launch_url(1, "", &code);
+        let u = launch_url(1, "", &t);
         assert_eq!(u.matches('#').count(), 1);
-        assert!(!u.split('#').next().unwrap().contains("lc="), "nothing code-like before the fragment");
+        assert!(!u.contains("lc="), "no launch code, ever");
+    }
+
+    /// The launcher's operations send exactly the fields and the proof the sidecar checks (agentic_os.local_capability).
+    #[test]
+    fn revoke_and_decide_bind_their_target_into_the_proof() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen2 = seen.clone();
+        thread::spawn(move || {
+            let key = vector_key();
+            for _ in 0..4 {
+                let Ok((mut s, _)) = l.accept() else { return };
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                seen2.lock().unwrap().push(req.clone());
+                if req.starts_with("POST /api/local/handshake ") {
+                    let nonce = req.split("\"client_nonce\":\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+                    let body = format!(
+                        "{{\"v\":1,\"proto\":\"{PROTO}\",\"proof\":\"{}\",\"server_nonce\":\"{}\",\"expires_in\":30}}",
+                        handshake_proof(&key, port, &nonce),
+                        "S".repeat(22)
+                    );
+                    let _ = s.write_all(&json_200(&body));
+                } else if req.starts_with("POST /api/local/signin/revoke ") {
+                    let want = op_proof(&key, SIGNIN_REVOKE_CONTEXT, port, &"S".repeat(22), &[&"T".repeat(22)]);
+                    let ok = req.contains(&format!("X-Launcher-Proof: {want}")) && req.contains(&format!("\"tx\":\"{}\"", "T".repeat(22)));
+                    let _ = s.write_all(&json_200(&format!("{{\"v\":1,\"revoked\":{ok}}}")));
+                } else {
+                    let want = op_proof(&key, SIGNIN_DECIDE_CONTEXT, port, &"S".repeat(22), &["ABC-DEF", "deny"]);
+                    let ok = req.starts_with("POST /api/local/signin/decide ")
+                        && req.contains(&format!("X-Launcher-Proof: {want}"))
+                        && req.contains("\"code\":\"ABC-DEF\"")
+                        && req.contains("\"decision\":\"deny\"");
+                    let _ = s.write_all(&json_200(&format!("{{\"v\":1,\"decided\":{}}}", u8::from(ok))));
+                }
+            }
+        });
+        assert_eq!(revoke_signin(port, &vector_key(), &SignIn("T".repeat(22))), Ok(true));
+        assert_eq!(decide_signin(port, &vector_key(), " abc def", false), Ok(1), "typed codes are normalised before the proof");
+        assert!(decide_signin(port, &vector_key(), "ABC-DE0", true).is_err(), "checked before anything is sent");
+        assert!(decide_signin(port, &vector_key(), "*", true).is_err(), "approve-all does not exist");
+    }
+
+    #[test]
+    fn typed_codes_are_normalised_and_anything_else_is_refused() {
+        assert_eq!(normalise_code("abc-def").as_deref(), Some("ABC-DEF"));
+        assert_eq!(normalise_code(" ab c\tdef ").as_deref(), Some("ABC-DEF"));
+        assert_eq!(normalise_code("Z23456").as_deref(), Some("Z23-456"));
+        for bad in ["", "ABCDE", "ABCDEFG", "ABC-DE1", "OOO-OOO", "ABC-DEÉ", "ABC_DEF", &"A".repeat(40)] {
+            assert_eq!(normalise_code(bad), None, "{bad}");
+        }
     }
 }
