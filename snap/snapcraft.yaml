@@ -104,20 +104,23 @@ parts:
       # No xdg-utils (SNAP-B1): a staged xdg-open came first on PATH and replaced the base's snap-aware one
       # (core24 /usr/bin/xdg-open = `exec snapctl user-open "$@"`); without a desktop portal it ran `gio open`, which aborted.
       # The launcher opens the browser with /usr/bin/snapctl user-open <loopback URL> (deploy/launcher/src-tauri/src/opener.rs).
-      # Pinned exact versions from the core24/noble archive. They must be a Docker client that speaks API >= 1.44:
-      # Ubuntu 24.04's own docker.io daemon (29.x, noble-updates/noble-security) refuses older clients ("client version
-      # 1.43 is too old"), which is what the first pins (docker.io 24.0.7 = API 1.43, docker-compose-v2 2.24.6, the
-      # noble release pocket) did, so the Apps screen failed against a current Ubuntu daemon even with the docker
-      # interface connected. The client negotiates DOWN to an older daemon's API, so these also work against the
-      # Docker snap and older docker.io daemons (checked against docker.io 24.0.7 in a real confined run; see
-      # docs/release/SNAP_STORE.md). Both are Apache-2.0, built by Ubuntu from source packages docker.io-app and
-      # docker-compose-v2; snap/local/record-staged-packages.sh writes every staged package, its exact version and its
-      # source package into the snap (usr/share/doc/railsapps/staged-packages.tsv) and refuses a client below API 1.44.
+      # The Docker client must speak API >= 1.44: Ubuntu 24.04's own docker.io daemon (29.x, noble-updates/noble-security)
+      # refuses older clients ("client version 1.43 is too old"). The first pins (docker.io 24.0.7 = API 1.43,
+      # docker-compose-v2 2.24.6, both from the noble release pocket) did exactly that, so the Apps screen failed against a
+      # current Ubuntu daemon even with the docker interface connected. Not pinned to an exact version any more: the
+      # updates/security pockets keep only their newest version, so an exact pin from them stops building at Ubuntu's
+      # next update. Instead snap/local/record-staged-packages.sh refuses a build below the floors (docker.io 25.0 =
+      # API 1.44; docker-compose-v2 2.40, the plugin the Apps screen runs, as qualified) and writes every staged
+      # package, its exact version and its source package into the snap (usr/share/doc/railsapps/staged-packages.tsv),
+      # which is where the source inventory reads them from. Qualified with docker.io 29.1.3-0ubuntu3~24.04.2 and
+      # docker-compose-v2 2.40.3+ds1-0ubuntu1~24.04.1 (docs/release/SNAP_STORE.md). Both are Apache-2.0, built by
+      # Ubuntu from the source packages docker.io-app and docker-compose-v2. The client negotiates DOWN to an older
+      # daemon's API, so they also work against the Docker snap and older docker.io daemons.
       # docker.io also pulls in dockerd, which this snap never runs (it only ever talks to the HOST's daemon via the
       # docker interface's socket) - dropped below in `prime`, along with man pages/completions/systemd units nothing
       # here uses. Its usr/share/doc/docker.io (copyright, NOTICE) is kept: Apache-2.0 section 4 asks for both.
-      - docker.io=29.1.3-0ubuntu3~24.04.2
-      - docker-compose-v2=2.40.3+ds1-0ubuntu1~24.04.1
+      - docker.io
+      - docker-compose-v2
     prime:
       - -usr/bin/dockerd
       - -etc/docker
@@ -131,6 +134,8 @@ parts:
     override-build: |
       set -eux
       sh "$CRAFT_PART_SRC/snap/local/build-payload.sh" "$CRAFT_PART_SRC" "$CRAFT_PART_BUILD" "$CRAFT_PART_INSTALL"
+      # craft-parts keeps a part's downloaded stage-packages in parts/<part>/stage_packages (not a documented path: the
+      # script fails the build if it finds no .deb there; only this part has stage-packages)
       sh "$CRAFT_PART_SRC/snap/local/record-staged-packages.sh" "$CRAFT_PART_SRC/../stage_packages" "$CRAFT_PART_INSTALL"
       install -Dm644 "$CRAFT_PART_SRC/deploy/apps/compose.yml" "$CRAFT_PART_INSTALL/apps/compose.yml"
       install -Dm644 "$CRAFT_PART_SRC/deploy/apps/dashboards.yaml" "$CRAFT_PART_INSTALL/apps/dashboards.yaml"

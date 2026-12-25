@@ -826,7 +826,7 @@ fn write_private(path: &std::path::Path, text: &str) -> Result<(), String> {
 /// the user's membership of the host's docker group, so both are named. Anything not recognised is left as it is.
 fn with_docker_hint(err: String, in_snap: bool) -> String {
     let l = err.to_ascii_lowercase();
-    let remedy = if l.contains("permission denied") && (l.contains("docker.sock") || l.contains("docker daemon")) {
+    let remedy = if l.contains("permission denied") && (l.contains("docker.sock") || l.contains("docker daemon") || l.contains("docker api")) {
         if in_snap {
             "Docker refused this app. Connect the app's Docker permission (sudo snap connect railsapps:docker), make sure your \
              user is in the docker group (sudo usermod -aG docker $USER), then sign out and back in and try again."
@@ -834,7 +834,10 @@ fn with_docker_hint(err: String, in_snap: bool) -> String {
             "Docker refused access. Add your user to the docker group (sudo usermod -aG docker $USER), then sign out and \
              back in and try again."
         }
-    } else if l.contains("cannot connect to the docker daemon") || l.contains("is the docker daemon running") {
+    } else if l.contains("cannot connect to the docker daemon")
+        || l.contains("is the docker daemon running")
+        || l.contains("failed to connect to the docker api")
+    {
         "Docker is not running on this computer. Start it (sudo systemctl start docker, or start Docker Desktop) and try again."
     } else if l.contains("is too old") && l.contains("minimum supported api version") {
         if in_snap {
@@ -1554,20 +1557,24 @@ mod tests {
         let cases = [
             ("exit 1\n\npermission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: Get \"http://%2Fvar%2Frun%2Fdocker.sock/v1.51/containers/json\": dial unix /var/run/docker.sock: connect: permission denied", "docker group"),
             ("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?", "Docker is not running"),
+            // the wording of Docker 28 and later clients (the bundled compose plugin among them)
+            ("failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory", "Docker is not running"),
+            ("permission denied while trying to connect to the docker API at unix:///var/run/docker.sock", "docker group"),
             ("Error response from daemon: client version 1.43 is too old. Minimum supported API version is 1.44, please upgrade your client to a newer version", "newer than"),
             ("Error response from daemon: client version 1.52 is too new. Maximum supported API version is 1.41", "too old for this app"),
         ];
         for (said, remedy) in cases {
             for in_snap in [false, true] {
                 let shown = with_docker_hint(said.to_string(), in_snap);
-                assert!(shown.starts_with(|c: char| c.is_ascii_uppercase()) && shown.contains(remedy), "{shown}");
+                let first = shown.split("\n\nWhat Docker said: ").next().unwrap();
+                assert!(first.contains(remedy) && !first.contains(said), "the remedy comes first, on its own: {shown}");
                 assert!(shown.ends_with(&format!("What Docker said: {said}")), "the raw error stays underneath: {shown}");
             }
         }
         let snap = with_docker_hint(cases[0].0.to_string(), true);
         assert!(snap.contains("sudo snap connect railsapps:docker") && snap.contains("sudo usermod -aG docker"), "{snap}");
         assert!(!with_docker_hint(cases[0].0.to_string(), false).contains("snap connect"));
-        assert!(with_docker_hint(cases[2].0.to_string(), true).contains("snap refresh railsapps"));
+        assert!(with_docker_hint(cases[4].0.to_string(), true).contains("snap refresh railsapps"));
         for other in ["required variable TWENTY_APP_SECRET is missing a value", "Error response from daemon: unauthorized"] {
             assert_eq!(with_docker_hint(other.to_string(), true), other);
         }
