@@ -522,3 +522,50 @@ def test_a_contract_is_named_only_in_words_a_screen_shows(tmp_path, monkeypatch)
     assert words([("B0.txt", "base", "", ())]) == ""
     j = coverage.Judgement(contracts={"r": ""})
     assert j.named("r", "MONTHLY FEE") == "MONTHLY FEE"
+
+
+def test_figures_whose_contracts_read_the_same_are_told_apart_by_their_folder(tmp_path, monkeypatch):
+    """Review Major 3: two statements of work between the same parties, whose titles carry a number, read "the contract of A and B"."""
+    from agentic_os.knowledge import facts
+    monkeypatch.setattr(facts, "evidence_span", lambda e: (e.span.locator, 0, 1))
+    sow = lambda n: [(f"S{n}.txt", "base", f"Statement of Work No. {n}", ("Dunmore Retail plc", "Ivel Freight Ltd"))]   # noqa: E731
+    idx = _Indexer({"a": _FI("r-a", sow(1)), "b": _FI("r-b", sow(2))})
+    scope = coverage.Scope(readable=[(None, "main", "a", "Alpha (this session only)"), (None, "main", "b", "Beta (this session only)")],
+                           project="main")
+    one, two = _fact("r-a", "S1.txt"), _fact("r-b", "S2.txt")
+    two.slot = SimpleNamespace(ref="fam:y#slot:monthly fee", label="Monthly Fee")
+    part = coverage.Part("error", "", "", "", "error", "x")
+    j = coverage.judge([one, two], [part], idx, scope)
+    assert j.named(one.slot.ref, "Monthly Fee") == "Monthly Fee (the contract of Dunmore Retail plc and Ivel Freight Ltd, in Alpha)"
+    assert j.named(two.slot.ref, "Monthly Fee") == "Monthly Fee (the contract of Dunmore Retail plc and Ivel Freight Ltd, in Beta)"
+
+
+def test_a_cut_down_response_never_carries_anything_of_a_withheld_figure_whatever_the_producer_sent(world, monkeypatch):
+    """Review Major 2: a kept decision that carries an entry naming a withheld figure (present() would drop it as unbound, so the kept
+    verdict does not change) makes the cut fail closed: no envelope."""
+    from agentic_os.knowledge import decision_adapter, facts, facts_render
+    real = facts_render.kept_response
+    seen = {}
+
+    def planted(resolution, presented, withheld):
+        ref = next(iter(withheld))
+        for d in resolution.envelope["decisions"]:
+            if d["fact_ref"] not in withheld:
+                d.setdefault("history", []).append({"fact_ref": ref, "kind": "history", "ref": "x", "resolution_version": "y"})
+                break
+        # the shared checks would see nothing wrong (the kept verdicts as they were): only the residue check stands in the way
+        monkeypatch.setattr(facts, "present_again", lambda res, cut: decision_adapter.Presented(
+            None, {k: v for k, v in presented.verdicts.items() if k not in withheld}, cut))
+        seen["cut"] = real(resolution, presented, withheld)
+        return seen["cut"]
+    monkeypatch.setattr(facts_render, "kept_response", planted)
+    _fx, reply = _mixed(world, monkeypatch)
+    assert seen["cut"] is None and reply["resolution"] is None and reply["coverage"]["withheld"]
+    _withheld_everywhere(reply, "9000", "USD 500")
+
+
+def test_a_cut_down_response_that_cannot_be_checked_again_carries_no_envelope_and_no_error(world, monkeypatch):
+    from agentic_os.knowledge import facts
+    monkeypatch.setattr(facts, "present_again", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("approvals store gone")))
+    _fx, reply = _mixed(world, monkeypatch)
+    assert reply["resolution"] is None and reply["coverage"]["withheld"] and "text" in reply

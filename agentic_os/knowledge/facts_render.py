@@ -438,6 +438,8 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
         for f in (ctx.facts if ctx is not None and not held else ()):
             out.facts.append(fact_record(f, None, WITHHELD_ALL_WORDS.get(why, why)))
         return out
+    def named(f: Any) -> str:                                   # D6: each figure with its contract, so two of one name are told apart
+        return judgement.named(f.slot.ref, f.slot.label) if judgement is not None and judgement.parts else f.slot.label
     stale = person_confirmation_failures(presented, ctx, resolution.texts, getattr(resolution, "confirmation_verifier", None))
     env_analysis = {}
     for fw in ((envelope or {}).get("context") or {}).get("facts") or []:
@@ -500,7 +502,7 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
             notes = []
             for f, v, label, ref in labels:
                 notes.append({"slot": f.slot.label, "status": label, "ref": ref, "fact_ref": v.fact_ref,
-                              "resolution_version": _decision(v).get("resolution_version"), "note": _line_note(label, f.slot.label, v, as_of)})
+                              "resolution_version": _decision(v).get("resolution_version"), "note": _line_note(label, named(f), v, as_of)})
                 out.statuses[label] = out.statuses.get(label, 0) + 1
                 if label in ("superseded", "not_currently_applicable", "candidate", "conditional", "conflicted", "unresolved"):
                     not_current.append(v.fact_ref)
@@ -531,8 +533,6 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
         if qwords & {w for w in _WORDS.findall(f.slot.label.casefold()) if len(w) >= 4}:
             return 1
         return 2
-    def named(f: Any) -> str:                                   # D6: each figure with its contract, so two of one name are told apart
-        return judgement.named(f.slot.ref, f.slot.label) if judgement is not None and judgement.parts else f.slot.label
     for f in sorted(ctx.facts, key=priority):
         if f.slot.ref in affected:                              # D6: only that it is withheld, and why; nothing of its value
             out.facts.append(withheld_record(f, affected[f.slot.ref]))
@@ -581,8 +581,8 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
             first, last = _line_no(text, a), _line_no(text, b - 1)
             loc = f"{path}:{first}" + (f"-{last}" if last != first else "")
             out.added_locators.append(loc)
-            note = (f"{f.slot.label}: in force as of {as_of}: {v.value}, the value this clause states" if label == "reference"
-                    else _line_note(label, f.slot.label, v, as_of))
+            note = (f"{named(f)}: in force as of {as_of}: {v.value}, the value this clause states" if label == "reference"
+                    else _line_note(label, named(f), v, as_of))
             out.citations.append({"source": sname, "source_id": sid, "locator": loc, "passage": quote[:QUOTE_MAX], "excerpt": len(quote) > QUOTE_MAX,
                                   "added_by_app": True, "why": "controlling" if v.presentable else "candidate",
                                   "line_status": [{"line": "", "statuses": [{"slot": f.slot.label, "status": e.get("label") if label == "reference" else label, "ref": e.get("ref"),
@@ -599,8 +599,10 @@ def kept_response(resolution: Resolution, presented: Any, withheld: set) -> Opti
     check out exactly as the whole response did (the answer then carries no envelope, and no kept figure a value: fail closed).
 
     What is dropped: each withheld figure's fact (``context.facts``), its decision (``decisions``), its verdict, its line annotations, and
-    every passage that holds a line of it or its evidence (a passage's ``quote_hash`` is a hash of text that states the figure), with the
-    other annotations of such a passage (an annotation must name a passage of its context). The context's identity (``snapshot_id``,
+    every passage of a document its evidence is in (a passage's ``quote_hash`` is a hash of text that may state the figure), with the
+    other annotations of such a passage (an annotation must name a passage of its context). Whatever the producer sent, a cut that still
+    holds the withheld figure's fact ref anywhere, or any of its evidence refs, locators, hashes, clause texts or raw values that no kept
+    fact rests on too, is refused. The context's identity (``snapshot_id``,
     ``as_of``, ``reader_scope``), its gaps and its document analysis are kept as they are: they name documents, never a figure, and a
     kept decision is checked against that analysis.
 
@@ -629,10 +631,13 @@ def kept_response(resolution: Resolution, presented: Any, withheld: set) -> Opti
         anns = [a for a in ctx["line_annotations"] if isinstance(a, dict)]
         if len(anns) != len(ctx["line_annotations"]):
             return None
-        locators = {e.get("span", {}).get("locator") for fw, ref in zip(facts_w, refs) if ref in withheld
-                    for e in (fw.get("evidence") or []) if isinstance(e, dict) and isinstance(e.get("span"), dict)} - {None}
+        # the documents a withheld figure rests on: every passage of one is dropped (a passage's quote_hash is a hash of its text, which may
+        # state the figure, and Context Runtime annotates only the lines that state a value)
+        docs = {(str((e.get("scope") or {}).get("subject") or e.get("source_id") or ""), str(e.get("source_version") or ""))
+                for fw, ref in zip(facts_w, refs) if ref in withheld for e in (fw.get("evidence") or []) if isinstance(e, dict)}
         gone = {a.get("passage_id") for a in anns if a.get("slot") in withheld}
-        gone |= {p.get("id") for p in ctx["passages"] if isinstance(p, dict) and (p.get("span") or {}).get("locator") in locators}
+        gone |= {p.get("id") for p in ctx["passages"] if isinstance(p, dict)
+                 and ((str(p.get("source_id") or (p.get("scope") or {}).get("subject") or ""), str(p.get("source_version") or "")) in docs)}
         cut_ctx = dict(ctx)
         cut_ctx["facts"] = [copy.deepcopy(fw) for fw, ref in zip(facts_w, refs) if ref not in withheld]
         cut_ctx["passages"] = [copy.deepcopy(p) for p in ctx["passages"] if not (isinstance(p, dict) and p.get("id") in gone)]
@@ -641,20 +646,45 @@ def kept_response(resolution: Resolution, presented: Any, withheld: set) -> Opti
             cut_ctx[k] = copy.deepcopy(ctx[k])
         cut = {**{k: v for k, v in env.items() if k not in ("context", "decisions")}, "context": cut_ctx,
                "decisions": [copy.deepcopy(d) for d in decisions if d["fact_ref"] not in withheld]}
-    except Exception:                                          # noqa: BLE001 - an envelope this cannot read is never cut: fail closed
-        return None
-    again = present_again(resolution, cut)
-    if again.withheld_all is not None:
-        return None
-    want = {ref: v for ref, v in presented.verdicts.items() if ref not in withheld}
-    if set(again.verdicts) != set(want):
-        return None
-    for ref, v in want.items():
-        w = again.verdicts[ref]
-        if (w.presentable, w.value, tuple(w.reasons), (w.decision or {}).get("resolution_version")) != \
-                (v.presentable, v.value, tuple(v.reasons), (v.decision or {}).get("resolution_version")):
+        # nothing of a withheld figure, whatever the producer sent: not its fact ref anywhere (an entry of a kept decision that names it
+        # included), and none of its evidence refs, locators, hashes, clause texts or raw values, unless a kept fact rests on the same
+        held_w = [fw for fw, ref in zip(facts_w, refs) if ref in withheld] + [d for d in decisions if d["fact_ref"] in withheld]
+        own = _leaves([fw for fw, ref in zip(facts_w, refs) if ref not in withheld], _RESIDUE_KEYS)
+        if _leaves([cut], None) & ((_leaves(held_w, _RESIDUE_KEYS) - own) | set(withheld)):
             return None
+        again = present_again(resolution, cut)
+        if again.withheld_all is not None:
+            return None
+        want = {ref: v for ref, v in presented.verdicts.items() if ref not in withheld}
+        if set(again.verdicts) != set(want):
+            return None
+        for ref, v in want.items():
+            w = again.verdicts[ref]
+            if (w.presentable, w.value, tuple(w.reasons), (w.decision or {}).get("resolution_version")) != \
+                    (v.presentable, v.value, tuple(v.reasons), (v.decision or {}).get("resolution_version")):
+                return None
+    except Exception:                                          # noqa: BLE001 - what cannot be cut and checked is not sent: fail closed
+        return None
     return cut, again
+
+
+#: the members of a fact or decision that point to or state its figure: what of a withheld one may not remain in a cut-down response
+_RESIDUE_KEYS = frozenset({"ref", "fact_ref", "locator", "quote_hash", "content_hash", "text", "raw"})
+
+
+def _leaves(objs: Any, keys: Optional[frozenset]) -> set:
+    """Every string in ``objs`` (nested), or only those held under one of ``keys``."""
+    out: set = set()
+    stack: List[Tuple[Any, Optional[str]]] = [(objs, None)]
+    while stack:
+        o, k = stack.pop()
+        if isinstance(o, dict):
+            stack.extend((v, kk) for kk, v in o.items())
+        elif isinstance(o, (list, tuple)):
+            stack.extend((v, k) for v in o)
+        elif isinstance(o, str) and (keys is None or k in keys):
+            out.add(o)
+    return out
 
 
 def resolve_and_render(indexer: Any, readable: Sequence[Tuple[Any, str, str, str]], question: str, passages: Sequence[Any],

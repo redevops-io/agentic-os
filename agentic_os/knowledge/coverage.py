@@ -497,7 +497,10 @@ def judge(facts: Sequence[Any], parts: Sequence[Part], indexer: Any, scope: Scop
     readings = _Readings(indexer, scope)
     for f in facts or ():
         ref = f.slot.ref
-        j.contracts[ref] = contract_words(f, readings)
+        try:
+            j.contracts[ref] = contract_words(f, readings)
+        except Exception:                                      # noqa: BLE001 - only a name: never a reason to withhold a figure
+            j.contracts[ref] = ""
         rel, unrel = [], []
         for part in parts:
             related, why = relation(f, part, readings, scope)
@@ -506,7 +509,37 @@ def judge(facts: Sequence[Any], parts: Sequence[Part], indexer: Any, scope: Scop
             j.withheld[ref] = rel
         elif unrel:
             j.allowed[ref] = unrel
+    try:
+        _tell_apart(j, facts or (), readings, scope)
+    except Exception:                                          # noqa: BLE001 - only a name
+        pass
     return j
+
+
+def _tell_apart(j: "Judgement", facts: Sequence[Any], readings: "_Readings", scope: Scope) -> None:
+    """Figures of one name whose contracts read the same ("the contract of A and B" of two statements of work, whose titles carry a
+    number): each is also named by the registered folder its documents are in, when that tells them apart and can be shown."""
+    names = {sid: name for _s, _p, sid, name in scope.readable}
+    groups: Dict[Tuple[str, str], List[Any]] = {}
+    for f in facts:
+        groups.setdefault((f.slot.label.casefold(), j.contracts.get(f.slot.ref, "")), []).append(f)
+    for same in groups.values():
+        if len(same) < 2:
+            continue
+        where: Dict[str, str] = {}
+        for f in same:
+            folders = set()
+            for e in getattr(f, "evidence", ()) or ():
+                name = names.get(readings.sid_of_reg.get(str(e.scope.subject), ""), "")
+                folders.add(re.sub(r"\s*\([^()]*\)$", "", name).strip())
+            where[f.slot.ref] = next(iter(folders)) if len(folders) == 1 else ""
+        if len(set(where.values())) != len(same) or not all(where.values()):
+            continue                                           # the folders do not tell them apart either: the screen numbers them
+        for f in same:
+            q = j.contracts.get(f.slot.ref, "")
+            words = f"{q}, in {where[f.slot.ref]}" if q else f"in {where[f.slot.ref]}"
+            if _shown(words):
+                j.contracts[f.slot.ref] = words
 
 
 def searched(indexer: Any, readable: Sequence[Tuple[Any, str, str, str]], held: Iterable[str]) -> List[str]:

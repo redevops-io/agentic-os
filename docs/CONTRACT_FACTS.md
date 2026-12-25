@@ -97,10 +97,12 @@ folder (for example a synced company folder), rule 4 never holds and every such 
 **What the person is told.** Each withheld figure has its own line: "MONTHLY FEE (MASTER SERVICES AGREEMENT, Dunmore Retail plc and Ivel
 Freight Ltd): withheld as of <date>: not shown because QA-Denied could not be read, and what was not read could contain a later amendment
 or a superseding agreement of this contract." Wherever something was not read, every figure the answer names (its line, the "shown
-although" line, and `slot` in `coverage`) carries its contract in parentheses: the title and parties of the documents it rests on, as
+although" line, its line notes, and `slot` in `coverage`) carries its contract in parentheses: the title and parties of the documents it rests on, as
 Context Runtime read them (`coverage.contract_words`), so two figures of one name from two contracts ("MONTHLY FEE" of each) are told
 apart. A title or party name with a number in it is left out (the strict free-text rule a screen applies), giving the title alone or "the
-contract of <parties>", or the bare name when neither can be shown. The contract is only a name: it never decides whether a figure is
+contract of <parties>", or the bare name when neither can be shown. Figures of one name whose contracts still read the same (two
+statements of work between the same parties, whose titles carry a number) also get the registered folder their documents are in
+("…, in Fenwick") when that tells them apart; otherwise the screen numbers them. The contract is only a name: it never decides whether a figure is
 shown. The answer then says
 what was searched in full ("Searched in full: …"), each part that was not read and why ("Not read in <folder>: <part> (<why>)", or "Not
 searched: <folder>, because the app cannot read it now" with the access fix from `agentic_os/folder_access.py`), each figure shown although
@@ -110,8 +112,10 @@ history, citation or evidence.
 
 **The envelope when some figures are withheld and others kept.** The reply carries the response envelope (`resolution`,
 `aos.resolution-response/v1`) cut down to the kept figures (`facts_render.kept_response`): each withheld figure's fact, decision and
-verdict are dropped, with its line annotations and every passage that holds a line or the evidence of it (and that passage's other
-annotations, since an annotation must name a passage of its context). The context's identity (`snapshot_id`, `as_of`, `reader_scope`),
+verdict are dropped, with its line annotations and every passage of a document its evidence is in (and those passages' other
+annotations, since an annotation must name a passage of its context). Whatever the producer sent, the cut is refused (no envelope) if it
+still holds a withheld figure's fact ref anywhere, or any of its evidence refs, locators, hashes, clause texts or raw values that no kept
+figure rests on too. The context's identity (`snapshot_id`, `as_of`, `reader_scope`),
 gaps and document analysis are kept. Nothing is re-signed, because nothing needs to be: the envelope has no digest over the whole; each
 decision's `resolution_version` is sha256 over its own canonical `{contract_version, fact_ref, as_of, snapshot_id, inputs}`, which
 dropping other decisions does not change, and `snapshot_id` names the graph snapshot, not a list of facts. The cut-down envelope is
