@@ -7,9 +7,12 @@
 # docs/release/SNAP_STORE.md).
 #
 # To avoid a full ~15-40 minute Tauri rebuild just to change two text fields, this takes the ALREADY-PUBLISHED
-# edge snap, patches only its meta/snap.yaml summary/description in place from this branch's snap/snapcraft.yaml,
-# and feeds that patched copy to `snapcraft upload-metadata`. The patched file is never installed or uploaded as
-# a revision - only read back out for its yaml text.
+# candidate snap (the channel snap-railsapps.yml uploads to; edge is closed, owner decision 2026-12-25), patches only
+# its meta/snap.yaml summary/description in place from this branch's snap/snapcraft.yaml, and feeds that patched copy
+# to `snapcraft upload-metadata`. The patched file is never installed or uploaded as a revision - only read back out
+# for its yaml text - so this is not an upload path for a snap and the source gate of snap-railsapps.yml does not
+# apply; it must never call `snapcraft upload`/`push`/`release` (tests/test_snap_upload_paths_gated.py). It needs a revision on
+# candidate to read: with the candidate channel empty or closed, the download step fails and nothing is pushed.
 #
 # Credentials: SNAPCRAFT_STORE_CREDENTIALS, same secret and same owner-authenticated-export origin as
 # snap-railsapps.yml. Skipped entirely if it is not set.
@@ -61,12 +64,12 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq squashfs-tools python3-yaml
 
-      - name: "Download the current edge snap and patch its meta/snap.yaml summary+description from this branch"
+      - name: "Download the current candidate snap and patch its meta/snap.yaml summary+description from this branch"
         if: env.push_skipped != '1'
         run: |
           set -eux
-          snap download railsapps --channel=edge --basename=current-edge
-          unsquashfs -d extracted current-edge.snap
+          snap download railsapps --channel=candidate --basename=current-candidate
+          unsquashfs -d extracted current-candidate.snap
           python3 -I - <<'PY'
           import yaml
           src = yaml.safe_load(open("snap/snapcraft.yaml"))

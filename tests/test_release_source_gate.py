@@ -248,9 +248,14 @@ def release_of(files: Path, names) -> dict:
     return {"assets": [{"name": n, "digest": "sha256:" + INV.sha256_file(files / n), "size": (files / n).stat().st_size} for n in names]}
 
 
+PUB = {"repository": "o/r", "tag": "t"}
+
+
 def test_a_snap_is_uploaded_only_once_its_inventory_and_every_source_file_are_on_the_release(snapcase, tmp_path, monkeypatch):
     monkeypatch.setattr(G, "licences_problems", lambda snap, commit: [])
     monkeypatch.setattr(G, "completeness_problems", lambda snap, inv: [])
+    monkeypatch.setattr(G, "offer_texts", lambda snap: [])
+    monkeypatch.setattr(G, "public_source_problems", lambda *a, **k: [])
     files = snapcase["files"]
     snaps = tmp_path / "snaps"
     snaps.mkdir()
@@ -263,31 +268,34 @@ def test_a_snap_is_uploaded_only_once_its_inventory_and_every_source_file_are_on
         if n.endswith(".json"):
             shutil.copy(files / n, assets / n)
     snap_list = sorted(snaps.glob("*.snap"))
-    assert G.snap_sources_published(release_of(files, allnames), snap_list, assets, COMMIT) == []
+    assert G.snap_sources_published(release_of(files, allnames), snap_list, assets, COMMIT, **PUB) == []
     without = [n for n in allnames if n != "foo_1.2.orig.tar.xz"]
-    assert any("foo_1.2.orig.tar.xz" in p and "not an asset of the release" in p for p in G.snap_sources_published(release_of(files, without), snap_list, assets, COMMIT))
+    assert any("foo_1.2.orig.tar.xz" in p and "not an asset of the release" in p for p in G.snap_sources_published(release_of(files, without), snap_list, assets, COMMIT, **PUB))
     nodigest = release_of(files, allnames)
     for a in nodigest["assets"]:
         a["digest"] = None
-    assert G.snap_sources_published(nodigest, snap_list, assets, COMMIT)
+    assert G.snap_sources_published(nodigest, snap_list, assets, COMMIT, **PUB)
     (snaps / "railsapps_0.1.12_amd64.snap").write_bytes(b"rebuilt")
-    assert any("0 published inventories of this snap's sha256" in p for p in G.snap_sources_published(release_of(files, allnames), sorted(snaps.glob("*.snap")), assets, COMMIT))
-    assert G.snap_sources_published({"assets": []}, snap_list, assets, COMMIT)
+    assert any("0 published inventories of this snap's sha256" in p for p in G.snap_sources_published(release_of(files, allnames), sorted(snaps.glob("*.snap")), assets, COMMIT, **PUB))
+    assert G.snap_sources_published({"assets": []}, snap_list, assets, COMMIT, **PUB)
 
 
 def test_the_snap_upload_also_checks_each_snaps_own_notices_and_its_inventory_against_its_files(snapcase, tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(G, "licences_problems", lambda snap, commit: seen.append((snap.name, commit)) or ["NOTICE PROBLEM"])
     monkeypatch.setattr(G, "completeness_problems", lambda snap, inv: seen.append((snap.name, inv["artifact"]["arch"])) or ["COMPLETENESS PROBLEM"])
+    monkeypatch.setattr(G, "offer_texts", lambda snap: [])
+    monkeypatch.setattr(G, "public_source_problems", lambda release, repo, tag, commit, offers, *rest: seen.append(("public", repo, tag, sorted(offers)))
+                        or ["PUBLIC PROBLEM"])
     files = snapcase["files"]
     snaps = tmp_path / "snaps"
     snaps.mkdir()
     (snaps / "railsapps_0.1.12_amd64.snap").write_bytes(b"snap-amd64")
     assets = tmp_path / "assets"
     shutil.copytree(files, assets)
-    probs = G.snap_sources_published(release_of(files, [p.name for p in files.iterdir()]), sorted(snaps.glob("*.snap")), assets, COMMIT)
-    assert "NOTICE PROBLEM" in probs and "COMPLETENESS PROBLEM" in probs
-    assert seen == [("railsapps_0.1.12_amd64.snap", "amd64"), ("railsapps_0.1.12_amd64.snap", COMMIT)]
+    probs = G.snap_sources_published(release_of(files, [p.name for p in files.iterdir()]), sorted(snaps.glob("*.snap")), assets, COMMIT, **PUB)
+    assert "NOTICE PROBLEM" in probs and "COMPLETENESS PROBLEM" in probs and "PUBLIC PROBLEM" in probs
+    assert seen == [("public", "o/r", "t", ["railsapps_0.1.12_amd64.snap"]), ("railsapps_0.1.12_amd64.snap", "amd64"), ("railsapps_0.1.12_amd64.snap", COMMIT)]
 
 
 # ── release_manifest.py: --files runs the gate on every group; the snap group publishes its source files only ───────────────────────
@@ -368,7 +376,7 @@ def test_the_snap_store_upload_is_refused_without_the_published_sources():
     runs = [str(s.get("run", "")) for s in steps]
     privacy = next(i for i, r in enumerate(runs) if "privacy_scan.py scan" in r)
     gate = next(i for i, r in enumerate(runs) if "source_gate.py snap-sources-published" in r)
-    upload = next(i for i, r in enumerate(runs) if 'snapcraft upload "$f"' in r)
+    upload = next(i for i, r in enumerate(runs) if 'snapcraft upload "snaps/$name"' in r)
     assert privacy < gate < upload
     assert steps[gate].get("if") == steps[upload].get("if") and not steps[gate].get("continue-on-error")
     call = runs[gate][runs[gate].index("source_gate.py snap-sources-published"):]
@@ -615,7 +623,7 @@ def test_a_build_only_run_has_no_publish_job_and_still_mirrors_the_sources():
     assert "build_only" not in str(jobs["build"].get("if")) and "build_only" not in str(jobs["snap-sources"].get("if"))
     assert jobs["snap-sources"]["needs"] == "build"
     check = jobs["build"]["steps"][0]["run"]
-    assert 'WANT="BUILD $TAG ONLY"' in check and 'WANT="PUBLISH $TAG TO EDGE DESPITE SNAP-D1"' in check
+    assert 'WANT="BUILD $TAG ONLY"' in check and 'WANT="PUBLISH $TAG TO CANDIDATE DESPITE SNAP-D1"' in check
     text = (ROOT / ".github" / "workflows" / "snap-railsapps.yml").read_text()
     order = [text.index(s) for s in ("snap-railsapps with build_only=true", "qualify the snap group", "release-publish with groups=snap", "from_run=<the run of step 1>")]
     assert order == sorted(order)

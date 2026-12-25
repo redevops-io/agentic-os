@@ -358,12 +358,12 @@ def test_the_build_workflows_take_the_state_as_one_input_defaulting_to_private_c
     assert "packaging/release_state.py check-build" in text
 
 
-def test_the_snap_workflow_builds_a_release_candidate_and_checks_it_before_edge():
+def test_the_snap_workflow_builds_a_release_candidate_and_checks_it_before_candidate():
     text = (WF / "snap-railsapps.yml").read_text(encoding="utf-8")
     assert "REDEVOPS_RELEASE_STATE: release-candidate" in text
     assert "--preserve-env=REDEVOPS_RELEASE_STATE,GITHUB_ACTIONS,GITHUB_REPOSITORY,GITHUB_EVENT_NAME,GITHUB_REF snapcraft pack" in text
     publish = text.split("\n  publish:\n")[1]
-    assert publish.index("packaging/release_state.py check --channel snap-edge snaps") < publish.index("snapcraft upload")
+    assert publish.index("packaging/release_state.py check --channel snap-candidate snaps") < publish.index("snapcraft upload")
     payload = (ROOT / "snap" / "local" / "build-payload.sh").read_text(encoding="utf-8")
     assert "for v in REDEVOPS_RELEASE_STATE GITHUB_ACTIONS GITHUB_REPOSITORY GITHUB_EVENT_NAME GITHUB_REF; do" in payload
 
