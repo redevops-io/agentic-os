@@ -132,10 +132,16 @@ Signing is not publication, a signature is not a licence, and a notarization tic
   distribution About check run again at signing. Every publishing tool given a channel (`release_state.py check` and `check-release`,
   `release_manifest.py stage --channel`, `privacy_scan.py stage --channel`) takes a signed installer (dmg, pkg, msi, msix, appx, exe) only next to signing
   evidence (`EVIDENCE*.txt`), and takes signing evidence only when it records distribution-mode signing (the "gate enforced (--distribution) and passed"
-  line) and not private-candidate signing (the "PRIVATE-CANDIDATE signing" line); the daily check reads the evidence on each page too. Open point (signing,
-  for the owner): `windows-signing-r0prime(-arm64).yml` still write `distribution=no` into their scope files, so a Windows release candidate signed there
-  cannot be published until they sign in distribution mode for a build whose state is not `private-candidate`; the macOS DMG of a release candidate is signed
-  with `--distribution` by hand.
+  line) and not private-candidate signing (the "PRIVATE-CANDIDATE signing" line); the daily check reads the evidence on each page too. The evidence must
+  be of the installer's own platform: each script words the line its own way (Windows "distribution:    gate enforced (--distribution) and passed", macOS
+  "distribution gate: enforced (--distribution) and passed"), and a Windows evidence file never stands for a DMG, nor a macOS one for an MSI or NSIS setup.
+  Windows signing mode (owner decision D5, 2026-12-25): `windows-signing-r0prime(-arm64).yml` take the mode from the build, never from an input. Their
+  `verify-inputs` job reads the release state from the About record of the qualified build tree (`release_state.py signing-mode`: private candidate
+  `distribution=no`, release candidate or release `distribution=yes`); both signing stages write it into their scope file and pass `--distribution` with
+  `yes`, so `r0p_gate` runs `check-distribution-gate.py --platform windows --distribution --about-slots` and the container stage runs `check_about.py
+  --distribution --expect-commit` on the About record before anything is signed. `sign-container` reads the About record it hands to that check again and
+  refuses to sign when it calls for the other mode, and the prebuild refuses a record whose state is not the one it was dispatched with (a build commit
+  that predates the input ignores it and writes a private candidate). The macOS DMG of a release candidate is signed with `--distribution` by hand.
 * **Signing a private candidate does not imply permission to distribute it.** Notarization uploads the signed dmg to Apple (an Apple-held copy); that is not a distribution
   to users but it is a disclosure to a third party, so it needs its own approval (A-05 of `SIGNING_REQUEST.md`).
 * The scripts are distribution-neutral: they never publish, tag, release or upload except the one explicit notarization submission.

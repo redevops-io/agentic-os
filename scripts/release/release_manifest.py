@@ -734,6 +734,13 @@ def evidence_problem(path: Path, signed_group: bool = True):
     return rs.signing_evidence_problem(data)
 
 
+def _platform_problems(installers: list, evidence: list) -> list:
+    spec = importlib.util.spec_from_file_location("_release_manifest_release_state", REPO_ROOT / "packaging" / "release_state.py")
+    rs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rs)
+    return rs.platform_evidence_problems(installers, evidence)
+
+
 def stage(doc: dict, groups: list, src: Path, into: Path, channel: str | None = None) -> list:
     """Copy each file of these groups from the downloaded CI artifacts (src/<artifact>/...) to into/<release name>, refusing a file that is missing, found twice or
     differs from the manifest, and an SBOM of another commit; add each group's slice of the manifest (release-manifest.<group>.json). With `channel` (the command
@@ -743,6 +750,7 @@ def stage(doc: dict, groups: list, src: Path, into: Path, channel: str | None = 
         raise Refused(f"{into.name} is not empty")
     into.mkdir(parents=True, exist_ok=True)
     staged = []
+    evidence_seen: dict = {}
     for n in groups:
         g = doc["groups"][n]
         for a in g["artifacts"]:
@@ -760,6 +768,8 @@ def stage(doc: dict, groups: list, src: Path, into: Path, channel: str | None = 
                 signed = any(str(x.get("file", "")).lower().endswith((".dmg", ".pkg", ".msi", ".msix", ".appx", ".exe"))
                              for x in g["artifacts"] if x.get("role") == "installer")
                 problem = release_state_problem(found[0], channel) if a["role"] == "installer" else evidence_problem(found[0], signed)
+                if a["role"] == "evidence":
+                    evidence_seen.setdefault(n, []).append(found[0].read_bytes())
                 if problem:
                     shutil.rmtree(into, ignore_errors=True)
                     raise Refused(f"{n}/{a['file']}: release state: {problem}")
@@ -768,6 +778,11 @@ def stage(doc: dict, groups: list, src: Path, into: Path, channel: str | None = 
                 raise Refused(f"{dest.name}: two files of this publication have that name")
             shutil.copyfile(found[0], dest)
             staged.append(dest.name)
+        if channel is not None:                # each signed installer needs evidence of its own platform's distribution-mode signing run
+            problems = _platform_problems([a["file"] for a in g["artifacts"] if a["role"] == "installer"], evidence_seen.get(n, []))
+            if problems:
+                shutil.rmtree(into, ignore_errors=True)
+                raise Refused(f"{n}: release state: {problems[0]}")
         name = f"release-manifest.{n}.json"
         piece = {"schema": SCHEMA, "release_tag": doc["release_tag"], "product": doc.get("product"), "groups": {n: g}}
         (into / name).write_text(json.dumps(piece, indent=1, sort_keys=True) + "\n", encoding="utf-8")

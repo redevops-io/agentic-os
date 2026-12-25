@@ -681,6 +681,37 @@ def test_stage_refuses_signing_evidence_of_a_private_candidate_run(tmp_path, wor
     assert not (tmp_path / "publish").exists()
 
 
+@pytest.mark.parametrize("evidence,ok", [(b"distribution:    gate enforced (--distribution) and passed\n", False),
+                                         (b"distribution gate: enforced (--distribution) and passed\n", True)])
+def test_stage_refuses_a_signed_installer_with_evidence_of_another_platform_only(tmp_path, world, monkeypatch, evidence, ok):
+    # the installer's own label is checked elsewhere (test_stage_refuses_an_installer_whose_release_state_is_not_the_channels); here only the
+    # rule that a DMG is staged with macOS signing evidence, never with a Windows run's
+    monkeypatch.setattr(RM, "release_state_problem", lambda path, channel: None)
+    doc = copy.deepcopy(world.doc)
+    g = doc["groups"]["linux-deb"]
+    src = tmp_path / "dl" / "redevops-ubuntu-24.04" / "deploy" / "bundle"
+    src.mkdir(parents=True)
+    g["artifacts"].append({**g["artifacts"][-1], "file": "EVIDENCE-signing.txt", "asset": "EVIDENCE-signing.txt", "role": "evidence"})
+    for i, a in enumerate(g["artifacts"]):
+        if a["role"] == "installer":
+            a["file"] = a["asset"] = f"App_0.1.12_{i}.dmg"
+            body = b"dmg"
+        elif a["role"] == "sbom":
+            body = json.dumps({"bomFormat": "CycloneDX", "components": [{"name": "x"}], "metadata": {"component": {"properties": [{"name": "redevops:source-commit", "value": A}]}}}).encode()
+        elif a["role"] == "evidence":
+            body = evidence
+        else:
+            body = b"x"
+        a["sha256"], a["size"] = hashlib.sha256(body).hexdigest(), len(body)
+        (src / a["file"]).write_bytes(body)
+    out = tmp_path / "publish"
+    if ok:
+        assert RM.stage(doc, ["linux-deb"], tmp_path / "dl", out, "github-prerelease")
+    else:
+        with pytest.raises(RM.Refused, match="no macos signing evidence"):
+            RM.stage(doc, ["linux-deb"], tmp_path / "dl", out, "github-prerelease")
+        assert not out.exists()
+
 def test_the_command_always_names_the_channel_and_release_publish_stages_for_a_prerelease():
     with pytest.raises(SystemExit):
         RM.main(["stage", "--manifest", "m.json", "--groups", "linux-deb", "--from", "dl", "--into", "publish"])
@@ -963,3 +994,11 @@ def test_the_post_publication_run_records_the_installed_file():
     record = text.index("Record the file that was installed")
     assert text.index("Linux - unpack the AppImage") < record < text.index("Native checks of the installed app")
     assert 'doc["installed_sha256"] = hashlib.sha256(open(os.environ["ASSET"], "rb").read()).hexdigest()' in text
+
+
+def test_stage_takes_signing_evidence_only_of_the_installers_own_platform():
+    win, mac = b"distribution:    gate enforced (--distribution) and passed\n", b"distribution gate: enforced (--distribution) and passed\n"
+    assert RM._platform_problems(["App_x64_en-US.msi", "App_x64-setup.exe"], [win]) == []
+    assert RM._platform_problems(["App_x64_en-US.msi"], [mac])                       # a macOS evidence file never stands for a Windows group
+    assert RM._platform_problems(["App_aarch64.dmg"], [win])
+    assert RM._platform_problems(["App_amd64.deb"], []) == []                         # an unsigned group needs none

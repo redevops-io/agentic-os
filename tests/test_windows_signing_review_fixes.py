@@ -662,7 +662,7 @@ def test_the_containers_are_decided_by_a_credential_free_job_that_sign_container
     doc = load(SIGNING[arch])
     jobs = doc["jobs"]
     assert list(jobs)[:6] == ["guard", "verify-inputs", "sign-inner", "repackage", "verify-containers", "sign-container"]
-    assert jobs["verify-containers"]["needs"] == "repackage" and jobs["sign-container"]["needs"] == "verify-containers"
+    assert jobs["verify-containers"]["needs"] == "repackage" and jobs["sign-container"]["needs"] == ["verify-inputs", "verify-containers"]   # D5: the signing mode comes from verify-inputs
     assert jobs["verify-signed"]["needs"] == "sign-container"
     assert jobs["verify-containers"]["runs-on"] == ("windows-2022" if arch == "x64" else "windows-11-arm")
     vc = job_text(SIGNING[arch], "verify-containers")

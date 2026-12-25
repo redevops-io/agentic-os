@@ -6,7 +6,11 @@
 #                                                    repackage with `cargo tauri bundle` (bundling only: no application code is built here), and qualify the signed files.
 #   sign-inner, sign-container                       the ONLY jobs under the `windows-signing` environment with id-token: write. Each re-checks the hashes of what it signs
 #                                                    before the Azure login.
-# workflow_dispatch only; a person types the confirmation phrase. distribution=no throughout: a signed CANDIDATE, not a distribution build.
+# workflow_dispatch only; a person types the confirmation phrase. The signing mode is the build's own (owner decision D5, 2026-12-25): verify-inputs reads the
+# release state from the About record of the qualified build tree (the record the build wrote from its one input REDEVOPS_RELEASE_STATE, and the one the
+# publishing checks read inside the installers): a private candidate is signed with distribution=no, as before; a release candidate or a release with
+# distribution=yes and --distribution (the distribution gate and the distribution About check run again at signing). There is no input that chooses it, and
+# sign-container refuses to sign when the About record it checks calls for the other mode.
 # The pins that name the candidate are placeholders until FREEZE (packaging/signing/freeze.json, check_freeze.py).
 name: windows-signing-r0prime
 
@@ -92,6 +96,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+    outputs:
+      distribution: ${{ steps.mode.outputs.distribution }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
@@ -128,6 +134,14 @@ jobs:
           python3 -I dispatch/packaging/signing/presign_record.py verify --record dispatch/packaging/signing/presign/presign-record.json --sig dispatch/packaging/signing/presign/presign-record.json.sig \
             --pubkey dispatch/packaging/signing/release-signing-key.pub --repo dispatch --commit "$BUILD_COMMIT" --tree "$TREE" --stage presign \
             --inner payloads-dl/round1/REQUESTS.sha256 --inner-key windows_inner 
+      - name: The signing mode is the build's own (owner decision D5) - its About record's release state, private candidate distribution=no, release candidate or release distribution=yes
+        id: mode
+        run: |
+          set -euo pipefail
+          MODE="$(python3 -I dispatch/packaging/release_state.py signing-mode --about state-dl/deploy/launcher/src-tauri/licenses/about.json)"
+          case "$MODE" in yes|no) ;; *) echo "::error::the About record of the qualified build gives no signing mode"; exit 1 ;; esac
+          echo "signing mode of this build: distribution=$MODE"
+          echo "distribution=$MODE" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: verified-payloads
@@ -140,6 +154,8 @@ jobs:
     permissions:
       id-token: write
       contents: read
+    env:
+      DIST: ${{ needs.verify-inputs.outputs.distribution }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
@@ -224,6 +240,7 @@ jobs:
         id: scope
         run: |
           set -euo pipefail
+          case "$DIST" in yes|no) ;; *) echo "::error::no signing mode from verify-inputs"; exit 1 ;; esac
           OUTDIR="$RUNNER_TEMP/out-inner"
           TOOLS="$RUNNER_TEMP/tools"
           PY="$RUNNER_TEMP/venv-v/bin/python"
@@ -287,7 +304,7 @@ jobs:
           expected_cn=CN=ReDevOps.io LLC
           gate_sha256=$GATE_SHA
           gate_tool_sha256=$GATE_TOOL_SHA
-          distribution=no
+          distribution=$DIST
           evidence_manifest_sha256=$(printf 'ci-run-%s-inner' "${{ github.run_id }}" | shasum -a 256 | awk '{print $1}')
           build_commit=$BUILD_COMMIT
           procedure_commit=$BUILD_COMMIT
@@ -344,7 +361,9 @@ jobs:
         run: |
           set -euo pipefail
           INPUT_ARGS=(); while IFS= read -r line; do [ -n "$line" ] && INPUT_ARGS+=("$line"); done <<< "${{ steps.scope.outputs.input_args }}"
-          ./packaging/signing/sign_windows_r0prime_v3.sh --stage inner "${INPUT_ARGS[@]}" \
+          DIST_ARGS=()
+          if [ "$DIST" = yes ]; then DIST_ARGS=(--distribution); elif [ "$DIST" != no ]; then echo "::error::no signing mode"; exit 1; fi
+          ./packaging/signing/sign_windows_r0prime_v3.sh --stage inner "${INPUT_ARGS[@]}" ${DIST_ARGS[@]+"${DIST_ARGS[@]}"} \
             --outdir "${{ steps.scope.outputs.outdir }}" --real \
             --i-have-owner-authorization "${{ steps.scope.outputs.auth_sha }}" \
             --scope-file "$RUNNER_TEMP/scope/scope-win-inner.txt" \
@@ -647,12 +666,14 @@ jobs:
           retention-days: 7
           path: approved-containers.json
   sign-container:
-    needs: verify-containers
+    needs: [verify-inputs, verify-containers]
     runs-on: macos-15
     environment: windows-signing
     permissions:
       id-token: write
       contents: read
+    env:
+      DIST: ${{ needs.verify-inputs.outputs.distribution }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
@@ -742,6 +763,11 @@ jobs:
           "$RUNNER_TEMP/venv-v/bin/python" -I dispatch/packaging/signing/check_venv_matches_lock.py dispatch/packaging/signing/signing-venv.lock
           "$RUNNER_TEMP/venv-v/bin/python" -I -c "from signify.authenticode.signed_file import SignedMsiFile, SignedPEFile; import signify; print(signify.__version__)"
 
+      - name: The About record this stage checks calls for the same signing mode as the qualified build tree (owner decision D5) - a mismatch signs nothing
+        run: |
+          set -euo pipefail
+          case "$DIST" in yes|no) ;; *) echo "::error::no signing mode from verify-inputs"; exit 1 ;; esac
+          python3 -I dispatch/packaging/release_state.py signing-mode --about round2-dl/deploy/launcher/src-tauri/licenses/about.json --expect "$DIST"
       - name: Build the scope file for stage container (before the Azure login, from the pinned tools)
         id: scope
         env:
@@ -801,7 +827,7 @@ jobs:
           expected_cn=CN=ReDevOps.io LLC
           gate_sha256=$(sha packaging/distribution-gate.json)
           gate_tool_sha256=$(sha packaging/check-distribution-gate.py)
-          distribution=no
+          distribution=$DIST
           evidence_manifest_sha256=$(printf 'ci-run-%s-container' "${{ github.run_id }}" | shasum -a 256 | awk '{print $1}')
           build_commit=$BUILD_COMMIT
           procedure_commit=$BUILD_COMMIT
@@ -843,7 +869,9 @@ jobs:
         run: |
           set -euo pipefail
           INPUT_ARGS=(); while IFS= read -r line; do [ -n "$line" ] && INPUT_ARGS+=("$line"); done <<< "${{ steps.scope.outputs.input_args }}"
-          ./packaging/signing/sign_windows_r0prime_v3.sh --stage container "${INPUT_ARGS[@]}" \
+          DIST_ARGS=()
+          if [ "$DIST" = yes ]; then DIST_ARGS=(--distribution); elif [ "$DIST" != no ]; then echo "::error::no signing mode"; exit 1; fi
+          ./packaging/signing/sign_windows_r0prime_v3.sh --stage container "${INPUT_ARGS[@]}" ${DIST_ARGS[@]+"${DIST_ARGS[@]}"} \
             --outdir "${{ steps.scope.outputs.outdir }}" --real \
             --i-have-owner-authorization "${{ steps.scope.outputs.auth_sha }}" \
             --scope-file "$RUNNER_TEMP/scope/scope-win-container.txt" \
