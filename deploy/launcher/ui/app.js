@@ -241,6 +241,13 @@
     applyStoreText(); $("open-folders").hidden = false;
     try { storeIdentity = obj(JSON.parse(await invoke("store_identity"))); } catch (e) { storeIdentity = {}; }
   })();
+  // Strict snap (Linux): the app reads only the folders the person chose through the desktop's file chooser, so it gets the Folders view
+  // too. Every other build reads with the user's own permissions and has none.
+  flavourKnown.then(async () => {
+    if (isMas) return;
+    try { if (await invoke("folders_available")) { portalFolders = true; $("open-folders").hidden = false; applyPortalText(); } }
+    catch (e) { /* no Folders view */ }
+  });
   flavourKnown.then(async () => {
     if (isMas) return;
     try { if (await invoke("docker_available")) { hasDocker = true; $("advanced").hidden = false; $("apps-docker").hidden = false; if (!$("view-apps").hidden) loadApps(); } }
@@ -341,9 +348,18 @@
   // ── Folders, Mac App Store build: the folders this sandboxed app may read ───────────────────
   // folders_choose shows the system's folder panel (the launcher keeps a bookmark and holds the access), folders_list returns
   // {id, path, state} per folder, folders_remove takes the access away. The page sends only ids; paths are shown as text.
+  let portalFolders = false;
   const FOLDER_STATES = {
     ok: "Readable.",
     unavailable: "Not available: the folder was moved to the Trash, deleted, or is on a disk that is not connected. Remove it, then choose it again.",
+  };
+  // The strict snap: the access comes from the desktop's file chooser (XDG Desktop Portal) and stays in the desktop's own permission store.
+  const applyPortalText = () => {
+    FOLDER_STATES.unavailable = "Not available: the permission for this folder was removed in your desktop's settings, or the folder was moved, deleted or is on a drive that is not connected. Remove it, then choose it again.";
+    $("folders-note").textContent = "This app is a confined snap: it can read only the folders you choose here, through your desktop's file chooser, and the folders inside them. " +
+      "To use one in the app: Connections, Data sources, Add source, Local files, enter the folder's path on your disk, or the path of a folder inside it (not a path under /run/user), then Connect & scan. " +
+      "Removing a folder here ends the sources made from it; your desktop keeps the permission until you remove it in its settings. " +
+      "A USB drive can also be allowed for the whole app with: snap connect railsapps:removable-media";
   };
   const foldersSetStatus = (t) => { $("folders-status").textContent = t; };
   const foldersShowError = (message) => {

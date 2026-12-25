@@ -1460,7 +1460,37 @@ _ASKS_ABOUT_THEIR_CONTENT = re.compile(r"\b(my|our)\s+(notes?|docs?|documents?|f
                                       r"\b(in|from|according to|check|search|look (in|through|at))\s+(my|our|the)\s+(notes?|docs?|documents?|files?|folders?|sources?)\b", re.I)
 
 
+def _unreadable_folders(context: Any, ctx: Dict[str, Any], provider: Any) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """The registered folders of this session the app can no longer read (``DesktopSourceAuthority.unreadable_for``), and a sentence for
+    each: not searched, why, and what to do."""
+    authority = context.authority() if context is not None else None
+    if authority is None or not hasattr(authority, "unreadable_for"):
+        return [], []
+    from agentic_os.desktop_sources import current_session
+    pid = str(ctx.get("project") or ((provider.projects() or [{}])[0].get("id") if provider is not None else "") or "main")
+    sess = current_session.get()
+    lost = authority.unreadable_for(sess, pid) if sess is not None else []
+    return lost, [f"Not searched: {f['name'] or f['location']}, because the app cannot read it now. {f['message']}" for f in lost]
+
+
 def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any) -> Optional[Dict[str, Any]]:
+    """:func:`_documents_reply`, plus what the person must know about the registered folders the app can no longer read: they were not
+    searched, why, and what to do (``DesktopSourceAuthority.unreadable_for``). Such a folder never holds up the answer from the others."""
+    reply = _documents_reply(context, text, ctx, provider)
+    lost, words = _unreadable_folders(context, ctx, provider)
+    if not lost:
+        return reply
+    if reply is None:
+        if not _ASKS_ABOUT_THEIR_CONTENT.search(text or ""):
+            return None
+        return {"text": "\n".join(["I could not look in the documents you registered."] + words), "topic": "Your documents", "citations": [],
+                "unreadable_folders": lost}
+    reply = dict(reply, unreadable_folders=lost)
+    reply["text"] = str(reply.get("text", "")) + "\n\n" + "\n".join(words)
+    return reply
+
+
+def _documents_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any) -> Optional[Dict[str, Any]]:
     """An answer from the documents the person registered, with where each passage came from. None: not about them, or nothing to read here.
     Extractive unless the person authorized a model endpoint for their question and their passages (agentic_os/model_egress.py).
 
@@ -1836,9 +1866,14 @@ def _desktop_fallback(context: Any, text: str, ctx: Dict[str, Any], provider: An
     if authority is not None:
         from agentic_os.knowledge import search
         registered = search.has_sources(authority, pid)
+    lost, words = _unreadable_folders(context, ctx, provider)      # registered, but the app cannot read them now: never "no folder is registered"
     if registered:
         return {"text": "I searched the documents you registered and found no passage about that, and I have no other source for it here. Nothing was guessed. "
-                        "Ask \"what can I ask?\" to see what else I can answer.", "topic": "Sidekick"}
+                        "Ask \"what can I ask?\" to see what else I can answer." + ("\n\n" + "\n".join(words) if words else ""), "topic": "Sidekick",
+                **({"unreadable_folders": lost} if lost else {})}
+    if lost:
+        return {"text": "\n".join(["I could not look in the documents you registered."] + words), "topic": "Your documents", "citations": [],
+                "unreadable_folders": lost}
     places = []
     try:
         places = [p for p in (context.store.locations() or [])]

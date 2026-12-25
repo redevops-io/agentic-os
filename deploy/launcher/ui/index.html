@@ -131,8 +131,9 @@
         </section>
       </section>
 
-      <!-- Mac App Store build only: the folders this sandboxed app may read. The launcher shows the system's folder panel, keeps
-           a bookmark of each folder and holds the access; the page sees only an id, a path and a state word per folder. -->
+      <!-- Mac App Store build and strict snap only: the folders this confined app may read. The Store launcher shows the system's folder
+           panel, keeps a bookmark of each folder and holds the access; the snap launcher shows the desktop's file chooser (XDG Desktop
+           Portal), which gives the access. The page sees only an id, a path and a state word per folder. -->
       <section id="view-folders" aria-labelledby="folders-title" hidden>
         <button id="folders-back" type="button" class="link">← Back</button>
         <h2 id="folders-title" tabindex="-1">Folders</h2>

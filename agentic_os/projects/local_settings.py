@@ -204,9 +204,14 @@ def mount(app: Any, *, provider: Any, capability: Any, agents: Optional[Any], co
                                     "It cannot read your other files or other apps' data." if on else
                                     "This copy of the app does not report the macOS App Sandbox.")})
         elif _snap_confined():
-            rows.append({"label": "Access to your files", "value": "Only the snap's own folder", "tone": "warn",
-                         "detail": ("This app runs as a confined snap. It can read only its own folder (~/snap/railsapps) and the folders you "
-                                    "register inside it: folders elsewhere in your home or on removable drives cannot be read.")})
+            from agentic_os.folder_access import snap_name  # noqa: PLC0415
+            snap = snap_name() or "railsapps"
+            rows.append({"label": "Access to your files", "value": "Its own folder and the folders you choose", "tone": "mut",
+                         "detail": (f"This app runs as a confined snap. It can read its own folder (~/snap/{snap}), the folders you choose for "
+                                    "it in the Agentic Apps window, under Folders (through your desktop's file chooser; that permission stays "
+                                    "until you remove it), and drives under /media, /run/media or /mnt once you allow it with "
+                                    f"`snap connect {snap}:removable-media`. Other folders in your home, system files and other users' data "
+                                    "cannot be read.")})
         else:
             rows.append({"label": "Access to your files", "value": "Folders you register", "tone": "mut",
                          "detail": ("This build runs with your user account's permissions" + (", like other apps installed from outside the "

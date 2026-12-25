@@ -15,9 +15,19 @@
 #                 Store manual-review grant before that connect can succeed for anyone, including the owner. Grants
 #                 socket access ONLY (confirmed: a strict snap cannot exec a host binary at all), which is why the
 #                 CLI below is bundled INTO the snap rather than assumed present on the host.
-#   + the `gnome` extension's own plugs (desktop, desktop-legacy, gsettings, opengl, wayland, x11) for the GTK/WebKit window
-# NOT requested: home, removable-media, system-files, ssh-keys, password-manager-service, process-control,
-# classic confinement. CORRECTION (checked in a real confined run, not assumed): bundling `docker` does NOT make
+#   removable-media  owner decision 2026-12-23 (release finding SNAP-B2, docs/release/SNAP_STORE.md): USB drives and other external
+#                 storage under /media, /run/media and /mnt, for documents the user registers. OPTIONAL and not auto-connected
+#                 (snapd's own default for this interface): it can expose sensitive files, so only the user's explicit
+#                 `snap connect railsapps:removable-media` (or their desktop's app permissions) turns it on. Until then the app
+#                 explains the restriction and gives that command, and a folder on the drive can still be chosen in the app
+#                 window's Folders view.
+#   + the `gnome` extension's own plugs (desktop, desktop-legacy, gsettings, opengl, wayland, x11) for the GTK/WebKit window.
+#     `desktop` is also how the launcher reaches the XDG Desktop Portals (FileChooser, Documents): user-selected document
+#     folders come through the desktop's file chooser, and the document portal keeps that permission across restarts, so the
+#     app reads exactly the folders the user chose (deploy/launcher/src-tauri/src/portal_folders.rs). The app verifies every
+#     folder as its own process before it says it is registered (agentic_os/folder_access.py).
+# NOT requested: home (portal grants already give persistent access to the folders the user chooses, and nothing else of the
+# home folder is needed), system-files, ssh-keys, password-manager-service, process-control, classic confinement. CORRECTION (checked in a real confined run, not assumed): bundling `docker` does NOT make
 # the launcher's pre-existing "Advanced · local containers" buttons (a different, unrelated bundle -
 # deploy/sidekick-devops, Sidekick + observability) work under the snap. Two separate reasons, neither fixed by
 # this change: `docker compose` is not discovered as a subcommand inside the snap's confinement at all (the CLI's
@@ -76,7 +86,7 @@ apps:
   railsapps:
     command: bin/agentic-apps-snap
     extensions: [gnome]
-    plugs: [network, network-bind, docker]
+    plugs: [network, network-bind, docker, removable-media]
 
 parts:
   app:
