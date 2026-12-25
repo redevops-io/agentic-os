@@ -14,6 +14,15 @@
 # Credentials: SNAPCRAFT_STORE_CREDENTIALS (an exported `snapcraft export-login` token) must exist as a GitHub
 # Actions secret on this repository, created by the owner from their own already-authenticated Snap Store session.
 # This workflow never logs it, never derives it, and the publish job is skipped entirely if it is not set.
+#
+# Order of a snap release (owner ruling 2026-12-25: no snap reaches the Store before its exact sources and inventories are on the GitHub Release):
+#   1. snap-railsapps with build_only=true: builds and checks both snaps, inventories them and mirrors their sources (snap-sources); the publish job is
+#      skipped, so the run ends in success and release-publish can take its files (it takes files only from a successful run).
+#   2. qualify the snap group in packaging/release/manifests/<release_tag>.json, naming that run (snap-amd64, snap-arm64, snap-sources).
+#   3. release-publish with groups=snap: the inventories, the source index and every source file go to the GitHub Release <release_tag>.
+#   4. snap-railsapps with from_run=<the run of step 1> and release_tag=<release_tag>: the source gate refuses the upload unless that release carries
+#      each snap's inventory and every source file (source_gate.py snap-sources-published), then the same snap bytes are uploaded to edge.
+# A run that builds and publishes at once fails its source gate until step 3 has happened for exactly those bytes; use the order above.
 name: snap-railsapps
 on:
   workflow_dispatch:
@@ -22,8 +31,16 @@ on:
         description: "Version to publish, must equal packaging/identity.json's version on this branch, for example 0.1.1"
         required: true
       confirm:
-        description: 'Type exactly: PUBLISH <tag> TO EDGE DESPITE SNAP-D1'
+        description: 'Type exactly: PUBLISH <tag> TO EDGE DESPITE SNAP-D1 (with build_only: BUILD <tag> ONLY)'
         required: true
+      release_tag:
+        description: "The GitHub Release (for example r0prime-v0.1.13) that already carries these snaps' inventories and exact sources (release-publish, group snap): the upload is refused without them. With build_only: the release the build is for (not read)"
+        required: true
+      build_only:
+        description: "Build, check, inventory and mirror the sources only; no publish job (the run ends in success, so release-publish can take its snap-sources). Step 1 of the order in the header."
+        type: boolean
+        required: false
+        default: false
       from_run:
         description: "Optional: the id of an earlier snap-railsapps run on release/0.6.0 whose two build jobs passed; its snaps are published instead of rebuilding (the privacy gate scans them here). Empty: build now."
         required: false
@@ -52,10 +69,12 @@ jobs:
       # This workflow uploads to edge only, a public pre-release channel: the snap is built as a release candidate (packaging/release_state.py).
       # A snap for the stable channel is a release, built and qualified as one; promoting it is the owner's snapcraft release.
       REDEVOPS_RELEASE_STATE: release-candidate
+      BUILD_ONLY: ${{ inputs.build_only }}
     steps:
       - name: Check the confirmation, the tag, and the branch
         run: |
-          [ "$CONFIRM" = "PUBLISH $TAG TO EDGE DESPITE SNAP-D1" ] || { echo "the confirmation does not match: type PUBLISH $TAG TO EDGE DESPITE SNAP-D1"; exit 1; }
+          if [ "$BUILD_ONLY" = true ]; then WANT="BUILD $TAG ONLY"; else WANT="PUBLISH $TAG TO EDGE DESPITE SNAP-D1"; fi
+          [ "$CONFIRM" = "$WANT" ] || { echo "the confirmation does not match: type $WANT"; exit 1; }
           [ "$GITHUB_REF" = "refs/heads/release/0.6.0" ] || { echo "dispatch from the protected branch release/0.6.0 only (got $GITHUB_REF)"; exit 1; }
 
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
@@ -99,16 +118,70 @@ jobs:
           snap list railsapps
           sudo snap remove --purge railsapps
 
+      # Every file of the snap attributed from the snap itself: the staged Ubuntu packages by the very .deb files snapcraft staged
+      # (parts/app/stage_packages: exact package, version, source package and source version), the application's payload by its own .deb.
+      # A file nothing accounts for, or a package without its licence notice, fails here (packaging/sbom/linux_bundle_inventory.py).
+      - name: Inventory of the built snap (packages, exact versions, sources and notices, read from the snap)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq squashfs-tools zstd
+          app_deb="$(sudo find parts/app -path '*/target/release/bundle/deb/*.deb' -type f)"
+          [ "$(printf '%s\n' "$app_deb" | grep -c .)" = 1 ] || { echo "expected the one application .deb the snap payload was unpacked from"; exit 1; }
+          ls parts/app/stage_packages/*.deb >/dev/null || { echo "no staged .deb files in parts/app/stage_packages"; exit 1; }
+          snap_file=(*.snap)
+          python3 -I packaging/sbom/linux_bundle_inventory.py scan --artifact "${snap_file[0]}" --kind snap --arch "${{ matrix.arch }}" \
+            --first-party-deb "$app_deb" --resolver debs --debs parts/app/stage_packages --out "snap-inventory-${{ matrix.arch }}.json"
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: snap-${{ matrix.arch }}
           path: "*.snap"
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: snap-inventory-${{ matrix.arch }}
+          path: "snap-inventory-*.json"
+          if-no-files-found: error
+
+  # The exact Ubuntu source packages of everything the two snaps stage, mirrored from the archive and checked against its publishing record.
+  # A workflow artifact only: release-publish puts it on the GitHub Release next to the other installers.
+  snap-sources:
+    needs: build
+    if: inputs.from_run == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          pattern: snap-inventory-*
+          path: out
+          merge-multiple: true
+      - name: Mirror the exact source packages from the Ubuntu archive
+        run: |
+          python3 -I packaging/sbom/ubuntu_sources.py fetch --inventory out/snap-inventory-amd64.json --inventory out/snap-inventory-arm64.json \
+            --out out/sources --index out/snap-sources-index.json
+          python3 -I packaging/sbom/ubuntu_sources.py verify --index out/snap-sources-index.json --dir out/sources --online \
+            --inventory out/snap-inventory-amd64.json --inventory out/snap-inventory-arm64.json
+          mv out/snap-sources-index.json out/sources/
+          du -sh out/sources
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: snap-sources
+          path: |
+            out/sources/*
+            out/snap-inventory-*.json
+          if-no-files-found: error
+          compression-level: 0
+
   publish:
     needs: build
-    # build is skipped only when from_run names earlier snaps; any other skip, failure or cancellation stops here
-    if: ${{ !cancelled() && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.from_run != '')) }}
+    # build_only: no publish job at all (step 1 of the order in the header). build is skipped only when from_run names earlier snaps; any other skip,
+    # failure or cancellation stops here
+    if: ${{ !cancelled() && !inputs.build_only && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.from_run != '')) }}
     permissions:
       contents: read
       actions: read
@@ -121,6 +194,7 @@ jobs:
       TAG: ${{ inputs.tag }}
       CONFIRM: ${{ inputs.confirm }}
       FROM_RUN: ${{ inputs.from_run }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
     steps:
       - name: Check the confirmation, the branch and, when given, the earlier run
         env:
@@ -151,12 +225,21 @@ jobs:
         with:
           persist-credentials: false
 
+      # exactly the two snaps: snap-inventory-* and snap-sources (upstream source tarballs) are not snaps and are not scanned or uploaded here; the
+      # source gate below reads the inventories from the GitHub Release
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         if: env.publish_skipped != '1'
         with:
-          pattern: snap-*
+          name: snap-amd64
           path: snaps
-          merge-multiple: true
+          run-id: ${{ inputs.from_run || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        if: env.publish_skipped != '1'
+        with:
+          name: snap-arm64
+          path: snaps
           run-id: ${{ inputs.from_run || github.run_id }}
           github-token: ${{ github.token }}
 
@@ -176,6 +259,25 @@ jobs:
       - name: Release state - every snap about to go to edge is a release candidate (a private candidate goes to no public channel)
         if: env.publish_skipped != '1'
         run: python3 -I packaging/release_state.py check --channel snap-edge snaps
+
+      # Owner ruling 2026-12-25: no snap is distributed without the exact corresponding source and the licence notices of everything it stages.
+      # The release-publish run of group snap put them on the GitHub Release first; this refuses the upload unless that release carries, as assets with
+      # these sha256, the inventory of each snap below, the source index and every source file it lists, and each snap's own Licenses folder passes
+      # (SOURCE-OFFER.md naming the commit it was built from, THIRD_PARTY_NOTICES.txt, nothing in NOTICES_MISSING.json). scripts/release/source_gate.py
+      - name: Source gate - the snaps' inventories and exact sources are on the GitHub Release, and their notices are complete
+        if: env.publish_skipped != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "release_tag: letters, digits, dot, dash and underscore only"; exit 1; }
+          sudo apt-get install -y -qq zstd
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > "$RUNNER_TEMP/release.json"
+          mkdir -p "$RUNNER_TEMP/release-assets"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/release-assets" -p 'snap-inventory-*.json' -p 'snap-sources-index.json'
+          if [ -n "$FROM_RUN" ]; then COMMIT="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FROM_RUN" -q .head_sha)"; else COMMIT="$GITHUB_SHA"; fi
+          python3 -I scripts/release/source_gate.py snap-sources-published --release-json "$RUNNER_TEMP/release.json" --snaps snaps \
+            --assets-dir "$RUNNER_TEMP/release-assets" --commit "$COMMIT"
+
       - name: Install snapcraft
         if: env.publish_skipped != '1'
         run: sudo snap install snapcraft --classic

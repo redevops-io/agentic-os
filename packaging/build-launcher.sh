@@ -100,6 +100,20 @@ LOCK_AFTER="$(shasum -a 256 "$LOCK" 2>/dev/null | cut -d' ' -f1 || sha256sum "$L
 TARGET="${CARGO_TARGET_DIR:-$ROOT/deploy/launcher/src-tauri/target}"
 BIN="$TARGET/release/$(identity main_binary_name)"; [ -f "$BIN.exe" ] && BIN="$BIN.exe"
 MPY="${MANIFEST_PYTHON:-$(command -v python3 || command -v python)}"
+# Linux AppImage: the bundler copies Ubuntu packages' libraries in. finalize_appimage.py puts each package's licence notice inside the AppImage and
+# writes its inventory (package, exact version, source package and version of every file) from the finished file, with this machine's package
+# database; an unattributed file or a package without its notice fails the build. Before build_manifest.py, so the recorded hashes are the final ones.
+# Only the AppImage and .deb of THIS version (an earlier build's AppImage can be left in the bundle directory, e.g. native-upgrade-test's N build).
+if [ "$OS" = linux ] && compgen -G "$TARGET/release/bundle/appimage/*.AppImage" >/dev/null; then
+  VER="$(identity version)"
+  APPIMAGES=("$TARGET"/release/bundle/appimage/*_"$VER"_*.AppImage)
+  DEBS=("$TARGET"/release/bundle/deb/*_"$VER"_*.deb)
+  [ "${#APPIMAGES[@]}" -eq 1 ] && [ -f "${APPIMAGES[0]}" ] || { echo "ERROR: expected one AppImage of version $VER in the bundle directory"; exit 1; }
+  [ "${#DEBS[@]}" -eq 1 ] && [ -f "${DEBS[0]}" ] || { echo "ERROR: the AppImage inventory needs the one .deb of version $VER (its first-party payload)"; exit 1; }
+  DARCH="$(dpkg --print-architecture)"
+  "$MPY" -I "$PK/sbom/finalize_appimage.py" --appimage "${APPIMAGES[0]}" --arch "$DARCH" --first-party-deb "${DEBS[0]}" \
+      --inventory "$PK/dist/linux-bundle/linux-appimage-inventory-$DARCH.json"
+fi
 "$MPY" -I "$PK/tools/build_manifest.py" --root "$ROOT" --out "$PK/dist/build-manifest.json" --stage launcher \
     --artifact "launcher=$BIN" --artifact "launcher_bundles=$TARGET/release/bundle" --artifact "licenses_manifest=$LIC/LICENSES-MANIFEST.json" \
     ${HELPER_STAGED:+--artifact "rails_mcp=$HELPER_STAGED"} \

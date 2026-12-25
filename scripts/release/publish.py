@@ -2,7 +2,7 @@
 """The publication command: scan the exact bytes, upload those bytes, prove by hash that they are what is public.
 
   publish.py github --repo OWNER/NAME --tag TAG [--create --target REF --title TITLE [--latest]] [--prerelease]
-                    [--notes-file FILE] --receipt NEWFILE [PUBLISHED_NAME=]FILE...
+                    [--notes-file FILE] [--source-manifest M --source-groups G] --receipt NEWFILE [PUBLISHED_NAME=]FILE...
   publish.py r2     --bucket B --prefix KEY/PREFIX/ --endpoint-url URL --public-url URL --receipt NEWFILE [PUBLISHED_NAME=]FILE...
   publish.py watch  --repo OWNER/NAME [--tag TAG] [--full-within-hours N] [--require-denylist] [--json OUT]      (read only)
 
@@ -14,6 +14,8 @@ WHAT IT GUARANTEES, WHEN IT IS THE THING USED
   4. A new GitHub release is created as a DRAFT and made public only after GitHub reports, for every asset, the sha256 and size that were
      scanned, no other asset, and the scanned notes. Then the public downloads are compared once more, without a credential.
   5. A receipt records names, sizes, hashes, the scanner's own hash and what was verified.
+  6. An installer (by name, by its bytes, or by a manifest installer's sha256) is sent only with --source-manifest/--source-groups, as a role installer of
+     those groups under its asset name, after the source gate passed on the snapshot (owner ruling 2026-12-25; privacy_scan.stage_source_problems).
 
 WHAT IT CANNOT DO. It is a gate only for those who run it. Anyone with write access can still use the web page or `gh`/the API directly, and
 anyone holding a storage token can write to the bucket. Only repository and storage settings close those routes. `watch` finds such an
@@ -170,6 +172,18 @@ def verify_public(rel: dict, snap: Snapshot) -> None:
             raise Refused("PUBLISHED BYTES DIFFER: a public download is not what was scanned")
 
 
+def source_gate(snap: Snapshot, a) -> None:
+    """Owner ruling 2026-12-25: an installer (by name, by its bytes, or by a manifest installer's sha256) is published only with --source-manifest and
+    --source-groups, as a role installer of those groups under its asset name, after the source gate passed on the snapshot (privacy_scan.py
+    stage_source_problems, the same check `privacy_scan.py stage` runs). Before anything is sent."""
+    problems = privacy_scan.stage_source_problems(sorted(snap.files.items()), a.source_manifest, a.source_groups)
+    for p in problems:
+        print(f"SOURCE GATE REFUSED: {p}", file=sys.stderr)
+    if problems:
+        raise Refused("the source gate refused the set: nothing was sent")
+    snap.unchanged()
+
+
 def publish_github(a, where: Path) -> int:
     s = scanner(require=True)
     before = release_by_tag(a.repo, a.tag)
@@ -184,6 +198,7 @@ def publish_github(a, where: Path) -> int:
     if clash:
         raise Refused(f"{len(clash)} asset name(s) already exist on the release; nothing is overwritten")
     snap.scan(s)
+    source_gate(snap, a)
     uploads = [str(p) for p in snap.files.values()]
     if a.create:
         args = ["release", "create", a.tag, "--repo", a.repo, "--draft", "--latest=false", "--target", a.target, "--title", a.title]
@@ -218,6 +233,7 @@ def publish_r2(a, where: Path) -> int:
         raise Refused("--prefix must end with /")
     snap = Snapshot(where, a.files, None, None)
     snap.scan(s)
+    source_gate(snap, a)
     s3 = ["--endpoint-url", a.endpoint_url, "--no-cli-pager"]
     for name in snap.hashes:                                                          # every key is checked before the first write
         q = run("aws", "s3api", "head-object", "--bucket", a.bucket, "--key", a.prefix + name, *s3, ok=(0, 254, 255))
@@ -250,6 +266,40 @@ def _releases(repo: str, tag: str | None) -> list[dict]:
     return out
 
 
+def verbatim_source_digests(rel: dict, d: Path) -> tuple[set, list]:
+    """The sha256 values of a release's mirrored source files that are verified as upstream's own bytes (scripts/release/source_gate.py): the release's
+    *-sources-index.json assets are downloaded (and scanned like any asset by the caller), and each source package they list is checked against
+    Launchpad's published sha256 or the pinned runtime sources. Those files are not ours; they are not downloaded or scanned. No index: nothing."""
+    indexes = [x for x in rel.get("assets") or [] if str(x.get("name", "")).endswith("-sources-index.json")]
+    if not indexes:
+        return set(), []
+    try:
+        import importlib.util
+        gate = sys.modules.get("source_gate")
+        if gate is None:
+            spec = importlib.util.spec_from_file_location("source_gate", HERE / "source_gate.py")
+            gate = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(gate)
+            sys.modules["source_gate"] = gate
+    except Exception as e:                                        # noqa: BLE001 - the watch goes on; nothing is skipped, everything is scanned
+        return set(), [f"the source gate could not be loaded ({type(e).__name__}): every asset is scanned"]
+    ok, probs = set(), []
+    for x in indexes:
+        p = d / ("index-" + str(x.get("name")).replace("/", "_"))
+        # any failure (download, JSON, Launchpad, a git archive) withholds only this index's files from the skip: they are scanned like any asset
+        try:
+            with urllib.request.urlopen(urllib.request.Request(x["browser_download_url"], headers={"User-Agent": "release-check"}), timeout=300) as r, p.open("wb") as f:
+                shutil.copyfileobj(r, f)
+            good, bad = gate.SRC.verified_sha256s(json.loads(p.read_text(encoding="utf-8")))
+        except Exception as e:                                    # noqa: BLE001
+            good, bad = set(), [f"could not be checked ({type(e).__name__}: {str(e)[:200]})"]
+        finally:
+            p.unlink(missing_ok=True)
+        ok |= good
+        probs += [f"{x['name']}: {b}" for b in bad]
+    return ok, probs
+
+
 def watch(a, where: Path) -> int:
     """Scan what is public now. Installers are downloaded and opened for the named release, and for releases changed within --full-within-hours."""
     refused, report = [], []
@@ -269,13 +319,19 @@ def watch(a, where: Path) -> int:
         s.scan_file(page, NOTES)
         # PX-1: the six old pages named in privacy_scan.NOTES_PINS, by tag + release id + page hash + line; nothing else is allowed, here or anywhere
         s.allow_pinned_notes(rel["tag_name"], rel.get("id"), page.read_bytes())
-        skipped = 0
+        skipped = verbatim = 0
+        upstream, unverified = verbatim_source_digests(rel, d)
+        for problem in unverified:
+            print(f"source index not verified (its files are scanned like any other): {problem}")
         for asset in rel["assets"]:
             name = asset["name"]
             if "/" in name or name in (".", ".."):
                 raise Refused("an asset name is not a file name")
             if not full and name.lower().endswith(privacy_scan.INSTALLER_SUFFIXES):
                 skipped += 1
+                continue
+            if str(asset.get("digest") or "").removeprefix("sha256:") in upstream:
+                verbatim += 1                                  # upstream's own source bytes (GitHub's digest is their sha256): not ours, not scanned
                 continue
             p = d / name
             with urllib.request.urlopen(urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": "release-check"}), timeout=900) as r, p.open("wb") as f:
@@ -285,9 +341,10 @@ def watch(a, where: Path) -> int:
             s.scan_file(p, name)
             p.unlink()
         tag = s.safe(rel["tag_name"])
-        print(f"== {tag}: {'all assets' if full else f'notes and non-installer assets ({skipped} installers not re-opened)'}")
+        print(f"== {tag}: {'all assets' if full else f'notes and non-installer assets ({skipped} installers not re-opened)'}"
+              + (f"; {verbatim} mirrored source files verified as upstream's bytes, not scanned" if verbatim else ""))
         bad = privacy_scan.print_report(s)
-        report.append({"tag": tag, "full": full, "installers_skipped": skipped, **s.report()})
+        report.append({"tag": tag, "full": full, "installers_skipped": skipped, "verbatim_sources_skipped": verbatim, **s.report()})
         if bad:
             refused.append(tag)
     if a.json:
@@ -317,6 +374,8 @@ def _command(argv) -> int:
         r2.add_argument(flag, required=True)
     for p in (gh, r2):
         p.add_argument("--receipt", type=Path, required=True)
+        p.add_argument("--source-manifest", type=Path, help="the release manifest: required when an installer is published (the source gate runs on it first)")
+        p.add_argument("--source-groups", help="the manifest's groups of the files published, comma-separated")
         p.add_argument("files", nargs="*")
     w = sub.add_parser("watch")
     w.add_argument("--repo", required=True)
