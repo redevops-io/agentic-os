@@ -240,11 +240,17 @@ def test_private_addresses_hosts_and_personal_data_are_findings(tmp_path, text, 
 
 @pytest.mark.parametrize("text", [
     "bind 127.0.0.1 and 0.0.0.0; public 8.8.8.8", "build 10.0.19041.1 and version 10.1.2.3.4", "settings.local.json .env.local /usr/local/bin",
-    "http://host.docker.internal:8000", "person@example.com a@b.test", "Co-Authored-By: x <noreply@anthropic.com>", "123+someone@users.noreply.github.com",
+    "http://host.docker.internal:8000", '"path": "usr/share/doc/adduser/examples/adduser.local",', "person@example.com a@b.test", "Co-Authored-By: x <noreply@anthropic.com>", "123+someone@users.noreply.github.com",
     "git@github.com:org/repo.git", "icon@2x.png", "pkg:npm/react@18.3.1", "--keychain-profile <profile>", "TeamIdentifier=Q8A92DM4T7 id=599aee3f-8b56-48a9-8e54-9ea49eff5ce2",
 ])
 def test_ordinary_evidence_text_is_not_a_finding(tmp_path, text):
     assert rules(scan(tmp_path, text + "\n")) == {}
+
+
+def test_the_adduser_allowance_is_that_one_name_only(tmp_path):
+    assert rules(scan(tmp_path, "usr/share/doc/adduser/examples/adduser.local\n")) == {}
+    for text in ("ping build-adduser.local", "x.adduser.local", "nas.local", "adduser.lan", "adduser.internal"):
+        assert "net.internal-host" in rules(scan(tmp_path, text + "\n")), text
 
 
 def test_public_contacts_come_from_outside_the_repository_as_whole_addresses(tmp_path):

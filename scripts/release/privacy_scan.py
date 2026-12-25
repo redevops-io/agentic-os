@@ -48,7 +48,8 @@ ALLOWANCES (all narrow, all here; evidence gets only the first three)
   * Automated no-reply addresses (AUTOMATED_EMAILS), GitHub's no-reply domain and the reserved example domains (RFC 2606). Public contact
     addresses of the project are NOT written here: whoever runs the check names them in PRIVACY_PUBLIC_EMAILS (whitespace or comma
     separated, whole addresses only). Without it they are reported like any other address.
-  * host.docker.internal, gateway.docker.internal and metadata.google.internal, which name no particular machine.
+  * host.docker.internal, gateway.docker.internal and metadata.google.internal, which name no particular machine, and adduser.local, the
+    file name of Debian's adduser hook example that snap source inventories list.
   * LICENSE PASSAGE, installers and licence/notices files only, identity rules only: LICENSE.md deliberately names its author. The allowance is
     the exact paragraph of LICENSE.md whose sha256 is in LICENSE_PASSAGE_SHA256 (the wordings the release lines carry, whichever line the
     scanner is checked out from; none at all if its own LICENSE.md carries neither): those bytes, and nothing else, are ignored. The same name
@@ -332,7 +333,9 @@ ALLOWED_HOME_NAMES = {b"runner", b"runneradmin", b"runner~1", b"shared", b"publi
 AUTOMATED_EMAILS = {b"noreply@anthropic.com", b"noreply@github.com", b"git@github.com"}
 ALLOWED_EMAIL_DOMAIN = re.compile(rb"(?:^|\.)(?:users\.noreply\.github\.com|example\.(?:com|org|net)|example|invalid|test)$")
 NOT_EMAIL_TLDS = {b"png", b"jpg", b"jpeg", b"gif", b"svg", b"webp", b"ico", b"icns", b"css", b"js", b"json", b"so", b"dylib", b"dll", b"pyd", b"py", b"md", b"txt", b"html"}
-ALLOWED_HOSTS = {b"host.docker.internal", b"gateway.docker.internal", b"metadata.google.internal"}
+#: adduser.local: the file name of Debian's adduser hook example (usr/share/doc/adduser/examples/adduser.local), which every snap staging adduser
+#: carries and its source inventory lists; a file name, not a machine.
+ALLOWED_HOSTS = {b"host.docker.internal", b"gateway.docker.internal", b"metadata.google.internal", b"adduser.local"}
 #: account names that identify nobody: CI and service accounts. They are not used as identity terms and are allowed as file owners.
 GENERIC_ACCOUNTS = {"runner", "runneradmin", "root", "admin", "administrator", "user", "ubuntu", "ec2-user", "docker", "build", "builder", "buildd",
                     "ci", "app", "node", "vscode", "nobody", "nogroup", "daemon", "wheel", "staff", "users", "adm", "circleci", "jenkins", "github"}
