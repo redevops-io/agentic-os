@@ -1,0 +1,395 @@
+"""The release gate for source availability, exact versions and licence notices (scripts/release/source_gate.py, owner ruling 2026-12-25), and its wiring:
+release_manifest.py validate --files / source-check / verbatim-sources, release-publish.yml (group snap: its source files only), snap-railsapps.yml
+(no Store upload without the published sources), and the privacy checks that do not read verified upstream source bytes but scan everything else.
+Offline; synthetic installers, inventories and indexes."""
+from __future__ import annotations
+
+import copy
+import hashlib
+import importlib.util
+import io
+import json
+import shutil
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+import pytest
+import yaml
+
+from .linux_bundle_fixtures import appimage_runtime
+
+ROOT = Path(__file__).resolve().parents[1]
+COMMIT = "c" * 40
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+G = _load("source_gate", ROOT / "scripts" / "release" / "source_gate.py")
+RM = _load("release_manifest_for_gate", ROOT / "scripts" / "release" / "release_manifest.py")
+INV, SRC = G.INV, G.SRC
+
+
+def sha(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+# ── installers with a Licenses folder ───────────────────────────────────────────────────────────────────────────────────────────────
+
+def licenses(commit=COMMIT, missing=(), offer=True, partial=False, notices=True) -> dict:
+    d = "usr/lib/Agentic Apps R0-prime/Licenses/"
+    out = {d + "LICENSE": b"AGPL\n"}
+    if notices:
+        out[d + "THIRD_PARTY_NOTICES.txt"] = b"notices\n"
+    if offer:
+        out[d + "SOURCE-OFFER.md"] = f"- agentic-os source commit: `{commit}`\n".encode()
+    if partial:
+        out[d + "SOURCE-OFFER.md.partial"] = b"incomplete\n"
+    out[d + "NOTICES_MISSING.json"] = json.dumps(list(missing)).encode()
+    return out
+
+
+def make_deb(path: Path, files: dict) -> Path:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as t:
+        for name, content in sorted(files.items()):
+            ti = tarfile.TarInfo("./" + name)
+            ti.size = len(content)
+            t.addfile(ti, io.BytesIO(content))
+    data = buf.getvalue()
+    out = b"!<arch>\n"
+    for name, blob in (("debian-binary", b"2.0\n"), ("control.tar.gz", b""), ("data.tar.gz", data)):
+        out += f"{name:<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(blob):<10}`\n".encode() + blob + (b"\n" if len(blob) % 2 else b"")
+    path.write_bytes(out)
+    return path
+
+
+@pytest.mark.parametrize("kw,text", [
+    ({}, None),
+    ({"offer": False}, "no SOURCE-OFFER.md"),
+    ({"partial": True}, "SOURCE-OFFER.md.partial ships"),
+    ({"missing": [{"name": "libfoo", "version": "1.0"}]}, "1 components ship without their licence text: libfoo 1.0"),
+    ({"commit": "d" * 40}, "does not name the group's source commit"),
+])
+def test_every_installers_licenses_folder_must_carry_a_complete_offer_of_its_commit_and_every_notice(tmp_path, kw, text):
+    deb = make_deb(tmp_path / "app_amd64.deb", licenses(**kw))
+    got = G.licences_problems(deb, COMMIT)
+    assert (got == []) if text is None else any(text in p for p in got), got
+
+
+def test_an_installer_without_a_licenses_folder_or_that_cannot_be_opened_is_refused(tmp_path):
+    assert any("no Licenses folder" in p for p in G.licences_problems(make_deb(tmp_path / "a.deb", {"usr/bin/x": b"x"}), COMMIT))
+    junk = tmp_path / "b.msi"
+    junk.write_bytes(b"not an installer")
+    assert any("could not be opened" in p and "fails closed" in p for p in G.licences_problems(junk, COMMIT))
+    notdeb = tmp_path / "c.deb"
+    notdeb.write_bytes(b"nope")
+    assert any("could not be opened" in p for p in G.licences_problems(notdeb, COMMIT))
+
+
+@pytest.mark.skipif(not (shutil.which("mksquashfs") and shutil.which("unsquashfs")), reason="squashfs-tools not installed")
+def test_an_appimage_is_opened_without_writing_beside_the_staged_file(tmp_path):
+    tree = tmp_path / "tree"
+    for rel, content in licenses().items():
+        (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tree / rel).write_bytes(content)
+    sq = tmp_path / "fs.sqfs"
+    subprocess.run(["mksquashfs", str(tree), str(sq), "-quiet", "-no-progress", "-noappend"], check=True, capture_output=True)
+    staged = tmp_path / "publish"
+    staged.mkdir()
+    img = staged / "App_amd64.AppImage"
+    img.write_bytes(appimage_runtime() + sq.read_bytes())
+    assert G.licences_problems(img, COMMIT) == []
+    assert sorted(p.name for p in staged.iterdir()) == ["App_amd64.AppImage"], "nothing is written into the staged directory"
+
+
+# ── an AppImage or snap group's inventories, source index and sources ───────────────────────────────────────────────────────────────
+
+def fake_archive(files: dict):
+    lines = [f" {sha(b)} {len(b)} {n}" for n, b in sorted(files.items())]
+    dsc = ("Source: foo\nChecksums-Sha256:\n" + "\n".join(lines) + "\n").encode()
+    allf = dict(files, **{"foo_1.2-3.dsc": dsc})
+
+    def get_json(url):
+        if "getPublishedSources" in url:
+            return {"entries": [{"source_package_name": "foo", "source_package_version": "1.2-3", "self_link": "https://api.launchpad.net/pub/1"}]}
+        return [{"url": "https://launchpad.net/x/" + n, "sha256": sha(b), "size": len(b)} for n, b in allf.items()]
+    return (lambda url: allf[url.rsplit("/", 1)[-1]]), get_json
+
+
+def inventory(snap_sha: str, arch: str) -> dict:
+    return {"schema": INV.SCHEMA, "artifact": {"name": f"railsapps_0.1.12_{arch}.snap", "sha256": snap_sha, "kind": "snap", "arch": arch, "size": 1},
+            "files": [], "tools": [], "unresolved": [],
+            "packages": [{"package": "libfoo1", "version": "1.2-3", "architecture": arch, "source": "foo", "source_version": "1.2-3", "files": [],
+                          "notice": {"path": "usr/share/doc/libfoo1/copyright", "sha256": "0" * 64}}]}
+
+
+@pytest.fixture()
+def snapcase(tmp_path):
+    """A snap group whose release files (inventories, index, sources) are staged in files/, and the manifest group that names them."""
+    files = tmp_path / "files"
+    files.mkdir()
+    get, get_json = fake_archive({"foo_1.2.orig.tar.xz": b"orig", "foo_1.2-3.debian.tar.xz": b"debian"})
+    snaps = {"amd64": sha(b"snap-amd64"), "arm64": sha(b"snap-arm64")}
+    invs = [inventory(s, a) for a, s in snaps.items()]
+    index = SRC.fetch(invs, files, INV.load_tools(), get, get_json)
+    arts = []
+    for a, s in snaps.items():
+        arts.append({"file": f"railsapps_0.1.12_{a}.snap", "role": "installer", "variant": f"linux-{a} (snap)", "sha256": s, "size": 10, "build_artifact": f"snap-{a}"})
+    for inv in invs:
+        name = f"snap-inventory-{inv['artifact']['arch']}.json"
+        (files / name).write_text(json.dumps(inv))
+        arts.append({"file": name, "role": "source-inventory", "sha256": INV.sha256_file(files / name), "size": (files / name).stat().st_size, "build_artifact": "snap-sources"})
+    (files / "snap-sources-index.json").write_text(json.dumps(index))
+    arts.append({"file": "snap-sources-index.json", "role": "source-index", "sha256": INV.sha256_file(files / "snap-sources-index.json"),
+                 "size": (files / "snap-sources-index.json").stat().st_size, "build_artifact": "snap-sources"})
+    for p in index["packages"]:
+        for f in p["files"]:
+            arts.append({"file": f["asset"], "role": "source", "sha256": f["sha256"], "size": f["size"], "build_artifact": "snap-sources"})
+    group = {"status": "qualified", "channel": "snap-store", "source": {"commit": COMMIT, "tree": "t" * 40}, "artifacts": arts,
+             "build": [{"workflow": "snap-railsapps.yml", "run_id": "1", "artifacts": ["snap-amd64", "snap-arm64", "snap-sources"]}]}
+    return {"files": files, "group": group, "get_json": get_json, "index": index, "invs": invs, "snaps": snaps}
+
+
+def test_a_complete_snap_group_passes_and_needs_every_role(snapcase):
+    g = snapcase["group"]
+    assert G.roles_problems("snap", g) == []
+    assert G.bundle_problems("snap", g, snapcase["files"]) == []
+    for role, text in (("source-inventory", "each installer needs the inventory"), ("source-index", "0 source indexes"), ("source", "no source files")):
+        less = copy.deepcopy(g)
+        less["artifacts"] = [a for a in less["artifacts"] if a["role"] != role]
+        assert any(text in p for p in G.roles_problems("snap", less)), role
+    assert G.roles_problems("linux-deb", {"artifacts": []}) == []
+
+
+def test_an_inventory_of_another_installer_is_refused(snapcase):
+    g = copy.deepcopy(snapcase["group"])
+    inst = next(a for a in g["artifacts"] if a["role"] == "installer")
+    inst["sha256"] = "9" * 64
+    probs = G.bundle_problems("snap", g, snapcase["files"])
+    assert any("which is not an installer of the group" in p for p in probs)
+    assert any("0 source inventories of this installer" in p for p in probs)
+
+
+def test_an_inventory_with_a_problem_refuses_the_group(snapcase):
+    f = snapcase["files"] / "snap-inventory-amd64.json"
+    inv = json.loads(f.read_text())
+    inv["unresolved"] = ["usr/bin/docker"]
+    f.write_text(json.dumps(inv))
+    assert any("usr/bin/docker: not attributed" in p for p in G.bundle_problems("snap", snapcase["group"], snapcase["files"]))
+
+
+def test_every_index_file_is_a_source_file_of_the_manifest_and_nothing_else_is(snapcase):
+    g = copy.deepcopy(snapcase["group"])
+    g["artifacts"] = [a for a in g["artifacts"] if a.get("file") != "foo_1.2.orig.tar.xz"]
+    g["artifacts"].append({"file": "stray.tar.xz", "role": "source", "sha256": "1" * 64, "size": 1, "build_artifact": "snap-sources"})
+    probs = G.bundle_problems("snap", g, snapcase["files"])
+    assert any("foo_1.2.orig.tar.xz (source of foo_1.2.orig.tar.xz) is not a source file of the group" in p for p in probs)
+    assert any("stray.tar.xz has role source but is not in the source index" in p for p in probs)
+    (snapcase["files"] / "foo_1.2.orig.tar.xz").write_bytes(b"changed")
+    assert any("sha256 or size differs from the index" in p for p in G.bundle_problems("snap", snapcase["group"], snapcase["files"]))
+
+
+def test_an_index_that_misses_a_source_an_inventory_needs_is_refused(snapcase):
+    f = snapcase["files"] / "snap-inventory-arm64.json"
+    inv = json.loads(f.read_text())
+    inv["packages"][0]["source_version"] = "1.2-4"
+    f.write_text(json.dumps(inv))
+    assert any("needs foo 1.2-4, which is not in the index" in p for p in G.bundle_problems("snap", snapcase["group"], snapcase["files"]))
+
+
+# ── what the privacy scan does not read: only verified upstream bytes ───────────────────────────────────────────────────────────────
+
+def test_only_source_files_verified_as_the_archives_bytes_skip_the_privacy_scan(snapcase):
+    doc = {"groups": {"snap": snapcase["group"]}}
+    names, probs = G.verbatim_assets(doc, ["snap"], snapcase["files"], get_json=snapcase["get_json"])
+    assert probs == [] and names == sorted(f["asset"] for p in snapcase["index"]["packages"] for f in p["files"])
+    assert "snap-sources-index.json" not in names and not any(n.startswith("snap-inventory") for n in names)
+    lying = lambda url: [dict(x, sha256="0" * 64) for x in snapcase["get_json"](url)] if "sourceFileUrls" in url else snapcase["get_json"](url)
+    names, probs = G.verbatim_assets(doc, ["snap"], snapcase["files"], get_json=lying)
+    assert names == [] and any("is not the archive's file" in p for p in probs)
+
+
+def test_a_downloaded_release_sets_aside_only_the_verified_files_its_index_lists(snapcase, tmp_path):
+    d = snapcase["files"]
+    (d / "EVIDENCE.txt").write_text("ours\n")
+    names, probs = G.verbatim_in_directory(d, get_json=snapcase["get_json"])
+    assert probs == [] and "EVIDENCE.txt" not in names and "foo_1.2.orig.tar.xz" in names
+    assert not any(n.endswith(".json") for n in names)
+    empty = tmp_path / "old-release"
+    empty.mkdir()
+    (empty / "App.deb").write_bytes(b"x")
+    assert G.verbatim_in_directory(empty) == ([], [])
+
+
+def test_runtime_sources_are_anchored_by_their_pins_or_a_fresh_git_archive():
+    tools = INV.load_tools()
+    pins = SRC.runtime_pins(tools)
+    fuse = pins["fuse-3.15.0.tar.xz"]
+    pkg = {"source": "type2-runtime", "version": "x", "origin": "appimage-runtime",
+           "files": [{"name": "fuse-3.15.0.tar.xz", "sha256": fuse["sha256"]},
+                     {"name": "type2-runtime-fedfad51acc2860b2916a1eef32ba4a500ff31ef.tar", "sha256": sha(b"archive")}]}
+    assert SRC.anchor_problems(pkg, tools, archive=lambda u, c, n: b"archive") == []
+    assert any("not a git archive of the pinned commit" in p for p in SRC.anchor_problems(pkg, tools, archive=lambda u, c, n: b"other"))
+    pkg["files"][0]["sha256"] = "0" * 64
+    assert any("not the pinned release tarball" in p for p in SRC.anchor_problems(pkg, tools, archive=lambda u, c, n: b"archive"))
+
+
+# ── before a Snap Store upload ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def release_of(files: Path, names) -> dict:
+    return {"assets": [{"name": n, "digest": "sha256:" + INV.sha256_file(files / n), "size": (files / n).stat().st_size} for n in names]}
+
+
+def test_a_snap_is_uploaded_only_once_its_inventory_and_every_source_file_are_on_the_release(snapcase, tmp_path, monkeypatch):
+    monkeypatch.setattr(G, "licences_problems", lambda snap, commit: [])
+    files = snapcase["files"]
+    snaps = tmp_path / "snaps"
+    snaps.mkdir()
+    for arch in ("amd64", "arm64"):
+        (snaps / f"railsapps_0.1.12_{arch}.snap").write_bytes(f"snap-{arch}".encode())
+    allnames = [p.name for p in files.iterdir()]
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    for n in allnames:
+        if n.endswith(".json"):
+            shutil.copy(files / n, assets / n)
+    snap_list = sorted(snaps.glob("*.snap"))
+    assert G.snap_sources_published(release_of(files, allnames), snap_list, assets, COMMIT) == []
+    without = [n for n in allnames if n != "foo_1.2.orig.tar.xz"]
+    assert any("foo_1.2.orig.tar.xz" in p and "not an asset of the release" in p for p in G.snap_sources_published(release_of(files, without), snap_list, assets, COMMIT))
+    nodigest = release_of(files, allnames)
+    for a in nodigest["assets"]:
+        a["digest"] = None
+    assert G.snap_sources_published(nodigest, snap_list, assets, COMMIT)
+    (snaps / "railsapps_0.1.12_amd64.snap").write_bytes(b"rebuilt")
+    assert any("0 published inventories of this snap's sha256" in p for p in G.snap_sources_published(release_of(files, allnames), sorted(snaps.glob("*.snap")), assets, COMMIT))
+    assert G.snap_sources_published({"assets": []}, snap_list, assets, COMMIT)
+
+
+def test_the_snap_upload_also_checks_each_snaps_own_notices(snapcase, tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(G, "licences_problems", lambda snap, commit: seen.append((snap.name, commit)) or ["NOTICE PROBLEM"])
+    files = snapcase["files"]
+    snaps = tmp_path / "snaps"
+    snaps.mkdir()
+    (snaps / "railsapps_0.1.12_amd64.snap").write_bytes(b"snap-amd64")
+    assets = tmp_path / "assets"
+    shutil.copytree(files, assets)
+    probs = G.snap_sources_published(release_of(files, [p.name for p in files.iterdir()]), sorted(snaps.glob("*.snap")), assets, COMMIT)
+    assert "NOTICE PROBLEM" in probs and seen == [("railsapps_0.1.12_amd64.snap", COMMIT)]
+
+
+# ── release_manifest.py: --files runs the gate on every group; the snap group publishes its source files only ───────────────────────
+
+def test_validate_with_files_opens_each_staged_installer_of_every_group(tmp_path):
+    files = tmp_path / "publish"
+    files.mkdir()
+    good = make_deb(files / "App_amd64.deb", licenses())
+    bad = make_deb(files / "App_arm64.deb", licenses(missing=[{"name": "x"}]))
+    g = {"status": "qualified", "source": {"commit": COMMIT}, "artifacts": [
+        {"file": good.name, "role": "installer", "sha256": INV.sha256_file(good)}, {"file": bad.name, "role": "installer", "sha256": INV.sha256_file(bad)}]}
+    probs = RM.source_problems({"groups": {"linux-deb": g}}, ["linux-deb"], files)
+    assert len(probs) == 1 and "App_arm64.deb" in probs[0] and "without their licence text" in probs[0]
+    bad.unlink()
+    assert any("App_arm64.deb: not staged" in p for p in RM.source_problems({"groups": {"linux-deb": g}}, ["linux-deb"], files))
+
+
+def test_the_snap_groups_snaps_are_neither_fetched_nor_staged_nor_expected_on_the_release(snapcase, tmp_path):
+    g = snapcase["group"]
+    doc = {"schema": RM.SCHEMA, "release_tag": "r0prime-v0.1.13", "groups": {"snap": g}}
+    rows = RM.sources(doc, ["snap"])
+    assert {r[3] for r in rows} == {"snap-sources"}
+    dl = tmp_path / "dl" / "snap-sources"
+    shutil.copytree(snapcase["files"], dl)
+    staged = RM.stage(doc, ["snap"], tmp_path / "dl", tmp_path / "publish")
+    assert not any(n.endswith(".snap") for n in staged)
+    assert RM.file_problems(doc, ["snap"], tmp_path / "publish") == []
+    assert RM.source_problems(doc, ["snap"], tmp_path / "publish") == []
+    assert RM.verify_records(doc, ["snap"], tmp_path / "publish", ROOT, ROOT / "packaging" / "signing" / "release-signing-key.pub") == []
+
+
+def test_a_source_asset_name_is_one_publish_star_sees_and_unique(snapcase):
+    g = copy.deepcopy(snapcase["group"])
+    g["artifacts"].append(dict(next(a for a in g["artifacts"] if a["role"] == "source")))
+    doc = {"schema": RM.SCHEMA, "release_tag": "r0prime-v0.1.13", "groups": {"snap": g}}
+    assert any("two files would have the same name on the release" in p for p in RM.validate(doc, None, None, [], freeze={})["problems"])
+
+
+# ── the workflows ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def steps_of(name, job):
+    return yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text())["jobs"][job]["steps"]
+
+
+def test_release_publish_installs_the_openers_before_the_gate_and_checks_sources_before_the_scan():
+    runs = [str(s.get("run", "")) for s in steps_of("release-publish.yml", "publish")]
+    tools = next(i for i, r in enumerate(runs) if "apt-get install -y -qq 7zip msitools squashfs-tools" in r)
+    files = next(i for i, r in enumerate(runs) if "release_manifest.py validate" in r and "--files publish" in r)
+    verbatim = next(i for i, r in enumerate(runs) if "release_manifest.py verbatim-sources" in r)
+    scan = next(i for i, r in enumerate(runs) if "privacy_scan.py scan" in r)
+    create = next(i for i, r in enumerate(runs) if "gh release create" in r)
+    assert tools < files < verbatim < scan < create and "zstd" in runs[tools]
+    freeze = next(r for r in runs if "check_freeze.py --require-frozen" in r)
+    assert '[ "$g" = snap ] || ARGS+=(--group "$g")' in freeze
+    loop = next(r for r in runs if "release_manifest.py check-run" in r)
+    assert '["groups"]["snap"]["source"]["commit"]' in loop
+
+
+def test_the_scan_list_is_the_staged_files_minus_exactly_the_verified_sources(tmp_path):
+    run = next(str(s["run"]) for s in steps_of("release-publish.yml", "publish") if "privacy_scan.py scan" in str(s.get("run", "")))
+    lines = run.splitlines()
+    i = next(k for k, ln in enumerate(lines) if ln.strip() == "SCAN=()")
+    script = "\n".join(lines[i:i + 2]) + '\nprintf "%s\\n" "${SCAN[@]}"\n'
+    pub = tmp_path / "publish"
+    pub.mkdir()
+    for n in ("App.AppImage", "foo_1.2.orig.tar.xz", "linux-appimage-sources-index.json", "foo_1.2.orig.tar.xz.bak"):
+        (pub / n).write_bytes(b"x")
+    (tmp_path / "verbatim.txt").write_text("foo_1.2.orig.tar.xz\n")
+    r = subprocess.run(["bash", "-e", "-c", script], cwd=tmp_path, env={"PATH": "/usr/bin:/bin", "RUNNER_TEMP": str(tmp_path)}, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == ["publish/App.AppImage", "publish/foo_1.2.orig.tar.xz.bak", "publish/linux-appimage-sources-index.json"]
+
+
+def test_the_snap_store_upload_is_refused_without_the_published_sources():
+    doc = yaml.safe_load((ROOT / ".github" / "workflows" / "snap-railsapps.yml").read_text())
+    assert doc[True if True in doc else "on"]["workflow_dispatch"]["inputs"]["release_tag"]["required"] is True
+    steps = doc["jobs"]["publish"]["steps"]
+    runs = [str(s.get("run", "")) for s in steps]
+    privacy = next(i for i, r in enumerate(runs) if "privacy_scan.py scan" in r)
+    gate = next(i for i, r in enumerate(runs) if "source_gate.py snap-sources-published" in r)
+    upload = next(i for i, r in enumerate(runs) if 'snapcraft upload "$f"' in r)
+    assert privacy < gate < upload
+    assert steps[gate].get("if") == steps[upload].get("if") and not steps[gate].get("continue-on-error")
+    call = runs[gate][runs[gate].index("source_gate.py snap-sources-published"):]
+    assert "||" not in call and "release_tag" in str(steps[gate].get("env", {})) + str(doc["jobs"]["publish"].get("env", {}))
+
+
+def test_the_published_release_scan_sets_aside_only_verified_sources_before_scanning():
+    runs = [str(s.get("run", "")) for s in steps_of("published-artifacts-acceptance.yml", "privacy")]
+    aside = next(i for i, r in enumerate(runs) if "source_gate.py verbatim-in-directory --dir published/assets" in r)
+    scan = next(i for i, r in enumerate(runs) if "privacy_scan.py scan" in r)
+    assert aside < scan and "||" not in runs[aside]
+
+
+def test_the_privacy_watch_skips_only_assets_whose_digest_is_a_verified_source(tmp_path, monkeypatch):
+    publish = _load("publish_for_gate", ROOT / "scripts" / "release" / "publish.py")
+    index = tmp_path / "snap-sources-index.json"
+    index.write_text(json.dumps({"schema": SRC.SCHEMA, "packages": []}))
+    monkeypatch.setattr(G.SRC, "verified_sha256s", lambda idx, *a, **k: ({"ab" * 32}, []))
+    monkeypatch.setitem(sys.modules, "source_gate", G)
+    rel = {"assets": [{"name": index.name, "browser_download_url": index.as_uri()}]}
+    d = tmp_path / "w"
+    d.mkdir()
+    assert publish.verbatim_source_digests(rel, d) == ({"ab" * 32}, [])
+    assert list(d.iterdir()) == [], "the index is read and removed; the caller scans it as an asset"
+    assert publish.verbatim_source_digests({"assets": [{"name": "App.deb"}]}, d) == (set(), [])
+    text = (ROOT / "scripts" / "release" / "publish.py").read_text()
+    assert 'str(asset.get("digest") or "").removeprefix("sha256:") in upstream' in text

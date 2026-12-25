@@ -84,6 +84,15 @@ jobs:
               raise SystemExit(f"the download is not the whole release: missing {sorted(want - got)}, extra {sorted(got - want)}")
           open("published/page/release-notes.md", "w", encoding="utf-8").write(f"{release['name'] or ''}\n\n{release['body'] or ''}\n")
           PY
+      # Mirrored source files (listed by a *-sources-index.json asset) are upstream's own bytes, full of upstream maintainers' addresses: those whose
+      # source package is verified against Launchpad's published sha256 (or the pinned runtime sources) are set aside; every other asset, the
+      # indexes and inventories included, is scanned. scripts/release/source_gate.py
+      - name: Set aside the mirrored source files that are verified as upstream's own bytes
+        run: |
+          mkdir -p verbatim
+          python3 -I scripts/release/source_gate.py verbatim-in-directory --dir published/assets > verbatim.txt
+          while IFS= read -r n; do mv -- "published/assets/$n" verbatim/; done < verbatim.txt
+          echo "set aside: $(wc -l < verbatim.txt) verified source files"
       - name: Scan them
         env:
           PRIVACY_PUBLIC_EMAILS: ${{ vars.PRIVACY_PUBLIC_EMAILS }}

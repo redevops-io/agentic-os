@@ -560,12 +560,20 @@ def test_release_publish_scans_exactly_what_it_publishes_before_it_publishes():
     create = next(i for i, r in enumerate(runs) if "gh release create" in r)
     assert gate < create and "--require-open" in runs[gate] and "||" not in runs[gate]
     assert not any(s.get("continue-on-error") or s.get("if") for s in (steps[gate], steps[create]))
-    scan_line = next(line for line in runs[gate].splitlines() if "privacy_scan.py scan" in line)
-    scanned = set(re.findall(r"publish/\S+", scan_line))
-    hashed = set(re.findall(r"publish/\S+", next(line for line in runs[gate].splitlines() if "scanned.sha256" in line)))
+    lines = runs[gate].splitlines()
+    scan_line = next(line for line in lines if "privacy_scan.py scan" in line)
+    hashed = set(re.findall(r"publish/\S+", next(line for line in lines if "scanned.sha256" in line)))
     published = set(re.findall(r"\s(publish/\S+?)(?:\s*\\)?$", runs[create], re.M))
-    # one staged directory is scanned, hashed for the after-publication proof, and uploaded whole, whether the run creates the release or adds groups to it
-    assert published == scanned == hashed == {"publish/*"}
+    # one staged directory is checked, hashed for the after-publication proof, and uploaded whole, whether the run creates the release or adds groups to it.
+    # What is scanned is that directory minus ONLY the files the step before printed as verified upstream source bytes (release_manifest.py
+    # verbatim-sources: role source in the manifest AND Launchpad's / the pinned sha256); the two sets are disjoint and together are publish/*.
+    assert published == hashed == {"publish/*"}
+    assert '"${SCAN[@]}" release-notes.md' in scan_line and "publish/" not in scan_line
+    assert 'for f in publish/*; do if ! grep -qxF -- "${f#publish/}" "$RUNNER_TEMP/verbatim.txt"; then SCAN+=("$f"); fi; done' in lines[lines.index(scan_line) - 1]
+    assert lines[lines.index(scan_line) - 2].strip() == "SCAN=()"
+    verbatim = next(i for i, r in enumerate(runs) if "release_manifest.py verbatim-sources" in r)
+    assert verbatim == gate - 1 and '> "$RUNNER_TEMP/verbatim.txt"' in runs[verbatim] and "||" not in runs[verbatim]
+    assert not steps[verbatim].get("continue-on-error") and not steps[verbatim].get("if") and "PRIVACY_DENYLIST" not in str(steps[verbatim].get("env"))
     assert "gh release upload" in runs[create] and "--clobber" not in runs[create]
     assert sum("gh release create" in r or "gh release upload" in r for r in runs) == 1
 

@@ -24,6 +24,9 @@ on:
       confirm:
         description: 'Type exactly: PUBLISH <tag> TO EDGE DESPITE SNAP-D1'
         required: true
+      release_tag:
+        description: "The GitHub Release (for example r0prime-v0.1.13) that already carries these snaps' inventories and exact sources (release-publish, group snap): the upload is refused without them"
+        required: true
       from_run:
         description: "Optional: the id of an earlier snap-railsapps run on release/0.6.0 whose two build jobs passed; its snaps are published instead of rebuilding (the privacy gate scans them here). Empty: build now."
         required: false
@@ -174,6 +177,7 @@ jobs:
       TAG: ${{ inputs.tag }}
       CONFIRM: ${{ inputs.confirm }}
       FROM_RUN: ${{ inputs.from_run }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
     steps:
       - name: Check the confirmation, the branch and, when given, the earlier run
         env:
@@ -229,6 +233,25 @@ jobs:
       - name: Release state - every snap about to go to edge is a release candidate (a private candidate goes to no public channel)
         if: env.publish_skipped != '1'
         run: python3 -I packaging/release_state.py check --channel snap-edge snaps
+
+      # Owner ruling 2026-12-25: no snap is distributed without the exact corresponding source and the licence notices of everything it stages.
+      # The release-publish run of group snap put them on the GitHub Release first; this refuses the upload unless that release carries, as assets with
+      # these sha256, the inventory of each snap below, the source index and every source file it lists, and each snap's own Licenses folder passes
+      # (SOURCE-OFFER.md naming the commit it was built from, THIRD_PARTY_NOTICES.txt, nothing in NOTICES_MISSING.json). scripts/release/source_gate.py
+      - name: Source gate - the snaps' inventories and exact sources are on the GitHub Release, and their notices are complete
+        if: env.publish_skipped != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "release_tag: letters, digits, dot, dash and underscore only"; exit 1; }
+          sudo apt-get install -y -qq zstd
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > "$RUNNER_TEMP/release.json"
+          mkdir -p "$RUNNER_TEMP/release-assets"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/release-assets" -p 'snap-inventory-*.json' -p 'snap-sources-index.json'
+          if [ -n "$FROM_RUN" ]; then COMMIT="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FROM_RUN" -q .head_sha)"; else COMMIT="$GITHUB_SHA"; fi
+          python3 -I scripts/release/source_gate.py snap-sources-published --release-json "$RUNNER_TEMP/release.json" --snaps snaps \
+            --assets-dir "$RUNNER_TEMP/release-assets" --commit "$COMMIT"
+
       - name: Install snapcraft
         if: env.publish_skipped != '1'
         run: sudo snap install snapcraft --classic

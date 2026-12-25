@@ -15,7 +15,9 @@
 #   3. the manifest is complete for every named group and agrees with the freeze; each group's files come from a completed, successful run of the workflow the manifest names,
 #      of the group's commit (the windows group: the named windows-signing-r0prime.yml run on release/0.6.0, whose evidence names the windows group's commit); every
 #      downloaded file has the manifest's sha256 and size; each group's owner-signed post-sign record and release-scope report (release key) bind these exact files.
-#   4. the privacy scan of exactly the files to be published, and of the notes, must pass, with every installer container opened.
+#   4. the privacy scan of exactly the files to be published, and of the notes, must pass, with every installer container opened; the only files it does not
+#      read are the mirrored source files, which are first checked to be upstream's own bytes. Before it, the source gate (validate --files,
+#      scripts/release/source_gate.py): every installer's source offer, exact version and notices, and each AppImage/snap group's inventories and sources.
 #   5. a release that exists is still a prerelease and nothing on it is replaced (an existing asset refuses the run; a replacement is the owner's own decision, outside
 #      this workflow), and what became public is exactly what was scanned (checked also after a failed upload).
 #   6. owner decision D1: every installer is a release candidate, the one release state a prerelease takes (packaging/release_state.py reads the About record inside
@@ -32,7 +34,7 @@ on:
         description: "GitHub Release tag, for example r0prime-v0.1.13 (created by its first publication; later groups are added to it)"
         required: true
       groups:
-        description: "Platform groups to publish in this run, comma-separated: windows, linux-deb, linux-appimage"
+        description: "Platform groups to publish in this run, comma-separated: windows, linux-deb, linux-appimage, snap (snap: its inventories and sources only; the .snap goes to the Snap Store)"
         required: true
       signing_run_id:
         description: "Only when the windows group is published: the windows-signing-r0prime.yml run ID whose signed-containers-final artifact to publish"
@@ -70,7 +72,7 @@ jobs:
           [ "$CONFIRM" = "PUBLISH $TAG $GROUPS" ] || { echo "the confirmation does not match: type PUBLISH $TAG $GROUPS"; exit 1; }
           [ "$GITHUB_REF" = "refs/heads/release/0.6.0" ] || { echo "dispatch from the protected branch release/0.6.0 only (got $GITHUB_REF)"; exit 1; }
           [[ "$TAG" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "release_tag: letters, digits, dot, dash and underscore only"; exit 1; }
-          [[ "$GROUPS" =~ ^(windows|linux-deb|linux-appimage)(,(windows|linux-deb|linux-appimage))*$ ]] || { echo "groups: a comma-separated list of windows, linux-deb, linux-appimage"; exit 1; }
+          [[ "$GROUPS" =~ ^(windows|linux-deb|linux-appimage|snap)(,(windows|linux-deb|linux-appimage|snap))*$ ]] || { echo "groups: a comma-separated list of windows, linux-deb, linux-appimage, snap"; exit 1; }
           [ -z "$(tr ',' '\n' <<< "$GROUPS" | sort | uniq -d)" ] || { echo "groups: each group once"; exit 1; }
           case ",$GROUPS," in
             *,windows,*) [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "the windows group is published from a signing run: give signing_run_id"; exit 1; } ;;
@@ -82,11 +84,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # snap is not a frozen platform group (none of its installers is published here): its source files are bound to the manifest's snap commit and
+      # to its snap-railsapps run below, and the Store upload of the .snap checks that they are on this release (source_gate.py snap-sources-published)
       - name: The pins of the groups to publish are set and agree with freeze.json and their commits
         run: |
           ARGS=()
           IFS=, read -ra NAMED <<< "$GROUPS"
-          for g in "${NAMED[@]}"; do ARGS+=(--group "$g"); done
+          for g in "${NAMED[@]}"; do [ "$g" = snap ] || ARGS+=(--group "$g"); done
+          if [ "${#ARGS[@]}" -eq 0 ]; then echo "snap only: no frozen platform group is published in this run"; exit 0; fi
           python3 -I packaging/signing/check_freeze.py --require-frozen "${ARGS[@]}"
 
       - name: Gate 1 - the distribution gate must pass (every legal decision DECIDED and signed, every About slot filled)
@@ -116,7 +121,11 @@ jobs:
         run: |
           python3 -I scripts/release/release_manifest.py sources --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" > "$RUNNER_TEMP/sources.tsv"
           while IFS=$'\t' read -r group workflow run artifact; do
-            PIN="$(python3 -I packaging/signing/check_freeze.py --print-group "$group" </dev/null)"
+            if [ "$group" = snap ]; then
+              PIN="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["groups"]["snap"]["source"]["commit"])' "packaging/release/manifests/$TAG.json" </dev/null)"
+            else
+              PIN="$(python3 -I packaging/signing/check_freeze.py --print-group "$group" </dev/null)"
+            fi
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" > "$RUNNER_TEMP/run-$run.json" </dev/null
             echo "$group: $artifact from $workflow run $run"
             python3 -I scripts/release/release_manifest.py check-run --group "$group" --workflow "$workflow" --run-id "$run" --run-json "$RUNNER_TEMP/run-$run.json" \
@@ -170,6 +179,14 @@ jobs:
             --pubkey packaging/signing/release-signing-key.pub --repo . --commit "$WIN_COMMIT" --record packaging/signing/presign/postsign-record.json \
             --require-gate windows-nsis-script-person --require-gate windows-signing-link --require-gate windows-signed-qualification
 
+      - name: Gate 4 (tools) - what opens the installers (the source gate below and the privacy scan open every one)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools squashfs-tools
+          sudo apt-get install -y -qq zstd
+
+      # validate --files also runs the source gate (scripts/release/source_gate.py, owner ruling 2026-12-25): every staged installer is opened and its
+      # Licenses folder must hold SOURCE-OFFER.md naming the group's commit, THIRD_PARTY_NOTICES.txt and an empty NOTICES_MISSING.json; an AppImage or
+      # snap group's inventories, source index and source files must account for exactly its installers. Any failure refuses the publication.
       - name: Every group - its owner-signed post-sign record binds the staged installers to its commit and tree, and its release-scope report was made on that record
         run: |
           python3 -I scripts/release/release_manifest.py verify-records --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --staged publish --repo . \
@@ -210,13 +227,23 @@ jobs:
       # credentials, private addresses and personal data (scripts/release/privacy_scan.py; it never prints a matched value). The two file
       # lists must stay the same (tests/test_privacy_scan.py compares them). PRIVACY_DENYLIST is optional and private: terms this
       # repository must never contain. PRIVACY_PUBLIC_EMAILS names the project's public contact addresses, if a file carries one.
+      # The mirrored source files (role source) are upstream's own bytes, full of upstream maintainers' addresses and test keys that are not ours: they are
+      # checked to BE those bytes (Launchpad's published sha256 for the exact source version; the runtime sources' pinned sha256 or commit) instead of
+      # being privacy-scanned. Everything else, the inventories and the source index included, is scanned below.
+      - name: Gate 4 - the source files are upstream's own bytes (those, and only those, are not privacy-scanned)
+        run: |
+          python3 -I scripts/release/release_manifest.py verbatim-sources --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --files publish > "$RUNNER_TEMP/verbatim.txt"
+          wc -l < "$RUNNER_TEMP/verbatim.txt"
+
       - name: Gate 4 - no personal or secret data in any file about to be published
         env:
           PRIVACY_DENYLIST: ${{ secrets.PRIVACY_DENYLIST }}
           PRIVACY_PUBLIC_EMAILS: ${{ vars.PRIVACY_PUBLIC_EMAILS }}
         run: |
           python3 -I scripts/release/release_manifest.py notes --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --published-assets "$RUNNER_TEMP/before.json" > release-notes.md
-          python3 -I scripts/release/privacy_scan.py scan --require-open --require-denylist publish/* release-notes.md
+          SCAN=()
+          for f in publish/*; do if ! grep -qxF -- "${f#publish/}" "$RUNNER_TEMP/verbatim.txt"; then SCAN+=("$f"); fi; done
+          python3 -I scripts/release/privacy_scan.py scan --require-open --require-denylist "${SCAN[@]}" release-notes.md
           sha256sum publish/* | awk '{print $1}' | sort > "$RUNNER_TEMP/scanned.sha256"
 
       - name: Create the GitHub Release with these groups, or add them to it (marked prerelease - a release candidate, for public pre-release testing; Gate 6 checked every installer)
