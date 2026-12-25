@@ -2,7 +2,9 @@
 """Refuse to publish personal or secret data.
 
   privacy_scan.py scan PATH... [--require-open] [--denylist FILE]... [--license-file FILE] [--json OUT]
-  privacy_scan.py stage --into NEWDIR [PUBLISHED_NAME=]FILE...   scan first, then copy under the published names; any finding: nothing is copied
+  privacy_scan.py stage --into NEWDIR [--channel CH] [PUBLISHED_NAME=]FILE...   scan first, then copy under the published names; any
+      finding: nothing is copied. An installer is staged only with --channel, and only when its release state is the one that channel
+      takes (packaging/release_state.py: github-prerelease takes a release candidate, github-release a release)
   privacy_scan.py encode-denylist FILE | gh secret set PRIVACY_DENYLIST   the one-line form a CI secret must have; never to a terminal
 
 Why: signing evidence is written on a person's machine and published as a release asset. Tool output in it can name that person's account and
@@ -206,6 +208,7 @@ import datetime
 import getpass
 import gzip
 import hashlib
+import importlib.util
 import io
 import json
 import lzma
@@ -1193,6 +1196,50 @@ def print_report(s: Scanner) -> int:
     return 1 if total or not s.files else 0
 
 
+def _release_state_refusal(channel: str | None, plan: list[tuple[str, Path]]) -> int:
+    """An installer is staged only for a named public channel whose release state it carries (packaging/release_state.py): a private
+    candidate is never staged for publication, and a release candidate never for a release; with a channel, signing evidence that records
+    private-candidate signing is refused too. Files that are not installers need no channel. Prints why and returns the exit code."""
+    spec = importlib.util.spec_from_file_location("_privacy_scan_release_state", ROOT / "packaging" / "release_state.py")
+    rs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rs)
+    installers = [(name, src) for name, src in plan if rs.is_installer_name(name) or rs.is_installer_name(src.name)]
+    evidence = [(name, src) for name, src in plan if rs.is_evidence_name(name)]
+    if not installers and (not evidence or channel is None):
+        return 0                               # signing evidence alone is checked whenever a channel is named; an installer needs one
+    if channel not in rs.CHANNELS:
+        print(f"privacy scan: an installer is staged: --channel must name the public channel it goes to ({', '.join(sorted(rs.CHANNELS))})",
+              file=sys.stderr)
+        return 2
+    code = 0
+    for name, src in evidence:                 # a public label is published only with the evidence of distribution-mode signing
+        try:
+            problem = rs.signing_evidence_problem(src.read_bytes())
+        except OSError:
+            print(f"privacy scan: {name}: cannot be read", file=sys.stderr)
+            code = max(code, 2)
+            continue
+        if problem:
+            print(f"release state: {name}: REFUSED: {problem}")
+            code = max(code, 3)
+    signed = [name for name, src in installers if name.lower().endswith(rs.SIGNED_INSTALLERS) or src.name.lower().endswith(rs.SIGNED_INSTALLERS)]
+    if signed and not evidence:
+        print(f"release state: {', '.join(signed)}: REFUSED: a signed installer is staged only with the evidence of its signing run (EVIDENCE*.txt)")
+        code = max(code, 3)
+    for name, src in installers:
+        try:
+            state = rs.state_of(src)
+        except rs.Refused as r:
+            print(f"privacy scan: {name}: its release state cannot be read: {r}", file=sys.stderr)
+            code = max(code, r.code)
+            continue
+        problem = rs.channel_problem(state, channel)
+        print(f"release state: {name}: {rs.LABELS[state].lower()}{'' if problem is None else ' - REFUSED: ' + problem}")
+        if problem:
+            code = 3
+    return code
+
+
 def _command(argv) -> int:
     ap = _QuietParser(prog="privacy_scan.py", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True, parser_class=_QuietParser)
@@ -1202,6 +1249,7 @@ def _command(argv) -> int:
     sc.add_argument("paths", nargs="+", type=Path)
     st = sub.add_parser("stage")
     st.add_argument("--into", type=Path, required=True)
+    st.add_argument("--channel", help="the public channel the files go to (packaging/release_state.py); required when an installer is staged")
     st.add_argument("files", nargs="+")
     for p in (sc, st):
         p.add_argument("--denylist", action="append", default=[])
@@ -1242,6 +1290,10 @@ def _command(argv) -> int:
         a.json.write_text(json.dumps(s.report(), indent=1) + "\n", encoding="utf-8")
     rc = print_report(s)
     if a.cmd == "stage":
+        if rc:
+            print("nothing was staged")
+            return rc
+        rc = _release_state_refusal(a.channel, plan)
         if rc:
             print("nothing was staged")
             return rc

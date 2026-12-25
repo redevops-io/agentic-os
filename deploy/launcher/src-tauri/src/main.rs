@@ -31,6 +31,8 @@ mod lifecycle;
 mod linked_apps;
 mod model_config;
 mod opener;
+#[cfg(target_os = "linux")]
+mod portal_folders;
 mod sidecar_env;
 #[cfg(unix)]
 mod signals;
@@ -153,9 +155,11 @@ async fn start_native(app: tauri::AppHandle, server: State<'_, Server>) -> Resul
     cmd.args(["serve", "--exit-on-stdin-eof"]);
     // Every flavour: the same pipe first carries the master key of the app's encrypted credential store (src/credentials_key.rs) ...
     cmd.arg("--credentials-key-on-stdin");
-    // ... and, in the Mac App Store flavour, the folders the user granted in the Folders view (src/folder_grants.rs).
-    #[cfg(feature = "mas")]
-    cmd.arg("--folder-grants-on-stdin");
+    // ... and, where the app reads only the folders the person chose (the Mac App Store flavour, src/folder_grants.rs; the strict
+    // snap, src/portal_folders.rs), the folders chosen in the Folders view.
+    if folders_available() {
+        cmd.arg("--folder-grants-on-stdin");
+    }
     let mut running = launch::start_sidecar(&mut cmd, launch::READY_TIMEOUT).map_err(|e| e.to_string())?;
     // A key store that cannot be read does not stop the start: the sidecar then runs without a credential store and says so
     // where a credential would be entered. Remembered, so that a key that can be read later is not used by actions whose
@@ -164,8 +168,9 @@ async fn start_native(app: tauri::AppHandle, server: State<'_, Server>) -> Resul
     if let Ok((key, kind)) = &key {
         let _ = running.child.send_line(&key.record_line(*kind));
     }
-    #[cfg(feature = "mas")]
-    let _ = running.child.send_line(&app.state::<folder_grants::Grants>().record());
+    if folders_available() {
+        let _ = running.child.send_line(&folders_record(&app));
+    }
     let url = capability::plain_url(running.port, &running.base_path);
     *guard = Some(running);
     Ok(url)
@@ -1212,55 +1217,124 @@ async fn config_action(app: tauri::AppHandle, op: String, args: serde_json::Valu
     Ok(config_cmd::answer(&out, problem.as_deref()))
 }
 
-// ── Folders, Mac App Store flavour: the folders the user lets the sandboxed app read (src/folder_grants.rs) ──────
-// The launcher shows the system's open panel, keeps a security-scoped bookmark per folder in the container and holds the
-// access; the sidecar, which shares the launcher's sandbox, is told which folders those are on its stdin.
+// ── Folders: the folders a confined build may read, chosen by the person ────────────────────────────────────────
+// Mac App Store flavour (src/folder_grants.rs): the system's open panel; the launcher keeps a security-scoped bookmark per folder in the
+// container and holds the access; the sidecar, which shares the launcher's sandbox, is told which folders those are on its stdin.
+// Strict snap (src/portal_folders.rs): the desktop's file chooser through the XDG Desktop Portal; the document portal gives the whole
+// snap the access and keeps it across restarts; the sidecar is told the same way. Every other build reads with the user's own
+// permissions: no Folders view (folders_available is false), and the sidecar still verifies every folder before it registers it.
 
-/// Tell a running sidecar which folders are granted now (after a change; at start, start_native does it).
-#[cfg(feature = "mas")]
+/// Whether this build has a Folders view (and passes `--folder-grants-on-stdin`).
+#[tauri::command]
+fn folders_available() -> bool {
+    #[cfg(feature = "mas")]
+    {
+        true
+    }
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    {
+        portal_folders::available()
+    }
+    #[cfg(not(any(feature = "mas", target_os = "linux")))]
+    {
+        false
+    }
+}
+
+/// The sidecar's record of the chosen folders (an empty list in a build without a Folders view).
+#[allow(unused_variables)]
+fn folders_record(app: &tauri::AppHandle) -> String {
+    #[cfg(feature = "mas")]
+    {
+        app.state::<folder_grants::Grants>().record()
+    }
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    {
+        app.state::<portal_folders::Grants>().record()
+    }
+    #[cfg(not(any(feature = "mas", target_os = "linux")))]
+    {
+        "{\"folder_grants\":[]}\n".to_string()
+    }
+}
+
+/// Tell a running sidecar which folders are chosen now (after a change; at start, start_native does it).
 fn notify_sidecar_of_folders(app: &tauri::AppHandle) {
-    let line = app.state::<folder_grants::Grants>().record();
+    if !folders_available() {
+        return;
+    }
+    let line = folders_record(app);
     if let Some(running) = app.state::<Server>().lock().as_mut() {
         let _ = running.child.send_line(&line);
     }
 }
 
-#[cfg(feature = "mas")]
+#[allow(unused_variables)]
 #[tauri::command]
 fn folders_list(app: tauri::AppHandle) -> String {
-    app.state::<folder_grants::Grants>().list_json()
+    #[cfg(feature = "mas")]
+    {
+        app.state::<folder_grants::Grants>().list_json()
+    }
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    {
+        app.state::<portal_folders::Grants>().list_json()
+    }
+    #[cfg(not(any(feature = "mas", target_os = "linux")))]
+    {
+        "[]".to_string()
+    }
 }
 
-/// Show the system's folder panel (AppKit, main thread) and keep what the user picks. Returns how many folders were added.
-#[cfg(feature = "mas")]
+/// Show the folder chooser and keep what the person picks. Returns how many folders were added. Mac App Store flavour: the system's
+/// folder panel (AppKit, main thread). Strict snap: the desktop's file chooser through the portal (a D-Bus call that waits for the person).
 #[tauri::command]
 async fn folders_choose(app: tauri::AppHandle) -> Result<usize, String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let handle = app.clone();
-    app.run_on_main_thread(move || {
-        let r = match objc2::MainThreadMarker::new() {
-            Some(mtm) => handle.state::<folder_grants::Grants>().choose(mtm),
-            None => Err("The folder panel could not be shown.".to_string()),
-        };
-        let _ = tx.send(r);
-    })
-    .map_err(|e| format!("The folder panel could not be shown: {e}"))?;
-    // The person may take as long as they like in the panel: wait off the async runtime.
-    let added = tauri::async_runtime::spawn_blocking(move || rx.recv())
-        .await
-        .map_err(|e| format!("The folder panel failed: {e}"))?
-        .map_err(|_| "The folder panel closed unexpectedly.".to_string())??;
+    #[cfg(feature = "mas")]
+    let added = {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            let r = match objc2::MainThreadMarker::new() {
+                Some(mtm) => handle.state::<folder_grants::Grants>().choose(mtm),
+                None => Err("The folder panel could not be shown.".to_string()),
+            };
+            let _ = tx.send(r);
+        })
+        .map_err(|e| format!("The folder panel could not be shown: {e}"))?;
+        // The person may take as long as they like in the panel: wait off the async runtime.
+        tauri::async_runtime::spawn_blocking(move || rx.recv())
+            .await
+            .map_err(|e| format!("The folder panel failed: {e}"))?
+            .map_err(|_| "The folder panel closed unexpectedly.".to_string())??
+    };
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    let added = {
+        if !portal_folders::available() {
+            return Err("This build reads folders with your own permissions: no folder needs to be chosen here.".to_string());
+        }
+        let handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || handle.state::<portal_folders::Grants>().choose())
+            .await
+            .map_err(|e| format!("The file chooser failed: {e}"))??
+    };
+    #[cfg(not(any(feature = "mas", target_os = "linux")))]
+    let added: usize = 0;
     if added > 0 {
         notify_sidecar_of_folders(&app);
     }
     Ok(added)
 }
 
-/// Remove a folder: the launcher stops accessing it first, then the sidecar is told (it ends what it registered from it).
-#[cfg(feature = "mas")]
+/// Remove a folder: the launcher stops using it first, then the sidecar is told (it ends what it registered from it).
 #[tauri::command]
 fn folders_remove(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    #[cfg(feature = "mas")]
     app.state::<folder_grants::Grants>().remove(&id)?;
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    app.state::<portal_folders::Grants>().remove(&id)?;
+    #[cfg(not(any(feature = "mas", target_os = "linux")))]
+    let _ = &id;
     notify_sidecar_of_folders(&app);
     Ok(())
 }
@@ -1285,6 +1359,14 @@ fn main() {
         }
         if let Ok(dir) = app.path().app_config_dir() {
             app.state::<folder_grants::Grants>().init(&dir);
+        }
+        Ok(())
+    });
+    // Strict snap: the folders chosen through the desktop's file chooser are loaded before the window can start the sidecar.
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    let builder = builder.manage(portal_folders::Grants::default()).setup(|app| {
+        if let Ok(dir) = app.path().app_config_dir() {
+            app.state::<portal_folders::Grants>().init(&dir);
         }
         Ok(())
     });
@@ -1316,11 +1398,9 @@ fn main() {
             apply_selected_apps,
             linked_urls_status,
             linked_url_open,
-            #[cfg(feature = "mas")]
+            folders_available,
             folders_list,
-            #[cfg(feature = "mas")]
             folders_choose,
-            #[cfg(feature = "mas")]
             folders_remove,
             #[cfg(feature = "mas")]
             store_identity,
@@ -1739,7 +1819,11 @@ mod tests {
             for c in SHARED_VIEW_COMMANDS {
                 assert!(perms.contains(&permission(c)), "{c} is in both flavours");
             }
-            for c in ["folders_list", "folders_choose", "folders_remove", "store_identity"] {
+            // the Folders view is in both flavours since release finding SNAP-B2 (the strict snap's portal folders)
+            for c in ["folders_available", "folders_list", "folders_choose", "folders_remove"] {
+                assert!(perms.contains(&permission(c)), "{c} is in both flavours");
+            }
+            for c in ["store_identity"] {
                 assert!(!perms.contains(&permission(c)), "{c} belongs to the mas flavour only");
                 assert!(!ACL_MANIFESTS.contains(&format!("\"{c}\"")), "{c} is defined in the default ACL");
             }
@@ -2041,7 +2125,12 @@ mod tests {
         assert!(html.contains("<title>Agentic Apps R0-prime</title>"));
         assert!(html.contains("<h1>Agentic Apps R0-prime</h1>"));
         assert!(!html.contains("ReDevOps"), "the old heading must be gone");
-        assert!(html.contains("Private candidate, release line r0-prime."));
+        // The release line says the build's release state, from its About record (build.release_state, packaging/release_state.py):
+        // the page's own words are only the fallback for a record that cannot be read, and they are the least a build can claim.
+        assert!(html.contains("<p class=\"sub\" id=\"release-line\">Private candidate, release line r0-prime.</p>"));
+        let js = text_of(&*ctx.assets, "/app.js");
+        assert!(js.contains("line.textContent = label + \", release line \""), "the line is set from the record's release state");
+        assert!(js.contains("st !== \"private-candidate\" && b.mode !== \"distribution\""), "a public state only from a distribution record");
         assert!(!html.contains("<img") && !html.contains("<svg") && !html.contains("icon.") && !html.contains(".png") && !html.contains(".icns"));
         assert!(html.contains("<link rel=\"icon\" href=\"data:,\">"), "an empty data: favicon so no icon request is made");
     }

@@ -14,6 +14,13 @@ CARGO_HOME=$T/cargo RUSTUP_HOME=$T/rustup UV_INSTALL_DIR=$T/bin UV_NO_MODIFY_PAT
 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=$SRC"
 # (safe.directory for this one tree only: snapcraft --destructive-mode runs as root over a checkout owned by the invoking user, and
 #  packaging/notices/generate_about.py runs `git status` in it; no global git configuration is written)
+# The build's release state and the CI context it is checked against (packaging/release_state.py), when the caller set them: a release
+# candidate or a release is refused outside a push or dispatch run of main or release/*, and without them the snap is a private candidate.
+for v in REDEVOPS_RELEASE_STATE GITHUB_ACTIONS GITHUB_REPOSITORY GITHUB_EVENT_NAME GITHUB_REF; do
+  eval "val=\${$v:-}"
+  case "$val" in *[!A-Za-z0-9._/-]*) echo "build-payload.sh: $v holds a character this allowlist does not pass" >&2; exit 2;; esac
+  if [ -n "$val" ]; then ENVV="$ENVV $v=$val"; fi
+done
 # shellcheck disable=SC2086
 run() { env -i $ENVV "$@"; }
 # the toolchain lives in the part build dir, never on the host; every version is re-checked by the pipeline's own scripts

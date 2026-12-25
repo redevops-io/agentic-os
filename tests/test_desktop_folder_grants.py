@@ -150,10 +150,18 @@ def test_the_tether_thread_reads_grant_records_then_shuts_down_at_end_of_file(mo
     assert g.roots() == ("/a/b",) and len(raised) == 1
 
 
-def test_the_launcher_passes_the_flag_only_in_the_mac_app_store_flavour():
+def test_the_launcher_passes_the_flag_only_where_the_app_reads_only_chosen_folders():
+    """The Mac App Store flavour and, since release finding SNAP-B2, the strict snap (``folders_available``: the mas feature, or a Linux
+    build running in a snap). Every other build passes no flag and writes no record."""
     rs = (REPO / "deploy" / "launcher" / "src-tauri" / "src" / "main.rs").read_text(encoding="utf-8")
     i = rs.index('"--folder-grants-on-stdin"')
-    assert '#[cfg(feature = "mas")]' in rs[max(0, i - 400):i]
+    assert "if folders_available() {" in rs[max(0, i - 200):i]
+    body = rs.split("fn folders_available() -> bool {")[1].split("\n}\n")[0]
+    assert '#[cfg(feature = "mas")]\n    {\n        true\n    }' in body
+    assert '#[cfg(all(target_os = "linux", not(feature = "mas")))]\n    {\n        portal_folders::available()\n    }' in body
+    assert '#[cfg(not(any(feature = "mas", target_os = "linux")))]\n    {\n        false\n    }' in body
+    portal = (REPO / "deploy" / "launcher" / "src-tauri" / "src" / "portal_folders.rs").read_text(encoding="utf-8")
+    assert 'std::env::var_os("SNAP").is_some_and(|s| !s.is_empty())' in portal.split("pub fn available() -> bool {")[1].split("\n}")[0]
 
 
 # ----------------------------------------------------------------------------------------------------------------------------------
@@ -300,10 +308,20 @@ def test_in_the_sandbox_a_folder_no_grant_covers_is_said_to_be_not_allowed_yet_w
     assert "rAIls Apps" not in ds._refusal("not_granted").detail["message"]          # the default build does not use the Store name
 
 
-def test_outside_the_sandbox_listability_is_not_asked(gw, monkeypatch):
+def test_outside_the_sandbox_access_is_verified_too_and_refused_in_the_operating_systems_words(gw, monkeypatch):
+    """Changed on purpose (release finding SNAP-B2, owner decision 2026-12-23: verify actual access on every platform before reporting a
+    folder registered). Outside the sandbox listability used to be not asked at all, and a folder the process could not read was registered
+    with 0 files and called healthy. Now it is refused as ``not_readable``, with the OS's permissions as the remedy (no Folders view there)."""
     from agentic_os import desktop_sources as ds
-    monkeypatch.setattr(ds, "_listable", lambda p: pytest.fail("asked outside the sandbox"))
     d = gw.folder("docs", files=("a.md",))
+    real = os.path.realpath(d)
+    monkeypatch.setattr(ds, "_listable", lambda p: p != real)
+    gw.propose(d)
+    r = gw.confirm(d)
+    body = r.json()["detail"]
+    assert r.status_code == 403 and body["code"] == "not_readable" and body["remedy"] == [{"kind": "permissions"}]
+    assert "Folders" not in body["message"] and "does not exist" not in body["message"]
+    monkeypatch.setattr(ds, "_listable", lambda p: True)
     assert gw.pick(d).status_code == 200
 
 

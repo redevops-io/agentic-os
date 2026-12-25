@@ -75,6 +75,7 @@ REPORT_SECRET = "QA_DASHBOARD_TOKEN"                  # sends test results to th
 REPORTING_WORKFLOWS = {"tests.yml": "reports the test results", "report-qa-jobs.yml": "reports a finished run's job results"}
 READ_ONLY_API_WORKFLOWS = {"report-qa-jobs.yml": "reads a finished run's job list",
                            "published-artifacts-acceptance.yml": "reads a published release's record to check it",
+                           "release-state-check.yml": "reads a release page and downloads its installers to check their release state",
                            "desktop-candidate-acceptance.yml": "reads the head commit of the packaging run whose installers it tests, to name it in its result",
                            "integrated-journey.yml": "reads the native-packaging run whose installer it tests, its artifacts and how far main has moved since"}
 _API_WRITES = re.compile(r"(^|\s)(-X|--method|-f|-F|--field|--raw-field|--input)([\s=]|$)")

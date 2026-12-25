@@ -241,6 +241,13 @@
     applyStoreText(); $("open-folders").hidden = false;
     try { storeIdentity = obj(JSON.parse(await invoke("store_identity"))); } catch (e) { storeIdentity = {}; }
   })();
+  // Strict snap (Linux): the app reads only the folders the person chose through the desktop's file chooser, so it gets the Folders view
+  // too. Every other build reads with the user's own permissions and has none.
+  flavourKnown.then(async () => {
+    if (isMas) return;
+    try { if (await invoke("folders_available")) { portalFolders = true; $("open-folders").hidden = false; applyPortalText(); } }
+    catch (e) { /* no Folders view */ }
+  });
   flavourKnown.then(async () => {
     if (isMas) return;
     try { if (await invoke("docker_available")) { hasDocker = true; $("advanced").hidden = false; $("apps-docker").hidden = false; if (!$("view-apps").hidden) loadApps(); } }
@@ -341,9 +348,18 @@
   // ── Folders, Mac App Store build: the folders this sandboxed app may read ───────────────────
   // folders_choose shows the system's folder panel (the launcher keeps a bookmark and holds the access), folders_list returns
   // {id, path, state} per folder, folders_remove takes the access away. The page sends only ids; paths are shown as text.
+  let portalFolders = false;
   const FOLDER_STATES = {
     ok: "Readable.",
     unavailable: "Not available: the folder was moved to the Trash, deleted, or is on a disk that is not connected. Remove it, then choose it again.",
+  };
+  // The strict snap: the access comes from the desktop's file chooser (XDG Desktop Portal) and stays in the desktop's own permission store.
+  const applyPortalText = () => {
+    FOLDER_STATES.unavailable = "Not available: the permission for this folder was removed in your desktop's settings, or the folder was moved, deleted or is on a drive that is not connected. Remove it, then choose it again.";
+    $("folders-note").textContent = "This app is a confined snap: it can read only the folders you choose here, through your desktop's file chooser, and the folders inside them. " +
+      "To use one in the app: Connections, Data sources, Add source, Local files, enter the folder's path on your disk, or the path of a folder inside it (not a path under /run/user), then Connect & scan. " +
+      "Removing a folder here ends the sources made from it; your desktop keeps the permission until you remove it in its settings. " +
+      "A USB drive can also be allowed for the whole app with: snap connect railsapps:removable-media";
   };
   const foldersSetStatus = (t) => { $("folders-status").textContent = t; };
   const foldersShowError = (message) => {
@@ -1205,6 +1221,44 @@
   };
 
   let record = null;       // the parsed build record, once loaded
+  let recordRead = null;   // the about_info answer (a promise): read once for the release line and About / Legal; "Try again" reads anew
+  const readRecord = (again) => {
+    if (again || !recordRead) recordRead = invoke("about_info");
+    return recordRead;
+  };
+
+  // The build's release state (redevops.about/1 build.release_state), fixed when the build was made by its one build input
+  // REDEVOPS_RELEASE_STATE (packaging/release_state.py): a private candidate (internal testing; also what a record without the field
+  // is), a release candidate (public pre-release testing) or a release (qualified production distribution). The first screen's
+  // release line, the About note and the About "Build" value say it. A release candidate or a release is shown only when the record
+  // also says that the distribution gate was enforced (mode "distribution"); any other value, and a record that cannot be read, leave
+  // "Private candidate", the page's own words and the least a build can claim. The Store build shows none of this (applyStoreText).
+  const RELEASE_STATE_LABELS = { "private-candidate": "Private candidate", "release-candidate": "Release candidate", "release": "Release" };
+  const releaseLabel = (rec) => {
+    const b = obj(obj(rec).build), st = str(b.release_state) || "private-candidate";
+    if (!Object.prototype.hasOwnProperty.call(RELEASE_STATE_LABELS, st) || (st !== "private-candidate" && b.mode !== "distribution")) {
+      return RELEASE_STATE_LABELS["private-candidate"];
+    }
+    return RELEASE_STATE_LABELS[st];
+  };
+  // A release candidate or a release is a public build: like the Store build (B4-02), its About shows each approved legal text under a plain
+  // heading and says what the view holds, without the slot machinery (slot ids, review tags, the private candidate's checking note). A
+  // text that is not approved keeps its tag in every build, so a missing approval stays visible (a distribution record has none).
+  const PRIVATE_NOTE = "This view shows the build's licence information and the state of each legal slot. Nothing in it is a legal statement or clearance.";
+  const PUBLIC_NOTE = "Licence, warranty and source-code information for this version.";
+  let publicBuild = false; // a release candidate or a release, from the record (never in the Store build, which has its own words)
+  const showReleaseState = (rec) => {
+    if (isMas || obj(rec).schema !== ABOUT_SCHEMA) return;
+    const label = releaseLabel(rec), line = $("release-line");
+    publicBuild = label !== RELEASE_STATE_LABELS["private-candidate"];
+    if (line) line.textContent = label + ", release line " + (str(obj(obj(rec).product).release_line) || "r0-prime") + ".";
+    $("about-private-note").textContent = label + ". " + (publicBuild ? PUBLIC_NOTE : PRIVATE_NOTE);
+  };
+  flavourKnown.then(async () => {
+    if (isMas) return; // the Store build has its own words and reads its record only when About / Legal is opened, as before
+    try { showReleaseState(JSON.parse(await readRecord(false))); }
+    catch (e) { recordRead = null; /* the page keeps its own words ("Private candidate"); About / Legal reads the record anew */ }
+  });
   let noticesBytes = null; // THIRD_PARTY_NOTICES.txt as UTF-8 bytes, once loaded
   let viewerOpener = null; // the button that opened the viewer (focus returns there)
 
@@ -1252,7 +1306,7 @@
   // The state is a visible text tag (not colour alone) and part of the group's accessible name.
   const slotBlock = (key, slot) => {
     const st = slotState(slot), tag = slotTag(slot);
-    if (isMas && st === "approved-verified" && SLOT_LABELS[key]) {
+    if ((isMas || publicBuild) && st === "approved-verified" && SLOT_LABELS[key]) {
       return el("div", { class: "legal-text", role: "group", "aria-label": SLOT_LABELS[key], "data-slot": key },
         el("h3", { class: "legal-head", text: SLOT_LABELS[key] }),
         el("span", { class: "slot-text", text: slotText(key, slot) }));
@@ -1271,7 +1325,7 @@
       ["Product", isMas ? STORE_NAME : str(p.name)],
       ["Version", isMas ? str(st.version) : str(p.version)],
       ["Release line", isMas ? "" : str(p.release_line)],
-      ["Build", isMas ? str(st.build) : str(b.mode)],
+      ["Build", isMas ? str(st.build) : releaseLabel(rec)],
       ["Platform", str(b.platform)],
       ["Bundle identifier", isMas ? str(st.bundle_identifier) : str(p.bundle_identifier)],
       ["Launcher version", isMas ? "" : str(obj(p.launcher).version)],
@@ -1473,6 +1527,7 @@
   const section = (id, title, ...kids) => el("section", { "aria-labelledby": id }, el("h3", { id, text: title }), ...kids);
 
   const renderAbout = (rec) => {
+    showReleaseState(rec);
     $("about-error").hidden = true;
     $("about-body").replaceChildren(
       section("h-product", "Product and version", factRows(rec)),
@@ -1491,7 +1546,7 @@
     setStatus("Loading build information…");
     await flavourKnown;
     let raw;
-    try { raw = await invoke("about_info"); }
+    try { raw = await readRecord(force); }
     catch (e) { showError(String(e)); return; }
     let rec;
     try { rec = JSON.parse(raw); } catch (e) { showError("ABOUT_RECORD_INVALID: the build record is not valid JSON."); return; }
