@@ -35,6 +35,9 @@ never published.
 
   release_state.py get                                print the state of this environment (exit 2 if the value is not allowed)
   release_state.py check-build                        the state of this environment may be built here (CI context; exit 3 if not)
+  release_state.py record-state --about FILE [--expect STATE]   the state an about.json states (exit 3 if not STATE, 2 if invalid)
+  release_state.py signing-mode --about FILE [--expect yes|no]  the signing scope's distribution= for that build: no for a private
+                                                      candidate, yes for a release candidate or a release (owner decision D5)
   release_state.py check --channel CH FILE|DIR...     every installer (dmg, pkg, msi, msix, exe, deb, rpm, AppImage, snap) or about.json
                                                       given has the state CH takes (exit 3 if not, 2 if a file cannot be read or opened)
   release_state.py installers --release-json J        the installer and signing-evidence assets of that page that check-release reads
@@ -251,8 +254,38 @@ def _targets(items: list[str]) -> list[Path]:
 PRIVATE_SIGNING = re.compile(rb"PRIVATE-CANDIDATE signing", re.I)
 #: what the same scripts write when they ran with --distribution (the gate and the distribution About check passed at signing)
 DISTRIBUTION_SIGNING = re.compile(rb"gate:? enforced \(--distribution\) and passed")
-#: installers that are signed (Authenticode, Developer ID): published only with the evidence of a distribution-mode signing run
-SIGNED_INSTALLERS = (".dmg", ".pkg", ".msi", ".msix", ".appx", ".exe")
+#: installers that are signed (Authenticode, Developer ID): published only with the evidence of a distribution-mode signing run OF THEIR
+#: PLATFORM. Each signing script words its line its own way, so the evidence names its platform: the Windows script
+#: (sign_windows_r0prime_v3.sh) writes "distribution:    gate enforced (--distribution) and passed", the macOS script
+#: (sign_and_notarize_r0prime_macos_v3.sh) "distribution gate: enforced (--distribution) and passed".
+SIGNED_PLATFORMS = {".dmg": "macos", ".pkg": "macos", ".msi": "windows", ".msix": "windows", ".appx": "windows", ".exe": "windows"}
+SIGNED_INSTALLERS = tuple(SIGNED_PLATFORMS)
+_PLATFORM_SIGNING = {"windows": re.compile(rb"^distribution:[ \t]+gate enforced \(--distribution\) and passed[ \t]*\r?$", re.M),
+                     "macos": re.compile(rb"^distribution gate: enforced \(--distribution\) and passed[ \t]*\r?$", re.M)}
+
+
+def installer_platform(name: str) -> str | None:
+    """The platform whose signing run a signed installer comes from (None: an unsigned format)."""
+    leaf = name.lower()
+    return next((plat for ext, plat in SIGNED_PLATFORMS.items() if leaf.endswith(ext)), None)
+
+
+def evidence_platforms(data: bytes) -> set:
+    """The platforms whose distribution-mode signing this evidence records."""
+    return {plat for plat, rx in _PLATFORM_SIGNING.items() if rx.search(data)}
+
+
+def platform_evidence_problems(installers: list[str], evidence: list[bytes]) -> list[str]:
+    """Each platform with a signed installer among `installers` needs evidence of a distribution-mode signing run of THAT platform: a Windows
+    evidence file never stands for a DMG, nor a macOS one for an MSI."""
+    have = set().union(*(evidence_platforms(e) for e in evidence)) if evidence else set()
+    out = []
+    for plat in sorted({installer_platform(n) for n in installers} - {None}):
+        if plat not in have:
+            names = ", ".join(n for n in installers if installer_platform(n) == plat)
+            out.append(f"{names}: no {plat} signing evidence recording distribution-mode signing among the files (evidence of another platform's "
+                       "signing run does not count)")
+    return out
 
 
 def is_evidence_name(name: str) -> bool:
@@ -294,12 +327,14 @@ def evidence_problems(items: list[str]) -> list[tuple[int, str]]:
 
 
 def signed_without_evidence(files: list[Path], items: list[str]) -> list[tuple[int, str]]:
-    """A signed installer (dmg, pkg, msi, msix, appx, exe) goes to a public channel only next to the evidence of its signing run."""
-    signed = [f.name for f in files if f.name.lower().endswith(SIGNED_INSTALLERS)]
-    if signed and not _evidence(items):
-        return [(3, f"{', '.join(signed)}: signed installer(s) without signing evidence (EVIDENCE*.txt) among the files: nothing shows "
-                    "that the signing run enforced the distribution gate")]
-    return []
+    """A signed installer (dmg, pkg, msi, msix, appx, exe) goes to a public channel only next to the evidence of its own platform's signing run."""
+    datas = []
+    for f in _evidence(items):
+        try:
+            datas.append(f.read_bytes())
+        except OSError:
+            pass                                   # evidence_problems reports it
+    return [(3, p) for p in platform_evidence_problems([f.name for f in files], datas)]
 
 
 def check(channel: str, items: list[str]) -> list[tuple[int, str]]:
@@ -327,6 +362,18 @@ def check(channel: str, items: list[str]) -> list[tuple[int, str]]:
         if p:
             out.append((3, f"{f.name}: {p}"))
     return out
+
+
+#: owner decision D5 (2026-12-25): the Windows signing workflows sign a release candidate or a release in distribution mode
+#: (scope distribution=yes, --distribution: the distribution gate and the distribution About check run again at signing) and a private
+#: candidate as before (distribution=no). The mode is derived from the build's own About record, never chosen by hand.
+SIGNING_DISTRIBUTION = {"private-candidate": "no", "release-candidate": "yes", "release": "yes"}
+
+
+def signing_distribution(state: str) -> str:
+    if state not in SIGNING_DISTRIBUTION:
+        raise Refused(2, f"no signing mode for release state {state!r}")
+    return SIGNING_DISTRIBUTION[state]
 
 
 def release_channel(release: dict) -> str:
@@ -379,6 +426,12 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("get", help="print the state this environment's REDEVOPS_RELEASE_STATE names")
     sub.add_parser("check-build", help="refuse a release candidate or a release outside a CI build of main or release/*")
+    rs_ = sub.add_parser("record-state", help="the release state an About record states")
+    rs_.add_argument("--about", required=True, type=Path)
+    rs_.add_argument("--expect", choices=STATES, help="refuse (exit 3) a record that states another state")
+    sm = sub.add_parser("signing-mode", help="the signing scope's distribution= (yes|no) for the build whose About record this is")
+    sm.add_argument("--about", required=True, type=Path)
+    sm.add_argument("--expect", choices=("yes", "no"), help="refuse (exit 3) when the record calls for the other mode")
     c = sub.add_parser("check", help="refuse installers whose release state does not match the channel")
     c.add_argument("--channel", required=True, choices=sorted(CHANNELS))
     c.add_argument("files", nargs="+")
@@ -391,6 +444,16 @@ def main(argv=None) -> int:
     try:
         if a.cmd == "get":
             print(state_from_env())
+            return 0
+        if a.cmd in ("record-state", "signing-mode"):
+            if a.about.name != "about.json" or a.about.is_symlink() or not a.about.is_file():
+                raise Refused(2, f"{a.about.name}: not a regular about.json")
+            st = state_of(a.about)
+            got = st if a.cmd == "record-state" else signing_distribution(st)
+            if a.expect is not None and got != a.expect:
+                print(f"RELEASE STATE: the About record states {st} ({LABELS[st]}), so {a.cmd} is {got}, not {a.expect}: refused", file=sys.stderr)
+                return 3
+            print(got)
             return 0
         if a.cmd == "check-build":
             st = state_from_env()

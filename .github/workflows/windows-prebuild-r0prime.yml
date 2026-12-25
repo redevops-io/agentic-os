@@ -208,6 +208,10 @@ jobs:
           done
           ls -la out/unsigned-installers out/signable-payloads/round1/requests-inner
 
+      - name: The About record this build wrote states the release state this run was dispatched with (a build commit that predates the input would ignore it)
+        shell: bash
+        run: python3 -I dispatch/packaging/release_state.py record-state --about out/state/deploy/launcher/src-tauri/licenses/about.json --expect "${REDEVOPS_RELEASE_STATE:-private-candidate}"
+
       - name: The prebuild manifest (written and verified against the files it names)
         shell: bash
         run: |

@@ -397,7 +397,7 @@ def test_an_installer_format_that_is_not_opened_is_refused_not_passed_over(tmp_p
     assert p in RS._targets([str(tmp_path)])
     monkeypatch.setattr(RS, "records_in", lambda path: [])               # opened, but no About record in it
     ev = tmp_path / "EVIDENCE.txt"
-    ev.write_text("distribution:    gate enforced (--distribution) and passed\n")
+    ev.write_text("distribution:    gate enforced (--distribution) and passed\ndistribution gate: enforced (--distribution) and passed\n")
     assert RS.main(["check", "--channel", "github-prerelease", str(p), str(ev)]) == 2
 
 
@@ -626,4 +626,131 @@ def test_staging_a_signed_installer_by_hand_needs_its_signing_evidence(tmp_path)
     dmg = tmp_path / "App_aarch64.dmg"
     dmg.write_bytes(b"not a dmg")
     q = _stage(tmp_path, "--channel", "github-prerelease", str(dmg))
-    assert q.returncode == 3 and "evidence of its signing run" in q.stdout and not (tmp_path / "upload").exists(), q.stdout + q.stderr
+    assert q.returncode == 3 and "no macos signing evidence" in q.stdout and not (tmp_path / "upload").exists(), q.stdout + q.stderr
+
+
+# ------------------------------------------------------------------------------------------------ owner decision D5 (Windows signing mode)
+WIN_EV = "distribution:    gate enforced (--distribution) and passed\n"
+MAC_EV = "distribution gate: enforced (--distribution) and passed\n"
+
+
+def test_the_signing_mode_is_the_release_states_and_nothing_else():
+    assert RS.SIGNING_DISTRIBUTION == {"private-candidate": "no", "release-candidate": "yes", "release": "yes"}
+    assert set(RS.SIGNING_DISTRIBUTION) == set(RS.STATES)
+    with pytest.raises(RS.Refused):
+        RS.signing_distribution("distribution")
+
+
+@pytest.mark.parametrize("state,mode", [(None, "no"), ("private-candidate", "no"), ("release-candidate", "yes"), ("release", "yes")])
+def test_signing_mode_reads_the_about_record(tmp_path, capsys, state, mode):
+    about = _about(tmp_path, state)
+    assert RS.main(["signing-mode", "--about", str(about)]) == 0 and capsys.readouterr().out.strip() == mode
+    assert RS.main(["signing-mode", "--about", str(about), "--expect", mode]) == 0
+    other = "yes" if mode == "no" else "no"
+    assert RS.main(["signing-mode", "--about", str(about), "--expect", other]) == 3        # a mismatch signs nothing
+    assert RS.main(["record-state", "--about", str(about), "--expect", state or "private-candidate"]) == 0
+    assert RS.main(["record-state", "--about", str(about), "--expect",
+                    "release" if (state or "private-candidate") != "release" else "release-candidate"]) == 3
+
+
+def test_signing_mode_refuses_what_is_not_a_valid_about_record(tmp_path):
+    bad = tmp_path / "x" / "about.json"
+    bad.parent.mkdir()
+    bad.write_text("{}")
+    assert RS.main(["signing-mode", "--about", str(bad)]) == 2
+    assert RS.main(["signing-mode", "--about", str(tmp_path / "missing" / "about.json")]) == 2
+    other = tmp_path / "record.json"
+    other.write_bytes(_raw(_record("release")))
+    assert RS.main(["signing-mode", "--about", str(other)]) == 2                            # only a file named about.json
+    link = tmp_path / "l" / "about.json"
+    link.parent.mkdir()
+    link.symlink_to(other)
+    assert RS.main(["signing-mode", "--about", str(link)]) == 2                             # nor a link to a record elsewhere
+    assert RS.main(["record-state", "--about", str(link)]) == 2
+    claim = _record("release")
+    claim["build"]["mode"] = "private-candidate"                                            # a state the build's mode does not back
+    bad.write_text(json.dumps(claim))
+    assert RS.main(["signing-mode", "--about", str(bad)]) == 2
+
+
+@pytest.mark.parametrize("arch", ["", "-arm64"])
+def test_both_windows_signing_workflows_take_the_mode_from_the_build_and_refuse_a_mismatch(arch):
+    import yaml
+    path = WF / f"windows-signing-r0prime{arch}.yml"
+    text = path.read_text(encoding="utf-8")
+    doc = yaml.safe_load(text)
+    on = doc.get(True) or doc.get("on")
+    assert set(on["workflow_dispatch"]["inputs"]) == {"confirm", "prebuild_run_id"}          # no input chooses the mode
+    assert "          distribution=no\n" not in text and text.count("          distribution=$DIST\n") == 2
+    jobs = doc["jobs"]
+    assert jobs["verify-inputs"]["outputs"]["distribution"] == "${{ steps.mode.outputs.distribution }}"
+    mode = [s for s in jobs["verify-inputs"]["steps"] if s.get("id") == "mode"][0]["run"]
+    assert "dispatch/packaging/release_state.py signing-mode --about state-dl/deploy/launcher/src-tauri/licenses/about.json" in mode
+    for job in ("sign-inner", "sign-container"):
+        assert jobs[job]["env"]["DIST"] == "${{ needs.verify-inputs.outputs.distribution }}"
+        real = [s["run"] for s in jobs[job]["steps"] if "--real" in s.get("run", "")]
+        assert len(real) == 1 and 'if [ "$DIST" = yes ]; then DIST_ARGS=(--distribution); elif [ "$DIST" != no ]' in real[0]
+        assert '${DIST_ARGS[@]+"${DIST_ARGS[@]}"}' in real[0]
+        plan = [s["run"] for s in jobs[job]["steps"] if "--dry-run" in s.get("run", "")]
+        assert all("DIST_ARGS" not in r for r in plan)                                    # --distribution is for --real only
+    sc = jobs["sign-container"]["steps"]
+    cross = [i for i, s in enumerate(sc) if "signing-mode --about round2-dl/deploy/launcher/src-tauri/licenses/about.json --expect \"$DIST\"" in s.get("run", "")]
+    scope = [i for i, s in enumerate(sc) if s.get("id") == "scope"]
+    login = [i for i, s in enumerate(sc) if "azure/login" in str(s.get("uses", ""))]
+    assert len(cross) == 1 and cross[0] < scope[0] < login[0]                             # refused before the scope and any credential
+    assert "--licenses-dir round2-dl/deploy/launcher/src-tauri/licenses" in text         # the record the cross-check reads is the one check_about reads
+
+
+@pytest.mark.parametrize("arch", ["", "-arm64"])
+def test_the_prebuild_refuses_a_record_that_disagrees_with_its_input(arch):
+    text = (WF / f"windows-prebuild-r0prime{arch}.yml").read_text(encoding="utf-8")
+    assert ('release_state.py record-state --about out/state/deploy/launcher/src-tauri/licenses/about.json '
+            '--expect "${REDEVOPS_RELEASE_STATE:-private-candidate}"') in text
+    assert text.index("record-state --about out/state") < text.index("windows_prebuild_manifest.py build")
+
+
+def test_the_signing_script_runs_the_distribution_checks_in_that_mode():
+    common = (ROOT / "packaging" / "signing" / "signing-common.sh").read_text(encoding="utf-8")
+    win = (ROOT / "packaging" / "signing" / "sign_windows_r0prime_v3.sh").read_text(encoding="utf-8")
+    assert '--platform "$platform" --distribution --about-slots' in common and "--expect-commit \"$commit\" --distribution" in common
+    assert 'case "$S_distribution:$DISTRIBUTION" in yes:1|no:0)' in win                  # the scope and the flag must agree
+    assert 'echo "distribution:    gate enforced (--distribution) and passed"' in win
+    assert RS._PLATFORM_SIGNING["windows"].search(WIN_EV.encode()) and not RS._PLATFORM_SIGNING["macos"].search(WIN_EV.encode())
+    mac = (ROOT / "packaging" / "signing" / "sign_and_notarize_r0prime_macos_v3.sh").read_text(encoding="utf-8")
+    assert 'ev "distribution gate: enforced (--distribution) and passed"' in mac
+    assert RS._PLATFORM_SIGNING["macos"].search(MAC_EV.encode()) and not RS._PLATFORM_SIGNING["windows"].search(MAC_EV.encode())
+
+
+@pytest.mark.parametrize("installer,evidence,ok", [
+    ("App_aarch64.dmg", MAC_EV, True), ("App_aarch64.dmg", WIN_EV, False),
+    ("App_x64_en-US.msi", WIN_EV, True), ("App_x64_en-US.msi", MAC_EV, False),
+    ("App_x64-setup.exe", WIN_EV, True), ("App.pkg", WIN_EV, False),
+])
+def test_signing_evidence_counts_only_for_its_own_platform(tmp_path, monkeypatch, installer, evidence, ok):
+    monkeypatch.setattr(RS, "state_of", lambda path: "release-candidate")
+    f = tmp_path / installer
+    f.write_bytes(b"x")
+    ev = tmp_path / "EVIDENCE.txt"
+    ev.write_text(evidence)
+    assert (RS.main(["check", "--channel", "github-prerelease", str(f), str(ev)]) == 0) is ok
+    assert bool(RS.platform_evidence_problems([installer], [evidence.encode()])) is not ok
+
+
+def test_a_windows_evidence_file_never_stages_a_dmg_by_hand(tmp_path):
+    dmg = tmp_path / "App_aarch64.dmg"
+    dmg.write_bytes(b"not a dmg")
+    ev = tmp_path / "EVIDENCE.txt"
+    ev.write_text(WIN_EV)
+    q = _stage(tmp_path, "--channel", "github-prerelease", str(dmg), f"EVIDENCE-windows.txt={ev}")
+    assert q.returncode == 3 and "no macos signing evidence" in q.stdout, q.stdout + q.stderr
+
+
+def test_an_installer_staged_under_another_signed_name_needs_the_evidence_of_both_platforms(tmp_path):
+    # review (D5): the platform is taken from the staged name AND the source name, so App.exe=<a dmg> is not staged with Windows evidence alone
+    dmg = tmp_path / "Real_aarch64.dmg"
+    dmg.write_bytes(b"not opened here")
+    ev = tmp_path / "EVIDENCE-windows.txt"
+    ev.write_text("distribution:    gate enforced (--distribution) and passed\n")
+    q = _stage(tmp_path, "--channel", "github-prerelease", f"App_x64-setup.exe={dmg}", str(ev))
+    assert q.returncode != 0 and "nothing was staged" in q.stdout, q.stdout + q.stderr
+    assert "no macos signing evidence" in q.stdout and "no windows signing evidence" not in q.stdout, q.stdout

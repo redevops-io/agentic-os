@@ -1222,9 +1222,17 @@ def _release_state_refusal(channel: str | None, plan: list[tuple[str, Path]]) ->
         if problem:
             print(f"release state: {name}: REFUSED: {problem}")
             code = max(code, 3)
-    signed = [name for name, src in installers if name.lower().endswith(rs.SIGNED_INSTALLERS) or src.name.lower().endswith(rs.SIGNED_INSTALLERS)]
-    if signed and not evidence:
-        print(f"release state: {', '.join(signed)}: REFUSED: a signed installer is staged only with the evidence of its signing run (EVIDENCE*.txt)")
+    datas = []
+    for _, src in evidence:
+        try:
+            datas.append(src.read_bytes())
+        except OSError:
+            pass                                   # reported above
+    names = []                                 # the staged name and the source name: each signed one needs its own platform's evidence
+    for name, src in installers:
+        names += [n for n in dict.fromkeys((name, src.name)) if rs.installer_platform(n)] or [name]
+    for problem in rs.platform_evidence_problems(names, datas):
+        print(f"release state: REFUSED: {problem}: a signed installer is staged only with the evidence of its own platform's signing run (EVIDENCE*.txt)")
         code = max(code, 3)
     for name, src in installers:
         try:
