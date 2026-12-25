@@ -7,9 +7,9 @@
 # Source of each: the Ubuntu archive for the snap's base (core24 = noble), pool/<component>/<prefix>/<source package>/.
 # Copies the Apache-2.0 text the staged Docker packages' copyright files refer to (/usr/share/common-licenses/Apache-2.0)
 # next to it, so the snap file itself carries it.
-# Refuses a snap whose bundled Docker client is too old for current Docker daemons: Ubuntu 24.04's docker.io 29.x refuses
-# clients below API 1.44, which made the Apps screen fail (docs/release/SNAP_STORE.md). The Apps screen runs the compose
-# plugin binary directly (main.rs `compose_cli`), so both docker.io and docker-compose-v2 have a floor.
+# Refuses a snap whose bundled Docker client is too old for current Docker daemons: Ubuntu's docker.io 29.x refuses
+# clients below API 1.44, which made the bundled `docker` command fail (docs/release/SNAP_STORE.md). The Apps screen runs
+# the compose plugin binary directly (main.rs `compose_cli`), so both docker.io and docker-compose-v2 have a floor.
 # Usage: record-staged-packages.sh <directory of the staged .debs> <part install dir>
 set -eu
 DEBS="$1"; INSTALL="$2"

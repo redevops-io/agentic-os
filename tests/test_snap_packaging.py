@@ -67,10 +67,11 @@ def test_the_snap_builds_both_architectures_and_is_named_for_the_owners_register
 
 
 def test_the_bundled_docker_client_speaks_an_api_current_ubuntu_daemons_accept():
-    """Ubuntu 24.04's docker.io 29.x daemon refuses clients below API 1.44 (Docker 25.0). The first pins (docker.io 24.0.7 =
-    API 1.43, docker-compose-v2 2.24.6, from the never-changing release pocket) made the Apps screen fail against it even
-    with the docker interface connected. An exact pin from noble-updates stops building at Ubuntu's next update, so the
-    packages are unpinned and the build itself refuses anything below the floors (and records what it staged)."""
+    """Ubuntu's docker.io 29.x daemon refuses clients below API 1.44 (Docker 25.0). The first pins (docker.io 24.0.7 =
+    API 1.43, docker-compose-v2 2.24.6, from the never-changing release pocket) made the bundled `docker` command (the
+    `docker login` the Apps screen tells the user to run) fail against it. An exact pin from noble-updates stops building
+    at Ubuntu's next update, so the packages are unpinned and the build refuses anything below the floors (and records
+    what it staged)."""
     staged = SNAP["parts"]["app"]["stage-packages"]
     assert "docker.io" in staged and "docker-compose-v2" in staged, "unpinned: the newest noble-updates build"
     assert not [p for p in staged if str(p).startswith(("docker.io=", "docker-compose-v2="))]
