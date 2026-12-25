@@ -127,6 +127,12 @@ def first_party_by_path(deb: Path) -> tuple:
     return ({rel: {"type": "file", "sha256": None, "build_id": None} for rel, f in d["files"].items() if f["type"] == "file"}, {}, {})
 
 
+def _ships(idx: L.Index, path: str, flattened: bool) -> bool:
+    """Whether the package (idx: one .deb) has a regular file at that path, or of that file name in an AppImage, whose bundler flattens paths."""
+    pool = idx.by_path.get(path, []) + (idx.by_base.get(path.rsplit("/", 1)[-1], []) if flattened else [])
+    return any(c.kind == "file" for c in pool)
+
+
 def resolve(entries: list[dict], kind: str, arch: str, fp: tuple, tools: dict, built_before: datetime, names: L.Index | None,
             hints: dict, cache: Path, get=U._get, get_json=U._json, log=print, get_index=_get_index) -> L.Index:
     """The Index of the exact package versions the artifact's files came from."""
@@ -150,9 +156,11 @@ def resolve(entries: list[dict], kind: str, arch: str, fp: tuple, tools: dict, b
             deb = download_deb(pub, cache, get, get_json)
             idx = L.debs_index([deb])
             matched = [f for f in files if idx.match(by_path[f], flattened, allow_path_only=False)[0] is not None]
-            elf_files = [f for f in files if by_path[f].get("elf")]
-            # every ELF file must match by bytes or build ID; a text file snapcraft rewrote may only match by path (checked afterwards)
-            if files and matched and all(f in matched for f in elf_files) and (len(matched) == len(files) or kind == "snap"):
+            # a file is grouped under every package that has a file of that name (or path); the version is right when every ELF file this
+            # package really ships under that name matches by bytes or build ID (another build of it would not). A file it does not ship
+            # stays for the other candidates; a text file snapcraft rewrote may only match by path (checked afterwards).
+            ships = [f for f in files if by_path[f].get("elf") and _ships(idx, f, flattened)]
+            if files and matched and all(f in matched for f in ships):
                 chosen[pkg] = deb
                 log(f"  {pkg} {pub['version']}: {len(files)} files")
                 return True

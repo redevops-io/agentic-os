@@ -414,7 +414,7 @@ def host_index(dpkg_root: Path = Path("/"), arch: str = None) -> Index:
 
 def debs_index(paths) -> Index:
     idx = Index("staged-debs")
-    links, contents = {}, {}
+    links, contents, owners = {}, {}, {}
     for p in sorted(paths):
         d = read_deb(Path(p))
         pkg = {k: d[k] for k in ("package", "version", "architecture", "source", "source_version")}
@@ -427,8 +427,21 @@ def debs_index(paths) -> Index:
         for rel, f in d["files"].items():
             if f["type"] == "file":
                 idx.add(Candidate(pkg, rel, sha256=f["sha256"], build_id=f["build_id"]))
+                owners[rel] = (pkg, f["sha256"], f["build_id"])
             else:
                 idx.add(Candidate(pkg, rel, kind="symlink"))
+    # a listed symlink (libfoo.so.1 -> libfoo.so.1.2.3) adds its NAME as a candidate for the real file's package: linuxdeploy copies the real
+    # file under the name the binaries ask for (the same rule host_index applies)
+    for rel in sorted(links):
+        cur = rel
+        for _ in range(8):
+            tgt = links.get(cur)
+            if tgt is None:
+                break
+            cur = tgt.lstrip("/") if tgt.startswith("/") else os.path.normpath(os.path.join(cur.rpartition("/")[0], tgt))
+        if cur in owners and cur != rel:
+            pkg, sha, bid = owners[cur]
+            idx.add(Candidate(pkg, rel, sha256=sha, build_id=bid))
 
     def doc_sha(name):
         path = f"usr/share/doc/{name}/copyright"
