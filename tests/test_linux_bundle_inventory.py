@@ -481,3 +481,72 @@ def test_a_malformed_or_linked_staged_record_is_refused(tmp_path):
 def test_source_asset_names_carry_only_characters_github_keeps():
     assert U.asset_name("gtk+3.0_3.24.41-4ubuntu1.3.debian.tar.xz") == "gtk_3.0_3.24.41-4ubuntu1.3.debian.tar.xz"
     assert U.asset_name("docker.io-app_29.1.3-0ubuntu3~24.04.2.dsc") == "docker.io-app_29.1.3-0ubuntu3_24.04.2.dsc"
+
+
+# ── the AppImage carries no libjbig (owner ruling 2026-12-25): the TIFF loader chain is removed ───────────────────────────────────────
+
+LOADERS_CACHE = '''# GdkPixbuf Image Loader Modules file
+#
+"libpixbufloader-png.so"
+"png" 5 "gdk-pixbuf" "PNG" "LGPL"
+"image/png" ""
+
+"libpixbufloader-tiff.so"
+"tiff" 5 "gdk-pixbuf" "TIFF" "LGPL"
+"image/tiff" ""
+
+'''
+
+
+def _tiff_tree(tmp_path, webkit_needs=()):
+    root = tmp_path / "appdir"
+    _write_tree(root, {
+        "usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-tiff.so": elf(b"\x20" * 20, needed=("libtiff.so.6",)),
+        "usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-png.so": elf(b"\x21" * 20, needed=("libpng16.so.16",)),
+        "usr/lib/libpixbufloader-tiff.so": ("link", "gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-tiff.so"),
+        "usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache": LOADERS_CACHE.encode(),
+        "usr/lib/libtiff.so.6": elf(b"\x22" * 20, needed=("libjbig.so.0", "libLerc.so.4", "libdeflate.so.0", "libjpeg.so.8")),
+        "usr/lib/libjbig.so.0": elf(b"\x23" * 20), "usr/lib/libLerc.so.4": elf(b"\x24" * 20), "usr/lib/libdeflate.so.0": elf(b"\x25" * 20),
+        "usr/lib/libjpeg.so.8": elf(b"\x26" * 20), "usr/lib/libpng16.so.16": elf(b"\x27" * 20),
+        "usr/lib/libwebkit2gtk-4.1.so.0": elf(b"\x28" * 20, needed=("libjpeg.so.8",) + tuple(webkit_needs)),
+    })
+    return root
+
+
+def test_the_tiff_loader_and_the_libraries_only_it_needed_are_removed(tmp_path):
+    root = _tiff_tree(tmp_path)
+    gone = F.remove_unneeded(root, TOOLS)
+    for p in ("usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-tiff.so", "usr/lib/libpixbufloader-tiff.so", "usr/lib/libtiff.so.6",
+              "usr/lib/libjbig.so.0", "usr/lib/libLerc.so.4", "usr/lib/libdeflate.so.0"):
+        assert p in gone and not (root / p).exists() and not (root / p).is_symlink()
+    assert (root / "usr/lib/libjpeg.so.8").exists(), "a library others still need stays"
+    cache = (root / "usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache").read_text()
+    assert "tiff" not in cache and '"libpixbufloader-png.so"' in cache
+
+
+def test_a_library_another_file_still_needs_is_kept_and_libjbig_is_then_refused_by_the_inventory(tmp_path):
+    root = _tiff_tree(tmp_path, webkit_needs=("libjbig.so.0",))
+    F.remove_unneeded(root, TOOLS)
+    assert (root / "usr/lib/libjbig.so.0").exists() and not (root / "usr/lib/libtiff.so.6").exists()
+    inv = {"schema": L.SCHEMA, "artifact": {"kind": "appimage", "sha256": "0" * 64}, "files": [], "tools": [], "unresolved": [],
+           "packages": [{"package": "libjbig0", "version": "2.1-6.1ubuntu2", "architecture": "amd64", "source": "jbigkit",
+                         "source_version": "2.1-6.1ubuntu2", "notice": {"path": "usr/share/doc/libjbig0/copyright", "sha256": "0" * 64}, "files": []}]}
+    assert any("libjbig0 2.1-6.1ubuntu2: must not be shipped in the appimage" in p for p in L.problems(inv, TOOLS))
+
+
+def test_libjbig_is_listed_as_not_shipped_in_the_appimage_only():
+    entry = [d for d in TOOLS["not_shipped"] if d["package"] == "libjbig0"]
+    assert entry and entry[0]["kinds"] == ["appimage"]
+    assert "libpixbufloader-tiff.so" in TOOLS["kinds"]["appimage"]["remove"]["loaders"]
+    assert "libjbig.so.0" in TOOLS["kinds"]["appimage"]["remove"]["then_unused"]
+
+
+def test_an_unreadable_elf_stops_the_removal_and_unrelated_dangling_links_are_left_alone(tmp_path):
+    root = _tiff_tree(tmp_path)
+    (root / "usr/lib/unrelated.so").symlink_to("does-not-exist.so")
+    F.remove_unneeded(root, TOOLS)
+    assert (root / "usr/lib/unrelated.so").is_symlink(), "only links to what this step removed are removed"
+    root2 = _tiff_tree(tmp_path / "2")
+    (root2 / "usr/lib/broken.so").write_bytes(b"\x7fELF" + b"\0" * 8)
+    with pytest.raises(L.Refused, match="cannot be read"):
+        F.remove_unneeded(root2, TOOLS)

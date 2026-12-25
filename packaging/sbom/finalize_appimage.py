@@ -7,7 +7,8 @@ and write its operating-system inventory from the finished file. Standard librar
 packaging/build-launcher.sh runs it on Linux right after `cargo tauri build`, before build-manifest.json records the bundle hashes, so every later
 step (the SBOM, the manifest, the qualification) sees the finished AppImage. Steps:
 
-  1. unpack the squashfs behind the AppImage runtime;
+  1. unpack the squashfs behind the AppImage runtime, and remove what linux-bundle-tools.json 'remove' names (the gdk-pixbuf TIFF loader, and the
+     libraries only it needed: libtiff, libjbig (GPL-2.0-or-later), libLerc, libdeflate), each library only once no remaining ELF file needs it;
   2. add the licence texts: /usr/share/common-licenses of this machine (the full texts the packages' copyright files refer to) and the texts of the
      AppImage tool parts (packaging/source-offer/linux-bundle-tools.json, checked by sha256) under usr/share/doc/appimage-tools/;
   3. attribute every file to its package with the package database of this machine (linux_bundle_inventory.py), and copy each package's own
@@ -43,6 +44,69 @@ def _copy_text(src: Path, dest: Path) -> bool:
     shutil.copyfile(src, dest)
     os.chmod(dest, 0o644)
     return True
+
+
+def _drop_loader_from_cache(cache: Path, loader: str) -> bool:
+    """Remove the block of `loader` from a gdk-pixbuf loaders.cache (blocks are separated by blank lines; the first line names the module)."""
+    text = cache.read_text(encoding="utf-8")
+    blocks = text.split("\n\n")
+
+    def module(block: str) -> str:
+        first = next((ln for ln in block.strip().splitlines() if ln.strip() and not ln.lstrip().startswith("#")), "")
+        return first.strip().strip('"').rsplit("/", 1)[-1]
+    kept = [b for b in blocks if module(b) != loader]
+    if len(kept) == len(blocks):
+        return False
+    cache.write_text("\n\n".join(kept), encoding="utf-8")
+    return True
+
+
+def remove_unneeded(appdir: Path, tools: dict) -> list[str]:
+    """The 'remove' entry of linux-bundle-tools.json: delete the named gdk-pixbuf loaders (and their entries in loaders.cache), then each library of
+    'then_unused' that no remaining ELF file of the AppImage needs (DT_NEEDED), until nothing more can go. A library still needed stays: the
+    inventory check then refuses it if the package is listed as not shipped. Returns the removed paths."""
+    spec = (tools["kinds"]["appimage"].get("remove") or {})
+    removed = []
+
+    def delete(name: str):
+        gone = set()
+        for p in sorted(appdir.rglob(name)):
+            if p.is_symlink() or p.is_file():
+                removed.append(p.relative_to(appdir).as_posix())
+                gone.add(os.path.normpath(p))
+                p.unlink()
+        for p in sorted(appdir.rglob("*")):                             # only links that pointed at what was just removed
+            if p.is_symlink():
+                target = os.readlink(p)
+                dest = os.path.normpath(os.path.join(p.parent, target)) if not os.path.isabs(target) else os.path.normpath(appdir / target.lstrip("/"))
+                if dest in gone:
+                    removed.append(p.relative_to(appdir).as_posix())
+                    p.unlink()
+
+    for loader in spec.get("loaders", []):
+        delete(loader)
+        for cache in sorted(appdir.rglob("loaders.cache")):
+            if _drop_loader_from_cache(cache, loader):
+                removed.append(f"{cache.relative_to(appdir).as_posix()} (entry {loader})")
+    pending = list(spec.get("then_unused", []))
+    while True:
+        needed = set()
+        for p in appdir.rglob("*"):
+            if p.is_file() and not p.is_symlink():
+                with open(p, "rb") as f:
+                    if f.read(4) != b"\x7fELF":
+                        continue
+                info = inv_mod.elf_info(p.read_bytes())
+                if not info:                                        # fail closed: what it needs is unknown, so nothing is removed
+                    raise inv_mod.Refused(f"{p.relative_to(appdir).as_posix()}: an ELF file whose dependencies cannot be read")
+                needed |= set(info["needed"])
+        gone = [s for s in pending if s not in needed]
+        if not gone:
+            break
+        for s in gone:
+            delete(s)
+            pending.remove(s)
+    return removed
 
 
 def add_tool_texts(appdir: Path, tools: dict) -> int:
@@ -141,6 +205,8 @@ def finalize(appimage: Path, arch: str, deb: Path, inventory: Path, dpkg_root: P
     try:
         appdir = work / "root"
         inv_mod.unsquash(appimage, rt["offset"], appdir)
+        gone = remove_unneeded(appdir, tools)
+        print(f"finalize: removed {len(gone)} paths: {', '.join(gone) or 'none'}")
         n_tools = add_tool_texts(appdir, tools)
         n_common = add_common_licenses(appdir, dpkg_root)
         left = add_package_notices(appdir, idx, arch, first_party, tools, dpkg_root)
