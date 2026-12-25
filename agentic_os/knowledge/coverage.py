@@ -243,6 +243,14 @@ class Judgement:
     parts: List[Part] = field(default_factory=list)
     withheld: Dict[str, List[Tuple[Part, str]]] = field(default_factory=dict)
     allowed: Dict[str, List[Tuple[Part, str]]] = field(default_factory=dict)
+    #: per fact ref, the contract it belongs to in the app's words (:func:`contract_words`): two figures of one name from two contracts
+    #: ("MONTHLY FEE" of each) are told apart wherever this answer names them; "" when the documents do not say it in words a screen shows
+    contracts: Dict[str, str] = field(default_factory=dict)
+
+    def named(self, fact_ref: str, label: str) -> str:
+        """``label`` with the figure's contract: "MONTHLY FEE (Master Services Agreement, Dunmore Retail plc and Ivel Freight Ltd)"."""
+        c = self.contracts.get(fact_ref, "")
+        return f"{label} ({c})" if c and _shown(c) else label
 
     def reason(self, fact_ref: str) -> str:
         """Why a withheld figure is not shown, in the app's words ("" when it is not withheld here)."""
@@ -257,10 +265,10 @@ class Judgement:
     def public(self, labels: Mapping[str, str]) -> Dict[str, Any]:
         return {"rule": RULE, "complete": not self.parts,
                 "not_read": [p.public() for p in self.parts],
-                "withheld": [{"fact_ref": ref, "slot": labels.get(ref, ""), "words": self.reason(ref),
+                "withheld": [{"fact_ref": ref, "slot": self.named(ref, labels.get(ref, "")) if labels.get(ref) else "", "words": self.reason(ref),
                               "because": [{"kind": p.kind, "folder": p.folder, "part": p.path, "related": w} for p, w in hits]}
                              for ref, hits in self.withheld.items()],
-                "shown_despite": [{"fact_ref": ref, "slot": labels.get(ref, ""),
+                "shown_despite": [{"fact_ref": ref, "slot": self.named(ref, labels.get(ref, "")) if labels.get(ref) else "",
                                    "unrelated": [{"kind": p.kind, "folder": p.folder, "part": p.path, "unrelated": w} for p, w in hits]}
                                   for ref, hits in self.allowed.items()]}
 
@@ -323,6 +331,75 @@ class _Readings:
             if p == path:
                 return parties
         return ()
+
+
+def _shown(text: str) -> bool:
+    """Words a screen shows as they are (runtime-contracts' strict free-text rule, the UI's ``freeTextProblem``): no figure in them."""
+    from .decision_adapter import free_text_problem
+    return isinstance(text, str) and bool(text.strip()) and not free_text_problem(text) and len(text) <= 160
+
+
+def contract_words(fact: Any, readings: "_Readings") -> str:
+    """(``fact``: one figure, or every figure of one contract.)"""
+    return _contract_words(list(fact) if isinstance(fact, (list, tuple)) else [fact], readings)
+
+
+def _contract_words(facts: Sequence[Any], readings: "_Readings") -> str:
+    """The contract a figure belongs to, in the app's words, from ONE document it rests on as Context Runtime read them (its agreement or
+    restatement: the latest restatement, else the earliest agreement; otherwise a controlling document): the title and the
+    parties ("Master Services Agreement, Dunmore Retail plc and Ivel Freight Ltd", parties in alphabetical order); the title alone, or "the
+    contract of" its parties, when only one of them can be shown; "" when neither can (a title or a party name with a number in it is never
+    shown, so no figure travels as a name). Only to tell figures of one name apart; never a reason to show or withhold one."""
+    from .facts import evidence_span
+    docs: List[Tuple[str, str, Tuple[str, ...], bool]] = []
+    for e in [e for fact in facts for e in (getattr(fact, "evidence", ()) or ())]:
+        sp = evidence_span(e)
+        reg, path = str(e.scope.subject), (sp[0] if sp else "")
+        controlling = str(getattr(getattr(e, "role", None), "value", getattr(e, "role", "")) or "") == "controlling"
+        signed = str(getattr(e, "signed", "") or "")
+        for p, kind, title, parties in readings.by_reg.get(reg) or ():
+            if p == path:
+                docs.append((str(kind or ""), title if isinstance(title, str) else "", tuple(q for q in parties if isinstance(q, str)),
+                             controlling, signed, f"{reg}/{p}"))
+    # one fixed choice, whatever order the figures come in: the latest restatement, else the earliest agreement, else a controlling
+    # document, else any (ties by where it is)
+    rest = sorted((d for d in docs if d[0] == "restatement"), key=lambda d: (d[4], d[5]), reverse=True)
+    base = sorted((d for d in docs if d[0] == "base"), key=lambda d: (d[4] or "~", d[5]))
+    ctrl = sorted((d for d in docs if d[3]), key=lambda d: d[5])
+    doc = (rest or base or ctrl or sorted(docs, key=lambda d: d[5]) or [None])[0]
+    if doc is None:
+        return ""
+    title = doc[1] if _shown(doc[1]) else ""
+    parties = sorted(dict.fromkeys(q for q in doc[2] if _shown(q)), key=str.casefold)
+    named = _join_and(parties[:4]) if parties else ""
+    for words in ((f"{title}, {named}" if title and named else ""), title, (f"the contract of {named}" if named else "")):
+        if words and _shown(words):
+            return words
+    return ""
+
+
+def _with(q: str, more: str) -> str:
+    return f"{q}, {more}" if q else more
+
+
+def _signed(fact: Any) -> str:
+    """The earliest signing date of the documents a figure rests on, as written in its evidence ("" when none says)."""
+    dates = [str(getattr(e, "signed", "") or getattr(e, "effective_from", "") or "") for e in getattr(fact, "evidence", ()) or ()]
+    return min((d for d in dates if d), default="")
+
+
+def _first_path(fact: Any) -> str:
+    from .facts import evidence_span
+    paths = []
+    for e in getattr(fact, "evidence", ()) or ():
+        sp = evidence_span(e)
+        paths.append(f"{e.scope.subject}/{sp[0] if sp else ''}")
+    return min(paths, default="")
+
+
+def _join_and(items: Sequence[str]) -> str:
+    items = list(items)
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
 
 
 def _title_key(title: str) -> str:
@@ -459,7 +536,74 @@ def judge(facts: Sequence[Any], parts: Sequence[Part], indexer: Any, scope: Scop
             j.withheld[ref] = rel
         elif unrel:
             j.allowed[ref] = unrel
+    try:
+        _name_contracts(j, facts or (), readings, scope)
+    except Exception:                                          # noqa: BLE001 - only a name: never a reason to withhold a figure
+        j.contracts = {}
     return j
+
+
+def _family(fact: Any) -> str:
+    fam = getattr(fact.slot, "family", None)
+    return str(fam) if isinstance(fam, str) and fam else str(fact.slot.ref).rsplit("#slot:", 1)[0]
+
+
+#: letters that name contracts apart: never K or M (the strict free-text rule reads them as numbers), nor I or O (read as one and nought)
+_LETTERS = "ABCDEFGHJLNPQRSTUVWXYZ"
+
+
+def _name_contracts(j: "Judgement", facts: Sequence[Any], readings: "_Readings", scope: Scope) -> None:
+    """Each figure's contract in words (:func:`contract_words`), worked out once per contract (the figure's family), so every figure of
+    one contract reads the same. Contracts whose words read the same (two statements of work between the same parties, whose titles carry
+    a number) are also named by the registered folder their documents are in when that tells them apart, otherwise by a letter each, in
+    the order their documents were signed: one letter per contract, the same for every figure of it."""
+    fams: Dict[str, List[Any]] = {}
+    for f in facts:
+        fams.setdefault(_family(f), []).append(f)
+    words = {fam: contract_words(fs, readings) for fam, fs in fams.items()}
+    names = {sid: name for _s, _p, sid, name in scope.readable}
+    same: Dict[str, List[str]] = {}
+    for fam, w in words.items():
+        same.setdefault(w, []).append(fam)
+    letters = iter(_LETTERS)                                   # one letter per contract across the whole answer: no letter names two
+    for w, group in same.items():
+        if len(group) < 2:
+            continue
+        where: Dict[str, str] = {}
+        for fam in group:
+            folders = {_own_name(names.get(readings.sid_of_reg.get(str(e.scope.subject), ""), ""))
+                       for f in fams[fam] for e in getattr(f, "evidence", ()) or ()}
+            where[fam] = next(iter(folders)) if len(folders) == 1 else ""
+        if len(set(where.values())) == len(group) and all(where.values()) and all(_shown(_with(w, f"in {where[g]}")) for g in group):
+            for fam in group:                                  # (the folder only with the words: a folder alone could name another group)
+                words[fam] = _with(w, f"in {where[fam]}")
+            continue
+
+        def first_signed(g: str) -> Tuple[int, str]:          # a contract no document of which says when it was signed comes last
+            dates = [d for d in (_signed(f) for f in fams[g]) if d]
+            return (0, min(dates)) if dates else (1, "")
+        order = sorted(group, key=lambda g: (first_signed(g), min((_first_path(f) for f in fams[g]), default=""), g))
+        mine = [next(letters, "") for _ in order]
+        if not all(mine):
+            continue                                           # more than the letters: the screen numbers them
+        _suffix(words, w, {fam: f"contract {letter}" for letter, fam in zip(mine, order)})
+    for fam, fs in fams.items():
+        for f in fs:
+            j.contracts[f.slot.ref] = words[fam] if _shown(words[fam]) else ""
+
+
+def _suffix(words: Dict[str, str], w: str, more: Dict[str, str]) -> None:
+    """Each contract's words with what tells it apart; only that, for every one of them, when the words with it would be too long to
+    show (never the words alone, which name them all the same)."""
+    whole = {fam: _with(w, m) for fam, m in more.items()}
+    use = whole if all(_shown(x) for x in whole.values()) else more
+    for fam, x in use.items():
+        words[fam] = x
+
+
+def _own_name(name: str) -> str:
+    """A registered folder's name without the app's own " (this session only)" note."""
+    return re.sub(r"\s*\(this session only\)$", "", name or "").strip()
 
 
 def searched(indexer: Any, readable: Sequence[Tuple[Any, str, str, str]], held: Iterable[str]) -> List[str]:
@@ -517,7 +661,7 @@ def sentences(j: Judgement, labels: Mapping[str, str], searched_names: Sequence[
         out.append("The app could not check what it read against what it could not read, so every figure is withheld. Ask again; if it "
                    "happens again, the app's log says why.")
     for ref, hits in j.allowed.items():
-        out.append(f"{labels.get(ref, 'A figure')} is shown although {_join([p.phrase() for p, _w in hits])}: "
+        out.append(f"{j.named(ref, labels.get(ref) or 'A figure')} is shown although {_join([p.phrase() for p, _w in hits])}: "
                    + "; ".join(f"{p.label()}: {w}" for p, w in hits) + ".")
     out += list(dict.fromkeys(p.message for p in j.parts if p.kind == "file" and p.message))
     return out

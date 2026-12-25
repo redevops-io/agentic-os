@@ -371,6 +371,9 @@ class Resolution:
     #: what could not be read for this answer and which facts it may bear on (agentic_os/knowledge/coverage.py, owner decision D6): a fact
     #: it withholds is shown nowhere in the reply (no value, no decision, no envelope entry); None: every registered folder was read in full
     judgement: Any = None
+    #: the approved verifier the verdicts were given under (:func:`from_response`); the same one re-checks a response cut down to the
+    #: figures an answer keeps (:func:`present_again`)
+    verifier_version: Optional[str] = None
 
 
 def today() -> str:
@@ -546,7 +549,19 @@ def from_response(response: Any, verifier_version: Optional[str] = None, *, text
         ctx = _WireContext.of(response)
         if ctx is None:                                        # no readable context at all: nothing of it can be shown
             presented = decision_adapter.Presented("malformed", {}, response if isinstance(response, dict) else None)
-    return Resolution(ctx, dict(texts or {}), dict(passage_ids or {}), response, presented, True, confirmation_verifier)
+    return Resolution(ctx, dict(texts or {}), dict(passage_ids or {}), response, presented, True, confirmation_verifier,
+                      verifier_version=verifier_version)
+
+
+def present_again(resolution: "Resolution", response: Dict[str, Any]) -> Any:
+    """The shared consumer checks (runtime-contracts ``present()`` through ``decision_adapter.present``) run again over ``response``,
+    under the same approved verifier and approvals check as :func:`from_response` gave ``resolution``'s verdicts."""
+    from . import decision_adapter
+    from . import facts_render
+    backend = facts_render.CONFIRMATIONS
+    cv = resolution.confirmation_verifier
+    check = cv if cv is not None else (backend.confirmation_verifier() if hasattr(backend, "confirmation_verifier") else None)
+    return decision_adapter.present(response, resolution.verifier_version, check)
 
 
 class _WireContext:
