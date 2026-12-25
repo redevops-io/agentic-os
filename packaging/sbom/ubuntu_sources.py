@@ -223,6 +223,8 @@ def anchor_problems(p: dict, tools: dict, get_json=_json, archive=git_archive) -
     """Are the index's files of this source package upstream's own bytes? Ubuntu files: the sha256 Launchpad publishes for that exact source version.
     AppImage runtime files: the sha256 linux-bundle-tools.json pins (release tarballs), or a `git archive` of the pinned commit made again here."""
     out = []
+    if not p.get("files"):
+        return [f"{p.get('source')} {p.get('version')}: no files to check"]
     if p.get("origin") == "ubuntu-archive":
         try:
             pub = {f["name"]: f["sha256"] for f in launchpad_files(p["source"], p["version"], get_json)}
@@ -248,6 +250,8 @@ def anchor_problems(p: dict, tools: dict, get_json=_json, archive=git_archive) -
                     continue
                 if hashlib.sha256(again).hexdigest() != f["sha256"]:
                     out.append(f"{f['name']}: not a git archive of the pinned commit {pin['commit'][:12]}")
+            else:
+                out.append(f"{f['name']}: pinned with an unknown source kind {pin.get('kind')!r}, so its bytes cannot be checked (fails closed)")
     else:
         out.append(f"{p.get('source')} {p.get('version')}: unknown origin {p.get('origin')!r}")
     return out

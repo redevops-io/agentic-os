@@ -250,6 +250,7 @@ def release_of(files: Path, names) -> dict:
 
 def test_a_snap_is_uploaded_only_once_its_inventory_and_every_source_file_are_on_the_release(snapcase, tmp_path, monkeypatch):
     monkeypatch.setattr(G, "licences_problems", lambda snap, commit: [])
+    monkeypatch.setattr(G, "completeness_problems", lambda snap, inv: [])
     files = snapcase["files"]
     snaps = tmp_path / "snaps"
     snaps.mkdir()
@@ -274,9 +275,10 @@ def test_a_snap_is_uploaded_only_once_its_inventory_and_every_source_file_are_on
     assert G.snap_sources_published({"assets": []}, snap_list, assets, COMMIT)
 
 
-def test_the_snap_upload_also_checks_each_snaps_own_notices(snapcase, tmp_path, monkeypatch):
+def test_the_snap_upload_also_checks_each_snaps_own_notices_and_its_inventory_against_its_files(snapcase, tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(G, "licences_problems", lambda snap, commit: seen.append((snap.name, commit)) or ["NOTICE PROBLEM"])
+    monkeypatch.setattr(G, "completeness_problems", lambda snap, inv: seen.append((snap.name, inv["artifact"]["arch"])) or ["COMPLETENESS PROBLEM"])
     files = snapcase["files"]
     snaps = tmp_path / "snaps"
     snaps.mkdir()
@@ -284,7 +286,8 @@ def test_the_snap_upload_also_checks_each_snaps_own_notices(snapcase, tmp_path, 
     assets = tmp_path / "assets"
     shutil.copytree(files, assets)
     probs = G.snap_sources_published(release_of(files, [p.name for p in files.iterdir()]), sorted(snaps.glob("*.snap")), assets, COMMIT)
-    assert "NOTICE PROBLEM" in probs and seen == [("railsapps_0.1.12_amd64.snap", COMMIT)]
+    assert "NOTICE PROBLEM" in probs and "COMPLETENESS PROBLEM" in probs
+    assert seen == [("railsapps_0.1.12_amd64.snap", "amd64"), ("railsapps_0.1.12_amd64.snap", COMMIT)]
 
 
 # ── release_manifest.py: --files runs the gate on every group; the snap group publishes its source files only ───────────────────────
@@ -393,3 +396,307 @@ def test_the_privacy_watch_skips_only_assets_whose_digest_is_a_verified_source(t
     assert publish.verbatim_source_digests({"assets": [{"name": "App.deb"}]}, d) == (set(), [])
     text = (ROOT / "scripts" / "release" / "publish.py").read_text()
     assert 'str(asset.get("digest") or "").removeprefix("sha256:") in upstream' in text
+
+
+# ── review fixes: the inventory against the installer's own files (M4) ──────────────────────────────────────────────────────────────
+
+needs_squashfs = pytest.mark.skipif(not (shutil.which("mksquashfs") and shutil.which("unsquashfs")), reason="squashfs-tools not installed")
+
+
+def squash(tmp_path: Path, files: dict, links: dict = None) -> Path:
+    tree = tmp_path / "tree"
+    for rel, content in files.items():
+        (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tree / rel).write_bytes(content)
+    for rel, target in (links or {}).items():
+        (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tree / rel).symlink_to(target)
+    sq = tmp_path / "fs.sqfs"
+    subprocess.run(["mksquashfs", str(tree), str(sq), "-quiet", "-no-progress", "-noappend", "-all-root"], check=True, capture_output=True)
+    return sq
+
+
+def inventory_of(root: Path, kind: str, sha: str) -> dict:
+    files = []
+    for e in INV.walk(root):
+        rec = dict(e)
+        if e["path"].startswith("usr/lib/x86_64-linux-gnu/libfoo"):
+            rec.update(origin="package", package="libfoo1", architecture="amd64")
+        else:
+            rec["origin"] = "link" if e["type"] == "symlink" else "first-party"
+        files.append(rec)
+    pkg_files = sorted(f["path"] for f in files if f.get("package") == "libfoo1")
+    return {"schema": INV.SCHEMA, "artifact": {"name": "x", "sha256": sha, "kind": kind, "arch": "amd64", "size": 1}, "files": files, "tools": [],
+            "unresolved": [], "packages": [{"package": "libfoo1", "version": "1.2-3", "architecture": "amd64", "source": "foo", "source_version": "1.2-3",
+                                            "files": pkg_files, "notice": {"path": "usr/share/doc/libfoo1/copyright", "sha256": "0" * 64}}]}
+
+
+BUNDLE = {"usr/bin/app": b"\x7fELF app", "usr/lib/x86_64-linux-gnu/libfoo.so.1.2": b"libfoo", "usr/share/doc/libfoo1/copyright": b"(c) foo\n"}
+
+
+@needs_squashfs
+@pytest.mark.parametrize("kind", ["snap", "appimage"])
+def test_an_inventory_must_list_exactly_the_installers_files(tmp_path, kind):
+    sq = squash(tmp_path, BUNDLE, {"usr/lib/x86_64-linux-gnu/libfoo.so.1": "libfoo.so.1.2"})
+    inst = tmp_path / ("app.snap" if kind == "snap" else "App.AppImage")
+    inst.write_bytes(sq.read_bytes() if kind == "snap" else appimage_runtime() + sq.read_bytes())
+    root = tmp_path / "walked"
+    INV.unsquash(inst, INV.runtime_facts(inst)["offset"] if kind == "appimage" else 0, root)
+    inv = inventory_of(root, kind, INV.sha256_file(inst))
+    assert G.completeness_problems(inst, inv) == []
+
+    left_out = copy.deepcopy(inv)
+    left_out["files"] = [f for f in left_out["files"] if f["path"] != "usr/bin/app"]
+    assert any("1 files are in the installer but not" in p and "usr/bin/app" in p for p in G.completeness_problems(inst, left_out))
+
+    other_bytes = copy.deepcopy(inv)
+    next(f for f in other_bytes["files"] if f["path"] == "usr/bin/app")["sha256"] = "0" * 64
+    probs = G.completeness_problems(inst, other_bytes)
+    assert any("not (or not with these bytes)" in p for p in probs) and any("not in the installer" in p for p in probs)
+
+    invented = copy.deepcopy(inv)
+    invented["files"].append({"path": "usr/bin/ghost", "type": "file", "sha256": "1" * 64, "size": 1, "origin": "first-party"})
+    assert any("1 inventory entries are not in the installer: usr/bin/ghost" in p for p in G.completeness_problems(inst, invented))
+
+    relinked = copy.deepcopy(inv)
+    next(f for f in relinked["files"] if f["type"] == "symlink")["target"] = "elsewhere"
+    assert G.completeness_problems(inst, relinked)
+
+    no_package = copy.deepcopy(inv)
+    no_package["packages"] = []
+    assert any("not among the inventory's packages" in p for p in G.completeness_problems(inst, no_package))
+
+
+def test_an_inventory_that_disagrees_with_itself_is_refused():
+    inv = {"files": [{"path": "a", "type": "file", "origin": "package", "package": "p", "architecture": "amd64"},
+                     {"path": "b", "type": "file", "origin": "unresolved"}],
+           "packages": [{"package": "p", "architecture": "amd64", "files": ["a", "c"]}], "unresolved": []}
+    probs = G.consistency_problems(inv)
+    assert any("p (amd64): its file list is not the files attributed to it" in p for p in probs)
+    assert any("the unresolved list is not" in p for p in probs)
+    inv["files"].append(dict(inv["files"][0]))
+    assert any("lists 1 paths twice" in p for p in G.consistency_problems(inv))
+
+
+def test_an_installer_that_cannot_be_walked_fails_closed(tmp_path):
+    junk = tmp_path / "x.snap"
+    junk.write_bytes(b"not squashfs")
+    assert any("could not be opened" in p and "fails closed" in p for p in G.completeness_problems(junk, {"artifact": {"kind": "snap"}, "files": []}))
+    assert any("not appimage or snap" in p for p in G.completeness_problems(junk, {"artifact": {"kind": "deb"}, "files": []}))
+
+
+def test_staged_appimages_are_checked_against_their_inventories_and_snaps_at_the_store_upload(snapcase, monkeypatch):
+    seen = []
+    monkeypatch.setattr(G, "completeness_problems", lambda inst, inv: seen.append((inst.name, inv["artifact"]["arch"])) or [])
+    assert G.bundle_problems("snap", snapcase["group"], snapcase["files"]) == [] and seen == []
+    probs = G.bundle_problems("linux-appimage", snapcase["group"], snapcase["files"])
+    assert sorted(p for p in probs if "not staged, so its inventory cannot be checked" in p) == [
+        "linux-appimage/railsapps_0.1.12_amd64.snap: not staged, so its inventory cannot be checked against it",
+        "linux-appimage/railsapps_0.1.12_arm64.snap: not staged, so its inventory cannot be checked against it"]
+    for arch in ("amd64", "arm64"):
+        (snapcase["files"] / f"railsapps_0.1.12_{arch}.snap").write_bytes(b"x")
+    G.bundle_problems("linux-appimage", snapcase["group"], snapcase["files"])
+    assert sorted(seen) == [("railsapps_0.1.12_amd64.snap", "amd64"), ("railsapps_0.1.12_arm64.snap", "arm64")]
+
+
+# ── review fixes: an installer is published only as an installer (M2) ───────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("name", ["App.dmg", "App.MSI", "setup.exe", "a.deb", "A.AppImage", "a.snap", "a.rpm", "a.pkg", "a.msix"])
+def test_a_file_named_like_an_installer_must_have_role_installer(name):
+    g = {"artifacts": [{"file": name, "role": "evidence"}, {"file": "ok-" + name, "role": "installer"}, {"file": name + ".sha256", "role": "checksums"}]}
+    assert G.installer_suffix_problems("windows", g) == [f"windows/{name}: named like an installer but its role is 'evidence': an installer is published only with role installer"]
+
+
+# ── review fixes: one Ubuntu source file needed by both the AppImage and the snap group (B3) ────────────────────────────────────────
+
+def two_groups(snapcase, other_sha=None):
+    snap = snapcase["group"]
+    app = copy.deepcopy(snap)
+    app["channel"] = "github-release"
+    shared = next(a for a in app["artifacts"] if a["role"] == "source")
+    if other_sha:
+        shared["sha256"] = other_sha
+    app["artifacts"] = [a for a in app["artifacts"] if a["role"] == "source" and a is shared or a["role"] != "source"]
+    for a in app["artifacts"]:
+        if a["role"] == "source-inventory":
+            a["file"] = a["file"].replace("snap-", "linux-appimage-")
+        if a["role"] == "source-index":
+            a["file"] = "linux-appimage-sources-index.json"
+        if a["role"] == "installer":
+            a["file"] = a["file"].replace(".snap", ".AppImage")
+    return {"schema": RM.SCHEMA, "release_tag": "r0prime-v0.1.13", "groups": {"snap": snap, "linux-appimage": app}}, shared["file"]
+
+
+def test_a_source_file_may_be_in_both_groups_only_with_the_same_bytes(snapcase):
+    doc, shared = two_groups(snapcase)
+    assert RM.name_problems(doc["groups"]) == []
+    doc, shared = two_groups(snapcase, other_sha="e" * 64)
+    assert RM.name_problems(doc["groups"]) == [f"two files would have the same name on the release: ['{shared}']"]
+    doc, shared = two_groups(snapcase)
+    inv = next(a for a in doc["groups"]["linux-appimage"]["artifacts"] if a["role"] == "source-inventory")
+    inv["file"] = "snap-inventory-amd64.json"                         # same name, not a source file: refused even with the same bytes
+    assert any("snap-inventory-amd64.json" in p for p in RM.name_problems(doc["groups"]))
+
+
+def test_one_publication_of_both_groups_stages_a_shared_source_file_once(snapcase, tmp_path):
+    doc, shared = two_groups(snapcase)
+    dl = tmp_path / "dl"
+    shutil.copytree(snapcase["files"], dl / "snap-sources")
+    staged = RM.stage({"release_tag": doc["release_tag"], "groups": {"snap": doc["groups"]["snap"]}}, ["snap"], dl, tmp_path / "p1")
+    assert staged.count(shared) == 1
+    app = doc["groups"]["linux-appimage"]
+    for a in app["artifacts"]:
+        a["build_artifact"] = "snap-sources"
+        if a["role"] != "source":
+            a["build_artifact"] = "appimage"
+    (dl / "appimage").mkdir()
+    for a in app["artifacts"]:
+        if a["role"] != "source":
+            (dl / "appimage" / a["file"]).write_bytes(b"")
+            a["sha256"], a["size"] = sha(b""), 0
+    staged = RM.stage(doc, ["snap", "linux-appimage"], dl, tmp_path / "p2")
+    assert staged.count(shared) == 1 and (tmp_path / "p2" / shared).is_file()
+    doc2, _ = two_groups(snapcase, other_sha=INV.sha256_file(snapcase["files"] / shared))
+    assert RM.name_problems(doc2["groups"]) == []
+
+
+def test_a_second_publication_does_not_reupload_a_source_file_already_on_the_release(snapcase, tmp_path):
+    doc, shared = two_groups(snapcase)
+    mpath = tmp_path / "m.json"
+    mpath.write_text(json.dumps(doc))
+    publish = tmp_path / "publish"
+    shutil.copytree(snapcase["files"], publish)
+    digest = "sha256:" + INV.sha256_file(publish / shared)
+    before = {"prerelease": True, "draft": False, "assets": [{"name": shared, "digest": digest}, {"name": "App_amd64.AppImage", "digest": "sha256:" + "a" * 64}]}
+    assert RM.already_published(before, doc, ["snap"], publish) == [shared]
+    assert RM.existing_problems(before, [p.name for p in publish.iterdir()], [shared]) == []
+    bpath = tmp_path / "before.json"
+    bpath.write_text(json.dumps(before))
+    base = ["existing", "--before", str(bpath), "--publish", str(publish)]
+    assert RM.main(base) == 1, "without the manifest the name is a replacement"
+    assert RM.main(base + ["--manifest", str(mpath), "--groups", "snap"]) == 1, "the file must be set aside, or the upload would fail on it"
+    assert RM.main(base + ["--manifest", str(mpath), "--groups", "snap", "--set-aside", str(tmp_path / "aside")]) == 0
+    assert not (publish / shared).exists() and (tmp_path / "aside" / shared).is_file()
+
+    shutil.move(str(tmp_path / "aside" / shared), str(publish / shared))
+    before["assets"][0]["digest"] = "sha256:" + "f" * 64                       # other bytes under that name: a replacement, refused
+    bpath.write_text(json.dumps(before))
+    assert RM.already_published(before, doc, ["snap"], publish) == []
+    assert RM.main(base + ["--manifest", str(mpath), "--groups", "snap", "--set-aside", str(tmp_path / "aside2")]) == 1
+    assert (publish / shared).is_file()
+    inv_name = "snap-inventory-amd64.json"                                     # same bytes, but not a source file: still a replacement
+    before["assets"] = [{"name": inv_name, "digest": "sha256:" + INV.sha256_file(publish / inv_name)}]
+    assert RM.already_published(before, doc, ["snap"], publish) == []
+
+
+def test_release_publish_sets_aside_already_published_sources_before_the_scan():
+    runs = [str(s.get("run", "")) for s in steps_of("release-publish.yml", "publish")]
+    before = next(i for i, r in enumerate(runs) if "release_manifest.py existing" in r)
+    scan = next(i for i, r in enumerate(runs) if "privacy_scan.py scan" in r)
+    files = next(i for i, r in enumerate(runs) if "--files publish" in r and "validate" in r)
+    assert files < before < scan
+    assert '--set-aside "$RUNNER_TEMP/already-published"' in runs[before] and '--groups "$GROUPS"' in runs[before]
+
+
+# ── review fixes: snap-railsapps (B1 build_only, B2 exactly the two snaps) ─────────────────────────────────────────────────────────
+
+def snap_wf():
+    doc = yaml.safe_load((ROOT / ".github" / "workflows" / "snap-railsapps.yml").read_text())
+    return doc, doc[True if True in doc else "on"]["workflow_dispatch"]["inputs"]
+
+
+def test_a_build_only_run_has_no_publish_job_and_still_mirrors_the_sources():
+    doc, inputs = snap_wf()
+    assert inputs["build_only"]["type"] == "boolean" and inputs["build_only"]["default"] is False
+    jobs = doc["jobs"]
+    assert "!inputs.build_only" in jobs["publish"]["if"]
+    assert "build_only" not in str(jobs["build"].get("if")) and "build_only" not in str(jobs["snap-sources"].get("if"))
+    assert jobs["snap-sources"]["needs"] == "build"
+    check = jobs["build"]["steps"][0]["run"]
+    assert 'WANT="BUILD $TAG ONLY"' in check and 'WANT="PUBLISH $TAG TO EDGE DESPITE SNAP-D1"' in check
+    text = (ROOT / ".github" / "workflows" / "snap-railsapps.yml").read_text()
+    order = [text.index(s) for s in ("snap-railsapps with build_only=true", "qualify the snap group", "release-publish with groups=snap", "from_run=<the run of step 1>")]
+    assert order == sorted(order)
+
+
+def test_the_publish_job_condition_for_each_kind_of_run():
+    doc, _ = snap_wf()
+    cond = doc["jobs"]["publish"]["if"].strip()
+    assert cond.startswith("${{") and cond.endswith("}}")
+    expr = cond[3:-2].replace("!cancelled()", "(not cancelled)").replace("!inputs.build_only", "(not build_only)")
+    expr = expr.replace("&&", " and ").replace("||", " or ").replace("needs.build.result", "result").replace("inputs.from_run", "from_run").replace("'", '"')
+
+    def runs(build_only, from_run, result, cancelled=False):
+        return eval(expr, {}, {"cancelled": cancelled, "build_only": build_only, "from_run": from_run, "result": result})   # noqa: S307 - our own workflow text
+    assert runs(False, "", "success") is True
+    assert runs(False, "123", "skipped") is True
+    assert runs(True, "", "success") is False
+    assert runs(True, "123", "skipped") is False
+    assert runs(False, "", "failure") is False
+    assert runs(False, "", "skipped") is False
+    assert runs(False, "", "success", cancelled=True) is False
+
+
+def test_the_publish_job_downloads_exactly_the_two_snaps():
+    doc, _ = snap_wf()
+    dls = [s for s in doc["jobs"]["publish"]["steps"] if str(s.get("uses", "")).startswith("actions/download-artifact@")]
+    assert [s["with"].get("name") for s in dls] == ["snap-amd64", "snap-arm64"]
+    assert all("pattern" not in s["with"] and s["with"]["path"] == "snaps" and "merge-multiple" not in s["with"] for s in dls)
+    runs = [str(s.get("run", "")) for s in doc["jobs"]["publish"]["steps"]]
+    assert next(r for r in runs if "privacy_scan.py scan" in r).count("snaps") >= 1
+
+
+# ── review fixes: M1, M3, m1, m2 ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_the_hand_staged_dmg_goes_through_the_source_gate_before_staging():
+    text = (ROOT / "packaging" / "signing" / "SIGNING-PROCEDURE-R0PRIME.md").read_text()
+    section = text[text.index("### Publishing what was signed"):]
+    check = section.index('release_manifest.py source-check --manifest "packaging/release/manifests/$TAG.json" --groups macos-dmg --files "$BASE/to-publish"')
+    assert check < section.index("privacy_scan.py stage")
+
+
+def test_source_check_refuses_an_installer_with_another_role(tmp_path):
+    files = tmp_path / "f"
+    files.mkdir()
+    deb = make_deb(files / "App_amd64.deb", licenses())
+    m = tmp_path / "m.json"
+    g = {"status": "qualified", "source": {"commit": COMMIT}, "artifacts": [{"file": deb.name, "role": "installer", "sha256": INV.sha256_file(deb)}]}
+    m.write_text(json.dumps({"schema": RM.SCHEMA, "release_tag": "r0prime-v0.1.13", "groups": {"linux-deb": g}}))
+    assert RM.main(["source-check", "--manifest", str(m), "--groups", "linux-deb", "--files", str(files)]) == 0
+    g["artifacts"][0]["role"] = "evidence"
+    m.write_text(json.dumps({"schema": RM.SCHEMA, "release_tag": "r0prime-v0.1.13", "groups": {"linux-deb": g}}))
+    assert RM.main(["source-check", "--manifest", str(m), "--groups", "linux-deb", "--files", str(files)]) == 1
+
+
+def test_the_snap_groups_missing_freeze_pin_is_named_in_the_step_titles():
+    names = [s.get("name", "") for s in steps_of("release-publish.yml", "publish")]
+    assert any("every group but snap, which has no freeze pin" in n for n in names)
+    assert any("snap, not frozen - the manifest's snap commit" in n for n in names)
+    assert not any(n.endswith("at the group's reviewed, frozen commit") for n in names)
+
+
+def test_an_unknown_runtime_pin_kind_or_an_empty_package_fails_closed(monkeypatch):
+    tools = copy.deepcopy(INV.load_tools())
+    entry = next(iter(tools["kinds"]["appimage"]["runtime"]["type2_runtime_commits"].values()))
+    entry["sources"][0]["kind"] = "torrent"
+    name = entry["sources"][0]["name"]
+    pkg = {"source": "type2-runtime", "version": "x", "origin": "appimage-runtime", "files": [{"name": name, "sha256": "0" * 64}]}
+    assert any("unknown source kind 'torrent'" in p and "fails closed" in p for p in SRC.anchor_problems(pkg, tools))
+    assert SRC.anchor_problems(dict(pkg, files=[]), tools) == ["type2-runtime x: no files to check"]
+
+
+def test_the_privacy_watch_survives_an_index_it_cannot_check(tmp_path, monkeypatch):
+    publish = _load("publish_for_gate_m2", ROOT / "scripts" / "release" / "publish.py")
+    monkeypatch.setitem(sys.modules, "source_gate", G)
+    rel = {"assets": [{"name": "snap-sources-index.json", "browser_download_url": (tmp_path / "missing.json").as_uri()}]}
+    good, probs = publish.verbatim_source_digests(rel, tmp_path)
+    assert good == set() and len(probs) == 1 and "could not be checked" in probs[0]
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{")
+    good, probs = publish.verbatim_source_digests({"assets": [{"name": "x-sources-index.json", "browser_download_url": bad_json.as_uri()}]}, tmp_path)
+    assert good == set() and "JSONDecodeError" in probs[0]
+    monkeypatch.setattr(G.SRC, "verified_sha256s", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("launchpad down")))
+    ok = tmp_path / "ok.json"
+    ok.write_text("{}")
+    good, probs = publish.verbatim_source_digests({"assets": [{"name": "x-sources-index.json", "browser_download_url": ok.as_uri()}]}, tmp_path)
+    assert good == set() and "RuntimeError: launchpad down" in probs[0]

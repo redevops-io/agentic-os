@@ -257,23 +257,28 @@ def verbatim_source_digests(rel: dict, d: Path) -> tuple[set, list]:
     indexes = [x for x in rel.get("assets") or [] if str(x.get("name", "")).endswith("-sources-index.json")]
     if not indexes:
         return set(), []
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("source_gate", HERE / "source_gate.py")
-    gate = sys.modules.get("source_gate") or importlib.util.module_from_spec(spec)
-    if "source_gate" not in sys.modules:
-        sys.modules["source_gate"] = gate
-        spec.loader.exec_module(gate)
+    try:
+        import importlib.util
+        gate = sys.modules.get("source_gate")
+        if gate is None:
+            spec = importlib.util.spec_from_file_location("source_gate", HERE / "source_gate.py")
+            gate = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(gate)
+            sys.modules["source_gate"] = gate
+    except Exception as e:                                        # noqa: BLE001 - the watch goes on; nothing is skipped, everything is scanned
+        return set(), [f"the source gate could not be loaded ({type(e).__name__}): every asset is scanned"]
     ok, probs = set(), []
     for x in indexes:
-        p = d / ("index-" + x["name"])
-        with urllib.request.urlopen(urllib.request.Request(x["browser_download_url"], headers={"User-Agent": "release-check"}), timeout=300) as r, p.open("wb") as f:
-            shutil.copyfileobj(r, f)
+        p = d / ("index-" + str(x.get("name")).replace("/", "_"))
+        # any failure (download, JSON, Launchpad, a git archive) withholds only this index's files from the skip: they are scanned like any asset
         try:
+            with urllib.request.urlopen(urllib.request.Request(x["browser_download_url"], headers={"User-Agent": "release-check"}), timeout=300) as r, p.open("wb") as f:
+                shutil.copyfileobj(r, f)
             good, bad = gate.SRC.verified_sha256s(json.loads(p.read_text(encoding="utf-8")))
-        except ValueError:
-            good, bad = set(), ["not JSON"]
+        except Exception as e:                                    # noqa: BLE001
+            good, bad = set(), [f"could not be checked ({type(e).__name__}: {str(e)[:200]})"]
         finally:
-            p.unlink()
+            p.unlink(missing_ok=True)
         ok |= good
         probs += [f"{x['name']}: {b}" for b in bad]
     return ok, probs

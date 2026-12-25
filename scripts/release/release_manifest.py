@@ -10,6 +10,7 @@
     release_manifest.py notes    --manifest M --groups G,.. [--published-assets FILE]
     release_manifest.py check-run --group G --workflow W --run-id N --run-json FILE --pin COMMIT [--signing-run-id N] --repo DIR
     release_manifest.py existing --before RELEASE.json --publish DIR          before the upload: still a prerelease, nothing replaced
+        [--manifest M --groups G --set-aside DIR]                             (source files already on it, same sha256: set aside, not uploaded)
     release_manifest.py published-check --scanned F --before F --published F --notes F   after it: what is public is what was scanned
     release_manifest.py harness-digest --repo DIR --commit C SCRIPT...         the sha256 a hand-run harness names
 
@@ -25,7 +26,7 @@ only with complete provenance, and the release notes say so. For each group the 
   build        [{workflow, run_id, artifacts: [CI artifact names]}] or [{local_build: {builder, record, record_sha256}}] (the Store build is made on the owner's machine)
   records      github-release groups: {postsign: {path, sha256}, release_gate_report: {path, sha256}}, the owner-signed chain of THIS group
                (packaging/signing/presign_record.py verifies it at publication)
-  artifacts    [{file, asset, role (installer|sbom|evidence|checksums), variant (installers), sha256, size, build_artifact,
+  artifacts    [{file, asset, role (installer|sbom|evidence|checksums|source-inventory|source-index|source), variant (installers), sha256, size, build_artifact,
                 qualification: [{kind, path, sha256, harness}], post_publication (released only)}]
 
 `validate` refuses: a group or file without provenance; an installer without a qualification record; a record whose sha256 is not the one named; a record that does not
@@ -607,6 +608,7 @@ def group_problems(name: str, g: dict, repo, roots: list, draft: bool, freeze: d
             if g.get("status") == "released":
                 out += post_publication_problems(label, a, g.get("channel"))
     out += _gate().roles_problems(name, g)
+    out += _gate().installer_suffix_problems(name, g)
     return out
 
 
@@ -667,10 +669,7 @@ def validate(doc: dict, groups=None, repo=None, evidence=(), draft=False, freeze
         if g.get("status") == "pending":
             continue
         problems += group_problems(name, g, repo, roots, draft, freeze or {}, variants_of, git)
-    names = [asset_name(a) for n, g in gs.items() if isinstance(g, dict) for a in g.get("artifacts") or [] if isinstance(a, dict) and on_release(n, g, a)]
-    dup = sorted({n for n in names if names.count(n) > 1})
-    if dup:
-        problems.append(f"two files would have the same name on the release: {dup}")
+    problems += name_problems(gs)
     if files is not None:
         problems += file_problems(doc, wanted, Path(files))
         problems += source_problems(doc, wanted, Path(files))
@@ -679,6 +678,25 @@ def validate(doc: dict, groups=None, repo=None, evidence=(), draft=False, freeze
         if isinstance(g, dict) and g.get("status") != "pending":
             commits.setdefault(str((g.get("source") or {}).get("commit")), []).append(name)
     return {"problems": problems, "groups": wanted, "commits": commits}
+
+
+def shared_source(entries: list) -> bool:
+    """Several manifest entries under one release name are one file: Ubuntu source files the AppImage and snap groups both need, in different groups,
+    role source each, with the same sha256 and size."""
+    groups = [n for n, _ in entries]
+    return (len(set(groups)) == len(groups) and all(a.get("role") == "source" for _, a in entries)
+            and len({(a.get("sha256"), a.get("size")) for _, a in entries}) == 1)
+
+
+def name_problems(gs: dict) -> list:
+    by_name: dict = {}
+    for n, g in gs.items():
+        if isinstance(g, dict):
+            for a in g.get("artifacts") or []:
+                if isinstance(a, dict) and on_release(n, g, a):
+                    by_name.setdefault(asset_name(a), []).append((n, a))
+    dup = sorted(k for k, v in by_name.items() if len(v) > 1 and not shared_source(v))
+    return [f"two files would have the same name on the release: {dup}"] if dup else []
 
 
 def source_problems(doc: dict, groups: list, directory: Path) -> list:
@@ -792,7 +810,7 @@ def stage(doc: dict, groups: list, src: Path, into: Path, channel: str | None = 
     if into.exists() and any(into.iterdir()):
         raise Refused(f"{into.name} is not empty")
     into.mkdir(parents=True, exist_ok=True)
-    staged = []
+    staged, shared = [], {}
     evidence_seen: dict = {}
     for n in groups:
         g = doc["groups"][n]
@@ -820,7 +838,11 @@ def stage(doc: dict, groups: list, src: Path, into: Path, channel: str | None = 
                     raise Refused(f"{n}/{a['file']}: release state: {problem}")
             dest = into / asset_name(a)
             if dest.exists():
+                if a["role"] == "source" and dest.name in shared and shared[dest.name] == (a["sha256"], a["size"]):
+                    continue                                     # the same source file, needed by another group of this publication: staged once
                 raise Refused(f"{dest.name}: two files of this publication have that name")
+            if a["role"] == "source":
+                shared[dest.name] = (a["sha256"], a["size"])
             shutil.copyfile(found[0], dest)
             staged.append(dest.name)
         if channel is not None:                # each signed installer needs evidence of its own platform's distribution-mode signing run
@@ -901,14 +923,30 @@ def release_doc(raw: str):
     return json.loads(raw) if raw.strip() else None
 
 
-def existing_problems(before, publish_names) -> list:
-    """Before anything is uploaded: a release that exists is still a prerelease, and none of its assets has a name of this publication (nothing is replaced)."""
+def already_published(before, doc: dict, groups: list, publish: Path) -> list:
+    """The staged files that are already on the release byte for byte: source files (role source) another group published first, under the same name with the
+    same sha256 (the release asset's digest). They are not uploaded again and not a replacement; the source gate has counted them present."""
+    if before is None:
+        return []
+    digest = {a.get("name"): str(a.get("digest") or "") for a in before.get("assets") or []}
+    sources = {asset_name(a) for n in groups for a in (doc["groups"].get(n) or {}).get("artifacts") or [] if isinstance(a, dict) and a.get("role") == "source"}
+    out = []
+    for name in sorted(sources & set(digest)):
+        p = publish / name
+        if p.is_file() and not p.is_symlink() and digest[name] == "sha256:" + sha256_file(p):
+            out.append(name)
+    return out
+
+
+def existing_problems(before, publish_names, already=()) -> list:
+    """Before anything is uploaded: a release that exists is still a prerelease, and none of its assets has a name of this publication (nothing is replaced),
+    except the source files already on it with the same bytes (already_published), which are not uploaded again."""
     if before is None:
         return []
     out = []
     if before.get("prerelease") is not True or before.get("draft"):
         out.append("the existing release is not a published prerelease: groups are added only to the prerelease this workflow made; anything else is the owner's decision")
-    clash = sorted({a.get("name") for a in before.get("assets") or []} & set(publish_names))
+    clash = sorted(({a.get("name") for a in before.get("assets") or []} & set(publish_names)) - set(already))
     if clash:
         out.append(f"already on the release: {clash}. Nothing published is replaced by this workflow; a replacement is the owner's own decision")
     return out
@@ -972,7 +1010,21 @@ def small_command(a) -> int:
     if a.cmd == "check-run":
         found = run_problems(a.group, a.workflow, a.run_id, json.loads(Path(a.run_json).read_text(encoding="utf-8")), a.pin, a.signing_run_id, Git(a.repo))
     elif a.cmd == "existing":
-        found = existing_problems(release_doc(Path(a.before).read_text(encoding="utf-8")), [p.name for p in Path(a.publish).iterdir()])
+        before, publish = release_doc(Path(a.before).read_text(encoding="utf-8")), Path(a.publish)
+        already = []
+        if a.manifest:
+            doc = load(a.manifest)
+            already = already_published(before, doc, parse_groups(a.groups or ""), publish)
+        found = existing_problems(before, [p.name for p in publish.iterdir()], already)
+        if not found and already:
+            if not a.set_aside:
+                found = [f"{len(already)} source files are already on the release with the same bytes: name --set-aside so they are not uploaded again"]
+            else:
+                aside = Path(a.set_aside)
+                aside.mkdir(parents=True, exist_ok=True)
+                for name in already:
+                    shutil.move(str(publish / name), str(aside / name))
+                    print(f"already on the release with the same sha256, not uploaded again: {name}")
     elif a.cmd == "published-check":
         found = published_problems(Path(a.scanned).read_text(encoding="utf-8").split(), release_doc(Path(a.before).read_text(encoding="utf-8")),
                                    json.loads(Path(a.published).read_text(encoding="utf-8")), Path(a.notes).read_text(encoding="utf-8"))
@@ -1013,6 +1065,9 @@ def main(argv=None) -> int:
     e = sub.add_parser("existing", help="before the upload: the existing release (or an empty file) against the staged files")
     e.add_argument("--before", required=True)
     e.add_argument("--publish", required=True)
+    e.add_argument("--manifest", help="with --groups: source files already on the release with the same sha256 are not a replacement")
+    e.add_argument("--groups")
+    e.add_argument("--set-aside", help="where those already-published source files are moved, so they are not uploaded again")
     q = sub.add_parser("published-check", help="after the upload: what became public is what was scanned")
     for k in ("--scanned", "--before", "--published", "--notes"):
         q.add_argument(k, required=True)
@@ -1069,7 +1124,7 @@ def main(argv=None) -> int:
         elif a.cmd == "notes":
             sys.stdout.write(notes(doc, groups, published_groups(a.published_assets)))
         elif a.cmd == "source-check":
-            found = source_problems(doc, groups, Path(a.files))
+            found = [p for n in groups for p in _gate().installer_suffix_problems(n, doc["groups"][n])] + source_problems(doc, groups, Path(a.files))
             for f in found:
                 print("SOURCE GATE REFUSED: " + f, file=sys.stderr)
             if found:

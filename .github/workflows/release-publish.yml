@@ -26,6 +26,8 @@
 # The notarized macOS dmg is signed on the owner's machine, so it is not fetched from a run: it is staged by hand with the same manifest, privacy and release-state gates
 # (`privacy_scan.py stage --channel github-prerelease`; see "Publishing what was signed" in packaging/signing/SIGNING-PROCEDURE-R0PRIME.md). After every change to the
 # release page, release-state-check.yml checks every installer on it against the page. The Store build and the snap are distributed through their own channels and named in the manifest only.
+# Group snap publishes here the snaps' inventories, source index and source files, taken from a snap-railsapps build_only run, BEFORE the Store
+# upload (order: the header of snap-railsapps.yml).
 name: release-publish
 on:
   workflow_dispatch:
@@ -84,9 +86,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # snap is not a frozen platform group (none of its installers is published here): its source files are bound to the manifest's snap commit and
-      # to its snap-railsapps run below, and the Store upload of the .snap checks that they are on this release (source_gate.py snap-sources-published)
-      - name: The pins of the groups to publish are set and agree with freeze.json and their commits
+      # snap is NOT frozen (owner decision pending: it is not a platform group of required_gates.json, and it is built on release/0.6.0, not at the
+      # frozen commit): its source files are bound only to the manifest's snap commit and to its snap-railsapps run below, and the Store upload of the
+      # .snap checks that they are on this release (source_gate.py snap-sources-published)
+      - name: The freeze pins of the frozen groups to publish (every group but snap, which has no freeze pin) are set and agree with freeze.json and their commits
         run: |
           ARGS=()
           IFS=, read -ra NAMED <<< "$GROUPS"
@@ -115,7 +118,7 @@ jobs:
         run: |
           python3 -I scripts/release/release_manifest.py validate --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --tag "$TAG" --repo . --freeze packaging/signing/freeze.json
 
-      - name: Gate 3 - each group's build run is a completed, successful push or dispatch run of an allowed workflow, at the group's reviewed, frozen commit
+      - name: Gate 3 - each group's build run is a completed, successful push or dispatch run of an allowed workflow, at the group's reviewed commit (its freeze pin; snap, not frozen - the manifest's snap commit)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -187,7 +190,7 @@ jobs:
       # validate --files also runs the source gate (scripts/release/source_gate.py, owner ruling 2026-12-25): every staged installer is opened and its
       # Licenses folder must hold SOURCE-OFFER.md naming the group's commit, THIRD_PARTY_NOTICES.txt and an empty NOTICES_MISSING.json; an AppImage or
       # snap group's inventories, source index and source files must account for exactly its installers. Any failure refuses the publication.
-      - name: Every group - its owner-signed post-sign record binds the staged installers to its commit and tree, and its release-scope report was made on that record
+      - name: Every group with installers on the release (not snap) - its owner-signed post-sign record binds the staged installers to its commit and tree, and its release-scope report was made on that record; then the source gate on every group
         run: |
           python3 -I scripts/release/release_manifest.py verify-records --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --staged publish --repo . \
             --pubkey packaging/signing/release-signing-key.pub
@@ -198,6 +201,8 @@ jobs:
       - name: Gate 6 - release state - every installer about to be published is a release candidate, the one state a prerelease takes
         run: python3 -I packaging/release_state.py check --channel github-prerelease publish/*
 
+      # Source files the AppImage and snap groups both need are one asset: when another group published it first with the same sha256 (its digest), it is
+      # set aside here and not uploaded again (not a replacement); the source gate above counted it present. A different file under that name is refused.
       - name: Gate 5 (before) - what is already on the release; it is still a prerelease and nothing of it is replaced
         env:
           GH_TOKEN: ${{ github.token }}
@@ -207,7 +212,8 @@ jobs:
           else
             : > "$RUNNER_TEMP/before.json"
           fi
-          python3 -I scripts/release/release_manifest.py existing --before "$RUNNER_TEMP/before.json" --publish publish
+          python3 -I scripts/release/release_manifest.py existing --before "$RUNNER_TEMP/before.json" --publish publish \
+            --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --set-aside "$RUNNER_TEMP/already-published"
 
       # A group is added only to a page whose installers are all release candidates: an installer uploaded to it by hand (which GitHub reports
       # to no workflow) is checked here, at the latest, before anything else goes onto that page (packaging/release_state.py check-release).

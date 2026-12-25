@@ -347,6 +347,12 @@ Plus: an ERRATA file for any statement in the evidence that turned out wrong (th
 
 An evidence file that is published must not carry the operator's account name, home directory or any other personal or secret value. `EVIDENCE.txt` is redacted as it is written (`<home>`, `<user>`; `r0p_privacy_redact` in `signing-common.sh`) and the script refuses to finish if anything is left. The other records of a run (`TRANSCRIPT.txt`, `codesign/`, `notary/`, `verify/`) are NOT redacted and are not for publication.
 
+First, the source gate runs on the files to be published (owner ruling 2026-12-25, the same check `release-publish` runs in `validate --files`). `$BASE/to-publish` holds the notarized dmg under its release name (the manifest's `asset`). The gate opens the dmg (with `hdiutil`, so run it on the operator's Mac) and refuses unless its Licenses folder holds `SOURCE-OFFER.md` naming the macos-dmg group's source commit (not only `SOURCE-OFFER.md.partial`), `THIRD_PARTY_NOTICES.txt` and a `NOTICES_MISSING.json` that lists nothing. A refusal stops here, and nothing is staged:
+
+```sh
+python3 -I scripts/release/release_manifest.py source-check --manifest "packaging/release/manifests/$TAG.json" --groups macos-dmg --files "$BASE/to-publish"
+```
+
 Every file added to a release by hand, and the release notes, are staged through the privacy gate and uploaded only from the staged directory; a finding stages nothing:
 
 ```sh

@@ -33,6 +33,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 BUNDLE_GROUPS = ("linux-appimage", "snap")
+#: groups whose installers are not files of the GitHub Release (release_manifest.INSTALLERS_ELSEWHERE)
+INSTALLERS_ELSEWHERE = ("snap",)
+#: a file with one of these suffixes is an installer, whatever role the manifest gives it
+INSTALLER_SUFFIXES = (".dmg", ".msi", ".exe", ".deb", ".appimage", ".snap", ".rpm", ".pkg", ".msix")
 SOURCE_ROLES = ("source-inventory", "source-index", "source")
 LICENSES_MARKER = "THIRD_PARTY_NOTICES.txt"
 
@@ -139,7 +143,75 @@ def licences_problems(installer: Path, commit: str | None) -> list[str]:
         return out
 
 
+# ── an inventory is checked against the installer itself ────────────────────────────────────────────────────────────────────────────
+
+def _entry_key(e: dict) -> tuple:
+    return (e.get("path"), e.get("type"), e.get("sha256") if e.get("type") == "file" else e.get("target"))
+
+
+def consistency_problems(inv: dict) -> list[str]:
+    """The inventory agrees with itself: every file attributed to a package is in that package's file list and the reverse, every package a file is
+    attributed to is listed, and the unresolved list is exactly the unresolved files (an inventory edited to leave a package out does not pass)."""
+    out = []
+    files = [f for f in inv.get("files") or [] if isinstance(f, dict)]
+    paths = [f.get("path") for f in files]
+    dup = sorted({p for p in paths if paths.count(p) > 1})
+    if dup:
+        out.append(f"the inventory lists {len(dup)} paths twice: {', '.join(map(str, dup[:5]))}")
+    pkgs = {(p.get("package"), p.get("architecture")): set(p.get("files") or []) for p in inv.get("packages") or []}
+    by_pkg: dict = {}
+    for f in files:
+        if f.get("origin") == "package":
+            by_pkg.setdefault((f.get("package"), f.get("architecture")), set()).add(f.get("path"))
+    for k in sorted(set(by_pkg) | set(pkgs), key=str):
+        if k not in pkgs:
+            out.append(f"{k[0]} ({k[1]}): files are attributed to it but it is not among the inventory's packages")
+        elif by_pkg.get(k, set()) != pkgs[k]:
+            out.append(f"{k[0]} ({k[1]}): its file list is not the files attributed to it")
+    unresolved = sorted(f.get("path") for f in files if f.get("origin") == "unresolved")
+    if unresolved != sorted(inv.get("unresolved") or []):
+        out.append("the unresolved list is not the files the inventory leaves unattributed")
+    return out
+
+
+def completeness_problems(installer: Path, inv: dict) -> list[str]:
+    """Opens the AppImage or snap (unsquashfs) and walks it as the inventory's scan did (linux_bundle_inventory.walk): the inventory lists exactly its
+    files, with the same paths, types, and sha256 of regular files (link targets of links). Fails closed when it cannot be opened."""
+    label = installer.name
+    kind = (inv.get("artifact") or {}).get("kind")
+    if kind not in ("appimage", "snap"):
+        return [f"{label}: the inventory names kind {kind!r}, not appimage or snap"]
+    with tempfile.TemporaryDirectory(prefix="source-gate-walk-") as td:
+        root = Path(td) / "root"
+        try:
+            offset = INV.runtime_facts(installer)["offset"] if kind == "appimage" else 0
+            INV.unsquash(installer, offset, root)
+            walked = INV.walk(root)
+        except (INV.Refused, OSError, ValueError) as e:
+            return [f"{label}: could not be opened to check its inventory against its files ({e}); the gate fails closed"]
+    have = {_entry_key(e) for e in walked}
+    listed = {_entry_key(f) for f in inv.get("files") or [] if isinstance(f, dict)}
+    out = []
+    missing = sorted(have - listed, key=str)
+    extra = sorted(listed - have, key=str)
+    if missing:
+        out.append(f"{label}: {len(missing)} files are in the installer but not (or not with these bytes) in its inventory: "
+                   f"{', '.join(str(m[0]) for m in missing[:5])}{' ...' if len(missing) > 5 else ''}")
+    if extra:
+        out.append(f"{label}: {len(extra)} inventory entries are not in the installer: {', '.join(str(m[0]) for m in extra[:5])}{' ...' if len(extra) > 5 else ''}")
+    return out + [f"{label}: {p}" for p in consistency_problems(inv)]
+
+
 # ── the AppImage and snap groups' inventories and sources ───────────────────────────────────────────────────────────────────────────
+
+def installer_suffix_problems(name: str, g: dict) -> list[str]:
+    """A file named like an installer is published only as an installer, with an installer's records (no installer rides along as evidence or a source)."""
+    out = []
+    for a in g.get("artifacts") or []:
+        if isinstance(a, dict) and a.get("role") != "installer" and str(a.get("file", "")).lower().endswith(INSTALLER_SUFFIXES):
+            out.append(f"{name}/{a.get('file')}: named like an installer but its role is {a.get('role')!r}: an installer is published only with role installer")
+    return out
+
 
 def roles_problems(name: str, g: dict) -> list[str]:
     """Without the files: the group names the inventories, the index and the sources at all."""
@@ -186,6 +258,10 @@ def bundle_problems(name: str, g: dict, files: Path, tools: dict | None = None) 
     for sha, a in installers.items():
         if bound.count(sha) != 1:
             out.append(f"{name}/{asset_of(a)}: {bound.count(sha)} source inventories of this installer; exactly one is needed")
+        elif name not in INSTALLERS_ELSEWHERE:
+            # a snap is not staged here (it goes to the Snap Store); snap_sources_published checks it before the upload
+            p = files / asset_of(a)
+            out += completeness_problems(p, invs[bound.index(sha)]) if p.is_file() else [f"{name}/{asset_of(a)}: not staged, so its inventory cannot be checked against it"]
     idx_arts = [a for a in arts if a.get("role") == "source-index"]
     if len(idx_arts) != 1:
         return out + [f"{name}: {len(idx_arts)} source indexes; exactly one is needed"]
@@ -299,6 +375,7 @@ def snap_sources_published(release: dict, snaps: list, assets_dir: Path, commit:
             out.append(f"{snap.name}: {len(mine)} published inventories of this snap's sha256 {sha[:12]}; exactly one is needed")
             continue
         out += [f"{snap.name}: {pr}" for pr in INV.problems(mine[0], tools, sha)]
+        out += completeness_problems(snap, mine[0])
         for s in INV.sources_of(mine[0]):
             p = by_src.get((s["source"], s["version"]))
             if p is None or sha not in p.get("artifacts", []):
