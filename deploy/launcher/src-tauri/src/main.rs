@@ -821,6 +821,37 @@ fn write_private(path: &std::path::Path, text: &str) -> Result<(), String> {
 }
 
 #[cfg(not(feature = "mas"))]
+/// Docker's own refusals (SNAP-m3) are written for developers. Put the remedy first, in plain words, and keep what Docker
+/// said underneath for anyone who needs it. Inside the snap, Docker access needs both the snap's docker permission and
+/// the user's membership of the host's docker group, so both are named. Anything not recognised is left as it is.
+fn with_docker_hint(err: String, in_snap: bool) -> String {
+    let l = err.to_ascii_lowercase();
+    let remedy = if l.contains("permission denied") && (l.contains("docker.sock") || l.contains("docker daemon")) {
+        if in_snap {
+            "Docker refused this app. Connect the app's Docker permission (sudo snap connect railsapps:docker), make sure your \
+             user is in the docker group (sudo usermod -aG docker $USER), then sign out and back in and try again."
+        } else {
+            "Docker refused access. Add your user to the docker group (sudo usermod -aG docker $USER), then sign out and \
+             back in and try again."
+        }
+    } else if l.contains("cannot connect to the docker daemon") || l.contains("is the docker daemon running") {
+        "Docker is not running on this computer. Start it (sudo systemctl start docker, or start Docker Desktop) and try again."
+    } else if l.contains("is too old") && l.contains("minimum supported api version") {
+        if in_snap {
+            "Your Docker is newer than this app's Docker client can talk to. Update this app (sudo snap refresh railsapps) and \
+             try again."
+        } else {
+            "Your Docker is newer than the docker command on this computer can talk to. Update the docker command and try again."
+        }
+    } else if l.contains("is too new") && l.contains("maximum supported api version") {
+        "Your Docker is too old for this app. Update Docker on this computer and try again."
+    } else {
+        return err;
+    };
+    format!("{remedy}\n\nWhat Docker said: {err}")
+}
+
+#[cfg(not(feature = "mas"))]
 /// A failed image pull reads as a bare "denied" / "unauthorized" from the registry. The suite and Projects images are
 /// public, so a refusal means the version named in the `.env` (SUITE_VERSION) is not published, or the Docker client
 /// sends a stored login that the registry no longer accepts (GHCR refuses an anonymous-readable pull with a bad
@@ -903,7 +934,7 @@ fn apps_compose_base() -> Result<(String, Vec<String>), String> {
 fn apps_status() -> Result<String, String> {
     let (prog, mut args) = apps_compose_base()?;
     args.extend(["ps".to_string(), "--services".to_string(), "--status".to_string(), "running".to_string()]);
-    let out = run_wait(Command::new(&prog).args(&args))?;
+    let out = run_wait(Command::new(&prog).args(&args)).map_err(|e| with_docker_hint(e, std::env::var_os("SNAP").is_some()))?;
     let running: HashSet<&str> = out.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     let active: Vec<&str> = INSTALLABLE_APPS
         .iter()
@@ -939,7 +970,8 @@ fn apply_selected_apps(profiles: Vec<String>) -> Result<String, String> {
         }
         up_args.push("up".into());
         up_args.push("-d".into());
-        up_out = run_wait(Command::new(&prog).args(&up_args)).map_err(|e| with_registry_hint(e, std::env::var_os("SNAP").is_some()))?;
+        let in_snap = std::env::var_os("SNAP").is_some();
+        up_out = run_wait(Command::new(&prog).args(&up_args)).map_err(|e| with_docker_hint(with_registry_hint(e, in_snap), in_snap))?;
     }
 
     let mut stop_out = String::new();
@@ -949,7 +981,7 @@ fn apply_selected_apps(profiles: Vec<String>) -> Result<String, String> {
             if !svc.is_empty() {
                 let (prog, mut stop_args) = apps_compose_base()?;
                 stop_args.extend(["stop".to_string(), svc.to_string()]);
-                stop_out += &run_wait(Command::new(&prog).args(&stop_args))?;
+                stop_out += &run_wait(Command::new(&prog).args(&stop_args)).map_err(|e| with_docker_hint(e, std::env::var_os("SNAP").is_some()))?;
             }
         }
     }
@@ -1513,6 +1545,31 @@ mod tests {
             "required variable TWENTY_APP_SECRET is missing a value",
         ] {
             assert_eq!(with_registry_hint(other.to_string(), true), other);
+        }
+    }
+
+    #[cfg(not(feature = "mas"))]
+    #[test]
+    fn a_docker_refusal_names_the_remedy_first_and_keeps_what_docker_said() {
+        let cases = [
+            ("exit 1\n\npermission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: Get \"http://%2Fvar%2Frun%2Fdocker.sock/v1.51/containers/json\": dial unix /var/run/docker.sock: connect: permission denied", "docker group"),
+            ("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?", "Docker is not running"),
+            ("Error response from daemon: client version 1.43 is too old. Minimum supported API version is 1.44, please upgrade your client to a newer version", "newer than"),
+            ("Error response from daemon: client version 1.52 is too new. Maximum supported API version is 1.41", "too old for this app"),
+        ];
+        for (said, remedy) in cases {
+            for in_snap in [false, true] {
+                let shown = with_docker_hint(said.to_string(), in_snap);
+                assert!(shown.starts_with(|c: char| c.is_ascii_uppercase()) && shown.contains(remedy), "{shown}");
+                assert!(shown.ends_with(&format!("What Docker said: {said}")), "the raw error stays underneath: {shown}");
+            }
+        }
+        let snap = with_docker_hint(cases[0].0.to_string(), true);
+        assert!(snap.contains("sudo snap connect railsapps:docker") && snap.contains("sudo usermod -aG docker"), "{snap}");
+        assert!(!with_docker_hint(cases[0].0.to_string(), false).contains("snap connect"));
+        assert!(with_docker_hint(cases[2].0.to_string(), true).contains("snap refresh railsapps"));
+        for other in ["required variable TWENTY_APP_SECRET is missing a value", "Error response from daemon: unauthorized"] {
+            assert_eq!(with_docker_hint(other.to_string(), true), other);
         }
     }
 

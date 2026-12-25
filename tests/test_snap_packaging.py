@@ -61,3 +61,35 @@ def test_the_snap_builds_both_architectures_and_is_named_for_the_owners_register
     # installed command is plain `railsapps`, not `railsapps.<something>`
     assert SNAP["name"] == "railsapps"
     assert set(SNAP["apps"]) == {"railsapps"}
+
+
+def _staged() -> dict[str, str]:
+    staged = {}
+    for entry in SNAP["parts"]["app"]["stage-packages"]:
+        name, _, version = entry.partition("=")
+        staged[name] = version
+    return staged
+
+
+def test_the_bundled_docker_client_speaks_an_api_current_ubuntu_daemons_accept():
+    """Ubuntu 24.04's docker.io 29.x daemon refuses clients below API 1.44 (Docker 25.0). The first pins (docker.io 24.0.7 =
+    API 1.43, docker-compose-v2 2.24.6) made the Apps screen fail against it even with the docker interface connected.
+    Both stay exact pins (a build is reproducible and the snap's source inventory names one version)."""
+    staged = _staged()
+    docker, compose = staged["docker.io"], staged["docker-compose-v2"]
+    assert docker and compose, "docker.io and docker-compose-v2 stay pinned to exact archive versions"
+    assert int(docker.split(":")[-1].split(".")[0]) >= 25, f"docker.io {docker} speaks API < 1.44"
+    major, minor = (int(x) for x in compose.split(":")[-1].split(".")[:2])
+    assert (major, minor) >= (2, 40), f"docker-compose-v2 {compose} is older than the one qualified against docker.io 29 (2.40)"
+
+
+def test_the_staged_packages_are_recorded_in_the_snap_and_the_docker_notice_is_kept():
+    build = SNAP["parts"]["app"]["override-build"]
+    recorder = (ROOT / "snap" / "local" / "record-staged-packages.sh").read_text(encoding="utf-8")
+    assert 'snap/local/record-staged-packages.sh" "$CRAFT_PART_SRC/../stage_packages" "$CRAFT_PART_INSTALL"' in build
+    assert "usr/share/doc/railsapps/staged-packages.tsv" in recorder and "dpkg-deb -f" in recorder
+    assert '-ge 25' in recorder, "the build refuses a Docker client below API 1.44"
+    # Apache-2.0 section 4: the copyright and NOTICE files of docker.io travel with the binaries
+    assert not any(p.startswith("-usr/share/doc/") for p in SNAP["parts"]["app"]["prime"])
+    for forbidden in ("sudo", "chmod 777", "setcap", "pkexec", "curl", "wget"):
+        assert forbidden not in recorder, forbidden
