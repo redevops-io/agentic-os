@@ -6,7 +6,7 @@
     release_manifest.py stage    --manifest M --groups G,.. --from DIR --into NEWDIR --channel CH   CH: github-prerelease (what release-publish makes) or github-release
     release_manifest.py verify-records --manifest M --groups G,.. --staged DIR --repo DIR [--pubkey K]
     release_manifest.py source-check --manifest M --groups G,.. --files DIR    source offer, exact versions and notices of the staged files (source_gate.py)
-    release_manifest.py verbatim-sources --manifest M --groups G,.. --files DIR   the staged source files verified as upstream's bytes (not privacy-scanned)
+    release_manifest.py verbatim-sources --manifest M --groups G,.. --files DIR [--set-aside DIR]   the staged source files verified as upstream's bytes (not privacy-scanned)
     release_manifest.py notes    --manifest M --groups G,.. [--published-assets FILE]
     release_manifest.py check-run --group G --workflow W --run-id N --run-json FILE --pin COMMIT [--signing-run-id N] --repo DIR
     release_manifest.py existing --before RELEASE.json --publish DIR          before the upload: still a prerelease, nothing replaced
@@ -1088,6 +1088,8 @@ def main(argv=None) -> int:
                            help="where the staged files go: each installer must carry the release state that channel takes (packaging/release_state.py)")
         if name in ("source-check", "verbatim-sources"):
             p.add_argument("--files", required=True, help="the files to be published, under their release names")
+        if name == "verbatim-sources":
+            p.add_argument("--set-aside", help="the directory `existing --set-aside` moved already-published source files to")
         if name == "verify-records":
             p.add_argument("--staged", required=True)
             p.add_argument("--repo", required=True)
@@ -1131,7 +1133,7 @@ def main(argv=None) -> int:
                 return 1
             print(f"source availability, exact versions and notices: ok for {', '.join(groups)}")
         elif a.cmd == "verbatim-sources":
-            names, found = _gate().verbatim_assets(doc, groups, Path(a.files))
+            names, found = _gate().verbatim_assets(doc, groups, Path(a.files), aside=Path(a.set_aside) if a.set_aside else None)
             for f in found:
                 print("VERBATIM SOURCES REFUSED: " + f, file=sys.stderr)
             if found:

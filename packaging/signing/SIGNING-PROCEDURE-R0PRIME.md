@@ -347,17 +347,16 @@ Plus: an ERRATA file for any statement in the evidence that turned out wrong (th
 
 An evidence file that is published must not carry the operator's account name, home directory or any other personal or secret value. `EVIDENCE.txt` is redacted as it is written (`<home>`, `<user>`; `r0p_privacy_redact` in `signing-common.sh`) and the script refuses to finish if anything is left. The other records of a run (`TRANSCRIPT.txt`, `codesign/`, `notary/`, `verify/`) are NOT redacted and are not for publication.
 
-First, the source gate runs on the files to be published (owner ruling 2026-12-25, the same check `release-publish` runs in `validate --files`). `$BASE/to-publish` holds the notarized dmg under its release name (the manifest's `asset`). The gate opens the dmg (with `hdiutil`, so run it on the operator's Mac) and refuses unless its Licenses folder holds `SOURCE-OFFER.md` naming the macos-dmg group's source commit (not only `SOURCE-OFFER.md.partial`), `THIRD_PARTY_NOTICES.txt` and a `NOTICES_MISSING.json` that lists nothing. A refusal stops here, and nothing is staged:
+Every file added to a release by hand, and the release notes, are staged through the privacy gate and uploaded only from the staged directory; a finding stages nothing. The same staging step runs the source gate (owner ruling 2026-12-25, the check `release-publish` runs in `validate --files`). It refuses to stage any installer (`.dmg .msi .exe .deb .AppImage .snap .rpm .pkg .msix`) unless both of these hold:
 
-```sh
-python3 -I scripts/release/release_manifest.py source-check --manifest "packaging/release/manifests/$TAG.json" --groups macos-dmg --files "$BASE/to-publish"
-```
+- the installer is a role-installer artifact of the named groups of the release manifest, with the same sha256;
+- the source check passes on the files being staged. The gate opens the dmg with `hdiutil`, so run this on the operator's Mac. Its Licenses folder must hold `SOURCE-OFFER.md` naming the macos-dmg group's source commit (not only `SOURCE-OFFER.md.partial`), `THIRD_PARTY_NOTICES.txt`, and a `NOTICES_MISSING.json` that lists nothing.
 
-Every file added to a release by hand, and the release notes, are staged through the privacy gate and uploaded only from the staged directory; a finding stages nothing:
+Without `--source-manifest` and `--source-groups`, an installer is not staged:
 
 ```sh
 # after the two named files, list every other file to be published (here: everything in a directory that holds exactly those)
-python3 -I scripts/release/privacy_scan.py stage --into "$BASE/upload" --channel github-prerelease "EVIDENCE-macos.txt=$BASE/out-macos/EVIDENCE.txt" "release-notes.md=$BASE/release-notes.md" "$BASE/to-publish"/*
+python3 -I scripts/release/privacy_scan.py stage --source-manifest "packaging/release/manifests/$TAG.json" --source-groups macos-dmg --into "$BASE/upload" --channel github-prerelease "EVIDENCE-macos.txt=$BASE/out-macos/EVIDENCE.txt" "release-notes.md=$BASE/release-notes.md" "$BASE/to-publish"/*
 ```
 
 `--channel` names where the files go (`github-prerelease` for a prerelease, `github-release` for a release; §3.2). It is required as soon as an installer is staged,

@@ -594,8 +594,10 @@ def test_release_publish_sets_aside_already_published_sources_before_the_scan():
     before = next(i for i, r in enumerate(runs) if "release_manifest.py existing" in r)
     scan = next(i for i, r in enumerate(runs) if "privacy_scan.py scan" in r)
     files = next(i for i, r in enumerate(runs) if "--files publish" in r and "validate" in r)
-    assert files < before < scan
+    verbatim = next(i for i, r in enumerate(runs) if "release_manifest.py verbatim-sources" in r)
+    assert files < before < verbatim < scan
     assert '--set-aside "$RUNNER_TEMP/already-published"' in runs[before] and '--groups "$GROUPS"' in runs[before]
+    assert '--set-aside "$RUNNER_TEMP/already-published"' in runs[verbatim], "verbatim-sources accepts exactly what existing set aside"
 
 
 # ── review fixes: snap-railsapps (B1 build_only, B2 exactly the two snaps) ─────────────────────────────────────────────────────────
@@ -648,11 +650,46 @@ def test_the_publish_job_downloads_exactly_the_two_snaps():
 
 # ── review fixes: M1, M3, m1, m2 ────────────────────────────────────────────────────────────────────────────────────────────────────
 
-def test_the_hand_staged_dmg_goes_through_the_source_gate_before_staging():
+def test_the_hand_staged_dmg_is_staged_by_the_command_that_runs_the_source_gate():
     text = (ROOT / "packaging" / "signing" / "SIGNING-PROCEDURE-R0PRIME.md").read_text()
-    section = text[text.index("### Publishing what was signed"):]
-    check = section.index('release_manifest.py source-check --manifest "packaging/release/manifests/$TAG.json" --groups macos-dmg --files "$BASE/to-publish"')
-    assert check < section.index("privacy_scan.py stage")
+    section = text[text.index("### Publishing what was signed"):text.index("### REQUIRED at the next real signing run")]
+    assert 'privacy_scan.py stage --source-manifest "packaging/release/manifests/$TAG.json" --source-groups macos-dmg --into "$BASE/upload"' in section
+
+
+def stage_cmd(tmp_path, *args):
+    tool = [sys.executable, "-I", str(ROOT / "scripts" / "release" / "privacy_scan.py"), "stage", "--into", str(tmp_path / "upload")]
+    return subprocess.run([*tool, *map(str, args)], capture_output=True, text=True, cwd=tmp_path)
+
+
+def test_privacy_stage_refuses_an_installer_without_a_passing_source_gate(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    deb = make_deb(src / "App_amd64.deb", licenses())
+    notes = src / "notes.md"
+    notes.write_text("release notes\n")
+    m = tmp_path / "m.json"
+
+    def manifest(sha, missing=None):
+        g = {"status": "qualified", "source": {"commit": COMMIT}, "artifacts": [{"file": deb.name, "role": "installer", "sha256": sha}]}
+        m.write_text(json.dumps({"schema": RM.SCHEMA, "release_tag": "r0prime-v0.1.13", "groups": {"linux-deb": g}}))
+    manifest(INV.sha256_file(deb))
+    q = stage_cmd(tmp_path, notes, deb)
+    assert q.returncode == 1 and "name the release manifest" in q.stderr and "nothing was staged" in q.stdout and not (tmp_path / "upload").exists()
+    q = stage_cmd(tmp_path, "--source-manifest", m, "--source-groups", "linux-deb", notes, deb)
+    assert q.returncode == 0, q.stdout + q.stderr
+    assert sorted(p.name for p in (tmp_path / "upload").iterdir()) == ["App_amd64.deb", "notes.md"]
+    shutil.rmtree(tmp_path / "upload")
+    manifest("0" * 64)
+    q = stage_cmd(tmp_path, "--source-manifest", m, "--source-groups", "linux-deb", notes, deb)
+    assert q.returncode == 1 and "not an installer of linux-deb with this sha256" in q.stderr and not (tmp_path / "upload").exists()
+    make_deb(deb, licenses(missing=[{"name": "libfoo", "version": "1"}]))
+    manifest(INV.sha256_file(deb))
+    q = stage_cmd(tmp_path, "--source-manifest", m, "--source-groups", "linux-deb", notes, deb)
+    assert q.returncode == 1 and "without their licence text: libfoo 1" in q.stderr and not (tmp_path / "upload").exists()
+    q = stage_cmd(tmp_path, "--source-manifest", m, "--source-groups", "windows", notes, deb)
+    assert q.returncode == 1 and "has no group" in q.stderr
+    q = stage_cmd(tmp_path, notes)                                                   # no installer: nothing to check
+    assert q.returncode == 0, q.stdout + q.stderr
 
 
 def test_source_check_refuses_an_installer_with_another_role(tmp_path):
@@ -700,3 +737,55 @@ def test_the_privacy_watch_survives_an_index_it_cannot_check(tmp_path, monkeypat
     ok.write_text("{}")
     good, probs = publish.verbatim_source_digests({"assets": [{"name": "x-sources-index.json", "browser_download_url": ok.as_uri()}]}, tmp_path)
     assert good == set() and "RuntimeError: launchpad down" in probs[0]
+
+
+# ── second review: two publications sharing a source file; an installer published under another name ────────────────────────────────
+
+def test_the_real_two_run_sequence_appimage_then_snap_with_a_shared_source(snapcase, tmp_path, monkeypatch, capsys):
+    """Run 1 publishes linux-appimage (with a source file the snap also needs); run 2 publishes snap: existing sets the shared file aside, the source
+    gate (validate --files) counted it, verbatim-sources accepts it as set aside, and the scan list and the upload hold only the new files."""
+    doc, shared = two_groups(snapcase)
+    m = tmp_path / "m.json"
+    m.write_text(json.dumps(doc))
+    orig = G.SRC.verified_sha256s
+    monkeypatch.setattr(G.SRC, "verified_sha256s", lambda index, *a, **k: orig(index, get_json=snapcase["get_json"]))
+    monkeypatch.setitem(sys.modules, "source_gate", G)
+    # run 1: the AppImage group's files went up (only its shared source file matters here)
+    release = {"prerelease": True, "draft": False, "assets": [{"name": shared, "digest": "sha256:" + INV.sha256_file(snapcase["files"] / shared)},
+                                                                {"name": "release-manifest.linux-appimage.json", "digest": "sha256:" + "a" * 64}]}
+    before = tmp_path / "before.json"
+    before.write_text(json.dumps(release))
+    # run 2: the snap group, staged in full; the source gate runs on the full set first
+    publish = tmp_path / "publish"
+    shutil.copytree(snapcase["files"], publish)
+    assert G.bundle_problems("snap", doc["groups"]["snap"], publish) == []
+    aside = tmp_path / "already-published"
+    capsys.readouterr()
+    assert RM.main(["existing", "--before", str(before), "--publish", str(publish), "--manifest", str(m), "--groups", "snap", "--set-aside", str(aside)]) == 0
+    assert not (publish / shared).exists()
+    capsys.readouterr()
+    assert RM.main(["verbatim-sources", "--manifest", str(m), "--groups", "snap", "--files", str(publish)]) == 1, "without --set-aside it is missing"
+    assert "not staged with the manifest's sha256" in capsys.readouterr().err
+    assert RM.main(["verbatim-sources", "--manifest", str(m), "--groups", "snap", "--files", str(publish), "--set-aside", str(aside)]) == 0
+    listed = capsys.readouterr().out.split()
+    want = sorted(a["file"] for a in doc["groups"]["snap"]["artifacts"] if a["role"] == "source" and a["file"] != shared)
+    assert listed == want and shared not in listed
+    (aside / shared).write_bytes(b"tampered")                                   # set aside, but not those bytes: refused
+    assert RM.main(["verbatim-sources", "--manifest", str(m), "--groups", "snap", "--files", str(publish), "--set-aside", str(aside)]) == 1
+    # what the scan reads and what is uploaded: the new files only; Gate 5 after sees exactly those as new
+    scanned = sorted(INV.sha256_file(p) for p in publish.iterdir())
+    after = {"prerelease": True, "body": "n", "assets": release["assets"] + [{"name": p.name, "digest": "sha256:" + INV.sha256_file(p)} for p in publish.iterdir()]}
+    assert RM.published_problems(scanned, release, after, "n") == []
+
+
+def test_an_installer_published_under_another_name_is_refused():
+    g = {"artifacts": [{"file": "notes.txt", "asset": "App_amd64.AppImage", "role": "evidence"}]}
+    assert G.installer_suffix_problems("linux-appimage", g) == [
+        "linux-appimage/App_amd64.AppImage: named like an installer but its role is 'evidence': an installer is published only with role installer"]
+    g = {"artifacts": [{"file": "App 1.dmg", "role": "evidence"}]}                 # file and asset name differ only by the space: reported once each
+    assert len(G.installer_suffix_problems("macos-dmg", g)) == 2
+
+
+def test_the_header_says_a_half_finished_or_rebuilt_group_cannot_simply_be_rerun():
+    head = (ROOT / ".github" / "workflows" / "release-publish.yml").read_text().split("\nname:")[0]
+    assert "cannot simply be re-run" in head and "rebuilt snap" in head and "owner's decision" in head

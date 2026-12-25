@@ -208,8 +208,11 @@ def installer_suffix_problems(name: str, g: dict) -> list[str]:
     """A file named like an installer is published only as an installer, with an installer's records (no installer rides along as evidence or a source)."""
     out = []
     for a in g.get("artifacts") or []:
-        if isinstance(a, dict) and a.get("role") != "installer" and str(a.get("file", "")).lower().endswith(INSTALLER_SUFFIXES):
-            out.append(f"{name}/{a.get('file')}: named like an installer but its role is {a.get('role')!r}: an installer is published only with role installer")
+        if not isinstance(a, dict) or a.get("role") == "installer":
+            continue
+        for label in dict.fromkeys((str(a.get("file", "")), asset_of(a))):    # the file name and the name it is published under
+            if label.lower().endswith(INSTALLER_SUFFIXES):
+                out.append(f"{name}/{label}: named like an installer but its role is {a.get('role')!r}: an installer is published only with role installer")
     return out
 
 
@@ -283,9 +286,10 @@ def bundle_problems(name: str, g: dict, files: Path, tools: dict | None = None) 
     return out
 
 
-def verbatim_assets(doc: dict, groups: list, staged: Path, online: bool = True, get_json=None, archive=None) -> tuple[list, list]:
+def verbatim_assets(doc: dict, groups: list, staged: Path, online: bool = True, get_json=None, archive=None, aside: Path | None = None) -> tuple[list, list]:
     """(names, problems): the staged files of role source of these groups whose bytes are verified as upstream's own; any problem means none is
-    skipped by the privacy scan (the caller refuses)."""
+    skipped by the privacy scan (the caller refuses). aside: where `release_manifest.py existing --set-aside` moved the source files the release already
+    carries with the same digest; such a file, there with the manifest's sha256 and no longer staged, is not uploaded, so it is neither listed nor refused."""
     names, probs, ok = [], [], set()
     kw = {k: v for k, v in (("get_json", get_json), ("archive", archive)) if v is not None}
     for n in groups:
@@ -304,6 +308,9 @@ def verbatim_assets(doc: dict, groups: list, staged: Path, online: bool = True, 
             ok |= good
         for a in srcs:
             p = staged / asset_of(a)
+            q = aside / asset_of(a) if aside is not None else None
+            if not p.exists() and q is not None and q.is_file() and not q.is_symlink() and INV.sha256_file(q) == a["sha256"]:
+                continue                                         # already on the release with these bytes; not part of this upload
             if not p.is_file() or INV.sha256_file(p) != a["sha256"]:
                 probs.append(f"{n}/{asset_of(a)}: not staged with the manifest's sha256")
             elif a["sha256"] not in ok:

@@ -1259,6 +1259,8 @@ def _command(argv) -> int:
     st.add_argument("--into", type=Path, required=True)
     st.add_argument("--channel", help="the public channel the files go to (packaging/release_state.py); required when an installer is staged")
     st.add_argument("files", nargs="+")
+    st.add_argument("--source-manifest", type=Path, help="the release manifest: required when an installer is staged (the source gate runs on it first)")
+    st.add_argument("--source-groups", help="the manifest's groups of the files staged, comma-separated (for example macos-dmg)")
     for p in (sc, st):
         p.add_argument("--denylist", action="append", default=[])
         p.add_argument("--license-file", type=Path, default=ROOT / "LICENSE.md")
@@ -1305,11 +1307,54 @@ def _command(argv) -> int:
         if rc:
             print("nothing was staged")
             return rc
+        refused = stage_source_problems(plan, a.source_manifest, a.source_groups)
+        for problem in refused:
+            print(f"SOURCE GATE REFUSED: {problem}", file=sys.stderr)
+        if refused:
+            print("nothing was staged")
+            return 1
         a.into.mkdir(parents=True, exist_ok=True)
         for published, source in plan:
             shutil.copyfile(source, a.into / published)
         print(f"staged {len(plan)} files")
     return rc
+
+
+#: desktop installers (release manifest role installer): staging one by hand needs the source gate (release_manifest.py source-check) to pass first
+DESKTOP_INSTALLERS = (".dmg", ".msi", ".exe", ".deb", ".appimage", ".snap", ".rpm", ".pkg", ".msix")
+
+
+def stage_source_problems(plan: list, manifest, groups) -> list:
+    """Owner ruling 2026-12-25 on the hand-staged path (the notarized dmg): an installer is staged only when it is a role installer of the named groups of
+    the release manifest with the same sha256, and the source gate passes on the files to be staged (scripts/release/release_manifest.py source_problems:
+    SOURCE-OFFER.md naming the group's commit, THIRD_PARTY_NOTICES.txt, an empty NOTICES_MISSING.json; inventories and sources for AppImage and snap)."""
+    installers = [(n, src) for n, src in plan if n.lower().endswith(DESKTOP_INSTALLERS)]
+    if manifest is None:
+        return [f"{len(installers)} installers to stage: name the release manifest and its groups (--source-manifest, --source-groups); the source gate runs first"] \
+            if installers else []
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("release_manifest", Path(__file__).resolve().parent / "release_manifest.py")
+    rm = sys.modules.get("release_manifest")
+    if rm is None:
+        rm = importlib.util.module_from_spec(spec)
+        sys.modules["release_manifest"] = rm
+        spec.loader.exec_module(rm)
+    try:
+        doc = rm.load(manifest)
+        names = rm.parse_groups(groups or "")
+        missing = [g for g in names if g not in doc["groups"]]
+        if not names or missing:
+            return [f"the manifest has no group {missing or '(none named)'}"]
+    except rm.Refused as e:
+        return [f"release manifest: {e}"]
+    want = {(rm.asset_name(a), a.get("sha256")) for g in names for a in doc["groups"][g].get("artifacts") or [] if isinstance(a, dict) and a.get("role") == "installer"}
+    out = [f"{n}: not an installer of {', '.join(names)} with this sha256 in the manifest" for n, src in installers if (n, rm.sha256_file(src)) not in want]
+    with tempfile.TemporaryDirectory(prefix="stage-source-gate-") as td:
+        for n, src in plan:
+            (Path(td) / n).symlink_to(Path(src).resolve())
+        out += [p for g in names for p in rm._gate().installer_suffix_problems(g, doc["groups"][g])]
+        out += rm.source_problems(doc, names, Path(td))
+    return out
 
 
 def _type_only(kind) -> None:

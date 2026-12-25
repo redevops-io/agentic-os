@@ -19,7 +19,10 @@
 #      read are the mirrored source files, which are first checked to be upstream's own bytes. Before it, the source gate (validate --files,
 #      scripts/release/source_gate.py): every installer's source offer, exact version and notices, and each AppImage/snap group's inventories and sources.
 #   5. a release that exists is still a prerelease and nothing on it is replaced (an existing asset refuses the run; a replacement is the owner's own decision, outside
-#      this workflow), and what became public is exactly what was scanned (checked also after a failed upload).
+#      this workflow), and what became public is exactly what was scanned (checked also after a failed upload). The one exception: a source file another group
+#      already published with the same sha256 is set aside and not uploaded again. Consequence: a group whose upload stopped half-way, or a group rebuilt for the
+#      same tag (for example a rebuilt snap: new inventories under the same names), cannot simply be re-run - its fixed-name assets already on the release count as
+#      replacements, and deleting or replacing them is the owner's decision.
 #   6. owner decision D1: every installer is a release candidate, the one release state a prerelease takes (packaging/release_state.py reads the About record inside
 #      each installer; the state is fixed when it is built). The manifest's stage step refuses any other, and Gate 6 checks exactly the staged files again,
 #      and every installer already on the release. Signing evidence that records private-candidate signing (signed without --distribution) is refused too.
@@ -238,7 +241,8 @@ jobs:
       # being privacy-scanned. Everything else, the inventories and the source index included, is scanned below.
       - name: Gate 4 - the source files are upstream's own bytes (those, and only those, are not privacy-scanned)
         run: |
-          python3 -I scripts/release/release_manifest.py verbatim-sources --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --files publish > "$RUNNER_TEMP/verbatim.txt"
+          python3 -I scripts/release/release_manifest.py verbatim-sources --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --files publish \
+            --set-aside "$RUNNER_TEMP/already-published" > "$RUNNER_TEMP/verbatim.txt"
           wc -l < "$RUNNER_TEMP/verbatim.txt"
 
       - name: Gate 4 - no personal or secret data in any file about to be published
