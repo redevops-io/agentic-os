@@ -22,7 +22,9 @@ GATE = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = GATE
 _spec.loader.exec_module(GATE)
 
-SLOT_FILES = sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "docs/legal/approved").glob("*.txt"))
+# The slot texts the waiver document prints are the ones its manifest names (counsel_waiver.slots), not every text in docs/legal/approved:
+# a later decision may add a text file there (for example a draft for the owner to sign) that this waiver does not authorize.
+SLOT_FILES = sorted(spec["file"] for spec in json.loads((ROOT / "packaging/release/decision-manifest-0.6.0.json").read_text())["counsel_waiver"]["slots"].values())
 EXTRA = ["scripts/release/waiver_approval.py", "scripts/release/arrange_native.py", "packaging/signing/release-signing-key.pub", *SLOT_FILES]
 C, T, M = "a" * 40, "b" * 40, "c" * 64
 PY = [sys.executable, "-I"]
