@@ -613,6 +613,13 @@ def test_a_library_the_snap_still_needs_stays_with_its_package(tmp_path):
     assert (root / f"{TRI}/libdeflate.so.0").exists() and (root / "usr/share/doc/libdeflate0/copyright").exists()
 
 
+def test_the_build_refuses_a_snap_that_would_keep_libjbig(tmp_path):
+    root, debs = _staged_tiff_chain(tmp_path, webkit_needs=("libjbig.so.0",))
+    with pytest.raises(L.Refused, match="not to be shipped in the snap: libjbig0"):
+        P.prune_snap(root, debs, TOOLS)
+    assert (root / f"{TRI}/libjbig.so.0").exists(), "a library something still needs is never removed"
+
+
 def test_the_prune_command_writes_the_packages_removed_whole(tmp_path):
     root, debs = _staged_tiff_chain(tmp_path)
     out = tmp_path / "build" / "removed-packages.txt"

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -171,6 +172,12 @@ def prune_snap(root: Path, debs_dir: Path, tools: dict) -> tuple[list[str], list
         raise inv_mod.Refused(f"no staged .deb files in {debs_dir}")
     removed = remove_unneeded(root, tools, "snap")
     packages, docs = drop_emptied_packages(root, debs, removed)
+    # the build itself refuses a snap that would still carry a package not to be shipped (not only the inventory step after it)
+    denied = {d["package"] for d in tools.get("not_shipped", []) if "snap" in d.get("kinds", inv_mod.KINDS)}
+    left = sorted(pkg for pkg in (deb_listing(d)[0] for d in debs) if pkg in denied and pkg not in packages)
+    if left:
+        raise inv_mod.Refused(f"staged but not removed whole, and not to be shipped in the snap: {', '.join(left)} "
+                              "(another file still needs its library, or it ships more than its library and its docs)")
     return packages, removed + docs
 
 
@@ -185,7 +192,7 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     try:
         packages, paths = prune_snap(a.root, a.debs, inv_mod.load_tools(a.tools))
-    except (inv_mod.Refused, OSError, ValueError, KeyError) as e:
+    except (inv_mod.Refused, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
         print(f"REFUSED: {type(e).__name__}: {e}", file=sys.stderr)
         return 2
     a.removed_packages.parent.mkdir(parents=True, exist_ok=True)
