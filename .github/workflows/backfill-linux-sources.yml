@@ -10,8 +10,8 @@
 # environment, only adds assets (an asset of the same name with other bytes refuses the run; nothing on the release is replaced, edited
 # or removed), and checks afterwards that the release holds exactly what it held before plus the staged files.
 #
-# A plan may also name (scripts/release/backfill_linux_sources.py documents each part): the Snap Store's signed snap-revision assertion of each
-# snap, the build machine's libraries inside the bundle's PyInstaller sidecar (inventoried, so their exact sources are mirrored too), a tar of
+# A plan may also name (scripts/release/backfill_linux_sources.py documents each part): the Snap Store's snap-revision assertion of each
+# snap (headers checked), the build machine's libraries inside the bundle's PyInstaller sidecar (inventoried, so their exact sources are mirrored too), a tar of
 # the licence notices inside each bundle, `git archive`s of the exact application commits and exact-version component sources (each checked
 # against a pinned sha256), a map of every Store revision and architecture to its files, and SHA256SUMS. A release for withdrawn builds
 # (owner approval 2026-12-25: railsapps 0.1.12 edge revisions 11 and 12) is created beforehand by hand, with notes only; this workflow then

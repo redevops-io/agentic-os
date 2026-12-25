@@ -536,3 +536,99 @@ def test_the_workflow_makes_the_extra_sources_before_staging_and_passes_them_on(
     assert x < st and "--extras extras" in runs[st]
     inv = _wf()["jobs"]["inventory"]["steps"]
     assert next(s for s in inv if str(s.get("uses", "")).startswith("actions/upload-artifact@"))["with"]["path"] == "inventories/*"
+
+
+def _snap_root(root: Path, arch="amd64", version="0.1.12", commit="0123456789ab" + "0" * 28, comps=()):
+    (root / "meta").mkdir(parents=True, exist_ok=True)
+    (root / "meta/snap.yaml").write_text(f"name: railsapps\ntitle: X\nversion: {version}\nsummary: s\narchitectures:\n- {arch}\nbase: core24\n")
+    lic = root / "usr/lib/App X/Licenses"
+    lic.mkdir(parents=True, exist_ok=True)
+    about = {"build": {"source": {"commit": commit, "dirty_files": 0}, "ui_bundle": {"pin": {"source_commit": commit}}},
+             "notices": {"components": [{"name": n, "version": v, "declared": d} for n, v, d in comps]}}
+    (lic / "about.json").write_text(json.dumps(about))
+    return root
+
+
+def test_a_snap_must_name_the_plans_snap_version_and_architecture(tmp_path):
+    plan = {"version": "0.1.12"}
+    a = {"name": "railsapps_0.1.12_amd64.snap", "arch": "amd64"}
+    assert B.identity_problems(plan, a, _snap_root(tmp_path / "ok")) == []
+    assert "architectures" in B.identity_problems(plan, a, _snap_root(tmp_path / "arm", arch="arm64"))[0]
+    assert "version" in B.identity_problems(plan, a, _snap_root(tmp_path / "v", version="0.1.11"))[0]
+    (tmp_path / "flow/meta").mkdir(parents=True)
+    (tmp_path / "flow/meta/snap.yaml").write_text("name: railsapps\nversion: '0.1.12'\narchitectures: [amd64]\n")
+    assert B.identity_problems(plan, a, tmp_path / "flow") == []
+
+
+def test_every_source_obligation_component_of_the_bundle_must_be_covered_by_the_plan(tmp_path):
+    plan = _extras_plan(tmp_path)
+    plan["application_sources"][0]["covers"] = [["app", "1.0"]]
+    plan["component_sources"][0]["covers"] = [["c", "1"]]
+    a = {"about": "usr/lib/App X/Licenses/about.json"}
+    comps = [("app", "1.0", "AGPL-3.0-or-later"), ("c", "1", "MPL-2.0"), ("m", "2", "MIT")]
+    assert B.coverage_problems(plan, a, _snap_root(tmp_path / "ok", comps=comps)) == []
+    probs = B.coverage_problems(plan, a, _snap_root(tmp_path / "gap", comps=comps + [("lgpl", "3", "LGPL-2.1-or-later")]))
+    assert probs == ["lgpl 3 (LGPL-2.1-or-later): no exact source in the plan"]
+    probs = B.coverage_problems(plan, a, _snap_root(tmp_path / "bump", comps=[("app", "1.0", "AGPL"), ("c", "2", "MPL-2.0")]))
+    assert any("c 2" in p for p in probs) and any("does not list" in p for p in probs), "another version is never accepted"
+    probs = B.coverage_problems(plan, a, _snap_root(tmp_path / "commit", commit="f" * 40, comps=comps))
+    assert any("build.source.commit" in p for p in probs)
+
+
+def test_inventory_reads_one_unsquashed_snap_for_its_checks_embedded_libraries_notices_and_assertion(tmp_path, monkeypatch):
+    plan = _extras_plan(tmp_path)
+    plan["version"] = "0.1.12"
+    plan["application_sources"][0]["covers"], plan["component_sources"][0]["covers"] = [], []
+    a = plan["artifacts"][0]
+    a.update(name="railsapps_0.1.12_amd64.snap", notices_asset="notices.tar", assertion_asset="rev.assertion", about="usr/lib/App X/Licenses/about.json",
+             embedded=[{"path": "usr/bin/s", "format": "pyinstaller"}])
+    pub = tmp_path / "pub"
+    pub.mkdir()
+    (pub / a["name"]).write_bytes(b"s")
+    (pub / "rev.assertion").write_text("type: snap-revision\n")
+    roots = []
+    monkeypatch.setattr(B.L, "unsquash", lambda path, off, dest: roots.append(dest) or _snap_root(dest))
+
+    def scan(art, kind, arch, deb, when, cache, by_path, root, names):
+        assert root == roots[0]
+        return {"schema": B.L.SCHEMA, "artifact": {"name": art.name, "sha256": a["sha256"]}, "unresolved": [],
+                "packages": [{"package": "libfoo1", "version": "1", "source": "foo", "source_version": "1", "architecture": "amd64", "files": []}]}
+
+    def embedded(root, spec, arch, when, cache, names):
+        return {"in": spec["path"], "libraries": ["libstdc++.so.6", "libz.so.1"], "files": [],
+                "packages": [{"package": "libstdc++6", "version": "2", "source": "gcc-14", "source_version": "2", "architecture": "amd64",
+                              "files": ["usr/bin/s!libstdc++.so.6"], "embedded_in": "usr/bin/s"}], "unresolved": ["usr/bin/s!libz.so.1"]}
+    out = tmp_path / "inv"
+    written = B.inventory(plan, "amd64", pub, out, None, tmp_path / "c", scan=scan, embedded=embedded)
+    inv = json.loads(written[0].read_text())
+    assert [s["source"] for s in inv["sources"]] == ["foo", "gcc-14"] and inv["unresolved"] == ["usr/bin/s!libz.so.1"]
+    assert inv["embedded"][0]["in"] == "usr/bin/s" and len(roots) == 1
+    assert (out / "notices.tar").is_file() and (out / "rev.assertion").read_text() == "type: snap-revision\n"
+    a["arch"] = "arm64"
+    plan["debs"]["arm64"] = plan["debs"]["amd64"]
+    with pytest.raises(B.Refused, match="architectures"):
+        B.inventory(plan, "arm64", pub, tmp_path / "inv2", None, tmp_path / "c", scan=scan, embedded=embedded)
+
+
+def test_real_ubuntu_source_file_headers_are_not_taken_for_binaries(tmp_path):
+    import bz2
+    import lzma
+    heads = {"x_1.dsc": b"-----BEGIN PGP SIGNED MESSAGE-----\n", "x_1.orig.tar.xz": lzma.compress(b"t"), "x_1.orig.tar.gz": gzip.compress(b"t"),
+             "x_1.orig.tar.bz2": bz2.compress(b"t"), "x_1.debian.tar.zst": b"\x28\xb5\x2f\xfd....", "x_1.diff.gz": gzip.compress(b"d"),
+             "x_1.orig.tar.xz.asc": b"-----BEGIN PGP SIGNATURE-----\n", "app-0123.tar": b"pax_global_header\0"}
+    for n, b in heads.items():
+        (tmp_path / n).write_bytes(b)
+        assert not B.is_binary(tmp_path / n), n
+    for n, b in {"a.bin": b"\x7fELF", "b.tar": b"hsqs", "c.x": b"!<arch>\n", "d.snap": b"text"}.items():
+        (tmp_path / n).write_bytes(b)
+        assert B.is_binary(tmp_path / n), n
+
+
+def test_the_cli_stage_refuses_a_plan_with_extras_when_the_extras_directory_is_missing(tmp_path, capsys):
+    plan = _extras_plan(tmp_path)
+    inv_dir, src, ext = _stage_inputs(tmp_path, plan)
+    pf = tmp_path / "plan.json"
+    pf.write_text(json.dumps(plan))
+    assert B.main(["stage", "--plan", str(pf), "--inventories", str(inv_dir), "--sources", str(src), "--extras", str(tmp_path / "none"),
+                   "--into", str(tmp_path / "out")]) == 2
+    assert "--extras is required" in capsys.readouterr().err

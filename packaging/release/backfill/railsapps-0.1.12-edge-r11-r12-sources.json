@@ -1,5 +1,5 @@
 {
- "_comment": "HISTORICAL SOURCE-COMPLIANCE RELEASE for the withdrawn 0.1.12 edge test builds of the railsapps snap (owner approval 2026-12-25): Snap Store revision 11 (amd64) and revision 12 (arm64), uploaded to the edge channel by snap-railsapps run 51369123057 from the artifacts of build run 51332913038 (head 026d34e0) and withdrawn when edge was closed. Not a supported binary release: no snap or other binary is attached, nothing is rebuilt, no Store channel is touched. Each snap is downloaded from the Store by revision and checked against the sha256 the publish run logged and the sha3-384 of the Store's signed snap-revision assertion (put on the release). built_before is the end of that architecture's build job in run 51332913038 (the archive versions searched are those published by then; the version is taken only when bytes or ELF build IDs match). No 0.1.12 .deb was published: the application's install paths are taken from the published 0.1.11 .debs of r0prime-v0.1.12 (matched by path only; a path they do not have stays unresolved and refuses the run). The sidecar is a PyInstaller executable whose archive holds the build machine's GCC runtime: those libraries are inventoried too, so their exact gcc-14 source is mirrored. application_sources: git archives of the exact first-party commits; component_sources: the exact-version sources of the application components under a source-obligation licence family (MPL, GPL, LGPL options), each checked against the registry's sha256.",
+ "_comment": "HISTORICAL SOURCE-COMPLIANCE RELEASE for the withdrawn 0.1.12 edge test builds of the railsapps snap (owner approval 2026-12-25): Snap Store revision 11 (amd64) and revision 12 (arm64), uploaded to the edge channel by snap-railsapps run 51369123057 from the artifacts of build run 51332913038 (head 026d34e0) and withdrawn when edge was closed. Not a supported binary release: no snap or other binary is attached, nothing is rebuilt, no Store channel is touched. Each snap is downloaded from the Store by revision and checked against the sha256 the publish run logged and the sha3-384, and the Store's snap-revision assertion for that sha3-384 (headers checked; put on the release) must name the same snap, revision and size. built_before is the end of that architecture's build job in run 51332913038 (the archive versions searched are those published by then; the version is taken only when bytes or ELF build IDs match). No 0.1.12 .deb was published: the application's install paths are taken from the published 0.1.11 .debs of r0prime-v0.1.12 (matched by path only; a path they do not have stays unresolved and refuses the run). The sidecar is a PyInstaller executable whose archive holds the build machine's GCC runtime: those libraries are inventoried too, so their exact gcc-14 source is mirrored. application_sources: git archives of the exact first-party commits; component_sources: the exact-version sources of the application components under a source-obligation licence family (MPL, GPL, LGPL options), each checked against the registry's sha256. artifacts[].about: each snap's own about.json is checked against the plan (its source and UI commits are application sources; every component it lists under a source-obligation licence family is covered), and meta/snap.yaml must give the plan's name, version and architecture.",
  "schema": "redevops.linux-sources-backfill/1",
  "repository": "redevops-io/agentic-os",
  "release_tag": "railsapps-0.1.12-edge-r11-r12-sources",
@@ -47,7 +47,8 @@
       "libpython3.12.so.1.0": "CPython 3.12.10, the interpreter the sidecar is frozen with (component 'CPython 3.12.10', PSF-2.0, in the bundle's THIRD_PARTY_NOTICES.txt; noble's libpython3.12t64 is 3.12.3)"
      }
     }
-   ]
+   ],
+   "about": "usr/lib/Agentic Apps R0-prime/Licenses/about.json"
   },
   {
    "name": "railsapps_0.1.12_arm64.snap",
@@ -72,7 +73,8 @@
       "libpython3.12.so.1.0": "CPython 3.12.10, the interpreter the sidecar is frozen with (component 'CPython 3.12.10', PSF-2.0, in the bundle's THIRD_PARTY_NOTICES.txt; noble's libpython3.12t64 is 3.12.3)"
      }
     }
-   ]
+   ],
+   "about": "usr/lib/Agentic Apps R0-prime/Licenses/about.json"
   }
  ],
  "application_sources": [
@@ -83,7 +85,25 @@
    "commit": "026d34e0a4bdf65551da72cccf4afd187017c3cf",
    "sha256": "17eba95b0a8633154f3a3d223987b266dd13bef5cc3e2790b4acd13af8e4115d",
    "role": "application",
-   "evidence": "the commit both snaps record in usr/lib/Agentic Apps R0-prime/Licenses/about.json (build.source.commit, dirty_files 0) and the head of build run 51332913038; holds the build recipe (snap/snapcraft.yaml, snap/local/), the pinned build pipeline (packaging/) and the locks (packaging/locks/, deploy/launcher/src-tauri/Cargo.lock)"
+   "evidence": "the commit both snaps record in usr/lib/Agentic Apps R0-prime/Licenses/about.json (build.source.commit, dirty_files 0) and the head of build run 51332913038; holds the build recipe (snap/snapcraft.yaml, snap/local/), the pinned build pipeline (packaging/) and the locks (packaging/locks/, deploy/launcher/src-tauri/Cargo.lock)",
+   "covers": [
+    [
+     "agentic-os",
+     "0.8.6"
+    ],
+    [
+     "agentic-apps launcher (redevops-launcher)",
+     "0.1.12"
+    ],
+    [
+     "rails-mcp (agent MCP helper)",
+     "1.0.0"
+    ],
+    [
+     "redevops-sidecar",
+     ""
+    ]
+   ]
   },
   {
    "name": "redevops-projects",
@@ -92,7 +112,13 @@
    "commit": "6a3d1d521a4c51fa326c55cf4036c1dd9aa33655",
    "sha256": "9346cb8989fb9cca543a10986846e410e43316dc570c68a62559a988356ae510",
    "role": "application (Projects UI bundle)",
-   "evidence": "about.json build.ui_bundle.pin.source_commit (tag v0.5.15), the source of the UI bundle inside the sidecar"
+   "evidence": "about.json build.ui_bundle.pin.source_commit (tag v0.5.15), the source of the UI bundle inside the sidecar",
+   "covers": [
+    [
+     "Projects UI bundle (agentic_os/projects_ui)",
+     "0.8.6"
+    ]
+   ]
   },
   {
    "name": "runtime-contracts",
@@ -101,7 +127,13 @@
    "commit": "2066732a99b6a88a40a14c659d3d44f71b5a9ca5",
    "sha256": "74ad99cc05fa8dad431b35bf3a1465d4567b413d46c3a0cc268e7277fac6967e",
    "role": "application (first-party package 0.3.20)",
-   "evidence": "packaging/git-pins.json at the application commit: tag v0.3.20, built only from this commit; about.json lists runtime-contracts 0.3.20"
+   "evidence": "packaging/git-pins.json at the application commit: tag v0.3.20, built only from this commit; about.json lists runtime-contracts 0.3.20",
+   "covers": [
+    [
+     "runtime-contracts",
+     "0.3.20"
+    ]
+   ]
   },
   {
    "name": "discovery-runtime",
@@ -110,7 +142,13 @@
    "commit": "619f607980747425598deac0d7542f6e9514a230",
    "sha256": "0058c1306c46b320b5782aede570fa272f2d91d31183ccf2f9e3a3e24fc8341f",
    "role": "application (first-party package 0.1.31)",
-   "evidence": "packaging/git-pins.json at the application commit: tag v0.1.31; about.json lists discovery-runtime 0.1.31"
+   "evidence": "packaging/git-pins.json at the application commit: tag v0.1.31; about.json lists discovery-runtime 0.1.31",
+   "covers": [
+    [
+     "discovery-runtime",
+     "0.1.31"
+    ]
+   ]
   },
   {
    "name": "redevops-connectors",
@@ -119,7 +157,13 @@
    "commit": "ad871eb80dd74d35615cd7e99e462ac20c9903e4",
    "sha256": "09702d3d18675e6e8879014fb10bdea86e40ba887cc969a5b90c6a95a5704746",
    "role": "application (first-party package 0.1.2)",
-   "evidence": "packaging/git-pins.json at the application commit: tag v0.1.2; about.json lists redevops-connectors 0.1.2"
+   "evidence": "packaging/git-pins.json at the application commit: tag v0.1.2; about.json lists redevops-connectors 0.1.2",
+   "covers": [
+    [
+     "redevops-connectors",
+     "0.1.2"
+    ]
+   ]
   },
   {
    "name": "context-runtime",
@@ -128,7 +172,13 @@
    "commit": "0026402292241af9b44eabeb9f3b612b1c164aaa",
    "sha256": "85d191f2984e11be680c5da322d928b62510e948397b2492dc4295fe69105037",
    "role": "application (first-party package 0.7.5)",
-   "evidence": "packaging/git-pins.json at the application commit: tag v0.7.5; about.json lists context-runtime 0.7.5 and the sidecar carries context_runtime-0.7.5.dist-info"
+   "evidence": "packaging/git-pins.json at the application commit: tag v0.7.5; about.json lists context-runtime 0.7.5 and the sidecar carries context_runtime-0.7.5.dist-info",
+   "covers": [
+    [
+     "context-runtime",
+     "0.7.5"
+    ]
+   ]
   }
  ],
  "component_sources": [
@@ -139,7 +189,13 @@
    "asset": "cssparser-0.36.0.crate",
    "url": "https://static.crates.io/crates/cssparser/cssparser-0.36.0.crate",
    "sha256": "dae61cf9c0abb83bd659dab65b7e4e38d8236824c85f0f804f173567bda257d2",
-   "evidence": "deploy/launcher/src-tauri/Cargo.lock at the application commit (checksum); about.json lists it"
+   "evidence": "deploy/launcher/src-tauri/Cargo.lock at the application commit (checksum); about.json lists it",
+   "covers": [
+    [
+     "cssparser",
+     "0.36.0"
+    ]
+   ]
   },
   {
    "component": "cssparser-macros",
@@ -148,7 +204,13 @@
    "asset": "cssparser-macros-0.6.1.crate",
    "url": "https://static.crates.io/crates/cssparser-macros/cssparser-macros-0.6.1.crate",
    "sha256": "13b588ba4ac1a99f7f2964d24b3d896ddc6bf847ee3855dbd4366f058cfcd331",
-   "evidence": "deploy/launcher/src-tauri/Cargo.lock at the application commit (checksum); about.json lists it"
+   "evidence": "deploy/launcher/src-tauri/Cargo.lock at the application commit (checksum); about.json lists it",
+   "covers": [
+    [
+     "cssparser-macros",
+     "0.6.1"
+    ]
+   ]
   },
   {
    "component": "dtoa-short",
@@ -157,7 +219,13 @@
    "asset": "dtoa-short-0.3.5.crate",
    "url": "https://static.crates.io/crates/dtoa-short/dtoa-short-0.3.5.crate",
    "sha256": "cd1511a7b6a56299bd043a9c167a6d2bfb37bf84a6dfceaba651168adfb43c87",
-   "evidence": "deploy/launcher/src-tauri/Cargo.lock at the application commit (checksum); about.json lists it"
+   "evidence": "deploy/launcher/src-tauri/Cargo.lock at the application commit (checksum); about.json lists it",
+   "covers": [
+    [
+     "dtoa-short",
+     "0.3.5"
+    ]
+   ]
   },
   {
    "component": "option-ext",
@@ -166,7 +234,13 @@
    "asset": "option-ext-0.2.0.crate",
    "url": "https://static.crates.io/crates/option-ext/option-ext-0.2.0.crate",
    "sha256": "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d",
-   "evidence": "deploy/launcher/src-tauri/Cargo.lock at the application commit (checksum); about.json lists it"
+   "evidence": "deploy/launcher/src-tauri/Cargo.lock at the application commit (checksum); about.json lists it",
+   "covers": [
+    [
+     "option-ext",
+     "0.2.0"
+    ]
+   ]
   },
   {
    "component": "selectors",
@@ -175,7 +249,13 @@
    "asset": "selectors-0.36.1.crate",
    "url": "https://static.crates.io/crates/selectors/selectors-0.36.1.crate",
    "sha256": "c5d9c0c92a92d33f08817311cf3f2c29a3538a8240e94a6a3c622ce652d7e00c",
-   "evidence": "deploy/launcher/src-tauri/Cargo.lock at the application commit (checksum); about.json lists it"
+   "evidence": "deploy/launcher/src-tauri/Cargo.lock at the application commit (checksum); about.json lists it",
+   "covers": [
+    [
+     "selectors",
+     "0.36.1"
+    ]
+   ]
   },
   {
    "component": "r-efi",
@@ -184,7 +264,13 @@
    "asset": "r-efi-5.2.0.crate",
    "url": "https://static.crates.io/crates/r-efi/r-efi-5.2.0.crate",
    "sha256": "74765f6d916ee2faa39bc8e68e4f3ed8949b48cccdac59983d287a7cb71ce9c5",
-   "evidence": "about.json lists it (a crate of a Python wheel's Rust build); sha256 = the crates.io index checksum"
+   "evidence": "about.json lists it (a crate of a Python wheel's Rust build); sha256 = the crates.io index checksum",
+   "covers": [
+    [
+     "r-efi",
+     "5.2.0"
+    ]
+   ]
   },
   {
    "component": "self_cell",
@@ -193,7 +279,13 @@
    "asset": "self_cell-1.3.0.crate",
    "url": "https://static.crates.io/crates/self_cell/self_cell-1.3.0.crate",
    "sha256": "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813",
-   "evidence": "about.json lists it (a crate of a Python wheel's Rust build); sha256 = the crates.io index checksum"
+   "evidence": "about.json lists it (a crate of a Python wheel's Rust build); sha256 = the crates.io index checksum",
+   "covers": [
+    [
+     "self_cell",
+     "1.3.0"
+    ]
+   ]
   },
   {
    "component": "certifi",
@@ -202,7 +294,17 @@
    "asset": "certifi-2026.10.19.tar.gz",
    "url": "https://files.pythonhosted.org/packages/a6/bd/1436c50cc46699de0230fbaacc1d1de7bfec413176099949e9d5112e88f2/certifi-2026.10.19.tar.gz",
    "sha256": "035c1e85572b141bf1c3a3eff0e33a8eb74917522f2559075ff8d2fea780a1ae",
-   "evidence": "packaging/locks/requirements-linux.lock at the application commit pins certifi==2026.10.19; about.json lists it; sha256 = PyPI's sdist digest"
+   "evidence": "packaging/locks/requirements-linux.lock at the application commit pins certifi==2026.10.19; about.json lists it; sha256 = PyPI's sdist digest",
+   "covers": [
+    [
+     "certifi",
+     "2026.10.19"
+    ],
+    [
+     "Mozilla CA certificate bundle (certifi/cacert.pem)",
+     "2026.10.19"
+    ]
+   ]
   },
   {
    "component": "PyInstaller (bootloader and runtime)",
@@ -211,7 +313,13 @@
    "asset": "pyinstaller-6.22.3.tar.gz",
    "url": "https://files.pythonhosted.org/packages/63/41/f90302845945abd4ed647933ff5ee7c6ac93983187be67f897b6cb613331/pyinstaller-6.22.3.tar.gz",
    "sha256": "05eb2f5615503e72939a7224d68b4aff572c6b0438ee4a17d0a4b481f399362d",
-   "evidence": "packaging/locks/build-tools-linux.lock at the application commit pins pyinstaller==6.22.3; about.json lists it; sha256 = PyPI's sdist digest"
+   "evidence": "packaging/locks/build-tools-linux.lock at the application commit pins pyinstaller==6.22.3; about.json lists it; sha256 = PyPI's sdist digest",
+   "covers": [
+    [
+     "PyInstaller (bootloader + runtime modules + runtime hooks)",
+     "6.22.3"
+    ]
+   ]
   }
  ]
 }

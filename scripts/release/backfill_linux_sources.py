@@ -17,14 +17,20 @@ the same name with other bytes refuses the run, and nothing already on the relea
 
 Optional plan parts (added for the withdrawn 0.1.12 edge snaps, owner approval 2026-12-25; a plan without them behaves as before):
   debs.<arch>.release      the release the first-party .deb is downloaded from, when it is not the plan's release (only its install paths are used)
-  artifacts[].assertion_asset   the Snap Store's signed snap-revision assertion of that revision, fetched by the file's sha3-384 and checked to
-                           name the same snap, revision and size; put on the release as the Store's own record of the revision
+  artifacts[].assertion_asset   the Snap Store's snap-revision assertion of that revision, fetched over TLS from api.snapcraft.io by the file's
+                           sha3-384, its headers checked to name the same snap, revision and size (the signature is kept, not verified here:
+                           `snap ack` or snapd verifies it against Canonical's account key); put on the release as the Store's record
+  artifacts[].about        the application's component record inside the snap (about.json): its source and UI commits must be application
+                           sources of the plan and each component under a source-obligation licence family must be covered (`covers`) by an
+                           application or component source; otherwise the run refuses. A snap read for any of these parts must also name the
+                           plan's snap, version and architecture in meta/snap.yaml
   artifacts[].embedded     archives inside the bundle whose members came from the build machine (a PyInstaller executable: the shared
                            libraries it collected, such as the GCC runtime). Each top-level library is matched like an AppImage file (by bytes or
                            ELF build ID against the archive's .deb files published before the build); its package joins the inventory's
                            packages (embedded_in) and so its exact source joins the index. not_from_ubuntu names a library that is a
                            component of the application's own notices instead (with the reason); any other unmatched library is unresolved.
-  artifacts[].notices_asset     a tar of the licence notices inside the bundle (the application's Licenses folder, every copyright file)
+  artifacts[].notices_asset     a tar of the licence notices inside the bundle (the application's Licenses folder; each package's copyright,
+                           NOTICE, COPYING and LICENSE files; doc-directory links)
   application_sources      `git archive` (tar) of exact commits, each checked against its pinned sha256 (made again the same way to verify)
   component_sources        exact-version upstream source files of application components, each checked against the registry's sha256
   app_sources_index, map_asset, sums_asset   the index of those, the map of every Store revision and architecture to its files, and SHA256SUMS
@@ -67,6 +73,11 @@ COMPONENT_HOSTS = ("static.crates.io", "files.pythonhosted.org")
 #: the first bytes of what must never be staged: ELF, squashfs (a snap), ar (a .deb), and installer suffixes
 BINARY_MAGIC = (b"\x7fELF", b"hsqs", b"sqsh", b"!<arch>\n", b"MZ")
 BINARY_SUFFIXES = (".snap", ".deb", ".appimage", ".dmg", ".exe", ".msi", ".rpm", ".pkg", ".msix", ".so")
+#: the licence families whose binary distribution carries a source obligation (as packaging/sbom/generate_source_offer.py COPYLEFT)
+COPYLEFT = re.compile(r"\b(?:AGPL|LGPL|GPL|MPL|EPL|CPL|CDDL|MS-RL|EUPL|OSL)|Commons[- ]Clause|General Public License|Mozilla Public", re.I)
+#: licence and notice files a bundle carries: the application's Licenses folders, and each package's copyright, NOTICE, COPYING and LICENSE files
+NOTICE_FILE = re.compile(r"usr/lib/[^/]+/Licenses/.+|usr/share/(?:doc|icons)/[^/]+/(?:copyright|NOTICE[^/]*|COPYING[^/]*|LICEN[CS]E[^/]*)")
+NOTICE_DIR_LINK = re.compile(r"usr/share/doc/[^/]+")
 PYI_MAGIC = b"MEI\014\013\012\013\016"
 #: a Python extension module (a member of a wheel, listed in the application's own notices), not a library of the build machine
 PY_EXTENSION = re.compile(r"\.(?:cpython-\d+[^/]*|abi3)\.so$")
@@ -224,16 +235,13 @@ def embedded_inventory(root: Path, spec: dict, arch: str, built_before: datetime
 
 
 def notices_tar(root: Path, dest: Path) -> list[str]:
-    """A reproducible tar (sorted, owner 0, mtime 0) of the licence notices inside the bundle: every file under a Licenses folder of usr/lib and
-    every usr/share/doc/<package>/copyright (a link stays a link)."""
-    picked = []
-    for e in L.walk(root):
-        p = e["path"]
-        if re.fullmatch(r"usr/lib/[^/]+/Licenses/.+", p) or re.fullmatch(r"usr/share/doc/[^/]+/copyright", p):
-            picked.append(e)
+    """A reproducible tar (sorted, owner 0, mtime 0) of the licence notices inside the bundle: every file under a Licenses folder of usr/lib, each
+    package's copyright, NOTICE, COPYING and LICENSE files under usr/share/doc and usr/share/icons, and every doc-directory link (a link stays
+    a link, so a package whose notices live in another package's directory still says where)."""
+    picked = [e for e in L.walk(root) if NOTICE_FILE.fullmatch(e["path"]) or (e["type"] == "symlink" and NOTICE_DIR_LINK.fullmatch(e["path"]))]
     if not picked:
         raise Refused("no licence notices in the bundle")
-    with tarfile.open(dest, "w", format=tarfile.USTAR_FORMAT) as t:
+    with tarfile.open(dest, "w", format=tarfile.PAX_FORMAT) as t:
         for e in sorted(picked, key=lambda e: e["path"]):
             ti = tarfile.TarInfo(e["path"])
             ti.mtime, ti.uid, ti.gid, ti.uname, ti.gname = 0, 0, 0, "", ""
@@ -247,6 +255,60 @@ def notices_tar(root: Path, dest: Path) -> list[str]:
     return [e["path"] for e in picked]
 
 
+def _snap_yaml(text: str) -> dict:
+    """name, version and architectures of meta/snap.yaml (the top-level keys only; standard library)."""
+    out, key = {"architectures": []}, None
+    for line in text.splitlines():
+        m = re.match(r"^([a-z][a-z0-9-]*):\s*(.*)$", line)
+        if m:
+            key = m.group(1)
+            if key in ("name", "version"):
+                out[key] = m.group(2).strip().strip("'\"")
+            elif key == "architectures" and m.group(2).strip().startswith("["):
+                out[key] = [x.strip().strip("'\"") for x in m.group(2).strip()[1:-1].split(",") if x.strip()]
+        elif key == "architectures" and re.match(r"^\s*-\s*(\S+)", line):
+            out[key].append(re.match(r"^\s*-\s*(\S+)", line).group(1).strip("'\""))
+    return out
+
+
+def identity_problems(plan: dict, a: dict, root: Path) -> list[str]:
+    """The snap must say it is the plan's snap, version and architecture (meta/snap.yaml), so a plan that swaps revisions refuses."""
+    y = _snap_yaml((root / "meta" / "snap.yaml").read_text(encoding="utf-8"))
+    name = re.match(r"^([a-z0-9-]+)_", a["name"])
+    out = []
+    if name and y.get("name") != name.group(1):
+        out.append(f"meta/snap.yaml names {y.get('name')!r}, the plan {name.group(1)!r}")
+    if y.get("version") != plan["version"]:
+        out.append(f"meta/snap.yaml gives version {y.get('version')!r}, the plan {plan['version']!r}")
+    if y.get("architectures") != [a["arch"]]:
+        out.append(f"meta/snap.yaml gives architectures {y.get('architectures')}, the plan [{a['arch']}]")
+    return out
+
+
+def coverage_problems(plan: dict, a: dict, root: Path) -> list[str]:
+    """The bundle's own component record (a["about"]: the application's about.json) against the plan: the source commit and the Projects UI
+    commit it records must be application sources of the plan, and every component it lists under a source-obligation licence family must be
+    covered (`covers`) by an application or component source of the plan. A component the plan does not cover refuses the run."""
+    about = json.loads((root / a["about"]).read_text(encoding="utf-8"))
+    srcs = (plan.get("application_sources") or []) + (plan.get("component_sources") or [])
+    commits = {s.get("commit") for s in plan.get("application_sources") or []}
+    out = []
+    build = about.get("build") or {}
+    for what, commit in (("build.source.commit", (build.get("source") or {}).get("commit")),
+                         ("build.ui_bundle.pin.source_commit", ((build.get("ui_bundle") or {}).get("pin") or {}).get("source_commit"))):
+        if commit not in commits:
+            out.append(f"{a['about']}: {what} {commit} is not an application source of the plan")
+    if (build.get("source") or {}).get("dirty_files") != 0:
+        out.append(f"{a['about']}: the build was made from a tree with uncommitted files")
+    covered = {(c[0], c[1]) for s in srcs for c in s.get("covers") or []}
+    listed = {(c.get("name"), c.get("version")) for c in (about.get("notices") or {}).get("components") or []}
+    for c in (about.get("notices") or {}).get("components") or []:
+        if COPYLEFT.search(str(c.get("declared") or "")) and (c.get("name"), c.get("version")) not in covered:
+            out.append(f"{c.get('name')} {c.get('version')} ({c.get('declared')}): no exact source in the plan")
+    out += [f"the plan covers {n} {v}, which {a['about']} does not list" for n, v in sorted(covered - listed)]
+    return out
+
+
 def inventory(plan: dict, arch: str, directory: Path, out: Path, names, cache: Path, scan=A.scan, embedded=embedded_inventory) -> list[Path]:
     out.mkdir(parents=True, exist_ok=True)
     deb = directory / plan["debs"][arch]["asset"]
@@ -257,11 +319,14 @@ def inventory(plan: dict, arch: str, directory: Path, out: Path, names, cache: P
         when = datetime.fromisoformat(a["built_before"])
         with tempfile.TemporaryDirectory(prefix="bundle-") as td:
             root = None
-            if a.get("embedded") or a.get("notices_asset"):
+            if a.get("embedded") or a.get("notices_asset") or a.get("about"):
                 if a["kind"] != "snap":
-                    raise Refused(f"{a['name']}: embedded archives and notices are read from a snap only")
+                    raise Refused(f"{a['name']}: embedded archives, notices and the component record are read from a snap only")
                 root = Path(td) / "root"
                 L.unsquash(directory / a["name"], 0, root)
+                probs = identity_problems(plan, a, root) + (coverage_problems(plan, a, root) if a.get("about") else [])
+                if probs:
+                    raise Refused(f"{a['name']}: " + "; ".join(probs[:10]))
             inv = scan(directory / a["name"], a["kind"], arch, deb, when, cache, bool(a.get("first_party_by_path")), root, names)
             if inv["artifact"]["sha256"] != a["sha256"]:
                 raise Refused(f"{a['name']}: the inventory is of another file")
@@ -358,8 +423,11 @@ def stage(plan: dict, inventories: Path, sources: Path, into: Path, extras: Path
         for f in p["files"]:
             if not SAFE.match(f["asset"]):
                 raise Refused(f"{f['asset']}: not a plain asset name")
-            if not (into / f["asset"]).exists():
-                shutil.copyfile(sources / f["asset"], into / f["asset"])
+            if (into / f["asset"]).exists():
+                if L.sha256_file(into / f["asset"]) != f["sha256"]:
+                    raise Refused(f"{f['asset']}: the name of another staged file")
+                continue                                              # the same file, needed by two source packages
+            shutil.copyfile(sources / f["asset"], into / f["asset"])
     app_index = None
     if plan.get("app_sources_index"):
         if extras is None:
@@ -374,9 +442,14 @@ def stage(plan: dict, inventories: Path, sources: Path, into: Path, extras: Path
             if L.sha256_file(f) != sha or got[name]["sha256"] != sha or f.stat().st_size != got[name]["size"]:
                 raise Refused(f"{name}: not the pinned bytes")
             if (into / name).exists():
-                raise Refused(f"{name}: also a file of the Ubuntu source index")
+                raise Refused(f"{name}: the name of another staged file")
             shutil.copyfile(f, into / name)
+        if (into / plan["app_sources_index"]).exists():
+            raise Refused(f"{plan['app_sources_index']}: the name of another staged file")
         shutil.copyfile(extras / plan["app_sources_index"], into / plan["app_sources_index"])
+    for k in ("map_asset", "sums_asset"):
+        if plan.get(k) and (into / plan[k]).exists():
+            raise Refused(f"{plan[k]}: the name of another staged file")
     if plan.get("map_asset"):
         (into / plan["map_asset"]).write_text(json.dumps(source_map(plan, invs, index, app_index, into), indent=1, sort_keys=True) + "\n",
                                               encoding="utf-8")
