@@ -91,7 +91,11 @@ def test_the_staged_packages_are_recorded_in_the_snap_and_the_docker_notice_is_k
     # record is told which staged packages went whole
     prune = build.index('packaging/sbom/bundle_prune.py" snap --root "$CRAFT_PART_INSTALL"')
     assert prune < build.index("record-staged-packages.sh") and build.index("build-payload.sh") < prune
-    assert build.count('"$CRAFT_PART_BUILD/removed-packages.txt"') == 2
+    assert build.count('"$CRAFT_PART_BUILD/removed-packages.txt"') == 3
+    # every staged package's notice is copied where the gnome extension's gpu-2404 cleanup does not delete it, after the prune, and a
+    # missing copy (exit 1) is left to the inventory, which refuses it if the package ships files
+    notices = build.index('packaging/sbom/package_notices.py" snap --root "$CRAFT_PART_INSTALL"')
+    assert prune < notices and '--notice-debs "$CRAFT_PART_SRC/../notice_debs"' in build and "|| [ $? -eq 1 ]" in build
     assert "zstd" in SNAP["parts"]["app"]["build-packages"]
     assert "usr/share/doc/railsapps" in recorder and "staged-packages.tsv" in recorder and "dpkg-deb -f" in recorder
     # Apache-2.0 section 4: the copyright and NOTICE files of docker.io travel with the binaries, and the licence text

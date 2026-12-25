@@ -637,3 +637,108 @@ def test_the_inventory_refuses_libjbig_in_a_snap_whether_it_ships_files_or_is_on
     recorded = dict(base, packages=[], staged_record={"path": "usr/share/doc/railsapps/staged-packages.tsv", "rows": [row], "malformed": False})
     assert any("listed in the snap's staged-packages record, must not be shipped in the snap" in p for p in L.problems(recorded, TOOLS))
     assert not L.problems(dict(base, packages=[], staged_record={"path": "usr/share/doc/railsapps/staged-packages.tsv", "rows": [], "malformed": False}), TOOLS)
+
+
+# ── every staged package carries its notice in the snap, though the gnome extension's gpu-2404 cleanup deletes documentation ─────────────
+
+N = _load("package_notices")
+TINFO_COPYRIGHT = b"Format: copyright-format/1.0\nFiles: *\nLicense: X11\n"
+SENSORS_COPYRIGHT = b"License: LGPL-2.1+ and GPL-2+\n"
+
+
+def _gap_case(tmp_path, tinfo_source="ncurses (6.4+20240113-1ubuntu2.2)"):
+    """Staged: libsensors-config (its own copyright, which the cleanup deletes), libncurses6 (its doc directory links to libtinfo6's, which is
+    not staged), libquux1 (a doc link to a package nobody has). Not staged: libtinfo6, available to the download."""
+    staged, offer = tmp_path / "stage_packages", tmp_path / "archive"
+    staged.mkdir()
+    offer.mkdir()
+    deb(staged / "libsensors-config.deb", "libsensors-config", "1:3.6.0-9build1",
+        {"etc/sensors3.conf": b"chip\n", "usr/share/doc/libsensors-config/copyright": SENSORS_COPYRIGHT}, arch="all", source="lm-sensors")
+    deb(staged / "libncurses6.deb", "libncurses6", "6.4+20240113-1ubuntu2.2",
+        {f"{TRI}/libncurses.so.6.4": elf(b"\x41" * 20, soname="libncurses.so.6"), "usr/share/doc/libncurses6": ("link", "libtinfo6")}, source="ncurses")
+    deb(staged / "libquux1.deb", "libquux1", "1.0-1", {f"{TRI}/libquux.so.1": elf(b"\x42" * 20), "usr/share/doc/libquux1": ("link", "quux-base")})
+    deb(offer / "libtinfo6.deb", "libtinfo6", "6.4+20240113-1ubuntu2.2",
+        {f"{TRI}/libtinfo.so.6.4": elf(b"\x43" * 20), "usr/share/doc/libtinfo6/copyright": TINFO_COPYRIGHT}, source=tinfo_source)
+    asked = []
+
+    def download(package, version, dest):
+        asked.append(f"{package}={version}")
+        src = offer / f"{package}.deb"
+        if not src.exists():
+            return None
+        out = dest / f"{package}_{version}.deb"
+        out.write_bytes(src.read_bytes())
+        return out
+    return staged, download, asked
+
+
+def test_every_staged_package_gets_a_copy_of_its_own_or_its_linked_packages_notice(tmp_path):
+    staged, download, asked = _gap_case(tmp_path)
+    root, notice_debs = tmp_path / "install", tmp_path / "notice_debs"
+    notice_debs.mkdir()
+    written, missing = N.add_notices(root, staged, notice_debs, TOOLS, download=download)
+    copies = root / TOOLS["kinds"]["snap"]["package_notice_dir"]
+    assert (copies / "libsensors-config/copyright").read_bytes() == SENSORS_COPYRIGHT
+    assert (copies / "libncurses6/copyright").read_bytes() == TINFO_COPYRIGHT
+    assert written == ["libncurses6: of libtinfo6 6.4+20240113-1ubuntu2.2"] and "libtinfo6=6.4+20240113-1ubuntu2.2" in asked
+    assert missing == ["libquux1 1.0-1: its documentation links to quux-base, whose .deb could not be had"]
+    assert not (copies / "libquux1").exists()
+    # a package removed whole gets no copy
+    root2 = tmp_path / "install2"
+    N.add_notices(root2, staged, notice_debs, TOOLS, removed={"libsensors-config"}, download=download)
+    assert not (root2 / TOOLS["kinds"]["snap"]["package_notice_dir"] / "libsensors-config").exists()
+
+
+def test_a_linked_package_of_another_source_gives_no_notice(tmp_path):
+    staged, download, _ = _gap_case(tmp_path, tinfo_source="not-ncurses")
+    root, notice_debs = tmp_path / "install", tmp_path / "notice_debs"
+    notice_debs.mkdir()
+    _, missing = N.add_notices(root, staged, notice_debs, TOOLS, download=download)
+    assert any(m.startswith("libncurses6 ") and "built from not-ncurses" in m for m in missing)
+
+
+def _gap_inventory(tmp_path, staged, notice_debs, files):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    app = _app_deb(tmp_path, elf(b"\x0a" * 20))
+    root = tmp_path / "snap"
+    _write_tree(root, files)
+    idx = L.debs_index(sorted(staged.glob("*.deb")), sorted(notice_debs.glob("*.deb")))
+    body = L.classify(L.walk(root), "snap", "amd64", L.first_party_index(app), idx, TOOLS, root)
+    return {"schema": L.SCHEMA, "artifact": {"kind": "snap", "sha256": "0" * 64}, **body}
+
+
+def test_the_inventory_takes_the_copy_after_the_cleanup_and_still_refuses_a_package_without_one(tmp_path):
+    staged, download, _ = _gap_case(tmp_path)
+    install, notice_debs = tmp_path / "install", tmp_path / "notice_debs"
+    notice_debs.mkdir()
+    N.add_notices(install, staged, notice_debs, TOOLS, download=download)
+    rel = TOOLS["kinds"]["snap"]["package_notice_dir"]
+    copies = {f"{rel}/{p}/copyright": (install / rel / p / "copyright").read_bytes() for p in ("libsensors-config", "libncurses6")}
+    # what the snap holds after the gpu-2404 cleanup: the packages' files it does not list, no documentation, no dangling link
+    files = {"etc/sensors3.conf": b"chip\n", f"{TRI}/libncurses.so.6.4": elf(b"\x41" * 20, soname="libncurses.so.6"),
+             f"{TRI}/libquux.so.1": elf(b"\x42" * 20), **copies}
+    inv = _gap_inventory(tmp_path, staged, notice_debs, files)
+    pk = {p["package"]: p for p in inv["packages"]}
+    assert pk["libsensors-config"]["notice"] == {"path": f"{rel}/libsensors-config/copyright", "sha256": hashlib.sha256(SENSORS_COPYRIGHT).hexdigest()}
+    assert pk["libncurses6"]["notice"]["of_package"] == "libtinfo6" and pk["libncurses6"]["notice"]["path"] == f"{rel}/libncurses6/copyright"
+    probs = L.problems(inv, TOOLS)
+    assert probs == ["libquux1 1.0-1: no licence notice (usr/share/doc/libquux1/copyright) in the artifact"], probs
+    # without the linked package's .deb the copy cannot be checked, so it is no notice
+    inv2 = _gap_inventory(tmp_path / "2", staged, tmp_path / "empty", files)
+    assert {p["package"]: p for p in inv2["packages"]}["libncurses6"]["notice"] is None
+
+
+def test_a_copy_with_other_bytes_or_from_a_package_of_another_source_is_no_notice(tmp_path):
+    staged, download, _ = _gap_case(tmp_path)
+    notice_debs = tmp_path / "notice_debs"
+    notice_debs.mkdir()
+    rel = TOOLS["kinds"]["snap"]["package_notice_dir"]
+    inv = _gap_inventory(tmp_path, staged, notice_debs, {"etc/sensors3.conf": b"chip\n", f"{rel}/libsensors-config/copyright": b"forged\n"})
+    assert {p["package"]: p for p in inv["packages"]}["libsensors-config"]["notice"] is None
+    other = tmp_path / "other_notice_debs"
+    other.mkdir()
+    deb(other / "libtinfo6.deb", "libtinfo6", "6.4+20240113-1ubuntu2.2", {"usr/share/doc/libtinfo6/copyright": TINFO_COPYRIGHT}, source="elsewhere")
+    inv2 = _gap_inventory(tmp_path / "2", staged, other, {f"{TRI}/libncurses.so.6.4": elf(b"\x41" * 20, soname="libncurses.so.6"),
+                                                          f"{rel}/libncurses6/copyright": TINFO_COPYRIGHT})
+    assert {p["package"]: p for p in inv2["packages"]}["libncurses6"]["notice"] is None
+    assert not [f for f in inv2["files"] if f.get("package") == "libtinfo6"], "a notice-only .deb attributes no file"
