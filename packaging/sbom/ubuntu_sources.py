@@ -48,7 +48,9 @@ class Refused(Exception):
 
 
 def asset_name(name: str) -> str:
-    return re.sub(r"[^A-Za-z0-9._+-]", "_", name)
+    """The name a source file gets as a release asset: letters, digits, '.', '_' and '-' only. GitHub renames asset names with other
+    characters, and Ubuntu file names carry '+' and '~' (gtk+3.0_3.24.41.orig.tar.xz, 1.2+dfsg-1~24.04.1); the index records both names."""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", name)
 
 
 def _get(url: str, tries: int = 4) -> bytes:

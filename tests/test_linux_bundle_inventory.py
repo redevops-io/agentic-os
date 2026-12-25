@@ -476,3 +476,8 @@ def test_a_malformed_or_linked_staged_record_is_refused(tmp_path):
     inv = {"schema": L.SCHEMA, "artifact": {"kind": "snap", "sha256": "0" * 64}, "resolver": "staged-debs", "files": [], "packages": [],
            "unresolved": [], "tools": [], "staged_record": {"path": "x", "rows": [], "malformed": True}}
     assert any("not the staged-packages table" in p for p in L.problems(inv, TOOLS))
+
+
+def test_source_asset_names_carry_only_characters_github_keeps():
+    assert U.asset_name("gtk+3.0_3.24.41-4ubuntu1.3.debian.tar.xz") == "gtk_3.0_3.24.41-4ubuntu1.3.debian.tar.xz"
+    assert U.asset_name("docker.io-app_29.1.3-0ubuntu3~24.04.2.dsc") == "docker.io-app_29.1.3-0ubuntu3_24.04.2.dsc"
