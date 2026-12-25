@@ -39,19 +39,66 @@ library and UI tests with a fake proposer.
 
 * a change that waits for a condition, documents that disagree, and a value no document settles (the reason is given);
 * an amended-and-restated agreement whose restatement Context Runtime cannot validate (the figure is withheld, not guessed);
-* a folder in which a file was not read (damaged, scanned with no text layer, encrypted, too large, unreadable, or a reader stopped):
-  nothing from that folder is quoted, to the person or to an agent, and every contract figure is withheld, in every folder, until the file
-  is fixed or removed, because the unread file could be an amendment that changes a figure of any contract in the reader's scope. Folders
-  that were read in full are still quoted, with each line that states a contract fact withheld. This is a change against the 0.1.9
-  desktop release, which still quoted the other files of such a folder. When no folder that was read in full matches, the whole answer is
-  withheld as "a registered folder has not been read completely" (`not_indexed`, `contract_facts_withheld.unread`), before any model call.
-  When passages are quoted from other folders, the reply names each unread file and its folder and says that every contract figure is withheld
-  until those files are fixed or removed (`contract_facts_partial`: `unread`, `quoted`, `recovery`). `knowledge.search` returns `withheld`
-  with the reason `not_indexed`, the unread files and the folders it quoted, so an agent can tell a withheld folder from a search that
-  matched nothing. Fixing or removing the file is noticed at the next question and the folder is read again (the unread files are watched
-  like the read ones);
+* a figure that something the app could not read may bear on (owner decision D6, see "What could not be read" below): a file of a
+  registered folder that was not read (damaged, scanned with no text layer, encrypted, too large, locked, or a reader stopped), or a
+  registered folder the app cannot read now. Nothing from a folder with a part that was not read is quoted, to the person or to an
+  agent. Folders that were read in full are still quoted, with each line that states a withheld figure withheld. When no folder that was
+  read in full matches, the whole answer is withheld as "a registered folder has not been read completely" (`not_indexed`,
+  `contract_facts_withheld.unread`), before any model call. `knowledge.search` returns `withheld` with the reason `not_indexed`, the
+  unread files, the folders it quoted and what to do, so an agent can tell a withheld folder from a search that matched nothing. Fixing
+  or removing the file, or giving the app back its access, is noticed at the next question (the unread files are watched like the read
+  ones);
 * contract language the rules do not recognise: real-language coverage is still small in this release, so many figures in your own
   agreements are quoted with their passages and withheld rather than stated as current.
+
+## What could not be read (owner decision D6)
+
+"For authoritative document-derived figures, incomplete access could conceal an amendment, superseding agreement or contradictory
+evidence. A disclaimer alone does not make a potentially outdated figure safe to present as current."
+
+| What the app could read | What the answer does |
+| --- | --- |
+| Every registered folder, in full | resolves and verifies the figures as usual |
+| Not a registered folder at all (its permission was removed, the drive is gone) | says it was not searched and why; withholds each figure it may bear on |
+| Part of a folder (a locked subfolder, an encrypted or scanned file) | names the part and why; withholds each figure it may bear on |
+| Something that is demonstrably unrelated to a figure | shows that verified figure, and still names what was not read |
+| Something whose relevance cannot be established | treats it as related: the figure is withheld |
+
+**The relevance rule** (`agentic_os/knowledge/coverage.py`, `RULE` `d6/1`; deterministic, no model is asked). A part that was not read is
+*demonstrably unrelated* to a figure only when all four hold; anything else, including anything that cannot be established, makes it
+related, and the figure is withheld:
+
+1. **Separate folder.** It lies in a registered folder that holds none of the documents the figure rests on (every evidence document,
+   any role), and the two folders do not contain one another. A part that was not read in the same folder as one of the figure's
+   documents is always related. A folder whose place on disk is not known is related.
+2. **Known parties.** The documents the figure rests on name the contract's parties (Context Runtime's extraction). None named: related.
+3. **Nothing read there points to this contract.** No document the app read in that folder (for a folder it cannot read now: its last
+   complete reading; none, or an incomplete one: related) names parties that include every party of the figure's contract, whatever its
+   kind, and every contract instrument read there names its parties: one that names none could amend by title or date, so it is related.
+   Only a document that is not a contract instrument may name no parties.
+4. **Its own name names another contract's party and none of this one's.** The names the app can still read (the registered folder's
+   name, its folder name and the part's path) contain the distinctive name (the first word that is not a legal form: "Globex" of "Globex
+   Corporation") of a party to another contract the app has read, and no distinctive word of any party of the figure's contract appears
+   in those names or in the name of any folder above it. "private", "scans" or "notes" name no party: relevance cannot be established.
+   The folders above it never count as evidence that it is unrelated (a home folder carries a person's name).
+
+The rule trusts one thing: that a person keeps a counterparty's documents under that counterparty's name, apart from the folder of the
+contract asked about. It never trusts the absence of a name, the size of a folder or how long ago it was readable.
+
+**What the person is told.** Each withheld figure has its own line: "MONTHLY FEE: withheld as of <date>: not shown because QA-Denied could
+not be read, and what was not read could contain a later amendment or a superseding agreement of this contract." The answer then says
+what was searched in full ("Searched in full: …"), each part that was not read and why ("Not read in <folder>: <part> (<why>)", or "Not
+searched: <folder>, because the app cannot read it now" with the access fix from `agentic_os/folder_access.py`), each figure shown although
+something was not read and why that cannot bear on it, and what to do. A withheld figure appears nowhere in the reply: its record carries
+the slot, `presentable: false`, `value: null`, `reasons: ["access_incomplete"]` and the `withheld_reason`, and no decision, candidate,
+history, citation or evidence; the reply carries no envelope (`resolution` is null) while any figure is withheld, and the verdict lists
+only the figures shown. `coverage` (in the reply, in `contract_facts`, in `knowledge.search` and in the answer export) lists every part
+not read and, per figure, the parts that withhold it (`related`: why) or that it is shown despite (`unrelated`: why). When no figure is
+shown, `contract_facts_partial` lists the parts (a folder the app cannot read now as `file` "all of it") with what to do. A person cannot
+review or confirm a figure that is withheld this way (`GET /api/knowledge/fact-candidate` answers 409 `not_indexed`).
+
+**Quoted text** is unchanged from before D6: passages of a folder with a part that was not read are not quoted; passages of the folders
+read in full are, and a line that states a withheld figure is withheld.
 
 ## Where it happens
 
@@ -185,7 +232,7 @@ text.
 While it is withheld, the reply says so in words and says what to do: `contract_facts_withheld` (Sidekick) and `withheld`
 (`knowledge.search`) carry the `reason`, its `words` (`FactsUnavailable.WORDS`) and the `recovery` (`FactsUnavailable.RECOVERY`), and the
 reply text states both. For a changed document the recovery is that the app reads it again by itself; after a `timeout` it is to ask again;
-for unread files it is to fix them or remove them from their folders. These replies carry no envelope (`resolution` is null), so a screen
+for unread files it is to fix them or remove them from their folders; for a folder or a part the app may not read it is the access fix. These replies carry no envelope (`resolution` is null), so a screen
 takes the reason from these members; Projects UI 0.5.10 shows the words on the card and in the answer
 (`tests/fixtures/reply_shapes/sidekick_reply_withheld_*.json` are the golden replies).
 

@@ -1,0 +1,416 @@
+"""What the app could not read for an answer, and which contract figures that may bear on (owner decision D6, 2026-12-25).
+
+"For authoritative document-derived figures, incomplete access could conceal an amendment, superseding agreement or contradictory
+evidence. A disclaimer alone does not make a potentially outdated figure safe to present as current."
+
+An *inaccessible part* is one of:
+
+* a registered folder the app cannot read now (its permission was removed, the drive is gone): ``kind`` "folder";
+* a file or subfolder of a registered folder that was not read (locked, encrypted, scanned, too large, damaged): ``kind`` "file";
+* a registered folder whose reading did not complete: ``kind`` "incomplete".
+
+Behaviour, per figure (a contract fact Context Runtime resolved over the folders read in full):
+
+=====================================  ==========================================================================================
+Every registered folder read in full   the figure as resolved and verified (nothing here applies)
+A part is related to the figure        the figure is withheld; the answer says which part, why, and what to do
+Every part demonstrably unrelated      the verified figure is shown, and the answer still names what was not read
+Relevance cannot be established        related (fail closed)
+=====================================  ==========================================================================================
+
+THE RELEVANCE RULE (``RULE``; deterministic, no model is asked). A part is *demonstrably unrelated* to a figure only when ALL hold;
+anything else, including anything that cannot be established, makes it *related* and the figure is withheld:
+
+1. Separate folder. The part lies in a registered folder that holds none of the documents the figure rests on (every evidence
+   document, any role), and the folders do not contain one another. A part that was not read in the same folder as one of the
+   figure's documents is always related. A folder whose place on disk is unknown is related.
+2. Known parties. The documents the figure rests on name the contract's parties (Context Runtime's extraction). None named: related.
+3. Nothing read points to this contract. No document the app read in the part's folder (for a folder it cannot read now: its last
+   complete reading; none, or an incomplete one: related) names parties that include every party of the figure's contract, whatever
+   its kind; and every contract instrument read there names its parties (one that names none could amend by title or date: related).
+   Only a document that is not a contract instrument (``kind`` other) may name no parties.
+4. Its own name names another contract's party and none of this one's. The names the app can still read (the registered folder's
+   name, its folder name and the part's path) contain the distinctive name (the first word that is not a legal form, such as "Globex"
+   of "Globex Corporation") of a party to another contract the app has read, and no distinctive word of any party of the figure's
+   contract appears in those names or in the name of any folder above it. A name such as "private", "scans" or "notes" names no party:
+   relevance cannot be established, so related. The folders above it never count as evidence that it is unrelated (a home folder
+   carries a person's name).
+
+The rule trusts one thing: that a person keeps a counterparty's documents under that counterparty's name, apart from the folder
+of the contract asked about. It never trusts the absence of a name, the size of a folder or how long ago it was readable.
+
+Quoted text: unchanged from KN-5. Passages of a folder with a part that was not read are not quoted (its readable files could be
+read out of their context); passages of the folders read in full are quoted, and a line that states a withheld figure is withheld.
+"""
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+
+RULE = "d6/1"
+
+#: Words of a party's name that say what kind of entity it is, not which one (never distinctive).
+_LEGAL = frozenset("""ltd limited plc inc incorporated llc llp lp corp corporation co company gmbh ag sa sas sarl bv nv pty pte oy ab as
+srl spa kk kft sro the and of for de der la le les et und group holdings holding international partners trust bank""".split())
+_TOKEN = re.compile(r"[^\W_]+", re.U)
+_CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z])")
+#: Instrument kinds that can change a contract figure (Context Runtime ``extract._kind_of``); "other" cannot.
+_CONTRACT_KINDS_EXCLUDED = frozenset({"other"})
+
+WITHHELD_TAIL = "could contain a later amendment or a superseding agreement of this contract"
+
+
+SESSION_ONLY = " (this session only)"
+
+
+def _plain(name: str) -> str:
+    return str(name or "").replace(SESSION_ONLY, "")
+
+
+def _tokens(text: str) -> List[str]:
+    return [t.casefold() for t in _TOKEN.findall(_CAMEL.sub(" ", text or ""))]
+
+
+def distinctive(party: str) -> List[str]:
+    """The words of a party's name that say which party it is, in order ("Dunmore Retail plc" -> ["dunmore", "retail"])."""
+    return [t for t in _tokens(party) if len(t) >= 3 and t not in _LEGAL and not t.isdigit()]
+
+
+def brand(party: str) -> str:
+    """The first distinctive word of a party's name ("" when it has none)."""
+    d = distinctive(party)
+    return d[0] if d else ""
+
+
+@dataclass(frozen=True)
+class Part:
+    kind: str                     # folder | file | incomplete
+    folder: str                   # the registered folder's name
+    location: str                 # the registered folder's path ("" unknown)
+    path: str = ""                # the part within it ("" for the whole folder; "x/" for a subfolder)
+    why: str = ""                 # an access reason (folder_access) or a skip reason (extract.SKIP_REASONS)
+    why_words: str = ""
+    message: str = ""             # what to do (folder_access.explain), when known
+    remedy: Tuple[Any, ...] = ()
+    project: str = ""
+    source_id: str = ""
+
+    def label(self) -> str:
+        if self.kind == "file":
+            return f"{self.path} in {self.folder}"
+        return self.folder or self.location or "a registered folder"
+
+    def phrase(self) -> str:
+        """``<part> could not be read`` / ``<file> in <folder> was not read (<why>)``: true of the part, for a sentence of the app."""
+        if self.kind == "folder":
+            return f"{self.label()} could not be read"
+        if self.kind == "incomplete":
+            return f"{self.label()} was not read completely"
+        return f"{self.label()} was not read ({self.why_words or 'it could not be read'})"
+
+    def names(self, parents: bool = True) -> List[str]:
+        """The words of the names the app can still read for this part: the registered folder's name, its own folder name and the part's
+        path; with ``parents``, also every folder above it (a home folder's name is a person's, so it never names a counterparty)."""
+        comps = [c for c in re.split(r"[\\/]+", self.location or "") if c]
+        comps = (comps if parents else comps[-1:]) + [c for c in re.split(r"[\\/]+", self.path or "") if c]
+        out = _tokens(_plain(self.folder))
+        for comp in comps:
+            out += _tokens(os.path.splitext(comp)[0]) + _tokens(comp)
+        return out
+
+    def public(self) -> Dict[str, Any]:
+        d: Dict[str, Any] = {"kind": self.kind, "folder": self.folder, "part": self.path, "why": self.why, "why_words": self.why_words}
+        if self.message:
+            d["message"] = self.message
+        if self.remedy:
+            d["remedy"] = list(self.remedy)
+        return d
+
+
+@dataclass
+class Scope:
+    """A reader's scope now: the registrations it can read (``facts.reader_registrations_for_*`` tuples), the registered folders it can no
+    longer read (projections, ``access.state`` "denied"), and where each readable registration is on disk."""
+
+    readable: List[Tuple[Any, str, str, str]] = field(default_factory=list)
+    lost: List[Dict[str, Any]] = field(default_factory=list)
+    locations: Dict[str, str] = field(default_factory=dict)       # source id -> location
+    project: str = ""
+
+
+def _scope_of(pairs: Iterable[Tuple[Any, Dict[str, Any]]], project_id: str) -> Scope:
+    s = Scope(project=project_id)
+    for sess, p in pairs:
+        sid = str(p.get("source_id", ""))
+        if (p.get("access") or {}).get("state") == "denied":
+            s.lost.append(dict(p))
+        else:
+            s.readable.append((sess, project_id, sid, str(p.get("name", ""))))
+        s.locations[sid] = str(p.get("location", "") or "")
+    return s
+
+
+def person_scope(authority: Any, session: Any, project_id: str) -> Scope:
+    """The person's reader scope (``facts.reader_registrations_for_person``) and the folders of theirs the app cannot read now, from ONE
+    look at their registrations."""
+    try:
+        projections = authority.live_projections_for(session, project_id, unreadable=True)
+    except TypeError:                                         # an authority without the lost folders: they are not known here
+        projections = authority.live_projections_for(session, project_id)
+    return _scope_of(((session, p) for p in projections), project_id)
+
+
+def agent_scope(authority: Any, project_id: str, agent_id: str) -> Scope:
+    """An agent's reader scope (``facts.reader_registrations_for_agent``) and the folders authorized for it that the app cannot read now."""
+    try:
+        pairs = authority.agent_registrations(project_id, agent_id, unreadable=True)
+    except TypeError:                                         # an authority without the lost folders: they are not known here
+        pairs = authority.agent_registrations(project_id, agent_id)
+    return _scope_of(pairs, project_id)
+
+
+def parts_of(indexer: Any, scope: Scope, env: Optional[Mapping[str, str]] = None) -> List[Part]:
+    """Every inaccessible part of ``scope``: the files its readable registrations did not read, and the folders it cannot read now."""
+    from agentic_os import folder_access
+
+    from .facts import UNREAD_WHY
+    out: List[Part] = []
+    facts_of = getattr(indexer, "facts_of", None)
+    for _s, pid, sid, name in scope.readable:
+        fi = facts_of(pid, sid) if callable(facts_of) else None
+        if fi is None or not hasattr(fi, "unread_files"):
+            continue
+        loc = scope.locations.get(sid, "")
+        for f, why in fi.unread_files():
+            if not f or f.startswith("("):                      # "(indexing did not complete)", "(more files)": nothing is known of it
+                out.append(Part("incomplete", name or sid, loc, "", why or "incomplete", "its reading did not complete", project=pid, source_id=sid))
+                continue
+            words = UNREAD_WHY.get(why, "it could not be read")
+            message, remedy = "", ()
+            if (why or "unreadable") == "unreadable" and loc:  # a locked file or subfolder: the access fix, in this platform's words
+                ex = folder_access.explain(os.path.join(loc, f.rstrip("/")), "denied", env)
+                message, remedy = str(ex.get("message", "")), tuple(ex.get("remedy") or ())
+            out.append(Part("file", name or sid, loc, f, why or "unreadable", words, message, remedy, project=pid, source_id=sid))
+    for p in scope.lost:
+        access = p.get("access") or {}
+        out.append(Part("folder", _plain(p.get("name", "")), str(p.get("location", "") or ""), "", str(access.get("reason", "denied")),
+                        "the app cannot read it now", str(access.get("message", "")), tuple(access.get("remedy") or ()),
+                        project=scope.project, source_id=str(p.get("source_id", ""))))
+    return out
+
+
+@dataclass
+class Judgement:
+    """Per fact ref: the parts that withhold it (with why each is related), and the parts it is shown despite (with why each is not)."""
+
+    parts: List[Part] = field(default_factory=list)
+    withheld: Dict[str, List[Tuple[Part, str]]] = field(default_factory=dict)
+    allowed: Dict[str, List[Tuple[Part, str]]] = field(default_factory=dict)
+
+    def reason(self, fact_ref: str) -> str:
+        """Why a withheld figure is not shown, in the app's words ("" when it is not withheld here)."""
+        hits = self.withheld.get(fact_ref)
+        if not hits:
+            return ""
+        phrases = list(dict.fromkeys(p.phrase() for p, _w in hits))
+        return f"not shown because {_join(phrases)}, and what was not read {WITHHELD_TAIL}"
+
+    def public(self, labels: Mapping[str, str]) -> Dict[str, Any]:
+        return {"rule": RULE, "complete": not self.parts,
+                "not_read": [p.public() for p in self.parts],
+                "withheld": [{"fact_ref": ref, "slot": labels.get(ref, ""), "words": self.reason(ref),
+                              "because": [{"kind": p.kind, "folder": p.folder, "part": p.path, "related": w} for p, w in hits]}
+                             for ref, hits in self.withheld.items()],
+                "shown_despite": [{"fact_ref": ref, "slot": labels.get(ref, ""),
+                                   "unrelated": [{"kind": p.kind, "folder": p.folder, "part": p.path, "unrelated": w} for p, w in hits]}
+                                  for ref, hits in self.allowed.items()]}
+
+
+def _join(items: Sequence[str]) -> str:
+    items = list(items)
+    return items[0] if len(items) == 1 else "; ".join(items[:-1]) + "; and " + items[-1]
+
+
+class _Readings:
+    """The documents read per registration (``FactsIndex.instruments``), looked up by registration id or source id."""
+
+    def __init__(self, indexer: Any, scope: Scope) -> None:
+        self.by_reg: Dict[str, Optional[List[Tuple[str, str, str, Tuple[str, ...]]]]] = {}
+        self.reg_of_sid: Dict[str, str] = {}
+        self.sid_of_reg: Dict[str, str] = {}
+        self.unread_of_reg: Dict[str, bool] = {}
+        facts_of = getattr(indexer, "facts_of", None)
+        pairs = [(pid, sid) for _s, pid, sid, _n in scope.readable] + [(scope.project, str(p.get("source_id", ""))) for p in scope.lost]
+        for pid, sid in pairs:
+            fi = facts_of(pid, sid) if callable(facts_of) and sid else None
+            if fi is None:
+                continue
+            reg = str(getattr(fi, "registration_id", ""))
+            self.reg_of_sid[sid], self.sid_of_reg[reg] = reg, sid
+            ins = getattr(fi, "instruments", None)
+            self.by_reg[reg] = ins() if callable(ins) else None
+            self.unread_of_reg[reg] = bool(fi.unread()) if hasattr(fi, "unread") else True
+
+    def parties_known(self) -> List[str]:
+        out: List[str] = []
+        for docs in self.by_reg.values():
+            for _p, _k, _t, parties in docs or ():
+                out += list(parties)
+        return list(dict.fromkeys(out))
+
+    def parties_of(self, reg: str, path: str) -> Tuple[str, ...]:
+        for p, _k, _t, parties in self.by_reg.get(reg) or ():
+            if p == path:
+                return parties
+        return ()
+
+
+def _real(p: str) -> str:
+    try:
+        return os.path.realpath(p)
+    except (OSError, ValueError):
+        return p
+
+
+def _nested(a: str, b: str) -> bool:
+    a, b = _real(a).rstrip(os.sep) or os.sep, _real(b).rstrip(os.sep) or os.sep
+    return a == b or a.startswith(b + os.sep) or b.startswith(a + os.sep)
+
+
+def _covers(contract: Sequence[str], parties: Sequence[str]) -> bool:
+    """Whether ``parties`` include every party of ``contract`` (by distinctive name)."""
+    mine = {brand(p) for p in parties if brand(p)} | {" ".join(distinctive(p)) for p in parties}
+    return all((brand(c) in mine) or (" ".join(distinctive(c)) in mine) for c in contract if brand(c))
+
+
+def relation(fact: Any, part: Part, readings: _Readings, scope: Scope) -> Tuple[bool, str]:
+    """(related, why) for one fact and one inaccessible part: THE RULE in the module docstring, in its order."""
+    from .facts import evidence_span
+    if part.kind == "incomplete":
+        return True, "the reading of that folder did not complete, so nothing is known of what it holds"
+    docs: List[Tuple[str, str]] = []
+    for e in getattr(fact, "evidence", ()) or ():
+        sp = evidence_span(e)
+        docs.append((str(e.scope.subject), sp[0] if sp else ""))
+    regs = {r for r, _p in docs}
+    if not regs:
+        return True, "the documents this figure rests on are not known"
+    # 1. separate folder
+    part_reg = readings.reg_of_sid.get(part.source_id, "")
+    if part_reg and part_reg in regs:
+        return True, "it is in the same registered folder as a document this figure rests on"
+    if not part.location:
+        return True, "where that folder is on disk is not known"
+    for reg in regs:
+        loc = scope.locations.get(readings.sid_of_reg.get(reg, ""), "")
+        if not loc:
+            return True, "where the folder of a document this figure rests on is on disk is not known"
+        if _nested(loc, part.location):
+            return True, "that folder and the folder of a document this figure rests on contain one another"
+    # 2. known parties
+    contract = list(dict.fromkeys(p for r, path in docs for p in readings.parties_of(r, path)))
+    if not any(brand(p) for p in contract):
+        return True, "the documents this figure rests on do not name the contract's parties"
+    # 3. nothing read there points to this contract
+    read = readings.by_reg.get(part_reg) if part_reg else None
+    if read is None:
+        return True, "the app has no reading of that folder"
+    if part.kind == "folder" and readings.unread_of_reg.get(part_reg, True):
+        return True, "the app's last reading of that folder was not complete"
+    for path, kind, _title, parties in read:
+        named = any(brand(p) for p in parties)
+        if named and _covers(contract, parties):               # any document between this contract's parties, whatever its kind
+            return True, f"a document read there ({os.path.basename(path)}) is between this contract's parties"
+        if not named and kind not in _CONTRACT_KINDS_EXCLUDED:
+            return True, f"a document read there ({os.path.basename(path)}) does not name its parties, so it could amend this contract by title or date"
+    # 4. its name names another contract's party and none of this one's
+    mine = {t for p in contract for t in distinctive(p)}
+    if set(part.names(parents=True)) & mine:                  # any folder of its path: conservative
+        return True, "its name, or the name of a folder it is in, shares a word with the name of a party to this contract"
+    own = set(part.names(parents=False))                      # only its own names may say whose documents it holds
+    contract_brands = {brand(p) for p in contract}
+    for q in readings.parties_known():
+        b = brand(q)
+        if b and b not in contract_brands and b not in mine and b in own:
+            return False, (f"its name names {q}, a party to another contract, and none of this contract's parties, and no document the app read "
+                           f"there is between this contract's parties")
+    return True, "nothing shows it cannot hold a document of this contract"
+
+
+def judge(facts: Sequence[Any], parts: Sequence[Part], indexer: Any, scope: Scope) -> Judgement:
+    """Each fact against each part (THE RULE): withheld when any part is related to it."""
+    j = Judgement(parts=list(parts))
+    if not parts:
+        return j
+    readings = _Readings(indexer, scope)
+    for f in facts or ():
+        ref = f.slot.ref
+        rel, unrel = [], []
+        for part in parts:
+            related, why = relation(f, part, readings, scope)
+            (rel if related else unrel).append((part, why))
+        if rel:
+            j.withheld[ref] = rel
+        elif unrel:
+            j.allowed[ref] = unrel
+    return j
+
+
+def searched(indexer: Any, readable: Sequence[Tuple[Any, str, str, str]], held: Iterable[str]) -> List[str]:
+    """The names of the readable registrations searched in full (those with no part that was not read)."""
+    held = set(held)
+    facts_of = getattr(indexer, "facts_of", None)
+    out = []
+    for _s, pid, sid, name in readable:
+        fi = facts_of(pid, sid) if callable(facts_of) else None
+        if fi is None or getattr(fi, "registration_id", "") not in held:
+            out.append(name or sid)
+    return out
+
+
+def unread_folders(j: Judgement) -> List[Dict[str, str]]:
+    """The folders the app cannot read now, as entries of a reply's ``unread`` list (``file`` "all of it")."""
+    return [{"folder": p.folder, "file": "all of it", "why": p.why or "denied", "why_words": p.why_words} for p in j.parts if p.kind == "folder"]
+
+
+def _file_entries(j: Judgement) -> List[Dict[str, str]]:
+    return [{"folder": p.folder, "file": p.path or "(its reading did not complete)", "why": p.why, "why_words": p.why_words or "it could not be read"}
+            for p in j.parts if p.kind in ("file", "incomplete")]
+
+
+def not_searched(j: Judgement) -> List[str]:
+    """``Not searched: <folder>, because the app cannot read it now. <what to do>`` for each folder the app cannot read now (the words of a
+    person's reply, ``projects_api._unreadable_folders``), for a record that has no such line of its own."""
+    return [f"Not searched: {p.folder}, because the app cannot read it now. {p.message}".rstrip() for p in j.parts if p.kind == "folder"]
+
+
+def remedies(j: Judgement, folders: bool = False) -> List[str]:
+    """What to do about the parts that were not read, once each. A folder the app cannot read now is told by the reply's "Not searched"
+    line with its own remedy; ``folders`` includes those remedies here too (a record that stands on its own)."""
+    from .facts import unread_sentences
+    files = _file_entries(j)
+    out = unread_sentences(files, quoted=False)[len(files):]
+    out += [p.message for p in j.parts if (p.kind == "file" or (folders and p.kind == "folder")) and p.message]
+    return list(dict.fromkeys(out))
+
+
+def sentences(j: Judgement, labels: Mapping[str, str], searched_names: Sequence[str]) -> List[str]:
+    """What the person is told, true in every case: what was searched in full; each part that was not read, why, and that its folder is
+    not quoted (``facts.unread_sentences``); each figure shown although something was not read, and why that cannot bear on it; and
+    what to do. (Each withheld figure says why in its own line: ``Judgement.reason``; a folder the app cannot read now is told by the
+    reply's "Not searched" line.)"""
+    from .facts import unread_sentences
+    if not j.parts:
+        return []
+    out: List[str] = []
+    if searched_names:
+        out.append(f"Searched in full: {', '.join(dict.fromkeys(searched_names))}.")
+    files = _file_entries(j)
+    out += unread_sentences(files, quoted=False)
+    for ref, hits in j.allowed.items():
+        out.append(f"{labels.get(ref, 'A figure')} is shown although {_join([p.phrase() for p, _w in hits])}: "
+                   + "; ".join(f"{p.label()}: {w}" for p, w in hits) + ".")
+    out += list(dict.fromkeys(p.message for p in j.parts if p.kind == "file" and p.message))
+    return out

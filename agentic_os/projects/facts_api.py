@@ -99,12 +99,19 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
         authority = getattr(app.state, "desktop_sources", None)
         if authority is None:
             raise _refused(503, "unavailable", UNAVAILABLE_WORDS)
-        readable = facts.reader_registrations_for_person(authority, current_session.get(), project)
+        from agentic_os.knowledge import coverage
+        scope = coverage.person_scope(authority, current_session.get(), project)
+        readable = scope.readable
         try:
             res = facts.resolve(authority.indexer, [(s, p, i) for s, p, i, _n in readable], [slot], [], as_of=as_of)
         except facts.FactsUnavailable as e:
             raise _refused(409, e.reason, f"The figure cannot be checked now: {e.words}.") from None
         fact = res.context.fact(slot)
+        parts = coverage.parts_of(authority.indexer, scope) if fact is not None else []
+        if parts:                                                 # owner decision D6: a folder it cannot read now may bear on this figure
+            judged = coverage.judge([fact], parts, authority.indexer, scope)
+            if slot in judged.withheld:
+                raise _refused(409, "not_indexed", f"The figure cannot be checked now: it is {judged.reason(slot)}.")
         presented = getattr(res, "presented", None)
         verdict = presented.verdict(slot) if presented is not None else None
         names = {}
@@ -254,10 +261,14 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
             raise _refused(503, "unavailable", UNAVAILABLE_WORDS)
         project = ref(body.get("project", "main"), "project")
         passages = search.search_as_person(authority, project, question)
-        readable = facts.reader_registrations_for_person(authority, current_session.get(), project)
-        _res, rendered = facts_render.resolve_and_render(authority.indexer, readable, question, passages)
-        return {"schema": "agentic-os.answer-export/v1", "question": question, "citations": rendered.citations, "facts": rendered.fact_lines,
-                "contract_facts": rendered.summary(), "resolution": rendered.resolution(), "verdict": rendered.verdict()}
+        from agentic_os.knowledge import coverage
+        scope = coverage.person_scope(authority, current_session.get(), project)
+        _res, rendered = facts_render.resolve_and_render(authority.indexer, scope.readable, question, passages, scope=scope)
+        out = {"schema": "agentic-os.answer-export/v1", "question": question, "citations": rendered.citations, "facts": rendered.fact_lines,
+               "contract_facts": rendered.summary(), "resolution": rendered.resolution(), "verdict": rendered.verdict()}
+        if rendered.coverage:
+            out["coverage"] = rendered.coverage
+        return out
     from agentic_os.knowledge import test_faults
     pols = policies()
     if test_faults.build_enabled():                             # a fault-injection TEST build only: never mounted in a production build

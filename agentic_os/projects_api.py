@@ -1502,7 +1502,7 @@ def _documents_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
     if authority is None:
         return None
     from agentic_os.desktop_sources import current_session
-    from agentic_os.knowledge import answer, facts, facts_render, search
+    from agentic_os.knowledge import answer, coverage, facts, facts_render, search
     from agentic_os.projects import app_state
     pid = str(ctx.get("project") or ((provider.projects() or [{}])[0].get("id") if provider is not None else "") or "main")
     if not search.has_sources(authority, pid):
@@ -1516,8 +1516,9 @@ def _documents_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
         return None
     if not facts.document_answers_enabled():
         return {"text": DOCUMENT_ANSWERS_OFF, "topic": "Your documents", "citations": [], "document_answers": "off"}
-    readable = facts.reader_registrations_for_person(authority, current_session.get(), pid)
-    res, closest = facts_render.resolve_and_render(authority.indexer, readable, text, passages)
+    scope = coverage.person_scope(authority, current_session.get(), pid)
+    readable = scope.readable
+    res, closest = facts_render.resolve_and_render(authority.indexer, readable, text, passages, scope=scope)
     held = set(closest.facts_withheld_for)
     if held:                                                    # a folder with an unread file: none of its passages is offered, shown or noted
         passages = [p for p in passages if getattr(p, "registration_id", "") not in held]
@@ -1533,16 +1534,22 @@ def _documents_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
         withheld_all = {"reason": reason, "before_any_model_call": True, "words": words, "recovery": recovery}
         why = [f"From your documents: nothing is quoted, because {words}."]
         unread = facts.unread_in(authority.indexer, readable) if reason == "not_indexed" else []
+        judged = getattr(res, "judgement", None) if res is not None else None
         if unread:
             withheld_all["unread"] = unread
             why += facts.unread_sentences(unread, quoted=False)
             withheld_all["recovery"] = " ".join(why[1 + len(unread):])
+        elif judged is not None and judged.parts and reason == "not_indexed":
+            withheld_all["recovery"] = " ".join(p.message for p in judged.parts if p.message) or recovery
         elif recovery:
             why.append(recovery)
         body = answer.document_text(lead, "\n".join(why), [*facts_block, *notes])
-        return {"text": body, "topic": "Your documents", "grounded": False, "extractive": True, "model_selected": False, "citations": [], "notes": notes,
-                "provenance": answer.provenance("evidence"), "app_state": state, "contract_facts": closest.summary(), "resolution": closest.resolution(), "verdict": closest.verdict(),
-                "contract_facts_withheld": withheld_all}
+        out = {"text": body, "topic": "Your documents", "grounded": False, "extractive": True, "model_selected": False, "citations": [], "notes": notes,
+               "provenance": answer.provenance("evidence"), "app_state": state, "contract_facts": closest.summary(), "resolution": closest.resolution(), "verdict": closest.verdict(),
+               "contract_facts_withheld": withheld_all}
+        if closest.coverage:
+            out["coverage"] = closest.coverage
+        return out
     model, lines = context.knowledge_model()
     # A model only CHOOSES lines of the person's passages (it answers with their numbers; nothing else it writes is read or shown). What the app says about
     # approvals is read AFTER the model has answered, so a change during a slow answer is what the person sees, and it is the app's own sentence from the one
@@ -1566,11 +1573,20 @@ def _documents_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
     if facts_block:
         body = body + "\n\n" + "\n".join(facts_block)
     partial = None
-    if held:                                                    # quoted from the folders read in full; every figure withheld, and why
-        unread = facts.unread_in(authority.indexer, readable)
-        partial = {"reason": "not_indexed", "unread": unread, "quoted": _quoted_sources(rendered.citations),
-                   "recovery": facts.unread_sentences(unread, quoted=True)[len(unread):]}
-        body = body + "\n\n" + "\n".join(facts.unread_sentences(unread, quoted=True))
+    judged = getattr(res, "judgement", None)
+    if judged is not None and judged.parts:
+        # owner decision D6: what was searched, what was not read and why, which figures are withheld and why, which are shown despite it
+        # and why, and what to do (coverage.sentences). A figure a part that was not read may bear on is withheld; one it demonstrably
+        # cannot bear on is shown. Passages of a folder with a part that was not read are not quoted (KN-5, unchanged).
+        labels = {f["fact_ref"]: f["slot"] for f in rendered.facts}
+        words = coverage.sentences(judged, labels, coverage.searched(authority.indexer, readable, held))
+        body = body + "\n\n" + "\n".join(words)
+        if (held or judged.withheld) and not any(f.get("presentable") for f in rendered.facts):
+            # no figure is shown: the reply's own record of it (passages quoted only from folders read in full), with each folder the app
+            # cannot read now listed as not read at all, and what to do about each
+            unread = facts.unread_in(authority.indexer, readable) + coverage.unread_folders(judged)
+            partial = {"reason": "not_indexed", "unread": unread, "quoted": _quoted_sources(rendered.citations),
+                       "recovery": " ".join(coverage.remedies(judged, folders=True))}
     reply = {"text": body, "topic": "Your documents", "grounded": False, "extractive": True, "model_selected": picked, "citations": rendered.citations, "notes": notes,
              "provenance": answer.provenance(kind), "app_state": state, "contract_facts": rendered.summary(), "resolution": rendered.resolution(), "verdict": rendered.verdict(),
              "actions": [{"label": "Where this came from", "kind": "explain", "ref": passages[0].locator or passages[0].source_name}]}
@@ -1580,6 +1596,8 @@ def _documents_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
         reply["model_answer_withheld"] = withheld
     if partial:
         reply["contract_facts_partial"] = partial
+    if rendered.coverage:
+        reply["coverage"] = rendered.coverage
     return reply
 
 
@@ -2289,8 +2307,11 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
             passages = _ks.search_as_agent(desktop, default_pid, query, agent, k=int(limit))
             if not passages or not _facts.document_answers_enabled():
                 return empty
-            readable = _facts.reader_registrations_for_agent(desktop, default_pid, agent)
-            _res, rendered = _render.resolve_and_render(desktop.indexer, readable, query, passages)
+            from agentic_os.knowledge import coverage as _coverage
+            scope = _coverage.agent_scope(desktop, default_pid, agent)
+            readable = scope.readable
+            _res, rendered = _render.resolve_and_render(desktop.indexer, readable, query, passages, scope=scope)
+            judged = getattr(_res, "judgement", None) if _res is not None else None
             out = {"passages": rendered.citations, "facts": rendered.fact_lines, "contract_facts": rendered.summary(),
                    "resolution": rendered.resolution(), "verdict": rendered.verdict()}
             if rendered.all_withheld:                       # passages matched but none may be shown: say so, distinct from "nothing matched"
@@ -2300,13 +2321,21 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
                 unread = _facts.unread_in(desktop.indexer, readable) if reason == "not_indexed" else []
                 if unread:
                     w["unread"], w["recovery"], w["quoted"] = unread, " ".join(_facts.unread_sentences(unread, quoted=False)[len(unread):]), []
+                elif judged is not None and judged.parts and reason == "not_indexed":
+                    w["recovery"], w["quoted"] = " ".join(p.message for p in judged.parts if p.message) or w["recovery"], []
                 out["withheld"] = w
-            elif rendered.facts_withheld_for:               # quoted from the folders read in full; the others and every contract fact withheld
+            elif rendered.facts_withheld_for or (judged is not None and judged.withheld):
+                # owner decision D6: quoted from the folders read in full; a folder with a part that was not read is not quoted, and each
+                # figure that what was not read may bear on is withheld (coverage.py); a figure it demonstrably cannot bear on is shown
                 unread = _facts.unread_in(desktop.indexer, readable)
-                out["withheld"] = {"reason": "not_indexed", "scope": "folders_with_unread_files_and_every_contract_fact",
+                labels = {f["fact_ref"]: f["slot"] for f in rendered.facts}
+                out["withheld"] = {"reason": "not_indexed", "scope": "folders_with_unread_parts_and_the_figures_they_may_bear_on",
                                    "words": _facts.FactsUnavailable.WORDS["not_indexed"], "unread": unread,
                                    "quoted": _quoted_sources(rendered.citations),
-                                   "recovery": " ".join(_facts.unread_sentences(unread, quoted=True)[len(unread):])}
+                                   "recovery": " ".join(_coverage.sentences(judged, labels, _coverage.searched(desktop.indexer, readable, rendered.facts_withheld_for))
+                                                        + _coverage.not_searched(judged)) if judged is not None else ""}
+            if rendered.coverage:
+                out["coverage"] = rendered.coverage
             return out
 
         def note(self, agent=""):

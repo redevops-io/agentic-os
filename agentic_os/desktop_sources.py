@@ -604,7 +604,7 @@ class DesktopSourceAuthority:
             access = p.get("access") or {}
             if access.get("state") == "denied":
                 out.append({"name": str(p.get("name", "")).replace(SESSION_ONLY, ""), "location": p.get("location", ""),
-                            "message": access.get("message", ""), "remedy": access.get("remedy", [])})
+                            "source_id": str(p.get("source_id", "")), "message": access.get("message", ""), "remedy": access.get("remedy", [])})
         return out
 
     def current_projections(self, project_id: str) -> List[Dict[str, Any]]:
@@ -645,19 +645,21 @@ class DesktopSourceAuthority:
         proj["access"] = {"state": "denied", "reason": r.access_lost, "message": words["message"], "remedy": words["remedy"]}
         return proj
 
-    def agent_registrations(self, project_id: str, agent_id: str) -> List[tuple]:
+    def agent_registrations(self, project_id: str, agent_id: str, *, unreadable: bool = False) -> List[tuple]:
         """``[(session, projection)]`` for the live registrations of ``project_id`` that the person authorized ``agent_id`` to read, for that agent's
         ``knowledge.search``. No agent id, or an agent no one authorized, gets nothing: holding ``knowledge.read`` alone reads nothing. The caller reads
         each one as the session that made it (``acting_as``), so every read still asks the registration itself (lease, revocation epoch) and is discarded
-        if it ended meanwhile; this method only says which registrations exist now and are authorized for this agent."""
+        if it ended meanwhile; this method only says which registrations exist now and are authorized for this agent. With ``unreadable``, the
+        authorized folders the app cannot read now are included too, as errors that say why (``access.state`` "denied"): what the agent's answer
+        could not search, so the figures they may bear on are withheld (agentic_os/knowledge/coverage.py)."""
         if not agent_id:
             return []
         with self._lock:
             regs = [r for r in self._registrations if r.project == project_id and agent_id in r.agents and not r.pending and not r.revoked]
         self._recheck(regs)
         with self._lock:
-            return [(r.session, dict(r.projection)) for r in regs
-                    if not r.revoked and not r.access_lost and any(x is r for x in self._registrations) and self._alive(r.session)]
+            return [(r.session, self._lost_projection(r) if r.access_lost else dict(r.projection)) for r in regs
+                    if not r.revoked and (unreadable or not r.access_lost) and any(x is r for x in self._registrations) and self._alive(r.session)]
 
     def agent_projections(self, project_id: str, agent_id: str) -> List[Dict[str, Any]]:
         """For a connected AGENT, which calls with its own bearer token and so has no session: the sources the person authorized for THIS agent, among

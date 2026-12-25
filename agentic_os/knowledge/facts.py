@@ -268,6 +268,22 @@ class FactsIndex:
         with self._lock:
             return [(f, self._unread_why.get(f, "")) for f in self._unread]
 
+    def instruments(self) -> Optional[List[Tuple[str, str, str, Tuple[str, ...]]]]:
+        """``(path, kind, title, parties)`` of each document the last pass READ (Context Runtime's extraction: ``kind`` base, amendment,
+        restatement, exhibit, notice or other; ``parties`` as the document names them, possibly none), whether or not other files of the
+        folder were not read. None: this process has no reading of the folder. Used only to judge whether a part that was not read may bear
+        on a figure (agentic_os/knowledge/coverage.py); never to state a figure."""
+        with self._lock:
+            g = getattr(self._indexer, "last", None)
+            if g is None:
+                return None
+            out = []
+            for path, f in sorted(g.linked.facts.items()):
+                inst = getattr(f, "instrument", None)
+                out.append((path, str(getattr(inst, "kind", "") or ""), str(getattr(inst, "title", "") or ""),
+                            tuple(str(p) for p in (getattr(inst, "parties", ()) or ()))))
+            return out
+
     def unread(self) -> Tuple[str, ...]:
         """The files of the last pass that were not read (empty: every document was read); a failed pass names itself here."""
         with self._lock:
@@ -347,6 +363,9 @@ class Resolution:
     #: registrations of the reader scope with a file that was not read: none of their passages is quoted, and because such a file could
     #: amend a contract in another folder, every contract fact of this resolution is withheld (the resolution covers the others only)
     withheld_for: Tuple[str, ...] = ()
+    #: what could not be read for this answer and which facts it may bear on (agentic_os/knowledge/coverage.py, owner decision D6): a fact
+    #: it withholds is shown nowhere in the reply (no value, no decision, no envelope entry); None: every registered folder was read in full
+    judgement: Any = None
 
 
 def today() -> str:

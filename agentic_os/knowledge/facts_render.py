@@ -57,15 +57,17 @@ class Rendered:
     statuses: Dict[str, int] = field(default_factory=dict)       # line status -> count of shown lines
     all_withheld: bool = False
     unavailable: str = ""
-    #: registrations with a file that was not read (Resolution.withheld_for): nothing of theirs is quoted, and no contract fact is shown
+    #: registrations with a file that was not read (Resolution.withheld_for): nothing of theirs is quoted
     facts_withheld_for: List[str] = field(default_factory=list)
+    #: what could not be read and which figures it withholds or not (coverage.Judgement.public); None: every folder was read in full
+    coverage: Optional[Dict[str, Any]] = None
 
     def summary(self) -> Dict[str, Any]:
         ctx = self.context or {}
         env_ctx = (self.envelope or {}).get("context") or {}
         return {"snapshot_id": ctx.get("snapshot_id", ""), "as_of": ctx.get("as_of", ""),
                 # complete only as the validated decisions say: every fact presentable-or-not with a complete analysis, no context gap
-                "complete": (bool(ctx) and not self.unavailable and not ctx.get("gaps") and bool(self.facts)
+                "complete": (bool(ctx) and not self.unavailable and not ctx.get("gaps") and bool(self.facts) and not self.coverage
                              and all(f.get("analysis_complete") is True for f in self.facts)
                              and all(d.get("complete") is True for d in env_ctx.get("analysis") or [])),
                 "analysis": list(env_ctx.get("analysis") or []),                 # the context's DocumentAnalysis records, unchanged
@@ -74,7 +76,8 @@ class Rendered:
                 "added_locators": list(self.added_locators),
                 "status_override_prevented": self.override_prevented, "line_statuses": dict(self.statuses),
                 "unavailable": self.unavailable, "scope": dict(_scope()),
-                **({"facts_withheld": {"reason": "not_indexed", "registrations": list(self.facts_withheld_for)}} if self.facts_withheld_for else {})}
+                **({"facts_withheld": {"reason": "not_indexed", "registrations": list(self.facts_withheld_for)}} if self.facts_withheld_for else {}),
+                **({"coverage": self.coverage} if self.coverage else {})}
 
     def resolution(self) -> Dict[str, Any]:
         """The envelope (aos.resolution-response/v1), forwarded unchanged: reply ``resolution``."""
@@ -257,6 +260,17 @@ def fact_record(f: Any, verdict: Any = None, reason: str = "", analysis: Any = N
             "evidence": [_evidence_summary(e) for e in f.evidence]}
 
 
+def withheld_record(f: Any, reason: str) -> Dict[str, Any]:
+    """The record of a fact withheld because a part the app could not read may bear on it (coverage.py): its slot and why, nothing that
+    states or implies its value (no decision, candidate, history, citation, confirmation or evidence span)."""
+    return {"slot": f.slot.label, "slot_ref": f.slot.ref, "fact_ref": f.slot.ref, "resolution_version": None, "status": None, "as_of": f.as_of,
+            "presentable": False, "may_present_value_as_current": False, "value": None, "value_wire": None,
+            "withheld_reason": reason, "reasons": ["access_incomplete"], "uncertainty": [], "analysis_complete": None, "documents": [],
+            "verifier_version": "", "candidates": [], "history": [], "citations": [], "confirmations": [],
+            "confirmation": {"state": "withheld", "reason": "access_incomplete"}, "gaps": [], "analysis": None,
+            "completeness": {"reasons": ["access_incomplete"]}, "evidence": []}
+
+
 #: The issuer of persons' confirmations (agentic_os/knowledge/confirmations.py ``LocalConfirmationBackend``); the app sets it when it mounts
 #: the confirmation routes. None: no confirmation issued here can be verified, so a figure that rests on one is withheld.
 CONFIRMATIONS: Any = None
@@ -389,13 +403,23 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
         presented = decision_adapter.Presented("malformed", {}, envelope if isinstance(envelope, dict) else None)
     held = tuple(getattr(resolution, "withheld_for", ()) or ())
     if held:
-        # a file of another registration was not read: it could amend any contract of the scope, so no fact is shown (no envelope, no
-        # decision, no figure, no status line); passages of the registrations read in full are quoted, each line that states a fact withheld
+        # a folder with a part that was not read: none of its passages is quoted (KN-5); what that part may bear on is judged below
         passages = [p for p in passages if getattr(p, "registration_id", "") not in held]
-        out = Rendered(verdicts={"withheld_all": "not_indexed", "facts": {}}, facts_withheld_for=list(held))
+    judgement = getattr(resolution, "judgement", None)
+    # owner decision D6: a figure that a part the app could not read may bear on (coverage.py, THE RELEVANCE RULE) is withheld, and shown
+    # nowhere: no value, no decision, no envelope, no candidate or history entry, no line that states it
+    affected: Dict[str, str] = {ref: judgement.reason(ref) for ref in judgement.withheld} if judgement is not None else {}
+    if affected and ctx is not None:
+        kept = {ref: v for ref, v in ((presented.public() if presented is not None else {}).get("facts") or {}).items() if ref not in affected}
+        everything = not [f for f in ctx.facts if f.slot.ref not in affected]
+        out = Rendered(context={"as_of": ctx.as_of, "snapshot_id": getattr(ctx, "snapshot_id", "")}, envelope=None,
+                       verdicts={"withheld_all": "not_indexed" if everything else None, "facts": {} if everything else kept},
+                       facts_withheld_for=list(held))
     else:
         out = Rendered(context=ctx.to_dict() if ctx is not None else None, envelope=envelope,
-                       verdicts=(presented.public() if presented is not None else None))
+                       verdicts=(presented.public() if presented is not None else None), facts_withheld_for=list(held))
+    if judgement is not None and judgement.parts and ctx is not None:
+        out.coverage = judgement.public({f.slot.ref: f.slot.label for f in ctx.facts})
     as_of = ctx.as_of if ctx is not None else ""
     if ctx is None or presented is None or presented.withheld_all:
         why = (presented.withheld_all if presented is not None else "unsupported_version") or "malformed"
@@ -441,12 +465,12 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
                 hits = [(slot, ref) for x, y, slot, ref in doc_spans if x < rng[1] and rng[0] < y]
             else:                                               # a line that cannot be placed: judged by every fact its passage states
                 hits = [(slot, ref) for x, y, slot, ref in doc_spans if x < p.end and p.start < y]
-            labels: Optional[list] = None if (held and hits) else []   # every fact withheld: a line that states one is not shown
-            for slot, ref in (dict.fromkeys(hits) if labels is not None else ()):
+            labels: Optional[list] = []
+            for slot, ref in dict.fromkeys(hits):
                 v = presented.verdict(slot)
                 label = v.label_of(ref) if v is not None else None
                 f = ctx.fact(slot)
-                if v is None or label is None or f is None or slot in stale or label == "incomplete":
+                if v is None or label is None or f is None or slot in stale or slot in affected or label == "incomplete":
                     labels = None                               # no usable decision labels this evidence: the line is withheld
                     break
                 labels.append((f, v, label, ref))
@@ -486,10 +510,8 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
             d["line_status"] = statuses
         out.citations.append(d)
     out.all_withheld = total_lines > 0 and len(out.withheld_lines) == total_lines
-    if held:                                                    # no fact, no fact sentence, no clause added by the app
-        if out.all_withheld:
-            out.unavailable = "not_indexed"
-        return out
+    if out.all_withheld and (held or affected):                 # what could not be read is why nothing is quoted
+        out.unavailable = "not_indexed"
 
     qwords = {w for w in _WORDS.findall((question or "").casefold()) if len(w) >= 4}
 
@@ -500,6 +522,10 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
             return 1
         return 2
     for f in sorted(ctx.facts, key=priority):
+        if f.slot.ref in affected:                              # D6: only that it is withheld, and why; nothing of its value
+            out.facts.append(withheld_record(f, affected[f.slot.ref]))
+            out.fact_lines.append(fact_sentence(f, None, as_of, affected[f.slot.ref]))
+            continue
         v = presented.verdict(f.slot.ref)
         cls = stale.get(f.slot.ref, "")
         reason = _WHY.get(cls, "") or ("" if v is not None else "no validated decision was given for it")
@@ -554,16 +580,27 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
 
 
 def resolve_and_render(indexer: Any, readable: Sequence[Tuple[Any, str, str, str]], question: str, passages: Sequence[Any],
-                       shown: Optional[Dict[int, Sequence[Line]]] = None) -> Tuple[Optional[Resolution], Rendered]:
+                       shown: Optional[Dict[int, Sequence[Line]]] = None, *, scope: Any = None) -> Tuple[Optional[Resolution], Rendered]:
     """``facts.resolve`` then :func:`render`, for a consumer. ``readable``: ``(session, project_id, source_id, source_name)``. A failure to
-    resolve renders as everything withheld, with the reason (fail closed)."""
-    from . import facts
+    resolve renders as everything withheld, with the reason (fail closed).
+
+    ``scope`` (coverage.Scope: ``readable``, the registered folders the reader can no longer read, and where each folder is): what could
+    not be read is judged against every resolved fact (owner decision D6, coverage.py). Without it, only the files ``readable`` did not
+    read are known, and with no place on disk for them every fact they may bear on is withheld (fail closed)."""
+    from dataclasses import replace
+
+    from . import coverage, facts
+    if scope is None:
+        scope = coverage.Scope(readable=list(readable), project=readable[0][1] if readable else "")
     try:
         res = facts.resolve(indexer, [(s, p, i) for s, p, i, _n in readable], question, passages)
     except FactsUnavailable as e:
         res = _read_in_full_only(indexer, readable, question, passages, e)
         if res is None:
             return None, unavailable(e)
+    parts = coverage.parts_of(indexer, scope)
+    if parts and res.context is not None:
+        res = replace(res, judgement=coverage.judge(res.context.facts, parts, indexer, scope))
     names = {}
     for _s, pid, sid, name in readable:
         fi = indexer.facts_of(pid, sid) if hasattr(indexer, "facts_of") else None
