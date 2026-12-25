@@ -1,0 +1,69 @@
+# Owner decision D1: a GitHub prerelease carries release-candidate installers and a release that is not a prerelease carries release
+# installers. The state is fixed in each installer's About record when it is built (packaging/release_state.py). GitHub cannot refuse a
+# change to a release page, so this workflow checks pages after the fact and fails, for the owner to act on, when an installer on a page
+# does not have the state the page states. Read only: it publishes, edits and deletes nothing.
+#   * on a `release` event (published, prereleased, released, edited): that release. GitHub runs this file, and the checkout, from the
+#     release's tagged commit, so a release whose commit predates this file is checked by the daily run instead. GitHub sends no event
+#     for an asset uploaded to an existing release, nor for any change made with a workflow's own token (release-publish).
+#   * daily (schedule, from main): every release of the repository, which catches an asset uploaded by hand and a promotion that sent
+#     no event, within a day. release-publish also checks the installers already on a page before it adds a group to it.
+#   * by hand (workflow_dispatch): the release named.
+# The releases published before the state existed are named in release_state.PRE_STATE_TAGS and reported, not refused; a release with
+# no installer (a kernel release) has nothing to check.
+name: release-state-check
+on:
+  release:
+    types: [published, prereleased, released, edited]
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release whose installers are checked against its page, for example r0prime-v0.1.13"
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: release-state-check-${{ github.event.release.tag_name || inputs.release_tag || 'all' }}
+  cancel-in-progress: false   # a later event waits: a check that started is never cancelled
+jobs:
+  state:
+    name: the installers' release state is the one the release page states
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Tools that open the installers
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools squashfs-tools
+      - name: Read each release page as it is now, download its installers, and check every one against the page
+        run: |
+          if [ -n "$TAG" ]; then
+            printf '%s\n' "$TAG" > tags.txt
+          else
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name' > tags.txt || { echo "::error::the release list could not be read"; exit 2; }
+          fi
+          rc=0
+          while IFS= read -r tag; do
+            [[ "$tag" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::a release tag with unexpected characters"; rc=2; continue; }
+            rm -rf "check/$tag" && mkdir -p "check/$tag/assets"
+            ok=0
+            for try in 1 2 3 4; do
+              if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "check/$tag/release.json" </dev/null; then ok=1; break; fi
+              sleep $((15 * try))
+            done
+            [ "$ok" = 1 ] || { echo "::error::$tag: the release page could not be read"; rc=2; continue; }
+            python3 -I packaging/release_state.py installers --release-json "check/$tag/release.json" > "check/$tag/installers.txt" </dev/null || { rc=2; continue; }
+            args=()
+            while IFS= read -r name; do [ -n "$name" ] && args+=(-p "$name"); done < "check/$tag/installers.txt"
+            if [ "${#args[@]}" -gt 0 ]; then
+              bash packaging/acceptance/gh_release_download.sh "$tag" -R "$GITHUB_REPOSITORY" -D "check/$tag/assets" "${args[@]}" </dev/null || { rc=2; continue; }
+            fi
+            python3 -I packaging/release_state.py check-release --release-json "check/$tag/release.json" "check/$tag/assets" </dev/null || rc=3
+            rm -rf "check/$tag/assets"
+          done < tags.txt
+          exit "$rc"

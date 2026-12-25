@@ -2061,7 +2061,12 @@ mod tests {
         assert!(html.contains("<title>Agentic Apps R0-prime</title>"));
         assert!(html.contains("<h1>Agentic Apps R0-prime</h1>"));
         assert!(!html.contains("ReDevOps"), "the old heading must be gone");
-        assert!(html.contains("Private candidate, release line r0-prime."));
+        // The release line says the build's release state, from its About record (build.release_state, packaging/release_state.py):
+        // the page's own words are only the fallback for a record that cannot be read, and they are the least a build can claim.
+        assert!(html.contains("<p class=\"sub\" id=\"release-line\">Private candidate, release line r0-prime.</p>"));
+        let js = text_of(&*ctx.assets, "/app.js");
+        assert!(js.contains("line.textContent = label + \", release line \""), "the line is set from the record's release state");
+        assert!(js.contains("st !== \"private-candidate\" && b.mode !== \"distribution\""), "a public state only from a distribution record");
         assert!(!html.contains("<img") && !html.contains("<svg") && !html.contains("icon.") && !html.contains(".png") && !html.contains(".icns"));
         assert!(html.contains("<link rel=\"icon\" href=\"data:,\">"), "an empty data: favicon so no icon request is made");
     }

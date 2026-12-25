@@ -18,6 +18,18 @@
   // from the app's Info.plist): the record is shared with the default build, so those facts come from here, and the default build's
   // release line, candidate build mode and launcher binary are not shown. null in every other build.
   var STORE = null;
+  var RELEASE_TAGS = { "private-candidate": "private candidate", "release-candidate": "release candidate", "release": "release" };
+  // The build's release state (build.release_state; a record without it is a private candidate). A release candidate or a release is
+  // named only when the record also says the distribution gate was enforced; anything else is shown as a private candidate.
+  function releaseState() {
+    var b = (doc && doc.build) || {};
+    var st = b.release_state === undefined ? "private-candidate" : b.release_state;
+    if (typeof st !== "string" || !Object.prototype.hasOwnProperty.call(RELEASE_TAGS, st) || (st !== "private-candidate" && b.mode !== "distribution")) { st = "private-candidate"; }
+    return st;
+  }
+  // A release candidate or a release is a public build: like the Store build (B4-02), its legal texts are shown as plain text under plain
+  // headings, without the slot machinery (slot ids and review tags) the private candidate keeps for checking.
+  function plainLegal() { return !!STORE || releaseState() !== "private-candidate"; }
 
   var $ = function (id) { return document.getElementById(id); };
   var doc = null;                          // the parsed record
@@ -131,7 +143,7 @@
     } else {
       dl.appendChild(el("dt", { text: "Release line" }));
       var rl = el("dd", { text: p.release_line });
-      if (b.mode === "private-candidate") { rl.appendChild(el("span", { "class": "tag", text: "private candidate" })); }
+      rl.appendChild(el("span", { "class": "tag", text: RELEASE_TAGS[releaseState()] }));
       dl.appendChild(rl);
     }
     if (STORE ? STORE.bundle_identifier : true) { fact(dl, "Bundle identifier", STORE ? STORE.bundle_identifier : p.bundle_identifier, true); }
@@ -164,7 +176,7 @@
   // approved keeps its tag there too, so a missing approval stays visible (and fails the Store build's checks).
   function slotBlock(id, slot) {
     var approved = slot.state === "approved-verified";
-    if (STORE && approved) {
+    if (plainLegal() && approved) {
       var p = el("div", { "class": "legal-text", "data-slot": id, "data-state": "approved-verified", lang: "en" });
       p.appendChild(el("span", { "class": "slot-text", text: slot.text }));
       return p;
@@ -176,13 +188,13 @@
     var t = el("span", { "class": "slot-text", text: slot.text });
     if (approved) { t.setAttribute("lang", "en"); }
     box.appendChild(t);
-    if (!STORE) { box.appendChild(el("small", { text: "Slot " + id + "." })); }
+    if (!plainLegal()) { box.appendChild(el("small", { text: "Slot " + id + "." })); }
     return box;
   }
 
   // The heading above a slot: a plain h3 in the Store build, the default build's label otherwise.
   function slotLabel(id) {
-    return STORE ? el("h3", { "class": "legal-head", text: SLOT_LABELS[id] }) : el("span", { "class": "slot-label", text: SLOT_LABELS[id] });
+    return plainLegal() ? el("h3", { "class": "legal-head", text: SLOT_LABELS[id] }) : el("span", { "class": "slot-label", text: SLOT_LABELS[id] });
   }
 
   function renderLegal() {

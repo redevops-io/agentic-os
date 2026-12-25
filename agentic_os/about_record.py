@@ -39,6 +39,15 @@ SLOT_TAGS = {"pending": "Pending a decision", "approved-verified": "Approved tex
 DRAFT_PREFIX = ("Unverified draft, not an approved text. This is a private candidate; nothing here is a legal statement or "
                 "clearance.\n\n")
 BUILD_MODES = ("private-candidate", "distribution")
+# The build's release state: what the build says it is, on the launcher's first screen and in About. Exactly these three, set at build time by
+# the one build input REDEVOPS_RELEASE_STATE (packaging/release_state.py) and never derived from anything else:
+#   private-candidate   internal testing; the default, and what a record without the field means (records made before the field existed)
+#   release-candidate   public pre-release testing (a GitHub prerelease, a snap's edge/beta/candidate channel)
+#   release             qualified production distribution (a GitHub release that is not a prerelease, a snap's stable channel)
+# A release candidate or a release is a distribution build: its record has mode "distribution" (the distribution gate was enforced).
+RELEASE_STATES = ("private-candidate", "release-candidate", "release")
+DEFAULT_RELEASE_STATE = "private-candidate"
+RELEASE_STATE_LABELS = {"private-candidate": "Private candidate", "release-candidate": "Release candidate", "release": "Release"}
 SOURCE_ACCESS_STATES = ("not-published", "offer-recorded")
 PLACEHOLDER_PREFIX = "Legal text pending decision "
 LICENCE_ROLES = ("licence-file", "addendum-file", "statement-file", "overview-file", "gaps-file")
@@ -171,11 +180,26 @@ def _product(c: _Ctx, p: Any) -> None:
         c.text("product.sidecar.python_package_version", p["sidecar"]["python_package_version"], _VERSION, 40)
 
 
+def release_state(doc: Any) -> str:
+    """The release state a record states: build.release_state, or private-candidate for a record without the field. Call it on a record
+    that validate_record accepted; for anything else it answers private-candidate (the least a build can claim)."""
+    b = doc.get("build") if isinstance(doc, dict) else None
+    st = b.get("release_state", DEFAULT_RELEASE_STATE) if isinstance(b, dict) else DEFAULT_RELEASE_STATE
+    return st if st in RELEASE_STATES else DEFAULT_RELEASE_STATE
+
+
 def _build(c: _Ctx, b: Any) -> None:
-    if not c.obj("build", b, ("mode", "platform", "source", "ui_bundle", "inputs")):
+    if not c.obj("build", b, ("mode", "platform", "source", "ui_bundle", "inputs"), ("release_state",)):
         return
     if b["mode"] not in BUILD_MODES:
         c.bad("build.mode", f"must be one of {BUILD_MODES}")
+    if "release_state" in b:
+        if b["release_state"] not in RELEASE_STATES:
+            c.bad("build.release_state", f"must be one of {RELEASE_STATES}")
+        elif b["release_state"] != DEFAULT_RELEASE_STATE and b["mode"] != "distribution":
+            c.bad("build.release_state", "a release candidate or a release is a distribution build (mode must be 'distribution')")
+        elif b["release_state"] != DEFAULT_RELEASE_STATE and not (isinstance(b["source"], dict) and b["source"].get("dirty_files") == 0):
+            c.bad("build.release_state", "a release candidate or a release is built from a clean checkout (build.source.dirty_files must be 0)")
     c.text("build.platform", b["platform"], _TOKEN, 32)
     s = b["source"]
     if c.obj("build.source", s, ("commit", "tree", "dirty_files", "commit_time_utc", "describe")):

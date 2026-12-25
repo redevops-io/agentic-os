@@ -15,6 +15,11 @@ on:
       confirm:
         description: 'Type EXACTLY: prebuild arm64 <the frozen BUILD_COMMIT>'
         required: true
+      release_state:
+        description: "What the build says it is (packaging/release_state.py): private-candidate (internal testing), release-candidate (public pre-release testing) or release (qualified production distribution). Anything but private-candidate is built only by a push or dispatch run of main or release/*, from a clean checkout, past the distribution gate"
+        type: choice
+        options: [private-candidate, release-candidate, release]
+        default: private-candidate
 
 permissions:
   contents: read
@@ -38,6 +43,10 @@ jobs:
           persist-credentials: false
       - name: The pins that name the candidate are set, and agree with freeze.json and the commit
         run: python3 -I packaging/signing/check_freeze.py --require-frozen --group windows
+      - name: The release state may be built here (a release candidate or a release only by a push or dispatch run of main or release/*)
+        env:
+          REDEVOPS_RELEASE_STATE: ${{ inputs.release_state }}
+        run: python3 -I packaging/release_state.py check-build
       - name: Confirm the exact commit phrase was typed
         env:
           CONFIRM: ${{ github.event.inputs.confirm }}
@@ -58,6 +67,9 @@ jobs:
     env:
       UV_PYTHON_PREFERENCE: only-system
       UV_PYTHON_DOWNLOADS: never
+      # The build's release state (packaging/release_state.py): generate_about.py writes it into the installers' About record. A build commit
+      # that predates release_state.py ignores it and builds a private candidate, which release-publish then refuses to publish.
+      REDEVOPS_RELEASE_STATE: ${{ inputs.release_state }}
     steps:
       # Pinned explicitly to BUILD_COMMIT, independent of whatever ref/branch this run was dispatched
       # against - the actual product build is always of this exact commit's tree, never "whatever HEAD

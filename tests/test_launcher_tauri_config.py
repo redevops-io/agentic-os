@@ -365,7 +365,7 @@ def test_the_mas_build_names_itself_as_its_store_record_and_shows_no_candidate_o
     # identifier (store_identity), and no release line, candidate build mode or launcher version
     facts = js.split("const factRows = (rec) => {")[1].split("\n  };")[0]
     for needle in ('["Product", isMas ? STORE_NAME : str(p.name)]', '["Version", isMas ? str(st.version) : str(p.version)]',
-                   '["Release line", isMas ? "" : str(p.release_line)]', '["Build", isMas ? str(st.build) : str(b.mode)]',
+                   '["Release line", isMas ? "" : str(p.release_line)]', '["Build", isMas ? str(st.build) : releaseLabel(rec)]',
                    '["Bundle identifier", isMas ? str(st.bundle_identifier) : str(p.bundle_identifier)]',
                    '["Launcher version", isMas ? "" : str(obj(p.launcher).version)]', "if (!v) continue;"):
         assert needle in facts, needle
