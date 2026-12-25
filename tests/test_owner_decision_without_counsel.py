@@ -22,7 +22,18 @@ GATE = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = GATE
 _spec.loader.exec_module(GATE)
 
-SLOT_FILES = sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "docs/legal/approved").glob("*.txt"))
+# The slot texts the waiver document prints are the ones its manifest names (counsel_waiver.slots), not every text in docs/legal/approved:
+# a later decision may add a text file there (for example a draft for the owner to sign) that this waiver does not authorize.
+SLOT_FILES = sorted(spec["file"] for spec in json.loads((ROOT / "packaging/release/decision-manifest-0.6.0.json").read_text())["counsel_waiver"]["slots"].values())
+#: texts in docs/legal/approved that are not this waiver's slots, each named on purpose: a new text there makes this test fail until it is listed
+NOT_THIS_WAIVERS_SLOTS = {"docs/legal/approved/source-offer-0.1.13.en.txt"}       # the draft 0.1.13 source-offer text, for its own decision
+
+
+def test_every_text_in_the_approved_folder_is_a_slot_of_this_waiver_or_named_as_not_one():
+    texts = {p.relative_to(ROOT).as_posix() for p in (ROOT / "docs/legal/approved").glob("*.txt")}
+    assert texts - set(SLOT_FILES) == NOT_THIS_WAIVERS_SLOTS and set(SLOT_FILES) <= texts
+
+
 EXTRA = ["scripts/release/waiver_approval.py", "scripts/release/arrange_native.py", "packaging/signing/release-signing-key.pub", *SLOT_FILES]
 C, T, M = "a" * 40, "b" * 40, "c" * 64
 PY = [sys.executable, "-I"]
