@@ -275,6 +275,9 @@ def render(a, bom: dict, root: Path, here: Path) -> tuple[str, list[str], int]:
             ent = {"unresolved": "version unknown: neither the bundle nor the UI's package-lock.json names it, so its source cannot be named"}
         elif key.startswith("npm:") and ent is not None and ent.get("version") != c.get("version"):
             ent = None      # a reference collected for another version of the package is not this one's source
+        elif key.startswith("npm:") and ent is not None and p.get("redevops:npm-resolved") and (
+                ent.get("source", {}).get("url") != p["redevops:npm-resolved"] or ent.get("source", {}).get("integrity") != p.get("redevops:npm-integrity")):
+            problems.append(f"{key}: packaging/source-offer/third-party-sources.json names another tarball or integrity than the UI's package-lock.json")
         if ent is None and key.startswith("npm:") and c.get("version") and p.get("redevops:npm-resolved") and p.get("redevops:npm-integrity"):
             # the UI's package-lock.json (packaging/sbom/analyze.py) names the registry tarball and integrity of that exact version
             ent = {"version": c["version"], "source": {"type": "npm-tarball", "url": p["redevops:npm-resolved"], "integrity": p["redevops:npm-integrity"]}}

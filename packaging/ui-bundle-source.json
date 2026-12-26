@@ -14,7 +14,7 @@
  "package_lock_git_blob": "6a69024fb8a777cc0e13b54b7a8b0cbb33d5b2ef",
  "package_lock_sha256": "63b35c872f44551e52898abbcbcf538eb34d57749db4f4f98b6f0188f93caecc",
  "package_lock_path": "packaging/ui-artifacts/package-lock-86f19cd7.json",
- "package_lock_note": "the package-lock.json of source_commit, byte for byte (its git blob and sha256 are the two lines above; tests/test_ui_bundle_source_record.py checks both): packaging/sbom/analyze.py takes the exact version, registry tarball and integrity of every npm package the bundle carries from it, and refuses a bundle whose banners disagree with it. Replace it on every re-pin.",
+ "package_lock_note": "the package-lock.json of source_commit, byte for byte (its git blob and sha256 are the two lines above; tests/test_ui_npm_source_versions.py checks both): packaging/sbom/analyze.py takes the exact version, registry tarball and integrity of every npm package the bundle carries from it, and refuses a bundle whose banners disagree with it. Replace it on every re-pin.",
  "lock_unchanged_since_base": false,
  "build": {
   "node": "v24.24.0",

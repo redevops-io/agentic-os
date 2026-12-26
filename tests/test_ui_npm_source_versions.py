@@ -21,7 +21,7 @@ UI = ROOT / "agentic_os" / "projects_ui"
 REC = json.loads((PK / "ui-bundle-source.json").read_text(encoding="utf-8"))
 GEN = PK / "sbom" / "generate_source_offer.py"
 sys.path.insert(0, str(PK))
-from sbom import analyze  # noqa: E402
+from sbom import analyze, generate_sbom  # noqa: E402
 from sbom.archive import Archive  # noqa: E402
 
 SCHEDULER = {"version": "0.23.2", "resolved": "https://registry.npmjs.org/scheduler/-/scheduler-0.23.2.tgz",
@@ -91,7 +91,7 @@ def test_the_lock_is_used_only_for_the_files_it_was_recorded_with(tmp_path):
     files = {"index.html": b"<html>", "assets/index-x.js": BANNER}
     rec, root = _fake_root(tmp_path, {"node_modules/scheduler": SCHEDULER, "node_modules/vite": {"version": "5.0.0", "dev": True}}, files)
     lock, why, probs = analyze.ui_lock_packages(rec, {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}, root)
-    assert why == "" and probs == [] and sorted(lock) == ["scheduler"]                    # dev packages are not shipped
+    assert why == "" and probs == [] and sorted(lock) == ["scheduler", "vite"]            # npm's dev flag is about the install, not the bundle
     other = {"index.html": hashlib.sha256(b"<html>").hexdigest(), "assets/index-x.js": "0" * 64}
     assert analyze.ui_lock_packages(rec, other, root)[0] is None                           # another bundle: its lock is not this one
     extra = {**{k: hashlib.sha256(v).hexdigest() for k, v in files.items()}, "assets/other.js": "1" * 64}
@@ -100,8 +100,11 @@ def test_the_lock_is_used_only_for_the_files_it_was_recorded_with(tmp_path):
     lock_bad = dict(rec, package_lock_sha256="0" * 64)
     assert analyze.ui_lock_packages(lock_bad, other, root)[2]                              # a vendored lock that is not the recorded one: a problem
     assert analyze.ui_lock_packages(dict(rec, package_lock_path="nope.json"), other, root)[2]
-    two = _fake_root(tmp_path, {"node_modules/scheduler": SCHEDULER, "node_modules/a/node_modules/scheduler": dict(SCHEDULER, version="0.20.0")}, files)
-    assert "scheduler" not in analyze.ui_lock_packages(*two[:1], {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}, two[1])[0]
+    two = _fake_root(tmp_path, {"node_modules/scheduler": SCHEDULER, "packages/w/node_modules/scheduler": dict(SCHEDULER, version="0.20.0", dev=True)}, files)
+    assert analyze.ui_lock_packages(two[0], {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}, two[1])[0]["scheduler"] is None
+    (tmp_path / "v1.json").write_bytes(b'{"lockfileVersion": 1, "dependencies": {}}')
+    v1 = dict(rec, package_lock_path="v1.json", package_lock_sha256=hashlib.sha256((tmp_path / "v1.json").read_bytes()).hexdigest())
+    assert "not a lockfileVersion 2 or 3" in analyze.ui_lock_packages(v1, {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}, root)[2][0]
 
 
 def test_a_banner_that_disagrees_with_the_lock_or_a_package_it_does_not_ship_is_a_problem(tmp_path, monkeypatch):
@@ -109,13 +112,39 @@ def test_a_banner_that_disagrees_with_the_lock_or_a_package_it_does_not_ship_is_
     rec, root = _fake_root(tmp_path, {"node_modules/scheduler": SCHEDULER}, files)
     monkeypatch.setattr(analyze, "ui_lock_packages", lambda r, s, _f=analyze.ui_lock_packages: _f(rec, s, root))
     res = analyze.analyze(Files(files), {})
-    assert res.problems == ["npm:leftpad: found in the bundle but not a production package of its package-lock.json"]
+    assert res.problems == ["npm:leftpad: found in the bundle but not in its package-lock.json"]
     assert _npm(res)["npm:scheduler"].version == "0.23.2"
     monkeypatch.undo()
     rec2, root2 = _fake_root(tmp_path, {"node_modules/scheduler": SCHEDULER, "node_modules/leftpad": {"version": "1.0.1"}}, files)
     monkeypatch.setattr(analyze, "ui_lock_packages", lambda r, s, _f=analyze.ui_lock_packages: _f(rec2, s, root2))
     res = analyze.analyze(Files(files), {})
     assert res.problems == ["npm:leftpad: the bundle says version 1.0.0, its package-lock.json 1.0.1"]
+    left = _npm(res)["npm:leftpad"]
+    assert left.version == "1.0.0" and "redevops:npm-resolved" not in left.props and "redevops:npm-integrity" not in left.props
+    monkeypatch.undo()
+    rec3, root3 = _fake_root(tmp_path, {"node_modules/scheduler": SCHEDULER, "node_modules/x/node_modules/scheduler": dict(SCHEDULER, version="0.1.0"),
+                                        "node_modules/leftpad": {"version": "1.0.0"}}, files)
+    monkeypatch.setattr(analyze, "ui_lock_packages", lambda r, s, _f=analyze.ui_lock_packages: _f(rec3, s, root3))
+    res = analyze.analyze(Files(files), {})
+    assert res.problems == ["npm:scheduler: its package-lock.json holds more than one version of it, so the bundle's copy cannot be named"]
+    assert _npm(res)["npm:scheduler"].version is None
+
+
+def test_a_lock_problem_fails_the_sbom_step(tmp_path, monkeypatch):
+    (tmp_path / "listing.txt").write_text("Contents of 'x' (PKG/CArchive):\n sidecar_main\n agentic_os/projects_ui/assets/index-x.js\n PYZ.pyz\n\n"
+                                          "Contents of 'PYZ.pyz' (PYZ):\n os\n")
+    (tmp_path / "inv.json").write_text("{}")
+    (tmp_path / "facts.json").write_text(json.dumps({"python_version": "3.12.10", "ui_js": [{"name": "scheduler", "version": None}]}))
+    args = ["--pkg-listing", str(tmp_path / "listing.txt"), "--inventory-json", str(tmp_path / "inv.json"), "--facts", str(tmp_path / "facts.json"),
+            "--out", str(tmp_path / "out")]
+    monkeypatch.setattr(analyze, "ui_lock_packages", lambda r, s: (None, "x", ["ui-bundle: the vendored npm lock is not the recorded one"]))
+    assert generate_sbom.main(args) == 1
+
+
+def test_the_windows_interpreter_version_is_decoded_from_the_dll_file_version():
+    v = analyze.cpython_dll_version
+    assert v("3.12.10150.1013") == "3.12.10" and v("3.14.2150") == "3.14.2" and v("3.13.0101.1013") == "3.13.0a1" and v("3.13.0123") == "3.13.0rc3"
+    assert v("3.12.10") is None and v("3.12.10151") is None and v("") is None
 
 
 def test_without_an_applicable_lock_the_version_stays_unasserted_and_says_why(tmp_path, monkeypatch):
@@ -168,6 +197,15 @@ def test_the_offer_names_the_locked_tarball_and_never_a_reference_of_another_ver
     assert r.returncode == 1 and "npm:scheduler" in r.stdout and "scheduler-0.20.0" not in text
     r, text = _offer(tmp_path, [_comp("scheduler", None)], sources=stale)
     assert "- scheduler (version unknown) (none read): version unknown: neither the bundle nor the UI's package-lock.json names it" in text
+
+
+def test_a_collected_reference_that_is_not_the_lock_is_a_problem(tmp_path):
+    other = {"npm:scheduler": {"name": "scheduler", "version": "0.23.2", "source": {"type": "npm-tarball", "url": SCHEDULER["resolved"], "integrity": "sha512-other"}}}
+    r, _ = _offer(tmp_path, [_comp("scheduler", "0.23.2", LOCK_PROPS)], sources=other)
+    assert r.returncode == 1 and "names another tarball or integrity than the UI's package-lock.json" in r.stdout
+    same = {"npm:scheduler": {"name": "scheduler", "version": "0.23.2", "source": {"type": "npm-tarball", "url": SCHEDULER["resolved"],
+                                                                                     "integrity": SCHEDULER["integrity"], "sha1": "414ba64a"}}}
+    assert _offer(tmp_path, [_comp("scheduler", "0.23.2", LOCK_PROPS)], sources=same)[0].returncode == 0
 
 
 def test_the_installer_tools_parts_carry_one_address_and_its_sha256(tmp_path):

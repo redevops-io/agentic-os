@@ -58,7 +58,7 @@ INSTALLER_HEADER = ["component", "version", "declared licence", "in", "source", 
 #: giving no digest) instead of the table being skipped
 INSTALLER_HEADER_V1 = ["component", "version", "declared licence", "in", "source", "evidence"]
 #: section 4, a generated row of a component that ships with no source named: "- <name> <version|(version unknown)> (<licence>): <why>"
-NO_SOURCE_ROW = re.compile(r"^- (?P<name>.+?) (?P<version>\(version unknown\)|\S+) \((?P<licence>.*?)\): (?P<why>.*)$")
+NO_SOURCE_ROW = re.compile(r"^- (?P<name>.+?) (?P<version>\(version unknown\)|\S+) \((?P<licence>.*?)\): (?P<why>.*)$")   # shape only; see _no_source_row
 #: section 4 statements that name no single component but a set another gate already checks file by file (the AppImage and snap inventories,
 #: source_gate.bundle_problems / snap_sources_published); any other bullet there is a problem, so nothing shipped escapes by being prose
 INVENTORY_STATEMENTS = (
@@ -71,6 +71,9 @@ LIMIT_ROW = re.compile(r"^- (L-[A-Z0-9-]+): (.*)$")
 #: runtime and WebView2 rows are binary-only vendor redistributables, owner ruling pending) can later be applied as data without re-reading text.
 #: The patterns are the generator's own wording: packaging/tools/collect_source_refs.py (ms-* keys) and installer-components.json (WebView2).
 VENDOR_BINARY_ONLY = re.compile(r"^Microsoft redistributable runtime: binary-only; no source is published by this project\b")     # a row's "why"
+#: ... and only for the components it is written for (packaging/sbom/analyze.py ms-dll / ms-apiset): the wording alone does not class a row
+VENDOR_NAMES = re.compile(r"(?:(?:vcruntime|msvcp|concrt|vccorlib)\d+(?:_\d+)?\.dll|ucrtbase\.dll|Windows Universal CRT API-set forwarders \(api-ms-win-\*\.dll\))",
+                          re.I)
 VENDOR_STATEMENT = re.compile(r"^- (?P<name>Microsoft Edge WebView2 Runtime standalone installer) \(embedded in the \.exe and the \.msi\): Microsoft "
                               r"software distributed as a binary; no source is published by this project\.$")                       # a whole bullet
 REASONS = {
@@ -112,6 +115,31 @@ def _cells(line: str) -> list[str]:
         i += 1
     parts.append(cur.strip())
     return parts
+
+
+def _no_source_row(line: str) -> dict | None:
+    """A generated section 4 row, "- <name> <version|(version unknown)> (<licence>): <why>", read from its end: the licence is the balanced
+    parenthesis that closes right before the first "): ", the version the last word before it. A name may hold spaces and parentheses
+    ("Windows Universal CRT API-set forwarders (api-ms-win-*.dll)"), a licence parentheses ("Public domain (declared by the SQLite project)")."""
+    if not NO_SOURCE_ROW.match(line):
+        return None
+    at = line.find("): ")
+    while at != -1:
+        depth, i = 0, at
+        while i >= 2:
+            depth += {")": 1, "(": -1}.get(line[i], 0)
+            if depth == 0:
+                break
+            i -= 1
+        head = line[2:i].rstrip() if depth == 0 and line[i - 1:i] == " " else ""
+        if head.endswith(" (version unknown)"):
+            name, version = head[: -len(" (version unknown)")], "(version unknown)"
+        else:
+            name, _, version = head.rpartition(" ")
+        if name and version:
+            return {"name": name, "version": version, "licence": line[i + 1:at], "why": line[at + 3:]}
+        at = line.find("): ", at + 1)
+    return None
 
 
 def parse_offer(text: str) -> tuple[list[dict], list[str], list[dict]]:
@@ -160,6 +188,9 @@ def parse_offer(text: str) -> tuple[list[dict], list[str], list[dict]]:
                 continue
             if all(set(c) <= set("-: ") for c in cells):
                 continue
+            if header not in (INSTALLER_HEADER, INSTALLER_HEADER_V1):
+                probs.append(f"section 3: a row under an unexpected table header is not read: {line[:120]}")
+                continue
             if len(cells) != len(header):
                 probs.append(f"section 3: a row with {len(cells)} columns: {line[:120]}")
                 continue
@@ -173,11 +204,10 @@ def parse_offer(text: str) -> tuple[list[dict], list[str], list[dict]]:
             elif (v := VENDOR_STATEMENT.match(line)):
                 comps.append({"section": 4, "group": "no source named", "name": v.group("name"), "version": "", "licence": "", "url": "",
                               "digest": "", "why": line[2:], "reason": "vendor-binary-only"})
-            elif (m := NO_SOURCE_ROW.match(line)):
-                reason = ("vendor-binary-only" if VENDOR_BINARY_ONLY.match(m.group("why")) else
-                          "version-unknown" if m.group("version") == "(version unknown)" else "no-source")
-                comps.append({"section": 4, "group": "no source named", "name": m.group("name"), "version": m.group("version"),
-                              "licence": m.group("licence"), "url": "", "digest": "", "why": m.group("why"), "reason": reason})
+            elif (m := _no_source_row(line)):
+                reason = ("vendor-binary-only" if VENDOR_BINARY_ONLY.match(m["why"]) and VENDOR_NAMES.fullmatch(m["name"]) else
+                          "version-unknown" if m["version"] == "(version unknown)" else "no-source")
+                comps.append({"section": 4, "group": "no source named", **m, "url": "", "digest": "", "reason": reason})
             else:
                 comps.append({"section": 4, "group": "no source named", "name": line[2:80], "version": "", "licence": "", "url": "", "digest": "",
                               "why": "a statement of something shipped without a source that no other gate checks", "reason": "no-source"})
@@ -199,7 +229,7 @@ NPM_URL = re.compile(r"https://registry\.npmjs\.org/(?P<name>(?:@[a-z0-9._~-]+/)
 UBUNTU_URL = re.compile(r"https://launchpad\.net/ubuntu/\+source/(?P<source>[a-z0-9][a-z0-9+.-]+)/(?P<version>[A-Za-z0-9.+~:-]+)")
 HTTPS_URL = re.compile(r"https://[A-Za-z0-9.-]+(?::\d+)?/\S*")
 #: GitHub's archive of a tag: the file name is the tag, which upstream often writes without the dots of the version (WiX "wix3141rtm" is 3.14.1)
-GITHUB_TAG_ARCHIVE = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/archive/refs/tags/(?P<tag>[^/?#]+?)\.(?:tar\.gz|zip)")
+GITHUB_TAG_ARCHIVE = re.compile(r"https://github\.com/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)/archive/refs/tags/(?P<tag>[^/?#]+?)\.(?:tar\.gz|zip)")
 
 
 def _names_version(name: str, version: str) -> bool:
@@ -208,13 +238,14 @@ def _names_version(name: str, version: str) -> bool:
     return bool(version) and re.search(rf"(?<![0-9A-Za-z])v?{re.escape(version)}(?![0-9A-Za-z]|\.\d)", name) is not None
 
 
-def _tag_names_version(tag: str, version: str) -> bool:
-    """A GitHub tag names the version: as a token, or (a dotted numeric version) as the tag's only run of digits with the dots left out, the way
-    WiX ("wix3141rtm" for 3.14.1) and NSIS ("v311" for 3.11) name their releases. The offered digest still pins the exact bytes."""
-    if _names_version(tag, version):
-        return True
-    runs = re.findall(r"\d+", tag)
-    return bool(re.fullmatch(r"\d+(?:\.\d+)+", version or "")) and len(runs) == 1 and runs[0] == version.replace(".", "")
+#: upstream tags that write the version without its dots, so the tag alone cannot say which version it is (wix3141rtm could be 3.1.41): each one
+#: is stated here, with the version upstream's own release of that tag gives ("WiX Toolset v3.14.1"); any other tag must carry the version
+TAG_VERSIONS = {("wixtoolset", "wix3", "wix3141rtm"): "3.14.1"}
+
+
+def _tag_names_version(repo: tuple[str, str], tag: str, version: str) -> bool:
+    """A GitHub tag of `repo` names the version: as a token ("nsis_tauri_utils-v0.5.3"), or as stated in TAG_VERSIONS."""
+    return _names_version(tag, version) or TAG_VERSIONS.get((repo[0].lower(), repo[1].lower(), tag)) == version
 
 
 def _norm(v: str) -> str:
@@ -275,7 +306,7 @@ def classify(c: dict) -> tuple[str, dict, list[str]]:
     leaf = urllib.parse.unquote(urllib.parse.urlparse(url).path.rsplit("/", 1)[-1])
     facts = {"file": leaf}
     tag = GITHUB_TAG_ARCHIVE.fullmatch(url)
-    if tag and _tag_names_version(urllib.parse.unquote(tag.group("tag")), version):
+    if tag and _tag_names_version((tag.group("owner"), tag.group("repo")), urllib.parse.unquote(tag.group("tag")), version):
         facts["tag"] = urllib.parse.unquote(tag.group("tag"))
     elif not _names_version(leaf, version):
         return "generic", {}, [f"{c['name']} {version}: the offered address {url} does not name version {version!r} in its file name"]

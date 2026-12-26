@@ -557,15 +557,35 @@ def test_installer_tools_parts_refuse_other_bytes_and_an_offer_without_their_dig
     assert sum("gives no sha256 or integrity" in x for x in probs) == 3
 
 
-def test_a_github_tag_names_the_version_as_a_token_or_as_its_only_digits():
+def test_a_github_tag_names_the_version_as_a_token_or_as_stated_for_that_repository():
     ok = T._tag_names_version
-    assert ok("wix3141rtm", "3.14.1") and ok("v311", "3.11") and ok("nsis_tauri_utils-v0.5.3", "0.5.3") and ok("v1.2.3", "1.2.3")
-    assert not ok("wix3142rtm", "3.14.1") and not ok("v3110", "3.11") and not ok("wix3141rtm", "3141")
-    assert not ok("v1.2.3.4", "1.2.3") and not ok("v1.2.30", "1.2.3")
+    wix = ("wixtoolset", "wix3")
+    assert ok(wix, "wix3141rtm", "3.14.1") and ok(("tauri-apps", "nsis-tauri-utils"), "nsis_tauri_utils-v0.5.3", "0.5.3") and ok(("a", "b"), "v1.2.3", "1.2.3")
+    # digits without dots name no version by themselves: wix3141rtm could be 3.1.41 or 31.4.1, v311 3.1.1
+    assert not ok(wix, "wix3141rtm", "3.1.41") and not ok(wix, "wix3141rtm", "31.4.1") and not ok(("kichik", "nsis"), "v311", "3.11")
+    assert not ok(("other", "wix3"), "wix3141rtm", "3.14.1") and not ok(wix, "wix3142rtm", "3.14.1")
+    assert not ok(("a", "b"), "v1.2.3.4", "1.2.3") and not ok(("a", "b"), "v1.2.30", "1.2.3")
     assert T._names_version("nsis-3.11-src.tar.bz2", "3.11") and not T._names_version("nsis-3.11-src.tar.bz2", "3.1")
-    # the digits rule is only for GitHub tag archives: anywhere else the file name must carry the version itself
-    c = {"section": 3, "name": "WiX", "version": "3.14.1", "licence": "MS-RL", "url": "https://example.org/wix3141rtm.tar.gz", "digest": "a" * 64}
+    c = {"section": 3, "name": "WiX", "version": "3.1.41", "licence": "MS-RL", "url": WIX_URL, "digest": "a" * 64}
     assert "does not name version" in T.classify(c)[2][0]
+    c = dict(c, version="3.14.1", url="https://example.org/wix3141rtm.tar.gz")          # the table is for that repository's GitHub archive only
+    assert "does not name version" in T.classify(c)[2][0]
+
+
+def test_section_4_rows_are_read_from_their_end_whatever_the_name_or_licence_holds():
+    r = T._no_source_row
+    assert r("- Windows Universal CRT API-set forwarders (api-ms-win-*.dll) 10.0.26100.1742 (none read): Microsoft redistributable runtime: x") == {
+        "name": "Windows Universal CRT API-set forwarders (api-ms-win-*.dll)", "version": "10.0.26100.1742", "licence": "none read",
+        "why": "Microsoft redistributable runtime: x"}
+    assert r("- SQLite (version unknown) (Public domain (declared by the SQLite project)): SQLite is ...: x") == {
+        "name": "SQLite", "version": "(version unknown)", "licence": "Public domain (declared by the SQLite project)", "why": "SQLite is ...: x"}
+    assert r("- foo 1.0 (MIT): no source (see a): b") == {"name": "foo", "version": "1.0", "licence": "MIT", "why": "no source (see a): b"}
+    assert r("- just prose without a licence") is None
+
+
+def test_a_malformed_section_3_table_is_a_problem_not_a_crash():
+    comps, probs, _ = T.parse_offer(_with_section3("## 3. Parts added by the installer tools\n\n| a | b | c |\n|---|---|---|\n| x | y | z |\n\n"))
+    assert not [c for c in comps if c["section"] == 3] and any("unexpected table header" in p for p in probs) and any("is not read" in p for p in probs)
 
 
 def test_a_vendor_binary_only_component_refuses_under_its_own_reason():
@@ -586,3 +606,7 @@ def test_a_vendor_binary_only_component_refuses_under_its_own_reason():
     # only the generator's exact wording is the vendor class: a look-alike is an ordinary missing source
     comps, _, _ = T.parse_offer(offer.replace("Microsoft software distributed as a binary", "software distributed as a binary"))
     assert [c["reason"] for c in comps if c["name"].startswith("Microsoft Edge")] == ["no-source"]
+    # ... and only for the components it is written for: another component given the same note is not a vendor binary
+    comps, _, _ = T.parse_offer(offer.replace("- foo 1.0 (MIT): no source named", "- foo 1.0 (MIT): Microsoft redistributable runtime: binary-only; "
+                                                                                  "no source is published by this project"))
+    assert [c["reason"] for c in comps if c["name"] == "foo"] == ["no-source"]
