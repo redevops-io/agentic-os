@@ -217,7 +217,9 @@ def test_watch_fails_loudly_on_what_somebody_uploaded_directly(world):
     report = world.tmp / "watch.json"
     q = world.run("watch", "--repo", "o/r", "--require-denylist", "--json", str(report))
     assert q.returncode == 1 and "::error::PUBLISHED DATA REFUSED" in q.stdout
-    assert "FINDING identity.denylist  direct.txt" in q.stdout and "in 1 release(s): v9.9.8" in q.stdout     # the list applies to every release
+    # the list applies to every release; with it loaded the file is printed by its label (no digest: its public id), never its name
+    assert "FINDING identity.denylist  asset-id:999!<denylist location" in q.stdout and "in 1 release(s): v9.9.8" in q.stdout
+    assert "direct.txt" not in q.stdout
     assert TERM not in q.stdout + q.stderr + report.read_text()
     assert world.run("watch", "--repo", "o/r", "--require-denylist", denylist=False).returncode == 1
     world.state.write_text(json.dumps({"releases": {}, "changes": [], "next": 1}))

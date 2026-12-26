@@ -198,7 +198,8 @@ def test_watch_refuses_the_pinned_bytes_when_they_are_an_asset(monkeypatch, caps
     asset.write_bytes(PAGE)
     meta = {"name": asset.name, "browser_download_url": asset.as_uri(), "digest": None, "updated_at": "2020-01-01T00:00:00Z"}
     rc, out = run_watch(monkeypatch, capsys, tmp_path, release(BODY, [meta]))
-    assert rc == 1 and "FINDING identity.denylist  EVIDENCE-macos.txt" in out and TERM not in out
+    # with the denylist loaded a file is printed by its label (no digest here, so its public id), never by its name
+    assert rc == 1 and "FINDING identity.denylist  asset-id:0!<denylist location" in out and "EVIDENCE-macos" not in out and TERM not in out
 
 
 def test_watch_refuses_a_pinned_release_whose_notes_were_edited_by_one_byte(monkeypatch, capsys, tmp_path):

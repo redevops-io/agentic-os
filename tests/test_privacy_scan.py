@@ -485,7 +485,7 @@ def test_the_licence_allowance_is_the_passage_and_nothing_else(tmp_path):
     assert rules(scan(tmp_path, licence, "THIRD_PARTY_NOTICES.txt", env=term)).get("identity.denylist") is None       # a notices file
     elsewhere = deb({"usr/share/doc/app/LICENSE.md": licence + b"\nauthoring commits\n"})
     s = scan(tmp_path, elsewhere, "App.deb", env=term)                                                              # the same words elsewhere
-    assert set(rules(s)) == {"identity.denylist"} and all(re.fullmatch(r"App\.deb!<denylist location [0-9a-f]{32}>", where) and not line
+    assert set(rules(s)) == {"identity.denylist"} and all(re.fullmatch(r"sha256:[0-9a-f]{16}!<denylist location [0-9a-f]{32}>", where) and not line
                                                           for _, where, line in s.findings)   # a term's member and line are never named
     assert not any("LICENSE" in where for _, where, _ in s.findings)
     altered = licence.replace(passage, passage.replace(b"identities", b"accounts"))

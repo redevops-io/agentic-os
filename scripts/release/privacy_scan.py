@@ -35,13 +35,15 @@ joined or separated by . _ + - or spaces. --require-denylist refuses to run with
 
 NOTHING PRIVATE REACHES A LOG, AND THIS DOES NOT RELY ON SECRET MASKING (which misses lines of a multi-line value and substrings)
   * No matched value and no term is ever printed or written to the report.
-  * WITH THE PRIVATE DENYLIST LOADED, NO MEMBER PATH AND NO LINE IS PRINTED, for any rule: a finding inside an archive is reported as
-    asset.tar!<member not named: the denylist is loaded>, with its rule and count. Withholding only the paths that hold a listed term would
-    show anyone who compares the public log with a run of their own which path holds one; printing them would print the term. The owner sees
-    exact paths locally: `publish.py denylist-report` for the term findings, and a local scan without --denylist for every other rule.
-  * Without the denylist a finding inside an archive names the member's real path and line (asset.tar!dir/file.py:12). Where a member path
-    contains a fragment of the running account name or its home directory, the path is withheld from that component on
-    ([member path withheld]). An asset name that holds a fragment of any identity, the denylist included, is replaced by file-N.
+  * WITH THE PRIVATE DENYLIST LOADED, NOTHING PRINTED DEPENDS ON THE LIST OR NAMES A FILE, for any rule. A published file is printed as a
+    label of its bytes (sha256:<16 hex>) or, for a GitHub asset without a digest, of its public id (asset-id:<n>): asset_labels. A finding
+    inside an archive is printed as <label>![member path withheld], with its rule and count, whatever the member: no member path and no line.
+    Withholding only the paths or names that hold a listed term would show anyone who compares the public log with a run of their own which
+    one holds it; printing them would print the term. The owner sees names and exact paths locally, on a trusted machine only:
+    `publish.py denylist-report` for the term findings, a local scan without --denylist for every other rule.
+  * Without the denylist a file is printed by its name and a finding inside an archive names the member's real path and line
+    (asset.tar!dir/file.py:12). Where a member path contains a fragment of the running account name or its home directory, the path is
+    withheld from that component on ([member path withheld]); a file name that does is replaced by file-N.
   * A finding of a rule that matches a run-time term (identity.denylist, identity.running-account, identity.home-directory) never names
     its member or line: those point at the term in a public file. Its location is a keyed fingerprint instead (asset.tar!<denylist location
     0123...>): an HMAC of the member path and line under a key derived (PBKDF2) from the terms of that rule, so only someone holding the same
@@ -619,7 +621,23 @@ _LOCATION_KEY_SALT = b"redevops.privacy-scan/1 term-location key"
 _LOCATION_KEY_ROUNDS = 200_000
 WITHHELD = "[member path withheld]"
 #: with the private denylist loaded, what a printed location says in place of the member path and line (module text, "NOTHING PRIVATE REACHES A LOG")
-MEMBER_NOT_NAMED = "<member not named: the denylist is loaded>"
+MEMBER_NOT_NAMED = WITHHELD
+
+
+def asset_labels(assets: list[dict]) -> dict[str, str]:
+    """{asset name: label} for the assets of one release, as the GitHub API lists them ({"name", "id", "digest"}). A label depends only on the
+    asset's bytes (sha256:<16 hex> of its GitHub digest) or, without a digest, on its public numeric id: never on its name and never on the
+    private list, so printing it says nothing about either. Equal bytes under two names get #2, #3 in the order of their ids."""
+    out, seen = {}, {}
+    for a in sorted(assets, key=lambda a: (int(a.get("id") or 0), str(a.get("name")))):
+        digest = str(a.get("digest") or "")
+        if digest.startswith("sha256:") and len(digest) == 71:
+            base = "sha256:" + digest[7:23]
+        else:
+            base = f"asset-id:{int(a.get('id') or 0)}"
+        seen[base] = seen.get(base, 0) + 1
+        out[str(a.get("name"))] = base if seen[base] == 1 else f"{base}#{seen[base]}"
+    return out
 
 
 @functools.lru_cache(maxsize=64)
@@ -635,6 +653,20 @@ def split_location(where: str) -> tuple[str, str]:
     top, sep, inner = where.partition("!")
     base, annotation = _ANNOTATIONS.match(top).groups()
     return base, (inner if sep else annotation.lstrip())
+
+
+def _file_label(path: Path, number: int) -> str:
+    """sha256:<16 hex> of a regular file's bytes, or file-<number> if it cannot be read: never its name."""
+    try:
+        if path.is_file() and not path.is_symlink():
+            h = hashlib.sha256()
+            with path.open("rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+            return "sha256:" + h.hexdigest()[:16]
+    except (OSError, MemoryError):
+        pass
+    return f"file-{number}"
 
 
 class Scanner:
@@ -665,6 +697,8 @@ class Scanner:
         #: the same findings with their raw locations (rule, location, line, fingerprint): in memory only, never printed or written by the scan;
         #: the exact pins (PX-1) act on them, and publish.py denylist-report shows them to the owner locally
         self.term_locations: dict[tuple[str, str, int, str], int] = {}
+        #: with the denylist loaded, the label each published file is printed as (asset_labels, or sha256 of the bytes scan_file read)
+        self.asset_ids: dict[str, str] = {}
         self.not_opened: list[str] = []
         self.files = 0
         self.members = 0
@@ -702,7 +736,9 @@ class Scanner:
 
     def safe(self, text: str) -> str:
         """A location with every identity and home path taken out, so a report can be printed in a public log."""
-        b = self._hide(text).encode("utf-8", "surrogateescape")
+        return self._clean(self._hide(text).encode("utf-8", "surrogateescape"))
+
+    def _clean(self, b: bytes) -> str:
         for _, r, _t in self.identities:
             b = r.sub(b"[redacted]", b)
         for rule, (r, allowed) in GENERIC_RULES.items():
@@ -734,16 +770,37 @@ class Scanner:
     def public_location(self, where: str) -> str:
         """A location as it may be printed. With the private denylist loaded no member path and no line is printed at all, for every rule:
         withholding only the paths that hold a listed term would show anyone who compares the public log with a run of their own which path
-        holds one, and printing them would print the term. The published file is still named (or file-N, by safe())."""
+        holds one, and printing them would print the term. The published file is printed as its label (asset_label), never by its name."""
         if not self.private:
             return self.safe(where)
         published, inner = split_location(where)
-        if not inner or "!" not in where:
-            return self.safe(where)                    # a pass over the published file itself: no member to name
-        return f"{self.safe(published)}!{MEMBER_NOT_NAMED}"
+        if "!" in where:
+            return f"{self.asset_label(published)}!{MEMBER_NOT_NAMED}"
+        return f"{self.asset_label(published)} {inner}".rstrip()          # a pass over the published file itself: its annotation, if any
+
+    def register_assets(self, labels: dict[str, str]) -> None:
+        """The labels of the files about to be scanned (publish.py: asset_labels of the release, and its own fixed names)."""
+        self.asset_ids.update(labels)
+
+    def asset_label(self, name: str) -> str:
+        """How a published file is printed. Without the denylist: its name, cleaned by safe(). With it: its registered label, which depends only
+        on its bytes or public id. A name nobody registered is not a scanned file (a path this module or publish.py made up): public_text()."""
+        if not self.private:
+            return self.safe(name)
+        return self.asset_ids.get(name) or self.public_text(name)
+
+    def public_text(self, text: str) -> str:
+        """Free text (a refusal, a problem) as it may be printed. With the denylist loaded every registered file name in it becomes its label
+        first, so no file is named; whatever else is left is cleaned of every identity, home path and secret."""
+        if not self.private:
+            return self.safe(text)
+        for name in sorted(self.asset_ids, key=len, reverse=True):
+            if name:
+                text = text.replace(name, self.asset_ids[name])
+        return self._clean(text.encode("utf-8", "surrogateescape"))
 
     def _term_key(self, rule: str, published: str, fp: str) -> tuple[str, str, int]:
-        return (rule, f"{self.safe(published)}!<{_TERM_KIND[rule]} location {fp}>", 0)
+        return (rule, f"{self.asset_label(published)}!<{_TERM_KIND[rule]} location {fp}>", 0)
 
     def _drop_term(self, raw: tuple) -> int:
         """Remove one term-rule finding (by its raw location) everywhere it is counted; returns its count."""
@@ -761,6 +818,7 @@ class Scanner:
         s = Scanner(self.identities, self.passage, self.require_open, self.public, notes_pins=self.notes_pins, file_pins=self.file_pins,
                     notices_pins=self.notices_pins, today=self.today, image=self.image)
         s.files = self.files
+        s.asset_ids = dict(self.asset_ids)
         return s
 
     def merge(self, other: "Scanner") -> None:
@@ -770,6 +828,7 @@ class Scanner:
             for k, v in getattr(other, name).items():
                 mine[k] = mine.get(k, 0) + v
         self.not_opened += other.not_opened
+        self.asset_ids.update(other.asset_ids)
         self.files = max(self.files, other.files)
         self.members += other.members
         self.expanded += other.expanded
@@ -1123,6 +1182,8 @@ class Scanner:
     # ------------------------------------------------------------------------------------------------------------ entry points
     def scan_file(self, path: Path, label: str) -> None:
         self.files += 1
+        if self.private and label not in self.asset_ids:    # printed by its bytes, not its name (asset_label)
+            self.asset_ids[label] = _file_label(path, self.files)
         profile = "installer" if label.lower().endswith(INSTALLER_SUFFIXES) else "evidence"
         self.apply(label.encode("utf-8", "surrogateescape"), label + " [file name]", profile, False, text=False)
         if path.is_symlink() or not path.is_file():
