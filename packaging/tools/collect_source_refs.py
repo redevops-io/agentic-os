@@ -87,11 +87,16 @@ def main() -> int:
                 ent["source"] = {"type": "crate", "url": f"https://crates.io/api/v1/crates/{n}/{ver}/download", "sha256": h,
                                  "note": "" if h else "no checksum in the SBOM source (embedded upstream SBOM without hashes): record from crates.io"}
             elif key.startswith("npm:"):
+                lock_url, lock_int = pr.get("redevops:npm-resolved"), pr.get("redevops:npm-integrity")
                 if not ver:
-                    ent["unresolved"] = "version unknown (banner only): the source package cannot be named"
+                    ent["unresolved"] = "version unknown: neither the bundle nor the UI's package-lock.json names it, so the source package cannot be named"
                 else:
                     d = get_json(f"https://registry.npmjs.org/{name}/{ver}")
                     ent["source"] = {"type": "npm-tarball", "url": d["dist"]["tarball"], "integrity": d["dist"].get("integrity"), "sha1": d["dist"].get("shasum")}
+                    if lock_url and (lock_url != d["dist"]["tarball"] or lock_int != d["dist"].get("integrity")):
+                        del ent["source"]
+                        ent["unresolved"] = (f"the UI's package-lock.json names {lock_url} ({lock_int}), the npm registry {d['dist']['tarball']} "
+                                             f"({d['dist'].get('integrity')}) for {name} {ver}")
             elif key == "cpython":
                 url = f"https://www.python.org/ftp/python/{ver}/Python-{ver}.tgz"
                 ent["source"] = {"type": "release-tarball", "url": url, "sha256": None if a.no_download else sha256_url(url)}

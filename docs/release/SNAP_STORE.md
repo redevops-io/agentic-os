@@ -81,14 +81,25 @@ is distributed first and backfilled later.
   to check; the report lists them under `not_enumerated`. The exact Ubuntu sources of the staged packages are the ones
   mirrored onto the GitHub Release.
 * The other installers: `release_manifest.py validate --files` and `source-check` can run the same check (`--third-party-check`,
-  `--third-party-report`), but `release-publish` and the hand-staging paths do not require it yet. Today it would refuse every
-  installer for `scheduler` (below), and the Windows installers also for what their offer names without a checkable source:
-  the Microsoft runtime DLLs and the WebView2 runtime (binary-only redistributables, an owner ruling is needed on how to record
-  them), NSIS (its source cell gives two addresses) and WiX (its file name does not carry its version). The Mac App Store upload
+  `--third-party-report`), but `release-publish` and the hand-staging paths do not require it yet. Run against the 0.1.12 installers
+  built from main (2026-12-26), it refused every installer for `scheduler` (fixed, below) and for the OpenSSL C library's crates.io
+  address (fixed in #1282), and the Windows installers also for: the Microsoft runtime DLLs and the WebView2 runtime (reason
+  `vendor-binary-only` in the report, owner ruling pending), SQLite and libffi (shipped without a version the SBOM can read, reason
+  `version-unknown`), and the NSIS, nsis_tauri_utils, WiX and CPython rows (fixed, below). The Mac App Store upload
   (`packaging/macos/owner-sign-upload-mas.sh`) has no source check at all.
-* Known blocker (2026-12-26): every current offer names `scheduler` (npm, MIT, inside the Projects UI bundle) in section 4 with
-  no version and no source, so the next snap upload is refused until the offer names it. The UI's `package-lock.json` at the
-  pinned UI source commit resolves it to `scheduler 0.23.2`; the SBOM and offer need to take npm versions from that lockfile.
+* Why a component has no source: section 4 rows are reported with a stable `reason` (`vendor-binary-only`, `version-unknown`,
+  `no-source`) and summed up in the report's `no_source_by_reason`. Every reason refuses today; an owner ruling about one class can
+  later be applied by its reason code. `vendor-binary-only` is given only to the Microsoft runtime DLLs, the API-set forwarders and
+  the WebView2 bullet, written as the generator writes them.
+* npm versions come from the UI's lock: the SBOM reads which npm packages the minified Projects UI bundle carries from their banners,
+  and takes each one's exact version, registry tarball and integrity from the `package-lock.json` of the pinned UI source commit,
+  vendored byte for byte (`packaging/ui-bundle-source.json` `package_lock_path`; replace it on every re-pin, a test checks its sha256
+  and git blob). It does so only when the shipped UI files are the recorded ones; a banner that disagrees with the lock, a package
+  the lock does not hold, or one it holds at two versions fails the SBOM step. scheduler is offered as 0.23.2 this way.
+* The installer tools' parts (section 3: NSIS, nsis_tauri_utils, WiX) are offered with one https address and the sha256 of the file
+  served there (`packaging/source-offer/installer-components.json`). A GitHub tag archive must carry the version in its tag, or be
+  listed in `TAG_VERSIONS` of `third_party_sources.py` with the version upstream's release of that tag gives (WiX `wix3141rtm` is
+  3.14.1).
 * Manual uploads are not allowed. No `snapcraft upload` (or `push`) by hand, from another workflow, from a script, or to another
   channel: those would skip the gates. `tests/test_snap_upload_paths_gated.py` fails if another Store write appears in this
   repository. The owner's own `snapcraft release` is allowed only for a revision that a gated run of this workflow uploaded
