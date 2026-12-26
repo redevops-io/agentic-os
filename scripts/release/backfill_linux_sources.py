@@ -35,9 +35,10 @@ Optional plan parts (added for the withdrawn 0.1.12 edge snaps, owner approval 2
                            packages (embedded_in) and so its exact source joins the index. not_from_ubuntu names a library that is a
                            component of the application's own notices instead (with the reason); any other unmatched library is unresolved.
   artifacts[].notices_asset     a tar of the licence notices inside the bundle (the application's Licenses folder; each package's copyright,
-                           NOTICE, COPYING and LICENSE files; doc-directory links), plus, for each inventoried package whose notice the bundle
-                           lacks, the copyright file of the archive's .deb of that exact version (archive-copyright/; the inventory's
-                           archive_notices records each such package and the result)
+                           NOTICE, COPYING and LICENSE files; doc-directory links)
+  archive_notices          (true) the notices tar also holds, for each inventoried package whose notice the bundle lacks, the copyright file of
+                           the archive's .deb of that exact version, or of the package its doc directory links to at the same source version
+                           (archive-copyright/; the inventory's archive_notices lists them); one that cannot be found refuses the run
   application_sources      `git archive` (tar) of exact commits, each checked against its pinned sha256 (made again the same way to verify)
   component_sources        exact-version upstream source files of application components, each checked against the registry's sha256
   app_sources_index, map_asset, sums_asset   the index of those, the map of every Store revision and architecture to its files, and SHA256SUMS
@@ -264,37 +265,62 @@ def _deb_control_and_doc(path: Path, package: str) -> tuple[dict, dict]:
     return control, doc
 
 
-def archive_notices(inv: dict, cache: Path) -> tuple[list[tuple[str, bytes]], list[dict]]:
+def archive_notices(inv: dict, cache: Path, root: Path | None = None, built_before: datetime | None = None,
+                    publications=A.binary_publications, download=A.download_deb) -> tuple[list[tuple[str, bytes]], list[dict]]:
     """For every package of the inventory whose licence notice the bundle does not carry: its copyright file from the archive's own .deb of that
-    exact version (downloaded, sha256-checked against its publishing record, while the bundle was inventoried). Returns the files to add to the
-    notices tar and one record per such package (added, or why not)."""
-    debs = {}
+    exact version (downloaded, sha256-checked against its publishing record, while the bundle was inventoried). A package whose doc directory
+    is a link to another package's (libstdc++6 -> gcc-14-base) gets that package's copyright, from its .deb of the same source version, fetched
+    and checked the same way. A copyright file that cannot be found refuses the run. Returns the files to add and one record per package."""
+    debs: dict = {}
     for d in sorted(cache.glob("*.deb")) if cache.is_dir() else []:
-        pkg, ver, arch = (d.name.removesuffix(".deb").split("_") + ["", "", ""])[:3]
-        debs.setdefault(pkg, []).append(d)
-    files, records = [], []
+        parts = d.name.removesuffix(".deb").split("_")
+        if len(parts) == 3:
+            debs.setdefault(parts[0], []).append((parts[2], d))
+
+    def find(pkg: str, version: str | None, arch: str, source_version: str | None = None):
+        for file_arch, d in debs.get(pkg, []):
+            if file_arch not in (arch, "all"):
+                continue
+            control, doc = _deb_control_and_doc(d, pkg)
+            src, srcver = L.source_of(control)
+            if (version is None or control.get("Version") == version) and (source_version is None or srcver == source_version):
+                return d, doc
+        return None
+
+    files, records, seen = [], [], set()
     for pk in inv.get("packages") or []:
-        if pk.get("notice"):
+        arch = pk.get("architecture") or inv["artifact"]["arch"]
+        if pk.get("notice") or (root is not None and (root / f"usr/share/doc/{pk['package']}/copyright").is_file()):
             continue
-        rec = {"package": pk["package"], "version": pk["version"], "architecture": pk.get("architecture"), "embedded_in": pk.get("embedded_in")}
-        found = None
-        for d in debs.get(pk["package"], []):
-            control, doc = _deb_control_and_doc(d, pk["package"])
-            if control.get("Version") == pk["version"] and control.get("Architecture") in (pk.get("architecture"), "all"):
-                found = (d, doc)
-                break
-        if found is None:
-            rec["result"] = "the .deb of this exact version is not in the inventory's download cache"
-        else:
-            d, doc = found
-            body = doc.get(f"usr/share/doc/{pk['package']}/copyright")
-            where = f"archive-copyright/{pk['package']}_{pk['version'].replace(':', '%3a')}_{pk.get('architecture')}/copyright"
-            if isinstance(body, bytes):
-                files.append((where, body))
-                rec.update(result="added", path=where, sha256=L.sha256_bytes(body), deb=d.name)
-            else:
-                link = doc.get(f"usr/share/doc/{pk['package']}") or body
-                rec["result"] = f"the .deb has no copyright file of its own (doc link: {link[1] if isinstance(link, tuple) else None}); see its source package's debian/copyright"
+        key = (pk["package"], pk["version"], arch)
+        if key in seen:
+            continue
+        seen.add(key)
+        rec = {"package": pk["package"], "version": pk["version"], "architecture": arch, "embedded_in": pk.get("embedded_in")}
+        hit = find(pk["package"], pk["version"], arch)
+        if hit is None:
+            raise Refused(f"{pk['package']} {pk['version']}: its .deb is not in the inventory's download cache (it was matched from it)")
+        d, doc = hit
+        owner, body = pk["package"], doc.get(f"usr/share/doc/{pk['package']}/copyright")
+        link = doc.get(f"usr/share/doc/{pk['package']}")
+        if not isinstance(body, bytes) and isinstance(link, tuple) and "/" not in link[1].strip("/"):
+            owner = link[1].strip("/")
+            hit = find(owner, None, arch, pk["source_version"])
+            if hit is None and built_before is not None:
+                for pub in publications(owner, arch, built_before):
+                    if pub["source_version"] == pk["source_version"]:
+                        dl = download(pub, cache)
+                        debs.setdefault(owner, []).append((dl.name.removesuffix(".deb").split("_")[-1], dl))
+                        hit = find(owner, None, arch, pk["source_version"])
+                        break
+            body = hit[1].get(f"usr/share/doc/{owner}/copyright") if hit else None
+            if hit:
+                d = hit[0]
+        if not isinstance(body, bytes):
+            raise Refused(f"{pk['package']} {pk['version']}: no copyright file in its .deb or in the package its doc directory links to ({owner})")
+        where = f"archive-copyright/{pk['package']}_{pk['version'].replace(':', '%3a')}_{arch}/copyright"
+        files.append((where, body))
+        rec.update(result="added", path=where, sha256=L.sha256_bytes(body), deb=d.name, **({"copyright_of": owner} if owner != pk["package"] else {}))
         records.append(rec)
     return files, records
 
@@ -311,6 +337,7 @@ def notices_tar(root: Path, dest: Path, extra: list[tuple[str, bytes]] = ()) -> 
     for path, _ in extra:
         if path in names or not path.startswith("archive-copyright/"):
             raise Refused(f"{path}: an added notice must be under archive-copyright/ and new")
+        names.add(path)
     with tarfile.open(dest, "w", format=tarfile.PAX_FORMAT) as t:
         def info(path):
             ti = tarfile.TarInfo(path)
@@ -474,11 +501,12 @@ def inventory(plan: dict, arch: str, directory: Path, out: Path, names, cache: P
                     inv["embedded"].append({k: v for k, v in emb.items() if k != "packages"})
                 inv["sources"] = L.sources_of(inv)
             if a.get("notices_asset"):
-                extra, records = archive_notices(inv, cache)
-                inv["archive_notices"] = records
+                extra = []
+                if plan.get("archive_notices"):
+                    extra, records = archive_notices(inv, cache, root, when)
+                    inv["archive_notices"] = records
+                    print(f"  notices: {len(records)} copyright files added from the archive's .debs, for packages the bundle carries no notice of")
                 notices_tar(root, out / a["notices_asset"], extra)
-                print(f"  notices: {sum(r['result'] == 'added' for r in records)} copyright files added from the archive's .debs for packages the bundle"
-                      f" carries no notice of; {sum(r['result'] != 'added' for r in records)} without one")
         if a.get("assertion_asset"):
             shutil.copyfile(directory / a["assertion_asset"], out / a["assertion_asset"])
         p = out / a["inventory_asset"]

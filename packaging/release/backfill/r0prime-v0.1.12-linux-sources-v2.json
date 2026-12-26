@@ -9,6 +9,7 @@
  "app_sources_index": "application-sources-index-0.1.11.json",
  "map_asset": "source-map-0.1.11.json",
  "sums_asset": "SHA256SUMS-sources-0.1.11",
+ "archive_notices": true,
  "debs": {
   "amd64": {
    "asset": "Agentic.Apps.R0-prime_0.1.11_amd64.deb",

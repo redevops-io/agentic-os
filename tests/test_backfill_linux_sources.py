@@ -603,7 +603,7 @@ def test_inventory_reads_one_unsquashed_snap_for_its_checks_embedded_libraries_n
     written = B.inventory(plan, "amd64", pub, out, None, tmp_path / "c", scan=scan, embedded=embedded)
     inv = json.loads(written[0].read_text())
     assert [s["source"] for s in inv["sources"]] == ["foo", "gcc-14"] and inv["unresolved"] == ["usr/bin/s!libz.so.1"]
-    assert inv["embedded"][0]["in"] == "usr/bin/s" and len(roots) == 1
+    assert inv["embedded"][0]["in"] == "usr/bin/s" and len(roots) == 1 and "archive_notices" not in inv
     assert (out / "notices.tar").is_file() and (out / "rev.assertion").read_text() == "type: snap-revision\n"
     a["arch"] = "arm64"
     plan["debs"]["arm64"] = plan["debs"]["amd64"]
@@ -686,19 +686,44 @@ def test_a_deb_bundle_is_its_own_payload_with_its_control_checked(tmp_path):
 def test_the_archives_copyright_file_is_added_for_a_package_whose_notice_the_bundle_lacks(tmp_path):
     cache = tmp_path / "cache"
     cache.mkdir()
-    _deb(cache / "libstdc++6_14.2.0-4ubuntu2~24.04.1_amd64.deb", "libstdc++6", "14.2.0-4ubuntu2~24.04.1", {"usr/share/doc/libstdc++6/copyright": b"GCC RLE"})
-    _deb(cache / "libfoo-dev_1_amd64.deb", "libfoo-dev", "1", {"usr/share/doc/libfoo-dev": ("link", "libfoo1")})
-    inv = {"packages": [{"package": "libstdc++6", "version": "14.2.0-4ubuntu2~24.04.1", "architecture": "amd64", "notice": None, "embedded_in": "usr/bin/s"},
-                        {"package": "libfoo-dev", "version": "1", "architecture": "amd64", "notice": None},
-                        {"package": "libbar1", "version": "2", "architecture": "amd64", "notice": None},
-                        {"package": "libok1", "version": "1", "architecture": "amd64", "notice": {"path": "usr/share/doc/libok1/copyright"}}]}
-    files, recs = B.archive_notices(inv, cache)
-    assert files == [("archive-copyright/libstdc++6_14.2.0-4ubuntu2~24.04.1_amd64/copyright", b"GCC RLE")]
-    assert [r["result"].split(" ")[0] for r in recs] == ["added", "the", "the"] and "libfoo1" in recs[1]["result"] and "cache" in recs[2]["result"]
+    V = "14.2.0-4ubuntu2~24.04.1"
+    # as in Ubuntu: libstdc++6's doc directory is a link to gcc-14-base, whose .deb holds the copyright file
+    _deb(cache / f"libstdc++6_{V}_amd64.deb", "libstdc++6", V, {"usr/share/doc/libstdc++6": ("link", "gcc-14-base")}, source=f"gcc-14 ({V})")
+    base = _deb(tmp_path / f"gcc-14-base_{V}_amd64.deb", "gcc-14-base", V, {"usr/share/doc/gcc-14-base/copyright": b"GCC RLE"}, source=f"gcc-14 ({V})")
+    _deb(cache / "libfoo1_1:2.0-1_amd64.deb", "libfoo1", "1:2.0-1", {"usr/share/doc/libfoo1/copyright": b"FOO"})
+    _deb(cache / "libfoo1_1:2.0-1_arm64.deb", "libfoo1", "1:2.0-1", {"usr/share/doc/libfoo1/copyright": b"WRONG ARCH"}, arch="arm64")
+    pk = lambda n, v, **k: dict({"package": n, "version": v, "architecture": "amd64", "notice": None, "source_version": v}, **k)
+    inv = {"artifact": {"arch": "amd64"}, "packages": [pk("libstdc++6", V, embedded_in="usr/bin/s"), pk("libfoo1", "1:2.0-1"), pk("libfoo1", "1:2.0-1", embedded_in="x"),
+                                                        pk("libok1", "1", notice={"path": "usr/share/doc/libok1/copyright"})]}
+    asked = []
+
+    def pubs(name, arch, when):
+        asked.append(name)
+        return [{"version": V, "source_version": V, "self_link": "x"}]
+
+    def dl(pub, c):
+        target = c / base.name
+        target.write_bytes(base.read_bytes())
+        return target
+    files, recs = B.archive_notices(inv, cache, None, datetime(2026, 12, 16, tzinfo=timezone.utc), pubs, dl)
+    assert files == [(f"archive-copyright/libstdc++6_{V}_amd64/copyright", b"GCC RLE"), ("archive-copyright/libfoo1_1%3a2.0-1_amd64/copyright", b"FOO")]
+    assert asked == ["gcc-14-base"] and recs[0]["copyright_of"] == "gcc-14-base" and len(recs) == 2, "the duplicate package entry is added once"
+    with pytest.raises(B.Refused, match="not in the inventory's download cache"):
+        B.archive_notices({"artifact": {"arch": "amd64"}, "packages": [pk("libbar1", "2")]}, cache)
+    _deb(cache / "libnone1_1_amd64.deb", "libnone1", "1", {"usr/share/doc/libnone1/README": b"x"})
+    with pytest.raises(B.Refused, match="no copyright file"):
+        B.archive_notices({"artifact": {"arch": "amd64"}, "packages": [pk("libnone1", "1")]}, cache)
     root = tmp_path / "root"
     (root / "usr/share/doc/libok1").mkdir(parents=True)
     (root / "usr/share/doc/libok1/copyright").write_bytes(b"OK")
     names = B.notices_tar(root, tmp_path / "n.tar", files)
-    assert names == ["usr/share/doc/libok1/copyright", "archive-copyright/libstdc++6_14.2.0-4ubuntu2~24.04.1_amd64/copyright"]
+    assert names[0] == "usr/share/doc/libok1/copyright" and len(names) == 3
     with pytest.raises(B.Refused, match="archive-copyright"):
         B.notices_tar(root, tmp_path / "m.tar", [("usr/share/doc/libok1/copyright", b"X")])
+    with pytest.raises(B.Refused, match="archive-copyright"):
+        B.notices_tar(root, tmp_path / "d.tar", [files[0], files[0]])
+
+
+def test_archive_notices_are_opt_in_so_the_published_plans_output_is_unchanged():
+    assert not B.load_plan(EDGE).get("archive_notices") and not B.load_plan(PLAN).get("archive_notices")
+    assert B.load_plan(V2)["archive_notices"] is True
