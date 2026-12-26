@@ -132,6 +132,33 @@ def probe_openssl(data: bytes) -> list[tuple[str, str]]:
     return sorted({(m.group(1).decode(), m.group(2).decode()) for m in OPENSSL_BANNER.finditer(data)})
 
 
+def ui_lock_packages(record: dict, shipped: dict[str, str], root: Path = HERE.parent.parent) -> tuple[dict[str, dict] | None, str, list[str]]:
+    """(packages, why, problems): the production packages of the Projects UI's package-lock.json, {name: lock entry}, when the vendored lock
+    (packaging/ui-bundle-source.json package_lock_path) is the recorded one and the UI files this archive ships are the recorded files, so the lock
+    is the one the shipped bundle was built from. Otherwise None and why not; a vendored lock whose bytes are not the recorded ones is a problem.
+    A name the lock resolves to more than one production version is left out (the bundle's copy cannot be told apart)."""
+    rel = record.get("package_lock_path")
+    if not rel:
+        return None, "packaging/ui-bundle-source.json names no vendored package-lock.json (package_lock_path)", []
+    path = root / rel
+    if not path.is_file():
+        return None, f"{rel} is missing", [f"ui-bundle: the vendored npm lock {rel} that packaging/ui-bundle-source.json names is missing"]
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != record.get("package_lock_sha256"):
+        return None, f"{rel} is not the recorded lock", [f"ui-bundle: {rel} is not the package-lock.json packaging/ui-bundle-source.json records (sha256)"]
+    files = record.get("files") or {}
+    if not shipped:
+        return None, "the UI files were not read (listing-only run)", []
+    if any(shipped.get(f) != h for f, h in files.items()) or any(f.endswith(".js") and f not in files for f in shipped):
+        return None, "the shipped UI files are not the ones packaging/ui-bundle-source.json records, so its lock does not describe them", []
+    by_name: dict[str, list[dict]] = {}
+    for key, ent in (json.loads(raw).get("packages") or {}).items():
+        if not key.startswith("node_modules/") or ent.get("dev") or ent.get("devOptional") or ent.get("link"):
+            continue
+        by_name.setdefault(key.rsplit("node_modules/", 1)[1], []).append(ent)
+    return {n: e[0] for n, e in by_name.items() if len({x.get("version") for x in e}) == 1}, "", []
+
+
 def analyze(archive: Archive, inv: dict[str, dict], facts: dict | None = None, wheelhouse: str | Path | None = None,
             python_version: str | None = None, pyinstaller_version: str | None = None) -> Analysis:
     facts = facts or {}
@@ -435,10 +462,12 @@ def analyze(archive: Archive, inv: dict[str, dict], facts: dict | None = None, w
         for e in ui_entries:
             A.attribution[f"pkg:{e}"] = "ui-bundle"
         js_hits: list[dict] = []
+        shipped_ui: dict[str, str] = {}
         for e in ui_entries:
             data = archive.read(e) if archive.has_bytes else None
             if data is None:
                 continue
+            shipped_ui[e.replace(chr(92), '/').split('projects_ui/')[1]] = _sha(data)
             ui.props[f"redevops:sha256:{e.replace(chr(92), '/').split('projects_ui/')[1]}"] = _sha(data)
             if e.endswith(".js"):
                 js_hits += jsscan.scan(data.decode("utf-8", "replace"))
@@ -461,11 +490,30 @@ def analyze(archive: Archive, inv: dict[str, dict], facts: dict | None = None, w
             if m is not h:
                 m["evidence"] += h["evidence"]
                 m["version"] = m["version"] or h["version"]
+        # the exact version, registry tarball and integrity of each npm package found in the bundle come from the package-lock.json the bundle
+        # was built from (a banner often carries no version: scheduler's does not); a banner version that disagrees with the lock is a problem
+        lock, lock_why, lock_probs = ui_lock_packages(json.loads(ui_rec.read_text(encoding="utf-8")) if ui_rec.exists() else {}, shipped_ui)
+        A.problems += lock_probs
+        if merged and lock is None:
+            ui.limitations.append(f"npm versions are not taken from the UI's package-lock.json: {lock_why}")
         for h in merged.values():
+            lp = (lock or {}).get(h["name"])
+            if lp and h["version"] and h["version"] != lp.get("version"):
+                A.problems.append(f"npm:{h['name']}: the bundle says version {h['version']}, its package-lock.json {lp.get('version')}")
+            elif lp:
+                h["version"] = lp.get("version")
+                h["evidence"].append(f"version, tarball and integrity from the UI's package-lock.json ({ui_rec.name} package_lock_path)")
+            elif lock is not None:
+                A.problems.append(f"npm:{h['name']}: found in the bundle but not a production package of its package-lock.json")
             c = Comp(key=f"npm:{h['name']}", name=h["name"], version=h["version"], purl=(f"pkg:npm/{h['name']}@{h['version']}" if h["version"] else None),
                      evidence=h["evidence"], nested_of="ui-bundle")
+            if lp and lp.get("version") == h["version"]:
+                c.props["redevops:npm-resolved"] = lp.get("resolved") or ""
+                c.props["redevops:npm-integrity"] = lp.get("integrity") or ""
             if h.get("licence_text"):
                 c.licence = {"name": h["licence_text"], "source": "licence banner text in the bundle"}
+            elif lp and lp.get("license"):
+                c.licence = {"name": lp["license"], "source": "the UI's package-lock.json"}
             if not h["version"]:
                 c.limitations.append("no version string in the bundle; version not asserted")
             c.shipped_in.add("sidecar:PKG")

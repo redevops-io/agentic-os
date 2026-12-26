@@ -175,7 +175,9 @@ def test_a_component_named_without_a_source_refuses():
                           "## 4. Shipped components for which no corresponding source is named in this file\n\n"
                           "- scheduler (version unknown) (MIT): version unknown (banner only): the source package cannot be named\n")
     rep, probs, c = refused(offer, name="scheduler")
-    assert c["result"] == "no-source" and any("scheduler (version unknown): shipped with no source named" in p for p in probs)
+    assert c["result"] == "no-source" and c["reason"] == "version-unknown"
+    assert any("scheduler (version unknown): shipped without a version" in p and "[reason version-unknown]" in p for p in probs)
+    assert rep["no_source_by_reason"] == {"version-unknown": ["scheduler (version unknown)"]}
 
 
 @pytest.mark.parametrize("url,text", [
@@ -510,3 +512,77 @@ def test_no_recorded_source_gives_a_non_crate_embedded_component_a_crates_io_add
             assert "crates.io" not in json.dumps(v.get("source") or {}), k
     gen = (ROOT / "packaging" / "sbom" / "generate_source_offer.py").read_text(encoding="utf-8")
     assert 'key.startswith("embedded:") and (c.get("purl") or "").startswith("pkg:cargo/")' in gen
+
+
+# ── section 3 (the installer tools' parts), GitHub tag archives, and the reason a component has no source ─────────────────────────────
+
+NSIS_URL = "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11-src.tar.bz2"
+WIX_URL = "https://github.com/wixtoolset/wix3/archive/refs/tags/wix3141rtm.tar.gz"
+UTILS_URL = "https://github.com/tauri-apps/nsis-tauri-utils/archive/refs/tags/nsis_tauri_utils-v0.5.3.tar.gz"
+#: the bytes served at each address on 2026-12-26, downloaded anonymously and hashed (packaging/source-offer/installer-components.json)
+INSTALLER_SHA = {NSIS_URL: "19e72062676ebdc67c11dc032ba80b979cdbffd3886c60b04bb442cdd401ff4b",
+                 WIX_URL: "374ec1923954c0df5874964d845c09d887012fbab5aa13d000201d0b9f789d96",
+                 UTILS_URL: "34150c4cee737baca022a18d4b0483c5e8f684924249f0580fbef3d6dfe970d4"}
+SECTION3 = ("## 3. Parts added by the installer tools\n\n| component | version | declared licence | in | source | sha256 | evidence |\n"
+            "|---|---|---|---|---|---|---|\n"
+            f"| NSIS (installer stub) | 3.11 | zlib/libpng; CPL-1.0 (LZMA module) | the .exe (NSIS) installer | {NSIS_URL} | {INSTALLER_SHA[NSIS_URL]} | e |\n"
+            f"| nsis_tauri_utils (NSIS plug-in) | 0.5.3 | MIT OR Apache-2.0 | the .exe (NSIS) installer | {UTILS_URL} | {INSTALLER_SHA[UTILS_URL]} | e |\n"
+            f"| WiX Toolset v3 UI extension | 3.14.1 | MS-RL | the .msi installer | {WIX_URL} | {INSTALLER_SHA[WIX_URL]} | e |\n\n")
+SERVED = {f"sha256 {u}": {"status": 200, "sha256": h, "size": 1} for u, h in INSTALLER_SHA.items()}
+
+
+def _with_section3(table: str) -> str:
+    return OFFER.replace("## 4. Shipped components", table + "## 4. Shipped components", 1)
+
+
+def test_the_installer_tools_parts_are_checked_at_their_exact_version_and_digest():
+    rep, probs = T.check_offers({"x64.msi": [_with_section3(SECTION3)]}, http=Replay(SERVED))
+    assert probs == [], probs
+    for name, tag in (("NSIS (installer stub)", None), ("WiX Toolset v3 UI extension", "wix3141rtm"), ("nsis_tauri_utils (NSIS plug-in)", "nsis_tauri_utils-v0.5.3")):
+        c = find(rep, name)
+        assert c["section"] == 3 and c["kind"] == "generic" and c["result"] == "ok" and c["digest_match"] is True and c.get("tag") == tag
+    assert {"NSIS (installer stub) 3.11", "WiX Toolset v3 UI extension 3.14.1"} <= set(rep["upstream_only"])   # CPL-1.0, MS-RL: flagged, not refused
+
+
+def test_installer_tools_parts_refuse_other_bytes_and_an_offer_without_their_digest():
+    rep, probs = T.check_offers({"x64.msi": [_with_section3(SECTION3)]},
+                                http=Replay({**SERVED, f"sha256 {WIX_URL}": {"status": 200, "sha256": "0" * 64, "size": 1}}))
+    assert find(rep, "WiX Toolset v3 UI extension")["result"] == "mismatch" and len(probs) == 1
+    legacy = SECTION3.replace(" sha256 |", "").replace("|---|---|---|---|---|---|---|", "|---|---|---|---|---|---|")
+    for u, h in INSTALLER_SHA.items():
+        legacy = legacy.replace(f" {h} |", "")
+    comps, p, _ = T.parse_offer(_with_section3(legacy))           # an offer generated before section 3 had a sha256 column: read, and refused row by row
+    assert p == [] and [c["digest"] for c in comps if c["section"] == 3] == ["", "", ""]
+    rep, probs = T.check_offers({"x64.msi": [_with_section3(legacy)]}, http=Replay(SERVED))
+    assert sum("gives no sha256 or integrity" in x for x in probs) == 3
+
+
+def test_a_github_tag_names_the_version_as_a_token_or_as_its_only_digits():
+    ok = T._tag_names_version
+    assert ok("wix3141rtm", "3.14.1") and ok("v311", "3.11") and ok("nsis_tauri_utils-v0.5.3", "0.5.3") and ok("v1.2.3", "1.2.3")
+    assert not ok("wix3142rtm", "3.14.1") and not ok("v3110", "3.11") and not ok("wix3141rtm", "3141")
+    assert not ok("v1.2.3.4", "1.2.3") and not ok("v1.2.30", "1.2.3")
+    assert T._names_version("nsis-3.11-src.tar.bz2", "3.11") and not T._names_version("nsis-3.11-src.tar.bz2", "3.1")
+    # the digits rule is only for GitHub tag archives: anywhere else the file name must carry the version itself
+    c = {"section": 3, "name": "WiX", "version": "3.14.1", "licence": "MS-RL", "url": "https://example.org/wix3141rtm.tar.gz", "digest": "a" * 64}
+    assert "does not name version" in T.classify(c)[2][0]
+
+
+def test_a_vendor_binary_only_component_refuses_under_its_own_reason():
+    offer = OFFER.replace("## 4. Shipped components for which no corresponding source is named in this file\n",
+                          "## 4. Shipped components for which no corresponding source is named in this file\n\n"
+                          "- VCRUNTIME140.dll 14.42.34438.0 (none read): Microsoft redistributable runtime: binary-only; no source is published by this "
+                          "project (see decision register)\n"
+                          "- Microsoft Edge WebView2 Runtime standalone installer (embedded in the .exe and the .msi): Microsoft software distributed as "
+                          "a binary; no source is published by this project.\n"
+                          "- foo 1.0 (MIT): no source named\n")
+    rep, probs = T.check_offers({"x64.msi": [offer]}, http=Replay())
+    assert rep["no_source_by_reason"] == {"no-source": ["foo 1.0"],
+                                          "vendor-binary-only": ["Microsoft Edge WebView2 Runtime standalone installer", "VCRUNTIME140.dll 14.42.34438.0"]}
+    for name in ("VCRUNTIME140.dll", "Microsoft Edge WebView2 Runtime standalone installer"):
+        c = find(rep, name)
+        assert c["result"] == "no-source" and c["reason"] == "vendor-binary-only" and "[reason vendor-binary-only]" in c["problems"][0]
+    assert find(rep, "foo")["reason"] == "no-source" and len(probs) == 3       # every one still refuses until a ruling is applied
+    # only the generator's exact wording is the vendor class: a look-alike is an ordinary missing source
+    comps, _, _ = T.parse_offer(offer.replace("Microsoft software distributed as a binary", "software distributed as a binary"))
+    assert [c["reason"] for c in comps if c["name"].startswith("Microsoft Edge")] == ["no-source"]

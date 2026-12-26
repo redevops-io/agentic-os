@@ -53,7 +53,10 @@ NO_DIGEST = re.compile(r"(?:not recorded|no checksum recorded in the SBOM|Ubuntu
 INTEGRITY = re.compile(r"sha(?:256|384|512)-[A-Za-z0-9+/=]+")
 SECTION2 = "## 2."
 TP_HEADER = ["component", "version", "declared licence", "source", "sha256 / integrity"]
-INSTALLER_HEADER = ["component", "version", "declared licence", "in", "source", "evidence"]
+INSTALLER_HEADER = ["component", "version", "declared licence", "in", "source", "sha256", "evidence"]
+#: the section 3 table of offers generated before it had a sha256 column: read, so an older offer's rows are each checked (and refused for
+#: giving no digest) instead of the table being skipped
+INSTALLER_HEADER_V1 = ["component", "version", "declared licence", "in", "source", "evidence"]
 #: section 4, a generated row of a component that ships with no source named: "- <name> <version|(version unknown)> (<licence>): <why>"
 NO_SOURCE_ROW = re.compile(r"^- (?P<name>.+?) (?P<version>\(version unknown\)|\S+) \((?P<licence>.*?)\): (?P<why>.*)$")
 #: section 4 statements that name no single component but a set another gate already checks file by file (the AppImage and snap inventories,
@@ -64,6 +67,17 @@ INVENTORY_STATEMENTS = (
     "- The Ubuntu packages that the Snap package stages",
 )
 LIMIT_ROW = re.compile(r"^- (L-[A-Z0-9-]+): (.*)$")
+#: why a component has no source. Each refuses; the reason is a stable code in the report so that an owner ruling about one class (the Microsoft
+#: runtime and WebView2 rows are binary-only vendor redistributables, owner ruling pending) can later be applied as data without re-reading text.
+#: The patterns are the generator's own wording: packaging/tools/collect_source_refs.py (ms-* keys) and installer-components.json (WebView2).
+VENDOR_BINARY_ONLY = re.compile(r"^Microsoft redistributable runtime: binary-only; no source is published by this project\b")     # a row's "why"
+VENDOR_STATEMENT = re.compile(r"^- (?P<name>Microsoft Edge WebView2 Runtime standalone installer) \(embedded in the \.exe and the \.msi\): Microsoft "
+                              r"software distributed as a binary; no source is published by this project\.$")                       # a whole bullet
+REASONS = {
+    "vendor-binary-only": "a vendor's binary-only redistributable, for which the vendor publishes no source (owner ruling pending)",
+    "no-source": "shipped with no source named",
+    "version-unknown": "shipped without a version, so no exact-version source can be named",
+}
 TIMEOUT = 60
 DOWNLOAD_TIMEOUT = 900
 MAX_DOWNLOAD = 1 << 30
@@ -141,27 +155,32 @@ def parse_offer(text: str) -> tuple[list[dict], list[str], list[dict]]:
         elif section.startswith("## 3.") and cells:
             if header is None:
                 header = cells
-                if cells != INSTALLER_HEADER:
+                if cells not in (INSTALLER_HEADER, INSTALLER_HEADER_V1):
                     probs.append(f"section 3: unexpected table header {cells}")
                 continue
             if all(set(c) <= set("-: ") for c in cells):
                 continue
-            if len(cells) != len(INSTALLER_HEADER):
+            if len(cells) != len(header):
                 probs.append(f"section 3: a row with {len(cells)} columns: {line[:120]}")
                 continue
             comps.append({"section": 3, "group": f"installer tools ({cells[3]})", "name": cells[0], "version": cells[1], "licence": cells[2],
-                          "url": cells[4], "digest": ""})
+                          "url": cells[4], "digest": cells[5] if header == INSTALLER_HEADER else ""})
         elif section.startswith("## 4.") and line.startswith("- "):
             if (lm := LIMIT_ROW.match(line)):
                 limits.append({"id": lm.group(1), "text": lm.group(2)})
             elif line.startswith(INVENTORY_STATEMENTS):
                 continue
+            elif (v := VENDOR_STATEMENT.match(line)):
+                comps.append({"section": 4, "group": "no source named", "name": v.group("name"), "version": "", "licence": "", "url": "",
+                              "digest": "", "why": line[2:], "reason": "vendor-binary-only"})
             elif (m := NO_SOURCE_ROW.match(line)):
+                reason = ("vendor-binary-only" if VENDOR_BINARY_ONLY.match(m.group("why")) else
+                          "version-unknown" if m.group("version") == "(version unknown)" else "no-source")
                 comps.append({"section": 4, "group": "no source named", "name": m.group("name"), "version": m.group("version"),
-                              "licence": m.group("licence"), "url": "", "digest": "", "why": m.group("why")})
+                              "licence": m.group("licence"), "url": "", "digest": "", "why": m.group("why"), "reason": reason})
             else:
                 comps.append({"section": 4, "group": "no source named", "name": line[2:80], "version": "", "licence": "", "url": "", "digest": "",
-                              "why": "a statement of something shipped without a source that no other gate checks"})
+                              "why": "a statement of something shipped without a source that no other gate checks", "reason": "no-source"})
     close_group()
     if SECTION2 not in text:
         probs.append("the source offer has no section 2 (third-party components): its third-party sources cannot be checked")
@@ -179,6 +198,23 @@ CRATE_STATIC = re.compile(r"https://static\.crates\.io/crates/(?P<name>[A-Za-z0-
 NPM_URL = re.compile(r"https://registry\.npmjs\.org/(?P<name>(?:@[a-z0-9._~-]+/)?[a-z0-9._~-]+)/-/(?P<base>[a-z0-9._~-]+)-(?P<version>[^/]+)\.tgz")
 UBUNTU_URL = re.compile(r"https://launchpad\.net/ubuntu/\+source/(?P<source>[a-z0-9][a-z0-9+.-]+)/(?P<version>[A-Za-z0-9.+~:-]+)")
 HTTPS_URL = re.compile(r"https://[A-Za-z0-9.-]+(?::\d+)?/\S*")
+#: GitHub's archive of a tag: the file name is the tag, which upstream often writes without the dots of the version (WiX "wix3141rtm" is 3.14.1)
+GITHUB_TAG_ARCHIVE = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/archive/refs/tags/(?P<tag>[^/?#]+?)\.(?:tar\.gz|zip)")
+
+
+def _names_version(name: str, version: str) -> bool:
+    """The whole version is a token of the name, optionally written with a leading v ("nsis-3.11-src", "nsis_tauri_utils-v0.5.3"): 3.1 is not in
+    3.11, 1.2.3 is not in 1.2.3.4."""
+    return bool(version) and re.search(rf"(?<![0-9A-Za-z])v?{re.escape(version)}(?![0-9A-Za-z]|\.\d)", name) is not None
+
+
+def _tag_names_version(tag: str, version: str) -> bool:
+    """A GitHub tag names the version: as a token, or (a dotted numeric version) as the tag's only run of digits with the dots left out, the way
+    WiX ("wix3141rtm" for 3.14.1) and NSIS ("v311" for 3.11) name their releases. The offered digest still pins the exact bytes."""
+    if _names_version(tag, version):
+        return True
+    runs = re.findall(r"\d+", tag)
+    return bool(re.fullmatch(r"\d+(?:\.\d+)+", version or "")) and len(runs) == 1 and runs[0] == version.replace(".", "")
 
 
 def _norm(v: str) -> str:
@@ -203,7 +239,8 @@ def classify(c: dict) -> tuple[str, dict, list[str]]:
     """(kind, facts, problems): which registry the address is, and the name and version the address itself carries, against the row's version."""
     url, version = c["url"], c["version"]
     if c["section"] == 4:
-        return "none", {}, [f"{c['name']} {version}: shipped with no source named (section 4: {c.get('why', '')})"]
+        reason = c.get("reason", "no-source")
+        return "none", {}, [f"{(c['name'] + ' ' + version).strip()}: {REASONS[reason]} [reason {reason}] (section 4: {c.get('why', '')})"]
     if not HTTPS_URL.fullmatch(url or ""):
         return "none", {}, [f"{c['name']} {version}: the source given ({url!r}) is not an https address"]
     if (m := PYPI_URL.fullmatch(url)):
@@ -236,12 +273,16 @@ def classify(c: dict) -> tuple[str, dict, list[str]]:
         return "ubuntu", facts, ([] if m.group("version") == version else
                                  [f"{c['name']} {version}: the offered Ubuntu source is version {m.group('version')}"])
     leaf = urllib.parse.unquote(urllib.parse.urlparse(url).path.rsplit("/", 1)[-1])
-    if not version or not re.search(rf"(?<![0-9A-Za-z]){re.escape(version)}(?![0-9A-Za-z]|\.\d)", leaf):
+    facts = {"file": leaf}
+    tag = GITHUB_TAG_ARCHIVE.fullmatch(url)
+    if tag and _tag_names_version(urllib.parse.unquote(tag.group("tag")), version):
+        facts["tag"] = urllib.parse.unquote(tag.group("tag"))
+    elif not _names_version(leaf, version):
         return "generic", {}, [f"{c['name']} {version}: the offered address {url} does not name version {version!r} in its file name"]
     if not (SHA256.fullmatch((c.get("digest") or "").lower()) or INTEGRITY.fullmatch(c.get("digest") or "")):
-        return "generic", {"file": leaf}, [f"{c['name']} {version}: the offer gives no sha256 or integrity for {url}, so the bytes served there cannot be "
+        return "generic", facts, [f"{c['name']} {version}: the offer gives no sha256 or integrity for {url}, so the bytes served there cannot be "
                                            "shown to be that exact version"]
-    return "generic", {"file": leaf}, []
+    return "generic", facts, []
 
 
 # ── anonymous, bounded HTTP ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -359,11 +400,15 @@ def check_component(c: dict, http, cache: dict | None = None) -> dict:
     rec = {"name": c["name"], "version": c["version"], "licence": c["licence"], "group": c["group"], "section": c["section"], "url": c["url"],
            "kind": kind, "offered_digest": c.get("digest", ""), "registry_digest": None, "digest_match": None, "requests": [], "problems": list(probs)}
     rec["upstream_only"] = bool(COPYLEFT.search(c["licence"] or "")) and not OWN_HOSTED.match(c["url"] or "")
+    if c["section"] == 4:
+        rec["reason"] = c.get("reason", "no-source")
+    if facts.get("tag"):
+        rec["tag"] = facts["tag"]
     label = f"{c['name']} {c['version']}"
     offered = (c.get("digest") or "").strip()
     if SHA256.fullmatch(offered.lower()) or SHA1.fullmatch(offered.lower()):
         offered = offered.lower()
-    elif offered and not INTEGRITY.fullmatch(offered) and not NO_DIGEST.fullmatch(offered) and c["section"] == 2:
+    elif offered and not INTEGRITY.fullmatch(offered) and not NO_DIGEST.fullmatch(offered) and c["section"] in (2, 3):
         probs = probs + [f"{label}: the offered digest {offered[:40]!r} is neither a sha256, a sha1, an integrity value nor a stated absence of one"]
         rec["problems"] = list(probs)
     if probs:
@@ -551,6 +596,8 @@ def check_offers(offers: dict, http=None, workers: int = 8, deadline_s: float | 
     report = {"schema": SCHEMA, "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "anonymous": True,
               "installers": sorted(offers), "summary": summary, "upstream_only": sorted({f"{r['name']} {r['version']}" for r in comps_out if r["upstream_only"]}),
               "yanked": sorted(f"{r['name']} {r['version']}" for r in comps_out if r.get("yanked")),
+              "no_source_by_reason": {why: sorted(f"{r['name']} {r['version']}".strip() for r in comps_out if r.get("reason") == why)
+                                      for why in sorted({r["reason"] for r in comps_out if r.get("reason")})},
               "components": comps_out, "not_enumerated": [{"id": k, "text": v} for k, v in sorted(limits.items())], "problems": probs}
     return report, probs
 

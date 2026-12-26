@@ -1,5 +1,5 @@
 {
- "_comment": "Generator input for packaging/sbom/generate_source_offer.py (section 3 and 4 of SOURCE-OFFER.md): what the installer tools add to an installer, which the SBOM of the sidecar and the launcher does not enumerate. Facts only. Versions follow tauri-cli 2.11.4 (packaging/toolchain.env; the generator refuses when the two differ): its Cargo.lock pins tauri-bundler 2.9.4, whose src/bundle/windows/nsis/mod.rs downloads nsis-3.11 (SHA1 EF7FF767...) and nsis_tauri_utils v0.5.3, and whose WiX step downloads wix3141rtm/wix314-binaries.zip. Observed in the 0.1.12 x64 installers of 2026-12-23: the .exe is LZMA-compressed (7-Zip: Method = LZMA:23) and carries System.dll, nsDialogs.dll, StartMenu.dll and nsis_tauri_utils.dll in $PLUGINSDIR; the .msi carries Binary.WixUIWixca and the WixUI_* bitmaps and icons in its Binary table. Every source URL below was fetched on 2026-12-23 (HTTP 200/206).",
+ "_comment": "Generator input for packaging/sbom/generate_source_offer.py (section 3 and 4 of SOURCE-OFFER.md): what the installer tools add to an installer, which the SBOM of the sidecar and the launcher does not enumerate. Facts only. Versions follow tauri-cli 2.11.4 (packaging/toolchain.env; the generator refuses when the two differ): its Cargo.lock pins tauri-bundler 2.9.4, whose src/bundle/windows/nsis/mod.rs downloads nsis-3.11 (SHA1 EF7FF767...) and nsis_tauri_utils v0.5.3, and whose WiX step downloads wix3141rtm/wix314-binaries.zip. Observed in the 0.1.12 x64 installers of 2026-12-23: the .exe is LZMA-compressed (7-Zip: Method = LZMA:23) and carries System.dll, nsDialogs.dll, StartMenu.dll and nsis_tauri_utils.dll in $PLUGINSDIR; the .msi carries Binary.WixUIWixca and the WixUI_* bitmaps and icons in its Binary table. Every source URL below was fetched on 2026-12-23 (HTTP 200/206). The sha256 of each source address was computed from a download on 2026-12-26 (GitHub tag archives: the bytes GitHub served that day; NSIS: SourceForge's file, whose md5 equals the one SourceForge publishes).",
  "tauri_cli": "2.11.4",
  "platforms": {
   "windows": {
@@ -9,8 +9,9 @@
      "version": "3.11",
      "declared": "zlib/libpng; bzip2 (bzip2 module); CPL-1.0 (LZMA module)",
      "in": "the .exe (NSIS) installer",
-     "source": "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11-src.tar.bz2 (also https://github.com/kichik/nsis tag v311)",
-     "evidence": "tauri-bundler 2.9.4 nsis-3.11; installer compression LZMA"
+     "source": "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11-src.tar.bz2",
+     "sha256": "19e72062676ebdc67c11dc032ba80b979cdbffd3886c60b04bb442cdd401ff4b",
+     "evidence": "tauri-bundler 2.9.4 nsis-3.11; installer compression LZMA; the md5 SourceForge publishes for the file (63bdc1b7...) matches; the same source is the upstream repository's tag v311 (https://github.com/kichik/nsis)"
     },
     {
      "name": "nsis_tauri_utils (NSIS plug-in)",
@@ -18,6 +19,7 @@
      "declared": "MIT OR Apache-2.0",
      "in": "the .exe (NSIS) installer",
      "source": "https://github.com/tauri-apps/nsis-tauri-utils/archive/refs/tags/nsis_tauri_utils-v0.5.3.tar.gz",
+     "sha256": "34150c4cee737baca022a18d4b0483c5e8f684924249f0580fbef3d6dfe970d4",
      "evidence": "tauri-bundler 2.9.4 nsis_tauri_utils-v0.5.3"
     },
     {
@@ -26,7 +28,8 @@
      "declared": "MS-RL",
      "in": "the .msi installer",
      "source": "https://github.com/wixtoolset/wix3/archive/refs/tags/wix3141rtm.tar.gz",
-     "evidence": "tauri-bundler 2.9.4 wix3141rtm; Binary.WixUIWixca in the .msi"
+     "sha256": "374ec1923954c0df5874964d845c09d887012fbab5aa13d000201d0b9f789d96",
+     "evidence": "tauri-bundler 2.9.4 wix3141rtm (tag wix3141rtm is WiX v3.14.1; its release publishes no source archive of its own); Binary.WixUIWixca in the .msi"
     }
    ],
    "not_listed": [

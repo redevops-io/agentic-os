@@ -271,6 +271,13 @@ def render(a, bom: dict, root: Path, here: Path) -> tuple[str, list[str], int]:
                               "sha256": "", "note": f"Ubuntu source package {hp['source']} {hp['source_version']}; the shipped file is byte-identical "
                                                      f"(sha256 {hp['sha256'][:16]}...) to the one in the build machine's package {hp['package']} "
                                                      f"{hp['version']} ({hp['arch']})"}}
+        if key.startswith("npm:") and not c.get("version"):
+            ent = {"unresolved": "version unknown: neither the bundle nor the UI's package-lock.json names it, so its source cannot be named"}
+        elif key.startswith("npm:") and ent is not None and ent.get("version") != c.get("version"):
+            ent = None      # a reference collected for another version of the package is not this one's source
+        if ent is None and key.startswith("npm:") and c.get("version") and p.get("redevops:npm-resolved") and p.get("redevops:npm-integrity"):
+            # the UI's package-lock.json (packaging/sbom/analyze.py) names the registry tarball and integrity of that exact version
+            ent = {"version": c["version"], "source": {"type": "npm-tarball", "url": p["redevops:npm-resolved"], "integrity": p["redevops:npm-integrity"]}}
         if ent is None and c.get("version") and (key.startswith("cargo:") or key.startswith("embedded:") and (c.get("purl") or "").startswith("pkg:cargo/")):
             # a crate's source is the crates.io package of that exact version; the checksum is the one Cargo.lock (or the
             # wheel's embedded SBOM) records, carried on the SBOM component
@@ -319,8 +326,12 @@ def render(a, bom: dict, root: Path, here: Path) -> tuple[str, list[str], int]:
         problems.append(f"packaging/source-offer/installer-components.json describes tauri-cli {want_tauri}, packaging/toolchain.env pins {m.group(1)}")
     ins: list[str] = []
     if plat.get("components"):
-        ins += [md_row(["component", "version", "declared licence", "in", "source", "evidence"]), "|---|---|---|---|---|---|"]
-        ins += [md_row([x["name"], x["version"], x["declared"], x["in"], x["source"], x["evidence"]]) for x in plat["components"]]
+        ins += [md_row(["component", "version", "declared licence", "in", "source", "sha256", "evidence"]), "|---|---|---|---|---|---|---|"]
+        ins += [md_row([x["name"], x["version"], x["declared"], x["in"], x["source"], x.get("sha256", ""), x["evidence"]]) for x in plat["components"]]
+        for x in plat["components"]:
+            # scripts/release/third_party_sources.py checks this exact address and digest before the installer is published
+            if not re.fullmatch(r"https://\S+", x["source"]) or not re.fullmatch(r"[0-9a-f]{64}", x.get("sha256", "")):
+                problems.append(f"installer-components.json: {x['name']} needs one https source address and the sha256 of the file served there")
     for x in plat.get("not_listed", []):
         nosrc.append(f"- {x}")
     # the SBOM's own statements of what it cannot list (the declared-licence and hashing notes are not about coverage)
