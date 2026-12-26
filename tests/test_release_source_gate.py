@@ -398,18 +398,18 @@ def test_the_published_release_scan_sets_aside_only_verified_sources_before_scan
 
 def test_the_privacy_watch_skips_only_assets_whose_digest_is_a_verified_source(tmp_path, monkeypatch):
     publish = _load("publish_for_gate", ROOT / "scripts" / "release" / "publish.py")
-    index = tmp_path / "snap-sources-index.json"
-    index.write_text(json.dumps({"schema": SRC.SCHEMA, "packages": []}))
+    index = tmp_path / "linux-sources-index-1.json"
+    index.write_text(json.dumps({"schema": SRC.SCHEMA, "packages": [{"files": [{"asset": "a.tar.xz", "sha256": "ab" * 32}]}]}))
     monkeypatch.setattr(G.SRC, "verified_sha256s", lambda idx, *a, **k: ({"ab" * 32}, []))
     monkeypatch.setitem(sys.modules, "source_gate", G)
-    rel = {"assets": [{"name": index.name, "browser_download_url": index.as_uri()}]}
+    rel = {"assets": [{"name": index.name, "browser_download_url": index.as_uri()}, {"name": "a.tar.xz"}]}
     d = tmp_path / "w"
     d.mkdir()
-    assert publish.verbatim_source_digests(rel, d) == ({"ab" * 32}, [])
-    assert list(d.iterdir()) == [], "the index is read and removed; the caller scans it as an asset"
-    assert publish.verbatim_source_digests({"assets": [{"name": "App.deb"}]}, d) == (set(), [])
+    assert publish.verified_upstream_sources(rel, d) == ({"a.tar.xz": "ab" * 32}, {"a.tar.xz": index.name}, {index.name}, [])
+    assert [p.name for p in d.iterdir()] == [index.name], "the index stays downloaded; the caller scans those bytes as an asset"
+    assert publish.verified_upstream_sources({"assets": [{"name": "App.deb"}]}, d) == ({}, {}, set(), [])
     text = (ROOT / "scripts" / "release" / "publish.py").read_text()
-    assert 'str(asset.get("digest") or "").removeprefix("sha256:") in upstream' in text
+    assert 'if name in upstream and asset.get("digest") == "sha256:" + upstream[name]:' in text
 
 
 # ── review fixes: the inventory against the installer's own files (M4) ──────────────────────────────────────────────────────────────
@@ -746,18 +746,16 @@ def test_an_unknown_runtime_pin_kind_or_an_empty_package_fails_closed(monkeypatc
 def test_the_privacy_watch_survives_an_index_it_cannot_check(tmp_path, monkeypatch):
     publish = _load("publish_for_gate_m2", ROOT / "scripts" / "release" / "publish.py")
     monkeypatch.setitem(sys.modules, "source_gate", G)
-    rel = {"assets": [{"name": "snap-sources-index.json", "browser_download_url": (tmp_path / "missing.json").as_uri()}]}
-    good, probs = publish.verbatim_source_digests(rel, tmp_path)
-    assert good == set() and len(probs) == 1 and "could not be checked" in probs[0]
+    rel = {"assets": [{"name": "x-sources-index.json", "browser_download_url": (tmp_path / "missing.json").as_uri()}]}
+    assert publish.verified_upstream_sources(rel, tmp_path) == ({}, {}, set(), []), "an unreadable .json is not an index: it is scanned"
     bad_json = tmp_path / "bad.json"
     bad_json.write_text("{")
-    good, probs = publish.verbatim_source_digests({"assets": [{"name": "x-sources-index.json", "browser_download_url": bad_json.as_uri()}]}, tmp_path)
-    assert good == set() and "JSONDecodeError" in probs[0]
+    assert publish.verified_upstream_sources({"assets": [{"name": "x.json", "browser_download_url": bad_json.as_uri()}]}, tmp_path)[0] == {}
     monkeypatch.setattr(G.SRC, "verified_sha256s", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("launchpad down")))
     ok = tmp_path / "ok.json"
-    ok.write_text("{}")
-    good, probs = publish.verbatim_source_digests({"assets": [{"name": "x-sources-index.json", "browser_download_url": ok.as_uri()}]}, tmp_path)
-    assert good == set() and "RuntimeError: launchpad down" in probs[0]
+    ok.write_text(json.dumps({"schema": SRC.SCHEMA, "packages": [{"files": [{"asset": "a.tar.xz", "sha256": "ab" * 32}]}]}))
+    good, listed, idx, probs = publish.verified_upstream_sources({"assets": [{"name": "i.json", "browser_download_url": ok.as_uri()}, {"name": "a.tar.xz"}]}, tmp_path)
+    assert good == {} and listed == {"a.tar.xz": "i.json"} and "RuntimeError: launchpad down" in probs[0]
 
 
 # ── second review: two publications sharing a source file; an installer published under another name ────────────────────────────────

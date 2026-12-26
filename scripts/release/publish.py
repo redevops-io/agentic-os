@@ -266,38 +266,89 @@ def _releases(repo: str, tag: str | None) -> list[dict]:
     return out
 
 
-def verbatim_source_digests(rel: dict, d: Path) -> tuple[set, list]:
-    """The sha256 values of a release's mirrored source files that are verified as upstream's own bytes (scripts/release/source_gate.py): the release's
-    *-sources-index.json assets are downloaded (and scanned like any asset by the caller), and each source package they list is checked against
-    Launchpad's published sha256 or the pinned runtime sources. Those files are not ours; they are not downloaded or scanned. No index: nothing."""
-    indexes = [x for x in rel.get("assets") or [] if str(x.get("name", "")).endswith("-sources-index.json")]
-    if not indexes:
-        return set(), []
-    try:
+def _source_gate():
+    gate = sys.modules.get("source_gate")
+    if gate is None:
         import importlib.util
-        gate = sys.modules.get("source_gate")
-        if gate is None:
-            spec = importlib.util.spec_from_file_location("source_gate", HERE / "source_gate.py")
-            gate = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(gate)
-            sys.modules["source_gate"] = gate
-    except Exception as e:                                        # noqa: BLE001 - the watch goes on; nothing is skipped, everything is scanned
-        return set(), [f"the source gate could not be loaded ({type(e).__name__}): every asset is scanned"]
-    ok, probs = set(), []
-    for x in indexes:
-        p = d / ("index-" + str(x.get("name")).replace("/", "_"))
-        # any failure (download, JSON, Launchpad, a git archive) withholds only this index's files from the skip: they are scanned like any asset
+        spec = importlib.util.spec_from_file_location("source_gate", HERE / "source_gate.py")
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        sys.modules["source_gate"] = gate
+    return gate
+
+
+def _download(asset: dict, p: Path) -> None:
+    with urllib.request.urlopen(urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": "release-check"}), timeout=900) as r, p.open("wb") as f:
+        shutil.copyfileobj(r, f)
+
+
+def verified_upstream_sources(rel: dict, d: Path, get_json=None, archive=None, download=_download) -> tuple[dict, dict, set, list]:
+    """Which assets of a public release are upstream's own source bytes, proved the way publication proves them (release_manifest.py verbatim-sources,
+    scripts/release/source_gate.py): (verified, listed, indexes, problems).
+
+    indexes   the release's source indexes: every .json asset is downloaded into d (it stays there, and the caller scans those bytes like any
+              asset) and is an index when its schema is a linux-bundle-sources index (packaging/sbom/ubuntu_sources.py) or an application-sources
+              index (scripts/release/backfill_linux_sources.py). Recognised by content, not by name.
+    listed    {asset name: index name}: every asset of the release an index lists as upstream source (an application-sources index's
+              registry files; its git archives are our own commits and are not upstream source).
+    verified  {asset name: sha256}: the listed files whose sha256 ubuntu_sources.verified_assets checks online against the upstream record (the
+              sha256 Launchpad publishes for that exact source version, the AppImage runtime pins, crates.io's index, PyPI, the npm integrity).
+              An npm tarball is anchored by its bytes, so those few assets are downloaded into d first.
+    The caller sets an asset aside only when its name is in verified AND GitHub's digest of it is that sha256. Any failure (download, JSON, the
+    upstream record) withholds only the files concerned: they are scanned like any asset."""
+    try:
+        gate = _source_gate()
+    except Exception as e:                                        # noqa: BLE001 - the watch goes on; nothing is set aside, everything is scanned
+        return {}, {}, set(), [f"the source gate could not be loaded ({type(e).__name__}): every asset is scanned"]
+    src = gate.SRC
+    kw = {k: v for k, v in (("get_json", get_json), ("archive", archive)) if v is not None}
+    assets = {str(x.get("name")): x for x in rel.get("assets") or []}
+    found = {}
+    for name, x in assets.items():
+        if not name.lower().endswith(".json") or "/" in name or name in (".", ".."):
+            continue
         try:
-            with urllib.request.urlopen(urllib.request.Request(x["browser_download_url"], headers={"User-Agent": "release-check"}), timeout=300) as r, p.open("wb") as f:
-                shutil.copyfileobj(r, f)
-            good, bad = gate.SRC.verified_sha256s(json.loads(p.read_text(encoding="utf-8")))
+            download(x, d / name)
+            doc = json.loads((d / name).read_text(encoding="utf-8"))
+        except Exception:                                         # noqa: BLE001 - not an index we can read: scanned as an asset, nothing set aside
+            continue
+        if isinstance(doc, dict) and doc.get("schema") in (src.SCHEMA, src.APP_SCHEMA):
+            found[name] = doc
+    verified, listed, probs = {}, {}, []
+    for name, doc in sorted(found.items()):
+        if doc["schema"] == src.APP_SCHEMA:
+            doc = src.application_registry_index(doc)
+        files = [f for p in doc.get("packages") or [] if isinstance(p, dict) for f in p.get("files") or [] if isinstance(f, dict)]
+        for f in files:
+            if str(f.get("asset")) in assets:
+                listed.setdefault(str(f.get("asset")), name)
+        try:
+            for f in files:                                       # integrity-anchored files are checked on their bytes
+                a = assets.get(str(f.get("asset")))
+                if f.get("integrity") and a is not None and not (d / a["name"]).exists():
+                    download(a, d / a["name"])
+            good, bad = src.verified_assets(doc, directory=d, **kw)
         except Exception as e:                                    # noqa: BLE001
-            good, bad = set(), [f"could not be checked ({type(e).__name__}: {str(e)[:200]})"]
-        finally:
-            p.unlink(missing_ok=True)
-        ok |= good
-        probs += [f"{x['name']}: {b}" for b in bad]
-    return ok, probs
+            good, bad = {}, [f"could not be checked ({type(e).__name__}: {str(e)[:200]})"]
+        probs += [f"{name}: {b}" for b in bad]
+        for asset, digest in good.items():
+            if verified.get(asset, digest) != digest:
+                probs.append(f"{name}: {asset}: another source index gives it another sha256")
+                verified[asset] = None
+            elif asset not in verified:
+                verified[asset] = digest
+    return {n: h for n, h in verified.items() if h and n not in found}, listed, set(found), probs
+
+
+def _upstream_record() -> tuple:
+    """(get_json, archive) for verified_upstream_sources, each remembering its answers for the run (two indexes of one release, and releases of
+    one desktop version, list the same source packages). A failed request is not remembered."""
+    try:
+        src = _source_gate().SRC
+    except Exception:                                             # noqa: BLE001 - verified_upstream_sources reports it per release
+        return (None, None)
+    import functools
+    return functools.lru_cache(maxsize=None)(src._json), functools.lru_cache(maxsize=None)(src.git_archive)
 
 
 def watch(a, where: Path) -> int:
@@ -306,6 +357,7 @@ def watch(a, where: Path) -> int:
     loaded = scanner(require=a.require_denylist)       # ONCE: reading the denylist removes it from the environment. Fails before any download
     now =datetime.datetime.now(datetime.timezone.utc)
     releases = [r for r in _releases(a.repo, a.tag) if not r.get("draft")]
+    upstream_record = _upstream_record()                   # one cache for the whole run: releases share source packages
     if not releases:
         raise Refused("there is no public release to scan: that is not a pass")
     for number, rel in enumerate(releases, 1):
@@ -320,31 +372,36 @@ def watch(a, where: Path) -> int:
         # PX-1: the six old pages named in privacy_scan.NOTES_PINS, by tag + release id + page hash + line; nothing else is allowed, here or anywhere
         s.allow_pinned_notes(rel["tag_name"], rel.get("id"), page.read_bytes())
         skipped = verbatim = 0
-        upstream, unverified = verbatim_source_digests(rel, d)
+        upstream, listed, indexes, unverified = verified_upstream_sources(rel, d, *upstream_record)
         for problem in unverified:
-            print(f"source index not verified (its files are scanned like any other): {problem}")
+            print(f"source index not verified (its files are scanned like any other): {s.safe(problem)}")
         for asset in rel["assets"]:
             name = asset["name"]
             if "/" in name or name in (".", ".."):
                 raise Refused("an asset name is not a file name")
+            p = d / name
             if not full and name.lower().endswith(privacy_scan.INSTALLER_SUFFIXES):
                 skipped += 1
+                p.unlink(missing_ok=True)
                 continue
-            if str(asset.get("digest") or "").removeprefix("sha256:") in upstream:
-                verbatim += 1                                  # upstream's own source bytes (GitHub's digest is their sha256): not ours, not scanned
+            if name in upstream and asset.get("digest") == "sha256:" + upstream[name]:
+                verbatim += 1        # listed by a source index of this release, GitHub's digest is the indexed sha256, verified upstream: not ours
+                p.unlink(missing_ok=True)
                 continue
-            p = d / name
-            with urllib.request.urlopen(urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": "release-check"}), timeout=900) as r, p.open("wb") as f:
-                shutil.copyfileobj(r, f)
+            if name in listed:       # it claims to be upstream source and is not proved to be: a finding, and it is scanned
+                s.add("source.not-verified-upstream", name)
+            if not p.exists():
+                _download(asset, p)
             if asset.get("digest") and "sha256:" + sha_file(p) != asset["digest"]:
                 s.add("unscannable.download-differs-from-api-digest", name)
             s.scan_file(p, name)
             p.unlink()
         tag = s.safe(rel["tag_name"])
         print(f"== {tag}: {'all assets' if full else f'notes and non-installer assets ({skipped} installers not re-opened)'}"
-              + (f"; {verbatim} mirrored source files verified as upstream's bytes, not scanned" if verbatim else ""))
+              + (f"; {verbatim} of {len(listed)} files its source indexes list set aside as verified upstream source (not scanned)" if listed or verbatim else ""))
         bad = privacy_scan.print_report(s)
-        report.append({"tag": tag, "full": full, "installers_skipped": skipped, "verbatim_sources_skipped": verbatim, **s.report()})
+        report.append({"tag": tag, "full": full, "installers_skipped": skipped, "verbatim_sources_skipped": verbatim,
+                       "source_index_files_listed": len(listed), "source_indexes": sorted(s.safe(n) for n in indexes), **s.report()})
         if bad:
             refused.append(tag)
     if a.json:
