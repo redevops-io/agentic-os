@@ -362,6 +362,14 @@
       "description": "Zlib text of the madsmtm/objc2 repository, upstream commit 8a5abacd (later than the packaged crates); for the 'Zlib OR Apache-2.0 OR MIT' crates",
       "sha256": "fced3e7fedc235fa83ed0108b0df74d86b435d06436356f46917a903cbadd80a",
       "bytes": 838
+    },
+    "sqlite-3.49.1-dedication.txt": {
+      "source": "https://raw.githubusercontent.com/python/cpython-source-deps/cb7a3997059739fe9c63b2819aeda7c6907510ef/sqlite3.c",
+      "description": "SQLite 3.49.1: the public-domain dedication at the top of sqlite3.h, word for word, as embedded in the amalgamation sqlite3.c of python/cpython-source-deps at commit cb7a3997 (tag sqlite-3.49.1.0), the source CPython v3.12.10 builds sqlite3.dll from (PCbuild/get_externals.bat). sqlite3.c's SHA3-256 equals the one sqlite.org publishes for 3.49.1 (releaselog/3_49_1.html); its SQLITE_SOURCE_ID 2025-02-18 13:38:58 873d4e27... is the one the shipped sqlite3.dll carries. Taken from the version's source, not from the shipped binary (which carries no notice text)",
+      "sha256": "a4073095982a84421da1a1e49bd26e97ba1a09c2de5dda5eac776cd4a420d41a",
+      "bytes": 368,
+      "extracted": "the dedication at the top of the sqlite3.h embedded in the fetched sqlite3.c (lines '/*' to the line of asterisks after the blessing), unchanged; the fetched sqlite3.c has SHA3-256 22eab05c842463a3705c63922f12f68531200185ced510ed6aed2065ca44e816, the value sqlite.org publishes for the release",
+      "source_sha256": "ff80c36ef1bb44eb357c7ff1d15be77540d41c28fb671088215a6cd12785c5d3"
     }
   }
 }

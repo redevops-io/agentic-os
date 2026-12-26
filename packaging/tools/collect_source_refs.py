@@ -113,8 +113,12 @@ def main() -> int:
             elif key.startswith("libffi"):
                 ent["unresolved"] = "libffi version not discoverable from the shipped library; source cannot be named"
             elif key.startswith("sqlite:"):
+                from_file = "VS_FIXEDFILEINFO" in pr.get("redevops:evidence", "")     # packaging/sbom/analyze.py read it from the shipped file
                 ent["unresolved"] = ("SQLite is in the public domain and every release is published by the SQLite project (https://www.sqlite.org/); "
-                                     + (f"version {ver} comes from a facts file, not from the shipped file, and the release archive URL is not resolved here"
+                                     + (f"version {ver} is read from the shipped file's version resource"
+                                        + (" and the file's SQLITE_SOURCE_ID is recorded in the SBOM" if pr.get("redevops:source-id") else "")
+                                        + ", but the release archive URL is not resolved here" if ver and from_file else
+                                        f"version {ver} comes from a facts file, not from the shipped file, and the release archive URL is not resolved here"
                                         if ver else "the version of the shipped file is not read from it (CPython's copy carries no version resource)")
                                      + ", so the matching source is not named")
             else:

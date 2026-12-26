@@ -128,6 +128,23 @@ def probe_sqlite(data: bytes) -> list[tuple[str, str]]:
     return sorted({(m.group(1).decode(), m.group(2).decode()) for m in SQLITE_SOURCE_ID.finditer(data)})
 
 
+def sqlite_pe_version(data: bytes) -> tuple[str | None, str]:
+    """(SQLite version, '') read from the version resource of a Windows SQLite DLL, or (None, why not). CPython's PC/sqlite3.rc writes
+    the version of the SQLite source it builds into FILEVERSION (VS_FIXEDFILEINFO) and into the FileVersion string, as four numbers
+    (3.49.1.0 for SQLite 3.49.1); both must be present and agree. SQLite's own form drops a fourth number of 0 (3.49.1)."""
+    fixed = pe.file_version(data)
+    if fixed is None:
+        return None, ""                                    # no version resource at all (not a PE file, or none compiled in)
+    text = pe.version_strings(data).get("FileVersion", "").strip()
+    if not re.fullmatch(r"\d+\.\d+\.\d+(\.\d+)?", text):
+        return None, f"VS_FIXEDFILEINFO {fixed}, FileVersion string {text or '(none)'}"
+    norm4 = lambda v: ".".join((v.split(".") + ["0"])[:4])
+    if norm4(text) != fixed:
+        return None, f"VS_FIXEDFILEINFO {fixed}, FileVersion string {text}"
+    parts = fixed.split(".")
+    return (".".join(parts[:3]) if parts[3] == "0" else fixed), ""
+
+
 def probe_openssl(data: bytes) -> list[tuple[str, str]]:
     return sorted({(m.group(1).decode(), m.group(2).decode()) for m in OPENSSL_BANNER.finditer(data)})
 
@@ -419,23 +436,44 @@ def analyze(archive: Archive, inv: dict[str, dict], facts: dict | None = None, w
     # SQLite (sqlite3.dll shipped with CPython's Windows distribution; libsqlite3 elsewhere) ------------------------------------
     for k, c in A.comps.items():
         if k.startswith("sqlite:"):
-            fv = facts.get("sqlite_version")
+            ids, read, mismatched, libversion = [], [], [], []
+            for e in archived(k):
+                data = archive.read(e) if archive.has_bytes else None
+                ids += probe_sqlite(data) if data else []
+                if data:
+                    v, why = sqlite_pe_version(data)
+                    if v:
+                        read.append(v)
+                        if re.search(rb"(?<![0-9.])" + re.escape(v.encode()) + rb"\x00", data):     # sqlite3_version[], NUL-terminated
+                            libversion.append(f'the version string "{v}" (sqlite3_libversion) is present in {e}')
+                    elif why:
+                        mismatched.append(f"{e}: {why}")
+            fv_file = read[0] if read and len(set(read)) == 1 and not mismatched else None
+            fv_facts = facts.get("sqlite_version")
+            fv = fv_file or (None if read or mismatched else fv_facts)
             c.name, c.version, c.kind = "SQLite", fv, "library"
             c.purl = f"pkg:generic/sqlite@{fv}" if fv else None
             c.licence = {"name": "Public domain (declared by the SQLite project)", "source": "SQLite project, https://www.sqlite.org/copyright.html (not read from the shipped file)"}
             c.props["redevops:role"] = (f"the SQLite library file {k.split(':', 1)[1]} that CPython's distribution ships beside _sqlite3 and that is bundled because code imports sqlite3; "
                                         "a component separate from CPython, not covered by the CPython licence")
             c.props["redevops:licence-note"] = "the project's own public-domain dedication; no licence text ships with CPython's copy of the file"
-            if fv:
+            if fv_file:
+                c.evidence.append(f"PE VS_FIXEDFILEINFO and StringFileInfo FileVersion of the shipped file: SQLite {fv_file}")
+                c.evidence += libversion
+                if fv_facts and fv_facts != fv_file:
+                    c.limitations.append(f"the facts file names sqlite_version {fv_facts}, the shipped file {fv_file}: the shipped file's is recorded")
+            elif read or mismatched:
+                c.limitations.append("version not established: the shipped files' version resources disagree ("
+                                     + "; ".join(sorted(set(read)) + mismatched) + ")")
+            elif fv:
                 c.evidence.append(f"facts file ({facts.get('_source', 'facts')}): sqlite_version {fv}")
             else:
                 c.limitations.append("version not discoverable: the shipped file carries no version resource; pass the interpreter's sqlite3.sqlite_version as facts.sqlite_version")
-            ids = []
-            for e in archived(k):
-                data = archive.read(e) if archive.has_bytes else None
-                ids += probe_sqlite(data) if data else []
             for date, digest in sorted(set(ids)):
                 c.evidence.append(f'SQLITE_SOURCE_ID "{date} {digest}" found in the shipped file')
+            if ids:
+                # the identification of the source the library was built from (generate_notices.py compares it with the entry's for_source_ids)
+                c.props["redevops:source-id"] = "; ".join(f"{date} {digest}" for date, digest in sorted(set(ids)))
 
     # GCC runtime libraries copied from the Linux build host ---------------------------------------
     for k, c in A.comps.items():

@@ -223,6 +223,13 @@ def resolve(comp: dict, entries: dict, site_dirs, crate_dirs, texts_dir: Path, d
         entry = {"decision": entry.get("decision"), "missing_reason": (
             f"components.json entry was written for version {', '.join(entry['for_versions'])}; this build ships "
             f"{comp['version'] or '(no version)'}: check where the shipped file comes from and which texts apply, then update the entry")}
+    elif entry.get("for_source_ids") and comp["props"].get("redevops:source-id", "") not in entry["for_source_ids"]:
+        # the same for the identification of the source a library was built from (SQLITE_SOURCE_ID, read from the shipped file by
+        # packaging/sbom/analyze.py): a text taken from one release's source is not shown for a file built from another source
+        entry = {"decision": entry.get("decision"), "missing_reason": (
+            f"components.json entry was written for the source {', '.join(entry['for_source_ids'])}; the shipped file identifies "
+            f"{comp['props'].get('redevops:source-id') or '(no source identification read)'}: check which release it was built from "
+            "and which texts apply, then update the entry")}
     from_pypi_dist = comp["type"] == "pypi" or rkey.startswith("pypi:")   # first-party wheels carry a pkg:github purl
     files: list[tuple[str, Path, str]] = []   # (label, path, kind: licence|notice)
     hint = ""
@@ -459,7 +466,8 @@ def run(sbom: Path, site_dirs, crate_dirs, texts_dir: Path, components: Path | N
         entries = dict(doc.get("entries", {}))
         for sc in doc.get("static_components", []):   # generic components: same file, same keys
             entries[f"generic:{norm(sc['name'])}"] = {
-                k: sc[k] for k in ("texts", "declared", "decision", "note", "licence_applies", "unverified", "missing_reason")
+                k: sc[k] for k in ("texts", "declared", "decision", "note", "licence_applies", "unverified", "missing_reason",
+                                   "for_versions", "for_source_ids")
                 if k in sc}
     ref_defs = []
     if components and components.is_file():

@@ -4507,9 +4507,9 @@
   },
   "sqlite:sqlite3.dll": {
    "name": "SQLite",
-   "version": null,
-   "purl": "",
-   "unresolved": "SQLite is in the public domain and every release is published by the SQLite project (https://www.sqlite.org/); the version of the shipped file is not read from it (CPython's copy carries no version resource), so the matching source is not named"
+   "version": "3.49.1",
+   "purl": "pkg:generic/sqlite@3.49.1",
+   "unresolved": "SQLite is in the public domain and every release is published by the SQLite project (https://www.sqlite.org/); version 3.49.1 is read from the shipped file's version resource and the file's SQLITE_SOURCE_ID is recorded in the SBOM, but the release archive URL is not resolved here, so the matching source is not named"
   }
  }
 }
