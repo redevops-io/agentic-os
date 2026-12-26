@@ -24,6 +24,7 @@ read them (release_manifest.py verbatim-sources); this check is what lets it ski
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import re
@@ -41,7 +42,10 @@ import linux_bundle_inventory as inv_mod  # noqa: E402
 SCHEMA = "redevops.linux-bundle-sources/1"
 LP_API = "https://api.launchpad.net/1.0/ubuntu/+archive/primary"
 ALLOWED_HOSTS = ("launchpad.net", "launchpadlibrarian.net", "github.com", "objects.githubusercontent.com", "codeload.github.com",
-                 "release-assets.githubusercontent.com")
+                 "release-assets.githubusercontent.com",
+                 # the registries' own records of a hosted copy's file (origin "registry", scripts/release/third_party_copies.py)
+                 "index.crates.io", "pypi.org", "registry.npmjs.org")
+INSTALLER_COMPONENTS = Path(__file__).resolve().parent.parent / "source-offer" / "installer-components.json"
 UA = {"User-Agent": "linux-bundle-sources/1"}
 
 
@@ -219,12 +223,60 @@ def fetch(inventories: list[dict], out: Path, tools: dict, get=_get, get_json=_j
             "packages": packages}
 
 
-def anchor_problems(p: dict, tools: dict, get_json=_json, archive=git_archive) -> list[str]:
+def _crate_index_path(name: str) -> str:
+    n = name.lower()
+    return f"{len(n)}/{n}" if len(n) <= 2 else f"3/{n[0]}/{n}" if len(n) == 3 else f"{n[:2]}/{n[2:4]}/{n}"
+
+
+def npm_integrity(data: bytes) -> str:
+    return "sha512-" + base64.b64encode(hashlib.sha512(data).digest()).decode()
+
+
+def registry_problems(p: dict, get_json=_json, get=None, pins_file: Path = INSTALLER_COMPONENTS) -> list[str]:
+    """A hosted exact-source copy (origin "registry": owner ruling 2026-12-26, scripts/release/third_party_copies.py) is the registry's own file of
+    that exact version: a crate has the checksum crates.io's index records for it, a PyPI sdist the sha256 PyPI publishes, an npm tarball the
+    integrity the registry publishes (verify checks the bytes against it), any other file the sha256 installer-components.json pins for its address."""
+    get = get or _get
+    label = f"{p.get('source')} {p.get('version')}"
+    reg, out = p.get("registry"), []
+    for f in p.get("files") or []:
+        try:
+            if reg == "crates.io":
+                if f["name"] != f"{p['source']}-{p['version']}.crate":
+                    out.append(f"{label}: {f['name']} is not the crate file of this exact version")
+                    continue
+                lines = [json.loads(x) for x in get(f"https://index.crates.io/{_crate_index_path(p['source'])}").decode("utf-8").splitlines() if x.strip()]
+                rec = next((x for x in lines if x.get("name") == p["source"] and x.get("vers") == p["version"]), None)
+                if rec is None or rec.get("cksum") != f["sha256"]:
+                    out.append(f"{label}: {f['name']} is not the file crates.io's index records for this version (cksum)")
+            elif reg == "pypi":
+                doc = get_json(f"https://pypi.org/pypi/{urllib.parse.quote(p['source'])}/{urllib.parse.quote(p['version'])}/json")
+                if not any(u.get("filename") == f["name"] and (u.get("digests") or {}).get("sha256") == f["sha256"] for u in doc.get("urls") or []):
+                    out.append(f"{label}: {f['name']} is not a file PyPI publishes for this version with this sha256")
+            elif reg == "npm":
+                dist = (get_json(f"https://registry.npmjs.org/{p['source']}/{urllib.parse.quote(p['version'])}") or {}).get("dist") or {}
+                if not f.get("integrity") or dist.get("integrity") != f["integrity"] or dist.get("tarball") != f.get("url"):
+                    out.append(f"{label}: {f['name']} is not the tarball (integrity) the npm registry publishes for this version")
+            elif reg == "url":
+                pins = json.loads(Path(pins_file).read_text(encoding="utf-8")).get("platforms") or {}
+                if not any(x.get("source") == f.get("url") and x.get("sha256") == f["sha256"] for v in pins.values() for x in v.get("components") or []):
+                    out.append(f"{label}: {f['name']} is not a file installer-components.json pins by address and sha256")
+            else:
+                out.append(f"{label}: unknown registry {reg!r}, so its bytes cannot be checked (fails closed)")
+        except (Refused, OSError, ValueError, KeyError, AttributeError) as e:
+            out.append(f"{label}: the registry's record of {f.get('name')} could not be read ({type(e).__name__}: {e})")
+    return out
+
+
+def anchor_problems(p: dict, tools: dict, get_json=_json, archive=git_archive, get=None) -> list[str]:
     """Are the index's files of this source package upstream's own bytes? Ubuntu files: the sha256 Launchpad publishes for that exact source version.
-    AppImage runtime files: the sha256 linux-bundle-tools.json pins (release tarballs), or a `git archive` of the pinned commit made again here."""
+    AppImage runtime files: the sha256 linux-bundle-tools.json pins (release tarballs), or a `git archive` of the pinned commit made again here.
+    Hosted copies of third-party sources (origin registry): registry_problems."""
     out = []
     if not p.get("files"):
         return [f"{p.get('source')} {p.get('version')}: no files to check"]
+    if p.get("origin") == "registry":
+        return registry_problems(p, get_json, get)
     if p.get("origin") == "ubuntu-archive":
         try:
             pub = {f["name"]: f["sha256"] for f in launchpad_files(p["source"], p["version"], get_json)}
@@ -285,6 +337,8 @@ def verify(index: dict, directory: Path, inventories=(), online: bool = False, g
                 out.append(f"{f['asset']}: not in {directory.name}")
             elif path.stat().st_size != f["size"] or inv_mod.sha256_file(path) != f["sha256"]:
                 out.append(f"{f['asset']}: sha256 or size differs from the index")
+            elif f.get("integrity") and npm_integrity(path.read_bytes()) != f["integrity"]:
+                out.append(f"{f['asset']}: its bytes do not have the integrity the index records")
         if online:
             out += anchor_problems(p, tools or inv_mod.load_tools(), get_json, archive)
     by_src = {(p["source"], p["version"]): p for p in index.get("packages") or []}

@@ -43,7 +43,8 @@ from pathlib import Path
 
 SCHEMA = "redevops.third-party-sources/1"
 USER_AGENT = "agentic-os-source-gate (+https://github.com/redevops-io/agentic-os)"
-COPYLEFT = re.compile(r"\b(?:AGPL|LGPL|GPL|MPL|EPL|CPL|MS-RL|CDDL|EUPL)\b|General Public License|Mozilla Public|Eclipse Public|Common Public", re.I)
+# the same expression as packaging/sbom/generate_source_offer.py (which names the hosted copies); a test keeps them equal
+COPYLEFT = re.compile(r"\b(?:AGPL|LGPL|GPL|MPL|EPL|CPL|CDDL|MS-RL|EUPL|OSL)|Commons[- ]Clause|General Public License|Mozilla Public|Eclipse Public|Common Public", re.I)
 #: where a copy hosted by this project would live (a release asset of one of its repositories)
 OWN_HOSTED = re.compile(r"https://github\.com/redevops-io/[A-Za-z0-9_.-]+/releases/download/")
 SHA256 = re.compile(r"[0-9a-f]{64}")

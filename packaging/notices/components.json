@@ -85,7 +85,8 @@
     "PyInstaller-6.22.3-COPYING.txt"
    ],
    "texts_from_wheel": false,
-   "note": "PyInstaller COPYING.txt: GPL-2.0-or-later with the Bootloader Exception; runtime hooks Apache-2.0. Its bootloader and pyimod runtime are inside the sidecar executable."
+   "note": "PyInstaller COPYING.txt: GPL-2.0-or-later with the Bootloader Exception; runtime hooks Apache-2.0. Its bootloader and pyimod runtime are inside the sidecar executable.",
+   "licence_applies": "GPL-2.0-or-later with the PyInstaller Bootloader Exception for the bootloader and the pyimod runtime modules inside the sidecar executable: they are redistributed under GPL-2.0-or-later, so the exact PyInstaller 6.22.3 source distribution is offered and hosted with this release (SOURCE-OFFER.md); the Bootloader Exception (COPYING.txt, below) is what lets the executable that embeds them be distributed under its own licence. The runtime hooks are Apache-2.0."
   },
   "key:launcher": {
    "not_third_party": "first-party: the Agentic Apps launcher; its licence is the product licence (LICENSING.md). Its third-party crates are listed individually.",
@@ -220,7 +221,8 @@
    ],
    "declared": "MIT OR Apache-2.0 OR LGPL-2.1-or-later (Cargo.toml)",
    "note": "The crate package (and the upstream repository at the packaged commit db87f6c8, tag v5.2.0) holds no LICENSE file. The licence statement of the project is in its AUTHORS file, which is shown here verbatim: it says the project is triple-licensed (MIT, Apache-2.0, LGPL-2.1-or-later) and reproduces the MIT permission notice and the Apache-2.0 and LGPL-2.1+ notice headers, with the copyright lines of Red Hat, Microsoft and David Rheinsberg. The full Apache-2.0 and LGPL-2.1 texts are not part of the package. The crate is in the dependency graph of the Windows launcher build and in the macOS set as a transitive dependency; the choice among the three licences is the redistributor's (register item D-LIC-13).",
-   "unverified": "AUTHORS is the package's own file (sha256 recorded in notices-report.json) and was compared with AUTHORS at upstream commit db87f6c8 (identical); a licence statement in AUTHORS rather than in a LICENSE file is a fact about this crate, not a clearance."
+   "unverified": "AUTHORS is the package's own file (sha256 recorded in notices-report.json) and was compared with AUTHORS at upstream commit db87f6c8 (identical); a licence statement in AUTHORS rather than in a LICENSE file is a fact about this crate, not a clearance.",
+   "licence_applies": "MIT, one of the three licences the project offers (MIT OR Apache-2.0 OR LGPL-2.1-or-later): the crate is used and redistributed here under the MIT licence, whose permission notice and copyright lines are in the AUTHORS file shown below. Its exact source is also hosted with this release (SOURCE-OFFER.md, \"Exact source copies hosted with this version\"; owner ruling 2026-12-26)."
   },
   "key:gcc-runtime:libgcc_s.so.1": {
    "decision": "D-LIC-6",
@@ -230,7 +232,8 @@
     "GCC-14.2.0-COPYING.RUNTIME.txt"
    ],
    "note": "GCC runtime library that PyInstaller copies from the Linux build machine into the sidecar archive. Published by the GCC project under GPL-3.0-or-later with the GCC Runtime Library Exception 3.1; the Ubuntu package and its source package are named in SOURCE-OFFER.md.",
-   "unverified": "The licence is the one the GCC project publishes for these libraries; it is not read from the shipped file."
+   "unverified": "The licence is the one the GCC project publishes for these libraries; it is not read from the shipped file.",
+   "licence_applies": "GPL-3.0-or-later with the GCC Runtime Library Exception 3.1. The library file itself is redistributed under GPL-3.0-or-later (COPYING3, below), so its complete corresponding source, the Ubuntu gcc-14 source package of the exact version, is offered and hosted with this release (SOURCE-OFFER.md); the Runtime Library Exception (COPYING.RUNTIME, below) is what lets the programs that use the library be distributed under their own licences."
   },
   "key:gcc-runtime:libstdc++.so.6": {
    "decision": "D-LIC-6",
@@ -240,7 +243,8 @@
     "GCC-14.2.0-COPYING.RUNTIME.txt"
    ],
    "note": "GCC runtime library that PyInstaller copies from the Linux build machine into the sidecar archive. Published by the GCC project under GPL-3.0-or-later with the GCC Runtime Library Exception 3.1; the Ubuntu package and its source package are named in SOURCE-OFFER.md.",
-   "unverified": "The licence is the one the GCC project publishes for these libraries; it is not read from the shipped file."
+   "unverified": "The licence is the one the GCC project publishes for these libraries; it is not read from the shipped file.",
+   "licence_applies": "GPL-3.0-or-later with the GCC Runtime Library Exception 3.1. The library file itself is redistributed under GPL-3.0-or-later (COPYING3, below), so its complete corresponding source, the Ubuntu gcc-14 source package of the exact version, is offered and hosted with this release (SOURCE-OFFER.md); the Runtime Library Exception (COPYING.RUNTIME, below) is what lets the programs that use the library be distributed under their own licences."
   },
   "key:ms-dll:vcruntime140.dll": {
    "declared": "Microsoft proprietary (texts below: Visual Studio 2022 licence terms and Distributable List; the PSF's Windows-build conditions)",
@@ -315,6 +319,11 @@
    "note": "The crate statically links Microsoft's WebView2 loader (WebView2LoaderStatic.lib of WebView2 SDK 1.0.3650.58) into the launcher on the MSVC target (src/lib.rs: link(name = \"WebView2LoaderStatic\", kind = \"static\")). Its x64/WebView2LoaderStatic.lib is byte-identical to build/native/x64/WebView2LoaderStatic.lib of Microsoft's NuGet package Microsoft.Web.WebView2 1.0.3650.58 (compared 2026-12-23). The first text is that package's LICENSE.txt; the crate's own licence texts follow it.",
    "unverified": "The loader's presence in the launcher is OBSERVED by its strings in the binary of native-packaging run 51438372691 (windows-2022, 2026-12-23) (the EmbeddedBrowserWebView.dll path and the WebView2 client GUIDs), not by a symbol-level comparison. The package's NOTICE.txt (Antlr3.Runtime, StringTemplate4) is not shown: whether any of that code is in the static loader was not established. The comparison is of the x64 library, the architecture the Windows installers are built for.",
    "declared": "MIT (the crate); the statically linked Microsoft WebView2 loader: the WebView2 SDK licence (first text below)"
+  },
+  "cargo:self_cell": {
+   "decision": "D-LIC-13",
+   "declared": "Apache-2.0 OR GPL-2.0-only",
+   "licence_applies": "Apache-2.0, one of the two licences the project offers (Apache-2.0 OR GPL-2.0-only): the crate is used and redistributed here under the Apache License 2.0 (its LICENSE-APACHE, shown below); the GPL-2.0-only alternative is not the one used. Its exact source is also hosted with this release (SOURCE-OFFER.md, \"Exact source copies hosted with this version\"; owner ruling 2026-12-26)."
   }
  },
  "static_components": [
@@ -373,7 +382,8 @@
    "texts": [
     "PyInstaller-6.22.3-COPYING.txt"
    ],
-   "unverified": "The version used by the R0 build was unpinned; 6.22.3 is the R0-prime pin."
+   "unverified": "The version used by the R0 build was unpinned; 6.22.3 is the R0-prime pin.",
+   "licence_applies": "GPL-2.0-or-later with the PyInstaller Bootloader Exception for the bootloader and the pyimod runtime modules inside the sidecar executable: they are redistributed under GPL-2.0-or-later, so the exact PyInstaller 6.22.3 source distribution is offered and hosted with this release (SOURCE-OFFER.md); the Bootloader Exception (COPYING.txt, below) is what lets the executable that embeds them be distributed under its own licence. The runtime hooks are Apache-2.0."
   },
   {
    "name": "react",

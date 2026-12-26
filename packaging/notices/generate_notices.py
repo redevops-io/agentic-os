@@ -218,7 +218,7 @@ def resolve(comp: dict, entries: dict, site_dirs, crate_dirs, texts_dir: Path) -
         return {
             "type": comp["type"], "name": comp["name"], "version": comp["version"], "purl": comp["purl"],
             "declared": entry.get("declared") or comp["declared"] or "(none recorded in the SBOM)",
-            "sbom_declared": comp["declared"], "metadata_hint": "", "note": entry.get("note", ""),
+            "sbom_declared": comp["declared"], "metadata_hint": "", "note": entry.get("note", ""), "licence_applies": entry.get("licence_applies", ""),
             "decision": entry.get("decision") or "", "unverified": entry.get("unverified", ""),
             "status": "not-third-party", "reasons": [entry["not_third_party"]], "files": [],
         }
@@ -235,7 +235,7 @@ def resolve(comp: dict, entries: dict, site_dirs, crate_dirs, texts_dir: Path) -
         "type": comp["type"], "name": comp["name"], "version": comp["version"], "purl": comp["purl"],
         "declared": entry.get("declared") or comp["declared"] or "(none recorded in the SBOM)",
         "sbom_declared": comp["declared"], "metadata_hint": hint,
-        "note": entry.get("note", ""), "decision": entry.get("decision") or DEFAULT_DECISION,
+        "note": entry.get("note", ""), "licence_applies": entry.get("licence_applies", ""), "decision": entry.get("decision") or DEFAULT_DECISION,
         "unverified": entry.get("unverified", ""),
         "status": status, "reasons": reasons,
         "files": [{"label": lbl, "kind": k, "sha256": sha256(p.read_bytes()), "bytes": p.stat().st_size, "_path": p}
@@ -274,6 +274,8 @@ def render(records: list[dict], title: str, sbom_digest: str, refs: list[dict] |
             w(f"Package metadata says: {r['metadata_hint']}")
         if r["note"]:
             w(f"Note: {r['note']}")
+        if r.get("licence_applies"):      # a component offered under a choice of licences, or under a licence with an exception (owner ruling 2026-12-26)
+            w(f"Licence that applies here: {r['licence_applies']}")
         if r["unverified"]:
             w(f"UNVERIFIED: {r['unverified']}")
         if r["status"] == "not-third-party":
@@ -390,7 +392,7 @@ def run(sbom: Path, site_dirs, crate_dirs, texts_dir: Path, components: Path | N
         entries = dict(doc.get("entries", {}))
         for sc in doc.get("static_components", []):   # generic components: same file, same keys
             entries[f"generic:{norm(sc['name'])}"] = {
-                k: sc[k] for k in ("texts", "declared", "decision", "note", "unverified", "missing_reason")
+                k: sc[k] for k in ("texts", "declared", "decision", "note", "licence_applies", "unverified", "missing_reason")
                 if k in sc}
     ref_defs = []
     if components and components.is_file():

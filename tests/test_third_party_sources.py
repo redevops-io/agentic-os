@@ -343,19 +343,27 @@ def test_release_manifest_can_check_the_third_party_sources_of_every_non_snap_in
     for n in ("App_amd64.deb", "App.AppImage", "App.msi"):
         (tmp_path / n).write_bytes(b"x")
     doc = {"groups": {
-        "linux-deb": {"status": "qualified", "source": {"commit": "c" * 40}, "artifacts": [{"file": "App_amd64.deb", "role": "installer"}]},
+        "linux-deb": {"status": "qualified", "source": {"commit": "c" * 40}, "artifacts": [{"file": "App_amd64.deb", "role": "installer"},
+                                                                                         {"file": "x.crate", "role": "source", "sha256": "1" * 64}]},
         "windows": {"status": "qualified", "source": {"commit": "c" * 40}, "artifacts": [{"file": "App.msi", "role": "installer"}]},
         "snap": {"status": "qualified", "source": {"commit": "c" * 40}, "artifacts": [{"file": "railsapps_1_amd64.snap", "role": "installer"}]}}}
     got = {}
     monkeypatch.setattr(gate, "licences_problems", lambda p, commit: [])
     monkeypatch.setattr(gate, "bundle_problems", lambda n, g, d: [])
-    monkeypatch.setattr(gate, "offer_texts", lambda p: [f"offer of {p.name}"])
-    monkeypatch.setattr(gate, "third_party_problems", lambda offers, report=None, http=None: got.update(offers=offers, report=report) or ["TP"])
+    monkeypatch.setattr(gate, "copies_problems", lambda n, g, d: [])
+    monkeypatch.setattr(gate, "licences_texts", lambda p: ([f"offer of {p.name}"], [f"notices of {p.name}"]))
+    monkeypatch.setattr(gate, "third_party_problems", lambda offers, report=None, http=None, hosted_assets=None, notices=None:
+                        got.update(offers=offers, report=report, hosted=hosted_assets, notices=notices) or ["TP"])
+    assert RM.THIRD_PARTY_CHECK_REQUIRED is False, "owner ruling 2026-12-26: required for the non-snap installers from the NEXT release"
     assert RM.source_problems(doc, ["linux-deb", "windows", "snap"], tmp_path, tmp_path / "r.json") == [] and got == {}, "opt-in: off by default"
     out = RM.source_problems(doc, ["linux-deb", "windows", "snap"], tmp_path, tmp_path / "r.json", third_party=True)
     assert out == ["TP"]
     assert got["offers"] == {"linux-deb/App_amd64.deb": ["offer of App_amd64.deb"], "windows/App.msi": ["offer of App.msi"]}
-    assert got["report"] == tmp_path / "r.json"
+    assert got["notices"] == {"linux-deb/App_amd64.deb": ["notices of App_amd64.deb"], "windows/App.msi": ["notices of App.msi"]}
+    assert got["hosted"] == {"1" * 64} and got["report"] == tmp_path / "r.json"
+    got.clear()
+    monkeypatch.setattr(RM, "THIRD_PARTY_CHECK_REQUIRED", True)            # the one switch for the next release
+    assert RM.source_problems(doc, ["linux-deb"], tmp_path, tmp_path / "r.json") == ["TP"] and list(got["offers"]) == ["linux-deb/App_amd64.deb"]
 
 
 def _steps(wf, job):
