@@ -20,9 +20,11 @@ REDEVOPS_LICENSES_DIR="$ROOT/deploy/launcher/src-tauri/licenses" "$HERE/build-si
 "$HERE/build-sbom.sh"
 # closing check: the staged notices describe exactly the components of the FINAL SBOM (sidecar archive + launcher)
 EXCL=(); for x in ${NOTICES_EXCLUDE-knowledge-frontier}; do EXCL+=(--exclude "$x"); done
+# Linux: the WebKitGTK notice must be the copyright file of the package version the AppImage bundles (its inventory)
+INV=(); for f in "$HERE"/dist/linux-bundle/linux-appimage-inventory-*.json; do [ -f "$f" ] && INV+=(--appimage-inventory "$f"); done
 "${MANIFEST_PYTHON:-python3}" -I "$HERE/notices/check_notices_vs_sbom.py" --sbom "$HERE/dist/sbom/sbom.cdx.json" \
     --notices-report "$HERE/notices/out/notices-report.json" --licenses-dir "$ROOT/deploy/launcher/src-tauri/licenses" \
-    ${EXCL[@]+"${EXCL[@]}"}
+    ${EXCL[@]+"${EXCL[@]}"} ${INV[@]+"${INV[@]}"}
 # closing check of the About record: consistent with identity, versions, the notices, the manifest, the gate, and byte-identical
 # to every copy inside the launcher bundle (the sidecar's embedded copy is covered by the SBOM comparison above)
 COPIES=(); while IFS= read -r f; do COPIES+=(--copy "$f"); done < <(find "${CARGO_TARGET_DIR:-$ROOT/deploy/launcher/src-tauri/target}/release/bundle" -path '*Licenses/about.json' 2>/dev/null)

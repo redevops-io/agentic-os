@@ -16,6 +16,9 @@ between. It fails (exit 1) when
     (the folder was edited after it was generated, or it is stale),
   * the final SBOM records Licenses/ entries inside the sidecar archive (pass 2) and any of them differs from the
     staged file (the launcher would bundle other notices than the sidecar embeds).
+  * (--appimage-inventory, Linux) a component whose notice is the Debian copyright file of Ubuntu packages (components.json
+    'system_packages', e.g. WebKitGTK) names a package the AppImage does not bundle, or another package version, or a copyright
+    file other than the one the AppImage carries (sha256 in linux-appimage-inventory-<arch>.json).
 First-party components (property redevops:role = "first-party ...", e.g. the embedded Licenses folder) are not
 third-party notices and are skipped in the component comparison.
 It does not judge licences. Standard library only.
@@ -39,7 +42,31 @@ def _gen():
     return mod
 
 
-def check(sbom: Path, report: Path, licenses_dir: Path | None, exclude: list[str]) -> list[str]:
+def system_package_problems(records: list[dict], inventories: list[Path]) -> list[str]:
+    """Each Ubuntu package whose copyright file the notices print (record 'system_packages') is bundled in every AppImage inventory given,
+    in the same version and with the same copyright file (sha256), so the text in the Licenses folder is the notice the AppImage ships."""
+    errors = []
+    for inv_path in inventories:
+        inv = json.loads(inv_path.read_text(encoding="utf-8"))
+        by_name = {}
+        for p in inv.get("packages") or []:
+            by_name.setdefault(p.get("package"), []).append(p)
+        for r in records:
+            for row in r.get("system_packages") or []:
+                where = f"{inv_path.name}: {r['name']}: Ubuntu package {row['package']}"
+                hits = by_name.get(row["package"]) or []
+                if not hits:
+                    errors.append(f"{where} is not bundled in the AppImage, but the notices say it is")
+                    continue
+                if not any(h.get("version") == row["version"] for h in hits):
+                    errors.append(f"{where}: the notices print the copyright file of {row['version']}, the AppImage bundles "
+                                  f"{', '.join(sorted(str(h.get('version')) for h in hits))}")
+                elif not any((h.get("notice") or {}).get("sha256") == row["notice_sha256"] for h in hits if h.get("version") == row["version"]):
+                    errors.append(f"{where}: the copyright file in the notices (sha256 {row['notice_sha256'][:16]}) is not the one the AppImage carries")
+    return errors
+
+
+def check(sbom: Path, report: Path, licenses_dir: Path | None, exclude: list[str], appimage_inventories: list[Path] = ()) -> list[str]:
     gen = _gen()
     errors: list[str] = []
     excl = {gen.norm(e) for e in exclude}
@@ -57,6 +84,7 @@ def check(sbom: Path, report: Path, licenses_dir: Path | None, exclude: list[str
     for key, r in sorted(rep_c.items()):
         if key not in sbom_c:
             errors.append(f"in the notices but not in the final SBOM: {key[0]}:{r['name']} {r['version']}")
+    errors += system_package_problems(rep["records"], list(appimage_inventories))
     if licenses_dir is not None:
         man_path = licenses_dir / "LICENSES-MANIFEST.json"
         if not man_path.is_file():
@@ -103,8 +131,10 @@ def main(argv=None) -> int:
     ap.add_argument("--notices-report", required=True, type=Path)
     ap.add_argument("--licenses-dir", type=Path)
     ap.add_argument("--exclude", action="append", default=[])
+    ap.add_argument("--appimage-inventory", action="append", default=[], type=Path,
+                    help="linux-appimage-inventory-<arch>.json of an AppImage built with these notices (repeatable)")
     a = ap.parse_args(argv)
-    errs = check(a.sbom, a.notices_report, a.licenses_dir, a.exclude)
+    errs = check(a.sbom, a.notices_report, a.licenses_dir, a.exclude, a.appimage_inventory)
     for e in errs:
         print("FAIL:", e, file=sys.stderr)
     print("notices match the SBOM" if not errs else f"{len(errs)} problem(s)")
