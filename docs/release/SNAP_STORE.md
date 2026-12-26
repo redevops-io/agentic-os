@@ -455,6 +455,12 @@ with `--dangerous`, `snap connect railsapps:docker` to the system slot, and the 
   `snap/local/record-staged-packages.sh` refuses a build below docker.io 25.0 and compose 2.40. It also writes every
   staged package, with its exact version and source package, to `usr/share/doc/railsapps/staged-packages.tsv` in the
   snap, and copies the Apache-2.0 text there. docker.io's `copyright` and `NOTICE` are no longer pruned.
+  Since 2026-12-26 the record lists only what ships: the gnome extension's gpu-2404 cleanup (a part that runs after every
+  part, at prime) deletes every file of about 39 staged packages (libsensors5, the Mesa, X11 and Wayland libraries,
+  libicu74, libxml2), which the mesa-2404 content snap provides. `packaging/sbom/prime_record.py` runs that same cleanup
+  script on a copy of the prime directory in the app part's override-prime and takes those packages out of the record and
+  their notice copies out of the snap; the record's first line says so, and the inventory then refuses a row that ships no
+  file as well as a shipped package without a row.
 * **Fixed snap against docker.io 29.1.3:** `docker version` reports client and server at API 1.52. The Apps screen read
   the running state, stopped the unticked app and started it again.
 * **Fixed snap against docker.io 24.0.7** (downgraded in the same VM): the Apps screen listed the apps and started

@@ -173,3 +173,14 @@ parts:
       install -Dm644 "$CRAFT_PART_SRC/deploy/apps/model.defaults.env" "$CRAFT_PART_INSTALL/apps/model.defaults.env"
       install -Dm644 "$CRAFT_PART_SRC/deploy/apps/.env.example" "$CRAFT_PART_INSTALL/apps/.env.example"
       craftctl set version="$(python3 -I "$CRAFT_PART_SRC/packaging/tools/identity.py" get version)"
+    # The record above is written before the gnome extension's gpu/cleanup part deletes, at prime, whatever the mesa-2404 content snap provides
+    # (about 39 staged packages lose every file: libsensors5, libx11-6, the Mesa and Wayland libraries, libicu74, libxml2, ...). That part is
+    # `after:` every part here, so nothing can run after it; instead prime_record.py runs the same cleanup script, from that part's source
+    # (parts/gpu/cleanup/src, pulled before any part is built; not a documented path: the script refuses if it is missing), on a hard-linked
+    # copy of the prime directory, and takes the packages left with no file out of the record and their notice copies out of the snap. The
+    # record then says, on its first line, that it is what ships; the inventory checks that both ways on the built snap.
+    override-prime: |
+      set -eux
+      craftctl default
+      python3 -I "$CRAFT_PART_SRC/packaging/sbom/prime_record.py" snap --prime "$CRAFT_PRIME" --debs "$CRAFT_PART_SRC/../stage_packages" \
+        --cleanup "$CRAFT_PART_SRC/../../gpu/cleanup/src/bin/gpu-2404-cleanup" --provider mesa-2404 --work "$CRAFT_PART_BUILD/prime-record"
