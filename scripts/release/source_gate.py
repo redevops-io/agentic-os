@@ -15,7 +15,11 @@ Every AppImage and snap group (they bundle Ubuntu packages) also carries, as fil
 Before a Snap Store upload, to ANY channel (snap-sources-published; there is no upload path without it, tests/test_snap_upload_paths_gated.py):
   * all of the above for the exact bytes about to be uploaded, read from the published (not draft) release of the public repository, and every
     first-party address each snap's SOURCE-OFFER.md gives (`git clone <url> && git checkout <commit>`) works as written without credentials (an
-    anonymous clone holds that commit), the snap's own build commit among them. A missing or unreachable source refuses the upload: nothing is distributed first and backfilled later.
+    anonymous clone holds that commit), the snap's own build commit among them;
+  * every third-party component the offers name has its source at the exact version where the offer says (scripts/release/third_party_sources.py:
+    PyPI, crates.io, npm, runtime tarballs, Ubuntu sources; a component named without a source refuses). release_manifest.py source_problems can run
+    it for the other installer groups (third_party=True, --third-party-check); release-publish does not require it yet.
+A missing or unreachable source refuses the publication: nothing is distributed first and backfilled later.
 
 Files of role source are upstream's own bytes (verified_sha256s: Launchpad's published sha256 for that exact source version, or the pinned runtime
 sources). They hold upstream maintainers' addresses and test keys that are not ours, so the privacy scan does not read them; everything we generate
@@ -60,6 +64,7 @@ def _load(name: str, path: Path):
 INV = _load("linux_bundle_inventory", REPO_ROOT / "packaging" / "sbom" / "linux_bundle_inventory.py")
 SRC = _load("ubuntu_sources", REPO_ROOT / "packaging" / "sbom" / "ubuntu_sources.py")
 PRIVACY = _load("privacy_scan", HERE / "privacy_scan.py")
+TP = _load("third_party_sources", HERE / "third_party_sources.py")
 
 
 def asset_of(a: dict) -> str:
@@ -475,8 +480,23 @@ def public_source_problems(release: dict, repository: str, tag: str, commit: str
     return out
 
 
+def third_party_problems(offers: dict, report: Path | None = None, http=None) -> list[str]:
+    """Every third-party component the installers' SOURCE-OFFER.md name has its source at the exact version, where the offer says (anonymous,
+    bounded; scripts/release/third_party_sources.py). offers: {installer name: [texts] or None}. The JSON report is written whatever the outcome."""
+    rep: dict = {"schema": TP.SCHEMA, "problems": ["the third-party check did not finish"]}
+    try:
+        rep, probs = TP.check_offers(offers, http=http)
+        return probs
+    except Exception as e:                                               # noqa: BLE001  (refused, and the report says why)
+        rep["problems"] = [f"the third-party source check could not complete ({type(e).__name__}: {e})"]
+        return list(rep["problems"])
+    finally:
+        if report is not None:
+            report.write_text(json.dumps(rep, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
+
 def snap_sources_published(release: dict, snaps: list, assets_dir: Path, commit: str | None, tools: dict | None = None, *, repository: str, tag: str,
-                           get_json=None, clone_has=None) -> list[str]:
+                           get_json=None, clone_has=None, third_party_report: Path | None = None, http=None) -> list[str]:
     """The GitHub Release (gh api .../releases/tags/T) already carries, as assets whose API digest is their sha256, the inventory of each snap about
     to be uploaded, the snap source index and every file it lists; each inventory passes; each snap's Licenses folder passes licences_problems; and
     public_source_problems: that release is the published release `tag` of the public `repository`, and every first-party source address the snaps'
@@ -484,7 +504,9 @@ def snap_sources_published(release: dict, snaps: list, assets_dir: Path, commit:
     tools = tools or INV.load_tools()
     if not isinstance(release, dict) or not release.get("assets"):
         return ["the GitHub Release has no assets: the snap's sources are published there first (release-publish, group snap)"]
-    pub = public_source_problems(release, repository, tag, commit or "", {s.name: offer_texts(s) for s in snaps}, get_json, clone_has)
+    offers = {s.name: offer_texts(s) for s in snaps}
+    pub = public_source_problems(release, repository, tag, commit or "", offers, get_json, clone_has)
+    pub += third_party_problems(offers, third_party_report, http)
     digests = {}
     for a in release["assets"]:
         d = str(a.get("digest") or "")
@@ -538,6 +560,7 @@ def _main(argv=None) -> int:
     s.add_argument("--commit", required=True, help="the full commit the snaps were built from (their source offers must give it)")
     s.add_argument("--repository", required=True, help="owner/name of the public repository whose release carries the sources")
     s.add_argument("--release-tag", required=True, help="the tag of that published release")
+    s.add_argument("--third-party-report", type=Path, help="write the JSON report of every third-party source checked (written on refusal too)")
     s.add_argument("--gated-out", type=Path, help="on success only: write `sha256  name` of every snap that passed, the list the upload step uploads")
     v = sub.add_parser("verbatim-in-directory")
     v.add_argument("--dir", required=True, type=Path)
@@ -546,7 +569,8 @@ def _main(argv=None) -> int:
         snaps = sorted(a.snaps.glob("*.snap"))
         before = {p.name: INV.sha256_file(p) for p in snaps}
         probs = ["no .snap to check"] if not snaps else snap_sources_published(json.loads(a.release_json.read_text(encoding="utf-8")), snaps, a.assets_dir,
-                                                                                  a.commit, repository=a.repository, tag=a.release_tag)
+                                                                                  a.commit, repository=a.repository, tag=a.release_tag,
+                                                                                  third_party_report=a.third_party_report)
         if not probs and ({p.name for p in sorted(a.snaps.glob("*.snap"))} != set(before) or any(INV.sha256_file(p) != before[p.name] for p in snaps)):
             probs = ["the snaps changed while they were being checked"]
         for p in probs:

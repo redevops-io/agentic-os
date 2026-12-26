@@ -190,6 +190,7 @@ jobs:
       # validate --files also runs the source gate (scripts/release/source_gate.py, owner ruling 2026-12-25): every staged installer is opened and its
       # Licenses folder must hold SOURCE-OFFER.md naming the group's commit, THIRD_PARTY_NOTICES.txt and an empty NOTICES_MISSING.json; an AppImage or
       # snap group's inventories, source index and source files must account for exactly its installers. Any failure refuses the publication.
+      # (The third-party source check, release_manifest.py --third-party-check, is not required here yet: docs/release/SNAP_STORE.md says what it would refuse.)
       - name: Every group with installers on the release (not snap) - its owner-signed post-sign record binds the staged installers to its commit and tree, and its release-scope report was made on that record; then the source gate on every group
         run: |
           python3 -I scripts/release/release_manifest.py verify-records --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --staged publish --repo . \

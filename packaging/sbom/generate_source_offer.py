@@ -271,7 +271,7 @@ def render(a, bom: dict, root: Path, here: Path) -> tuple[str, list[str], int]:
                               "sha256": "", "note": f"Ubuntu source package {hp['source']} {hp['source_version']}; the shipped file is byte-identical "
                                                      f"(sha256 {hp['sha256'][:16]}...) to the one in the build machine's package {hp['package']} "
                                                      f"{hp['version']} ({hp['arch']})"}}
-        if ent is None and key.startswith(("cargo:", "embedded:")) and c.get("version"):
+        if ent is None and c.get("version") and (key.startswith("cargo:") or key.startswith("embedded:") and (c.get("purl") or "").startswith("pkg:cargo/")):
             # a crate's source is the crates.io package of that exact version; the checksum is the one Cargo.lock (or the
             # wheel's embedded SBOM) records, carried on the SBOM component
             h = next((x["content"] for x in c.get("hashes", []) if x.get("alg") == "SHA-256"), "")
@@ -295,7 +295,7 @@ def render(a, bom: dict, root: Path, here: Path) -> tuple[str, list[str], int]:
             g = "Python (PyPI) distributions"
         elif key.startswith("npm:"):
             g = "JavaScript (UI bundle)"
-        elif key.startswith("embedded:"):
+        elif key.startswith("embedded:") and (c.get("purl") or "").startswith("pkg:cargo/"):
             g = "Rust crates statically linked into Python wheels (upstream-declared)"
         elif key.startswith("cargo:"):
             g = "Rust crates (launcher)"

@@ -1,0 +1,150 @@
+{
+ "_comment": "Anonymous answers recorded once from the live registries (PyPI, index/static.crates.io, registry.npmjs.org, api.launchpad.net, python.org, github.com) for tests/fixtures/third_party_sources/offer.md; bodies trimmed to the fields scripts/release/third_party_sources.py reads.",
+ "responses": {
+  "head https://files.pythonhosted.org/packages/5a/8e/38aa427ed5402449e226975b649c5dc73ccadfefeb95e6aecb8f8ea4b6b6/annotated_doc-0.0.5.tar.gz": {
+   "status": 200
+  },
+  "head https://files.pythonhosted.org/packages/a6/bd/1436c50cc46699de0230fbaacc1d1de7bfec413176099949e9d5112e88f2/certifi-2026.10.19.tar.gz": {
+   "status": 200
+  },
+  "head https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/gcc-14/14.2.0-4ubuntu2~24.04.1/gcc-14_14.2.0-4ubuntu2~24.04.1.debian.tar.xz": {
+   "status": 200
+  },
+  "head https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/gcc-14/14.2.0-4ubuntu2~24.04.1/gcc-14_14.2.0-4ubuntu2~24.04.1.dsc": {
+   "status": 200
+  },
+  "head https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/gcc-14/14.2.0-4ubuntu2~24.04.1/gcc-14_14.2.0.orig.tar.gz": {
+   "status": 200
+  },
+  "head https://launchpad.net/ubuntu/+source/gcc-14/14.2.0-4ubuntu2~24.04.1": {
+   "status": 200
+  },
+  "head https://registry.npmjs.org/react/-/react-18.3.1.tgz": {
+   "status": 200
+  },
+  "head https://static.crates.io/crates/adler2/adler2-2.0.1.crate": {
+   "status": 200
+  },
+  "head https://static.crates.io/crates/ahash/ahash-0.8.12.crate": {
+   "status": 200
+  },
+  "json https://api.launchpad.net/1.0/ubuntu/+archive/primary/+sourcepub/18137225?ws.op=sourceFileUrls&include_meta=true": {
+   "body": [
+    {
+     "sha256": "50950080874a6ec6780dd60c243e21d9cda9d736bb32bca98d16095d27cc01b5",
+     "size": 46930,
+     "url": "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/gcc-14/14.2.0-4ubuntu2~24.04.1/gcc-14_14.2.0-4ubuntu2~24.04.1.dsc"
+    },
+    {
+     "sha256": "cfece214c2fb790ef5f3baffb9a53e40618e7ae12d053610b251e94d77d08ade",
+     "size": 1950432,
+     "url": "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/gcc-14/14.2.0-4ubuntu2~24.04.1/gcc-14_14.2.0-4ubuntu2~24.04.1.debian.tar.xz"
+    },
+    {
+     "sha256": "768c314c11eeab56ccebb91eb42ec4a41122fa94f0d83400126401942622197b",
+     "size": 97158172,
+     "url": "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/gcc-14/14.2.0-4ubuntu2~24.04.1/gcc-14_14.2.0.orig.tar.gz"
+    }
+   ],
+   "status": 200
+  },
+  "json https://api.launchpad.net/1.0/ubuntu/+archive/primary?ws.op=getPublishedSources&source_name=gcc-14&exact_match=true&version=14.2.0-4ubuntu2~24.04.1&ws.size=10": {
+   "body": {
+    "entries": [
+     {
+      "self_link": "https://api.launchpad.net/1.0/ubuntu/+archive/primary/+sourcepub/18137225",
+      "source_package_name": "gcc-14",
+      "source_package_version": "14.2.0-4ubuntu2~24.04.1"
+     },
+     {
+      "self_link": "https://api.launchpad.net/1.0/ubuntu/+archive/primary/+sourcepub/18118474",
+      "source_package_name": "gcc-14",
+      "source_package_version": "14.2.0-4ubuntu2~24.04.1"
+     },
+     {
+      "self_link": "https://api.launchpad.net/1.0/ubuntu/+archive/primary/+sourcepub/18109767",
+      "source_package_name": "gcc-14",
+      "source_package_version": "14.2.0-4ubuntu2~24.04.1"
+     }
+    ]
+   },
+   "status": 200
+  },
+  "json https://pypi.org/pypi/annotated_doc/0.0.5/json": {
+   "body": {
+    "urls": [
+     {
+      "digests": {
+       "blake2b_256": "3e30e900b21425a860e195f32e37657aa1f7c7f2b1bfb26f03ca209b90933c06",
+       "md5": "49ccb90689ca81e8b1d283ff4794172b",
+       "sha256": "117bac03a25ede5df5440e855b32d556049ca169ead221505badf432fed4b101"
+      },
+      "filename": "annotated_doc-0.0.5-py3-none-any.whl",
+      "packagetype": "bdist_wheel",
+      "url": "https://files.pythonhosted.org/packages/3e/30/e900b21425a860e195f32e37657aa1f7c7f2b1bfb26f03ca209b90933c06/annotated_doc-0.0.5-py3-none-any.whl"
+     },
+     {
+      "digests": {
+       "blake2b_256": "5a8e38aa427ed5402449e226975b649c5dc73ccadfefeb95e6aecb8f8ea4b6b6",
+       "md5": "bc5f2360d5687f8e822115c8a7ccfa12",
+       "sha256": "c7e58ce09192557605d8bbd92836d7e1d520ac9580096042c0bfd197efacf1bb"
+      },
+      "filename": "annotated_doc-0.0.5.tar.gz",
+      "packagetype": "sdist",
+      "url": "https://files.pythonhosted.org/packages/5a/8e/38aa427ed5402449e226975b649c5dc73ccadfefeb95e6aecb8f8ea4b6b6/annotated_doc-0.0.5.tar.gz"
+     }
+    ]
+   },
+   "status": 200
+  },
+  "json https://pypi.org/pypi/certifi/2026.10.19/json": {
+   "body": {
+    "urls": [
+     {
+      "digests": {
+       "blake2b_256": "c45129046e48f693c54e5b7412216d447a1d8362c9653148d98c02cdf65fa733",
+       "md5": "8d90a156570cc0080f37bb6ea41971b1",
+       "sha256": "42d35340cc5b9ba78e818ddbff0c5b1c2b779de448a340fd1b989f5fa8670e1b"
+      },
+      "filename": "certifi-2026.10.19-py3-none-any.whl",
+      "packagetype": "bdist_wheel",
+      "url": "https://files.pythonhosted.org/packages/c4/51/29046e48f693c54e5b7412216d447a1d8362c9653148d98c02cdf65fa733/certifi-2026.10.19-py3-none-any.whl"
+     },
+     {
+      "digests": {
+       "blake2b_256": "a6bd1436c50cc46699de0230fbaacc1d1de7bfec413176099949e9d5112e88f2",
+       "md5": "f64fcaadfe9a0ced492ccbfe88bc4a27",
+       "sha256": "035c1e85572b141bf1c3a3eff0e33a8eb74917522f2559075ff8d2fea780a1ae"
+      },
+      "filename": "certifi-2026.10.19.tar.gz",
+      "packagetype": "sdist",
+      "url": "https://files.pythonhosted.org/packages/a6/bd/1436c50cc46699de0230fbaacc1d1de7bfec413176099949e9d5112e88f2/certifi-2026.10.19.tar.gz"
+     }
+    ]
+   },
+   "status": 200
+  },
+  "json https://registry.npmjs.org/react/18.3.1": {
+   "body": {
+    "dist": {
+     "integrity": "sha512-wS+hAgJShR0KhEvPJArfuPVN1+Hz1t0Y6n5jLrGQbkb4urgPE/0Rve+1kMB1v/oWgHgm4WIcV+i7F2pTVj+2iQ==",
+     "tarball": "https://registry.npmjs.org/react/-/react-18.3.1.tgz"
+    }
+   },
+   "status": 200
+  },
+  "sha256 https://www.python.org/ftp/python/3.12.10/Python-3.12.10.tgz": {
+   "sha256": "15d9c623abfd2165fe816ea1fb385d6ed8cf3c664661ab357f1782e3036a6dac",
+   "size": 27122929,
+   "status": 200
+  },
+  "text https://index.crates.io/ad/le/adler2": {
+   "body": "{\"name\":\"adler2\",\"vers\":\"2.0.0\",\"cksum\":\"512761e0bb2578dd7380c6baaa0f4ce03e84f95e960231d1dec8bf4d7d6e2627\",\"yanked\":false}\n{\"name\":\"adler2\",\"vers\":\"2.0.1\",\"cksum\":\"320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa\",\"yanked\":false}",
+   "status": 200
+  },
+  "text https://index.crates.io/ah/as/ahash": {
+   "body": "{\"name\":\"ahash\",\"vers\":\"0.5.5\",\"cksum\":\"382876bc2b256c49e6830fa12569125f05931359b56fdc6b3ca2b7ab948e8e70\",\"yanked\":true}\n{\"name\":\"ahash\",\"vers\":\"0.5.6\",\"cksum\":\"b2deff5792519f5985c9cdd5a0399df3ca3419114841d282bae646acadbf0a99\",\"yanked\":true}\n{\"name\":\"ahash\",\"vers\":\"0.5.7\",\"cksum\":\"ad4243ec6feddc812c0f442d9765374d250aba94e10ecf8b632e1b1c118547e8\",\"yanked\":true}\n{\"name\":\"ahash\",\"vers\":\"0.5.8\",\"cksum\":\"4eb6ec8807cd25b59e6b8100815afc73f54e294f1a425a2e555971969889a8f8\",\"yanked\":true}\n{\"name\":\"ahash\",\"vers\":\"0.6.0\",\"cksum\":\"906653f8eac8ecfc3efaaa76b21ca8edf98d84ad7c32ea9f567eb2230a20ab10\",\"yanked\":true}\n{\"name\":\"ahash\",\"vers\":\"0.6.1\",\"cksum\":\"865f8b0b3fced577b7df82e9b0eb7609595d7209c0b39e78d0646672e244b1b1\",\"yanked\":true}\n{\"name\":\"ahash\",\"vers\":\"0.5.9\",\"cksum\":\"062782ee945b38cab67201cd84c77ab3881c07125a1f1f7a5d2fd213f797a2d6\",\"yanked\":true}\n{\"name\":\"ahash\",\"vers\":\"0.4.7\",\"cksum\":\"739f4a8db6605981345c5654f3a85b056ce52f37a39d34da03f25bf2151ea16e\",\"yanked\":true}\n{\"name\":\"ahash\",\"vers\":\"0.5.10\",\"cksum\":\"19fac972e53443ba111b1ff866e9d3b6484df5c05030e13bc7c6a1ebc802e983\",\"yanked\":true}\n{\"name\":\"ahash\",\"vers\":\"0.6.2\",\"cksum\":\"a75b7e6a93ecd6dbd2c225154d0fa7f86205574ecaa6c87429fb5f66ee677c44\",\"yanked\":true}\n{\"name\":\"ahash\",\"vers\":\"0.6.3\",\"cksum\":\"796540673305a66d127804eef19ad696f1f204b8c1025aaca4958c17eab32877\",\"yanked\":true}\n{\"name\":\"ahash\",\"vers\":\"0.7.0\",\"cksum\":\"efa60d2eadd8b12a996add391db32bd1153eac697ba4869660c0016353611426\",\"yanked\":true}\n{\"name\":\"ahash\",\"vers\":\"0.7.1\",\"cksum\":\"1dd69f6bbb6851e9bba54499698ed6b50640e35544e6b552e7604ad6258778b9\",\"yanked\":true}\n{\"name\":\"ahash\",\"vers\":\"0.7.2\",\"cksum\":\"7f200cbb1e856866d9eade941cf3aa0c5d7dd36f74311c4273b494f4ef036957\",\"yanked\":true}\n{\"name\":\"ahash\",\"vers\":\"0.7.3\",\"cksum\":\"11149c3eb723d15cb065a9ea5cc74ab57250f098ef33c9f6f7f39b48bd207750\",\"yanked\":true}\n{\"name\":\"ahash\",\"vers\":\"0.7.4\",\"cksum\":\"43bb833f0bf979d8475d38fbf09ed3b8a55e1885fe93ad3f93239fc6a4f17b98\",\"yanked\":true}\n{\"name\":\"ahash\",\"vers\":\"0.7.5\",\"cksum\":\"991984e3fd003e7ba02eb724f87a0f997b78677c46c0e91f8424ad7394c9886a\",\"yanked\":true}\n{\"name\":\"ahash\",\"vers\":\"0.7.6\",\"cksum\":\"fcb51a0695d8f838b1ee009b3fbf66bda078cd64590202a864a8f3e8c4315c47\",\"yanked\":true}\n{\"name\":\"ahash\",\"vers\":\"0.8.0\",\"cksum\":\"57e6e951cfbb2db8de1828d49073a113a29fd7117b1596caa781a258c7e38d72\",\"yanked\":true}\n{\"name\":\"ahash\",\"vers\":\"0.8.1\",\"cksum\":\"464b3811b747f8f7ebc8849c9c728c39f6ac98a055edad93baf9eb330e3f8f9d\",\"yanked\":true}\n{\"name\":\"ahash\",\"vers\":\"0.8.2\",\"cksum\":\"bf6ccdb167abbf410dcb915cabd428929d7f6a04980b54a11f26a39f1c7f7107\",\"yanked\":true}\n{\"name\":\"ahash\",\"vers\":\"0.8.3\",\"cksum\":\"2c99f64d1e06488f620f932677e24bc6e2897582980441ae90a671415bd7ec2f\",\"yanked\":true}\n{\"name\":\"ahash\",\"vers\":\"0.8.4\",\"cksum\":\"72832d73be48bac96a5d7944568f305d829ed55b0ce3b483647089dfaf6cf704\",\"yanked\":false}\n{\"name\":\"ahash\",\"vers\":\"0.8.5\",\"cksum\":\"cd7d5a2cecb58716e47d67d5703a249964b14c7be1ec3cad3affc295b2d1c35d\",\"yanked\":false}\n{\"name\":\"ahash\",\"vers\":\"0.7.7\",\"cksum\":\"5a824f2aa7e75a0c98c5a504fceb80649e9c35265d44525b5f94de4771a395cd\",\"yanked\":false}\n{\"name\":\"ahash\",\"vers\":\"0.4.8\",\"cksum\":\"0453232ace82dee0dd0b4c87a59bd90f7b53b314f3e0f61fe2ee7c8a16482289\",\"yanked\":false}\n{\"name\":\"ahash\",\"vers\":\"0.8.6\",\"cksum\":\"91429305e9f0a25f6205c5b8e0d2db09e0708a7a6df0f42212bb56c32c8ac97a\",\"yanked\":false}\n{\"name\":\"ahash\",\"vers\":\"0.8.7\",\"cksum\":\"77c3a9648d43b9cd48db467b3f87fdd6e146bcc88ab0180006cef2179fe11d01\",\"yanked\":false}\n{\"name\":\"ahash\",\"vers\":\"0.7.8\",\"cksum\":\"891477e0c6a8957309ee5c45a6368af3ae14bb510732d2684ffa19af310920f9\",\"yanked\":false}\n{\"name\":\"ahash\",\"vers\":\"0.8.8\",\"cksum\":\"42cd52102d3df161c77a887b608d7a4897d7cc112886a9537b738a887a03aaff\",\"yanked\":false}\n{\"name\":\"ahash\",\"vers\":\"0.8.9\",\"cksum\":\"d713b3834d76b85304d4d525563c1276e2e30dc97cc67bfb4585a4a29fc2c89f\",\"yanked\":false}\n{\"name\":\"ahash\",\"vers\":\"0.8.10\",\"cksum\":\"8b79b82693f705137f8fb9b37871d99e4f9a7df12b917eed79c3d3954830a60b\",\"yanked\":false}\n{\"name\":\"ahash\",\"vers\":\"0.8.11\",\"cksum\":\"e89da841a80418a9b391ebaea17f5c112ffaaa96f621d2c285b5174da76b9011\",\"yanked\":false}\n{\"name\":\"ahash\",\"vers\":\"0.8.12\",\"cksum\":\"5a15f179cd60c4584b8a8c596927aadc462e27f2ca70c04e0071964a73ba7a75\",\"yanked\":false}\n{\"name\":\"ahash\",\"vers\":\"0.8.13\",\"cksum\":\"0fca89247609239eeb6915e6991111866b92d7b31025e69302bbf430cc4d2c38\",\"yanked\":false}\n{\"name\":\"ahash\",\"vers\":\"0.7.9\",\"cksum\":\"ae442e79f0396cdfccee3e4380cc8d4a9fabbd23dc4a25e1bcc7f960693104ed\",\"yanked\":false}\n{\"name\":\"ahash\",\"vers\":\"0.8.14\",\"cksum\":\"54dae3d1d7b8956f3506c4e999a74e77f932a59153ccf38ab8cf96db74bb9dc0\",\"yanked\":false}\n{\"name\":\"ahash\",\"vers\":\"0.8.15\",\"cksum\":\"3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519\",\"yanked\":false}\n{\"name\":\"ahash\",\"vers\":\"0.8.16\",\"cksum\":\"df3ca8d1551af9c10613a1d38022524dc2ea76206f87b36e9d273bbe8e3e8d05\",\"yanked\":false}\n{\"name\":\"ahash\",\"vers\":\"0.8.17\",\"cksum\":\"ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860\",\"yanked\":false}",
+   "status": 200
+  }
+ }
+}

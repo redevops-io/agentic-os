@@ -256,6 +256,7 @@ def test_a_snap_is_uploaded_only_once_its_inventory_and_every_source_file_are_on
     monkeypatch.setattr(G, "completeness_problems", lambda snap, inv: [])
     monkeypatch.setattr(G, "offer_texts", lambda snap: [])
     monkeypatch.setattr(G, "public_source_problems", lambda *a, **k: [])
+    monkeypatch.setattr(G, "third_party_problems", lambda *a, **k: [])
     files = snapcase["files"]
     snaps = tmp_path / "snaps"
     snaps.mkdir()
@@ -287,6 +288,7 @@ def test_the_snap_upload_also_checks_each_snaps_own_notices_and_its_inventory_ag
     monkeypatch.setattr(G, "offer_texts", lambda snap: [])
     monkeypatch.setattr(G, "public_source_problems", lambda release, repo, tag, commit, offers, *rest: seen.append(("public", repo, tag, sorted(offers)))
                         or ["PUBLIC PROBLEM"])
+    monkeypatch.setattr(G, "third_party_problems", lambda offers, report=None, http=None: seen.append(("third-party", sorted(offers))) or ["THIRD PARTY PROBLEM"])
     files = snapcase["files"]
     snaps = tmp_path / "snaps"
     snaps.mkdir()
@@ -294,8 +296,8 @@ def test_the_snap_upload_also_checks_each_snaps_own_notices_and_its_inventory_ag
     assets = tmp_path / "assets"
     shutil.copytree(files, assets)
     probs = G.snap_sources_published(release_of(files, [p.name for p in files.iterdir()]), sorted(snaps.glob("*.snap")), assets, COMMIT, **PUB)
-    assert "NOTICE PROBLEM" in probs and "COMPLETENESS PROBLEM" in probs and "PUBLIC PROBLEM" in probs
-    assert seen == [("public", "o/r", "t", ["railsapps_0.1.12_amd64.snap"]), ("railsapps_0.1.12_amd64.snap", "amd64"), ("railsapps_0.1.12_amd64.snap", COMMIT)]
+    assert "NOTICE PROBLEM" in probs and "COMPLETENESS PROBLEM" in probs and "PUBLIC PROBLEM" in probs and "THIRD PARTY PROBLEM" in probs
+    assert seen == [("public", "o/r", "t", ["railsapps_0.1.12_amd64.snap"]), ("third-party", ["railsapps_0.1.12_amd64.snap"]), ("railsapps_0.1.12_amd64.snap", "amd64"), ("railsapps_0.1.12_amd64.snap", COMMIT)]
 
 
 # ── release_manifest.py: --files runs the gate on every group; the snap group publishes its source files only ───────────────────────
