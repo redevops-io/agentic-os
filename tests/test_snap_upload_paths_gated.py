@@ -154,10 +154,16 @@ def index_of(steps, needle: str) -> int:
 def test_the_workflow_has_no_channel_input_and_uploads_to_the_literal_candidate():
     doc = workflow(UPLOAD[0])
     inputs = doc[True if True in doc else "on"]["workflow_dispatch"]["inputs"]
-    assert set(inputs) == {"tag", "confirm", "release_tag", "build_only", "from_run"}, "a new input could choose a channel: gate it here first"
+    assert set(inputs) == {"tag", "confirm", "release_tag", "build_only", "from_run", "release_state"}, \
+        "a new input could choose a channel: gate it here first"
+    # release_state (owner decision S1) chooses what the snap says it is, never where it goes: candidate takes both
+    assert inputs["release_state"]["type"] == "choice" and inputs["release_state"]["options"] == ["release-candidate", "release"]
     runs = "\n".join(str(s.get("run", "")) for j in doc["jobs"].values() for s in j.get("steps") or [])
     assert re.findall(r"--release[= ]\S*", runs) == ["--release=candidate"]
-    assert re.findall(r"--channel[= ]\S+", runs) == ["--channel snap-candidate", "--channel snap-candidate"]
+    # the snap-stable one is a label check of a release build (release_state.py), so the revision audited on candidate is promotable; no upload
+    assert re.findall(r"--channel[= ]\S+", runs) == ["--channel snap-candidate", "--channel snap-stable", "--channel snap-candidate"]
+    assert all(line.lstrip().startswith(("python3 -I packaging/release_state.py check --channel", "if [ \"$REDEVOPS_RELEASE_STATE\" = release ]"))
+               for line in runs.splitlines() if "--channel" in line)
     assert "edge" not in runs.lower()
     assert "PUBLISH $TAG TO CANDIDATE DESPITE SNAP-D1" in runs and "TO EDGE" not in runs
 

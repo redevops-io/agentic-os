@@ -22,10 +22,15 @@ release and not a statement that anything is cleared.
   candidate and nothing else. Moving a candidate revision to stable is the owner's own
   `snapcraft release railsapps <revision> stable`, once per architecture (each architecture has its own revision), after the
   real-build audit of exactly that revision, and after `python3 -I packaging/release_state.py check --channel snap-stable` passes on
-  it. Stable follows the desktop GA promotion, with the owner's go. That check is unchanged and takes only a `release` build; the
-  workflow builds `release-candidate` snaps (the state the candidate channel takes), so until a `release` snap can be built and
-  uploaded through these gates, no candidate revision passes it (packaging/signing/SIGNING-PROCEDURE-R0PRIME.md, "The release
-  state the build says it is"). Revisions 1-12 were
+  it. Stable follows the desktop GA promotion, with the owner's go. That check is unchanged and takes only a `release` build.
+  Owner decision S1 (2026-12-26): candidate takes a `release-candidate` or a `release` snap, so candidate may carry a
+  Release-labelled revision awaiting its real-build audit; only that exact revision is promoted to stable, never a rebuild. The
+  workflow's `release_state` input (default `release-candidate`) chooses which one is built; a `release` is built only from a
+  `release/*` branch (`release_state.py check-build`) and must pass `check --channel snap-stable` in the build job as well as
+  `check --channel snap-candidate` there and before the upload. A `release-candidate` revision on candidate never passes the stable
+  check, so it is never promoted (packaging/signing/SIGNING-PROCEDURE-R0PRIME.md, "The release state the build says it is").
+  Desktop 0.1.12 ships this way: a full Release, on the GitHub release and on candidate, then the same audited revision to stable.
+  Revisions 1-12 were
   uploaded to edge under the earlier edge-first progression, before the source gate; the 0.1.12 edge test revisions 11 and 12
   were withdrawn when edge was closed and must not be released to any channel. Every existing gate stays: the confirmation phrase, the branch check, the `release` environment, the privacy gate,
   the release-state check, the source gate and the sha256 checks.

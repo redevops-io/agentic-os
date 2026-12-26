@@ -14,6 +14,8 @@
 # snap/snapcraft.yaml has `grade: stable` (owner decision 2026-12-06), which the Store requires on candidate. Promoting a candidate
 # revision to stable is the owner's own `snapcraft release railsapps <revision> stable` per architecture, after the real-build audit
 # of that revision, never this workflow.
+# Owner decision S1 (2026-12-26): candidate may carry a Release-labelled revision (release_state: release) awaiting its real-build audit; only that
+# exact revision is promoted to stable, never a rebuild (stable takes only a Release: packaging/release_state.py CHANNELS).
 # This publish job is the ONLY way a railsapps revision reaches the Store: an upload by hand, from any other workflow or script,
 # or to any other channel is not allowed, and so is `snapcraft release` of a revision no gated run uploaded (revisions 1-12 predate the
 # gate) (docs/release/SNAP_STORE.md, "Source availability before every upload";
@@ -55,6 +57,12 @@ on:
         description: "Optional: the id of an earlier snap-railsapps run on release/0.6.0 whose two build jobs passed; its snaps are published instead of rebuilding (the privacy gate scans them here). Empty: build now."
         required: false
         default: ""
+      release_state:
+        description: "The state the snaps are built as (packaging/release_state.py): release-candidate, or release (owner decision S1: a Release goes to candidate for its real-build audit, then that exact revision to stable). Ignored with from_run: those snaps keep the state they were built as."
+        type: choice
+        options: [release-candidate, release]
+        required: false
+        default: release-candidate
 permissions:
   contents: read
 concurrency:
@@ -76,9 +84,10 @@ jobs:
     env:
       TAG: ${{ inputs.tag }}
       CONFIRM: ${{ inputs.confirm }}
-      # This workflow uploads to candidate only, a public pre-release channel: the snap is built as a release candidate (packaging/release_state.py).
-      # A snap for the stable channel is a release, built and qualified as one; promoting it is the owner's snapcraft release.
-      REDEVOPS_RELEASE_STATE: release-candidate
+      # This workflow uploads to candidate only, which takes a release candidate or a release (packaging/release_state.py, owner decision S1).
+      # A snap for the stable channel is a release, built and qualified as one, audited on candidate; promoting it is the owner's snapcraft release.
+      # check-build refuses anything else, and a release built outside a release/* branch.
+      REDEVOPS_RELEASE_STATE: ${{ inputs.release_state || 'release-candidate' }}
       BUILD_ONLY: ${{ inputs.build_only }}
     steps:
       - name: Check the confirmation, the tag, and the branch
@@ -105,10 +114,12 @@ jobs:
           # the release state and the CI context it is checked against reach the build (snap/local/build-payload.sh passes them on)
           sudo --preserve-env=REDEVOPS_RELEASE_STATE,GITHUB_ACTIONS,GITHUB_REPOSITORY,GITHUB_EVENT_NAME,GITHUB_REF snapcraft pack --destructive-mode
           ls -la *.snap
-      - name: The snap says it is a release candidate (the one state the candidate channel takes)
+      - name: The snap says it is a release candidate or a release (the states the candidate channel takes)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq squashfs-tools
           python3 -I packaging/release_state.py check --channel snap-candidate ./*.snap
+          # a release must also be what stable takes, so the revision audited on candidate is the one the owner can promote
+          if [ "$REDEVOPS_RELEASE_STATE" = release ]; then python3 -I packaging/release_state.py check --channel snap-stable ./*.snap; fi
 
       - name: Local review-tools check (not a Store decision; informational, same discipline as the Lima VM run)
         run: |
@@ -267,7 +278,7 @@ jobs:
             || { echo "expected exactly the amd64 and arm64 snaps of $TAG"; ls snaps; exit 1; }
           cat "$RUNNER_TEMP/scanned.sha256"
 
-      - name: Release state - every snap about to go to candidate is a release candidate (a private candidate goes to no public channel)
+      - name: Release state - every snap about to go to candidate is a release candidate or a release (a private candidate goes to no public channel)
         if: env.publish_skipped != '1'
         run: python3 -I packaging/release_state.py check --channel snap-candidate snaps
 
