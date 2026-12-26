@@ -99,7 +99,7 @@ def wanted(offers: dict) -> dict:
                     raise Refused(f"{label}: {cprobs[0]}")
                 key = ("ubuntu", facts["source"], facts["version"]) if kind == "ubuntu" else (kind, c["url"])
                 w = want.setdefault(key, {"kind": kind, "facts": facts, "comp": c, "rows": [], "labels": set(), "artifacts": set(), "names": set()})
-                if (c.get("digest") or "") != (w["comp"].get("digest") or ""):
+                if kind != "ubuntu" and (c.get("digest") or "") != (w["comp"].get("digest") or ""):     # an Ubuntu row's cell is a note on the shipped file
                     raise Refused(f"{c['url']}: two offers give it different digests")
                 w["rows"].append(h)
                 w["labels"].add(label)
