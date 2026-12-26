@@ -650,11 +650,16 @@ class Scanner:
         self.findings: dict[tuple[str, str, int], int] = {}
         #: with private terms loaded, no member name is ever printed
         self.private = any(rule == "identity.denylist" for rule, _, _ in identities)
-        self.fragments: set[str] = set()
+        self.fragments: set[str] = set()                 # a term as one word, and each of its words of 4 characters or more
+        self.joined: set[str] = set()                    # a term of several words, written together (AnnExample, ann.example)
         for _, _, term in identities:
             leaf = re.split(r"[\\/]", term.rstrip("\\/"))[-1] if ("/" in term or "\\" in term) else term
-            self.fragments.update(f for f in [normalized(leaf), *(normalized(w) for w in re.split(r"[\s._+@-]+", leaf))] if len(f) >= 4 or f == normalized(leaf))
+            words = [normalized(w) for w in re.split(r"[\s._+@-]+", leaf)]
+            self.fragments.update(f for f in [normalized(leaf), *words] if len(f) >= 4 or f == normalized(leaf))
+            if len([w for w in words if w]) > 1:
+                self.joined.add(normalized(leaf))
         self.fragments.discard("")
+        self.joined.discard("")
         #: term-rule findings by (rule, fingerprint): what an acceptance record compares (scripts/release/privacy_acceptance.py)
         self.term_fingerprints: dict[tuple[str, str], int] = {}
         #: the same findings with their raw locations (rule, location, line, fingerprint): in memory only, never printed or written by the scan;
@@ -672,25 +677,33 @@ class Scanner:
 
     # ------------------------------------------------------------------------------------------------------------ reporting
     def _names_someone(self, text: str) -> bool:
-        n = normalized(text.encode("utf-8", "replace").decode("utf-8", "replace"))
-        return any(f in n for f in self.fragments)
+        """True when one name (a file name, a directory, a member path component) holds an identity: a term as such (its rule), a term or one of
+        its longer words as a whole word of the name (words split at anything that is not a letter or digit, and at camelCase), or a term of
+        several words written together. A fragment that only appears across word boundaries is not a name: withholding
+        such a path would only show, to anyone who compares, which letters a private term contains."""
+        raw = text.encode("utf-8", "surrogateescape")
+        if any(r.search(raw) for _, r, _ in self.identities):
+            return True
+        plain = urllib.parse.unquote(text)
+        words = {normalized(w) for w in re.split(r"[\W_]+|(?<=[a-z])(?=[A-Z])", plain) if w}
+        if words & self.fragments:
+            return True
+        n = normalized(plain)
+        return any(j in n for j in self.joined)
 
     def _hide(self, text: str) -> str:
         """Take the identifying parts out of a location "published-file!member!member [annotation]": the real member path is kept, except that
-        starting at the first part that names someone, the path is withheld; a published file that names someone is file-N."""
+        starting at the first path component that names someone, the path is withheld; a published file that names someone is file-N."""
         out = []
         for index, part in enumerate(text.split("!")):
             base, annotation = _ANNOTATIONS.match(part).groups()
-            if self._names_someone(base):
-                if not index:
-                    out.append(f"file-{self.files}" + annotation)
-                    continue
-                kept = []
-                for component in re.split(r"([\\/])", base):
-                    if self._names_someone(component):
-                        break
-                    kept.append(component)
-                out.append("".join(kept) + WITHHELD)
+            components = re.split(r"([\\/])", base)
+            named = [i for i, c in enumerate(components) if c not in ("/", "\\") and self._names_someone(c)]
+            if named and not index:
+                out.append(f"file-{self.files}" + annotation)
+                continue
+            if named:
+                out.append("".join(components[:named[0]]) + WITHHELD)
                 break
             out.append(base + annotation)
         return "!".join(out)

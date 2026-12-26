@@ -369,3 +369,18 @@ def test_the_denylist_report_is_local_only_and_writes_paths_to_a_private_file(re
 def test_a_tag_no_record_can_be_named_for_has_no_record(repo):
     assert A.load("../x") == (None, [], False) and A.load("") == (None, [], False)
     assert A.load(TAG) == (None, [], False)                              # nothing committed: inactive
+
+
+def test_a_path_is_withheld_only_where_a_name_holds_a_term_never_for_letters_across_words(tmp_path):
+    """"aqu/orbit" holds the letters of the made-up word "quorb" only across two words: withholding it would tell anyone who compares with
+    their own run which letters a private term contains."""
+    note = b"see 10.7.7.7\n"
+    members = {"r/aqu/orbit.md": note, "r/docs/Quorb/notes.md": note, "r/docs/QuorbZqmoor.md": note, "r/docs/quorb-zqmoor-x/a.md": note,
+               "r/docs/quorb_notes.md": note}
+    p = tmp_path / "src.tar"
+    p.write_bytes(tar(members))
+    s = ps.build_scanner([], ROOT / "LICENSE.md", False, env={"PRIVACY_DENYLIST": "Quorb Zqmoor"}, account="runner", home="/home/runner")
+    s.scan_file(p, p.name)
+    where = {w for r, w, _ in s.findings if r == "net.private-ip"}
+    assert where == {"src.tar!r/aqu/orbit.md", "src.tar!r/docs/[member path withheld]"}
+    assert sum(n for (r, w, _), n in s.findings.items() if r == "net.private-ip" and "withheld" in w) == 4
