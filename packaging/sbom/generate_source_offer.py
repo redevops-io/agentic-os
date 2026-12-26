@@ -361,7 +361,7 @@ def render(a, bom: dict, root: Path, here: Path, ubuntu=None) -> tuple[str, list
         else:
             g = "Native libraries and runtimes"
         groups[g].append(row)
-        if COPYLEFT.search(row[2] + " " + p.get("redevops:licence-note", "")):
+        if COPYLEFT.search(row[2]):         # the licence cell, the text the checker decides on (scripts/release/third_party_sources.py)
             rows, why = hosted_rows(row[0], row[1], row[2], s, ubuntu)
             hosted += rows
             if why:

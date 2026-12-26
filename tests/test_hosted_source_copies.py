@@ -307,3 +307,29 @@ def test_the_other_groups_copies_are_staged_and_verified_in_one_artifact():
     up = next(s for s in steps if "upload-artifact" in str(s.get("uses", "")))
     assert up["with"]["name"] == "third-party-sources"
     assert RM.COPIES_WORKFLOWS == {"windows": {"native-packaging.yml": ("third-party-sources",)}}
+
+
+def test_one_component_listed_in_two_groups_is_one_hosted_copy(tmp_path):
+    row = f"| selectors | 0.36.1 | MPL-2.0 | https://crates.io/api/v1/crates/selectors/0.36.1/download | {CRATE_SHA} |"
+    offer = _offer_with([row, row], [f"| selectors | 0.36.1 | MPL-2.0 | selectors-0.36.1.crate | {CRATE_SHA} |"])
+    offer = offer.replace("### Rust crates (launcher) (2)", "### Rust crates (launcher) (2)")
+    http = FakeHttp({"https://static.crates.io/crates/selectors/selectors-0.36.1.crate": CRATE})
+    doc = C.stage({"a": {"sha256": None, "texts": [offer]}}, tmp_path / "o", http=http)
+    assert [p["source"] for p in doc["packages"]] == ["selectors"] and http.asked == ["https://static.crates.io/crates/selectors/selectors-0.36.1.crate"]
+
+
+def test_an_npm_copy_skips_the_privacy_scan_only_when_its_bytes_have_the_registrys_integrity(tmp_path):
+    data = b"tarball"
+    integ = "sha512-" + base64.b64encode(hashlib.sha512(data).digest()).decode()
+    f = {"name": "x-1.0.0.tgz", "asset": "x-1.0.0.tgz", "sha256": hashlib.sha256(data).hexdigest(), "size": len(data), "integrity": integ,
+         "url": "https://registry.npmjs.org/x/-/x-1.0.0.tgz"}
+    doc = {"schema": U.SCHEMA, "packages": [_pkg("npm", "x", "1.0.0", f)]}
+    reg = lambda url: {"dist": {"integrity": integ, "tarball": f["url"]}}                         # noqa: E731
+    assert U.verified_sha256s(doc, tools={}, get_json=reg)[0] == set()                              # bytes not seen: not skipped
+    (tmp_path / "x-1.0.0.tgz").write_bytes(data)
+    assert U.verified_sha256s(doc, tools={}, get_json=reg, directory=tmp_path)[0] == {f["sha256"]}
+    (tmp_path / "x-1.0.0.tgz").write_bytes(b"other")
+    other = dict(f, sha256=hashlib.sha256(b"other").hexdigest())                                    # an index naming other bytes under the real integrity
+    assert U.verified_sha256s({"schema": U.SCHEMA, "packages": [_pkg("npm", "x", "1.0.0", other)]}, tools={}, get_json=reg, directory=tmp_path)[0] == set()
+
+

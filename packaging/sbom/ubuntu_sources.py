@@ -311,15 +311,22 @@ def anchor_problems(p: dict, tools: dict, get_json=_json, archive=git_archive, g
     return out
 
 
-def verified_sha256s(index: dict, tools: dict | None = None, get_json=_json, archive=git_archive) -> tuple[set, list[str]]:
+def verified_sha256s(index: dict, tools: dict | None = None, get_json=_json, archive=git_archive, directory: Path | None = None) -> tuple[set, list[str]]:
     """The sha256 values of the index's files whose bytes are upstream's own (anchor_problems), and the problems. A file is verbatim upstream bytes
-    only if its whole source package is: one failing file withholds the package."""
+    only if its whole source package is: one failing file withholds the package. A file anchored by its integrity (an npm tarball: the registry
+    publishes no sha256) counts only when its bytes, in directory, have both the index's sha256 and that integrity."""
     if index.get("schema") != SCHEMA:
         return set(), [f"not a {SCHEMA} document"]
     tools = tools or inv_mod.load_tools()
     ok, probs = set(), []
     for p in index.get("packages") or []:
         bad = anchor_problems(p, tools, get_json, archive)
+        for f in p.get("files") or []:
+            if f.get("integrity"):
+                path = directory / f["asset"] if directory is not None else None
+                data = path.read_bytes() if path is not None and path.is_file() and not path.is_symlink() else None
+                if data is None or hashlib.sha256(data).hexdigest() != f["sha256"] or npm_integrity(data) != f["integrity"]:
+                    bad.append(f"{f['asset']}: its bytes are not shown to have the integrity the registry publishes")
         probs += bad
         if not bad:
             ok |= {f["sha256"] for f in p.get("files") or []}

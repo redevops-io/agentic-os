@@ -685,7 +685,7 @@ def proprietary_ok(r: dict, notices: dict | None) -> str | None:
         return "it names no exact version"
     if notices is None:
         return "the installers' THIRD_PARTY_NOTICES.txt were not given, so its notice cannot be checked"
-    line = re.compile(rf"^\[\d+\] {re.escape(r['name'])} {re.escape(r['version'])} - (?!.*TEXT NOT FOUND)", re.M)
+    line = re.compile(rf"^\[\d+\] {re.escape(r['name'])} {re.escape(r['version'])} - (?!.*(?:TEXT NOT FOUND|not a third-party notice))", re.M)
     for inst in r["installers"]:
         if not any(line.search(t) for t in notices.get(inst) or []):
             return f"{inst}'s THIRD_PARTY_NOTICES.txt carries no notice of it"
@@ -737,8 +737,12 @@ def check_offers(offers: dict, http=None, workers: int = 8, deadline_s: float | 
         r["installers"] = sorted(named[k])
         if r.get("reason") in ACCEPTED_AS and r["result"] == "no-source":
             why = proprietary_ok(r, notices)
+            if why is None and COPYLEFT.search(r.get("licence") or ""):
+                why = "its licence is a copyleft one"
             if why is None:
-                r.update(result=ACCEPTED_AS[r["reason"]], problems=[], notice="present")
+                # only the no-source problem is lifted; any other problem of the row still refuses
+                rest = [x for x in r["problems"] if f"[reason {r['reason']}]" not in x]
+                r.update(result=ACCEPTED_AS[r["reason"]] if not rest else r["result"], problems=rest, notice="present")
             else:
                 r["problems"] = [f"{x} (not accepted as a proprietary redistributable: {why})" for x in r["problems"]]
         if r.get("copyleft") and r["kind"] not in ("none", None) and r["result"] == "ok":

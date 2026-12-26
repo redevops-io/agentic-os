@@ -704,6 +704,8 @@ def test_a_microsoft_redistributable_is_accepted_only_with_its_exact_version_and
     ({"x64.msi": [_notices("VCRUNTIME140.dll 14.42.34438.0 - Microsoft proprietary   ** TEXT NOT FOUND **", "ucrtbase.dll 10.0.26100.1742 - x")]},
      "carries no notice of it"),
     ({"other.exe": [_notices("VCRUNTIME140.dll 14.42.34438.0 - x", "ucrtbase.dll 10.0.26100.1742 - x")]}, "carries no notice of it"),
+    ({"x64.msi": [_notices("VCRUNTIME140.dll 14.42.34438.0 - x   (not a third-party notice, see below)", "ucrtbase.dll 10.0.26100.1742 - x")]},
+     "carries no notice of it"),
 ])
 def test_a_microsoft_redistributable_without_its_notice_still_refuses(notices, why):
     rep, probs = T.check_offers({"x64.msi": [_ms_offer()]}, http=Replay(), notices=notices)

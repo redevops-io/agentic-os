@@ -560,7 +560,7 @@ def group_problems(name: str, g: dict, repo, roots: list, draft: bool, freeze: d
     elif pin and (pin.get("commit"), pin.get("tree")) != (commit, tree):
         bad(f"{name}: freeze.json pins {str(pin.get('commit'))[:12]}, the manifest names {commit[:12]}: a group is published from the commit it was frozen at")
     build = g.get("build")
-    ci_artifacts = set()
+    ci_artifacts, copies_artifacts = set(), set()
     if not isinstance(build, list) or not build:
         bad(f"{name}: no build provenance (build: a workflow run or a local build record)")
     else:
@@ -573,7 +573,10 @@ def group_problems(name: str, g: dict, repo, roots: list, draft: bool, freeze: d
                     bad(f"{name}: a local build names its builder script, its record and the record's sha256")
             elif not (str(b.get("workflow", "")).endswith(".yml") and re.fullmatch(r"[0-9]+", str(b.get("run_id", ""))) and b.get("artifacts")):
                 bad(f"{name}: a workflow build names the workflow file, the run id and the CI artifacts it took")
-            elif b["workflow"] not in BUILD_WORKFLOWS.get(name, ()) and not copies_only(name, b["workflow"], b["artifacts"]):
+            elif b["workflow"] not in BUILD_WORKFLOWS.get(name, ()) and copies_only(name, b["workflow"], b["artifacts"]):
+                ci_artifacts |= set(b["artifacts"])
+                copies_artifacts |= set(b["artifacts"])
+            elif b["workflow"] not in BUILD_WORKFLOWS.get(name, ()):
                 bad(f"{name}: built by {b['workflow']}; the {name} group's files come from {BUILD_WORKFLOWS.get(name) or 'a local build only'}")
             else:
                 ci_artifacts |= set(b["artifacts"])
@@ -609,6 +612,8 @@ def group_problems(name: str, g: dict, repo, roots: list, draft: bool, freeze: d
             bad(f"{label}: role {a.get('role')!r} is not one of {ROLES}")
         if not HEX64.match(str(a.get("sha256"))) or not (isinstance(a.get("size"), int) and a["size"] > 0):
             bad(f"{label}: no sha256 and size")
+        if a.get("build_artifact") in copies_artifacts and a.get("role") not in ("source", "source-index"):
+            bad(f"{label}: taken from {a.get('build_artifact')}, the hosted-copies artifact: only role source or source-index may come from it")
         if ci_artifacts and a.get("build_artifact") not in ci_artifacts:
             bad(f"{label}: build_artifact {a.get('build_artifact')!r} is not an artifact of the group's build runs")
         if a.get("role") == "installer":

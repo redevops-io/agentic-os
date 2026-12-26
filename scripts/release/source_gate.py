@@ -345,7 +345,7 @@ def verbatim_assets(doc: dict, groups: list, staged: Path, online: bool = True, 
             continue
         index = json.loads((staged / asset_of(idx[0])).read_text(encoding="utf-8"))
         if online:
-            good, bad = SRC.verified_sha256s(index, **kw)
+            good, bad = SRC.verified_sha256s(index, directory=staged, **kw)
             probs += [f"{n}: {p}" for p in bad]
             ok |= good
         for a in srcs:
@@ -375,7 +375,7 @@ def verbatim_in_directory(directory: Path, online: bool = True, get_json=None, a
         except ValueError:
             probs.append(f"{p.name}: not JSON")
             continue
-        good, bad = SRC.verified_sha256s(index, **kw) if online else (set(), ["not checked online"])
+        good, bad = SRC.verified_sha256s(index, directory=directory, **kw) if online else (set(), ["not checked online"])
         ok |= good
         probs += [f"{p.name}: {b}" for b in bad]
     names = [p.name for p in sorted(directory.iterdir()) if p.is_file() and not p.name.endswith(".json") and INV.sha256_file(p) in ok]

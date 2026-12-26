@@ -90,7 +90,8 @@ def wanted(offers: dict) -> dict:
                 if c["section"] in (2, 3):
                     by_nv.setdefault((c["name"], c["version"]), []).append(c)
             for h in (c for c in comps if c["section"] == "hosted"):
-                cands = by_nv.get((h["name"], h["version"])) or []
+                # one component listed in two groups (a crate in the launcher and in a wheel) is one source: as the checker, by address and digest
+                cands = list({(x["url"], x.get("digest", "")): x for x in by_nv.get((h["name"], h["version"])) or []}.values())
                 if len(cands) != 1:
                     raise Refused(f"{label}: the hosted copy {h['file']} is of {h['name']} {h['version']}, which the offer lists {len(cands)} times")
                 c = cands[0]
