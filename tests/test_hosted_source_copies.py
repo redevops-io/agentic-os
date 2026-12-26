@@ -182,8 +182,11 @@ def test_stage_refuses_a_hosted_row_that_is_not_the_rows_source(tmp_path):
 def test_stage_takes_every_file_of_an_ubuntu_source_version_and_merges_into_an_existing_index(tmp_path):
     url = "https://launchpad.net/ubuntu/+source/gcc-14/14.2.0-4ubuntu2~24.04.1"
     files = [("gcc-14_14.2.0-4ubuntu2_24.04.1.dsc", "11" * 32), ("gcc-14_14.2.0.orig.tar.gz", "22" * 32)]
-    offer = _offer_with([f"| libgcc_s.so.1 | 14.2.0-4ubuntu2~24.04.1 | GPL-3.0-or-later WITH GCC-exception-3.1 | {url} | Ubuntu source package gcc-14 x |"],
-                        [f"| libgcc_s.so.1 | 14.2.0-4ubuntu2~24.04.1 | GPL-3.0-or-later WITH GCC-exception-3.1 | {f} | {s} |" for f, s in files])
+    # two libraries of one source version: their cells are notes on the shipped files and differ; the source is staged once
+    offer = _offer_with([f"| libgcc_s.so.1 | 14.2.0-4ubuntu2~24.04.1 | GPL-3.0-or-later WITH GCC-exception-3.1 | {url} | Ubuntu source package gcc-14 x; a |",
+                         f"| libstdc++.so.6 | 14.2.0-4ubuntu2~24.04.1 | GPL-3.0-or-later WITH GCC-exception-3.1 | {url} | Ubuntu source package gcc-14 x; b |"],
+                        [f"| {n} | 14.2.0-4ubuntu2~24.04.1 | GPL-3.0-or-later WITH GCC-exception-3.1 | {f} | {s} |"
+                         for n in ("libgcc_s.so.1", "libstdc++.so.6") for f, s in files])
     recs = [{"name": f.replace("_24.04.1", "~24.04.1"), "asset": f, "sha256": s, "size": 1, "url": "https://launchpad.net/x"} for f, s in files]
     existing = {"schema": U.SCHEMA, "artifacts": [{"name": "railsapps_amd64.snap", "sha256": "cd" * 32}], "packages": [
         {"source": "gcc-14", "version": "14.2.0-4ubuntu2~24.04.1", "origin": "ubuntu-archive", "binaries": ["libatomic1"], "artifacts": ["cd" * 32],
@@ -191,6 +194,7 @@ def test_stage_takes_every_file_of_an_ubuntu_source_version_and_merges_into_an_e
     doc = C.stage({"railsapps_amd64.snap": {"sha256": "cd" * 32, "texts": [offer]}}, tmp_path / "o", existing, http=FakeHttp({}),
                   fetch_ubuntu=lambda s, v, out: recs)
     assert len(doc["packages"]) == 1 and doc["packages"][0]["binaries"] == ["libatomic1"]       # already there: not listed twice
+    assert doc["packages"][0]["components"] == ["libgcc_s.so.1", "libstdc++.so.6"]
     # an offer that does not name every file of the version
     offer = _offer_with([f"| libgcc_s.so.1 | 14.2.0-4ubuntu2~24.04.1 | GPL-3.0-or-later WITH GCC-exception-3.1 | {url} | Ubuntu source package gcc-14 x |"],
                         [f"| libgcc_s.so.1 | 14.2.0-4ubuntu2~24.04.1 | GPL-3.0-or-later WITH GCC-exception-3.1 | {files[0][0]} | {files[0][1]} |"])

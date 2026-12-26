@@ -197,8 +197,7 @@ def stage(offers: dict, out: Path, index: dict | None = None, http=None, fetch_u
             if {(f["asset"], f["sha256"]) for f in same["files"]} != {(f["asset"], f["sha256"]) for f in pkg["files"]}:
                 raise Refused(f"{pkg['source']} {pkg['version']}: the index already lists other files for it")
             same["artifacts"] = sorted(set(same.get("artifacts") or []) | set(pkg["artifacts"]))
-            if "components" in same or pkg["origin"] == "registry":
-                same["components"] = sorted(set(same.get("components") or []) | set(pkg["components"]))
+            same["components"] = sorted(set(same.get("components") or []) | set(pkg["components"]))
     assets: dict = {}
     for p in doc["packages"]:
         for f in p["files"]:
