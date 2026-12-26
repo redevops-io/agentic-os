@@ -149,7 +149,8 @@ def test_the_notices_know_the_sqlite_component_and_the_interim_sbom_lists_it_for
     comps = json.loads((ROOT / "packaging/notices/components.json").read_text())
     sc = next(s for s in comps["static_components"] if s["name"] == "sqlite")
     assert sc["present_in"] == ["windows"] and "ublic domain" in sc["declared"] and sc["decision"] == "D-LIC-6"
-    assert sc["texts"] == [] and sc["missing_reason"] and "unverified" in sc
+    # the dedication of SQLite 3.49.1, for that version and source only (tests/test_windows_sqlite_notice.py)
+    assert sc["texts"] == ["sqlite-3.49.1-dedication.txt"] and sc["for_versions"] == ["3.49.1"] and "unverified" in sc
     interim = _load("interim_sbom")
     doc = interim.build(None, [], ROOT / "packaging/notices/components.json", "windows", set(), None)
     assert "sqlite" in {c["name"] for c in doc["components"]}
@@ -163,7 +164,8 @@ def test_the_notices_report_the_component_as_a_decision_item_with_its_declared_l
     records, missing = gen.run(tmp_path / "sbom.json", [], [], ROOT / "packaging/notices/texts", ROOT / "packaging/notices/components.json", tmp_path / "notices", "t", [])
     rec = next(r for r in records if r["name"] == "SQLite")
     assert rec["decision"] == "D-LIC-6" and "ublic domain" in rec["declared"] and rec["status"] == "text-not-found"
-    assert any("public domain" in x.lower() for x in rec["reasons"])
+    # a listing carries no bytes, so no version is read: the entry, written for 3.49.1, does not apply and the item stays missing
+    assert any("written for version 3.49.1" in x and "(no version)" in x for x in rec["reasons"])
     text = (tmp_path / "notices" / "THIRD_PARTY_NOTICES.txt").read_text()
     assert "SQLite" in text and "NOT FOUND" in text.split("SQLite", 1)[1][:800]
     chk = _load("check_notices_vs_sbom")

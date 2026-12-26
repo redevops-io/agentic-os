@@ -120,6 +120,22 @@ ENTRIES["libappindicator-rs-libappindicator-sys-v0.9.0-LICENSE-MIT.txt"] = (
     "(sha256 6e9ec521..., equal to the crates.io index cksum and the Cargo.lock checksum) holds no licence file; its Cargo.toml.orig, "
     "src/lib.rs and CHANGELOG.md are byte-identical to sys/ at that commit (compared 2026-12-26). Not a file of the package")
 
+# SQLite 3.49.1 (sqlite3.dll of CPython's Windows distribution, bundled into the Windows sidecar). SQLite is in the public domain and
+# ships no licence file; the text is the authors' dedication at the top of sqlite3.h, taken word for word from the amalgamation
+# sqlite3.c (which embeds sqlite3.h) of python/cpython-source-deps tag sqlite-3.49.1.0 (commit cb7a3997), the source CPython v3.12.10
+# builds sqlite3.dll from (PCbuild/get_externals.bat). The extraction first checks the SHA3-256 of the fetched sqlite3.c against the
+# value sqlite.org publishes for 3.49.1 (https://sqlite.org/releaselog/3_49_1.html).
+SQLITE_DEPS = "cb7a3997059739fe9c63b2819aeda7c6907510ef"
+SQLITE_C_SHA3 = "22eab05c842463a3705c63922f12f68531200185ced510ed6aed2065ca44e816"
+ENTRIES["sqlite-3.49.1-dedication.txt"] = (
+    f"{RAW}/python/cpython-source-deps/{SQLITE_DEPS}/sqlite3.c",
+    "SQLite 3.49.1: the public-domain dedication at the top of sqlite3.h, word for word, as embedded in the amalgamation sqlite3.c of "
+    "python/cpython-source-deps at commit cb7a3997 (tag sqlite-3.49.1.0), the source CPython v3.12.10 builds sqlite3.dll from "
+    "(PCbuild/get_externals.bat). sqlite3.c's SHA3-256 equals the one sqlite.org publishes for 3.49.1 (releaselog/3_49_1.html); its "
+    "SQLITE_SOURCE_ID 2025-02-18 13:38:58 873d4e27... is the one the shipped sqlite3.dll carries. Taken from the version's source, not "
+    "from the shipped binary (which carries no notice text)",
+    f"sqlite-dedication:{SQLITE_C_SHA3}")
+
 # Microsoft parts of the Windows installers (sidecar runtime DLLs, the WebView2 loader linked into the launcher, the WebView2
 # Runtime installer embedded by tauri-bundler's offlineInstaller mode). Versions: what native-packaging run 51438372691
 # (windows-2022, 2026-12-23) shipped, read from the files' version resources and compared byte for byte where a Microsoft or
@@ -342,6 +358,30 @@ def rtf_to_text(data: bytes) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip() + "\n"
 
 
+SQLITE_H_BEGIN = b"/************** Begin file sqlite3.h *****************************************/\n"
+
+
+def sqlite_dedication(data: bytes, sha3: str) -> tuple[bytes, str]:
+    """The SQLite authors' dedication at the top of sqlite3.h, from an amalgamation sqlite3.c whose SHA3-256 is the one sqlite.org
+    publishes for the release: the lines of the header's first comment from its opening '/*' to the line of asterisks that ends the
+    dedication, unchanged (the description of the header that follows in the same comment is not part of it)."""
+    got = hashlib.sha3_256(data).hexdigest()
+    if got != sha3:
+        raise ValueError(f"sqlite3.c SHA3-256 is {got}, sqlite.org publishes {sha3}")
+    i = data.find(SQLITE_H_BEGIN)
+    if i < 0:
+        raise ValueError("no embedded sqlite3.h in the fetched sqlite3.c")
+    lines = data[i + len(SQLITE_H_BEGIN):].split(b"\n")
+    if lines[0] != b"/*":
+        raise ValueError("the embedded sqlite3.h does not open with a comment")
+    end = next((n for n, line in enumerate(lines[:20]) if re.fullmatch(rb"\*{20,}", line)), None)
+    if end is None or b"disclaims copyright" not in b"\n".join(lines[:end]):
+        raise ValueError("no dedication found at the top of the embedded sqlite3.h")
+    text = b"\n".join(lines[:end + 1]) + b"\n"
+    return text, (f"the dedication at the top of the sqlite3.h embedded in the fetched sqlite3.c (lines '/*' to the line of asterisks after "
+                  f"the blessing), unchanged; the fetched sqlite3.c has SHA3-256 {sha3}, the value sqlite.org publishes for the release")
+
+
 def extract(spec: str | None, data: bytes) -> tuple[bytes, str]:
     """(stored bytes, how they were obtained) for an ENTRIES extraction spec."""
     if spec is None:
@@ -361,6 +401,8 @@ def extract(spec: str | None, data: bytes) -> tuple[bytes, str]:
         return docx_to_text(data).encode("utf-8"), "paragraph text of word/document.xml of the fetched .docx"
     if spec == "rtf":
         return rtf_to_text(data).encode("utf-8"), "visible text of the fetched RTF (control words removed)"
+    if spec.startswith("sqlite-dedication:"):
+        return sqlite_dedication(data, spec.split(":", 1)[1])
     raise ValueError(f"unknown extraction {spec!r}")
 
 

@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "comment": "Static knowledge for components that no package metadata describes. Presence of a text is not a clearance; 'unverified' strings are shown in THIRD_PARTY_NOTICES.txt. Keys: <purltype>:<normalised name>[@version]. An entry with 'for_versions' applies only to those component versions; any other version is reported as missing, so its evidence is re-checked.",
+ "comment": "Static knowledge for components that no package metadata describes. Presence of a text is not a clearance; 'unverified' strings are shown in THIRD_PARTY_NOTICES.txt. Keys: <purltype>:<normalised name>[@version]. An entry with 'for_versions' applies only to those component versions; any other version is reported as missing, so its evidence is re-checked. 'for_source_ids' does the same with the identification of the source a library was built from, as packaging/sbom/analyze.py reads it from the shipped file (the SBOM property redevops:source-id, e.g. SQLITE_SOURCE_ID).",
  "entries": {
   "pypi:certifi": {
    "decision": "D-LIC-4",
@@ -497,15 +497,24 @@
   },
   {
    "name": "sqlite",
-   "version": "",
-   "declared": "Public domain (the SQLite project's dedication; not read from the shipped file)",
+   "version": "3.49.1",
+   "declared": "Public domain (the SQLite authors' dedication, shown below)",
    "present_in": [
     "windows"
    ],
    "decision": "D-LIC-6",
-   "texts": [],
-   "missing_reason": "SQLite is in the public domain: the project ships no licence file and CPython's sqlite3.dll carries none. The project's own dedication (the notice at the top of its source files) is not part of what is shipped and no text was fetched",
-   "unverified": "sqlite3.dll was not read and its version is unknown (CPython's Windows distribution bundles it from its externals). Whether a notice text is wanted for a public-domain component is for counsel (D-LIC-6)."
+   "texts": [
+    "sqlite-3.49.1-dedication.txt"
+   ],
+   "for_versions": [
+    "3.49.1"
+   ],
+   "for_source_ids": [
+    "2025-02-18 13:38:58 873d4e274b4988d260ba8354a9718324a1c26187a4ab4c1cc0227c03d0f10e70"
+   ],
+   "note": "sqlite3.dll is the SQLite library of CPython's Windows distribution, bundled into the sidecar because code imports sqlite3. Its version is read from the shipped file by packaging/sbom/analyze.py: CPython's PC/sqlite3.rc writes the version of the SQLite source it builds into the DLL's version resource (FILEVERSION and FileVersion 3.49.1.0, i.e. SQLite 3.49.1), and the file carries SQLite's own SQLITE_SOURCE_ID 2025-02-18 13:38:58 873d4e27..., the source identification of the SQLite 3.49.1 release (sqlite.org/releaselog/3_49_1.html). CPython v3.12.10 PCbuild/get_externals.bat names sqlite-3.49.1.0, the tag of python/cpython-source-deps whose sqlite3.h defines SQLITE_VERSION \"3.49.1\" and that SQLITE_SOURCE_ID. The text below is the dedication at the top of sqlite3.h as embedded in that tag's amalgamation sqlite3.c (texts/MANIFEST.json: source, the extraction, and the SHA3-256 of sqlite3.c, equal to the one sqlite.org publishes for 3.49.1). The entry applies only to that version and that source identification: a sqlite3.dll of another release is reported as missing again.",
+   "unverified": "The dedication is taken from the source of SQLite 3.49.1 (the amalgamation CPython builds sqlite3.dll from), not from the shipped binary, which carries no notice text. Whether a notice text is legally needed for a public-domain component is for counsel (D-LIC-6); the dedication is included as the conservative, informational choice.",
+   "licence_applies": "Public domain (the SQLite authors' dedication): the authors disclaim copyright to the source code and, in place of a legal notice, give the blessing shown below. No licence beyond what the dedication says is claimed here."
   },
   {
    "name": "nsis-and-wix-installer-stubs",
