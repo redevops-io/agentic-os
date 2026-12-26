@@ -90,22 +90,56 @@ def test_the_recorded_offer_passes_with_every_digest_compared():
         assert c["installers"] == ["railsapps_amd64.snap"]
 
 
-def test_copyleft_components_pointing_upstream_are_marked_not_refused():
+GCC_FILES = {"50950080874a6ec6780dd60c243e21d9cda9d736bb32bca98d16095d27cc01b5", "cfece214c2fb790ef5f3baffb9a53e40618e7ae12d053610b251e94d77d08ade",
+             "768c314c11eeab56ccebb91eb42ec4a41122fa94f0d83400126401942622197b"}
+CERTIFI_SHA = "035c1e85572b141bf1c3a3eff0e33a8eb74917522f2559075ff8d2fea780a1ae"
+
+
+def _add_hosted(offer: str, rows: list[str]) -> str:
+    """The offer with more rows in its hosted-copies table (and the heading's count raised to match)."""
+    import re as _re
+    m = _re.search(r"### Exact source copies hosted with this version \((\d+)\)", offer)
+    offer = offer.replace(m.group(0), f"### Exact source copies hosted with this version ({int(m.group(1)) + len(rows)})")
+    last = [l for l in offer.splitlines() if l.startswith("| libgcc_s.so.1 |") and "orig.tar.gz" in l][0]
+    return offer.replace(last, "\n".join([last] + rows))
+
+
+def test_every_copyleft_component_names_its_hosted_exact_copy_and_it_is_on_the_release():
     rep, probs = T.check_offers({"a": [OFFER]}, http=Replay())
-    assert probs == []
-    assert rep["upstream_only"] == ["certifi 2026.10.19", "libgcc_s.so.1 14.2.0-4ubuntu2~24.04.1"]
-    hosted = OFFER.replace("https://files.pythonhosted.org/packages/a6/bd/1436c50cc46699de0230fbaacc1d1de7bfec413176099949e9d5112e88f2/certifi-2026.10.19.tar.gz",
-                           "https://github.com/redevops-io/agentic-os/releases/download/r0prime-v9/certifi-2026.10.19.tar.gz")
-    c = T.parse_offer(hosted)[0]
-    rec = T.check_component(next(x for x in c if x["name"] == "certifi"), Replay({
-        "sha256 https://github.com/redevops-io/agentic-os/releases/download/r0prime-v9/certifi-2026.10.19.tar.gz":
-            {"status": 200, "sha256": find(T.check_offers({"a": [OFFER]}, http=Replay())[0], "certifi")["offered_digest"], "size": 1}}))
-    assert rec["upstream_only"] is False and rec["result"] == "ok"
+    assert probs == [] and rep["upstream_only"] == [] and rep["hosted_checked_against_release"] is False
+    assert {h["component"]: h["status"] for h in rep["hosted_copies"]} == {"certifi 2026.10.19": "named, not checked against a release",
+                                                                           "libgcc_s.so.1 14.2.0-4ubuntu2~24.04.1": "named, not checked against a release"}
+    rep, probs = T.check_offers({"a": [OFFER]}, http=Replay(), hosted_assets=GCC_FILES | {CERTIFI_SHA, "f" * 64})
+    assert probs == [] and {h["status"] for h in rep["hosted_copies"]} == {"ok"}
+    assert find(rep, "libgcc_s.so.1")["hosted"]["sha256"] == sorted(GCC_FILES)
+    rep, probs = T.check_offers({"a": [OFFER]}, http=Replay(), hosted_assets=GCC_FILES)           # certifi's copy is not on the release
+    c = find(rep, "certifi")
+    assert c["result"] == "hosted-copy-missing" and c["hosted"]["status"] == "missing" and len(probs) == 1 and "not on the release" in probs[0]
+
+
+def test_a_copyleft_component_without_its_hosted_copy_or_with_another_file_refuses():
+    bare = "\n".join(l for l in OFFER.splitlines() if not l.startswith(("| certifi | 2026.10.19 | MPL-2.0 | certifi-", "| libgcc_s.so.1 | 14.2.0-4ubuntu2~24.04.1 | GPL-3.0-or-later WITH GCC-exception-3.1 (published licence of the GCC runtime; not read from the file) | gcc-14_")))
+    bare = bare.replace("### Exact source copies hosted with this version (4)", "### Exact source copies hosted with this version (0)")
+    rep, probs = T.check_offers({"a": [bare]}, http=Replay())
+    assert rep["upstream_only"] == ["certifi 2026.10.19", "libgcc_s.so.1 14.2.0-4ubuntu2~24.04.1"] and len(probs) == 2
+    assert all("names no hosted copy" in p for p in probs) and find(rep, "certifi")["result"] == "hosted-copy-missing"
+    other = OFFER.replace(f"| certifi-2026.10.19.tar.gz | {CERTIFI_SHA} |", f"| certifi-2026.10.19.tar.gz | {'a' * 64} |")
+    rep, probs = T.check_offers({"a": [other]}, http=Replay())
+    assert find(rep, "certifi")["result"] == "mismatch" and "is not the exact source" in probs[0]
+    short = OFFER.replace("| libgcc_s.so.1 | 14.2.0-4ubuntu2~24.04.1 | GPL-3.0-or-later WITH GCC-exception-3.1 (published licence of the GCC runtime; not read from the file) | gcc-14_14.2.0.orig.tar.gz | 768c314c11eeab56ccebb91eb42ec4a41122fa94f0d83400126401942622197b |\n", "")
+    short = short.replace("hosted with this version (4)", "hosted with this version (3)")
+    rep, probs = T.check_offers({"a": [short]}, http=Replay())                                    # one file of the source package left out
+    assert find(rep, "libgcc_s.so.1")["result"] == "mismatch" and len(probs) == 1
+    stray = _add_hosted(OFFER, ["| leftpad | 1.0.0 | GPL-2.0-only | leftpad-1.0.0.tgz | " + "b" * 64 + " |"])
+    rep, probs = T.check_offers({"a": [stray]}, http=Replay())
+    assert probs == ["a: the hosted copy of leftpad 1.0.0 is of no component the offer lists"]
+    _, p, _ = T.parse_offer(OFFER.replace("hosted with this version (4)", "hosted with this version (5)"))
+    assert p == ["section 2 group 'hosted': its heading says 5 components, the table has 4 rows"]
 
 
 def test_limits_are_reported_and_explanatory_bullets_are_not_components():
     comps, probs, limits = T.parse_offer(OFFER)
-    assert probs == [] and len(comps) == 7
+    assert probs == [] and len([c for c in comps if c["section"] != "hosted"]) == 7 and len([c for c in comps if c["section"] == "hosted"]) == 4
     assert limits == [{"id": "L-LIBYAML", "text": next(l for l in OFFER.splitlines() if l.startswith("- L-LIBYAML:"))[len("- L-LIBYAML: "):]}]
     rep, _ = T.check_offers({"a": [OFFER]}, http=Replay())
     assert [x["id"] for x in rep["not_enumerated"]] == ["L-LIBYAML"]
@@ -532,7 +566,10 @@ SERVED = {f"sha256 {u}": {"status": 200, "sha256": h, "size": 1} for u, h in INS
 
 
 def _with_section3(table: str) -> str:
-    return OFFER.replace("## 4. Shipped components", table + "## 4. Shipped components", 1)
+    """The offer with this section 3 and, in section 2, the hosted copies of its copyleft parts (NSIS: CPL-1.0; WiX: MS-RL)."""
+    offer = _add_hosted(OFFER, [f"| NSIS (installer stub) | 3.11 | zlib/libpng; CPL-1.0 (LZMA module) | nsis-3.11-src.tar.bz2 | {INSTALLER_SHA[NSIS_URL]} |",
+                                f"| WiX Toolset v3 UI extension | 3.14.1 | MS-RL | wix3141rtm.tar.gz | {INSTALLER_SHA[WIX_URL]} |"])
+    return offer.replace("## 3. Parts added by the installer tools\n\n(none listed here; see section 4)\n\n", table, 1)
 
 
 def test_the_installer_tools_parts_are_checked_at_their_exact_version_and_digest():
@@ -541,7 +578,9 @@ def test_the_installer_tools_parts_are_checked_at_their_exact_version_and_digest
     for name, tag in (("NSIS (installer stub)", None), ("WiX Toolset v3 UI extension", "wix3141rtm"), ("nsis_tauri_utils (NSIS plug-in)", "nsis_tauri_utils-v0.5.3")):
         c = find(rep, name)
         assert c["section"] == 3 and c["kind"] == "generic" and c["result"] == "ok" and c["digest_match"] is True and c.get("tag") == tag
-    assert {"NSIS (installer stub) 3.11", "WiX Toolset v3 UI extension 3.14.1"} <= set(rep["upstream_only"])   # CPL-1.0, MS-RL: flagged, not refused
+    hosted = {h["component"]: h for h in rep["hosted_copies"]}                  # CPL-1.0, MS-RL: copyleft, so hosted too
+    assert hosted["NSIS (installer stub) 3.11"]["sha256"] == [INSTALLER_SHA[NSIS_URL]] and rep["upstream_only"] == []
+    assert hosted["WiX Toolset v3 UI extension 3.14.1"]["files"] == [{"file": "wix3141rtm.tar.gz", "digest": INSTALLER_SHA[WIX_URL]}]
 
 
 def test_installer_tools_parts_refuse_other_bytes_and_an_offer_without_their_digest():

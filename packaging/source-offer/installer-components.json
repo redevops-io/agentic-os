@@ -33,7 +33,7 @@
     }
    ],
    "not_listed": [
-    "Microsoft Edge WebView2 Runtime standalone installer (embedded in the .exe and the .msi): Microsoft software distributed as a binary; no source is published by this project."
+    "Microsoft Edge WebView2 Runtime standalone installer (embedded in the .exe and the .msi): Microsoft proprietary redistributable, distributed under Microsoft's redistribution terms (its notice is in THIRD_PARTY_NOTICES.txt); binary-only: Microsoft publishes no source, so no source is offered (owner ruling 2026-12-26). Its version is not named here: tauri-bundler downloads the installer at bundle time, after this file is written."
    ]
   },
   "linux": {

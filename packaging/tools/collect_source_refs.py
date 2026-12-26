@@ -105,7 +105,7 @@ def main() -> int:
                 h = next((x["content"] for x in c.get("hashes", []) if x["alg"] == "SHA-256"), None)
                 ent["source"] = {"type": "release-tarball", "url": url, "sha256": h or (None if a.no_download else sha256_url(url))}
             elif key.startswith("ms-") or "ms-dll" in key or key == "ms-apiset":
-                ent["source"] = {"type": "none", "note": "Microsoft redistributable runtime: binary-only; no source is published by this project (see decision register)"}
+                ent["source"] = {"type": "none", "note": "Microsoft proprietary redistributable, distributed under Microsoft's redistribution terms (its notice is in THIRD_PARTY_NOTICES.txt); binary-only: Microsoft publishes no source, so no source is offered (owner ruling 2026-12-26)"}
             elif key.startswith("gcc-runtime:"):
                 ent["unresolved"] = ("GCC runtime library (GPL-3.0 with the GCC Runtime Library Exception) that the Linux sidecar build copies from "
                                      "the build machine's Ubuntu packages; the GCC package version is not read from the shipped file, so the "

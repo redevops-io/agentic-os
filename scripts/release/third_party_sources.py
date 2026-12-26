@@ -70,14 +70,26 @@ LIMIT_ROW = re.compile(r"^- (L-[A-Z0-9-]+): (.*)$")
 #: why a component has no source. Each refuses; the reason is a stable code in the report so that an owner ruling about one class (the Microsoft
 #: runtime and WebView2 rows are binary-only vendor redistributables, owner ruling pending) can later be applied as data without re-reading text.
 #: The patterns are the generator's own wording: packaging/tools/collect_source_refs.py (ms-* keys) and installer-components.json (WebView2).
-VENDOR_BINARY_ONLY = re.compile(r"^Microsoft redistributable runtime: binary-only; no source is published by this project\b")     # a row's "why"
+VENDOR_BINARY_ONLY = re.compile(r"^(?:Microsoft redistributable runtime: binary-only; no source is published by this project\b"
+                                r"|Microsoft proprietary redistributable, distributed under Microsoft's redistribution terms\b)")    # a row's "why"
 #: ... and only for the components it is written for (packaging/sbom/analyze.py ms-dll / ms-apiset): the wording alone does not class a row
 VENDOR_NAMES = re.compile(r"(?:(?:vcruntime|msvcp|concrt|vccorlib)\d+(?:_\d+)?\.dll|ucrtbase\.dll|Windows Universal CRT API-set forwarders \(api-ms-win-\*\.dll\))",
                           re.I)
-VENDOR_STATEMENT = re.compile(r"^- (?P<name>Microsoft Edge WebView2 Runtime standalone installer) \(embedded in the \.exe and the \.msi\): Microsoft "
-                              r"software distributed as a binary; no source is published by this project\.$")                       # a whole bullet
+VENDOR_STATEMENT = re.compile(r"^- (?P<name>Microsoft Edge WebView2 Runtime standalone installer)(?: (?P<version>\d+(?:\.\d+)+))? \(embedded in the "
+                              r"\.exe and the \.msi\): Microsoft (?:software distributed as a binary; no source is published by this project\."
+                              r"|proprietary redistributable, distributed under Microsoft's redistribution terms\b.*)$")             # a whole bullet
+#: owner ruling 2026-12-26: a vendor-binary-only row is a PROPRIETARY REDISTRIBUTABLE (Microsoft's redistribution terms, no source obligation) and is
+#: accepted, as data through its reason code, only when it names an exact version and the installer's THIRD_PARTY_NOTICES.txt carries its notice
+#: (an index line "[NNN] <name> <version> - ..."); otherwise it still refuses
+ACCEPTED_AS = {"vendor-binary-only": "proprietary-redistributable"}
+EXACT_VERSION = re.compile(r"\d+(?:\.\d+)+")
+#: section 2 of an offer names, for every copyleft component, the exact source copy this project hosts on the version's GitHub Release
+#: (owner ruling 2026-12-26: host exact copies); its rows are matched to the components by name and version
+HOSTED_HEADING = re.compile(r"### Exact source copies hosted with this version \((\d+)\)")
+HOSTED_HEADER = ["component", "version", "licence", "hosted file", "sha256 / integrity"]
 REASONS = {
-    "vendor-binary-only": "a vendor's binary-only redistributable, for which the vendor publishes no source (owner ruling pending)",
+    "vendor-binary-only": "a vendor's binary-only redistributable, for which the vendor publishes no source (a proprietary redistributable: "
+                          "accepted only with its exact version and its notice)",
     "no-source": "shipped with no source named",
     "version-unknown": "shipped without a version, so no exact-version source can be named",
 }
@@ -161,13 +173,30 @@ def parse_offer(text: str) -> tuple[list[dict], list[str], list[dict]]:
             continue
         if section.startswith(SECTION2) and line.startswith("### "):
             close_group()
+            if (hm := HOSTED_HEADING.fullmatch(line)):
+                group, want, header = "hosted", int(hm.group(1)), None
+                continue
             m = re.fullmatch(r"### (.+) \((\d+)\)", line)
             group, want, header = (m.group(1), int(m.group(2)), None) if m else (line[4:], None, None)
             if not m:
                 probs.append(f"section 2 heading {line!r} does not give its number of components")
             continue
         cells = _cells(line)
-        if section.startswith(SECTION2) and cells:
+        if section.startswith(SECTION2) and cells and group == "hosted":
+            if header is None:
+                if cells != HOSTED_HEADER:
+                    probs.append(f"section 2 hosted copies: unexpected table header {cells}")
+                header = cells
+                continue
+            if all(set(c) <= set("-: ") for c in cells):
+                continue
+            if header != HOSTED_HEADER or len(cells) != len(HOSTED_HEADER):
+                probs.append(f"section 2 hosted copies: a row that cannot be read: {line[:120]}")
+                continue
+            counts[group] = counts.get(group, 0) + 1
+            comps.append({"section": "hosted", "group": group, "name": cells[0], "version": cells[1], "licence": cells[2], "file": cells[3],
+                          "digest": cells[4]})
+        elif section.startswith(SECTION2) and cells:
             if header is None:
                 if cells != TP_HEADER:
                     probs.append(f"section 2 group {group!r}: unexpected table header {cells}")
@@ -202,8 +231,8 @@ def parse_offer(text: str) -> tuple[list[dict], list[str], list[dict]]:
             elif line.startswith(INVENTORY_STATEMENTS):
                 continue
             elif (v := VENDOR_STATEMENT.match(line)):
-                comps.append({"section": 4, "group": "no source named", "name": v.group("name"), "version": "", "licence": "", "url": "",
-                              "digest": "", "why": line[2:], "reason": "vendor-binary-only"})
+                comps.append({"section": 4, "group": "no source named", "name": v.group("name"), "version": v.group("version") or "", "licence": "",
+                              "url": "", "digest": "", "why": line[2:], "reason": "vendor-binary-only"})
             elif (m := _no_source_row(line)):
                 reason = ("vendor-binary-only" if VENDOR_BINARY_ONLY.match(m["why"]) and VENDOR_NAMES.fullmatch(m["name"]) else
                           "version-unknown" if m["version"] == "(version unknown)" else "no-source")
@@ -430,7 +459,8 @@ def check_component(c: dict, http, cache: dict | None = None) -> dict:
     kind, facts, probs = classify(c)
     rec = {"name": c["name"], "version": c["version"], "licence": c["licence"], "group": c["group"], "section": c["section"], "url": c["url"],
            "kind": kind, "offered_digest": c.get("digest", ""), "registry_digest": None, "digest_match": None, "requests": [], "problems": list(probs)}
-    rec["upstream_only"] = bool(COPYLEFT.search(c["licence"] or "")) and not OWN_HOSTED.match(c["url"] or "")
+    rec["copyleft"] = bool(COPYLEFT.search(c["licence"] or ""))
+    rec["upstream_only"] = rec["copyleft"] and not OWN_HOSTED.match(c["url"] or "")
     if c["section"] == 4:
         rec["reason"] = c.get("reason", "no-source")
     if facts.get("tag"):
@@ -526,7 +556,15 @@ def check_component(c: dict, http, cache: dict | None = None) -> dict:
                 compare(dist.get("integrity"), "integrity")
             if dist.get("tarball") != c["url"]:
                 fail("mismatch", f"{label}: the npm registry names {dist.get('tarball')} as the tarball, not the offered address")
-        if _ask(rec, c["url"], http.head) is None:
+        if rec["copyleft"]:                                             # its hosted copy is found by the sha256 of these bytes
+            got = _ask(rec, c["url"], http.digests)
+            if got is None:
+                fail("unserved", f"{label}: the offered npm tarball is not served")
+            else:
+                rec["bytes_sha256"] = got[1]["sha256"]
+                if INTEGRITY.fullmatch(offered) and got[1].get(offered.split("-", 1)[0] + "-") != offered:
+                    fail("mismatch", f"{label}: the bytes of the offered npm tarball are not the offered integrity")
+        elif _ask(rec, c["url"], http.head) is None:
             fail("unserved", f"{label}: the offered npm tarball is not served")
     elif kind == "ubuntu":
         q = urllib.parse.urlencode({"ws.op": "getPublishedSources", "source_name": facts["source"], "exact_match": "true", "version": facts["version"],
@@ -558,6 +596,7 @@ def check_component(c: dict, http, cache: dict | None = None) -> dict:
             fail("unserved", f"{label}: the offered address is not served")
         else:
             have = got[1]["sha256"] if SHA256.fullmatch(offered) else got[1].get(offered.split("-", 1)[0] + "-")
+            rec["bytes_sha256"] = got[1]["sha256"]
             rec["registry_digest"], rec["size"], rec["digest_source"] = have, got[2], "downloaded and hashed"
             rec["digest_match"] = have == offered
             if not rec["digest_match"]:
@@ -571,6 +610,7 @@ def _checked(c: dict, http, cache: dict, deadline: float | None) -> dict:
     run's deadline becomes this component's refusal, recorded like any other."""
     base = {"name": c["name"], "version": c["version"], "licence": c["licence"], "group": c["group"], "section": c["section"], "url": c["url"],
             "kind": None, "offered_digest": c.get("digest", ""), "registry_digest": None, "digest_match": None, "requests": [],
+            "copyleft": bool(COPYLEFT.search(c["licence"] or "")),
             "upstream_only": bool(COPYLEFT.search(c["licence"] or "")) and not OWN_HOSTED.match(c["url"] or ""), "result": "error"}
     if deadline is not None and time.monotonic() > deadline:
         return {**base, "problems": [f"{c['name']} {c['version']}: not checked before the run's deadline"]}
@@ -582,14 +622,80 @@ def _checked(c: dict, http, cache: dict, deadline: float | None) -> dict:
 
 # ── a whole set of offers ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-def check_offers(offers: dict, http=None, workers: int = 8, deadline_s: float | None = DEADLINE) -> tuple[dict, list[str]]:
+def _copy_digests(r: dict) -> tuple[set, set]:
+    """(the digests the offer's hosted rows must give, the sha256 values the hosted files must have) for a copyleft component's exact source: a
+    PyPI sdist or crate by its verified sha256; an npm or other file by the bytes downloaded from its address (and the offered integrity); an
+    Ubuntu source package by every file the archive publishes for that version."""
+    offered = (r.get("offered_digest") or "").strip()
+    offered = offered.lower() if SHA256.fullmatch(offered.lower()) else offered
+    if r["kind"] == "ubuntu":
+        files = {f.get("sha256") for f in r.get("registry_files") or [] if f.get("sha256")}
+        return files, files
+    if r["kind"] in ("pypi", "crate"):
+        return {offered}, {offered}
+    if r["kind"] in ("npm", "generic"):
+        b = r.get("bytes_sha256")
+        return ({offered} if offered else set()) | ({b} if b and not INTEGRITY.fullmatch(offered) else set()), ({b} if b else set())
+    return set(), set()
+
+
+def hosted_problems(r: dict, rows_by_inst: dict, hosted_assets: set | None) -> list[str]:
+    """Owner ruling 2026-12-26: every copyleft component's exact source is also hosted by this project, on the GitHub Release of the version. Each
+    installer's offer must name the hosted copy (file and digest), the digests must be the exact source's, and (hosted_assets: the sha256 values of
+    the release's assets, or of the files staged for it) each file must be there. Records r["hosted"]."""
+    label = f"{r['name']} {r['version']}"
+    want_digests, want_sha = _copy_digests(r)
+    named, out, status = [], [], "ok"
+    for inst in r["installers"]:
+        rows = rows_by_inst.get(inst, {}).get((r["name"], r["version"]), [])
+        if not rows:
+            out.append(f"{label}: a copyleft component whose offer names no hosted copy of its exact source (owner ruling 2026-12-26: host exact copies)")
+            status = "not-named"
+            continue
+        got = {(x["digest"].lower() if SHA256.fullmatch(x["digest"].lower()) else x["digest"]) for x in rows}
+        named += [{"file": x["file"], "digest": x["digest"]} for x in rows]
+        if not want_digests or got != want_digests:
+            out.append(f"{label}: the hosted copy the offer names ({', '.join(sorted(x['file'] for x in rows))}) is not the exact source "
+                       "(its digests are not the verified upstream file's)")
+            status = "mismatch"
+    if hosted_assets is not None and status == "ok":
+        missing = sorted(want_sha - hosted_assets) if want_sha else ["(no sha256 known)"]
+        if missing:
+            out.append(f"{label}: its hosted copy is not on the release (no asset with sha256 {', '.join(m[:16] for m in missing)})")
+            status = "missing"
+    elif hosted_assets is None and status == "ok":
+        status = "named, not checked against a release"
+    seen = []
+    r["hosted"] = {"status": status, "files": [x for x in named if not (x in seen or seen.append(x))], "sha256": sorted(want_sha)}
+    return out
+
+
+def proprietary_ok(r: dict, notices: dict | None) -> str | None:
+    """Why a vendor-binary-only row is not accepted as a proprietary redistributable, or None when it is: an exact version, and its notice in the
+    THIRD_PARTY_NOTICES.txt of every installer that names it."""
+    if not EXACT_VERSION.fullmatch(r.get("version") or ""):
+        return "it names no exact version"
+    if notices is None:
+        return "the installers' THIRD_PARTY_NOTICES.txt were not given, so its notice cannot be checked"
+    line = re.compile(rf"^\[\d+\] {re.escape(r['name'])} {re.escape(r['version'])} - (?!.*TEXT NOT FOUND)", re.M)
+    for inst in r["installers"]:
+        if not any(line.search(t) for t in notices.get(inst) or []):
+            return f"{inst}'s THIRD_PARTY_NOTICES.txt carries no notice of it"
+    return None
+
+
+def check_offers(offers: dict, http=None, workers: int = 8, deadline_s: float | None = DEADLINE, hosted_assets: set | None = None,
+                 notices: dict | None = None) -> tuple[dict, list[str]]:
     """offers: {installer name: [SOURCE-OFFER.md texts] or None}. (report, problems). Each distinct component (kind, address, version, digest) is
-    asked once and its problems attributed to every installer whose offer names it."""
+    asked once and its problems attributed to every installer whose offer names it. hosted_assets: the sha256 values of the files on (or staged for)
+    the release, against which the hosted copies are checked (None: they are checked as named, not as present). notices: {installer name:
+    [THIRD_PARTY_NOTICES.txt texts]}, which a proprietary redistributable's notice must be in."""
     http = http or Http()
     probs: list[str] = []
     seen: dict[tuple, dict] = {}
     named: dict[tuple, set] = {}
     limits: dict[str, str] = {}
+    rows_by_inst: dict[str, dict] = {}
     for inst, texts in sorted(offers.items()):
         if texts is None:
             probs.append(f"{inst}: could not be opened, so its third-party sources cannot be checked (the gate fails closed)")
@@ -603,6 +709,9 @@ def check_offers(offers: dict, http=None, workers: int = 8, deadline_s: float | 
             for x in lim:
                 limits[x["id"]] = x["text"]
             for c in comps:
+                if c["section"] == "hosted":
+                    rows_by_inst.setdefault(inst, {}).setdefault((c["name"], c["version"]), []).append(c)
+                    continue
                 key = (c["section"], c["name"], c["version"], c["url"], c.get("digest", ""))
                 seen.setdefault(key, c)
                 named.setdefault(key, set()).add(inst)
@@ -618,19 +727,48 @@ def check_offers(offers: dict, http=None, workers: int = 8, deadline_s: float | 
     for k in keys:
         r = records[k]
         r["installers"] = sorted(named[k])
+        if r.get("reason") in ACCEPTED_AS and r["result"] == "no-source":
+            why = proprietary_ok(r, notices)
+            if why is None:
+                r.update(result=ACCEPTED_AS[r["reason"]], problems=[], notice="present")
+            else:
+                r["problems"] = [f"{x} (not accepted as a proprietary redistributable: {why})" for x in r["problems"]]
+        if r.get("copyleft") and r["kind"] not in ("none", None) and r["result"] == "ok":
+            hp = hosted_problems(r, rows_by_inst, hosted_assets)
+            if hp:
+                r["problems"] += hp
+                r["result"] = "mismatch" if r["hosted"]["status"] == "mismatch" else "hosted-copy-missing"
+        r["upstream_only"] = bool(r.get("copyleft")) and r["kind"] not in ("none", None) and (r.get("hosted") or {}).get("status") in (None, "not-named")
         comps_out.append(r)
         for p in r["problems"]:
             probs += [f"{inst}: {p}" for inst in r["installers"]]
+    for inst, rows in sorted(rows_by_inst.items()):
+        for (n, v) in sorted(rows):
+            if not any((n, v) == (r["name"], r["version"]) and inst in r["installers"] for r in comps_out):
+                probs.append(f"{inst}: the hosted copy of {n} {v} is of no component the offer lists")
     summary: dict = {}
     for r in comps_out:
         summary[r["result"]] = summary.get(r["result"], 0) + 1
     report = {"schema": SCHEMA, "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "anonymous": True,
               "installers": sorted(offers), "summary": summary, "upstream_only": sorted({f"{r['name']} {r['version']}" for r in comps_out if r["upstream_only"]}),
+              "hosted_copies": [{"component": f"{r['name']} {r['version']}", **r["hosted"]} for r in comps_out if r.get("hosted")],
+              "hosted_checked_against_release": hosted_assets is not None,
+              "proprietary_redistributable": sorted(f"{r['name']} {r['version']}".strip() for r in comps_out if r["result"] == "proprietary-redistributable"),
               "yanked": sorted(f"{r['name']} {r['version']}" for r in comps_out if r.get("yanked")),
               "no_source_by_reason": {why: sorted(f"{r['name']} {r['version']}".strip() for r in comps_out if r.get("reason") == why)
                                       for why in sorted({r["reason"] for r in comps_out if r.get("reason")})},
               "components": comps_out, "not_enumerated": [{"id": k, "text": v} for k, v in sorted(limits.items())], "problems": probs}
     return report, probs
+
+
+def hosted_from_directory(directory: Path) -> set:
+    """The sha256 of every regular file in a directory (the files staged for a release)."""
+    return {hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(directory.iterdir()) if p.is_file() and not p.is_symlink()}
+
+
+def hosted_from_release(release: dict) -> set:
+    """The sha256 of every asset of a GitHub Release (gh api .../releases/tags/T), from the API's digest of each."""
+    return {str(a.get("digest"))[7:] for a in (release or {}).get("assets") or [] if str(a.get("digest") or "").startswith("sha256:")}
 
 
 def _main(argv=None) -> int:
@@ -639,15 +777,29 @@ def _main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check")
     c.add_argument("--offer", action="append", required=True, type=Path)
+    c.add_argument("--notices", action="append", default=[], type=Path, help="THIRD_PARTY_NOTICES.txt of each --offer, in the same order")
+    c.add_argument("--hosted-dir", action="append", default=[], type=Path, help="files staged for the release: the hosted copies must be among them")
+    c.add_argument("--release-json", type=Path, help="the GitHub Release (gh api): the hosted copies must be among its assets")
     c.add_argument("--report", required=True, type=Path)
     c.add_argument("--workers", type=int, default=8)
     a = ap.parse_args(argv)
+    if a.notices and len(a.notices) != len(a.offer):
+        ap.error("--notices must be given once per --offer")
     offers = {str(p): [p.read_text(encoding="utf-8")] for p in a.offer}
-    report, probs = check_offers(offers, workers=a.workers)
+    notices = {str(o): [n.read_text(encoding="utf-8")] for o, n in zip(a.offer, a.notices)} if a.notices else None
+    hosted = None
+    if a.hosted_dir or a.release_json:
+        hosted = set()
+        for d in a.hosted_dir:
+            hosted |= hosted_from_directory(d)
+        if a.release_json:
+            hosted |= hosted_from_release(json.loads(a.release_json.read_text(encoding="utf-8")))
+    report, probs = check_offers(offers, workers=a.workers, hosted_assets=hosted, notices=notices)
     a.report.write_text(json.dumps(report, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     for p in probs:
         print(f"THIRD-PARTY SOURCE REFUSED: {p}", file=sys.stderr)
-    print(f"{len(report['components'])} components: {report['summary']}; upstream-only copyleft: {len(report['upstream_only'])}; report {a.report}")
+    print(f"{len(report['components'])} components: {report['summary']}; upstream-only copyleft: {len(report['upstream_only'])}; "
+          f"hosted copies: {len(report['hosted_copies'])}; proprietary redistributables: {len(report['proprietary_redistributable'])}; report {a.report}")
     return 1 if probs else 0
 
 

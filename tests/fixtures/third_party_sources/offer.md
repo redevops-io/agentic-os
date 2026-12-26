@@ -34,6 +34,17 @@
 |---|---|---|---|---|
 | ahash | 0.8.12 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/ahash/0.8.12/download | 5a15f179cd60c4584b8a8c596927aadc462e27f2ca70c04e0071964a73ba7a75 |
 
+### Exact source copies hosted with this version (4)
+
+Each file below is the exact source of that component and version, byte for byte (fixture).
+
+| component | version | licence | hosted file | sha256 / integrity |
+|---|---|---|---|---|
+| certifi | 2026.10.19 | MPL-2.0 | certifi-2026.10.19.tar.gz | 035c1e85572b141bf1c3a3eff0e33a8eb74917522f2559075ff8d2fea780a1ae |
+| libgcc_s.so.1 | 14.2.0-4ubuntu2~24.04.1 | GPL-3.0-or-later WITH GCC-exception-3.1 (published licence of the GCC runtime; not read from the file) | gcc-14_14.2.0-4ubuntu2_24.04.1.dsc | 50950080874a6ec6780dd60c243e21d9cda9d736bb32bca98d16095d27cc01b5 |
+| libgcc_s.so.1 | 14.2.0-4ubuntu2~24.04.1 | GPL-3.0-or-later WITH GCC-exception-3.1 (published licence of the GCC runtime; not read from the file) | gcc-14_14.2.0-4ubuntu2_24.04.1.debian.tar.xz | cfece214c2fb790ef5f3baffb9a53e40618e7ae12d053610b251e94d77d08ade |
+| libgcc_s.so.1 | 14.2.0-4ubuntu2~24.04.1 | GPL-3.0-or-later WITH GCC-exception-3.1 (published licence of the GCC runtime; not read from the file) | gcc-14_14.2.0.orig.tar.gz | 768c314c11eeab56ccebb91eb42ec4a41122fa94f0d83400126401942622197b |
+
 ## 3. Parts added by the installer tools
 
 (none listed here; see section 4)
