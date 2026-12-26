@@ -175,14 +175,16 @@ def test_a_finding_inside_an_archive_names_the_real_member_path_and_line(tmp_pat
     assert not any("member-" in w for _, w, _ in s.findings)
 
 
-def test_the_watch_names_real_paths_and_never_a_term_a_value_or_a_path_that_holds_a_term(rel, repo, tmp_path, capsys, monkeypatch):
+def test_the_watch_with_the_denylist_names_no_member_path_no_line_no_term_and_no_value(rel, repo, tmp_path, capsys, monkeypatch):
     code, rep, out = run_watch(tmp_path, capsys, monkeypatch)
     assert code == 1 and rep["acceptance_record"] is None and "ACCEPT" not in out           # no record: the watch is what it was
-    assert f"FINDING net.private-ip  {ARCHIVE}!ourrepo-111111111111/tests/fixture.py:1  (x1)" in out
-    assert f"FINDING secret.github-token  {ARCHIVE}!ourrepo-111111111111/tests/fixture.py:2  (x1)" in out
-    assert f"{ARCHIVE}!ourrepo-111111111111/docs/[member path withheld]" in out                  # the path names the term
+    hidden = f"{ARCHIVE}!{ps.MEMBER_NOT_NAMED}"
+    assert f"FINDING net.private-ip  {hidden}  (x1)" in out
+    assert f"FINDING secret.github-token  {hidden}  (x1)" in out
+    assert f"FINDING pii.email  {hidden}  (x1)" in out                                       # also the member whose path holds the term
+    assert "ourrepo-111111111111/" not in out and "fixture.py" not in out and "withheld" not in out
     assert re.search(rf"FINDING identity\.denylist  {re.escape(ARCHIVE)}!<denylist location [0-9a-f]{{32}}>  \(x\d+\)", out)
-    assert f"FINDING pii.email  {NOTICES}!usr/share/doc/libzq/copyright:1  (x1)" in out
+    assert f"FINDING pii.email  {NOTICES}!{ps.MEMBER_NOT_NAMED}  (x1)" in out
     low = out.lower()
     for private in (TERM, TOKEN.lower(), "jdoe@zq-corp-mail.dev", "maint@zq-upstream-project.org", "10.1.2.3"):
         assert private not in low, private
@@ -369,3 +371,32 @@ def test_the_denylist_report_is_local_only_and_writes_paths_to_a_private_file(re
 def test_a_tag_no_record_can_be_named_for_has_no_record(repo):
     assert A.load("../x") == (None, [], False) and A.load("") == (None, [], False)
     assert A.load(TAG) == (None, [], False)                              # nothing committed: inactive
+
+
+def test_with_the_denylist_no_location_depends_on_the_list(tmp_path):
+    """Whatever the list holds, every finding of every other rule is reported at the same place and count: anyone comparing the public log
+    with a run of their own learns nothing about the list (letters across words, a whole name, a name written joined)."""
+    note = b"see 10.7.7.7\n"
+    members = {"r/aqu/orbit.md": note, "r/docs/Quorb/notes.md": note, "r/docs/QuorbZqmoor.md": note, "r/docs/quorb-zqmoor-x/a.md": note,
+               "r/docs/quorb_notes.md": note, "r/src/app.py": b"# by Quorb Zqmoor\nHOST = '10.1.2.3'\n"}
+    p = tmp_path / "src.tar"
+    p.write_bytes(tar(members))
+
+    def others(listed):
+        s = ps.build_scanner([], ROOT / "LICENSE.md", False, env={"PRIVACY_DENYLIST": listed}, account="runner", home="/home/runner")
+        s.scan_file(p, p.name)
+        return {k: n for k, n in s.findings.items() if k[0] != "identity.denylist"}, s.findings
+
+    unrelated, _ = others("Xylo Vexwrd")
+    named, everything = others("Quorb Zqmoor")
+    assert any(r == "identity.denylist" for r, _, _ in everything)
+    assert named == unrelated == {("net.private-ip", f"src.tar!{ps.MEMBER_NOT_NAMED}", 0): 6}
+    assert not any("quorb" in w.lower() or "orbit" in w or "withheld" in w for _, w, _ in everything)
+
+
+def test_without_the_denylist_real_paths_are_named(tmp_path):
+    p = tmp_path / "src.tar"
+    p.write_bytes(tar({"r/docs/a.md": b"see 10.7.7.7\n"}))
+    s = ps.build_scanner([], ROOT / "LICENSE.md", False, env={}, account="runner", home="/home/runner")
+    s.scan_file(p, p.name)
+    assert ("net.private-ip", "src.tar!r/docs/a.md", 1) in s.findings

@@ -38,6 +38,12 @@ key derived from the private list. In a public repository or log, a path and lin
 owner's local report (step 1) shows the paths. That report never runs in CI, because Actions artifacts of a public repository can be
 downloaded by any signed-in user.
 
+With the denylist loaded (as in every CI run), no finding of any rule names a member path or line: a finding inside an archive is
+printed as `<asset>!<member not named: the denylist is loaded>` with its rule and count. Withholding only the paths that hold a listed
+term would show anyone who compares the public log with a scan of their own which path holds one, and printing such a path would
+print the term. To see where the other findings are, scan the asset locally without `--denylist`: real member paths and lines are
+printed then. An acceptance record compares counts per rule and denylist fingerprints, so it does not depend on printed paths.
+
 ## The owner's steps
 
 Work in a clean checkout of `main`, on your own machine. `<tag>` is one release, for example `r0prime-v0.1.12`. `<list>` is your

@@ -35,10 +35,13 @@ joined or separated by . _ + - or spaces. --require-denylist refuses to run with
 
 NOTHING PRIVATE REACHES A LOG, AND THIS DOES NOT RELY ON SECRET MASKING (which misses lines of a multi-line value and substrings)
   * No matched value and no term is ever printed or written to the report.
-  * A finding inside an archive names the member's real path and line (asset.tar!dir/file.py:12), so it can be looked up in the public file.
-    Where a member path contains any fragment of an identity, however it is spelled or separated, the path is withheld from that component
-    on ([member path withheld]); an asset name that does is replaced by file-N. Withholding can be noticed by comparing with a run without
-    the list: it says that a path holds a fragment of some term, never which term.
+  * WITH THE PRIVATE DENYLIST LOADED, NO MEMBER PATH AND NO LINE IS PRINTED, for any rule: a finding inside an archive is reported as
+    asset.tar!<member not named: the denylist is loaded>, with its rule and count. Withholding only the paths that hold a listed term would
+    show anyone who compares the public log with a run of their own which path holds one; printing them would print the term. The owner sees
+    exact paths locally: `publish.py denylist-report` for the term findings, and a local scan without --denylist for every other rule.
+  * Without the denylist a finding inside an archive names the member's real path and line (asset.tar!dir/file.py:12). Where a member path
+    contains a fragment of the running account name or its home directory, the path is withheld from that component on
+    ([member path withheld]). An asset name that holds a fragment of any identity, the denylist included, is replaced by file-N.
   * A finding of a rule that matches a run-time term (identity.denylist, identity.running-account, identity.home-directory) never names
     its member or line: those point at the term in a public file. Its location is a keyed fingerprint instead (asset.tar!<denylist location
     0123...>): an HMAC of the member path and line under a key derived (PBKDF2) from the terms of that rule, so only someone holding the same
@@ -615,6 +618,8 @@ _TERM_KIND = {"identity.denylist": "denylist", "identity.running-account": "acco
 _LOCATION_KEY_SALT = b"redevops.privacy-scan/1 term-location key"
 _LOCATION_KEY_ROUNDS = 200_000
 WITHHELD = "[member path withheld]"
+#: with the private denylist loaded, what a printed location says in place of the member path and line (module text, "NOTHING PRIVATE REACHES A LOG")
+MEMBER_NOT_NAMED = "<member not named: the denylist is loaded>"
 
 
 @functools.lru_cache(maxsize=64)
@@ -723,8 +728,19 @@ class Scanner:
             self.term_locations[raw] = self.term_locations.get(raw, 0) + count
             key = self._term_key(rule, published, fp)
         else:
-            key = (rule, self.safe(where), line)
+            key = (rule, self.public_location(where), 0 if self.private else line)
         self.findings[key] = self.findings.get(key, 0) + count
+
+    def public_location(self, where: str) -> str:
+        """A location as it may be printed. With the private denylist loaded no member path and no line is printed at all, for every rule:
+        withholding only the paths that hold a listed term would show anyone who compares the public log with a run of their own which path
+        holds one, and printing them would print the term. The published file is still named (or file-N, by safe())."""
+        if not self.private:
+            return self.safe(where)
+        published, inner = split_location(where)
+        if not inner or "!" not in where:
+            return self.safe(where)                    # a pass over the published file itself: no member to name
+        return f"{self.safe(published)}!{MEMBER_NOT_NAMED}"
 
     def _term_key(self, rule: str, published: str, fp: str) -> tuple[str, str, int]:
         return (rule, f"{self.safe(published)}!<{_TERM_KIND[rule]} location {fp}>", 0)
@@ -929,7 +945,7 @@ class Scanner:
         if profile == "evidence":
             self.unscannable(where, why.lower())
             return
-        self.not_opened.append(f"{self.safe(where)}: {why}")                            # `why` holds an exception TYPE at most
+        self.not_opened.append(f"{self.public_location(where)}: {why}")                            # `why` holds an exception TYPE at most
         if self.require_open:
             self.unscannable(where, "installer-not-opened")
 
