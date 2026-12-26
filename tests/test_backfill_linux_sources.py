@@ -543,7 +543,7 @@ def _snap_root(root: Path, arch="amd64", version="0.1.12", commit="0123456789ab"
     (root / "meta/snap.yaml").write_text(f"name: railsapps\ntitle: X\nversion: {version}\nsummary: s\narchitectures:\n- {arch}\nbase: core24\n")
     lic = root / "usr/lib/App X/Licenses"
     lic.mkdir(parents=True, exist_ok=True)
-    about = {"build": {"source": {"commit": commit, "dirty_files": 0}, "ui_bundle": {"pin": {"source_commit": commit}}},
+    about = {"build": {"platform": B.PLATFORM[arch], "source": {"commit": commit, "dirty_files": 0}, "ui_bundle": {"pin": {"source_commit": commit}}},
              "notices": {"components": [{"name": n, "version": v, "declared": d} for n, v, d in comps]}}
     (lic / "about.json").write_text(json.dumps(about))
     return root
@@ -564,7 +564,7 @@ def test_every_source_obligation_component_of_the_bundle_must_be_covered_by_the_
     plan = _extras_plan(tmp_path)
     plan["application_sources"][0]["covers"] = [["app", "1.0"]]
     plan["component_sources"][0]["covers"] = [["c", "1"]]
-    a = {"about": "usr/lib/App X/Licenses/about.json"}
+    a = {"about": "usr/lib/App X/Licenses/about.json", "arch": "amd64"}
     comps = [("app", "1.0", "AGPL-3.0-or-later"), ("c", "1", "MPL-2.0"), ("m", "2", "MIT")]
     assert B.coverage_problems(plan, a, _snap_root(tmp_path / "ok", comps=comps)) == []
     probs = B.coverage_problems(plan, a, _snap_root(tmp_path / "gap", comps=comps + [("lgpl", "3", "LGPL-2.1-or-later")]))
@@ -573,6 +573,7 @@ def test_every_source_obligation_component_of_the_bundle_must_be_covered_by_the_
     assert any("c 2" in p for p in probs) and any("does not list" in p for p in probs), "another version is never accepted"
     probs = B.coverage_problems(plan, a, _snap_root(tmp_path / "commit", commit="f" * 40, comps=comps))
     assert any("build.source.commit" in p for p in probs)
+    assert any("build.platform" in p for p in B.coverage_problems(plan, a, _snap_root(tmp_path / "arm", arch="arm64", comps=comps)))
 
 
 def test_inventory_reads_one_unsquashed_snap_for_its_checks_embedded_libraries_notices_and_assertion(tmp_path, monkeypatch):
@@ -644,3 +645,60 @@ def test_a_first_party_path_of_the_plan_takes_only_that_unresolved_file():
         B.first_party_paths(inv, {"usr/bin/rails-mcp": "again"})
     with pytest.raises(B.Refused, match="stale"):
         B.first_party_paths(inv, {"usr/bin/other": "x"})
+
+
+# -- the second 0.1.11 backfill: the .debs as bundles, AppImages unpacked for their sidecar, the archive's notices ---------------------------
+
+V2 = ROOT / "packaging/release/backfill/r0prime-v0.1.12-linux-sources-v2.json"
+
+
+def test_the_second_0111_plan_adds_only_new_names_to_the_same_release_and_covers_every_published_linux_file():
+    first, plan = B.load_plan(PLAN), B.load_plan(V2)
+    assert plan["release_tag"] == first["release_tag"] == "r0prime-v0.1.12" and plan["version"] == "0.1.11"
+    old_names = {a["inventory_asset"] for a in first["artifacts"]} | {first["index_asset"], "SHA256SUMS"}
+    new_names = {a[k] for a in plan["artifacts"] for k in ("inventory_asset", "notices_asset", "assertion_asset") if a.get(k)}
+    new_names |= {plan[k] for k in ("index_asset", "app_sources_index", "map_asset", "sums_asset")}
+    assert not new_names & old_names, "a regenerated file under an old name would refuse the run (other bytes)"
+    by_sha = {a["sha256"]: a for a in plan["artifacts"]}
+    assert {a["sha256"] for a in first["artifacts"]} | {d["sha256"] for d in first["debs"].values()} == set(by_sha)
+    for a in plan["artifacts"]:
+        assert [e["path"] for e in a["embedded"]] == ["usr/bin/redevops-sidecar"] and a["about"] and a["notices_asset"]
+    commits = {s["commit"] for s in plan["application_sources"] if s["name"] == "agentic-os"}
+    assert commits == {"8cf9e4eb29f9427571108498d215b219bd32fb15", "9656b3775cc81e06308dddf2afaf0ee403e52d51"}
+
+
+def test_a_deb_bundle_is_its_own_payload_with_its_control_checked(tmp_path):
+    lib = _elf(b"\x51" * 20)
+    d = _deb(tmp_path / "App_0.1.11_amd64.deb", "agentic-apps", "0.1.11", {"usr/bin/app": lib, "usr/lib/App X/Licenses/about.json": b"{}",
+                                                                            "usr/bin/alias": ("link", "app")})
+    root = tmp_path / "root"
+    B.unpack(d, "deb", root)
+    assert (root / "usr/bin/app").read_bytes() == lib
+    inv = B.deb_inventory(d, "amd64", root, {"version": "0.1.11"})
+    assert inv["artifact"]["kind"] == "deb" and inv["unresolved"] == [] and inv["sources"] == []
+    assert {f["path"]: f["origin"] for f in inv["files"]} == {"usr/bin/app": "first-party", "usr/lib/App X/Licenses/about.json": "first-party", "usr/bin/alias": "link"}
+    with pytest.raises(B.Refused, match="the plan 0.1.12"):
+        B.deb_inventory(d, "amd64", root, {"version": "0.1.12"})
+    with pytest.raises(B.Refused, match="for arm64"):
+        B.deb_inventory(d, "arm64", root, {"version": "0.1.11"})
+
+
+def test_the_archives_copyright_file_is_added_for_a_package_whose_notice_the_bundle_lacks(tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    _deb(cache / "libstdc++6_14.2.0-4ubuntu2~24.04.1_amd64.deb", "libstdc++6", "14.2.0-4ubuntu2~24.04.1", {"usr/share/doc/libstdc++6/copyright": b"GCC RLE"})
+    _deb(cache / "libfoo-dev_1_amd64.deb", "libfoo-dev", "1", {"usr/share/doc/libfoo-dev": ("link", "libfoo1")})
+    inv = {"packages": [{"package": "libstdc++6", "version": "14.2.0-4ubuntu2~24.04.1", "architecture": "amd64", "notice": None, "embedded_in": "usr/bin/s"},
+                        {"package": "libfoo-dev", "version": "1", "architecture": "amd64", "notice": None},
+                        {"package": "libbar1", "version": "2", "architecture": "amd64", "notice": None},
+                        {"package": "libok1", "version": "1", "architecture": "amd64", "notice": {"path": "usr/share/doc/libok1/copyright"}}]}
+    files, recs = B.archive_notices(inv, cache)
+    assert files == [("archive-copyright/libstdc++6_14.2.0-4ubuntu2~24.04.1_amd64/copyright", b"GCC RLE")]
+    assert [r["result"].split(" ")[0] for r in recs] == ["added", "the", "the"] and "libfoo1" in recs[1]["result"] and "cache" in recs[2]["result"]
+    root = tmp_path / "root"
+    (root / "usr/share/doc/libok1").mkdir(parents=True)
+    (root / "usr/share/doc/libok1/copyright").write_bytes(b"OK")
+    names = B.notices_tar(root, tmp_path / "n.tar", files)
+    assert names == ["usr/share/doc/libok1/copyright", "archive-copyright/libstdc++6_14.2.0-4ubuntu2~24.04.1_amd64/copyright"]
+    with pytest.raises(B.Refused, match="archive-copyright"):
+        B.notices_tar(root, tmp_path / "m.tar", [("usr/share/doc/libok1/copyright", b"X")])

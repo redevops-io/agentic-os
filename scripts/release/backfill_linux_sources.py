@@ -22,8 +22,11 @@ Optional plan parts (added for the withdrawn 0.1.12 edge snaps, owner approval 2
                            `snap ack` or snapd verifies it against Canonical's account key); put on the release as the Store's record
   artifacts[].about        the application's component record inside the snap (about.json): its source and UI commits must be application
                            sources of the plan and each component under a source-obligation licence family must be covered (`covers`) by an
-                           application or component source; otherwise the run refuses. A snap read for any of these parts must also name the
-                           plan's snap, version and architecture in meta/snap.yaml
+                           application or component source, and its build.platform must be the plan's architecture; otherwise the run
+                           refuses. A snap read for any of these parts must also name the plan's snap, version and architecture in
+                           meta/snap.yaml. Embedded archives, notices and about.json are read from a snap, an AppImage or a .deb
+  artifacts[].kind "deb"   the application's own .deb as a published bundle: its payload is first-party (the control file must give the plan's
+                           version and architecture); with `embedded`, the build machine's libraries inside its sidecar join its inventory
   artifacts[].first_party_paths   {path: evidence}: application install paths the first-party .deb does not have; only an unresolved file at
                            exactly that path is taken, as first-party (a path that is not one refuses)
   artifacts[].embedded     archives inside the bundle whose members came from the build machine (a PyInstaller executable: the shared
@@ -32,7 +35,9 @@ Optional plan parts (added for the withdrawn 0.1.12 edge snaps, owner approval 2
                            packages (embedded_in) and so its exact source joins the index. not_from_ubuntu names a library that is a
                            component of the application's own notices instead (with the reason); any other unmatched library is unresolved.
   artifacts[].notices_asset     a tar of the licence notices inside the bundle (the application's Licenses folder; each package's copyright,
-                           NOTICE, COPYING and LICENSE files; doc-directory links)
+                           NOTICE, COPYING and LICENSE files; doc-directory links), plus, for each inventoried package whose notice the bundle
+                           lacks, the copyright file of the archive's .deb of that exact version (archive-copyright/; the inventory's
+                           archive_notices records each such package and the result)
   application_sources      `git archive` (tar) of exact commits, each checked against its pinned sha256 (made again the same way to verify)
   component_sources        exact-version upstream source files of application components, each checked against the registry's sha256
   app_sources_index, map_asset, sums_asset   the index of those, the map of every Store revision and architecture to its files, and SHA256SUMS
@@ -75,6 +80,10 @@ COMPONENT_HOSTS = ("static.crates.io", "files.pythonhosted.org")
 #: the first bytes of what must never be staged: ELF, squashfs (a snap), ar (a .deb), and installer suffixes
 BINARY_MAGIC = (b"\x7fELF", b"hsqs", b"sqsh", b"!<arch>\n", b"MZ")
 BINARY_SUFFIXES = (".snap", ".deb", ".appimage", ".dmg", ".exe", ".msi", ".rpm", ".pkg", ".msix", ".so")
+#: what a plan may name: the bundles linux_bundle_inventory.py inventories, and the application's own .deb (its payload is first-party; what it
+#: carries from the build machine is inside the sidecar, read by `embedded`)
+KINDS = (*L.KINDS, "deb")
+PLATFORM = {"amd64": "linux-x86-64", "arm64": "linux-arm64"}
 #: the licence families whose binary distribution carries a source obligation (as packaging/sbom/generate_source_offer.py COPYLEFT)
 COPYLEFT = re.compile(r"\b(?:AGPL|LGPL|GPL|MPL|EPL|CPL|CDDL|MS-RL|EUPL|OSL)|Commons[- ]Clause|General Public License|Mozilla Public", re.I)
 #: licence and notice files a bundle carries: the application's Licenses folders, and each package's copyright, NOTICE, COPYING and LICENSE files
@@ -108,7 +117,7 @@ def load_plan(path: Path) -> dict:
         if not re.fullmatch(r"[0-9a-f]{40}", str(s.get("commit"))) or not str(s.get("url", "")).startswith("https://github.com/"):
             raise Refused(f"{s.get('asset')}: a full commit and a https://github.com/ repository are required")
     for a in plan["artifacts"]:
-        if a["kind"] not in L.KINDS or a["arch"] not in L.ARCHES or not re.fullmatch(r"[0-9a-f]{64}", str(a.get("sha256"))):
+        if a["kind"] not in KINDS or a["arch"] not in L.ARCHES or not re.fullmatch(r"[0-9a-f]{64}", str(a.get("sha256"))):
             raise Refused(f"{a.get('name')}: kind, arch and sha256 are required")
     return plan
 
@@ -236,17 +245,79 @@ def embedded_inventory(root: Path, spec: dict, arch: str, built_before: datetime
             "packages": packages, "unresolved": unresolved}
 
 
-def notices_tar(root: Path, dest: Path) -> list[str]:
+def _deb_control_and_doc(path: Path, package: str) -> tuple[dict, dict]:
+    """(control fields, {path: bytes or ("link", target)} of usr/share/doc/<package>/copyright and of the doc directory itself if a link)."""
+    control, doc = {}, {}
+    for name, blob in L._ar_members(path.read_bytes()):
+        if name.startswith("control.tar"):
+            with L._untar(name, blob) as t:
+                for m in t.getmembers():
+                    if m.name.removeprefix("./") == "control":
+                        control = L.parse_control(t.extractfile(m).read().decode("utf-8", "replace"))
+        elif name.startswith("data.tar"):
+            want = (f"usr/share/doc/{package}/copyright", f"usr/share/doc/{package}")
+            with L._untar(name, blob) as t:
+                for m in t.getmembers():
+                    rel = m.name.removeprefix("./").lstrip("/")
+                    if rel in want:
+                        doc[rel] = ("link", m.linkname) if m.issym() else (t.extractfile(m).read() if m.isfile() else None)
+    return control, doc
+
+
+def archive_notices(inv: dict, cache: Path) -> tuple[list[tuple[str, bytes]], list[dict]]:
+    """For every package of the inventory whose licence notice the bundle does not carry: its copyright file from the archive's own .deb of that
+    exact version (downloaded, sha256-checked against its publishing record, while the bundle was inventoried). Returns the files to add to the
+    notices tar and one record per such package (added, or why not)."""
+    debs = {}
+    for d in sorted(cache.glob("*.deb")) if cache.is_dir() else []:
+        pkg, ver, arch = (d.name.removesuffix(".deb").split("_") + ["", "", ""])[:3]
+        debs.setdefault(pkg, []).append(d)
+    files, records = [], []
+    for pk in inv.get("packages") or []:
+        if pk.get("notice"):
+            continue
+        rec = {"package": pk["package"], "version": pk["version"], "architecture": pk.get("architecture"), "embedded_in": pk.get("embedded_in")}
+        found = None
+        for d in debs.get(pk["package"], []):
+            control, doc = _deb_control_and_doc(d, pk["package"])
+            if control.get("Version") == pk["version"] and control.get("Architecture") in (pk.get("architecture"), "all"):
+                found = (d, doc)
+                break
+        if found is None:
+            rec["result"] = "the .deb of this exact version is not in the inventory's download cache"
+        else:
+            d, doc = found
+            body = doc.get(f"usr/share/doc/{pk['package']}/copyright")
+            where = f"archive-copyright/{pk['package']}_{pk['version'].replace(':', '%3a')}_{pk.get('architecture')}/copyright"
+            if isinstance(body, bytes):
+                files.append((where, body))
+                rec.update(result="added", path=where, sha256=L.sha256_bytes(body), deb=d.name)
+            else:
+                link = doc.get(f"usr/share/doc/{pk['package']}") or body
+                rec["result"] = f"the .deb has no copyright file of its own (doc link: {link[1] if isinstance(link, tuple) else None}); see its source package's debian/copyright"
+        records.append(rec)
+    return files, records
+
+
+def notices_tar(root: Path, dest: Path, extra: list[tuple[str, bytes]] = ()) -> list[str]:
     """A reproducible tar (sorted, owner 0, mtime 0) of the licence notices inside the bundle: every file under a Licenses folder of usr/lib, each
     package's copyright, NOTICE, COPYING and LICENSE files under usr/share/doc and usr/share/icons, and every doc-directory link (a link stays
-    a link, so a package whose notices live in another package's directory still says where)."""
+    a link, so a package whose notices live in another package's directory still says where). `extra`: (path, bytes) added after them, such as
+    the archive's copyright files of packages whose notice the bundle lacks (archive-copyright/...)."""
     picked = [e for e in L.walk(root) if NOTICE_FILE.fullmatch(e["path"]) or (e["type"] == "symlink" and NOTICE_DIR_LINK.fullmatch(e["path"]))]
     if not picked:
         raise Refused("no licence notices in the bundle")
+    names = {e["path"] for e in picked}
+    for path, _ in extra:
+        if path in names or not path.startswith("archive-copyright/"):
+            raise Refused(f"{path}: an added notice must be under archive-copyright/ and new")
     with tarfile.open(dest, "w", format=tarfile.PAX_FORMAT) as t:
-        for e in sorted(picked, key=lambda e: e["path"]):
-            ti = tarfile.TarInfo(e["path"])
+        def info(path):
+            ti = tarfile.TarInfo(path)
             ti.mtime, ti.uid, ti.gid, ti.uname, ti.gname = 0, 0, 0, "", ""
+            return ti
+        for e in sorted(picked, key=lambda e: e["path"]):
+            ti = info(e["path"])
             if e["type"] == "symlink":
                 ti.type, ti.linkname, ti.mode = tarfile.SYMTYPE, e["target"], 0o777
                 t.addfile(ti)
@@ -254,7 +325,11 @@ def notices_tar(root: Path, dest: Path) -> list[str]:
                 data = (root / e["path"]).read_bytes()
                 ti.size, ti.mode = len(data), 0o644
                 t.addfile(ti, io.BytesIO(data))
-    return [e["path"] for e in picked]
+        for path, data in sorted(extra):
+            ti = info(path)
+            ti.size, ti.mode = len(data), 0o644
+            t.addfile(ti, io.BytesIO(data))
+    return [e["path"] for e in picked] + [p for p, _ in extra]
 
 
 def _snap_yaml(text: str) -> dict:
@@ -300,6 +375,8 @@ def coverage_problems(plan: dict, a: dict, root: Path) -> list[str]:
                          ("build.ui_bundle.pin.source_commit", ((build.get("ui_bundle") or {}).get("pin") or {}).get("source_commit"))):
         if commit not in commits:
             out.append(f"{a['about']}: {what} {commit} is not an application source of the plan")
+    if a.get("arch") and build.get("platform") != PLATFORM.get(a["arch"]):
+        out.append(f"{a['about']}: build.platform {build.get('platform')!r} is not the plan's {a['arch']}")
     if (build.get("source") or {}).get("dirty_files") != 0:
         out.append(f"{a['about']}: the build was made from a tree with uncommitted files")
     covered = {(c[0], c[1]) for s in srcs for c in s.get("covers") or []}
@@ -326,6 +403,44 @@ def first_party_paths(inv: dict, paths: dict) -> None:
     inv["first_party_paths"] = dict(sorted(paths.items()))
 
 
+def unpack(path: Path, kind: str, root: Path) -> None:
+    """The bundle's file tree: a snap's squashfs, an AppImage's squashfs (behind its runtime), or a .deb's data archive."""
+    if kind == "snap":
+        L.unsquash(path, 0, root)
+    elif kind == "appimage":
+        L.unsquash(path, L.runtime_facts(path)["offset"], root)
+    elif kind == "deb":
+        members = [(n, b) for n, b in L._ar_members(path.read_bytes()) if n.startswith("data.tar")]
+        if len(members) != 1:
+            raise Refused(f"{path.name}: expected one data archive, found {len(members)}")
+        root.mkdir(parents=True)
+        with L._untar(*members[0]) as t:
+            t.extractall(root, filter="data")
+    else:
+        raise Refused(f"{path.name}: cannot unpack a {kind}")
+
+
+def deb_inventory(path: Path, arch: str, root: Path, plan: dict) -> dict:
+    """The application's own .deb: every file of its payload is first-party (the .deb is what the application's build produces; its Ubuntu
+    dependencies are installed by the system, not shipped). What it carries from the build machine is inside the sidecar (`embedded`)."""
+    d = L.read_deb(path)
+    if d["version"] != plan["version"] or d["architecture"] != arch:
+        raise Refused(f"{path.name}: the .deb says version {d['version']} for {d['architecture']}, the plan {plan['version']} for {arch}")
+    files = []
+    for e in L.walk(root):
+        rec = {"path": e["path"], "type": e["type"]}
+        if e["type"] == "symlink":
+            rec.update(target=e["target"], origin="link")
+        else:
+            rec.update(sha256=e["sha256"], size=e["size"], origin="first-party", match="the application's own .deb")
+            if e.get("build_id"):
+                rec["build_id"] = e["build_id"]
+        files.append(rec)
+    return {"schema": L.SCHEMA, "artifact": {"name": path.name, "sha256": L.sha256_file(path), "size": path.stat().st_size, "kind": "deb", "arch": arch},
+            "resolver": "deb-payload", "package": {"name": d["package"], "version": d["version"], "architecture": d["architecture"]},
+            "files": files, "packages": [], "tools": [], "unresolved": [], "sources": []}
+
+
 def inventory(plan: dict, arch: str, directory: Path, out: Path, names, cache: Path, scan=A.scan, embedded=embedded_inventory) -> list[Path]:
     out.mkdir(parents=True, exist_ok=True)
     deb = directory / plan["debs"][arch]["asset"]
@@ -336,15 +451,16 @@ def inventory(plan: dict, arch: str, directory: Path, out: Path, names, cache: P
         when = datetime.fromisoformat(a["built_before"])
         with tempfile.TemporaryDirectory(prefix="bundle-") as td:
             root = None
-            if a.get("embedded") or a.get("notices_asset") or a.get("about"):
-                if a["kind"] != "snap":
-                    raise Refused(f"{a['name']}: embedded archives, notices and the component record are read from a snap only")
+            if a.get("embedded") or a.get("notices_asset") or a.get("about") or a["kind"] == "deb":
                 root = Path(td) / "root"
-                L.unsquash(directory / a["name"], 0, root)
-                probs = identity_problems(plan, a, root) + (coverage_problems(plan, a, root) if a.get("about") else [])
+                unpack(directory / a["name"], a["kind"], root)
+                probs = (identity_problems(plan, a, root) if a["kind"] == "snap" else []) + (coverage_problems(plan, a, root) if a.get("about") else [])
                 if probs:
                     raise Refused(f"{a['name']}: " + "; ".join(probs[:10]))
-            inv = scan(directory / a["name"], a["kind"], arch, deb, when, cache, bool(a.get("first_party_by_path")), root, names)
+            if a["kind"] == "deb":
+                inv = deb_inventory(directory / a["name"], arch, root, plan)
+            else:
+                inv = scan(directory / a["name"], a["kind"], arch, deb, when, cache, bool(a.get("first_party_by_path")), root, names)
             if inv["artifact"]["sha256"] != a["sha256"]:
                 raise Refused(f"{a['name']}: the inventory is of another file")
             if a.get("first_party_paths"):
@@ -358,7 +474,11 @@ def inventory(plan: dict, arch: str, directory: Path, out: Path, names, cache: P
                     inv["embedded"].append({k: v for k, v in emb.items() if k != "packages"})
                 inv["sources"] = L.sources_of(inv)
             if a.get("notices_asset"):
-                notices_tar(root, out / a["notices_asset"])
+                extra, records = archive_notices(inv, cache)
+                inv["archive_notices"] = records
+                notices_tar(root, out / a["notices_asset"], extra)
+                print(f"  notices: {sum(r['result'] == 'added' for r in records)} copyright files added from the archive's .debs for packages the bundle"
+                      f" carries no notice of; {sum(r['result'] != 'added' for r in records)} without one")
         if a.get("assertion_asset"):
             shutil.copyfile(directory / a["assertion_asset"], out / a["assertion_asset"])
         p = out / a["inventory_asset"]
