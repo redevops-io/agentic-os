@@ -6,8 +6,12 @@
 #   schedule  daily, from the default branch: every release's notes and non-installer assets, and every asset of releases changed in 48 h
 #   dispatch  one release in full
 # It reads the private denylist secret. The secret reaches only this step's environment, as one "b64:" line; the scanner never prints a
-# term, a matched value or (with a denylist) a member name. Whoever can push a branch or tag here could change a workflow and read any
-# repository secret: only an environment with protected-branch rules closes that.
+# term or a matched value, withholds a member path that holds a term, and names a term finding only by a keyed fingerprint (never its
+# member or line). Whoever can push a branch or tag here could change a workflow and read any repository secret: only an environment with
+# protected-branch rules closes that.
+# An asset named in an owner-signed acceptance record (packaging/release/privacy-acceptance/<tag>.json, docs/release/PRIVACY_ACCEPTANCE.md)
+# passes only while its sha256 and findings are exactly the recorded ones. The owner's denylist locations report never runs here: a path
+# and line in a public file point at the term, and this repository's logs and artifacts are public.
 name: publication-privacy-watch
 on:
   release:
