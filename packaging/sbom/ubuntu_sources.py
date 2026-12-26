@@ -333,6 +333,54 @@ def verified_sha256s(index: dict, tools: dict | None = None, get_json=_json, arc
     return ok, probs
 
 
+#: the index of a release's application and component sources (scripts/release/backfill_linux_sources.py extra_sources)
+APP_SCHEMA = "redevops.application-sources/1"
+#: the registry a component source file of that index comes from, by the host it was downloaded from (backfill_linux_sources.COMPONENT_HOSTS)
+REGISTRY_OF_HOST = {"static.crates.io": "crates.io", "files.pythonhosted.org": "pypi"}
+
+
+def application_registry_index(index: dict) -> dict:
+    """The registry files of an application-sources index as a document of this SCHEMA, origin "registry" packages, so that verified_sha256s checks
+    them exactly as it checks hosted copies (registry_problems: crates.io's index cksum, PyPI's sha256 for that exact version). Its git-archive
+    entries are not listed: they are archives of our own commits, never upstream bytes. A file from any other host gets no registry and fails closed.
+    The registry's file name is the last part of the download address; a PyPI project is the part of that sdist name before -VERSION (PEP 625),
+    and PyPI must still list that file name with that sha256 for that version, so a wrong guess can only fail."""
+    packages = []
+    for f in index.get("files") or []:
+        if f.get("kind") != "registry-file":
+            continue
+        url, version = str(f.get("url") or ""), str(f.get("version") or "")
+        registry = REGISTRY_OF_HOST.get(urllib.parse.urlparse(url).hostname or "") if url.startswith("https://") else None
+        name = url.rsplit("/", 1)[-1]
+        source = str(f.get("name") or "")
+        if registry == "pypi":
+            source = next((name[: -len(f"-{version}{ext}")] for ext in (".tar.gz", ".zip") if version and name.endswith(f"-{version}{ext}")), source)
+        packages.append({"source": source, "version": version, "origin": "registry", "registry": registry,
+                         "files": [{"name": name, "asset": f.get("asset"), "sha256": f.get("sha256"), "size": f.get("size")}]})
+    return {"schema": SCHEMA, "packages": packages}
+
+
+def verified_assets(index: dict, tools: dict | None = None, get_json=_json, archive=git_archive, directory: Path | None = None) -> tuple[dict, list[str]]:
+    """({asset name: sha256}, problems): the files of a source index (this SCHEMA, or an application-sources index's registry files) whose bytes
+    verified_sha256s proves are upstream's own, by the asset name the index gives them. An asset name the index gives two different sha256 values is
+    not among them."""
+    if index.get("schema") == APP_SCHEMA:
+        index = application_registry_index(index)
+    good, probs = verified_sha256s(index, tools, get_json, archive, directory)
+    out, clash = {}, set()
+    for p in index.get("packages") or []:
+        for f in p.get("files") or []:
+            name, digest = f.get("asset"), f.get("sha256")
+            if not name:
+                continue
+            if out.get(name, digest) != digest:
+                clash.add(name)
+            out[name] = digest
+    for name in sorted(clash):
+        probs.append(f"{name}: the index gives this asset name two different sha256 values")
+    return {n: d for n, d in out.items() if n not in clash and d in good}, probs
+
+
 def verify(index: dict, directory: Path, inventories=(), online: bool = False, get_json=_json, tools: dict | None = None, archive=git_archive) -> list[str]:
     out = []
     if index.get("schema") != SCHEMA:
