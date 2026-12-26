@@ -140,7 +140,8 @@ jobs:
           ls parts/app/stage_packages/*.deb >/dev/null || { echo "no staged .deb files in parts/app/stage_packages"; exit 1; }
           snap_file=(*.snap)
           python3 -I packaging/sbom/linux_bundle_inventory.py scan --artifact "${snap_file[0]}" --kind snap --arch "${{ matrix.arch }}" \
-            --first-party-deb "$app_deb" --resolver debs --debs parts/app/stage_packages --out "snap-inventory-${{ matrix.arch }}.json"
+            --first-party-deb "$app_deb" --resolver debs --debs parts/app/stage_packages --notice-debs parts/app/notice_debs \
+            --out "snap-inventory-${{ matrix.arch }}.json"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:

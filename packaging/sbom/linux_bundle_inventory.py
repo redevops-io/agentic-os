@@ -325,6 +325,7 @@ class Index:
 
     def __init__(self, name: str):
         self.name, self.by_path, self.by_base, self.packages, self.notices = name, {}, {}, {}, {}
+        self.notice_from = {}                     # package -> the package of the same source whose copyright file is its notice (a doc link)
         self.last_ambiguous = []
 
     def notice_sha256(self, package: str):
@@ -412,12 +413,25 @@ def host_index(dpkg_root: Path = Path("/"), arch: str = None) -> Index:
     return idx
 
 
-def debs_index(paths) -> Index:
+def debs_index(paths, notice_paths=()) -> Index:
+    """The staged .deb files, by path, bytes and build ID. `notice_paths`: .deb files of packages that are NOT staged, read only for the
+    copyright file a staged package's documentation directory links to (Debian policy 12.5: usr/share/doc/<package> may be a link to the
+    directory of another binary package of the same source, as libncurses6's is to libtinfo6's); none of their other files is attributed."""
     idx = Index("staged-debs")
-    links, contents, owners = {}, {}, {}
+    links, contents, owners, doc_owner, source_of_pkg = {}, {}, {}, {}, {}
+    notice_only = {}                          # (package, source, source version) -> {path of its documentation: sha256}
+    for p in sorted(notice_paths):
+        d = read_deb(Path(p))
+        doc = f"usr/share/doc/{d['package']}/"
+        notice_only.setdefault((d["package"], d["source"], d["source_version"]),
+                               {rel: f["sha256"] for rel, f in d["files"].items() if rel.startswith(doc) and f["type"] == "file"})
     for p in sorted(paths):
         d = read_deb(Path(p))
         pkg = {k: d[k] for k in ("package", "version", "architecture", "source", "source_version")}
+        source_of_pkg[pkg["package"]] = (pkg["source"], pkg["source_version"])
+        for rel, f in d["files"].items():
+            if f["type"] == "file" and rel.startswith("usr/share/doc/"):
+                doc_owner[rel] = pkg["package"]
         for rel, f in d["files"].items():
             if f["type"] == "file":
                 contents[rel] = f["sha256"]
@@ -447,7 +461,18 @@ def debs_index(paths) -> Index:
         path = f"usr/share/doc/{name}/copyright"
         for _ in range(8):                                             # usr/share/doc/<pkg> may be a link to another package's directory
             if path in contents:
+                other = doc_owner.get(path, name)
+                if other != name:                                      # only to a package of the same source and source version (policy 12.5)
+                    if source_of_pkg.get(other) is None or source_of_pkg.get(other) != source_of_pkg.get(name):
+                        return None
+                    idx.notice_from[name] = other
                 return contents[path]
+            parts = path.split("/")                                    # a package that is not staged: its notice-only .deb of the same source
+            if len(parts) > 4 and parts[:3] == ["usr", "share", "doc"] and parts[3] != name and name in source_of_pkg:
+                got = notice_only.get((parts[3], *source_of_pkg[name]), {}).get(path)
+                if got:
+                    idx.notice_from[name] = parts[3]
+                    return got
             head, _, tail = path.rpartition("/")
             parent = head
             while parent and parent not in links:
@@ -576,15 +601,28 @@ def classify(entries: list[dict], kind: str, arch: str, fp: tuple, idx: Index, t
                 return None
         return None
 
+    # Its own path first, then the copy under 'package_notice_dir' (the snap: packaging/sbom/package_notices.py writes one for every staged package,
+    # because the gnome extension's gpu-2404 cleanup deletes from the snap whatever the mesa-2404 content snap lists, documentation included,
+    # and every link left dangling). Either way the bytes must be the package's own copyright file, or that of the package of the same source
+    # its documentation directory links to.
+    copies = spec.get("package_notice_dir")
     for (name, a), pkg in packages.items():
-        note = lookup(f"usr/share/doc/{name}/copyright")
         pkg["notice"] = None
-        if note and note.get("type") == "file":
-            want = idx.notice_sha256(name)
-            if want == note["sha256"]:
-                pkg["notice"] = {"path": f"usr/share/doc/{name}/copyright", "sha256": note["sha256"]}
-            else:
-                pkg["notice_problem"] = "the copyright file in the artifact is not the package's own" if want else "the package has no copyright file to compare with"
+        want = idx.notice_sha256(name)
+        found = []
+        for path in [f"usr/share/doc/{name}/copyright"] + ([f"{copies}/{name}/copyright"] if copies else []):
+            note = lookup(path)
+            if note and note.get("type") == "file":
+                found.append(path)
+                if not (want and want == note["sha256"]):              # a file at either place that is not the notice is refused, not skipped
+                    pkg["notice"] = None
+                    break
+                if pkg["notice"] is None:
+                    pkg["notice"] = {"path": path, "sha256": note["sha256"]}
+                    if idx.notice_from.get(name):
+                        pkg["notice"]["of_package"] = idx.notice_from[name]
+        if pkg["notice"] is None and found:
+            pkg["notice_problem"] = "the copyright file in the artifact is not the package's own" if want else "the package has no copyright file to compare with"
         pkg["files"].sort()
     tools_used = sorted({r["tool"] for r in files_out if r.get("origin") == "tool"})
     tool_recs = []
@@ -733,6 +771,8 @@ def main(argv=None) -> int:
     s.add_argument("--resolver", required=True, choices=("host", "debs"))
     s.add_argument("--dpkg-root", type=Path, default=Path("/"))
     s.add_argument("--debs", type=Path, help="directory of the staged .deb files (snapcraft: parts/<part>/stage_packages)")
+    s.add_argument("--notice-debs", type=Path, help="directory of .deb files read only for the copyright file a staged package's documentation "
+                                                     "directory links to (packaging/sbom/package_notices.py downloads them)")
     s.add_argument("--root", type=Path, help="the artifact already unpacked (otherwise unsquashfs unpacks it)")
     s.add_argument("--tools", type=Path, default=TOOLS_FILE)
     s.add_argument("--out", required=True, type=Path)
@@ -752,7 +792,7 @@ def main(argv=None) -> int:
                 debs = sorted(a.debs.glob("*.deb"))
                 if not debs:
                     raise Refused(f"no .deb files in {a.debs}")
-                idx = debs_index(debs)
+                idx = debs_index(debs, sorted(a.notice_debs.glob("*.deb")) if a.notice_debs and a.notice_debs.is_dir() else ())
             inv = scan(a.artifact, a.kind, a.arch, a.first_party_deb, idx, a.root, tools)
             a.out.parent.mkdir(parents=True, exist_ok=True)
             a.out.write_text(json.dumps(inv, indent=1, sort_keys=True) + "\n", encoding="utf-8")

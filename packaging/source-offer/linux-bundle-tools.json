@@ -66,6 +66,7 @@
       "ignore": [],
       "notice_dir": "usr/share/doc/railsapps",
       "staged_record": "usr/share/doc/railsapps/staged-packages.tsv",
+      "package_notice_dir": "usr/share/doc/railsapps/package-notices",
       "remove": {
         "why": "libwebkit2gtk-4.1-0 stages libgdk-pixbuf-2.0-0, whose TIFF loader is the only user of libtiff, and libtiff the only user of libjbig (GPL-2.0-or-later), libLerc and libdeflate. The staged loaders are never loaded: the gnome extension's launcher points GDK_PIXBUF_MODULE_FILE at a cache it builds from the gnome content snap's own loader directory. A package left with no file is removed whole and left out of the staged-packages record",
         "loaders": ["libpixbufloader-tiff.so"],

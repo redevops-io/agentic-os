@@ -159,6 +159,15 @@ parts:
         --debs "$CRAFT_PART_SRC/../stage_packages" --removed-packages "$CRAFT_PART_BUILD/removed-packages.txt"
       sh "$CRAFT_PART_SRC/snap/local/record-staged-packages.sh" "$CRAFT_PART_SRC/../stage_packages" "$CRAFT_PART_INSTALL" \
         "$CRAFT_PART_BUILD/removed-packages.txt"
+      # Every staged package's licence notice, copied to usr/share/doc/railsapps/package-notices/<package>/copyright: the gnome extension's
+      # gpu-2404 cleanup (prime) deletes whatever the mesa-2404 content snap lists, documentation included (libsensors-config's copyright,
+      # usr/share/doc/libatomic1), and every link left dangling (libncurses6's documentation link to libtinfo6, which is not staged). A package
+      # whose documentation directory links to another package's gets that package's copyright, from a .deb of the same source and source
+      # version (downloaded into parts/app/notice_debs when not staged; the inventory reads it from there). Exit 3 lists packages without a
+      # copy and does not stop the build: the inventory refuses any of them that still ships files; any other failure stops it.
+      python3 -I "$CRAFT_PART_SRC/packaging/sbom/package_notices.py" snap --root "$CRAFT_PART_INSTALL" \
+        --debs "$CRAFT_PART_SRC/../stage_packages" --notice-debs "$CRAFT_PART_SRC/../notice_debs" \
+        --removed-packages "$CRAFT_PART_BUILD/removed-packages.txt" || [ $? -eq 3 ]
       install -Dm644 "$CRAFT_PART_SRC/deploy/apps/compose.yml" "$CRAFT_PART_INSTALL/apps/compose.yml"
       install -Dm644 "$CRAFT_PART_SRC/deploy/apps/dashboards.yaml" "$CRAFT_PART_INSTALL/apps/dashboards.yaml"
       install -Dm644 "$CRAFT_PART_SRC/deploy/apps/model.defaults.env" "$CRAFT_PART_INSTALL/apps/model.defaults.env"
