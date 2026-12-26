@@ -34,6 +34,7 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
@@ -48,7 +49,15 @@ TEMPLATE_ONLY = re.compile(r"<!-- TEMPLATE-ONLY:BEGIN.*?TEMPLATE-ONLY:END -->\n?
 APPROVED = re.compile(r"<!-- APPROVED:([A-Z0-9_.]+) -->")
 NAMED_REPO = re.compile(r"https://github\.com/redevops-io/([A-Za-z0-9_.-]+) \(tag (v[0-9A-Za-z.+-]+)\)")
 # SPDX ids / words of the licence families whose binary distribution carries a source or source-location obligation
-COPYLEFT = re.compile(r"\b(?:AGPL|LGPL|GPL|MPL|EPL|CPL|CDDL|MS-RL|EUPL|OSL)|Commons[- ]Clause|General Public License|Mozilla Public", re.I)
+# (scripts/release/third_party_sources.py has the same expression: tests/test_third_party_sources.py keeps them equal)
+COPYLEFT = re.compile(r"\b(?:AGPL|LGPL|GPL|MPL|EPL|CPL|CDDL|MS-RL|EUPL|OSL)|Commons[- ]Clause|General Public License|Mozilla Public|Eclipse Public|Common Public", re.I)
+HOSTED_HEADING = "Exact source copies hosted with this version"
+HOSTED_NOTE = ("Owner ruling 2026-12-26: the exact source of every component in this file under a copyleft or source-obligation licence (MPL, LGPL, GPL, "
+               "EPL, CPL, MS-RL and the like) is also hosted by this project, not only upstream. Each file below is attached, under the name given, to "
+               f"the GitHub Release of this version ({AGENTIC_OS}/releases), and is byte-identical to the upstream file the rows above name: the same "
+               "sha256 (an npm tarball: the same integrity; an Ubuntu source package: every file the Ubuntu archive publishes for that version, with "
+               "the sha256 Launchpad records).")
+GITHUB_TAG_ARCHIVE = re.compile(r"https://github\.com/[^/]+/(?P<repo>[^/]+)/archive/refs/tags/(?P<tag>[^/?#]+?)\.(?P<ext>tar\.gz|zip)$")
 
 
 class Refused(Exception):
@@ -91,6 +100,45 @@ def approved_text(slot: str, gate: dict, root: Path) -> str:
 
 
 GCC_PACKAGES = {"libstdc++.so.6": "libstdc++6", "libgcc_s.so.1": "libgcc-s1"}   # soname -> Ubuntu binary package
+
+
+def asset_name(name: str) -> str:
+    """The release-asset name of a hosted file (packaging/sbom/ubuntu_sources.py asset_name: GitHub renames other characters)."""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", name)
+
+
+def ubuntu_files(source: str, version: str) -> list[dict]:
+    """[{name, sha256, ...}] of an exact Ubuntu source version, from Launchpad's publishing record (anonymous; network)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import ubuntu_sources  # noqa: E402  (imported here: only Linux offers with host packages need it)
+    return ubuntu_sources.launchpad_files(source, version)
+
+
+def hosted_rows(name: str, version: str, licence: str, s: dict, ubuntu=None) -> tuple[list[list[str]], str | None]:
+    """The rows naming the hosted copy of one copyleft component's exact source (file name on the release, digest), or why none can be named.
+    The file is the upstream file itself (scripts/release/third_party_copies.py downloads and checks it): a crate as crates.io names it, a PyPI
+    sdist, an npm tarball or another pinned file by the last part of its address, an Ubuntu source package as every file the archive publishes."""
+    url = s.get("url") or ""
+    digest = s.get("sha256") or s.get("integrity") or ""
+    if s.get("type") == "ubuntu-source-package":
+        m = re.fullmatch(r"https://launchpad\.net/ubuntu/\+source/([^/]+)/([^/]+)", url)
+        if not m:
+            return [], f"no Ubuntu source package address ({url})"
+        try:
+            files = (ubuntu or ubuntu_files)(m.group(1), m.group(2))
+        except Exception as e:                                          # noqa: BLE001  (network or archive: the offer is not finished)
+            return [], f"the Ubuntu archive's files of {m.group(1)} {m.group(2)} could not be read ({type(e).__name__}: {e})"
+        return [[name, version, licence, asset_name(f["name"]), f["sha256"]] for f in files], None
+    if not digest:
+        return [], "no digest of its exact source file is recorded, so no hosted copy can be named"
+    if s.get("type") == "crate" or re.match(r"https://(?:crates\.io/api/v1/crates|static\.crates\.io/crates)/", url):
+        m = re.search(r"/crates/([A-Za-z0-9_-]+)/(?:\1-)?([^/]+?)(?:/download|\.crate)$", url)
+        return ([[name, version, licence, asset_name(f"{m.group(1)}-{m.group(2)}.crate"), digest]], None) if m else ([], f"not a crate address ({url})")
+    if not re.fullmatch(r"https://\S+", url):
+        return [], f"no https address of its exact source file ({url or 'none'})"
+    g = GITHUB_TAG_ARCHIVE.match(url)
+    leaf = f"{g['repo']}-{g['tag']}.{g['ext']}" if g else urllib.parse.unquote(url.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1])
+    return [[name, version, licence, asset_name(leaf), digest]], None
 
 
 def host_package_sources(sbom_path: Path, comps: list[dict]) -> dict[str, dict]:
@@ -165,7 +213,7 @@ def approved_text_facts(offer: str, comps: list[dict], pins: dict) -> list[str]:
     return out
 
 
-def render(a, bom: dict, root: Path, here: Path) -> tuple[str, list[str], int]:
+def render(a, bom: dict, root: Path, here: Path, ubuntu=None) -> tuple[str, list[str], int]:
     pins = {p["name"]: p for p in json.loads(Path(a.git_pins).read_text(encoding="utf-8"))["dependencies"]}
     srcs = json.loads(Path(a.sources).read_text(encoding="utf-8"))["components"]
     inst = json.loads(Path(a.installer_components).read_text(encoding="utf-8"))
@@ -250,6 +298,7 @@ def render(a, bom: dict, root: Path, here: Path) -> tuple[str, list[str], int]:
     groups: dict[str, list[list[str]]] = {"Python (PyPI) distributions": [], "JavaScript (UI bundle)": [], "Native libraries and runtimes": [], "Rust crates (launcher)": [],
                                           "Rust crates statically linked into Python wheels (upstream-declared)": []}
     nosrc: list[str] = []
+    hosted: list[list[str]] = []
     host = host_package_sources(Path(a.sbom), comps) if a.host_packages == "auto" else {}
     for c in sorted(comps, key=lambda c: (c["name"].lower(), c.get("version", ""))):
         p = props(c)
@@ -312,6 +361,11 @@ def render(a, bom: dict, root: Path, here: Path) -> tuple[str, list[str], int]:
         else:
             g = "Native libraries and runtimes"
         groups[g].append(row)
+        if COPYLEFT.search(row[2]):         # the licence cell, the text the checker decides on (scripts/release/third_party_sources.py)
+            rows, why = hosted_rows(row[0], row[1], row[2], s, ubuntu)
+            hosted += rows
+            if why:
+                problems.append(f"{c['name']} {row[1]}: a copyleft component whose hosted exact-source copy cannot be named: {why}")
     tp: list[str] = []
     for g, rows in groups.items():
         if not rows:
@@ -335,6 +389,25 @@ def render(a, bom: dict, root: Path, here: Path) -> tuple[str, list[str], int]:
             # scripts/release/third_party_sources.py checks this exact address and digest before the installer is published
             if not re.fullmatch(r"https://\S+", x["source"]) or not re.fullmatch(r"[0-9a-f]{64}", x.get("sha256", "")):
                 problems.append(f"installer-components.json: {x['name']} needs one https source address and the sha256 of the file served there")
+        for x in plat["components"]:
+            if COPYLEFT.search(x["declared"]):
+                rows, why = hosted_rows(x["name"], x["version"], x["declared"], {"url": x["source"], "sha256": x.get("sha256", "")}, ubuntu)
+                hosted += rows
+                if why:
+                    problems.append(f"installer-components.json: {x['name']} {x['version']}: a copyleft part whose hosted exact-source copy cannot be named: {why}")
+    if hosted:
+        seen: set = set()
+        hosted = [r for r in hosted if not (tuple(r) in seen or seen.add(tuple(r)))]
+        names: dict = {}
+        for r in hosted:
+            names.setdefault(r[3], set()).add(r[4])
+        for n, ds in sorted(names.items()):
+            if len(ds) > 1:
+                problems.append(f"two different hosted files would have the release-asset name {n}")
+        tp += [f"### {HOSTED_HEADING} ({len(hosted)})", "", HOSTED_NOTE, "",
+               md_row(["component", "version", "licence", "hosted file", "sha256 / integrity"]), "|---|---|---|---|---|"]
+        tp += [md_row(r) for r in hosted]
+        tp.append("")
     for x in plat.get("not_listed", []):
         nosrc.append(f"- {x}")
     # the SBOM's own statements of what it cannot list (the declared-licence and hashing notes are not about coverage)

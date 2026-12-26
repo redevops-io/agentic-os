@@ -135,7 +135,7 @@ jobs:
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" > "$RUNNER_TEMP/run-$run.json" </dev/null
             echo "$group: $artifact from $workflow run $run"
             python3 -I scripts/release/release_manifest.py check-run --group "$group" --workflow "$workflow" --run-id "$run" --run-json "$RUNNER_TEMP/run-$run.json" \
-              --pin "${PIN%% *}" --signing-run-id "$RUN_ID" --repo . </dev/null
+              --pin "${PIN%% *}" --signing-run-id "$RUN_ID" --artifact "$artifact" --repo . </dev/null
           done < "$RUNNER_TEMP/sources.tsv"
 
       - name: Gate 4 (tools) - what opens the installers (the stage step reads each installer's release state, the source gate and Gate 4 open every one)

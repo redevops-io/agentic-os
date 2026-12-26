@@ -1009,3 +1009,22 @@ def test_stage_takes_signing_evidence_only_of_the_installers_own_platform():
     assert RM._platform_problems(["App_x64_en-US.msi"], [mac])                       # a macOS evidence file never stands for a Windows group
     assert RM._platform_problems(["App_aarch64.dmg"], [win])
     assert RM._platform_problems(["App_amd64.deb"], []) == []                         # an unsigned group needs none
+
+
+# ── owner ruling 2026-12-26: the windows group's hosted exact-source copies come from native-packaging, and only they ─────────────────
+
+def test_the_windows_group_takes_only_its_hosted_copies_from_native_packaging(tmp_path):
+    doc = manifest(windows=True, root=tmp_path / "evidence")
+    w = World(tmp_path / "evidence")
+    g = doc["groups"]["windows"]
+    g["build"].append({"workflow": "native-packaging.yml", "run_id": "51302906003", "artifacts": ["third-party-sources"]})
+    g["artifacts"] += [{"file": "windows-third-party-sources-index.json", "role": "source-index", "sha256": "7" * 64, "size": 10, "build_artifact": "third-party-sources"},
+                       {"file": "nsis-3.11-src.tar.bz2", "role": "source", "sha256": "8" * 64, "size": 10, "build_artifact": "third-party-sources"}]
+    base = [p for p in problems(w, doc, groups=["windows"], draft=True)]
+    assert not any("third-party-sources" in p or "native-packaging" in p for p in base), base
+    bad = copy.deepcopy(doc)
+    bad["groups"]["windows"]["build"][-1]["artifacts"].append("redevops-windows-2022")
+    assert any("built by native-packaging.yml" in p for p in problems(w, bad, groups=["windows"], draft=True))
+    bad = copy.deepcopy(doc)
+    first_installer(bad, "windows")["build_artifact"] = "third-party-sources"
+    assert any("only role source or source-index may come from it" in p for p in problems(w, bad, groups=["windows"], draft=True))

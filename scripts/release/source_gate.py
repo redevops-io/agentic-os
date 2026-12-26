@@ -17,8 +17,10 @@ Before a Snap Store upload, to ANY channel (snap-sources-published; there is no 
     first-party address each snap's SOURCE-OFFER.md gives (`git clone <url> && git checkout <commit>`) works as written without credentials (an
     anonymous clone holds that commit), the snap's own build commit among them;
   * every third-party component the offers name has its source at the exact version where the offer says (scripts/release/third_party_sources.py:
-    PyPI, crates.io, npm, runtime tarballs, Ubuntu sources; a component named without a source refuses). release_manifest.py source_problems can run
-    it for the other installer groups (third_party=True, --third-party-check); release-publish does not require it yet.
+    PyPI, crates.io, npm, runtime tarballs, Ubuntu sources; a component named without a source refuses), and (owner ruling 2026-12-26) every
+    copyleft component's exact source is also hosted: the offer names the copy (file and digest) and the release carries a file with that sha256.
+    release_manifest.py source_problems runs it for the other installer groups with --third-party-check (opt-in this release; required from the
+    next, release_manifest.THIRD_PARTY_CHECK_REQUIRED).
 A missing or unreachable source refuses the publication: nothing is distributed first and backfilled later.
 
 Files of role source are upstream's own bytes (verified_sha256s: Launchpad's published sha256 for that exact source version, or the pinned runtime
@@ -295,6 +297,37 @@ def bundle_problems(name: str, g: dict, files: Path, tools: dict | None = None) 
     return out
 
 
+def copies_problems(name: str, g: dict, files: Path) -> list[str]:
+    """A group without an Ubuntu source index (not an AppImage or snap group) that carries hosted exact-source copies (owner ruling 2026-12-26,
+    scripts/release/third_party_copies.py): at most one source index, every file of it a role source artifact of the group with the index's asset
+    name, sha256 and size (and its bytes those), and no other role source file. A group with neither carries no copies (the third-party check,
+    when on, refuses the installers whose offers name copies that are not there)."""
+    if name in BUNDLE_GROUPS:
+        return []
+    arts = [a for a in g.get("artifacts") or [] if isinstance(a, dict)]
+    idx = [a for a in arts if a.get("role") == "source-index"]
+    sources = {asset_of(a): a for a in arts if a.get("role") == "source"}
+    if not idx and not sources:
+        return []
+    if len(idx) != 1:
+        return [f"{name}: {len(idx)} source indexes for its {len(sources)} source files; exactly one is needed"]
+    try:
+        index = json.loads((files / asset_of(idx[0])).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [f"{name}/{asset_of(idx[0])}: the source index cannot be read"]
+    out = [f"{name}: {p}" for p in SRC.verify(index, files)]
+    listed = {f["asset"]: f for p in index.get("packages") or [] for f in p.get("files") or []}
+    for asset, f in sorted(listed.items()):
+        a = sources.get(asset)
+        if a is None:
+            out.append(f"{name}: {asset} (source of {f.get('name')}) is not a source file of the group in the manifest")
+        elif (a.get("sha256"), a.get("size")) != (f["sha256"], f["size"]):
+            out.append(f"{name}: {asset}: the manifest's sha256 or size is not the index's")
+    for asset in sorted(set(sources) - set(listed)):
+        out.append(f"{name}: {asset} has role source but is not in the source index")
+    return out
+
+
 def verbatim_assets(doc: dict, groups: list, staged: Path, online: bool = True, get_json=None, archive=None, aside: Path | None = None) -> tuple[list, list]:
     """(names, problems): the staged files of role source of these groups whose bytes are verified as upstream's own; any problem means none is
     skipped by the privacy scan (the caller refuses). aside: where `release_manifest.py existing --set-aside` moved the source files the release already
@@ -312,7 +345,7 @@ def verbatim_assets(doc: dict, groups: list, staged: Path, online: bool = True, 
             continue
         index = json.loads((staged / asset_of(idx[0])).read_text(encoding="utf-8"))
         if online:
-            good, bad = SRC.verified_sha256s(index, **kw)
+            good, bad = SRC.verified_sha256s(index, directory=staged, **kw)
             probs += [f"{n}: {p}" for p in bad]
             ok |= good
         for a in srcs:
@@ -342,7 +375,7 @@ def verbatim_in_directory(directory: Path, online: bool = True, get_json=None, a
         except ValueError:
             probs.append(f"{p.name}: not JSON")
             continue
-        good, bad = SRC.verified_sha256s(index, **kw) if online else (set(), ["not checked online"])
+        good, bad = SRC.verified_sha256s(index, directory=directory, **kw) if online else (set(), ["not checked online"])
         ok |= good
         probs += [f"{p.name}: {b}" for b in bad]
     names = [p.name for p in sorted(directory.iterdir()) if p.is_file() and not p.name.endswith(".json") and INV.sha256_file(p) in ok]
@@ -405,14 +438,20 @@ def _anonymous_clone_has(url: str, shas: list[str]) -> dict[str, str | None]:
         return {s: None if s in reached else f"a plain clone of {url} does not contain commit {s} (no branch or tag reaches it)" for s in shas}
 
 
-def offer_texts(installer: Path) -> list[str] | None:
-    """The text of every SOURCE-OFFER.md in the installer's Licenses folders, or None when it cannot be opened."""
+def licences_texts(installer: Path) -> tuple[list[str] | None, list[str] | None]:
+    """(every SOURCE-OFFER.md, every THIRD_PARTY_NOTICES.txt) of the installer's Licenses folders, or (None, None) when it cannot be opened."""
     with tempfile.TemporaryDirectory(prefix="source-gate-offer-") as td:
         root = unpack(installer, Path(td))
         if root is None:
-            return None
-        return [(Path(dp) / "SOURCE-OFFER.md").read_text(encoding="utf-8", errors="replace")
-                for dp, _dn, fn in sorted(os.walk(root)) if LICENSES_MARKER in fn and "SOURCE-OFFER.md" in fn]
+            return None, None
+        dirs = [Path(dp) for dp, _dn, fn in sorted(os.walk(root)) if LICENSES_MARKER in fn]
+        return ([(d / "SOURCE-OFFER.md").read_text(encoding="utf-8", errors="replace") for d in dirs if (d / "SOURCE-OFFER.md").is_file()],
+                [(d / LICENSES_MARKER).read_text(encoding="utf-8", errors="replace") for d in dirs])
+
+
+def offer_texts(installer: Path) -> list[str] | None:
+    """The text of every SOURCE-OFFER.md in the installer's Licenses folders, or None when it cannot be opened."""
+    return licences_texts(installer)[0]
 
 
 def public_source_problems(release: dict, repository: str, tag: str, commit: str, offers: dict, get_json=None, clone_has=None) -> list[str]:
@@ -480,12 +519,15 @@ def public_source_problems(release: dict, repository: str, tag: str, commit: str
     return out
 
 
-def third_party_problems(offers: dict, report: Path | None = None, http=None) -> list[str]:
+def third_party_problems(offers: dict, report: Path | None = None, http=None, hosted_assets: set | None = None, notices: dict | None = None) -> list[str]:
     """Every third-party component the installers' SOURCE-OFFER.md name has its source at the exact version, where the offer says (anonymous,
-    bounded; scripts/release/third_party_sources.py). offers: {installer name: [texts] or None}. The JSON report is written whatever the outcome."""
+    bounded; scripts/release/third_party_sources.py); every copyleft component's hosted exact-source copy (owner ruling 2026-12-26) is named and is
+    among hosted_assets (sha256 values of the release's files, or of the files staged for it); every Microsoft redistributable names its exact
+    version and has its notice in notices ({installer name: [THIRD_PARTY_NOTICES.txt texts]}). offers: {installer name: [texts] or None}. The JSON
+    report is written whatever the outcome."""
     rep: dict = {"schema": TP.SCHEMA, "problems": ["the third-party check did not finish"]}
     try:
-        rep, probs = TP.check_offers(offers, http=http)
+        rep, probs = TP.check_offers(offers, http=http, hosted_assets=hosted_assets, notices=notices)
         return probs
     except Exception as e:                                               # noqa: BLE001  (refused, and the report says why)
         rep["problems"] = [f"the third-party source check could not complete ({type(e).__name__}: {e})"]
@@ -504,14 +546,16 @@ def snap_sources_published(release: dict, snaps: list, assets_dir: Path, commit:
     tools = tools or INV.load_tools()
     if not isinstance(release, dict) or not release.get("assets"):
         return ["the GitHub Release has no assets: the snap's sources are published there first (release-publish, group snap)"]
-    offers = {s.name: offer_texts(s) for s in snaps}
-    pub = public_source_problems(release, repository, tag, commit or "", offers, get_json, clone_has)
-    pub += third_party_problems(offers, third_party_report, http)
+    texts = {s.name: licences_texts(s) for s in snaps}
+    offers = {n: t[0] for n, t in texts.items()}
     digests = {}
     for a in release["assets"]:
         d = str(a.get("digest") or "")
         if d.startswith("sha256:"):
             digests[d[7:]] = a
+    pub = public_source_problems(release, repository, tag, commit or "", offers, get_json, clone_has)
+    # required for the snap: each copyleft component's hosted exact-source copy is an asset of this release with the digest the offer names
+    pub += third_party_problems(offers, third_party_report, http, hosted_assets=set(digests), notices={n: t[1] or [] for n, t in texts.items()})
     out, invs = [], []
     for p in sorted(assets_dir.glob("snap-inventory-*.json")):
         sha = INV.sha256_file(p)

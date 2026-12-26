@@ -77,24 +77,57 @@ is distributed first and backfilled later.
      served refuses; nothing is substituted. The requests are anonymous, retried with backoff, time-limited (20 minutes for
      the whole check), 8 at once by default and never more than 16; the JSON report (each component, address, HTTP status, the
      registry's digest next to the offered one) is kept as the run's `third-party-sources-report` artifact, refusal or not.
-     A copyleft component (MPL, LGPL, GPL, EPL, AGPL) whose source address is upstream's, not a copy this project hosts, is
-     marked `upstream_only` in the report and does not refuse (owner decision pending).
+  6. owner ruling 2026-12-26 (host exact copies): every copyleft or source-obligation component the offer lists (MPL, LGPL, GPL,
+     EPL, CPL, MS-RL and the like: the checker and the generator share one expression) also has its exact source hosted on the
+     GitHub Release. The offer names that copy in section 2, "Exact source copies hosted with this version": the file and its
+     sha256. For an npm tarball it gives the integrity. For an Ubuntu source package it names every file the archive publishes
+     for that version. The gate refuses if the offer names no copy, if the digests are not those of the verified upstream file,
+     or if the release has no asset with that sha256. The report lists each copy under `hosted_copies`, and `upstream_only`
+     must be empty.
   Only when every check passes does it write the sha256 list of the snaps it passed; the upload step uploads exactly the files in
   that list, after checking they are the bytes the privacy gate scanned and that no other `.snap` is in the directory.
 * What it does not check: the parts the SBOM itself says it cannot enumerate (the `L-...` limits in section 4 of the offer,
   for example the libraries CPython's extension modules or the DuckDB extension link statically) have no row and so no source
   to check; the report lists them under `not_enumerated`. The exact Ubuntu sources of the staged packages are the ones
   mirrored onto the GitHub Release.
+* How the hosted copies are made. The generator (`packaging/sbom/generate_source_offer.py`) writes the table when it writes the offer.
+  A crate is named `N-V.crate`, with the checksum from Cargo.lock. A PyPI sdist or a pinned file is named by its upstream file name;
+  a GitHub tag archive is named `repo-tag.ext`. An Ubuntu source package is named by every file Launchpad publishes for that exact
+  version. On Linux this needs Launchpad: when it cannot be read, the offer is left unfinished and the build fails.
+  `scripts/release/third_party_copies.py stage` then downloads each named file anonymously from upstream. It keeps the file only if
+  its digest is the one the offer gives, and adds it to the group's source index:
+  * snap (`snap-railsapps` job `snap-sources`) and AppImage (`native-packaging` job `appimage-sources`): merged into the one Ubuntu
+    source index, as origin `registry` packages next to the Ubuntu ones;
+  * deb, dmg and Windows (`native-packaging` job `third-party-copies`): `<group>-third-party-sources-index.json`, all in the
+    `third-party-sources` artifact.
+  `ubuntu_sources.py verify --online` checks each copy against the registry's own record: crates.io's index checksum, PyPI's sha256,
+  the npm integrity, or the sha256 that `installer-components.json` pins. Only checked upstream bytes skip the release privacy scan.
+  In the manifest, a group lists its index with role `source-index` and each copy with role `source`. The windows group may take
+  the `third-party-sources` artifact, and nothing else, from `native-packaging.yml` (`release_manifest.COPIES_WORKFLOWS`).
+* Microsoft runtime rows (owner ruling 2026-12-26): the Visual C++ runtime DLLs, `ucrtbase.dll`, the UCRT API-set forwarders and
+  the WebView2 runtime are proprietary redistributables. They are distributed under Microsoft's redistribution terms (the
+  notices merged in #1263) and carry no source obligation. The offer states this, and the check accepts such a row (reason
+  `vendor-binary-only`, result `proprietary-redistributable`) only when it names an exact version and every installer that ships
+  it has its notice in `THIRD_PARTY_NOTICES.txt`; otherwise the row still refuses. The WebView2 row names no version (tauri-bundler
+  downloads its installer at bundle time), so it still refuses (next release).
+* Which licence applies (`THIRD_PARTY_NOTICES.txt`, "Licence that applies here"):
+  * r-efi: MIT, one of its three offered licences;
+  * self_cell: Apache-2.0, not the GPL-2.0-only alternative;
+  * the GCC runtime libraries: GPL-3.0-or-later with the GCC Runtime Library Exception 3.1;
+  * the PyInstaller bootloader and runtime modules: GPL-2.0-or-later with the Bootloader Exception.
 * The other installers: `release_manifest.py validate --files` and `source-check` can run the same check (`--third-party-check`,
-  `--third-party-report`), but `release-publish` and the hand-staging paths do not require it yet. Run against the 0.1.12 installers
+  `--third-party-report`; the hosted copies are checked against the groups' staged source files and the Microsoft rows against the
+  installers' notices), but `release-publish` and the hand-staging paths do not require it in this release. Owner ruling
+  2026-12-26: it is required from the next release, by setting `THIRD_PARTY_CHECK_REQUIRED = True` in
+  `scripts/release/release_manifest.py` (the one switch). Run against the 0.1.12 installers
   built from main (2026-12-26), it refused every installer for `scheduler` (fixed, below) and for the OpenSSL C library's crates.io
   address (fixed in #1282), and the Windows installers also for: the Microsoft runtime DLLs and the WebView2 runtime (reason
-  `vendor-binary-only` in the report, owner ruling pending), SQLite and libffi (shipped without a version the SBOM can read, reason
+  `vendor-binary-only`; ruled on 2026-12-26, above), SQLite and libffi (shipped without a version the SBOM can read, reason
   `version-unknown`), and the NSIS, nsis_tauri_utils, WiX and CPython rows (fixed, below). The Mac App Store upload
   (`packaging/macos/owner-sign-upload-mas.sh`) has no source check at all.
 * Why a component has no source: section 4 rows are reported with a stable `reason` (`vendor-binary-only`, `version-unknown`,
-  `no-source`) and summed up in the report's `no_source_by_reason`. Every reason refuses today; an owner ruling about one class can
-  later be applied by its reason code. `vendor-binary-only` is given only to the Microsoft runtime DLLs, the API-set forwarders and
+  `no-source`) and summed up in the report's `no_source_by_reason`. An owner ruling about one class is applied by its reason code
+  (`vendor-binary-only`: above); every other reason refuses. `vendor-binary-only` is given only to the Microsoft runtime DLLs, the API-set forwarders and
   the WebView2 bullet, written as the generator writes them.
 * npm versions come from the UI's lock: the SBOM reads which npm packages the minified Projects UI bundle carries from their banners,
   and takes each one's exact version, registry tarball and integrity from the `package-lock.json` of the pinned UI source commit,

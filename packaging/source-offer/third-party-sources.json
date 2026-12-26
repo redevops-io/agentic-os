@@ -4148,7 +4148,7 @@
    "purl": "",
    "source": {
     "type": "none",
-    "note": "Microsoft redistributable runtime: binary-only; no source is published by this project (see decision register)"
+    "note": "Microsoft proprietary redistributable, distributed under Microsoft's redistribution terms (its notice is in THIRD_PARTY_NOTICES.txt); binary-only: Microsoft publishes no source, so no source is offered (owner ruling 2026-12-26)"
    }
   },
   "ms-dll:ucrtbase.dll": {
@@ -4157,7 +4157,7 @@
    "purl": "",
    "source": {
     "type": "none",
-    "note": "Microsoft redistributable runtime: binary-only; no source is published by this project (see decision register)"
+    "note": "Microsoft proprietary redistributable, distributed under Microsoft's redistribution terms (its notice is in THIRD_PARTY_NOTICES.txt); binary-only: Microsoft publishes no source, so no source is offered (owner ruling 2026-12-26)"
    }
   },
   "ms-dll:vcruntime140.dll": {
@@ -4166,7 +4166,7 @@
    "purl": "",
    "source": {
     "type": "none",
-    "note": "Microsoft redistributable runtime: binary-only; no source is published by this project (see decision register)"
+    "note": "Microsoft proprietary redistributable, distributed under Microsoft's redistribution terms (its notice is in THIRD_PARTY_NOTICES.txt); binary-only: Microsoft publishes no source, so no source is offered (owner ruling 2026-12-26)"
    }
   },
   "ms-dll:vcruntime140_1.dll": {
@@ -4175,7 +4175,7 @@
    "purl": "",
    "source": {
     "type": "none",
-    "note": "Microsoft redistributable runtime: binary-only; no source is published by this project (see decision register)"
+    "note": "Microsoft proprietary redistributable, distributed under Microsoft's redistribution terms (its notice is in THIRD_PARTY_NOTICES.txt); binary-only: Microsoft publishes no source, so no source is offered (owner ruling 2026-12-26)"
    }
   },
   "npm:react": {

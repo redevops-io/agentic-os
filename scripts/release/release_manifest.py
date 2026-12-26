@@ -101,6 +101,13 @@ WINDOWS_SIGNING_WORKFLOW = "windows-signing-r0prime.yml"
 #: the workflows a group's files may come from (a build entry naming any other workflow is refused)
 BUILD_WORKFLOWS = {"linux-deb": ("native-packaging.yml",), "linux-appimage": ("native-packaging.yml",), "windows": (WINDOWS_SIGNING_WORKFLOW,),
                    "macos-dmg": ("native-packaging.yml",), "snap": ("snap-railsapps.yml",), "mas": ()}
+#: the one CI artifact a group may also take from another workflow: the hosted exact-source copies of its copyleft components (owner ruling 2026-12-26;
+#: native-packaging.yml job third-party-copies), which the Windows signing run does not make. Nothing else of the group may come from there.
+COPIES_WORKFLOWS = {"windows": {"native-packaging.yml": ("third-party-sources",)}}
+#: Owner ruling 2026-12-26: the exact third-party source check (scripts/release/third_party_sources.py, hosted copies included) is required for the
+#: snap now (source_gate.snap_sources_published) and for every other installer group FROM THE NEXT RELEASE. This is the single switch: set it to True
+#: for that release (docs/CHANGELOG.md, next release); until then `--third-party-check` turns the check on for a run.
+THIRD_PARTY_CHECK_REQUIRED = False
 #: the events a build run may come from: a pull_request run builds a merge commit that is on no branch
 RUN_EVENTS = ("push", "workflow_dispatch")
 #: a harness revision, and a build workflow's definition, count only at a commit reachable from one of these reviewed branches
@@ -553,7 +560,7 @@ def group_problems(name: str, g: dict, repo, roots: list, draft: bool, freeze: d
     elif pin and (pin.get("commit"), pin.get("tree")) != (commit, tree):
         bad(f"{name}: freeze.json pins {str(pin.get('commit'))[:12]}, the manifest names {commit[:12]}: a group is published from the commit it was frozen at")
     build = g.get("build")
-    ci_artifacts = set()
+    ci_artifacts, copies_artifacts = set(), set()
     if not isinstance(build, list) or not build:
         bad(f"{name}: no build provenance (build: a workflow run or a local build record)")
     else:
@@ -566,6 +573,9 @@ def group_problems(name: str, g: dict, repo, roots: list, draft: bool, freeze: d
                     bad(f"{name}: a local build names its builder script, its record and the record's sha256")
             elif not (str(b.get("workflow", "")).endswith(".yml") and re.fullmatch(r"[0-9]+", str(b.get("run_id", ""))) and b.get("artifacts")):
                 bad(f"{name}: a workflow build names the workflow file, the run id and the CI artifacts it took")
+            elif b["workflow"] not in BUILD_WORKFLOWS.get(name, ()) and copies_only(name, b["workflow"], b["artifacts"]):
+                ci_artifacts |= set(b["artifacts"])
+                copies_artifacts |= set(b["artifacts"])
             elif b["workflow"] not in BUILD_WORKFLOWS.get(name, ()):
                 bad(f"{name}: built by {b['workflow']}; the {name} group's files come from {BUILD_WORKFLOWS.get(name) or 'a local build only'}")
             else:
@@ -602,6 +612,8 @@ def group_problems(name: str, g: dict, repo, roots: list, draft: bool, freeze: d
             bad(f"{label}: role {a.get('role')!r} is not one of {ROLES}")
         if not HEX64.match(str(a.get("sha256"))) or not (isinstance(a.get("size"), int) and a["size"] > 0):
             bad(f"{label}: no sha256 and size")
+        if a.get("build_artifact") in copies_artifacts and a.get("role") not in ("source", "source-index"):
+            bad(f"{label}: taken from {a.get('build_artifact')}, the hosted-copies artifact: only role source or source-index may come from it")
         if ci_artifacts and a.get("build_artifact") not in ci_artifacts:
             bad(f"{label}: build_artifact {a.get('build_artifact')!r} is not an artifact of the group's build runs")
         if a.get("role") == "installer":
@@ -704,10 +716,14 @@ def name_problems(gs: dict) -> list:
 def source_problems(doc: dict, groups: list, directory: Path, third_party_report=None, http=None, third_party: bool = False) -> list:
     """Source availability, exact versions and notices (owner ruling 2026-12-25), on the files to be published: every staged installer is opened and its
     Licenses folder checked (SOURCE-OFFER.md naming the group's commit, THIRD_PARTY_NOTICES.txt, nothing in NOTICES_MISSING.json); with third_party
-    (opt-in: --third-party-check; not yet required by release-publish, see docs/release/SNAP_STORE.md), every third-party component its SOURCE-OFFER.md
-    names has its source at the exact version where the offer says (anonymous registry checks; JSON report to third_party_report); an AppImage or snap group's inventories, source index and source files are checked against each other and against its
-    installers (scripts/release/source_gate.py)."""
-    gate, out, offers = _gate(), [], {}
+    (opt-in this release: --third-party-check; required from the next release, THIRD_PARTY_CHECK_REQUIRED), every third-party component its SOURCE-OFFER.md
+    names has its source at the exact version where the offer says (anonymous registry checks; JSON report to third_party_report), every copyleft
+    component's hosted exact-source copy is among the groups' staged source files, and every Microsoft redistributable has its exact version and its
+    notice; an AppImage or snap group's inventories, source index and source files are checked against each other and against its installers, and any
+    other group's source index (its hosted copies) against its source files (scripts/release/source_gate.py)."""
+    gate, out, offers, notices = _gate(), [], {}, {}
+    third_party = third_party or THIRD_PARTY_CHECK_REQUIRED
+    hosted = set()
     for n in groups:
         g = doc["groups"].get(n) or {}
         if not isinstance(g, dict) or g.get("status") == "pending":
@@ -718,10 +734,13 @@ def source_problems(doc: dict, groups: list, directory: Path, third_party_report
                 p = directory / asset_name(a)
                 out += gate.licences_problems(p, commit) if p.is_file() else [f"{n}/{asset_name(a)}: not staged, so its source offer and notices cannot be checked"]
                 if p.is_file() and third_party:
-                    offers[f"{n}/{asset_name(a)}"] = gate.offer_texts(p)
+                    offers[f"{n}/{asset_name(a)}"], notices[f"{n}/{asset_name(a)}"] = gate.licences_texts(p)
+            elif isinstance(a, dict) and a.get("role") == "source" and HEX64.match(str(a.get("sha256"))):
+                hosted.add(a["sha256"])       # file_problems has checked the staged bytes against this sha256
         out += gate.bundle_problems(n, g, directory)
+        out += gate.copies_problems(n, g, directory)
     if third_party:
-        out += gate.third_party_problems(offers, Path(third_party_report) if third_party_report else None, http)
+        out += gate.third_party_problems(offers, Path(third_party_report) if third_party_report else None, http, hosted_assets=hosted, notices=notices)
     return out
 
 
@@ -930,7 +949,14 @@ def verify_records(doc: dict, groups: list, staged: Path, repo: Path, pubkey: Pa
     return failures
 
 
-def run_problems(group: str, workflow: str, run_id: str, run: dict, pin: str, signing_run_id: str, git: Git) -> list:
+def copies_only(group: str, workflow: str, artifacts) -> bool:
+    """Does this build entry take only the hosted-copies artifact the group may take from that workflow (COPIES_WORKFLOWS)?"""
+    allowed = (COPIES_WORKFLOWS.get(group) or {}).get(workflow) or ()
+    arts = [artifacts] if isinstance(artifacts, str) else list(artifacts or [])
+    return bool(arts) and all(x in allowed for x in arts)
+
+
+def run_problems(group: str, workflow: str, run_id: str, run: dict, pin: str, signing_run_id: str, git: Git, artifact: str = "") -> list:
     """Is this GitHub Actions run (gh api repos/R/actions/runs/ID) the build the manifest names? A completed, successful push or workflow_dispatch run of an allowed
     workflow. The Windows signing run is the one the person named, on release/0.6.0. Any other run ran on main or release/0.6.0 (the Actions cache is scoped to the branch,
     so a run on an unprotected branch can restore what that branch saved), built the group's frozen commit, and that commit is reachable from a reviewed branch."""
@@ -941,7 +967,7 @@ def run_problems(group: str, workflow: str, run_id: str, run: dict, pin: str, si
         out.append(f"the run read is {run.get('id')}, not {run_id}")
     if (run.get("status"), run.get("conclusion")) != ("completed", "success"):
         out.append(f"run {run_id} is {run.get('status')}/{run.get('conclusion')}, not completed/success")
-    if workflow not in BUILD_WORKFLOWS.get(group, ()) or run.get("path") != f".github/workflows/{workflow}":
+    if (workflow not in BUILD_WORKFLOWS.get(group, ()) and not copies_only(group, workflow, artifact)) or run.get("path") != f".github/workflows/{workflow}":
         out.append(f"run {run_id} is of {run.get('path')}; the {group} group's files come from {BUILD_WORKFLOWS.get(group)}")
     if run.get("event") not in RUN_EVENTS:
         out.append(f"run {run_id} was triggered by {run.get('event')}: only {', '.join(RUN_EVENTS)} runs build a commit of a branch (a pull_request run builds a merge commit)")
@@ -1048,7 +1074,8 @@ def published_groups(assets_json) -> list:
 
 def small_command(a) -> int:
     if a.cmd == "check-run":
-        found = run_problems(a.group, a.workflow, a.run_id, json.loads(Path(a.run_json).read_text(encoding="utf-8")), a.pin, a.signing_run_id, Git(a.repo))
+        found = run_problems(a.group, a.workflow, a.run_id, json.loads(Path(a.run_json).read_text(encoding="utf-8")), a.pin, a.signing_run_id, Git(a.repo),
+                             a.artifact)
     elif a.cmd == "existing":
         before, publish = release_doc(Path(a.before).read_text(encoding="utf-8")), Path(a.publish)
         already = []
@@ -1104,6 +1131,7 @@ def main(argv=None) -> int:
         c.add_argument(k, required=True)
     c.add_argument("--pin", default="")
     c.add_argument("--signing-run-id", default="")
+    c.add_argument("--artifact", default="", help="the CI artifact taken from this run (COPIES_WORKFLOWS: the one artifact a group may take from another workflow)")
     e = sub.add_parser("existing", help="before the upload: the existing release (or an empty file) against the staged files")
     e.add_argument("--before", required=True)
     e.add_argument("--publish", required=True)

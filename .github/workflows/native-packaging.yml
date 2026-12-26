@@ -235,10 +235,15 @@ jobs:
             python3 -I packaging/sbom/linux_bundle_inventory.py check --inventory "$inv" --artifact "$img"
             mkdir -p out && cp "$inv" out/
           done
-      - name: Mirror the exact source packages from the Ubuntu archive (sha256 checked against the archive's publishing record and each .dsc)
+      - name: Mirror the exact source packages from the Ubuntu archive (sha256 checked against the archive's publishing record and each .dsc), and the hosted copies of the copyleft components' exact sources
         run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq squashfs-tools
           python3 -I packaging/sbom/ubuntu_sources.py fetch --inventory out/linux-appimage-inventory-amd64.json --inventory out/linux-appimage-inventory-arm64.json \
             --out out/sources --index out/linux-appimage-sources-index.json
+          # owner ruling 2026-12-26 (host exact copies): scripts/release/third_party_copies.py, into the same index
+          python3 -I scripts/release/third_party_copies.py stage --installer "$(find dist/amd64 -name '*.AppImage')" --installer "$(find dist/arm64 -name '*.AppImage')" \
+            --out out/sources --index out/linux-appimage-sources-index.json --merge
           python3 -I packaging/sbom/ubuntu_sources.py verify --index out/linux-appimage-sources-index.json --dir out/sources --online \
             --inventory out/linux-appimage-inventory-amd64.json --inventory out/linux-appimage-inventory-arm64.json
           mv out/linux-appimage-sources-index.json out/sources/
@@ -249,6 +254,49 @@ jobs:
           path: |
             out/sources/*
             out/linux-appimage-inventory-*.json
+          if-no-files-found: error
+          compression-level: 0
+
+  # Owner ruling 2026-12-26 (host exact copies), for the groups without an Ubuntu source index: the exact source of every copyleft component the
+  # .deb, .dmg, .msi and .exe offers name (scripts/release/third_party_copies.py), one index per group, in one workflow artifact. release-publish
+  # takes it with each group's installers (role source-index and source; the windows group may take this one artifact from this workflow,
+  # release_manifest.COPIES_WORKFLOWS). The Windows installers here are the unsigned ones the signing run signs; their offers are the same files.
+  third-party-copies:
+    needs: bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with: { name: redevops-ubuntu-24.04, path: dist/amd64 }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with: { name: redevops-ubuntu-24.04-arm, path: dist/arm64 }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with: { name: redevops-windows-2022, path: dist/windows }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with: { name: redevops-macos-15, path: dist/macos }
+      - name: Stage and check the hosted copies, one index per group
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools
+          stage() {   # group, then the find expression of its installers
+            local group="$1"; shift
+            local args=()
+            while IFS= read -r f; do args+=(--installer "$f"); done < <(find dist "$@" -type f | sort)
+            [ "${#args[@]}" -gt 0 ] || { echo "$group: no installer in this run"; exit 1; }
+            python3 -I scripts/release/third_party_copies.py stage "${args[@]}" --out out/sources --index "out/sources/$group-third-party-sources-index.json"
+            python3 -I packaging/sbom/ubuntu_sources.py verify --index "out/sources/$group-third-party-sources-index.json" --dir out/sources --online
+          }
+          stage linux-deb -name '*.deb'
+          stage macos-dmg -name '*.dmg'
+          stage windows \( -name '*.msi' -o -name '*-setup.exe' \)
+          du -sh out/sources
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: third-party-sources
+          path: out/sources/*
           if-no-files-found: error
           compression-level: 0
 

@@ -182,10 +182,22 @@ jobs:
           pattern: snap-inventory-*
           path: out
           merge-multiple: true
-      - name: Mirror the exact source packages from the Ubuntu archive
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with: { name: snap-amd64, path: out/snaps }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with: { name: snap-arm64, path: out/snaps }
+      # Owner ruling 2026-12-26 (host exact copies): the exact source of every copyleft component the snaps' SOURCE-OFFER.md name (section 2,
+      # "Exact source copies hosted with this version") is downloaded from upstream, checked against the digest the offer gives, and added to
+      # the same index, so it goes on the GitHub Release with the Ubuntu sources (scripts/release/third_party_copies.py).
+      - name: Mirror the exact source packages from the Ubuntu archive, and the hosted copies of the copyleft components' exact sources
         run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq squashfs-tools
           python3 -I packaging/sbom/ubuntu_sources.py fetch --inventory out/snap-inventory-amd64.json --inventory out/snap-inventory-arm64.json \
             --out out/sources --index out/snap-sources-index.json
+          snaps=(out/snaps/*.snap); [ "${#snaps[@]}" = 2 ] || { echo "expected the two snaps of this run"; exit 1; }
+          python3 -I scripts/release/third_party_copies.py stage --installer "${snaps[0]}" --installer "${snaps[1]}" \
+            --out out/sources --index out/snap-sources-index.json --merge
           python3 -I packaging/sbom/ubuntu_sources.py verify --index out/snap-sources-index.json --dir out/sources --online \
             --inventory out/snap-inventory-amd64.json --inventory out/snap-inventory-arm64.json
           mv out/snap-sources-index.json out/sources/
