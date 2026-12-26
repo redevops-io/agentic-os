@@ -96,7 +96,7 @@ jobs:
           [ "$CONFIRM" = "$WANT" ] || { echo "the confirmation does not match: type $WANT"; exit 1; }
           [ "$GITHUB_REF" = "refs/heads/release/0.6.0" ] || { echo "dispatch from the protected branch release/0.6.0 only (got $GITHUB_REF)"; exit 1; }
 
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -154,13 +154,13 @@ jobs:
             --first-party-deb "$app_deb" --resolver debs --debs parts/app/stage_packages --notice-debs parts/app/notice_debs \
             --out "snap-inventory-${{ matrix.arch }}.json"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: snap-${{ matrix.arch }}
           path: "*.snap"
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: snap-inventory-${{ matrix.arch }}
           path: "snap-inventory-*.json"
@@ -174,17 +174,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           pattern: snap-inventory-*
           path: out
           merge-multiple: true
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with: { name: snap-amd64, path: out/snaps }
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with: { name: snap-arm64, path: out/snaps }
       # Owner ruling 2026-12-26 (host exact copies): the exact source of every copyleft component the snaps' SOURCE-OFFER.md name (section 2,
       # "Exact source copies hosted with this version") is downloaded from upstream, checked against the digest the offer gives, and added to
@@ -202,7 +202,7 @@ jobs:
             --inventory out/snap-inventory-amd64.json --inventory out/snap-inventory-arm64.json
           mv out/snap-sources-index.json out/sources/
           du -sh out/sources
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: snap-sources
           path: |
@@ -254,14 +254,14 @@ jobs:
             echo "publish_skipped=1" >> "$GITHUB_ENV"
           fi
 
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         if: env.publish_skipped != '1'
         with:
           persist-credentials: false
 
       # exactly the two snaps: snap-inventory-* and snap-sources (upstream source tarballs) are not snaps and are not scanned or uploaded here; the
       # source gate below reads the inventories from the GitHub Release
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         if: env.publish_skipped != '1'
         with:
           name: snap-amd64
@@ -269,7 +269,7 @@ jobs:
           run-id: ${{ inputs.from_run || github.run_id }}
           github-token: ${{ github.token }}
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         if: env.publish_skipped != '1'
         with:
           name: snap-arm64
@@ -342,7 +342,7 @@ jobs:
 
       - name: Keep the third-party source report (written on refusal too)
         if: ${{ always() && env.publish_skipped != '1' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: third-party-sources-report
           path: ${{ runner.temp }}/third-party-sources.json

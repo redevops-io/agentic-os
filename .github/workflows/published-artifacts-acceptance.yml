@@ -34,7 +34,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ inputs.release_tag || 'r0prime-v0.1.5' }}
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
       - name: Check the published release
@@ -49,7 +49,7 @@ jobs:
           python3 -I packaging/acceptance/release_assets_check.py --tag "$TAG" --dir rel --assets-json release.json --out release_assets_check.json
       - name: The release is the one deploy/compat/releases.json pairs with this tag
         run: python3 -I packaging/acceptance/compat_check.py --tag "$TAG" --release-dir rel
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
           name: release-assets-check
@@ -66,7 +66,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ inputs.release_tag || 'r0prime-v0.1.5' }}
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
       - name: Tools that open the installers
@@ -107,7 +107,7 @@ jobs:
       - name: The installers' release state is the one the release page states
         if: ${{ !cancelled() }}
         run: python3 -I packaging/release_state.py check-release --release-json release.json published/assets
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
           name: privacy-scan
@@ -133,10 +133,10 @@ jobs:
       TAG: ${{ inputs.release_tag || 'r0prime-v0.1.5' }}
       PATTERN: ${{ matrix.pattern }}
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Download the published asset and check it against the release manifest
@@ -222,7 +222,7 @@ jobs:
           case "$TAG" in v0.6.1|r0prime-v0.1.[0-9]|r0prime-v0.1.1[0-2]) export KNOWN_DEFECTS=device-report ;; esac
           python packaging/acceptance/native_check.py "$SIDECAR" native_result.json
       # The same build, in a real browser on this operating system: first workflows, keyboard, accessibility, the session boundary.
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
       - name: UI workflows, keyboard and accessibility in a real browser
@@ -247,7 +247,7 @@ jobs:
         run: |
           sudo apt-get remove -y "$(dpkg-deb -f "$ASSET" Package)"
           test ! -e /usr/bin/redevops-sidecar
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: native-${{ strategy.job-index }}
