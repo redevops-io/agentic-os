@@ -72,6 +72,9 @@ ARCHIVE_BYTES = tar({
     "ourrepo-111111111111/README.md": b"nothing here\n",
 })
 NOTICES_BYTES = tar({"usr/share/doc/libzq/copyright": b"Upstream-Contact: Zq Maintainer <maint@zq-upstream-project.org>\n"})
+# with the denylist loaded the watch prints a file by a label of its bytes, never its name (privacy_scan.asset_labels)
+ARCHIVE_L = "sha256:" + hashlib.sha256(ARCHIVE_BYTES).hexdigest()[:16]
+NOTICES_L = "sha256:" + hashlib.sha256(NOTICES_BYTES).hexdigest()[:16]
 
 
 class Release:
@@ -152,8 +155,8 @@ def run_watch(tmp_path, capsys, monkeypatch, denylist: bool = True) -> tuple[int
     return code, json.loads(raw)["releases"][0], capsys.readouterr().out + raw
 
 
-def proposal(rep: dict, attested: bool = True) -> dict:
-    doc, notes = A.propose({"releases": [rep]}, TAG, "0" * 64)
+def proposal(rep: dict, rel: "Release", attested: bool = True) -> dict:
+    doc, notes = A.propose({"releases": [rep]}, TAG, "0" * 64, rel.doc())
     for e in doc["assets"]:
         e["denylist_verified_by_owner"] = attested
     return doc
@@ -175,19 +178,22 @@ def test_a_finding_inside_an_archive_names_the_real_member_path_and_line(tmp_pat
     assert not any("member-" in w for _, w, _ in s.findings)
 
 
-def test_the_watch_names_real_paths_and_never_a_term_a_value_or_a_path_that_holds_a_term(rel, repo, tmp_path, capsys, monkeypatch):
+def test_the_watch_with_the_denylist_names_no_member_path_no_line_no_term_and_no_value(rel, repo, tmp_path, capsys, monkeypatch):
     code, rep, out = run_watch(tmp_path, capsys, monkeypatch)
     assert code == 1 and rep["acceptance_record"] is None and "ACCEPT" not in out           # no record: the watch is what it was
-    assert f"FINDING net.private-ip  {ARCHIVE}!ourrepo-111111111111/tests/fixture.py:1  (x1)" in out
-    assert f"FINDING secret.github-token  {ARCHIVE}!ourrepo-111111111111/tests/fixture.py:2  (x1)" in out
-    assert f"{ARCHIVE}!ourrepo-111111111111/docs/[member path withheld]" in out                  # the path names the term
-    assert re.search(rf"FINDING identity\.denylist  {re.escape(ARCHIVE)}!<denylist location [0-9a-f]{{32}}>  \(x\d+\)", out)
-    assert f"FINDING pii.email  {NOTICES}!usr/share/doc/libzq/copyright:1  (x1)" in out
+    hidden = f"{ARCHIVE_L}!{ps.MEMBER_NOT_NAMED}"
+    assert f"FINDING net.private-ip  {hidden}  (x1)" in out
+    assert f"FINDING secret.github-token  {hidden}  (x1)" in out
+    assert f"FINDING pii.email  {hidden}  (x1)" in out                                       # also the member whose path holds the term
+    assert "ourrepo-111111111111/" not in out and "fixture.py" not in out
+    assert re.search(rf"FINDING identity\.denylist  {re.escape(ARCHIVE_L)}!<denylist location [0-9a-f]{{32}}>  \(x\d+\)", out)
+    assert f"FINDING pii.email  {NOTICES_L}!{ps.MEMBER_NOT_NAMED}  (x1)" in out
+    assert ARCHIVE not in out and NOTICES not in out                                         # no file is named, only labelled
     low = out.lower()
     for private in (TERM, TOKEN.lower(), "jdoe@zq-corp-mail.dev", "maint@zq-upstream-project.org", "10.1.2.3"):
         assert private not in low, private
     assert not re.search(r"fixture\.py:3\b", out), "the line of the term is never named"
-    assert {"name": ARCHIVE, "status": "scanned"}.items() <= next(a for a in rep["assets"] if a["name"] == ARCHIVE).items()
+    assert {"name": ARCHIVE_L, "status": "scanned"}.items() <= next(a for a in rep["assets"] if a["name"] == ARCHIVE_L).items()
 
 
 def test_term_fingerprints_depend_on_the_list_not_on_its_spelling():
@@ -206,7 +212,9 @@ def test_the_schemas_are_those_of_the_source_indexes():
 def test_the_proposal_is_unsigned_exact_and_never_names_an_installer(rel, repo, tmp_path, capsys, monkeypatch):
     rel.asset("App_9.9.7_amd64.deb", b"!<arch>\n")                       # not opened here (too short), and never proposed
     code, rep, _ = run_watch(tmp_path, capsys, monkeypatch)
-    doc, notes = A.propose({"releases": [rep]}, TAG, "0" * 64)
+    with pytest.raises(A.Refused, match="--release"):                    # the report labels files: the release gives the names back
+        A.propose({"releases": [rep]}, TAG, "0" * 64)
+    doc, notes = A.propose({"releases": [rep]}, TAG, "0" * 64, rel.doc())
     names = {e["name"]: e for e in doc["assets"]}
     assert set(names) == {ARCHIVE, NOTICES}
     assert names[ARCHIVE]["reason"] == {"category": "public-git-archive", "repository": "o/ourrepo", "commit": COMMIT}
@@ -222,7 +230,7 @@ def test_the_proposal_is_unsigned_exact_and_never_names_an_installer(rel, repo, 
 def test_with_no_record_the_watch_is_unchanged(rel, repo, tmp_path, capsys, monkeypatch):
     code, rep, out = run_watch(tmp_path, capsys, monkeypatch)
     assert code == 1 and rep["acceptance_record"] is None and rep["accepted_assets"] == []
-    assert {"net.private-ip", "secret.github-token", "identity.denylist", "pii.email"} <= own_findings(rep, ARCHIVE)
+    assert {"net.private-ip", "secret.github-token", "identity.denylist", "pii.email"} <= own_findings(rep, ARCHIVE_L)
     assert "ACCEPTANCE" not in out and "ACCEPTED" not in out
 
 
@@ -234,12 +242,12 @@ pytestmark_keys = pytest.mark.skipif(KEYGEN is None, reason="ssh-keygen is not o
 def test_a_valid_signed_record_accepts_exactly_its_assets(rel, repo, tmp_path, capsys, monkeypatch):
     _, rep, _ = run_watch(tmp_path, capsys, monkeypatch)
     key, _ = signer(tmp_path, repo)
-    write_record(repo, proposal(rep), key)
+    write_record(repo, proposal(rep, rel), key)
     assert A.main(["verify", "--tag", TAG]) == 0
     code, rep2, out = run_watch(tmp_path, capsys, monkeypatch)
     assert code == 0, out
-    assert f"ACCEPTED {ARCHIVE} sha256 {sha(ARCHIVE_BYTES)}" in out and f"ACCEPTED {NOTICES}" in out
-    assert rep2["acceptance_record"] == "applied" and rep2["accepted_assets"] == sorted([ARCHIVE, NOTICES]) and rep2["findings"] == []
+    assert f"ACCEPTED {ARCHIVE_L} sha256 {sha(ARCHIVE_BYTES)}" in out and f"ACCEPTED {NOTICES_L}" in out
+    assert rep2["acceptance_record"] == "applied" and rep2["accepted_assets"] == sorted([ARCHIVE_L, NOTICES_L]) and rep2["findings"] == []
     assert "privacy watch: 1 release(s) checked, no finding" in out
 
 
@@ -250,7 +258,7 @@ def test_a_valid_signed_record_accepts_exactly_its_assets(rel, repo, tmp_path, c
 def test_anything_else_fails_loudly_and_sets_nothing_aside(rel, repo, tmp_path, capsys, monkeypatch, break_it):
     _, rep, _ = run_watch(tmp_path, capsys, monkeypatch)
     key, fp = signer(tmp_path, repo)
-    doc = proposal(rep)
+    doc = proposal(rep, rel)
     a = next(e for e in doc["assets"] if e["name"] == ARCHIVE)
     sign_with = key
     if break_it == "changed count":
@@ -288,12 +296,12 @@ def test_anything_else_fails_loudly_and_sets_nothing_aside(rel, repo, tmp_path, 
     code, rep2, out = run_watch(tmp_path, capsys, monkeypatch)
     assert code == 1, break_it
     if break_it in ("changed count", "new location"):    # a valid record: the other asset is still accepted, this one fails as before
-        assert rep2["accepted_assets"] == [NOTICES] and f"ACCEPTED {ARCHIVE}" not in out
+        assert rep2["accepted_assets"] == [NOTICES_L] and f"ACCEPTED {ARCHIVE_L}" not in out
     else:
         assert rep2["accepted_assets"] == [] and "ACCEPTED" not in out, "nothing is set aside"
-    assert {"net.private-ip", "secret.github-token", "identity.denylist"} <= own_findings(rep2, ARCHIVE)
+    assert {"net.private-ip", "secret.github-token", "identity.denylist"} <= own_findings(rep2, ARCHIVE_L)
     if break_it not in ("changed count", "new location"):
-        assert {"pii.email"} <= own_findings(rep2, NOTICES)
+        assert {"pii.email"} <= own_findings(rep2, NOTICES_L)
     if break_it in ("changed count", "new location"):    # a valid record: the other asset is still accepted, this one fails as before
         assert "ACCEPTANCE DOES NOT MATCH" in out and any(f["rule"] == "acceptance.findings-differ" for f in rep2["findings"])
     else:
@@ -307,7 +315,7 @@ def test_changed_findings_fail_even_after_a_valid_record(rel, repo, tmp_path, ca
     """A new finding in the same asset changes its bytes, so the record no longer names it: the asset is scanned and fails."""
     _, rep, _ = run_watch(tmp_path, capsys, monkeypatch)
     key, _ = signer(tmp_path, repo)
-    write_record(repo, proposal(rep), key)
+    write_record(repo, proposal(rep, rel), key)
     rel.assets[:] = [x for x in rel.assets if x["name"] != NOTICES]
     rel.asset(NOTICES, tar({"usr/share/doc/libzq/copyright": b"Upstream-Contact: <maint@zq-upstream-project.org>\nalso 10.4.4.4\n"}))
     code, rep2, out = run_watch(tmp_path, capsys, monkeypatch)
@@ -369,3 +377,59 @@ def test_the_denylist_report_is_local_only_and_writes_paths_to_a_private_file(re
 def test_a_tag_no_record_can_be_named_for_has_no_record(repo):
     assert A.load("../x") == (None, [], False) and A.load("") == (None, [], False)
     assert A.load(TAG) == (None, [], False)                              # nothing committed: inactive
+
+
+def test_with_the_denylist_no_location_depends_on_the_list(tmp_path):
+    """Whatever the list holds, every finding of every other rule is reported at the same place and count: anyone comparing the public log
+    with a run of their own learns nothing about the list (letters across words, a whole name, a name written joined)."""
+    note = b"see 10.7.7.7\n"
+    members = {"r/aqu/orbit.md": note, "r/docs/Quorb/notes.md": note, "r/docs/QuorbZqmoor.md": note, "r/docs/quorb-zqmoor-x/a.md": note,
+               "r/docs/quorb_notes.md": note, "r/src/app.py": b"# by Quorb Zqmoor\nHOST = '10.1.2.3'\n"}
+    p = tmp_path / "src.tar"
+    p.write_bytes(tar(members))
+
+    def others(listed):
+        s = ps.build_scanner([], ROOT / "LICENSE.md", False, env={"PRIVACY_DENYLIST": listed}, account="runner", home="/home/runner")
+        s.scan_file(p, p.name)
+        return {k: n for k, n in s.findings.items() if k[0] != "identity.denylist"}, s.findings
+
+    unrelated, _ = others("Xylo Vexwrd")
+    named, everything = others("Quorb Zqmoor")
+    assert any(r == "identity.denylist" for r, _, _ in everything)
+    label = "sha256:" + sha(p.read_bytes())[:16]
+    assert named == unrelated == {("net.private-ip", f"{label}!{ps.MEMBER_NOT_NAMED}", 0): 6}
+    assert not any("quorb" in w.lower() or "orbit" in w or "src.tar" in w for _, w, _ in everything)
+
+
+def test_without_the_denylist_real_paths_are_named(tmp_path):
+    p = tmp_path / "src.tar"
+    p.write_bytes(tar({"r/docs/a.md": b"see 10.7.7.7\n"}))
+    s = ps.build_scanner([], ROOT / "LICENSE.md", False, env={}, account="runner", home="/home/runner")
+    s.scan_file(p, p.name)
+    assert ("net.private-ip", "src.tar!r/docs/a.md", 1) in s.findings
+
+
+def test_asset_labels_depend_on_bytes_or_public_id_never_on_a_name():
+    d = "sha256:" + "ab" * 32
+    labels = ps.asset_labels([{"name": f"{TERM}-notes.tar", "id": 5, "digest": d}, {"name": "copy.tar", "id": 9, "digest": d},
+                              {"name": "old.txt", "id": 3, "digest": None}])
+    assert labels == {f"{TERM}-notes.tar": "sha256:" + "ab" * 8, "copy.tar": "sha256:" + "ab" * 8 + "#2", "old.txt": "asset-id:3"}
+
+
+def test_with_the_denylist_free_text_names_no_file(tmp_path):
+    s = ps.build_scanner([], ROOT / "LICENSE.md", False, env={"PRIVACY_DENYLIST": "Quorb Zqmoor"}, account="runner", home="/home/runner")
+    s.register_assets({"quorb-sources.tar": "sha256:" + "cd" * 8})
+    assert s.public_text("quorb-sources.tar: the downloaded bytes are not the recorded sha256") == \
+        "sha256:" + "cd" * 8 + ": the downloaded bytes are not the recorded sha256"
+    assert s.asset_label("quorb-sources.tar") == "sha256:" + "cd" * 8
+
+
+def test_the_proposal_refuses_a_release_whose_digest_differs(rel, repo, tmp_path, capsys, monkeypatch):
+    _, rep, _ = run_watch(tmp_path, capsys, monkeypatch)
+    other = rel.doc()
+    with pytest.raises(A.Refused, match="another release"):
+        A.propose({"releases": [rep]}, TAG, "0" * 64, dict(other, tag_name="r0prime-v9.9.6"))
+    rep = json.loads(json.dumps(rep))
+    next(a for a in rep["assets"] if a["name"] == ARCHIVE_L)["sha256"] = "f" * 64
+    with pytest.raises(A.Refused, match="digest"):
+        A.propose({"releases": [rep]}, TAG, "0" * 64, other)

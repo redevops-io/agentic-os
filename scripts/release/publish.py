@@ -367,7 +367,7 @@ def _release_plan(rel: dict, d: Path, full: bool, upstream_record, s: privacy_sc
     upstream, listed, indexes, unverified = verified_upstream_sources(rel, d, *upstream_record)
     for problem in unverified:
         if not quiet:
-            print(f"source index not verified (its files are scanned like any other): {s.safe(problem)}")
+            print(f"source index not verified (its files are scanned like any other): {s.public_text(problem)}")
     todo = []
     for asset in rel["assets"]:
         name = asset["name"]
@@ -439,6 +439,8 @@ def watch(a, where: Path) -> int:
         raise Refused("there is no public release to scan: that is not a pass")
     for number, rel in enumerate(releases, 1):
         s = loaded.fresh()                                 # fresh findings, the same identities
+        # with the denylist loaded every file is printed by a label of its bytes or public id, never its name (privacy_scan.asset_labels)
+        s.register_assets({**privacy_scan.asset_labels(rel.get("assets") or []), NOTES: NOTES})
         changed = max([rel.get("updated_at") or rel.get("published_at")] + [x.get("updated_at") or "" for x in rel["assets"]])
         full = bool(a.tag) or (now - datetime.datetime.fromisoformat(changed.replace("Z", "+00:00"))).total_seconds() <= a.full_within_hours * 3600
         d = where / f"release-{number}"
@@ -471,13 +473,13 @@ def watch(a, where: Path) -> int:
             else:
                 s.merge(sa)
             if sa.findings or name in entries:
-                assets.append({"name": s.safe(name), "sha256": (asset.get("digest") or "").removeprefix("sha256:") or None, "findings": sa.rule_counts(),
+                assets.append({"name": s.asset_label(name), "sha256": (asset.get("digest") or "").removeprefix("sha256:") or None, "findings": sa.rule_counts(),
                                "denylist_locations": sa.denylist_locations(), "status": "scanned",
                                **({"git_archive": g} if (g := _git_archive(index_docs, name, digest)) else {})})
         accepted = []
         if present and (problems or record is None):
             for p in problems:
-                print(f"ACCEPTANCE RECORD REFUSED ({acceptance.RECORD_DIR}/{s.safe(rel['tag_name'])}.json): {s.safe(p)}")
+                print(f"ACCEPTANCE RECORD REFUSED ({acceptance.RECORD_DIR}/{s.public_text(rel['tag_name'])}.json): {s.public_text(p)}")
             s.add("acceptance.record-refused", f"{acceptance.RECORD_DIR}/{rel['tag_name']}.json")
             for _, sa, _ in held:
                 s.merge(sa)
@@ -486,28 +488,29 @@ def watch(a, where: Path) -> int:
                 diffs = acceptance.compare(entries[name], sa.rule_counts(), sa.denylist_locations())
                 if diffs:
                     for x in diffs:
-                        print(f"ACCEPTANCE DOES NOT MATCH: {s.safe(name)}: {x}")
+                        print(f"ACCEPTANCE DOES NOT MATCH: {s.asset_label(name)}: {s.public_text(x)}")
                     s.merge(sa)
                     s.add("acceptance.findings-differ", name)
                     continue
                 accepted.append(name)
                 s.files, s.members = s.files + 1, s.members + sa.members
-                print(f"ACCEPTED {s.safe(name)} sha256 {digest}: {sum(sa.findings.values())} finding(s), exactly as the signed record "
-                      f"{acceptance.RECORD_DIR}/{s.safe(rel['tag_name'])}.json lists them ({entries[name]['reason']['category']})")
+                print(f"ACCEPTED {s.asset_label(name)} sha256 {digest}: {sum(sa.findings.values())} finding(s), exactly as the signed record "
+                      f"{acceptance.RECORD_DIR}/{s.public_text(rel['tag_name'])}.json lists them ({entries[name]['reason']['category']})")
+        accepted_labels = {s.asset_label(n) for n in accepted}
         for x in assets:
-            if x["name"] in accepted:
+            if x["name"] in accepted_labels:
                 x["status"] = "accepted"
-        tag = s.safe(rel["tag_name"])
+        tag = s.public_text(rel["tag_name"])
         print(f"== {tag}: {'all assets' if full else f'notes and non-installer assets ({skipped} installers not re-opened)'}"
               + (f"; {verbatim} of {len(listed)} files its source indexes list set aside as verified upstream source (not scanned)" if listed or verbatim else "")
               + (f"; {len(accepted)} asset(s) accepted by the owner-signed record" if accepted else ""))
         bad = privacy_scan.print_report(s)
         report.append({"tag": tag, "full": full, "installers_skipped": skipped, "verbatim_sources_skipped": verbatim,
-                       "source_index_files_listed": len(listed), "source_indexes": sorted(s.safe(n) for n in indexes),
+                       "source_index_files_listed": len(listed), "source_indexes": sorted(s.asset_label(n) for n in indexes),
                        "repository": a.repo, "denylist_terms": sum(r == "identity.denylist" for r, _, _ in loaded.identities),
-                       "linux_source_indexes": sorted(s.safe(n) for n, doc in index_docs.items() if isinstance(doc, dict) and doc.get("schema") == acceptance.LINUX_INDEX_SCHEMA),
+                       "linux_source_indexes": sorted(s.asset_label(n) for n, doc in index_docs.items() if isinstance(doc, dict) and doc.get("schema") == acceptance.LINUX_INDEX_SCHEMA),
                        "acceptance_record": ("refused" if present and (problems or record is None) else "applied") if present else None,
-                       "accepted_assets": sorted(s.safe(n) for n in accepted), "assets": assets, **s.report()})
+                       "accepted_assets": sorted(accepted_labels), "assets": assets, **s.report()})
         if bad:
             refused.append(tag)
     if a.json:

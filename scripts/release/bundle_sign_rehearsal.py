@@ -422,9 +422,11 @@ class Harness:
     def succeeds(self, what: str, job: Job, until: str | None = None) -> None:
         check(job.run(until), what, f"failed at {job.failed_at!r}\n{job.said}")
 
-    def stops(self, what: str, job: Job, at: str, because: str) -> None:
-        """A negative control: the job must fail, at that step, for the stated reason."""
+    def stops(self, what: str, job: Job, at: str, because) -> None:
+        """A negative control: the job must fail, at that step, for the stated reason (a pattern, or a function of the finished job that
+        gives one: what the privacy gate prints for a file depends on the bytes the job wrote)."""
         passed = job.run()
+        because = because(job) if callable(because) else because
         reason = next((line.strip() for line in job.said.splitlines() if re.search(because, line)), "")
         check(not passed and job.failed_at == at and bool(reason), f"{what} (stopped at {at!r}: {reason[:170]})",
               f"expected a failure at {at!r} matching {because!r}; failed at {job.failed_at!r}\n{job.said}")
@@ -552,7 +554,13 @@ def scenarios(h: Harness) -> None:
     check(retry.held() == retry.signed(), "retry after a failed smoke test: version tags on the retry's own signed digests")
 
     # the privacy gate
-    def refused_by_the_gate(job: Job, what: str, because: str) -> None:
+    def gate_label(path: Path) -> str:
+        """How the privacy gate prints this file with the denylist loaded: sha256:<16 hex> of its bytes."""
+        if not path.is_file():
+            return "(the file the gate scanned is gone: " + re.escape(path.name) + ")"
+        return re.escape("sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()[:16])
+
+    def refused_by_the_gate(job: Job, what: str, because) -> None:
         h.stops(f"negative: privacy gate, {what}", job, PRIVACY, because)
         check(job.held() == [None, None, None] and job.staging() not in h.tags(BUNDLE), f"privacy gate, {what}: no artifact was published")
 
@@ -562,15 +570,19 @@ def scenarios(h: Harness) -> None:
     job = h.job("0.0.6")
     job.denylist = f"Rehearsal Person {secrets.token_hex(6)}"
     plant(job, f"# maintainer: {job.denylist}\n")
-    refused_by_the_gate(job, "a denylisted name in compose.bundle.yml", r"FINDING identity\.denylist\s+compose\.bundle\.yml")
+    # with the denylist loaded the gate prints a file by a label of its bytes, never its name (privacy_scan.asset_labels): the label of
+    # this job's compose file, and not of the override, says which file the finding is in
+    refused_by_the_gate(job, "a denylisted name in compose.bundle.yml", lambda j: rf"FINDING identity\.denylist\s+{gate_label(j.workspace / COMPOSE)}!")
     check(job.denylist not in job.said, "the gate's output does not repeat the denylisted term")
+    check("compose.bundle.yml" not in job.said.split("FINDING", 1)[-1], "the gate's findings do not name the file")
     job = h.job("0.0.6", attempt=2)
     plant(job, "# token: ghp_" + secrets.token_hex(18) + "\n")
     refused_by_the_gate(job, "a token shape in compose.bundle.yml", r"FINDING secret\.github-token")
     job = h.job("0.0.6", attempt=3)
     h.succeeds("privacy gate: reached with a clean compose file", job, until=PRIVACY)
     job.denylist = job.outputs["build"]["digest"].split(":", 1)[1]          # a value that is only in the generated override
-    refused_by_the_gate(job, "a denylisted value in the image-digests override", r"FINDING identity\.denylist\s+image-digests\.yaml")
+    refused_by_the_gate(job, "a denylisted value in the image-digests override",
+                        lambda j: rf"FINDING identity\.denylist\s+{gate_label(j.temp / 'bundle-gate' / 'image-digests.yaml')}!")
     job = h.job("0.0.6", attempt=4)
     job.denylist = ""
     refused_by_the_gate(job, "no denylist supplied", "no private denylist")

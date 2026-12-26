@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Owner-signed acceptance of the findings in one published release asset, for the privacy watch (publish.py watch).
 
-  privacy_acceptance.py propose --report WATCH.json --tag TAG --out NEWFILE    an UNSIGNED proposal from a watch report (--json of publish.py watch)
+  privacy_acceptance.py propose --report WATCH.json --tag TAG [--release RELEASE.json] --out NEWFILE    an UNSIGNED proposal from a watch report (--json of publish.py watch)
   privacy_acceptance.py verify  --tag TAG                                       the committed record: signature and structure (offline)
 
 WHY. Owner decision 2026-12-26 ("Option A", approved in principle, subject to verification of the private denylist findings before activating
@@ -304,19 +304,49 @@ def compare(entry: dict, counts: dict, locations: dict) -> list[str]:
 
 
 # ------------------------------------------------------------------------------------------------------------------ the proposal
-def propose(report: dict, tag: str, report_sha256: str) -> tuple[dict, list[str]]:
+def names_for_labels(release: dict | None, tag: str) -> dict[str, tuple[str, str]]:
+    """{label: (asset name, sha256)} from the release as the GitHub API gives it (gh api repos/<repo>/releases/tags/<tag>). A watch run with the
+    denylist prints each file by a label of its bytes or id, never its name (privacy_scan.asset_labels); the proposal needs the names back."""
+    if release is None:
+        return {}
+    if release.get("tag_name") != tag:
+        raise Refused("the --release file is another release than --tag")
+    by_name = {str(a.get("name")): a for a in release.get("assets") or []}
+    return {label: (name, str(by_name[name].get("digest") or "").removeprefix("sha256:"))
+            for name, label in privacy_scan.asset_labels(release.get("assets") or []).items()}
+
+
+def _is_label(text: str) -> bool:
+    return bool(re.fullmatch(r"(sha256:[0-9a-f]{16}|asset-id:\d+)(#\d+)?", text))
+
+
+def propose(report: dict, tag: str, report_sha256: str, release: dict | None = None) -> tuple[dict, list[str]]:
     """An UNSIGNED proposal for one release of a watch report: every asset with findings that may be accepted, its exact counts and denylist
-    locations, a reason inferred from the release's source indexes, and denylist_verified_by_owner false. Returns (proposal, notes)."""
+    locations, a reason inferred from the release's source indexes, and denylist_verified_by_owner false. Returns (proposal, notes).
+    A report made with the denylist names files by label: `release` (the GitHub API's release) gives their names back."""
     rels = [r for r in report.get("releases") or [] if r.get("tag") == tag]
     if len(rels) != 1:
         raise Refused("the report does not hold exactly one scan of that release")
     r = rels[0]
     if not r.get("repository") or "assets" not in r:
         raise Refused("the report is from a watch without per-asset results (an older scanner): run the watch again")
+    names = names_for_labels(release, tag)
+
+    def real(label: str, digest: str | None = None) -> str:
+        if not _is_label(label):
+            return label
+        if label not in names:
+            raise Refused(f"{label}: no asset of the release has that label; pass --release with the output of "
+                          f"gh api repos/{r['repository']}/releases/tags/{tag}")
+        name, sha = names[label]
+        if digest is not None and digest != sha:
+            raise Refused(f"{label}: the release's digest of {name} is not the one the report gives")
+        return name
+
     notes, entries = [], []
-    linux = list(r.get("linux_source_indexes") or [])
+    linux = [real(n) for n in r.get("linux_source_indexes") or []]
     for a in r["assets"]:
-        name, counts = a["name"], dict(a["findings"])
+        name, counts = real(a["name"], a.get("sha256")), dict(a["findings"])
         if not counts:
             continue
         why = never_accepted(name)
@@ -362,6 +392,7 @@ def _command(argv) -> int:
     p.add_argument("--report", type=Path, required=True)
     p.add_argument("--tag", required=True)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--release", type=Path, help="gh api repos/<repo>/releases/tags/<tag> > FILE: gives back the names of files the report labels")
     v = sub.add_parser("verify")
     v.add_argument("--tag", required=True)
     a = ap.parse_args(argv)
@@ -369,7 +400,8 @@ def _command(argv) -> int:
         if a.out.exists():
             raise Refused("the output file exists; a proposal is always a new file")
         raw = a.report.read_bytes()
-        doc, notes = propose(json.loads(raw), a.tag, hashlib.sha256(raw).hexdigest())
+        release = json.loads(a.release.read_text(encoding="utf-8")) if a.release else None
+        doc, notes = propose(json.loads(raw), a.tag, hashlib.sha256(raw).hexdigest(), release)
         a.out.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
         for n in notes:
             print(f"NOTE {n}")

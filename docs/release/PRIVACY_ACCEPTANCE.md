@@ -38,6 +38,17 @@ key derived from the private list. In a public repository or log, a path and lin
 owner's local report (step 1) shows the paths. That report never runs in CI, because Actions artifacts of a public repository can be
 downloaded by any signed-in user.
 
+With the denylist loaded (as in every CI run), public output holds only file labels, rule identifiers and counts:
+- a file is printed as a label of its bytes, `sha256:<first 16 hex of its sha256>`, or `asset-id:<n>` for a GitHub asset without a
+  digest; never by its name;
+- a finding inside an archive is printed as `<label>![member path withheld]`, for every member; no member path and no line.
+
+Withholding only the names or paths that hold a listed term would show anyone who compares the public log with a scan of their own
+which one holds it, and printing them would print the term. Names and exact paths are for a trusted machine only: the denylist report
+(step 1), and a local scan without `--denylist` for the other rules. Do not paste that output into a public place or an agent session.
+An acceptance record compares counts per rule and denylist fingerprints and names assets by name and sha256, so the labels do not
+change it: `propose --release` gives the names back.
+
 ## The owner's steps
 
 Work in a clean checkout of `main`, on your own machine. `<tag>` is one release, for example `r0prime-v0.1.12`. `<list>` is your
@@ -66,9 +77,13 @@ PRIVACY_DENYLIST`). The fingerprints match only if the terms are the same.
    ```sh
    gh workflow run publication-privacy-watch.yml --repo redevops-io/agentic-os --ref main -f release_tag=r0prime-v0.1.12
    gh run download <run id> --repo redevops-io/agentic-os -n privacy-watch -D ~/watch-r0prime
+   gh api repos/redevops-io/agentic-os/releases/tags/r0prime-v0.1.12 > ~/watch-r0prime/release.json
    python3 -I scripts/release/privacy_acceptance.py propose --report ~/watch-r0prime/privacy_watch.json \
+     --release ~/watch-r0prime/release.json \
      --tag r0prime-v0.1.12 --out packaging/release/privacy-acceptance/r0prime-v0.1.12.json
    ```
+
+   The watch report labels files (see above); `--release` maps each label back to the asset of that release with the same sha256.
 
    The proposal is UNSIGNED and inactive. Its `NOTE` lines say what it left out, and why.
 
