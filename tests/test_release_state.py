@@ -99,17 +99,45 @@ def test_the_build_context_check_command(monkeypatch):
 
 
 # ------------------------------------------------------------------------------------------------------ channels
-@pytest.mark.parametrize("channel,state", sorted(RS.CHANNELS.items()))
-def test_each_public_channel_takes_exactly_one_state(channel, state):
+@pytest.mark.parametrize("channel,states", sorted(RS.CHANNELS.items()))
+def test_each_public_channel_takes_exactly_its_states(channel, states):
     for st in RS.STATES:
-        assert (RS.channel_problem(st, channel) is None) == (st == state), (channel, st)
+        assert (RS.channel_problem(st, channel) is None) == (st in states), (channel, st)
     assert RS.channel_problem("private-candidate", channel) is not None          # a private candidate goes to no public channel
 
 
 def test_a_prerelease_pairs_with_a_release_candidate_and_a_release_with_a_release():
-    assert RS.CHANNELS["github-prerelease"] == "release-candidate" and RS.CHANNELS["github-release"] == "release"
-    assert RS.CHANNELS["snap-edge"] == "release-candidate" and RS.CHANNELS["snap-stable"] == "release"
+    assert RS.CHANNELS["github-prerelease"] == {"release-candidate"} and RS.CHANNELS["github-release"] == {"release"}
+    assert RS.CHANNELS["snap-edge"] == RS.CHANNELS["snap-beta"] == {"release-candidate"} and RS.CHANNELS["snap-stable"] == {"release"}
+    assert RS.CHANNELS["microsoft-store"] == {"release"}
     assert RS.channel_problem("release", "nowhere")
+
+
+def test_snap_candidate_takes_a_release_awaiting_its_audit_and_only_a_release_goes_on_to_stable():
+    """Owner decision S1 (2026-12-26): 0.1.12 ships as a Release, uploaded to snap candidate; the owner promotes exactly that audited
+    revision to stable. candidate is the one channel with two states; stable still takes a release only, so a release-candidate revision
+    that reached candidate can never be promoted."""
+    assert RS.CHANNELS["snap-candidate"] == {"release-candidate", "release"}
+    assert [c for c, states in RS.CHANNELS.items() if len(states) != 1] == ["snap-candidate"]
+    assert RS.channel_problem("release", "snap-candidate") is None and RS.channel_problem("release-candidate", "snap-candidate") is None
+    assert RS.channel_problem("release-candidate", "snap-stable") == ("the build is a release candidate and channel snap-stable takes only "
+                                                                      "a release")
+    assert RS.channel_problem("private-candidate", "snap-candidate").endswith("takes only a release candidate or a release")
+
+
+def test_a_release_built_on_the_snap_workflows_branch_passes_every_check_on_its_way_to_candidate_and_stable(tmp_path, monkeypatch):
+    """End to end, as snap-railsapps runs it with release_state: release (dispatch on release/0.6.0): check-build passes, and the
+    record the build writes passes check --channel snap-candidate and snap-stable; a release candidate reaches candidate but not stable."""
+    _ci(monkeypatch, REDEVOPS_RELEASE_STATE="release")
+    assert RS.main(["check-build"]) == 0
+    rel = _deb(tmp_path / "Rel_amd64.deb", _raw(_record("release")))
+    rc = _deb(tmp_path / "Rc_amd64.deb", _raw(_record("release-candidate")))
+    assert RS.main(["check", "--channel", "snap-candidate", str(rel)]) == 0
+    assert RS.main(["check", "--channel", "snap-stable", str(rel)]) == 0
+    assert RS.main(["check", "--channel", "snap-candidate", str(rc)]) == 0
+    assert RS.main(["check", "--channel", "snap-stable", str(rc)]) == 3
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")                    # a release is never built off a release branch
+    assert RS.main(["check-build"]) == 3
 
 
 # ------------------------------------------------------------------------------------------------------ the record
@@ -275,7 +303,7 @@ def test_publication_refuses_every_mismatched_label_and_channel(tmp_path, channe
         deb = _deb(tmp_path / f"App_{st}_amd64.deb", f.read_bytes())
         for item in (f, deb):
             probs = RS.check(channel, [str(item)])
-            if (st or "private-candidate") == want:
+            if (st or "private-candidate") in want:
                 assert probs == [], (channel, st, item.name, probs)
             else:
                 assert len(probs) == 1 and probs[0][0] == 3, (channel, st, item.name, probs)
@@ -358,9 +386,18 @@ def test_the_build_workflows_take_the_state_as_one_input_defaulting_to_private_c
     assert "packaging/release_state.py check-build" in text
 
 
-def test_the_snap_workflow_builds_a_release_candidate_and_checks_it_before_candidate():
+def test_the_snap_workflow_builds_a_release_candidate_or_a_release_and_checks_it_before_candidate():
+    """Owner decision S1: the snap build takes release-candidate (the default) or release, never a private candidate; a release must
+    also pass the stable check, so the revision audited on candidate is promotable as it is."""
     text = (WF / "snap-railsapps.yml").read_text(encoding="utf-8")
-    assert "REDEVOPS_RELEASE_STATE: release-candidate" in text
+    block = _input_block(text)
+    assert "type: choice" in block and "options: [release-candidate, release]" in block and "default: release-candidate" in block
+    assert "REDEVOPS_RELEASE_STATE: ${{ inputs.release_state || 'release-candidate' }}" in text
+    build = text.split("\n  publish:\n")[0]
+    assert build.index("packaging/release_state.py check-build") < build.index("snapcraft pack")
+    assert build.index("snapcraft pack") < build.index("check --channel snap-candidate ./*.snap")
+    assert ('if [ "$REDEVOPS_RELEASE_STATE" = release ]; then python3 -I packaging/release_state.py check --channel snap-stable ./*.snap; fi'
+            in build)
     assert "--preserve-env=REDEVOPS_RELEASE_STATE,GITHUB_ACTIONS,GITHUB_REPOSITORY,GITHUB_EVENT_NAME,GITHUB_REF snapcraft pack" in text
     publish = text.split("\n  publish:\n")[1]
     assert publish.index("packaging/release_state.py check --channel snap-candidate snaps") < publish.index("snapcraft upload")

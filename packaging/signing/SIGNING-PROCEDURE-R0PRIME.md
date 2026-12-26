@@ -86,14 +86,17 @@ Signing is not publication, a signature is not a licence, and a notarization tic
   script says that anything is cleared, compliant or permitted.
 * **The release state the build says it is** (owner decision D1, 2026-12-23). Every desktop build except the Mac App Store build shows one of three states on the
   launcher's first screen ("<state>, release line r0-prime."), in the About note and as the About "Build" value. It is fixed when the build is made, by ONE build
-  input, `REDEVOPS_RELEASE_STATE` (the `release_state` input of `native-packaging.yml` and both `windows-prebuild-r0prime` workflows; `snap-railsapps.yml` always
-  builds `release-candidate`, because it uploads to candidate only), and written into the About record (`build.release_state`) by `generate_about.py`:
+  input, `REDEVOPS_RELEASE_STATE` (the `release_state` input of `native-packaging.yml` and both `windows-prebuild-r0prime` workflows; and the `release_state`
+  input of `snap-railsapps.yml`, which takes `release-candidate` (the default) or `release` only, because it uploads to candidate only), and written into the About record (`build.release_state`) by `generate_about.py`:
 
   | State | Value | Meaning | Where it may be published |
   |---|---|---|---|
   | Private candidate | `private-candidate` (the default: unset or empty) | internal testing | nowhere public |
   | Release candidate | `release-candidate` | public pre-release testing | a GitHub prerelease; the snap's edge, beta or candidate channel |
-  | Release | `release` | qualified production distribution | a GitHub release that is not a prerelease; the snap's stable channel; the Microsoft Store |
+  | Release | `release` | qualified production distribution | a GitHub release that is not a prerelease; the snap's candidate channel (awaiting its real-build audit) and stable channel; the Microsoft Store |
+
+  The snap's candidate channel is the one channel that takes two states (owner decision S1, 2026-12-26): it may carry a Release-labelled revision awaiting its
+  real-build audit, and only that exact revision is promoted to stable (`check --channel snap-stable` passes on it; a release-candidate revision never does).
 
   No gate moves with the label. A release candidate or a release is a DISTRIBUTION build (the gate above is enforced at build time, as with
   `REDEVOPS_DISTRIBUTION_BUILD=1`), is built from a clean checkout, and only by a push or dispatch run of `main` or `release/*` in this repository (a
@@ -101,7 +104,7 @@ Signing is not publication, a signature is not a licence, and a notarization tic
   pull-request build can only be a private candidate (`packaging/release_state.py`; any other value is refused). Every qualification, signing and publication gate of
   this procedure applies to it unchanged: a label says what a build was made to be, not that it qualified. Before anything is published,
   `python3 -I packaging/release_state.py check --channel <channel> <files>` reads the About record inside every installer and refuses a build whose state is not the
-  one that channel takes: a private candidate goes to no public channel, and a release candidate or a release to no channel but its own. `release-publish` runs it with
+  one that channel takes: a private candidate goes to no public channel, and a release candidate or a release to no channel but its own (snap candidate takes either). `release-publish` runs it with
   `--channel github-prerelease` on exactly the files it uploads, and `snap-railsapps` with `--channel snap-candidate`; every file added to a release by hand (the DMG,
   the Linux packages) is staged with `privacy_scan.py stage --channel <channel>`, which refuses an installer without a channel or with the wrong state ("Publishing
   what was signed" below). Run `check --channel github-release` on every asset before a prerelease is promoted to a release, and `check --channel snap-stable`
@@ -120,8 +123,8 @@ Signing is not publication, a signature is not a licence, and a notarization tic
   Where a public build comes from: a DMG, deb or AppImage that is published is the artifact of a `native-packaging` dispatch on `main` or a `release/*` branch
   with the `release_state` input set (a local build, including `build-local-macos-candidate.sh` and the VM builds of `scripts/release/release_orchestrate.py`,
   can only be a private candidate, so that path no longer produces anything a public channel takes); the Windows installers come from a
-  `windows-prebuild-r0prime` dispatch with the same input; the snap from `snap-railsapps` (candidate; progression candidate -> stable since 2026-12-25, and no upload without the exact-version sources already on the GitHub Release, docs/release/SNAP_STORE.md "Source availability before every upload"). No workflow builds a `release` snap yet: stable takes none
-  until one does. The branch rule reads the branch a run was dispatched from (`GITHUB_REF`), not the commit it builds (the Windows prebuild builds the
+  `windows-prebuild-r0prime` dispatch with the same input; the snap from `snap-railsapps` (candidate; progression candidate -> stable since 2026-12-25, and no upload without the exact-version sources already on the GitHub Release, docs/release/SNAP_STORE.md "Source availability before every upload"). A `release` snap is built by `snap-railsapps` with
+  `release_state: release`, from `release/0.6.0` only, uploaded to candidate, audited there, and that revision promoted to stable by the owner (S1; desktop 0.1.12). The branch rule reads the branch a run was dispatched from (`GITHUB_REF`), not the commit it builds (the Windows prebuild builds the
   frozen `BUILD_COMMIT`): a tripwire against mistakes, as the CI-context rule is. What the tools check on a file staged by hand is its label; that it is the
   artifact of the named CI run is the operator's step: download it from that run (`gh run download <run-id>`) and compare its sha256 with the run's build
   report before staging. The label is a plain field of the About record, so a person who edits it or fakes the CI context in a local build defeats the label

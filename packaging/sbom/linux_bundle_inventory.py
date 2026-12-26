@@ -22,7 +22,9 @@ unpacked and every regular file and symbolic link in it is attributed, so the in
                pack time (four-line shims that source the gnome content snap's own scripts at run time) and are listed as generated
   unresolved   anything else. `check` refuses an inventory with an unresolved file, a package without its exact version and source version,
                a package or tool without a licence notice in the artifact, or a package that packaging/source-offer/linux-bundle-tools.json
-               lists as not to be shipped (shipping files, or named in a snap's staged-packages record).
+               lists as not to be shipped (shipping files, or named in a snap's staged-packages record). A snap's staged-packages record whose
+               first line is STAGED_RECORD_MARKER (packaging/sbom/prime_record.py, after the gnome extension's gpu cleanup) must match what ships
+               both ways, and so must its package notice copies; with --resolver debs the record must be such a one.
 
 Exit codes: 0 written / passed; 1 the inventory has problems (it is still written, so the problems can be read); 2 usage or unreadable input.
 """
@@ -48,6 +50,8 @@ HERE = Path(__file__).resolve().parent
 TOOLS_FILE = HERE.parent / "source-offer" / "linux-bundle-tools.json"
 KINDS = ("appimage", "snap")
 ARCHES = {"amd64": "x86_64-linux-gnu", "arm64": "aarch64-linux-gnu"}
+#: first line of a snap's staged-packages record whose rows are exactly the staged packages that ship files (packaging/sbom/prime_record.py)
+STAGED_RECORD_MARKER = "# rows: the staged packages that ship files in this snap, after the gpu cleanup (packaging/sbom/prime_record.py)"
 
 
 class Refused(Exception):
@@ -681,13 +685,16 @@ def staged_record(root: Path, tools: dict):
     if not f or not f.is_file() or f.is_symlink():
         return None
     lines = f.read_text(encoding="utf-8").splitlines()
+    reconciled = bool(lines) and lines[0] == STAGED_RECORD_MARKER
+    lines = lines[1:] if reconciled else lines
     head = ["package", "version", "architecture", "source", "source_version"]
     if not lines or lines[0].split("\t") != head:
-        return {"path": rel, "rows": [], "malformed": True}
+        return {"path": rel, "rows": [], "malformed": True, "reconciled": reconciled}
     split = [ln.split("\t") for ln in lines[1:] if ln.strip()]
     rows = [dict(zip(head, cells)) for cells in split]
     keys = [(r.get("package"), r.get("architecture")) for r in rows]
-    return {"path": rel, "rows": rows, "malformed": any(len(c) != len(head) or not all(c) for c in split) or len(set(keys)) != len(keys)}
+    return {"path": rel, "rows": rows, "malformed": any(len(c) != len(head) or not all(c) for c in split) or len(set(keys)) != len(keys),
+            "reconciled": reconciled}
 
 
 # ── the gate's rules on one inventory ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -705,6 +712,20 @@ def staged_record_problems(inv: dict, tools: dict) -> list[str]:
         return [f"{rec['path']}: not the staged-packages table"]
     rows = {(r["package"], r["architecture"]): r for r in rec["rows"]}
     out = []
+    if inv.get("resolver") == "staged-debs" and not rec.get("reconciled"):
+        # a fresh build: its record is rewritten at prime time to what ships (packaging/sbom/prime_record.py); older snaps keep the one-way rule
+        out.append(f"{rec['path']}: not reconciled with what the snap ships (no first line {STAGED_RECORD_MARKER!r})")
+    if rec.get("reconciled"):
+        shipping = {(p["package"], p.get("architecture")) for p in inv.get("packages") or []}
+        for key, r in sorted(rows.items()):
+            if key not in shipping:
+                out.append(f"{r['package']} {r['version']}: in the snap's staged-packages record, but the snap ships none of its files")
+        copies = (tools["kinds"]["snap"].get("package_notice_dir") or "").rstrip("/")
+        named = {p["package"] for p in inv.get("packages") or []}
+        if copies:
+            stray = sorted({f["path"][len(copies) + 1:].split("/")[0] for f in inv.get("files") or []
+                            if str(f.get("path", "")).startswith(copies + "/")} - named)
+            out += [f"{copies}/{pkg}: a notice copy of a package the snap ships no file of" for pkg in stray]
     for p in inv.get("packages") or []:
         r = rows.get((p["package"], p.get("architecture")))
         if r is None:
