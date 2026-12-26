@@ -67,8 +67,12 @@ def scan_page(tmp_path, page: bytes, label: str = ps.NOTES_LOCATION, pins=(PIN,)
 
 
 def left(s) -> dict:
+    """(rule, line) -> count. A term rule's reported location is a fingerprint without a line; its line is in the scanner's memory only."""
     out: dict = {}
     for (rule, _, line), n in s.findings.items():
+        if rule not in ps.TERM_RULES:
+            out[(rule, line)] = out.get((rule, line), 0) + n
+    for (rule, _, line, _), n in s.term_locations.items():
         out[(rule, line)] = out.get((rule, line), 0) + n
     return out
 

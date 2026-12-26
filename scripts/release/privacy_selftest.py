@@ -116,7 +116,7 @@ def cases(s: Synthetic, d: Path):
     yield "denylist: a two-word name written joined and dotted", scan(f("n.txt", f"{s.first}.{s.last} and {(s.first + s.last).lower()}\n")), base, 1, "identity.denylist"
     yield "denylist: a published file named after a person", scan(f(f"notes-{s.account}.txt", "nothing\n")), base, 1, "identity.denylist"
     yield "denylist: archive members named after a person", scan(f("m.zip", zip_of({f"home/{s.first}-{s.last}/{s.host}.log": f"{s.account}\n".encode(),
-                                                                                    f"{s.first}_{s.last}.bin": b"\x00\x01"}))), base, 1, "member-"
+                                                                                    f"{s.first}_{s.last}.bin": b"\x00\x01"}))), base, 1, "[member path withheld]"
     yield "denylist: inside an installer", ["scan", f("app.deb", deb_of({f"usr/share/{s.account}/{s.host}": f"by {s.account}".encode()}))], base, 1, "identity.denylist"
     broken = zip_of({f"{s.account}/{s.last}.txt": b"x" * 400})
     yield "error: a corrupt archive with a member named after a person", scan(f("broken.zip", broken[:len(broken) // 2])), base, 1, "unscannable."

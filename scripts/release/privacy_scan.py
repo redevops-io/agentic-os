@@ -35,8 +35,15 @@ joined or separated by . _ + - or spaces. --require-denylist refuses to run with
 
 NOTHING PRIVATE REACHES A LOG, AND THIS DOES NOT RELY ON SECRET MASKING (which misses lines of a multi-line value and substrings)
   * No matched value and no term is ever printed or written to the report.
-  * With a private denylist loaded, no archive member name is printed at all: members are numbered (member-3.txt). Without one, a part of a
-    location that contains any fragment of an identity, however it is spelled or separated, is replaced.
+  * A finding inside an archive names the member's real path and line (asset.tar!dir/file.py:12), so it can be looked up in the public file.
+    Where a member path contains any fragment of an identity, however it is spelled or separated, the path is withheld from that component
+    on ([member path withheld]); an asset name that does is replaced by file-N. Withholding can be noticed by comparing with a run without
+    the list: it says that a path holds a fragment of some term, never which term.
+  * A finding of a rule that matches a run-time term (identity.denylist, identity.running-account, identity.home-directory) never names
+    its member or line: those point at the term in a public file. Its location is a keyed fingerprint instead (asset.tar!<denylist location
+    0123...>): an HMAC of the member path and line under a key derived (PBKDF2) from the terms of that rule, so only someone holding the same
+    terms can tell which member and line it is. `publish.py denylist-report` lists them with their paths, for the owner only, locally, and
+    owner-signed acceptance records (scripts/release/privacy_acceptance.py) name them by these fingerprints.
   * Errors never repeat content, paths or arguments: an unexpected exception prints its type only, usage errors do not echo the command line,
     warnings and unraisable-exception output are suppressed.
   * The denylist variables are removed from this process's environment once read, so no tool started to open an installer inherits them.
@@ -206,7 +213,9 @@ import base64
 import bz2
 import dataclasses
 import datetime
+import functools
 import getpass
+import hmac
 import gzip
 import hashlib
 import importlib.util
@@ -600,6 +609,29 @@ def pin_spans(data: bytes, pin: FilePin, whole_file: bool) -> list[tuple[int, in
     return spans
 
 
+#: rules whose matches are run-time terms: their locations are fingerprints (module text, "NOTHING PRIVATE REACHES A LOG")
+TERM_RULES = ("identity.denylist", "identity.running-account", "identity.home-directory")
+_TERM_KIND = {"identity.denylist": "denylist", "identity.running-account": "account", "identity.home-directory": "home"}
+_LOCATION_KEY_SALT = b"redevops.privacy-scan/1 term-location key"
+_LOCATION_KEY_ROUNDS = 200_000
+WITHHELD = "[member path withheld]"
+
+
+@functools.lru_cache(maxsize=64)
+def _location_key(terms: tuple) -> bytes:
+    """The key of one rule's location fingerprints: PBKDF2 over that rule's terms (case and spacing normalised, sorted), so the same list gives the
+    same key wherever it is loaded (the owner's file, the b64 secret of CI) and a guess at one term cannot be checked cheaply."""
+    return hashlib.pbkdf2_hmac("sha256", "\n".join(terms).encode("utf-8"), _LOCATION_KEY_SALT, _LOCATION_KEY_ROUNDS)
+
+
+def split_location(where: str) -> tuple[str, str]:
+    """(published file, location inside it) of a raw location "file!member!member [annotation]" or "file [raw]": the inner part is the member
+    path with its annotations, or the file's own annotation for a pass over the whole file."""
+    top, sep, inner = where.partition("!")
+    base, annotation = _ANNOTATIONS.match(top).groups()
+    return base, (inner if sep else annotation.lstrip())
+
+
 class Scanner:
     def __init__(self, identities: list[tuple[str, re.Pattern, str]], passage: bytes | None = None, require_open: bool = False,
                  public: frozenset = frozenset(), *, notes_pins=None, file_pins=None, notices_pins=None, today: datetime.date | None = None,
@@ -623,7 +655,11 @@ class Scanner:
             leaf = re.split(r"[\\/]", term.rstrip("\\/"))[-1] if ("/" in term or "\\" in term) else term
             self.fragments.update(f for f in [normalized(leaf), *(normalized(w) for w in re.split(r"[\s._+@-]+", leaf))] if len(f) >= 4 or f == normalized(leaf))
         self.fragments.discard("")
-        self._member_ids: dict[str, int] = {}
+        #: term-rule findings by (rule, fingerprint): what an acceptance record compares (scripts/release/privacy_acceptance.py)
+        self.term_fingerprints: dict[tuple[str, str], int] = {}
+        #: the same findings with their raw locations (rule, location, line, fingerprint): in memory only, never printed or written by the scan;
+        #: the exact pins (PX-1) act on them, and publish.py denylist-report shows them to the owner locally
+        self.term_locations: dict[tuple[str, str, int, str], int] = {}
         self.not_opened: list[str] = []
         self.files = 0
         self.members = 0
@@ -640,21 +676,17 @@ class Scanner:
         return any(f in n for f in self.fragments)
 
     def _hide(self, text: str) -> str:
-        """Take the identifying parts out of a location "published-file!member!member [annotation]"."""
+        """Take the identifying parts out of a location "published-file!member!member [annotation]": the real member path is kept, except that
+        starting at the first part that names someone, the path is withheld; a published file that names someone is file-N."""
         out = []
         for index, part in enumerate(text.split("!")):
             base, annotation = _ANNOTATIONS.match(part).groups()
-            if self.private and index and base != "decompressed":
-                number = self._member_ids.setdefault(base, len(self._member_ids) + 1)
-                ext = base.rsplit(".", 1)[-1].lower() if "." in base else ""
-                base = f"member-{number}" + (f".{ext}" if ext in _SHOWN_EXTENSIONS else "")
-            elif self._names_someone(base):
-                if index:
-                    base = "/".join("[redacted]" if self._names_someone(c) else c for c in re.split(r"[\\/]", base))
-                    if self._names_someone(base):
-                        base = "[redacted]"
-                else:
-                    base = f"file-{self.files}"
+            if self._names_someone(base):
+                if not index:
+                    out.append(f"file-{self.files}" + annotation)
+                    continue
+                out.append(WITHHELD)
+                break
             out.append(base + annotation)
         return "!".join(out)
 
@@ -671,9 +703,65 @@ class Scanner:
             b = r.sub(b"[redacted]", b)
         return "".join(c if c.isprintable() else "?" for c in b.decode("utf-8", "replace"))[:300]
 
+    def location_fingerprint(self, rule: str, inner: str, line: int) -> str:
+        """The keyed fingerprint of a term-rule finding's location inside its published file (module text, "NOTHING PRIVATE REACHES A LOG")."""
+        terms = tuple(sorted({" ".join(t.split()).casefold() for r, _, t in self.identities if r == rule}))
+        message = f"{rule}\n{inner}\n{line}".encode("utf-8", "surrogateescape")
+        return hmac.new(_location_key(terms), message, hashlib.sha256).hexdigest()[:32]
+
     def add(self, rule: str, where: str, line: int = 0, count: int = 1) -> None:
-        key = (rule, self.safe(where), line)
+        if rule in TERM_RULES:                 # never the member or the line: they point at the term in a public file
+            published, inner = split_location(where)
+            fp = self.location_fingerprint(rule, inner, line)
+            self.term_fingerprints[(rule, fp)] = self.term_fingerprints.get((rule, fp), 0) + count
+            raw = (rule, where, line, fp)
+            self.term_locations[raw] = self.term_locations.get(raw, 0) + count
+            key = self._term_key(rule, published, fp)
+        else:
+            key = (rule, self.safe(where), line)
         self.findings[key] = self.findings.get(key, 0) + count
+
+    def _term_key(self, rule: str, published: str, fp: str) -> tuple[str, str, int]:
+        return (rule, f"{self.safe(published)}!<{_TERM_KIND[rule]} location {fp}>", 0)
+
+    def _drop_term(self, raw: tuple) -> int:
+        """Remove one term-rule finding (by its raw location) everywhere it is counted; returns its count."""
+        rule, where, _line, fp = raw
+        n = self.term_locations.pop(raw)
+        key = self._term_key(rule, split_location(where)[0], fp)
+        for table, k in ((self.findings, key), (self.term_fingerprints, (rule, fp))):
+            table[k] -= n
+            if table[k] <= 0:
+                del table[k]
+        return n
+
+    def fresh(self) -> "Scanner":
+        """A scanner with the same identities, allowances and pins and no findings (publish.py scans each release asset on its own)."""
+        s = Scanner(self.identities, self.passage, self.require_open, self.public, notes_pins=self.notes_pins, file_pins=self.file_pins,
+                    notices_pins=self.notices_pins, today=self.today, image=self.image)
+        s.files = self.files
+        return s
+
+    def merge(self, other: "Scanner") -> None:
+        """Take over the findings of a scanner made by fresh() after it scanned (its file count already includes ours)."""
+        for name in ("findings", "pins_applied", "term_fingerprints", "term_locations"):
+            mine = getattr(self, name)
+            for k, v in getattr(other, name).items():
+                mine[k] = mine.get(k, 0) + v
+        self.not_opened += other.not_opened
+        self.files = max(self.files, other.files)
+        self.members += other.members
+        self.expanded += other.expanded
+
+    def rule_counts(self) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for (rule, _, _), n in self.findings.items():
+            out[rule] = out.get(rule, 0) + n
+        return dict(sorted(out.items()))
+
+    def denylist_locations(self) -> dict[str, int]:
+        """{fingerprint: count} of the identity.denylist findings."""
+        return dict(sorted((fp, n) for (rule, fp), n in self.term_fingerprints.items() if rule == "identity.denylist"))
 
     def unscannable(self, where: str, why: str) -> None:
         self.add("unscannable." + why, where)
@@ -705,10 +793,10 @@ class Scanner:
         for pin in self.notes_pins:
             if pin.tag != tag or pin.release_id != release_id or pin.page_sha256 != digest:
                 continue
-            for key in list(self.findings):
-                rule, where, line = key
+            for raw in list(self.term_locations):
+                rule, where, line, _fp = raw
                 if rule in NOTES_PIN_RULES and where == NOTES_LOCATION and line in pin.lines:
-                    removed += self.findings.pop(key)
+                    removed += self._drop_term(raw)
         if removed:
             self.pins_applied["PX-1"] = self.pins_applied.get("PX-1", 0) + removed
         return removed
