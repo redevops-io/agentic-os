@@ -5,6 +5,7 @@
                     [--notes-file FILE] [--source-manifest M --source-groups G] --receipt NEWFILE [PUBLISHED_NAME=]FILE...
   publish.py r2     --bucket B --prefix KEY/PREFIX/ --endpoint-url URL --public-url URL --receipt NEWFILE [PUBLISHED_NAME=]FILE...
   publish.py watch  --repo OWNER/NAME [--tag TAG] [--full-within-hours N] [--require-denylist] [--json OUT]      (read only)
+  publish.py denylist-report --repo OWNER/NAME --tag TAG [--tag TAG]... [--denylist FILE] --out NEWFILE  (owner only, local, read only)
 
 WHAT IT GUARANTEES, WHEN IT IS THE THING USED
   1. A private denylist is required (PRIVACY_DENYLIST or PRIVACY_DENYLIST_FILE, see privacy_scan.py).
@@ -21,7 +22,11 @@ WHAT IT CANNOT DO. It is a gate only for those who run it. Anyone with write acc
 anyone holding a storage token can write to the bucket. Only repository and storage settings close those routes. `watch` finds such an
 upload AFTER it is public and fails loudly (.github/workflows/publication-privacy-watch.yml runs it); it prevents nothing. Like publication, it
 does not read a file proved to be upstream's own source bytes (verified_upstream_sources: listed by a source index of the same release, GitHub's
-digest is the indexed sha256, and that sha256 is the upstream record's, checked online); it says per release how many it set aside.
+digest is the indexed sha256, and that sha256 is the upstream record's, checked online); it says per release how many it set aside. An asset
+named in an owner-signed acceptance record (scripts/release/privacy_acceptance.py, packaging/release/privacy-acceptance/<tag>.json) passes
+only while its sha256 and its findings are exactly the recorded ones; a record that is not valid fails the watch and sets nothing aside.
+`denylist-report` lists, for the owner on their own machine, where the identity.denylist findings of named releases are, so that each can be
+verified before a record is signed (docs/release/PRIVACY_ACCEPTANCE.md).
 
 It reads no credential of its own: `gh` uses its own sign-in, `aws` the AWS_* variables of the caller. Standard library only.
 """
@@ -43,6 +48,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
 import privacy_scan  # noqa: E402
+import privacy_acceptance as acceptance  # noqa: E402
 
 ROOT = HERE.parents[1]
 NOTES = "release-notes.md"
@@ -353,8 +359,77 @@ def _upstream_record() -> tuple:
     return functools.lru_cache(maxsize=None)(src._json), functools.lru_cache(maxsize=None)(src.git_archive)
 
 
+def _release_plan(rel: dict, d: Path, full: bool, upstream_record, s: privacy_scan.Scanner, quiet: bool = False):
+    """(assets to scan, installers skipped, verbatim sources set aside, listed, indexes) of one release, as the watch decides it: an installer is
+    left out unless the scan is full; a file proved to be upstream's own source bytes is set aside (verified_upstream_sources); a file a source
+    index lists that is not proved is a finding and is scanned."""
+    skipped = verbatim = 0
+    upstream, listed, indexes, unverified = verified_upstream_sources(rel, d, *upstream_record)
+    for problem in unverified:
+        if not quiet:
+            print(f"source index not verified (its files are scanned like any other): {s.safe(problem)}")
+    todo = []
+    for asset in rel["assets"]:
+        name = asset["name"]
+        if "/" in name or name in (".", ".."):
+            raise Refused("an asset name is not a file name")
+        p = d / name
+        if not full and name.lower().endswith(privacy_scan.INSTALLER_SUFFIXES):
+            skipped += 1
+            p.unlink(missing_ok=True)
+            continue
+        if name in upstream and asset.get("digest") == "sha256:" + upstream[name]:
+            verbatim += 1        # listed by a source index of this release, GitHub's digest is the indexed sha256, verified upstream: not ours
+            p.unlink(missing_ok=True)
+            continue
+        if name in listed:       # it claims to be upstream source and is not proved to be: a finding, and it is scanned
+            s.add("source.not-verified-upstream", name)
+        todo.append(asset)
+    return todo, skipped, verbatim, listed, indexes
+
+
+def _index_docs(d: Path, indexes) -> dict:
+    """The release's source indexes as parsed JSON (verified_upstream_sources left them in d)."""
+    out = {}
+    for n in sorted(indexes):
+        try:
+            out[n] = json.loads((d / n).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            out[n] = None
+    return out
+
+
+def _scan_asset(asset: dict, d: Path, s: privacy_scan.Scanner) -> tuple[privacy_scan.Scanner, str, bool]:
+    """Download one asset (unless verified_upstream_sources already did), scan it on its own, delete it: (its scanner, sha256, installer by bytes)."""
+    name = asset["name"]
+    p = d / name
+    if not p.exists():
+        _download(asset, p)
+    digest = sha_file(p)
+    sa = s.fresh()
+    if asset.get("digest") and "sha256:" + digest != asset["digest"]:
+        sa.add("unscannable.download-differs-from-api-digest", name)
+    installer = privacy_scan.installer_by_content(p)
+    sa.scan_file(p, name)
+    p.unlink()
+    return sa, digest, installer
+
+
+def _git_archive(index_docs: dict, name: str, digest: str) -> dict | None:
+    """The repository and commit an application-sources index of the release gives for this git archive (with this sha256), or None."""
+    for doc in index_docs.values():
+        if isinstance(doc, dict) and doc.get("schema") == acceptance.APP_INDEX_SCHEMA:
+            for f in doc.get("files") or []:
+                if (isinstance(f, dict) and f.get("asset") == name and f.get("kind") == "git-archive" and f.get("sha256") == digest
+                        and str(f.get("url", "")).startswith("https://github.com/") and acceptance.HEX40.match(str(f.get("commit", "")))):
+                    return {"repository": f["url"][len("https://github.com/"):], "commit": f["commit"]}
+    return None
+
+
 def watch(a, where: Path) -> int:
-    """Scan what is public now. Installers are downloaded and opened for the named release, and for releases changed within --full-within-hours."""
+    """Scan what is public now. Installers are downloaded and opened for the named release, and for releases changed within --full-within-hours.
+    An asset an owner-signed acceptance record names (scripts/release/privacy_acceptance.py) passes only when its sha256 and its findings are
+    exactly the recorded ones; with no record, nothing changes."""
     refused, report = [], []
     loaded = scanner(require=a.require_denylist)       # ONCE: reading the denylist removes it from the environment. Fails before any download
     now =datetime.datetime.now(datetime.timezone.utc)
@@ -363,7 +438,7 @@ def watch(a, where: Path) -> int:
     if not releases:
         raise Refused("there is no public release to scan: that is not a pass")
     for number, rel in enumerate(releases, 1):
-        s = privacy_scan.Scanner(loaded.identities, loaded.passage, True, loaded.public)       # fresh findings, the same identities
+        s = loaded.fresh()                                 # fresh findings, the same identities
         changed = max([rel.get("updated_at") or rel.get("published_at")] + [x.get("updated_at") or "" for x in rel["assets"]])
         full = bool(a.tag) or (now - datetime.datetime.fromisoformat(changed.replace("Z", "+00:00"))).total_seconds() <= a.full_within_hours * 3600
         d = where / f"release-{number}"
@@ -373,37 +448,66 @@ def watch(a, where: Path) -> int:
         s.scan_file(page, NOTES)
         # PX-1: the six old pages named in privacy_scan.NOTES_PINS, by tag + release id + page hash + line; nothing else is allowed, here or anywhere
         s.allow_pinned_notes(rel["tag_name"], rel.get("id"), page.read_bytes())
-        skipped = verbatim = 0
-        upstream, listed, indexes, unverified = verified_upstream_sources(rel, d, *upstream_record)
-        for problem in unverified:
-            print(f"source index not verified (its files are scanned like any other): {s.safe(problem)}")
-        for asset in rel["assets"]:
+        todo, skipped, verbatim, listed, indexes = _release_plan(rel, d, full, upstream_record, s)
+        index_docs = _index_docs(d, indexes)
+        # an owner-signed acceptance record of this release, if one is committed: invalid in any way, it sets nothing aside and fails the watch
+        try:
+            record, problems, present = acceptance.load(rel["tag_name"])
+        except acceptance.Refused as e:
+            record, problems, present = None, [str(e)], True
+        if record is not None:
+            problems += acceptance.release_problems(record, a.repo, rel, index_docs, listed)
+        entries = {e["name"]: e for e in (record or {}).get("assets", [])}
+        held, assets = [], []
+        for asset in todo:
             name = asset["name"]
-            if "/" in name or name in (".", ".."):
-                raise Refused("an asset name is not a file name")
-            p = d / name
-            if not full and name.lower().endswith(privacy_scan.INSTALLER_SUFFIXES):
-                skipped += 1
-                p.unlink(missing_ok=True)
-                continue
-            if name in upstream and asset.get("digest") == "sha256:" + upstream[name]:
-                verbatim += 1        # listed by a source index of this release, GitHub's digest is the indexed sha256, verified upstream: not ours
-                p.unlink(missing_ok=True)
-                continue
-            if name in listed:       # it claims to be upstream source and is not proved to be: a finding, and it is scanned
-                s.add("source.not-verified-upstream", name)
-            if not p.exists():
-                _download(asset, p)
-            if asset.get("digest") and "sha256:" + sha_file(p) != asset["digest"]:
-                s.add("unscannable.download-differs-from-api-digest", name)
-            s.scan_file(p, name)
-            p.unlink()
+            sa, digest, installer = _scan_asset(asset, d, s)
+            if name in entries:
+                if installer:
+                    problems.append(f"{name}: an installer (recognised by its bytes) can never be accepted")
+                if digest != entries[name]["sha256"]:
+                    problems.append(f"{name}: the downloaded bytes are not the recorded sha256")
+                held.append((name, sa, digest))
+            else:
+                s.merge(sa)
+            if sa.findings or name in entries:
+                assets.append({"name": s.safe(name), "sha256": (asset.get("digest") or "").removeprefix("sha256:") or None, "findings": sa.rule_counts(),
+                               "denylist_locations": sa.denylist_locations(), "status": "scanned",
+                               **({"git_archive": g} if (g := _git_archive(index_docs, name, digest)) else {})})
+        accepted = []
+        if present and (problems or record is None):
+            for p in problems:
+                print(f"ACCEPTANCE RECORD REFUSED ({acceptance.RECORD_DIR}/{s.safe(rel['tag_name'])}.json): {s.safe(p)}")
+            s.add("acceptance.record-refused", f"{acceptance.RECORD_DIR}/{rel['tag_name']}.json")
+            for _, sa, _ in held:
+                s.merge(sa)
+        else:
+            for name, sa, digest in held:
+                diffs = acceptance.compare(entries[name], sa.rule_counts(), sa.denylist_locations())
+                if diffs:
+                    for x in diffs:
+                        print(f"ACCEPTANCE DOES NOT MATCH: {s.safe(name)}: {x}")
+                    s.merge(sa)
+                    s.add("acceptance.findings-differ", name)
+                    continue
+                accepted.append(name)
+                s.files, s.members = s.files + 1, s.members + sa.members
+                print(f"ACCEPTED {s.safe(name)} sha256 {digest}: {sum(sa.findings.values())} finding(s), exactly as the signed record "
+                      f"{acceptance.RECORD_DIR}/{s.safe(rel['tag_name'])}.json lists them ({entries[name]['reason']['category']})")
+        for x in assets:
+            if x["name"] in accepted:
+                x["status"] = "accepted"
         tag = s.safe(rel["tag_name"])
         print(f"== {tag}: {'all assets' if full else f'notes and non-installer assets ({skipped} installers not re-opened)'}"
-              + (f"; {verbatim} of {len(listed)} files its source indexes list set aside as verified upstream source (not scanned)" if listed or verbatim else ""))
+              + (f"; {verbatim} of {len(listed)} files its source indexes list set aside as verified upstream source (not scanned)" if listed or verbatim else "")
+              + (f"; {len(accepted)} asset(s) accepted by the owner-signed record" if accepted else ""))
         bad = privacy_scan.print_report(s)
         report.append({"tag": tag, "full": full, "installers_skipped": skipped, "verbatim_sources_skipped": verbatim,
-                       "source_index_files_listed": len(listed), "source_indexes": sorted(s.safe(n) for n in indexes), **s.report()})
+                       "source_index_files_listed": len(listed), "source_indexes": sorted(s.safe(n) for n in indexes),
+                       "repository": a.repo, "denylist_terms": sum(r == "identity.denylist" for r, _, _ in loaded.identities),
+                       "linux_source_indexes": sorted(s.safe(n) for n, doc in index_docs.items() if isinstance(doc, dict) and doc.get("schema") == acceptance.LINUX_INDEX_SCHEMA),
+                       "acceptance_record": ("refused" if present and (problems or record is None) else "applied") if present else None,
+                       "accepted_assets": sorted(s.safe(n) for n in accepted), "assets": assets, **s.report()})
         if bad:
             refused.append(tag)
     if a.json:
@@ -413,6 +517,50 @@ def watch(a, where: Path) -> int:
               "Tell the owner; do not replace or delete a published file without the owner's decision.")
         return 1
     print(f"privacy watch: {len(releases)} release(s) checked, no finding")
+    return 0
+
+
+def denylist_report(a, where: Path) -> int:
+    """OWNER ONLY, LOCAL: every identity.denylist finding in the named releases as asset, sha256, member path, line, rule and the fingerprint the
+    watch prints for it, written to a new 0600 file. Nothing of it is printed. It never runs in CI: a member path and line in a public file point
+    at the term itself, and CI logs and artifacts of a public repository are public."""
+    if os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get("CI"):
+        raise Refused("denylist-report is for the owner's own machine only, never CI: its rows point at the private terms in public files")
+    if a.out.exists() or a.out.is_symlink():
+        raise Refused("the output file exists; the report is always a new file")
+    loaded = privacy_scan.build_scanner(a.denylist, ROOT / "LICENSE.md", True)
+    privacy_scan.require_denylist(loaded)
+    upstream_record = _upstream_record()
+    rows, summary = [], []
+    for number, tag in enumerate(a.tag, 1):
+        rel = _releases(a.repo, tag)[0]
+        s = loaded.fresh()
+        d = where / f"release-{number}"
+        d.mkdir()
+        todo, skipped, verbatim, listed, indexes = _release_plan(rel, d, False, upstream_record, s, quiet=True)   # installers: never accepted
+        for asset in todo:
+            sa, digest, _ = _scan_asset(asset, d, s)
+            found = 0
+            for (rule, where_, line, fp), n in sorted(sa.term_locations.items()):
+                if rule != "identity.denylist":
+                    continue
+                published, inner = privacy_scan.split_location(where_)
+                rows.append((tag, published, digest, inner, str(line), rule, str(n), fp))
+                found += n
+            if found:
+                summary.append(f"{tag}: one asset ({digest[:12]}): {found} identity.denylist finding(s)")
+        summary.append(f"{tag}: {len(todo)} asset(s) scanned, {skipped} installer(s) left out (never accepted), {verbatim} verified upstream file(s) set aside")
+    fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write("# OWNER ONLY. identity.denylist findings, for verification against the private list. Do not publish, commit or upload this file.\n"
+                "# member: the path inside the asset, with the scanner's annotation; [raw] is the pass over the archive's own bytes (no line),\n"
+                "# [member name] / [tar header] the member's name or header. line 0: no line (binary or raw). fingerprint: what the watch prints.\n")
+        f.write("tag\tasset\tsha256\tmember\tline\trule\tcount\tfingerprint\n")
+        for r in rows:
+            f.write("\t".join(x.replace("\t", " ").replace("\n", " ") for x in r) + "\n")
+    for line in summary:
+        print(line)
+    print(f"{len(rows)} location(s) written to {a.out.name} (mode 0600). Nothing of them was printed.")
     return 0
 
 
@@ -442,11 +590,16 @@ def _command(argv) -> int:
     w.add_argument("--full-within-hours", type=float, default=48)
     w.add_argument("--require-denylist", action="store_true")
     w.add_argument("--json", type=Path)
+    dr = sub.add_parser("denylist-report")
+    dr.add_argument("--repo", required=True)
+    dr.add_argument("--tag", action="append", required=True)
+    dr.add_argument("--denylist", action="append", default=[])
+    dr.add_argument("--out", type=Path, required=True)
     a = ap.parse_args(argv)
     if getattr(a, "receipt", None) and a.receipt.exists():
         raise Refused("the receipt file exists; every publication gets a new one")
     with tempfile.TemporaryDirectory(prefix="publish-") as t:
-        return {"github": publish_github, "r2": publish_r2, "watch": watch}[a.cmd](a, Path(t))
+        return {"github": publish_github, "r2": publish_r2, "watch": watch, "denylist-report": denylist_report}[a.cmd](a, Path(t))
 
 
 def main(argv=None) -> int:

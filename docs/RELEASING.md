@@ -81,6 +81,10 @@ whose licence files are byte for byte the v0.7.4 files. The owner-approved amend
 byte for byte the v0.7.4 file, by its sha256 and path ending, inside desktop installers only. It covers those release artifacts and the
 dependency version only: no relicensing, no change of distribution rights, no additional bundled dependency and no Enterprise activation.
 
+After publication, the privacy watch can pass an asset only through an owner-signed acceptance record, which names the asset by
+sha256 with its exact findings (owner decision 2026-12-26, Option A). Records are inactive until the owner signs one. The owner's
+steps are in [release/PRIVACY_ACCEPTANCE.md](release/PRIVACY_ACCEPTANCE.md).
+
 `publish` makes the release public only after the assets downloaded back from the draft match their checksum, hold what
 the tagged source builds and run in WebAssembly Python. It then builds and signs the images and waits for success. If the
 image run fails after publication, fix the cause and run `images vX.Y.Z` (the build is of the tag).
