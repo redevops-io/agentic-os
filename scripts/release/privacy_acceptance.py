@@ -133,6 +133,8 @@ def load(tag: str, root: Path | None = None) -> tuple[dict | None, list[str], bo
     """(record, problems, present) for a release tag. present: a record or a signature file exists. A record is returned only when its signature
     verifies and its structure is valid; otherwise problems say why (and never quote its content)."""
     root = Path(root or ROOT)
+    if not TAG_RE.match(tag or ""):
+        return None, [], False                 # no record can be named for such a tag: the watch is what it was
     rel, sig = record_paths(tag)
     has_doc, has_sig = (root / rel).exists() or (root / rel).is_symlink(), (root / sig).exists() or (root / sig).is_symlink()
     if not has_doc and not has_sig:
@@ -315,7 +317,7 @@ def propose(report: dict, tag: str, report_sha256: str) -> tuple[dict, list[str]
     linux = list(r.get("linux_source_indexes") or [])
     for a in r["assets"]:
         name, counts = a["name"], dict(a["findings"])
-        if not counts or a.get("status") == "accepted":
+        if not counts:
             continue
         why = never_accepted(name)
         host = [k for k in counts if k in HOST_RULES]

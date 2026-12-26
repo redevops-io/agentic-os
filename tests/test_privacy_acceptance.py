@@ -364,3 +364,8 @@ def test_the_denylist_report_is_local_only_and_writes_paths_to_a_private_file(re
     for r in rows:
         assert f"<denylist location {r[7]}>" in watched
     assert publish.main(["denylist-report", "--repo", REPO, "--tag", TAG, "--denylist", str(deny), "--out", str(out)]) == 1   # never overwritten
+
+
+def test_a_tag_no_record_can_be_named_for_has_no_record(repo):
+    assert A.load("../x") == (None, [], False) and A.load("") == (None, [], False)
+    assert A.load(TAG) == (None, [], False)                              # nothing committed: inactive
