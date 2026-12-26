@@ -113,15 +113,15 @@
       }
     },
     {
-      "value": "053c00a79fa37fbdae3e822ae8131150455af525",
+      "value": "268d98ab16c9a763d5be85ed29d1aa2aba00c771",
       "kind": "git-commit",
-      "meaning": "build_commit of the 0.1.12 candidate for release tag r0prime-v0.1.13 (2026-12-26), every platform group at this one commit: the merge commit of pull request #1287 into main. Its code is the code of 7070282b (the merge of #1286: exact copies of copyleft sources hosted with the release; Microsoft rows as proprietary redistributables; after #1284, #1285, #1281, #1283, #1282, #1279 and the other merges since 0c419c17); #1287 changed only the freeze pins. The release builds must run on release/0.6.0 at the frozen commit (release_manifest.py check-run), and release/0.6.0 had been fast-forwarded to 053c00a7, so the candidate is frozen here, superseding the #1287 pins of 7070282b. On it pytest, native core and import every module (windows-latest, macos-15), gitleaks and docs all passed",
+      "meaning": "build_commit of the 0.1.12 candidate for release tag r0prime-v0.1.13 (2026-12-26), every platform group at this one commit: the merge commit of pull request #1292 into main (Windows installers ship the SQLite 3.49.1 dedication; after #1291, the Linux notices fix, and #1290). It supersedes the pins of 053c00a7 (#1289), whose artifacts were retired: the Linux and Windows installers listed components without licence texts. On 268d98ab pytest, native core and import every module (windows-latest, macos-15), gitleaks and docs all passed; native-packaging run 51993305006 and snap-railsapps run 51993308166 built every Linux, macOS and snap installer from it with release_state=release, on release/0.6.0 at this commit",
       "source": "this repository's git objects; the freeze pull request set it in freeze.json and as BUILD_COMMIT in the Windows workflows listed in check_freeze.py (the per-group freeze.json names it for every platform group; release-publish names no commit); release/0.6.0 is fast-forwarded to that pull request's merge commit",
       "check": [
         {
           "type": "git_commit_tree",
-          "commit": "053c00a79fa37fbdae3e822ae8131150455af525",
-          "tree": "424bee2fc90650cd88371c5e61b003ebd0f6f143"
+          "commit": "268d98ab16c9a763d5be85ed29d1aa2aba00c771",
+          "tree": "5bc25aa25685e48f2f71ba1cf2bac979c38e00f7"
         },
         {
           "type": "repo_text_in_files",
@@ -136,14 +136,14 @@
       ]
     },
     {
-      "value": "424bee2fc90650cd88371c5e61b003ebd0f6f143",
+      "value": "5bc25aa25685e48f2f71ba1cf2bac979c38e00f7",
       "kind": "git-tree",
-      "meaning": "the tree of build_commit 053c00a7 (freeze.json tree; the workflows pin its first eight characters as TREE_PREFIX)",
+      "meaning": "the tree of build_commit 268d98ab (freeze.json tree; the workflows pin its first eight characters as TREE_PREFIX)",
       "source": "`git rev-parse <build_commit>^{tree}` in this repository; check_freeze.py --require-frozen compares the same two values before any prebuild, signing or publication run",
       "check": {
         "type": "git_commit_tree",
-        "commit": "053c00a79fa37fbdae3e822ae8131150455af525",
-        "tree": "424bee2fc90650cd88371c5e61b003ebd0f6f143"
+        "commit": "268d98ab16c9a763d5be85ed29d1aa2aba00c771",
+        "tree": "5bc25aa25685e48f2f71ba1cf2bac979c38e00f7"
       }
     }
   ],
