@@ -25,8 +25,13 @@ record says. Rules at build time (generate_about.py refuses the record, exit 3):
 Rules at publication (`check`): every installer about to go to a public channel carries an About record whose state is the one that
 channel takes. A private candidate goes to no public channel, and a release candidate or a release goes to no channel but its own:
 
-  github-prerelease, snap-edge, snap-beta, snap-candidate   release-candidate
+  github-prerelease, snap-edge, snap-beta                   release-candidate
   github-release, snap-stable, microsoft-store              release
+  snap-candidate                                            release-candidate or release
+
+snap-candidate is the one channel that takes either (owner decision S1, 2026-12-26): a Release-labelled snap revision is uploaded to
+candidate, where it waits for its real-build audit, and the owner promotes exactly that revision to stable, by hand, after
+`check --channel snap-stable` passes on it. A release-candidate revision on candidate can never be promoted: stable takes only a release.
 
 So a GitHub prerelease pairs with a release candidate and a release that is not a prerelease pairs with a release. Promoting a
 prerelease to a release does not change its files: a release-candidate build is refused there and the release is built again as
@@ -83,16 +88,21 @@ STATES = _REC.RELEASE_STATES
 DEFAULT = _REC.DEFAULT_RELEASE_STATE
 LABELS = _REC.RELEASE_STATE_LABELS
 
-#: public channel -> the one state it takes
+#: public channel -> the states it takes (one each, except snap-candidate: owner decision S1, see the module docstring)
 CHANNELS = {
-    "github-prerelease": "release-candidate",
-    "snap-edge": "release-candidate",
-    "snap-beta": "release-candidate",
-    "snap-candidate": "release-candidate",
-    "github-release": "release",
-    "snap-stable": "release",
-    "microsoft-store": "release",
+    "github-prerelease": frozenset({"release-candidate"}),
+    "snap-edge": frozenset({"release-candidate"}),
+    "snap-beta": frozenset({"release-candidate"}),
+    "snap-candidate": frozenset({"release-candidate", "release"}),
+    "github-release": frozenset({"release"}),
+    "snap-stable": frozenset({"release"}),
+    "microsoft-store": frozenset({"release"}),
 }
+
+
+def channel_labels(channel: str) -> str:
+    """'a release candidate', 'a release' or 'a release candidate or a release': what the channel takes, in words."""
+    return " or ".join(f"a {LABELS[st].lower()}" for st in STATES if st in CHANNELS[channel])
 # every installer format this project publishes or might: one this tool cannot open is refused (exit 2), never passed over
 #: The releases of this repository that carry desktop installers and were published before the release state existed (listed from the
 #: releases page on 2026-12-23): their installers say "private candidate" whatever the page says (r0prime-v0.1.12 was promoted from
@@ -153,9 +163,9 @@ def channel_problem(state: str, channel: str) -> str | None:
     want = CHANNELS.get(channel)
     if want is None:
         return f"unknown channel {channel!r} (known: {', '.join(sorted(CHANNELS))})"
-    if state == want:
+    if state in want:
         return None
-    return f"the build is a {LABELS[state].lower()} and channel {channel} takes only a {LABELS[want].lower()}"
+    return f"the build is a {LABELS[state].lower()} and channel {channel} takes only {channel_labels(channel)}"
 
 
 # ------------------------------------------------------------------------------------------------------------------- reading
@@ -497,7 +507,7 @@ def main(argv=None) -> int:
         return max(code for code, _ in probs)
     if a.cmd == "check-release" and (release.get("tag_name") in PRE_STATE_TAGS or not installer_assets(release)):
         return 0
-    print(f"every installer given is a {LABELS[CHANNELS[channel]].lower()}, as channel {channel} requires")
+    print(f"every installer given is {channel_labels(channel)}, as channel {channel} requires")
     return 0
 
 

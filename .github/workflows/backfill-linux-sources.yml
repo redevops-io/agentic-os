@@ -91,9 +91,10 @@ jobs:
           python3 -I scripts/release/backfill_linux_sources.py stage --plan "$PLAN" --inventories inventories --sources sources --extras extras --into publish
           du -sh publish; ls publish | wc -l
       # The generated files are scanned. Not scanned: the source files (the Ubuntu archive's, the registries' and the pinned commits' own bytes,
-      # each checked against its sha256 above) and the notices tars (copies of files the published bundle already carries, read from its bytes).
+      # each checked against its sha256 above) and the notices tars (copies of files the published bundle already carries, read from its bytes,
+      # and, with the plan's archive_notices, copyright files of the archive's sha256-checked .debs).
       - name: No personal or secret data in the generated files
-        run: python3 -I scripts/release/privacy_scan.py scan publish/*.json $(ls publish/*.assertion publish/SHA256SUMS 2>/dev/null)
+        run: python3 -I scripts/release/privacy_scan.py scan publish/*.json $(ls publish/*.assertion publish/SHA256SUMS* 2>/dev/null)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: backfill-publish

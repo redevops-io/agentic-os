@@ -434,13 +434,13 @@ TSV_HEAD = "package\tversion\tarchitecture\tsource\tsource_version\n"
 
 
 def test_the_staged_record_and_its_apache_text_are_attributed_and_the_record_is_read(tmp_path):
-    tsv = TSV_HEAD + "foo-tools\t1.2-3\tamd64\tfoo\t1.2-3\nlibbar0\t0.9-1\tamd64\tlibbar0\t0.9-1\nlibfoo1\t1.2-3\tamd64\tfoo\t1.2-3\n"
+    tsv = L.STAGED_RECORD_MARKER + "\n" + TSV_HEAD + "foo-tools\t1.2-3\tamd64\tfoo\t1.2-3\nlibbar0\t0.9-1\tamd64\tlibbar0\t0.9-1\nlibfoo1\t1.2-3\tamd64\tfoo\t1.2-3\n"
     body = _snap_case(tmp_path, extra={"usr/share/doc/railsapps/staged-packages.tsv": tsv.encode(), "usr/share/doc/railsapps/Apache-2.0": b"Apache\n"})
     by = {f["path"]: f for f in body["files"]}
     assert by["usr/share/doc/railsapps/staged-packages.tsv"]["origin"] == "generated"
     assert by["usr/share/doc/railsapps/Apache-2.0"]["origin"] == "notice"
     rec = L.staged_record(tmp_path / "snap", TOOLS)
-    assert rec["path"] == "usr/share/doc/railsapps/staged-packages.tsv" and len(rec["rows"]) == 3 and not rec["malformed"]
+    assert rec["path"] == "usr/share/doc/railsapps/staged-packages.tsv" and len(rec["rows"]) == 3 and not rec["malformed"] and rec["reconciled"]
     inv = {"schema": L.SCHEMA, "artifact": {"kind": "snap", "sha256": "0" * 64}, "resolver": "staged-debs", "staged_record": rec, **body}
     assert L.problems(inv, TOOLS) == []
 
@@ -469,7 +469,7 @@ def test_a_malformed_or_linked_staged_record_is_refused(tmp_path):
         f.write_text(text)
         assert L.staged_record(tmp_path, TOOLS)["malformed"] is True, text
     f.write_text(TSV_HEAD + "a\t1:2.0-1\tamd64\ta-src\t2.0-1\n")
-    assert L.staged_record(tmp_path, TOOLS) == {"path": "usr/share/doc/railsapps/staged-packages.tsv", "malformed": False,
+    assert L.staged_record(tmp_path, TOOLS) == {"path": "usr/share/doc/railsapps/staged-packages.tsv", "malformed": False, "reconciled": False,
                                                 "rows": [{"package": "a", "version": "1:2.0-1", "architecture": "amd64", "source": "a-src", "source_version": "2.0-1"}]}
     f.unlink()
     f.symlink_to("/etc/passwd")
@@ -477,6 +477,36 @@ def test_a_malformed_or_linked_staged_record_is_refused(tmp_path):
     inv = {"schema": L.SCHEMA, "artifact": {"kind": "snap", "sha256": "0" * 64}, "resolver": "staged-debs", "files": [], "packages": [],
            "unresolved": [], "tools": [], "staged_record": {"path": "x", "rows": [], "malformed": True}}
     assert any("not the staged-packages table" in p for p in L.problems(inv, TOOLS))
+
+
+def _record_inv(tmp_path, tsv: str, resolver="staged-debs", extra=None):
+    tmp_path.mkdir(parents=True)
+    body = _snap_case(tmp_path, extra={"usr/share/doc/railsapps/staged-packages.tsv": tsv.encode(), **(extra or {})})
+    return {"schema": L.SCHEMA, "artifact": {"kind": "snap", "sha256": "0" * 64}, "resolver": resolver,
+            "staged_record": L.staged_record(tmp_path / "snap", TOOLS), **body}
+
+
+SHIPPED_ROWS = "foo-tools\t1.2-3\tamd64\tfoo\t1.2-3\nlibbar0\t0.9-1\tamd64\tlibbar0\t0.9-1\nlibfoo1\t1.2-3\tamd64\tfoo\t1.2-3\n"
+
+
+def test_a_reconciled_record_must_name_exactly_what_ships_and_a_fresh_build_must_carry_one(tmp_path):
+    """packaging/sbom/prime_record.py rewrites the record after the gpu cleanup: from then on a row whose package ships nothing is refused,
+    and so is a notice copy of such a package; a build inventoried from its own staged .debs must carry such a record."""
+    marked = L.STAGED_RECORD_MARKER + "\n" + TSV_HEAD
+    assert L.problems(_record_inv(tmp_path / "a", marked + SHIPPED_ROWS), TOOLS) == []
+    gone = "libsensors5\t1:3.6.0-9build1\tamd64\tlm-sensors\t1:3.6.0-9build1\n"
+    probs = L.problems(_record_inv(tmp_path / "b", marked + SHIPPED_ROWS + gone), TOOLS)
+    assert probs == ["libsensors5 1:3.6.0-9build1: in the snap's staged-packages record, but the snap ships none of its files"]
+    copy = {"usr/share/doc/railsapps/package-notices/libsensors5/copyright": COPYRIGHT_B}
+    probs = L.problems(_record_inv(tmp_path / "c", marked + SHIPPED_ROWS, extra=copy), TOOLS)
+    assert probs == ["usr/share/doc/railsapps/package-notices/libsensors5: a notice copy of a package the snap ships no file of"]
+    probs = L.problems(_record_inv(tmp_path / "d", TSV_HEAD + SHIPPED_ROWS), TOOLS)
+    assert len(probs) == 1 and "not reconciled with what the snap ships" in probs[0]
+    # a snap built before the record was reconciled, inventoried from the archive (the historical backfills): the one-way rule only
+    assert L.problems(_record_inv(tmp_path / "e", TSV_HEAD + SHIPPED_ROWS + gone, resolver="ubuntu-archive"), TOOLS) == []
+    # still both ways: a package that ships files must be a row
+    probs = L.problems(_record_inv(tmp_path / "f", marked + "".join(r + "\n" for r in SHIPPED_ROWS.splitlines() if not r.startswith("libbar0"))), TOOLS)
+    assert probs == ["libbar0 0.9-1: ships files but is not in the snap's staged-packages record"]
 
 
 def test_source_asset_names_carry_only_characters_github_keeps():
@@ -636,7 +666,8 @@ def test_the_inventory_refuses_libjbig_in_a_snap_whether_it_ships_files_or_is_on
     assert any("libjbig0 2.1-6.1ubuntu2: must not be shipped in the snap" in p for p in L.problems(shipped, TOOLS))
     recorded = dict(base, packages=[], staged_record={"path": "usr/share/doc/railsapps/staged-packages.tsv", "rows": [row], "malformed": False})
     assert any("listed in the snap's staged-packages record, must not be shipped in the snap" in p for p in L.problems(recorded, TOOLS))
-    assert not L.problems(dict(base, packages=[], staged_record={"path": "usr/share/doc/railsapps/staged-packages.tsv", "rows": [], "malformed": False}), TOOLS)
+    assert not L.problems(dict(base, packages=[], staged_record={"path": "usr/share/doc/railsapps/staged-packages.tsv", "rows": [], "malformed": False,
+                                                                 "reconciled": True}), TOOLS)
 
 
 # ── every staged package carries its notice in the snap, though the gnome extension's gpu-2404 cleanup deletes documentation ─────────────
@@ -775,3 +806,115 @@ def test_the_notice_command_exits_3_for_missing_copies_and_2_for_any_failure(tmp
     assert N.main(args) == 3, "libquux1 has no notice anywhere"
     (staged / "broken.deb").write_bytes(b"!<arch>\nnot a deb")
     assert N.main(args) == 2
+
+
+# ── the record says what ships: the gnome extension's gpu cleanup runs after every part, so prime_record.py runs it on a copy first ──────────
+
+R = _load("prime_record")
+SENS = "usr/lib/x86_64-linux-gnu"
+# the shape of canonical/gpu-snap bin/gpu-2404-cleanup (its list is read unquoted, so a glob in it expands), with a find any find has
+FAKE_CLEANUP = r'''#!/bin/bash
+set -euo pipefail
+SELF="$( cd -- "$(dirname "$0")/.." ; pwd -P )"
+rm -rf $(sed -e '/^#/d' -e '/^$/d' -e "s|^|${CRAFT_PRIME}/|" "${SELF}/lists/$1.${CRAFT_TARGET_ARCH}.list")
+find "${CRAFT_PRIME}" -type l ! -exec test -e {} \; -delete
+'''
+
+
+def _primed(tmp_path):
+    """A prime directory after the app part's prime (its record hard-linked from the install directory, a notice copy per row), the staged
+    .debs, and a gpu/cleanup part source whose list removes all of libsensors5, leaving libsens-dev's only file a dangling link."""
+    staged = tmp_path / "stage_packages"
+    staged.mkdir(parents=True)
+    pkgs = {"libfoo1": ({f"{SENS}/libfoo.so.1": elf(b"\x02" * 20), "usr/share/doc/libfoo1/copyright": COPYRIGHT_A}, "foo"),
+            "libsensors5": ({f"{SENS}/libsensors.so.5.0.0": elf(b"\x40" * 20), f"{SENS}/libsensors.so.5": ("link", "libsensors.so.5.0.0"),
+                             "usr/share/doc/libsensors5/copyright": COPYRIGHT_B}, "lm-sensors"),
+            "libsens-dev": ({f"{SENS}/libsensors.so": ("link", "libsensors.so.5")}, "lm-sensors"),
+            "libsensors-config": ({"etc/sensors3.conf": b"conf\n", "usr/share/doc/libsensors-config/copyright": COPYRIGHT_B}, "lm-sensors")}
+    prime, install = tmp_path / "prime", tmp_path / "install"
+    rows = []
+    for name, (files, src) in pkgs.items():
+        deb(staged / f"{name}.deb", name, "1.0-1", files, source=src)
+        _write_tree(prime, files)
+        _write_tree(prime, {f"usr/share/doc/railsapps/package-notices/{name}/copyright": COPYRIGHT_B})
+        rows.append(f"{name}\t1.0-1\tamd64\t{src}\t1.0-1\n")
+    rec = install / "usr/share/doc/railsapps/staged-packages.tsv"
+    rec.parent.mkdir(parents=True)
+    rec.write_text(TSV_HEAD + "".join(sorted(rows)))
+    os.link(rec, prime / "usr/share/doc/railsapps/staged-packages.tsv")
+    src = tmp_path / "parts/gnome/gpu/cleanup/src"
+    (src / "bin").mkdir(parents=True)
+    (src / "lists").mkdir()
+    (src / "bin/gpu-2404-cleanup").write_text(FAKE_CLEANUP)
+    (src / "lists/mesa-2404.amd64.list").write_text(f"# Content\n{SENS}/libsensors.so.5*\nusr/share/doc/libsensors5\n"
+                                                    "usr/share/doc/libsensors-config/copyright\n")
+    return prime, staged, src / "bin/gpu-2404-cleanup", rec
+
+
+def test_the_record_loses_exactly_the_packages_the_gpu_cleanup_leaves_no_file_of(tmp_path):
+    prime, staged, cleanup, install_rec = _primed(tmp_path)
+    before = install_rec.read_bytes()
+    gone = R.reconcile(prime, staged, cleanup, "mesa-2404", tmp_path / "work", TOOLS, env={"PATH": os.environ["PATH"], "CRAFT_TARGET_ARCH": "amd64"})
+    assert gone == ["libsens-dev", "libsensors5"]
+    rec = L.staged_record(prime, TOOLS)
+    assert rec["reconciled"] and not rec["malformed"] and [r["package"] for r in rec["rows"]] == ["libfoo1", "libsensors-config"]
+    notices = prime / "usr/share/doc/railsapps/package-notices"
+    assert sorted(p.name for p in notices.iterdir()) == ["libfoo1", "libsensors-config"]
+    # the real prime directory is the extension's to clean: nothing of it but the record and the two notice copies changed here
+    assert (prime / f"{SENS}/libsensors.so.5.0.0").is_file() and (prime / "usr/share/doc/libsensors-config/copyright").is_file()
+    assert install_rec.read_bytes() == before, "the install directory's record (a hard link of the primed one) is never edited in place"
+    assert not (tmp_path / "work").exists()
+    with pytest.raises(L.Refused, match="already reconciled"):
+        R.reconcile(prime, staged, cleanup, "mesa-2404", tmp_path / "work", TOOLS, env={"CRAFT_TARGET_ARCH": "amd64"})
+
+
+def test_the_record_command_refuses_without_the_cleanup_script_its_arch_or_a_staged_deb_for_a_row(tmp_path, monkeypatch, capsys):
+    prime, staged, cleanup, _ = _primed(tmp_path)
+    args = ["snap", "--prime", str(prime), "--debs", str(staged), "--provider", "mesa-2404", "--work", str(tmp_path / "work")]
+
+    def refused(extra, words):
+        assert R.main(args + extra) == 2
+        err = capsys.readouterr().err
+        assert words in err, err
+        assert not (tmp_path / "work").exists(), "no copy of the prime directory is left behind"
+    monkeypatch.delenv("CRAFT_TARGET_ARCH", raising=False)
+    refused(["--cleanup", str(cleanup)], "CRAFT_TARGET_ARCH is not set")
+    monkeypatch.setenv("CRAFT_TARGET_ARCH", "amd64")
+    refused(["--cleanup", str(tmp_path / "parts/gnome/gpu/cleanup/src/bin/none")], "no gpu cleanup script at")
+    (staged / "libfoo1.deb").unlink()
+    refused(["--cleanup", str(cleanup)], "in the record but not a staged .deb: libfoo1")
+    prime, staged, cleanup, _ = _primed(tmp_path / "again")
+    args = ["snap", "--prime", str(prime), "--debs", str(staged), "--provider", "mesa-2404", "--work", str(tmp_path / "work")]
+    cleanup.write_text("#!/bin/bash\nexit 1\n")
+    refused(["--cleanup", str(cleanup)], "CalledProcessError")                 # a failing cleanup stops the build
+    assert not L.staged_record(prime, TOOLS)["reconciled"]
+    prime, staged, cleanup, _ = _primed(tmp_path / "ok")
+    assert R.main(["snap", "--prime", str(prime), "--debs", str(staged), "--provider", "mesa-2404", "--work", str(tmp_path / "w3"),
+                   "--cleanup", str(cleanup)]) == 0
+
+
+def test_a_package_not_to_be_shipped_keeps_its_row_so_the_inventory_still_refuses_it(tmp_path):
+    """libjbig0 is not to be shipped in the snap: even when the gpu cleanup leaves no file of it, its row is not taken out here, so the inventory's
+    refusal of a not-shipped package named in the record still fires (nothing that refused before passes now)."""
+    prime, staged, cleanup, _ = _primed(tmp_path)
+    deb(staged / "libjbig0.deb", "libjbig0", "1.0-1", {f"{SENS}/libjbig.so.0": elf(b"\x33" * 20)}, source="jbigkit")
+    rec = prime / "usr/share/doc/railsapps/staged-packages.tsv"
+    text = rec.read_text()
+    rec.unlink()
+    rec.write_text(text + "libjbig0\t1.0-1\tamd64\tjbigkit\t1.0-1\n")              # staged, recorded, and its file already gone
+    gone = R.reconcile(prime, staged, cleanup, "mesa-2404", tmp_path / "work", TOOLS, env={"PATH": os.environ["PATH"], "CRAFT_TARGET_ARCH": "amd64"})
+    assert "libjbig0" not in gone and "libjbig0" in [r["package"] for r in L.staged_record(prime, TOOLS)["rows"]]
+    inv = {"schema": L.SCHEMA, "artifact": {"kind": "snap", "sha256": "0" * 64}, "files": [], "tools": [], "unresolved": [], "packages": [],
+           "resolver": "staged-debs", "staged_record": L.staged_record(prime, TOOLS)}
+    assert any("libjbig0 1.0-1: listed in the snap's staged-packages record, must not be shipped" in p for p in L.problems(inv, TOOLS))
+
+
+def test_a_record_row_that_is_not_a_package_name_is_refused_before_anything_is_removed(tmp_path):
+    prime, staged, cleanup, _ = _primed(tmp_path)
+    rec = prime / "usr/share/doc/railsapps/staged-packages.tsv"
+    text = rec.read_text()
+    rec.unlink()
+    rec.write_text(text + ".\t1\tamd64\tx\t1\n")
+    with pytest.raises(L.Refused, match="not a Debian package name"):
+        R.reconcile(prime, staged, cleanup, "mesa-2404", tmp_path / "work", TOOLS, env={"CRAFT_TARGET_ARCH": "amd64"})
+    assert (prime / "usr/share/doc/railsapps/package-notices/libsensors5").is_dir()
