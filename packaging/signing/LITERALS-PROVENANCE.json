@@ -113,15 +113,15 @@
       }
     },
     {
-      "value": "7070282b7a38481d166de923812ef5ca24341c79",
+      "value": "053c00a79fa37fbdae3e822ae8131150455af525",
       "kind": "git-commit",
-      "meaning": "build_commit of the 0.1.12 candidate named at the re-freeze for release tag r0prime-v0.1.13 (2026-12-26), every platform group at this one commit: the merge commit of pull request #1286 into main (exact copies of copyleft sources hosted with the release; Microsoft rows as proprietary redistributables), after #1284 (second 0.1.11 source backfill on r0prime-v0.1.12), #1285 (the snap candidate takes a Release), #1281, #1283 (every UI npm package and installer-tool part at its exact version), #1282, #1279 and the other merges since 0c419c17 (the 2026-12-23 freeze, which it supersedes). On it pytest, native core and import every module (windows-latest, macos-15), gitleaks and docs all passed",
+      "meaning": "build_commit of the 0.1.12 candidate for release tag r0prime-v0.1.13 (2026-12-26), every platform group at this one commit: the merge commit of pull request #1287 into main. Its code is the code of 7070282b (the merge of #1286: exact copies of copyleft sources hosted with the release; Microsoft rows as proprietary redistributables; after #1284, #1285, #1281, #1283, #1282, #1279 and the other merges since 0c419c17); #1287 changed only the freeze pins. The release builds must run on release/0.6.0 at the frozen commit (release_manifest.py check-run), and release/0.6.0 had been fast-forwarded to 053c00a7, so the candidate is frozen here, superseding the #1287 pins of 7070282b. On it pytest, native core and import every module (windows-latest, macos-15), gitleaks and docs all passed",
       "source": "this repository's git objects; the freeze pull request set it in freeze.json and as BUILD_COMMIT in the Windows workflows listed in check_freeze.py (the per-group freeze.json names it for every platform group; release-publish names no commit); release/0.6.0 is fast-forwarded to that pull request's merge commit",
       "check": [
         {
           "type": "git_commit_tree",
-          "commit": "7070282b7a38481d166de923812ef5ca24341c79",
-          "tree": "e7dfaa23d55877a892595b9ca049b6f35c326c85"
+          "commit": "053c00a79fa37fbdae3e822ae8131150455af525",
+          "tree": "424bee2fc90650cd88371c5e61b003ebd0f6f143"
         },
         {
           "type": "repo_text_in_files",
@@ -136,14 +136,14 @@
       ]
     },
     {
-      "value": "e7dfaa23d55877a892595b9ca049b6f35c326c85",
+      "value": "424bee2fc90650cd88371c5e61b003ebd0f6f143",
       "kind": "git-tree",
-      "meaning": "the tree of build_commit 7070282b (freeze.json tree; the workflows pin its first eight characters as TREE_PREFIX)",
+      "meaning": "the tree of build_commit 053c00a7 (freeze.json tree; the workflows pin its first eight characters as TREE_PREFIX)",
       "source": "`git rev-parse <build_commit>^{tree}` in this repository; check_freeze.py --require-frozen compares the same two values before any prebuild, signing or publication run",
       "check": {
         "type": "git_commit_tree",
-        "commit": "7070282b7a38481d166de923812ef5ca24341c79",
-        "tree": "e7dfaa23d55877a892595b9ca049b6f35c326c85"
+        "commit": "053c00a79fa37fbdae3e822ae8131150455af525",
+        "tree": "424bee2fc90650cd88371c5e61b003ebd0f6f143"
       }
     }
   ],
