@@ -101,7 +101,7 @@ def test_the_staged_packages_are_recorded_in_the_snap_and_the_docker_notice_is_k
     # that part's own script on a copy of the prime directory; the inventory then checks the record both ways
     prime = SNAP["parts"]["app"]["override-prime"]
     assert prime.index("craftctl default") < prime.index('packaging/sbom/prime_record.py" snap --prime "$CRAFT_PRIME"')
-    assert '--cleanup "$CRAFT_PART_SRC/../../gpu/cleanup/src/bin/gpu-2404-cleanup" --provider mesa-2404' in prime
+    assert '--cleanup "$CRAFT_PART_SRC/../../gnome/gpu/cleanup/src/bin/gpu-2404-cleanup" --provider mesa-2404' in prime
     assert SNAP["base"] == "core24" and SNAP["apps"]["railsapps"]["extensions"] == ["gnome"], "the cleanup script and provider are core24's"
     assert "|| " not in prime and "set -eux" in prime, "a refusal stops the build"
     assert "usr/share/doc/railsapps" in recorder and "staged-packages.tsv" in recorder and "dpkg-deb -f" in recorder

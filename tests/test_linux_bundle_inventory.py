@@ -842,7 +842,7 @@ def _primed(tmp_path):
     rec.parent.mkdir(parents=True)
     rec.write_text(TSV_HEAD + "".join(sorted(rows)))
     os.link(rec, prime / "usr/share/doc/railsapps/staged-packages.tsv")
-    src = tmp_path / "parts/gpu/cleanup/src"
+    src = tmp_path / "parts/gnome/gpu/cleanup/src"
     (src / "bin").mkdir(parents=True)
     (src / "lists").mkdir()
     (src / "bin/gpu-2404-cleanup").write_text(FAKE_CLEANUP)
@@ -868,20 +868,53 @@ def test_the_record_loses_exactly_the_packages_the_gpu_cleanup_leaves_no_file_of
         R.reconcile(prime, staged, cleanup, "mesa-2404", tmp_path / "work", TOOLS, env={"CRAFT_TARGET_ARCH": "amd64"})
 
 
-def test_the_record_command_refuses_without_the_cleanup_script_its_arch_or_a_staged_deb_for_a_row(tmp_path, monkeypatch):
+def test_the_record_command_refuses_without_the_cleanup_script_its_arch_or_a_staged_deb_for_a_row(tmp_path, monkeypatch, capsys):
     prime, staged, cleanup, _ = _primed(tmp_path)
     args = ["snap", "--prime", str(prime), "--debs", str(staged), "--provider", "mesa-2404", "--work", str(tmp_path / "work")]
+
+    def refused(extra, words):
+        assert R.main(args + extra) == 2
+        err = capsys.readouterr().err
+        assert words in err, err
+        assert not (tmp_path / "work").exists(), "no copy of the prime directory is left behind"
     monkeypatch.delenv("CRAFT_TARGET_ARCH", raising=False)
-    assert R.main(args + ["--cleanup", str(cleanup)]) == 2, "no CRAFT_TARGET_ARCH: the script would read no list"
+    refused(["--cleanup", str(cleanup)], "CRAFT_TARGET_ARCH is not set")
     monkeypatch.setenv("CRAFT_TARGET_ARCH", "amd64")
-    assert R.main(args + ["--cleanup", str(tmp_path / "parts/gpu/cleanup/src/bin/none")]) == 2
+    refused(["--cleanup", str(tmp_path / "parts/gnome/gpu/cleanup/src/bin/none")], "no gpu cleanup script at")
     (staged / "libfoo1.deb").unlink()
-    assert R.main(args + ["--cleanup", str(cleanup)]) == 2, "a row with no staged .deb"
+    refused(["--cleanup", str(cleanup)], "in the record but not a staged .deb: libfoo1")
     prime, staged, cleanup, _ = _primed(tmp_path / "again")
+    args = ["snap", "--prime", str(prime), "--debs", str(staged), "--provider", "mesa-2404", "--work", str(tmp_path / "work")]
     cleanup.write_text("#!/bin/bash\nexit 1\n")
-    assert R.main(["snap", "--prime", str(prime), "--debs", str(staged), "--provider", "mesa-2404", "--work", str(tmp_path / "w2"),
-                   "--cleanup", str(cleanup)]) == 2, "a failing cleanup stops the build"
+    refused(["--cleanup", str(cleanup)], "CalledProcessError")                 # a failing cleanup stops the build
     assert not L.staged_record(prime, TOOLS)["reconciled"]
     prime, staged, cleanup, _ = _primed(tmp_path / "ok")
     assert R.main(["snap", "--prime", str(prime), "--debs", str(staged), "--provider", "mesa-2404", "--work", str(tmp_path / "w3"),
                    "--cleanup", str(cleanup)]) == 0
+
+
+def test_a_package_not_to_be_shipped_keeps_its_row_so_the_inventory_still_refuses_it(tmp_path):
+    """libjbig0 is not to be shipped in the snap: even when the gpu cleanup leaves no file of it, its row is not taken out here, so the inventory's
+    refusal of a not-shipped package named in the record still fires (nothing that refused before passes now)."""
+    prime, staged, cleanup, _ = _primed(tmp_path)
+    deb(staged / "libjbig0.deb", "libjbig0", "1.0-1", {f"{SENS}/libjbig.so.0": elf(b"\x33" * 20)}, source="jbigkit")
+    rec = prime / "usr/share/doc/railsapps/staged-packages.tsv"
+    text = rec.read_text()
+    rec.unlink()
+    rec.write_text(text + "libjbig0\t1.0-1\tamd64\tjbigkit\t1.0-1\n")              # staged, recorded, and its file already gone
+    gone = R.reconcile(prime, staged, cleanup, "mesa-2404", tmp_path / "work", TOOLS, env={"PATH": os.environ["PATH"], "CRAFT_TARGET_ARCH": "amd64"})
+    assert "libjbig0" not in gone and "libjbig0" in [r["package"] for r in L.staged_record(prime, TOOLS)["rows"]]
+    inv = {"schema": L.SCHEMA, "artifact": {"kind": "snap", "sha256": "0" * 64}, "files": [], "tools": [], "unresolved": [], "packages": [],
+           "resolver": "staged-debs", "staged_record": L.staged_record(prime, TOOLS)}
+    assert any("libjbig0 1.0-1: listed in the snap's staged-packages record, must not be shipped" in p for p in L.problems(inv, TOOLS))
+
+
+def test_a_record_row_that_is_not_a_package_name_is_refused_before_anything_is_removed(tmp_path):
+    prime, staged, cleanup, _ = _primed(tmp_path)
+    rec = prime / "usr/share/doc/railsapps/staged-packages.tsv"
+    text = rec.read_text()
+    rec.unlink()
+    rec.write_text(text + ".\t1\tamd64\tx\t1\n")
+    with pytest.raises(L.Refused, match="not a Debian package name"):
+        R.reconcile(prime, staged, cleanup, "mesa-2404", tmp_path / "work", TOOLS, env={"CRAFT_TARGET_ARCH": "amd64"})
+    assert (prime / "usr/share/doc/railsapps/package-notices/libsensors5").is_dir()
