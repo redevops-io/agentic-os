@@ -3,9 +3,9 @@
  "product_slug": "Agentic Apps R0-prime_0.1.12",
  "product_version": "0.1.12",
  "groups": {
-  "linux-appimage": {"commit": "053c00a79fa37fbdae3e822ae8131150455af525", "tree": "424bee2fc90650cd88371c5e61b003ebd0f6f143"},
-  "linux-deb": {"commit": "053c00a79fa37fbdae3e822ae8131150455af525", "tree": "424bee2fc90650cd88371c5e61b003ebd0f6f143"},
-  "macos-dmg": {"commit": "053c00a79fa37fbdae3e822ae8131150455af525", "tree": "424bee2fc90650cd88371c5e61b003ebd0f6f143"},
-  "windows": {"commit": "053c00a79fa37fbdae3e822ae8131150455af525", "tree": "424bee2fc90650cd88371c5e61b003ebd0f6f143", "tree_prefix": "424bee2f"}
+  "linux-appimage": {"commit": "268d98ab16c9a763d5be85ed29d1aa2aba00c771", "tree": "5bc25aa25685e48f2f71ba1cf2bac979c38e00f7"},
+  "linux-deb": {"commit": "268d98ab16c9a763d5be85ed29d1aa2aba00c771", "tree": "5bc25aa25685e48f2f71ba1cf2bac979c38e00f7"},
+  "macos-dmg": {"commit": "268d98ab16c9a763d5be85ed29d1aa2aba00c771", "tree": "5bc25aa25685e48f2f71ba1cf2bac979c38e00f7"},
+  "windows": {"commit": "268d98ab16c9a763d5be85ed29d1aa2aba00c771", "tree": "5bc25aa25685e48f2f71ba1cf2bac979c38e00f7", "tree_prefix": "5bc25aa2"}
  }
 }
