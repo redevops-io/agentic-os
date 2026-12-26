@@ -19,7 +19,9 @@ WHAT IT GUARANTEES, WHEN IT IS THE THING USED
 
 WHAT IT CANNOT DO. It is a gate only for those who run it. Anyone with write access can still use the web page or `gh`/the API directly, and
 anyone holding a storage token can write to the bucket. Only repository and storage settings close those routes. `watch` finds such an
-upload AFTER it is public and fails loudly (.github/workflows/publication-privacy-watch.yml runs it); it prevents nothing.
+upload AFTER it is public and fails loudly (.github/workflows/publication-privacy-watch.yml runs it); it prevents nothing. Like publication, it
+does not read a file proved to be upstream's own source bytes (verified_upstream_sources: listed by a source index of the same release, GitHub's
+digest is the indexed sha256, and that sha256 is the upstream record's, checked online); it says per release how many it set aside.
 
 It reads no credential of its own: `gh` uses its own sign-in, `aws` the AWS_* variables of the caller. Standard library only.
 """

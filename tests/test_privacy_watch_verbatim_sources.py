@@ -107,6 +107,7 @@ def ubuntu_pkg(source: str, version: str, files: dict[str, bytes]) -> dict:
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     w = World(tmp_path)
+    monkeypatch.setitem(sys.modules, "source_gate", G)               # the gate (and its ubuntu_sources) these fakes patch is the one the watch uses
     monkeypatch.setattr(publish, "_releases", lambda repo, tag: [w.release()])
     monkeypatch.setattr(publish, "_upstream_record", lambda: (w.get_json, None))
     monkeypatch.setattr(SRC, "_get", w.get)
