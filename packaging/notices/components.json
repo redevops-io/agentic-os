@@ -324,6 +324,25 @@
    "decision": "D-LIC-13",
    "declared": "Apache-2.0 OR GPL-2.0-only",
    "licence_applies": "Apache-2.0, one of the two licences the project offers (Apache-2.0 OR GPL-2.0-only): the crate is used and redistributed here under the Apache License 2.0 (its LICENSE-APACHE, shown below); the GPL-2.0-only alternative is not the one used. Its exact source is also hosted with this release (SOURCE-OFFER.md, \"Exact source copies hosted with this version\"; owner ruling 2026-12-26)."
+  },
+  "cargo:libappindicator-sys@0.9.0": {
+   "decision": "D-LIC-13",
+   "declared": "Apache-2.0 OR MIT (Cargo.toml)",
+   "texts": [
+    "libappindicator-rs-libappindicator-sys-v0.9.0-LICENSE-MIT.txt"
+   ],
+   "note": "The crate package (crates.io, sha256 6e9ec52138abedcc58dc17a7c6c0c00a2bdb4f3427c7f63fa97fd0d859155caf, equal to the crates.io index cksum and the Cargo.lock checksum) holds no licence file, and its Cargo.toml names no repository. Its .cargo_vcs_info.json names commit eafd1e3682a1247f595410266091e9684021cb6f of tauri-apps/libappindicator-rs (path_in_vcs 'sys'), which is the tag libappindicator-sys-v0.9.0; the package's Cargo.toml.orig, src/lib.rs and CHANGELOG.md are byte-identical to sys/ at that commit. The text below is LICENSE-MIT at the root of the repository at that commit (texts/MANIFEST.json: source URL and sha256). The crate is linked into the Linux launcher (tray icon).",
+   "unverified": "The MIT text is the upstream repository's file at the exact commit the package was published from, not a file of the package (the package ships none).",
+   "licence_applies": "MIT, one of the two licences the project offers (Apache-2.0 OR MIT): the crate is used and redistributed here under the MIT licence, whose text and copyright lines (qDot; Tauri Apps Contributors) are in the repository's LICENSE-MIT shown below; the Apache-2.0 alternative is not the one used (owner ruling 2026-12-26)."
+  },
+  "key:platform:webkit2gtk": {
+   "decision": "",
+   "declared": "as stated in the Debian copyright file of each Ubuntu package named below (shown in full)",
+   "system_packages": [
+    "libwebkit2gtk-4.1-0",
+    "libjavascriptcoregtk-4.1-0"
+   ],
+   "note": "WebKitGTK is an operating-system library. The .deb does not contain it: it declares it as a package dependency (Depends: libwebkit2gtk-4.1-0) and uses the copy the host installs. The AppImage bundles the Ubuntu packages from the build machine and carries each one's Debian copyright file at usr/share/doc/<package>/copyright, recorded with its sha256 in linux-appimage-inventory-<arch>.json. The snap stages the same Ubuntu packages and carries their copyright files at usr/share/doc/railsapps/package-notices/<package>/copyright (snap-inventory-<arch>.json). The text below is the Debian copyright file of the exact Ubuntu package versions named with it, read from the package database of the build machine (the same files finalize_appimage.py copies into the AppImage; check_notices_vs_sbom.py --appimage-inventory compares version and sha256 with the AppImage's inventory)."
   }
  },
  "static_components": [

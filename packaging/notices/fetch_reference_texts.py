@@ -109,6 +109,17 @@ ENTRIES["duckdb-1.5.5-third_party-tdigest-NOTICES.txt"] = (
     f"{RAW}/duckdb/duckdb/{DUCK}/third_party/tdigest/NOTICES",
     "DuckDB source tree tag v1.5.5, third_party/tdigest/NOTICES (as above: linkage not established)")
 
+# libappindicator-sys 0.9.0 (Linux launcher, tray icon): its crate package holds no licence file and its Cargo.toml names no
+# repository, so fetch_crate_sources.py cannot find the upstream files by itself. The package's .cargo_vcs_info.json names commit
+# eafd1e36 of tauri-apps/libappindicator-rs (path_in_vcs "sys"), which is the tag libappindicator-sys-v0.9.0.
+LIBAPPINDICATOR = "eafd1e3682a1247f595410266091e9684021cb6f"
+ENTRIES["libappindicator-rs-libappindicator-sys-v0.9.0-LICENSE-MIT.txt"] = (
+    f"{RAW}/tauri-apps/libappindicator-rs/{LIBAPPINDICATOR}/LICENSE-MIT",
+    "LICENSE-MIT at the root of tauri-apps/libappindicator-rs at commit eafd1e36 (tag libappindicator-sys-v0.9.0), the commit "
+    "the crates.io package libappindicator-sys 0.9.0 was published from (its .cargo_vcs_info.json, path_in_vcs 'sys'). The package "
+    "(sha256 6e9ec521..., equal to the crates.io index cksum and the Cargo.lock checksum) holds no licence file; its Cargo.toml.orig, "
+    "src/lib.rs and CHANGELOG.md are byte-identical to sys/ at that commit (compared 2026-12-26). Not a file of the package")
+
 # Microsoft parts of the Windows installers (sidecar runtime DLLs, the WebView2 loader linked into the launcher, the WebView2
 # Runtime installer embedded by tauri-bundler's offlineInstaller mode). Versions: what native-packaging run 51438372691
 # (windows-2022, 2026-12-23) shipped, read from the files' version resources and compared byte for byte where a Microsoft or

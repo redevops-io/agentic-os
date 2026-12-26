@@ -47,7 +47,10 @@ EXTRA="$PK/notices/out/crate-sources"
 "$TPY" -I "$PK/notices/fetch_crate_sources.py" --sbom "$DIST/sbom-pass1/sbom.cdx.json" --out "$EXTRA" \
     ${CRATES[@]+"${CRATES[@]}"} ${EXCL[@]+"${EXCL[@]}"}
 CRATES=(--crates-dir "$EXTRA" ${CRATES[@]+"${CRATES[@]}"})     # EXTRA first: its upstream licence texts win over a registry package with none
-# 4. notices + staging (writes deploy/launcher/src-tauri/licenses)
+# 4. notices + staging (writes deploy/launcher/src-tauri/licenses). Linux: the Debian copyright files of the Ubuntu packages that
+#    components.json names for an operating-system library the AppImage bundles (WebKitGTK) come from this machine's package database,
+#    the same files finalize_appimage.py copies into the AppImage.
+DPKG=(); if [ "$OS" = linux ]; then DPKG=(--dpkg-root /); fi
 "$PK/notices/build-licenses.sh" --platform "$OS" --sbom "$DIST/sbom-pass1/sbom.cdx.json" --site-packages "$SITE" --site-packages "$TSITE" \
-    ${CRATES[@]+"${CRATES[@]}"} ${EXCL[@]+"${EXCL[@]}"}
+    ${CRATES[@]+"${CRATES[@]}"} ${EXCL[@]+"${EXCL[@]}"} ${DPKG[@]+"${DPKG[@]}"}
 echo "Licenses staged in $ROOT/deploy/launcher/src-tauri/licenses (set REDEVOPS_LICENSES_DIR to that path for sidecar pass 2)"

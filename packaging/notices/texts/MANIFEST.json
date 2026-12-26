@@ -327,6 +327,12 @@
       "sha256": "122f2c27000472a201d337b9b31f7eb2b52d091b02857061a8880371612d9534",
       "bytes": 1144
     },
+    "libappindicator-rs-libappindicator-sys-v0.9.0-LICENSE-MIT.txt": {
+      "source": "https://raw.githubusercontent.com/tauri-apps/libappindicator-rs/eafd1e3682a1247f595410266091e9684021cb6f/LICENSE-MIT",
+      "description": "LICENSE-MIT at the root of tauri-apps/libappindicator-rs at commit eafd1e36 (tag libappindicator-sys-v0.9.0), the commit the crates.io package libappindicator-sys 0.9.0 was published from (its .cargo_vcs_info.json, path_in_vcs 'sys'). The package (sha256 6e9ec521..., equal to the crates.io index cksum and the Cargo.lock checksum) holds no licence file; its Cargo.toml.orig, src/lib.rs and CHANGELOG.md are byte-identical to sys/ at that commit (compared 2026-12-26). Not a file of the package",
+      "sha256": "eb227437252b2a7a9c1fc342c93ade1f3d7ce38cc6dd754f613db07d53ceff0b",
+      "bytes": 1109
+    },
     "libffi-3.4.4-LICENSE.txt": {
       "source": "https://raw.githubusercontent.com/libffi/libffi/v3.4.4/LICENSE",
       "description": "libffi v3.4.4 LICENSE (MIT); byte-identical to python/cpython-source-deps tag libffi-3.4.4. CPython v3.12.10 PCbuild/get_externals.bat names libffi-3.4.4 as the Windows libffi; the version of libffi-8.dll actually shipped was not read from the file",

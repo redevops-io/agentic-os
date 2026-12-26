@@ -130,7 +130,15 @@ jobs:
 
       - name: Closing check - the staged notices describe exactly the components of the final SBOM
         shell: bash
-        run: python -I packaging/notices/check_notices_vs_sbom.py --sbom packaging/dist/sbom/sbom.cdx.json --notices-report packaging/notices/out/notices-report.json --licenses-dir deploy/launcher/src-tauri/licenses --exclude knowledge-frontier
+        # Linux: the WebKitGTK notice in the Licenses folder must be the copyright file of the package version the AppImage bundles
+        run: |
+          inv=()
+          if [ "$RUNNER_OS" = Linux ]; then
+            inv=(packaging/dist/linux-bundle/linux-appimage-inventory-*.json)
+            [ "${#inv[@]}" -eq 1 ] && [ -f "${inv[0]}" ] || { echo "::error::expected one AppImage inventory in packaging/dist/linux-bundle"; exit 1; }
+            inv=(--appimage-inventory "${inv[0]}")
+          fi
+          python -I packaging/notices/check_notices_vs_sbom.py --sbom packaging/dist/sbom/sbom.cdx.json --notices-report packaging/notices/out/notices-report.json --licenses-dir deploy/launcher/src-tauri/licenses --exclude knowledge-frontier ${inv[@]+"${inv[@]}"}
 
       # Windows only: the launcher's own tests on a real Windows host (nothing signs, nothing publishes). `cargo test --locked`
       # runs the Windows Job Object test (stop kills the grandchild); the two --ignored tests start the REAL sidecar built above

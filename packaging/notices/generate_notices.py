@@ -8,6 +8,9 @@ Input contract (the interface shared with the SBOM generator under packaging/):
                   pkg:pypi/...   -> *.dist-info licence files under --site-packages
                   pkg:cargo/...  -> licence files of <name>-<version>/ (or <name>/) under --crates-dir
                   pkg:generic/.. or anything else -> the entry in components.json (texts/ directory)
+                An entry may name Ubuntu packages in 'system_packages' (an operating-system library that an installer bundles,
+                e.g. WebKitGTK in the AppImage): their Debian copyright files are read from the package database of the
+                build machine given with --dpkg-root (/ on Linux), with the exact package versions.
 
 Nothing is silently skipped: every component ends up either with at least one licence text, or in
 NOTICES_MISSING.json / NOTICES_MISSING.md with the reason and the decision id that tracks it.
@@ -26,6 +29,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -150,6 +154,53 @@ def metadata_licence_hint(dist_info: Path) -> str:
     return "; ".join(hints)
 
 
+def dpkg_installed(dpkg_root: Path) -> dict[str, list[dict]]:
+    """Installed packages of a Debian/Ubuntu package database (<root>/var/lib/dpkg/status): name -> rows of
+    {package, version, architecture, source, source_version} (more than one row for a package installed for two architectures)."""
+    out: dict[str, list[dict]] = {}
+    status = (dpkg_root / "var" / "lib" / "dpkg" / "status").read_text(encoding="utf-8", errors="replace")
+    for block in status.replace("\r\n", "\n").split("\n\n"):
+        f, key = {}, None
+        for line in block.splitlines():
+            if line[:1] in (" ", "\t") and key:
+                continue                                        # continuation lines (Description, Conffiles): not needed
+            k, sep, v = line.partition(":")
+            if sep:
+                key = k.strip()
+                f[key] = v.strip()
+        if not f.get("Package") or f.get("Status", "").split()[-1:] != ["installed"]:
+            continue
+        src, srcver = f.get("Source", "").strip(), f.get("Version", "")
+        m = re.fullmatch(r"(\S+)\s*\((\S+)\)", src)
+        if m:
+            src, srcver = m.group(1), m.group(2)
+        out.setdefault(f["Package"], []).append({
+            "package": f["Package"], "version": f.get("Version", ""), "architecture": f.get("Architecture", ""),
+            "source": src or f["Package"], "source_version": srcver})
+    return out
+
+
+def system_package_notice(dpkg_root: Path | None, installed: dict | None, package: str) -> tuple[dict | None, Path | None, str]:
+    """(row, path of the copyright file, '') for an installed Ubuntu package, or (None, None, why not). The file is the package's own
+    usr/share/doc/<package>/copyright, following a documentation directory that is a link (as finalize_appimage.py does when it copies the
+    same file into the AppImage)."""
+    if dpkg_root is None or installed is None:
+        return None, None, (f"the copyright file of the Ubuntu package {package} was not read: no package database was given "
+                            "(--dpkg-root; a Linux build passes /)")
+    rows = installed.get(package) or []
+    if not rows:
+        return None, None, f"the Ubuntu package {package} is not installed in the package database at {dpkg_root}"
+    if len({r["version"] for r in rows}) > 1:
+        return None, None, (f"the Ubuntu package {package} is installed in more than one version "
+                            f"({', '.join(sorted(r['version'] + ' ' + r['architecture'] for r in rows))}): which copyright file applies is unclear")
+    src = dpkg_root / "usr" / "share" / "doc" / package / "copyright"
+    real = Path(os.path.realpath(src))
+    if not real.is_file():
+        return None, None, f"the Ubuntu package {package} {rows[0]['version']} has no usr/share/doc/{package}/copyright"
+    row = dict(rows[0], architecture=", ".join(sorted({r["architecture"] for r in rows})))
+    return row, real, ""
+
+
 def find_crate_dir(crate_dirs: list[Path], name: str, version: str) -> Path | None:
     for base in crate_dirs:
         for cand in (base / f"{name}-{version}", base / name):
@@ -160,7 +211,8 @@ def find_crate_dir(crate_dirs: list[Path], name: str, version: str) -> Path | No
 
 # ------------------------------------------------------------------------ assemble
 
-def resolve(comp: dict, entries: dict, site_dirs, crate_dirs, texts_dir: Path) -> dict:
+def resolve(comp: dict, entries: dict, site_dirs, crate_dirs, texts_dir: Path, dpkg_root: Path | None = None,
+            installed: dict | None = None) -> dict:
     """Return the notice record for one component."""
     key_exact = f"{comp['type']}:{norm(comp['name'])}@{comp['version']}"
     key = f"{comp['type']}:{norm(comp['name'])}"
@@ -182,6 +234,20 @@ def resolve(comp: dict, entries: dict, site_dirs, crate_dirs, texts_dir: Path) -
             files.append((f"texts/{t}", p, "licence"))
         else:
             reasons.append(f"text file texts/{t} named in components.json is missing")
+
+    # an operating-system library that an installer bundles from Ubuntu packages (WebKitGTK in the AppImage): its notice is the Debian
+    # copyright file of each named package, read from the build machine's package database, which is where the AppImage's copy comes from
+    sys_rows: list[dict] = []
+    sys_missing = False
+    for pkg in entry.get("system_packages", []):
+        row, path, why = system_package_notice(dpkg_root, installed, pkg)
+        if row is None:
+            reasons.append(why)
+            sys_missing = True
+            continue
+        files.append((f"usr/share/doc/{pkg}/copyright (Ubuntu package {pkg} {row['version']} {row['architecture']}, "
+                      f"source {row['source']} {row['source_version']})", path, "licence"))
+        sys_rows.append(dict(row, notice=f"usr/share/doc/{pkg}/copyright", notice_sha256=sha256(path.read_bytes())))
 
     if from_pypi_dist and (entry.get("texts_from_wheel", True)):
         dists = find_dist_info(site_dirs, comp["name"], comp["version"])
@@ -224,7 +290,7 @@ def resolve(comp: dict, entries: dict, site_dirs, crate_dirs, texts_dir: Path) -
         }
     has_licence_text = any(k == "licence" for _, _, k in files)
     only_notice = bool(files) and not has_licence_text
-    status = "text-found" if has_licence_text else "text-not-found"
+    status = "text-found" if has_licence_text and not sys_missing else "text-not-found"
     if entry.get("missing_reason"):
         reasons.append(entry["missing_reason"])
         if not has_licence_text:
@@ -240,7 +306,7 @@ def resolve(comp: dict, entries: dict, site_dirs, crate_dirs, texts_dir: Path) -
         "status": status, "reasons": reasons,
         "files": [{"label": lbl, "kind": k, "sha256": sha256(p.read_bytes()), "bytes": p.stat().st_size, "_path": p}
                   for lbl, p, k in files],
-    }
+    } | ({"system_packages": sys_rows} if entry.get("system_packages") else {})
 
 
 def render(records: list[dict], title: str, sbom_digest: str, refs: list[dict] | None = None) -> str:
@@ -385,7 +451,8 @@ def missing_md(missing: list[dict]) -> str:
 
 
 def run(sbom: Path, site_dirs, crate_dirs, texts_dir: Path, components: Path | None, out: Path, title: str,
-        exclude: list[str], flavour: str = "default", platform: str | None = None) -> tuple[list[dict], list[dict]]:
+        exclude: list[str], flavour: str = "default", platform: str | None = None,
+        dpkg_root: Path | None = None) -> tuple[list[dict], list[dict]]:
     entries = {}
     if components and components.is_file():
         doc = json.loads(components.read_text(encoding="utf-8"))
@@ -399,7 +466,8 @@ def run(sbom: Path, site_dirs, crate_dirs, texts_dir: Path, components: Path | N
         ref_defs = list(json.loads(components.read_text(encoding="utf-8")).get("reference_notices", []))
     refs = resolve_reference_notices(ref_defs, sbom_limitations(sbom), texts_dir, flavour, platform)
     comps = [c for c in load_components(sbom) if norm(c["name"]) not in {norm(e) for e in exclude}]
-    records = [resolve(c, entries, site_dirs, crate_dirs, texts_dir) for c in comps]
+    installed = dpkg_installed(dpkg_root) if dpkg_root is not None else None
+    records = [resolve(c, entries, site_dirs, crate_dirs, texts_dir, dpkg_root, installed) for c in comps]
     missing = [r for r in records if r["status"] == "text-not-found"]
     not_third_party = [r for r in records if r["status"] == "not-third-party"]
     out.mkdir(parents=True, exist_ok=True)
@@ -435,11 +503,14 @@ def main(argv=None) -> int:
                     help="mas: the Mac App Store build (reference notices worded for it: title_mas / note_mas)")
     ap.add_argument("--platform", choices=("macos", "windows", "linux"),
                     help="adds the reference notices of the parts this platform's installer tools put into the installer")
+    ap.add_argument("--dpkg-root", type=Path,
+                    help="root of the Debian/Ubuntu package database of the build machine (/ on Linux): the notices of the Ubuntu "
+                         "packages a components.json entry names in 'system_packages' are read from it")
     ap.add_argument("--fail-on-missing", action="store_true",
                     help="exit 1 if any component has no licence text (the release gate)")
     a = ap.parse_args(argv)
     records, missing = run(a.sbom, a.site_packages, a.crates_dir, a.texts_dir, a.components, a.out, a.title,
-                           a.exclude, a.flavour, a.platform)
+                           a.exclude, a.flavour, a.platform, a.dpkg_root)
     ntp = sum(1 for r in records if r["status"] == "not-third-party")
     print(f"components: {len(records)}  text found: {len(records) - len(missing) - ntp}  "
           f"not third-party (listed): {ntp}  text NOT found: {len(missing)}  -> {a.out}")
