@@ -20,11 +20,18 @@ accepted in its place), or an address that is not served refuses: no newer or ol
 the ones about the AppImage and snap inventories (which their own gates check) refuse too, so nothing shipped escapes by being written as prose.
 
 Every request is anonymous (no credentials, no token), bounded (timeouts, retries with backoff on 429/5xx/network errors, a concurrency cap) and
-recorded: the JSON report lists each component, each address asked, the HTTP status, and the registry's digest next to the offered one. A copyleft
-component (MPL, LGPL, GPL, EPL, AGPL) whose source address is upstream's rather than a copy this project hosts is marked upstream_only in the report;
-that does not refuse (owner decision pending).
+recorded: the JSON report lists each component, each address asked, the HTTP status, and the registry's digest next to the offered one.
 
-    third_party_sources.py check --offer SOURCE-OFFER.md [--offer ...] --report report.json [--workers 8]
+Owner rulings 2026-12-26:
+  * host exact copies: a copyleft or source-obligation component (COPYLEFT) must also name, in the offer's section-2 table "Exact source copies
+    hosted with this version", the hosted file(s) and digest(s) of its exact source, which must be the verified upstream file's (an Ubuntu source
+    package: every file the archive publishes for that version); with --hosted-dir / --release-json (the gates: the release's assets or the files
+    staged for it) each must also be there by sha256. A copyleft row without its copy refuses; upstream_only in the report lists any left.
+  * Microsoft runtime / WebView2 rows (reason vendor-binary-only) are proprietary redistributables: accepted (result proprietary-redistributable)
+    only with an exact version and their notice in THIRD_PARTY_NOTICES.txt of every installer naming them (--notices); otherwise they refuse.
+
+    third_party_sources.py check --offer SOURCE-OFFER.md [--offer ...] [--notices THIRD_PARTY_NOTICES.txt ...] [--hosted-dir DIR | --release-json R]
+                                 --report report.json [--workers 8]
 """
 from __future__ import annotations
 
@@ -69,7 +76,7 @@ INVENTORY_STATEMENTS = (
 )
 LIMIT_ROW = re.compile(r"^- (L-[A-Z0-9-]+): (.*)$")
 #: why a component has no source. Each refuses; the reason is a stable code in the report so that an owner ruling about one class (the Microsoft
-#: runtime and WebView2 rows are binary-only vendor redistributables, owner ruling pending) can later be applied as data without re-reading text.
+#: runtime and WebView2 rows are proprietary redistributables, owner ruling 2026-12-26: ACCEPTED_AS) is applied as data without re-reading text.
 #: The patterns are the generator's own wording: packaging/tools/collect_source_refs.py (ms-* keys) and installer-components.json (WebView2).
 VENDOR_BINARY_ONLY = re.compile(r"^(?:Microsoft redistributable runtime: binary-only; no source is published by this project\b"
                                 r"|Microsoft proprietary redistributable, distributed under Microsoft's redistribution terms\b)")    # a row's "why"

@@ -18,8 +18,10 @@ asset name, archive name, sha256, size and origin URL, and which artifacts (by s
 
 verify: every file of the index is in DIR with its sha256 and size, every source package an inventory needs is in the index, and (--online) every
 file is upstream's own bytes: an Ubuntu file has the sha256 Launchpad publishes for that source version; an AppImage runtime file has the sha256
-linux-bundle-tools.json pins, or is a `git archive` of the pinned commit made again. Those files are not ours, so the release privacy scan does not
-read them (release_manifest.py verbatim-sources); this check is what lets it skip them.
+linux-bundle-tools.json pins, or is a `git archive` of the pinned commit made again; a hosted copy of a third-party source (origin "registry", added by
+scripts/release/third_party_copies.py, owner ruling 2026-12-26) has the checksum crates.io's index, PyPI or the npm registry records for that exact
+version, or the sha256 installer-components.json pins for its address. Those files are not ours, so the release privacy scan does not read them
+(release_manifest.py verbatim-sources); this check is what lets it skip them.
 """
 from __future__ import annotations
 

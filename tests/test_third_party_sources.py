@@ -657,3 +657,78 @@ def test_a_vendor_binary_only_component_refuses_under_its_own_reason():
     comps, _, _ = T.parse_offer(offer.replace("- foo 1.0 (MIT): no source named", "- foo 1.0 (MIT): Microsoft redistributable runtime: binary-only; "
                                                                                   "no source is published by this project"))
     assert [c["reason"] for c in comps if c["name"] == "foo"] == ["no-source"]
+
+
+# ── owner ruling 2026-12-26: the Microsoft runtime rows are proprietary redistributables (applied through reason vendor-binary-only) ──
+
+MS_NOTE = ("Microsoft proprietary redistributable, distributed under Microsoft's redistribution terms (its notice is in THIRD_PARTY_NOTICES.txt); "
+           "binary-only: Microsoft publishes no source, so no source is offered (owner ruling 2026-12-26)")
+
+
+def _ms_offer(webview_version=""):
+    v = f" {webview_version}" if webview_version else ""
+    return OFFER.replace("## 4. Shipped components for which no corresponding source is named in this file\n",
+                         "## 4. Shipped components for which no corresponding source is named in this file\n\n"
+                         f"- VCRUNTIME140.dll 14.42.34438.0 (none read): {MS_NOTE}\n"
+                         f"- ucrtbase.dll 10.0.26100.1742 (none read): {MS_NOTE}\n"
+                         f"- Microsoft Edge WebView2 Runtime standalone installer{v} (embedded in the .exe and the .msi): {MS_NOTE}.\n")
+
+
+def _notices(*rows):
+    return "INDEX\n" + "".join(f"[{i:03d}] {r}\n" for i, r in enumerate(rows, 380))
+
+
+def test_a_microsoft_redistributable_is_accepted_only_with_its_exact_version_and_its_notice():
+    good = _notices("VCRUNTIME140.dll 14.42.34438.0 - Microsoft proprietary (Visual C++ redistributable)",
+                    "ucrtbase.dll 10.0.26100.1742 - Microsoft proprietary (Universal C Runtime)",
+                    "Microsoft Edge WebView2 Runtime  - Microsoft proprietary")
+    rep, probs = T.check_offers({"x64.msi": [_ms_offer()]}, http=Replay(), notices={"x64.msi": [good]})
+    assert rep["proprietary_redistributable"] == ["VCRUNTIME140.dll 14.42.34438.0", "ucrtbase.dll 10.0.26100.1742"]
+    for name in ("VCRUNTIME140.dll", "ucrtbase.dll"):
+        c = find(rep, name)
+        assert c["result"] == "proprietary-redistributable" and c["problems"] == [] and c["notice"] == "present" and c["reason"] == "vendor-binary-only"
+    # WebView2: tauri-bundler downloads its installer at bundle time, so the offer cannot name its exact version: still refused
+    wv = find(rep, "Microsoft Edge WebView2 Runtime standalone installer")
+    assert wv["result"] == "no-source" and "it names no exact version" in wv["problems"][0]
+    assert len(probs) == 1 and "WebView2" in probs[0]
+    # with its exact version and its notice, it is accepted as well
+    rep, probs = T.check_offers({"x64.msi": [_ms_offer("130.0.2849.80")]}, http=Replay(),
+                                notices={"x64.msi": [good + "[399] Microsoft Edge WebView2 Runtime standalone installer 130.0.2849.80 - Microsoft proprietary\n"]})
+    assert probs == [] and len(rep["proprietary_redistributable"]) == 3
+
+
+@pytest.mark.parametrize("notices,why", [
+    (None, "were not given"),
+    ({"x64.msi": [_notices("ucrtbase.dll 10.0.26100.1742 - Microsoft proprietary")]}, "carries no notice of it"),
+    ({"x64.msi": [_notices("VCRUNTIME140.dll 14.42.34438.1 - Microsoft proprietary", "ucrtbase.dll 10.0.26100.1742 - x")]}, "carries no notice of it"),
+    ({"x64.msi": [_notices("VCRUNTIME140.dll 14.42.34438.0 - Microsoft proprietary   ** TEXT NOT FOUND **", "ucrtbase.dll 10.0.26100.1742 - x")]},
+     "carries no notice of it"),
+    ({"other.exe": [_notices("VCRUNTIME140.dll 14.42.34438.0 - x", "ucrtbase.dll 10.0.26100.1742 - x")]}, "carries no notice of it"),
+])
+def test_a_microsoft_redistributable_without_its_notice_still_refuses(notices, why):
+    rep, probs = T.check_offers({"x64.msi": [_ms_offer()]}, http=Replay(), notices=notices)
+    c = find(rep, "VCRUNTIME140.dll")
+    assert c["result"] == "no-source" and why in c["problems"][0] and "not accepted as a proprietary redistributable" in c["problems"][0]
+    assert any("VCRUNTIME140.dll" in p for p in probs)
+
+
+def test_a_version_unknown_row_is_never_a_proprietary_redistributable():
+    offer = OFFER.replace("## 4. Shipped components for which no corresponding source is named in this file\n",
+                          "## 4. Shipped components for which no corresponding source is named in this file\n\n"
+                          f"- VCRUNTIME140.dll (version unknown) (none read): {MS_NOTE}\n")
+    rep, probs = T.check_offers({"x64.msi": [offer]}, http=Replay(), notices={"x64.msi": [_notices("VCRUNTIME140.dll  - x")]})
+    assert rep["proprietary_redistributable"] == [] and probs
+
+
+def test_the_generator_and_the_checker_mean_the_same_copyleft_families():
+    gen = _load("generate_source_offer_tp", ROOT / "packaging" / "sbom" / "generate_source_offer.py")
+    assert gen.COPYLEFT.pattern == T.COPYLEFT.pattern and gen.COPYLEFT.flags == T.COPYLEFT.flags
+
+
+def test_the_microsoft_offer_text_states_the_classification():
+    refs = json.loads((ROOT / "packaging" / "source-offer" / "third-party-sources.json").read_text(encoding="utf-8"))["components"]
+    ms = [e for k, e in refs.items() if T.VENDOR_NAMES.fullmatch(e.get("name", ""))]
+    assert ms and all(T.VENDOR_BINARY_ONLY.match(e["source"]["note"]) and "proprietary redistributable" in e["source"]["note"] for e in ms)
+    inst = json.loads((ROOT / "packaging" / "source-offer" / "installer-components.json").read_text(encoding="utf-8"))
+    wv = [x for x in inst["platforms"]["windows"]["not_listed"] if "WebView2" in x]
+    assert len(wv) == 1 and T.VENDOR_STATEMENT.match("- " + wv[0]) and "proprietary redistributable" in wv[0]
