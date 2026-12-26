@@ -685,7 +685,12 @@ class Scanner:
                 if not index:
                     out.append(f"file-{self.files}" + annotation)
                     continue
-                out.append(WITHHELD)
+                kept = []
+                for component in re.split(r"([\\/])", base):
+                    if self._names_someone(component):
+                        break
+                    kept.append(component)
+                out.append("".join(kept) + WITHHELD)
                 break
             out.append(base + annotation)
         return "!".join(out)
