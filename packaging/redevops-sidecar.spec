@@ -103,6 +103,14 @@ except ImportError:                                       # the spec tests run i
     _code_cache = None
 a.pure[:] = normalise_pure(a.pure, os.path.join(_pk, "build", "normalised"),
                            [sys.base_prefix, sys.prefix, sys.exec_prefix, sys.base_exec_prefix], code_cache=_code_cache)
+# [W-ARM-1] Windows on Arm64: no Universal CRT copies (ucrtbase.dll, api-ms-win-*.dll) in the archive. PyInstaller would take them from
+# the build host's own Windows installation, for which no redistribution basis is recorded; Windows 10+ always loads the system copy
+# anyway. Every other platform is unchanged. See packaging/tools/windows_ucrt.py.
+import sysconfig
+from windows_ucrt import drop_ucrt
+_binaries = drop_ucrt(a.binaries, sysconfig.get_platform())
+if _binaries is not a.binaries:
+    a.binaries[:] = _binaries
 pyz = PYZ(a.pure)
 # Layout of the frozen sidecar (SIDECAR_LAYOUT, read here and by packaging/build-sidecar.sh):
 #   onefile (default)  ONE executable that unpacks its libraries and data to $TMPDIR/_MEIxxxx at every start. Every shipped build
