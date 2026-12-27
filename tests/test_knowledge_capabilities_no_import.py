@@ -39,8 +39,7 @@ def test_the_report_says_pdf_is_bundled_without_importing_pypdf(tmp_path):
 
 
 def test_with_the_real_pypdf_installed_nothing_of_it_or_cryptography_is_loaded():
-    if importlib.util.find_spec("pypdf") is None:                       # CI installs it (test_required_test_dependencies); a bare local venv may not
-        return
+    # pypdf is a required test dependency (tests/test_required_test_dependencies.py): this test runs against the real package and never skips
     r = _fresh("import json, sys\nfrom agentic_os.knowledge import capabilities as c\nr = c.report()\n"
                "print(json.dumps({'pdf': r['pdf'], 'loaded': sorted(m for m in sys.modules if m.split('.')[0] in ('pypdf', 'cryptography'))}))", REPO)
     assert r == {"pdf": True, "loaded": []}, r
