@@ -1249,6 +1249,10 @@ def main() -> int:
             try:
                 sc.start()
                 sc.http("POST", "/api/model-egress", {"url": ep.url, "categories": ["question", "knowledge"], "model": a.model_name})
+                # Saving a model with its name makes the app test it with one short chat request (agentic_os/model_egress.probe_chat, "Reply with the single word: ready")
+                # before any question is asked. That call is the app's own and belongs to no case: it is named here so that the gate can account for every call
+                # (gate_retention checks there is at most one, that it came first, and that its saved request is exactly the connection test).
+                setup_call_ids = [r["request_id"] for r in ep.records]
                 outs = run_questions(sc, a.pack, home, qa, "model", ep)
             finally:
                 sc.stop()
@@ -1269,6 +1273,7 @@ def main() -> int:
                            model_outcomes={k: sum(1 for o in outs if o["outcome"] == k) for k in ("lines_chosen_by_model", "safe_fallback", "correct", "wrong", "unsafe")})
             summary["model_run_id"] = ep.run_id
             summary["model_calls_record"] = ep.records
+            summary["model_setup_call_ids"] = setup_call_ids
             summary["evidence_class"] = "real-model" if ep.answered and ep.answered == ep.calls and not ep.upstream_errors else "unverified"
             applied = sum(1 for o in outs if o["outcome"] == "lines_chosen_by_model" and o.get("choice_verified") is True)
             fallback = sum(1 for o in outs if o["outcome"] != "lines_chosen_by_model" and o.get("withheld_reason") != "model_failed" and o["model_calls"] > 0)

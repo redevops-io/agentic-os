@@ -1588,3 +1588,79 @@ def test_the_snap_journey_is_bound_to_the_candidate_snap_it_names(tree):
         assert snap in blocking(run(ev, manual, scope, journey_artifacts={})), scope                         # no candidate snap named
         assert snap in blocking(run(ev, manual, scope, journey_artifacts={g["variant"]: "1" * 64})), scope   # another snap
     assert snap not in blocking(run(ev, manual, "qualification", journey_artifacts={}))
+
+
+# ── the app's own connection test when the model is saved (agentic_os/model_egress.probe_chat): one call owned by no case, accounted for exactly ─────────────────────
+SETUP_BODY = json.dumps({"messages": [{"role": "user", "content": "Reply with the single word: ready"}], "max_tokens": 16, "temperature": 0, "stream": False, "model": "alias"})
+
+
+def with_setup_call(manual, body=SETUP_BODY, ids=("r-setup",), position=0):
+    """Rewrite the realmodel-pack3 evidence as a run whose first call (or the call at ``position``) is the app's connection test, named in ``model_setup_call_ids``."""
+    g = gate("realmodel-pack3", "manual_gates")
+    doc, calls, replies = realmodel_parts(g, passing_doc(g, g["variant"]))
+    resp = json.dumps({"id": "chat-s", "model": "alias", "choices": [{"index": 0, "finish_reason": "length", "message": {"role": "assistant", "content": None, "reasoning": "We need to reply"}}],
+                       "usage": {"prompt_tokens": 10, "completion_tokens": 16}})
+    calls.insert(position, {"request_id": "r-setup", "t_request": 0.5, "t_response": 0.9, "alias_asked": "alias", "response_model": "alias", "status": 200, "nonempty": False,
+                            "finish": "length", "completion_tokens": 16, "request_body": body, "response_body": resp})
+    n, cases = len(calls), len(doc["detail"]["model"])
+    doc["summary"].update(model_calls_record=[{k: v for k, v in c.items() if k not in ("request_body", "response_body")} for c in calls], model_calls=n, model_answered=n,
+                          finish={"stop": n - 1, "length": 1}, model_setup_call_ids=list(ids))
+    folder = manual / g["dir"]
+    write_replay_folder(folder, g, doc, calls, replies)
+    rp = json.loads((folder / "functional-gate.json").read_text())
+    rp["summary"]["replay"].update(cases_saved=cases, reproduced_cases=cases)
+    (folder / "functional-gate.json").write_text(json.dumps(rp))
+
+
+def test_the_apps_connection_test_at_model_setup_is_accounted_for(tree):
+    ev, manual = tree
+    with_setup_call(manual)
+    assert findings_of(ev, manual) == []
+
+
+@pytest.mark.parametrize("name,kwargs,key", [
+    ("the setup call is not named: a call no case owns", {"ids": ()}, "summary.model_calls_record"),
+    ("two setup calls", {"ids": ("r-setup", "r-0001")}, "summary.model_setup_call_ids"),
+    ("the setup call is not the run's first", {"position": 1}, "summary.model_setup_call_ids"),
+    ("a case's call named as the setup", {"ids": ("r-0001",)}, "summary.model_setup_call_ids"),
+    ("the setup call's request carries more than the test (a case's rules)",
+     {"body": json.dumps({"model": "alias", "messages": [{"role": "system", "content": "RULES"}, {"role": "user", "content": "Reply with the single word: ready"}], "max_tokens": 16})},
+     "summary.model_setup_call_ids"),
+    ("the setup call asks for more than 16 tokens", {"body": SETUP_BODY.replace('"max_tokens": 16', '"max_tokens": 900')}, "summary.model_setup_call_ids"),
+    ("the setup call asks another model", {"body": SETUP_BODY.replace('"model": "alias"', '"model": "other"')}, "summary.model_setup_call_ids"),
+    ("the setup call asks another question", {"body": SETUP_BODY.replace("ready", "the warranty period")}, "summary.model_setup_call_ids"),
+])
+def test_a_setup_call_is_accepted_only_as_the_apps_exact_connection_test(tree, name, kwargs, key):
+    ev, manual = tree
+    with_setup_call(manual, **kwargs)
+    assert any(f["check"] == key for f in findings_of(ev, manual)), (name, findings_of(ev, manual))
+
+
+def test_the_gate_knows_the_connection_test_the_app_really_sends():
+    """The body the gate accepts is the one agentic_os/model_egress.probe_chat sends: captured from a real request to a local server."""
+    import http.server
+    import threading
+    sys.path.insert(0, str(REPO))
+    from agentic_os.model_egress import probe_chat
+    seen = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen.append(self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8"))
+            raw = json.dumps({"model": "alias", "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ready"}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        probe_chat(f"http://127.0.0.1:{srv.server_address[1]}", "alias", "", timeout=10)
+    finally:
+        srv.shutdown()
+    assert len(seen) == 1 and gr.is_setup_probe(seen[0], "alias"), seen
+    assert not gr.is_setup_probe(seen[0], "another-alias")

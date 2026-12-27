@@ -370,6 +370,17 @@ def test_run_questions_keeps_what_the_replay_and_the_review_need_per_case():
         assert needle in body, needle
 
 
+def test_the_model_run_names_the_apps_connection_test_as_the_setup_call():
+    """Saving the model with its name makes the app send one connection test before any case (found when the pre-sign gate refused 0.1.12's real-model runs:
+    32 calls, 31 owned by cases). The run names the calls made while the model was saved, after the save and before the first question, so the gate accounts for them."""
+    src = (ROOT / "functional_gate.py").read_text(encoding="utf-8")
+    save = src.index('sc.http("POST", "/api/model-egress", {"url": ep.url, "categories": ["question", "knowledge"], "model": a.model_name})')
+    named = src.index('setup_call_ids = [r["request_id"] for r in ep.records]', save)
+    asked = src.index('outs = run_questions(sc, a.pack, home, qa, "model", ep)', save)
+    assert save < named < asked
+    assert 'summary["model_setup_call_ids"] = setup_call_ids' in src
+
+
 
 def _fe_reply(*evidence):
     return {"resolution": {"context": {"facts": [{"evidence": list(evidence)}]}}}

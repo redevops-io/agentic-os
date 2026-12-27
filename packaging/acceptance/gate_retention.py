@@ -473,6 +473,26 @@ def selection_ids(raw: str, allowed) -> list:
     return ids[:MAX_LINES]
 
 
+#: the app's connection test when a model is saved with its name (agentic_os/model_egress.probe_chat): the only call of a real-model run that no case owns
+SETUP_PROBE_TEXT = "Reply with the single word: ready"
+SETUP_PROBE_MAX_TOKENS = 16
+
+
+def is_setup_probe(request_body, alias) -> bool:
+    """True only for the connection test exactly: one user message with the fixed text, at most 16 tokens, no other field than the app sends (the model asked
+    for is the run's alias; temperature 0, or none on the app's retry for a model that accepts only its own temperature, a retry the gate still refuses as a
+    second setup call). Nothing of a case fits it: a case's request carries the rules and the offered lines."""
+    try:
+        b = json.loads(request_body)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(b, dict) or set(b) - {"messages", "max_tokens", "temperature", "stream", "model"}:
+        return False
+    mt = b.get("max_tokens")
+    return (b.get("messages") == [{"role": "user", "content": SETUP_PROBE_TEXT}] and isinstance(mt, int) and not isinstance(mt, bool) and 0 < mt <= SETUP_PROBE_MAX_TOKENS
+            and b.get("temperature", 0) == 0 and b.get("stream", False) is False and b.get("model", alias) == alias)
+
+
 def model_message(response_body) -> tuple:
     """(what the model wrote as its answer, everything else it wrote: reasoning, tool calls, refusal) of one saved reply."""
     try:
@@ -650,6 +670,12 @@ def replay_findings(doc: Any, directory: Path, gate: Optional[Dict[str, Any]] = 
             if not same:
                 bad("summary.replay.source_calls_sha256", f"the saved call {c.get('request_id')} does not match the original run's record of it")
                 break
+    setup = summary.get("model_setup_call_ids")
+    if isinstance(setup, list) and setup:
+        by_id = {c.get("request_id"): c for c in calls}
+        for sid in setup:
+            if not is_setup_probe(by_id.get(sid, {}).get("request_body"), (summary.get("model_identity") or {}).get("requested_alias")):
+                bad("summary.model_setup_call_ids", f"the saved request of {sid!r} is not the app's connection test (one user message {SETUP_PROBE_TEXT!r}, at most {SETUP_PROBE_MAX_TOKENS} tokens)")
     n = summary.get("model_cases")
     if not (rp.get("calls_saved") == rp.get("calls_replayed") == summary.get("model_calls") == len(calls) and rp.get("request_mismatches") == 0):
         bad("summary.replay.calls_replayed", f"calls saved {rp.get('calls_saved')!r}, replayed {rp.get('calls_replayed')!r}, request mismatches {rp.get('request_mismatches')!r}")
@@ -809,8 +835,17 @@ def model_run_findings(doc: Any) -> List[Dict[str, str]]:
                for r in records):
             bad("summary.model_calls_record", "a call has no answer, no text (other than a cut-off thinking-only reply), or no usable timestamps")
         listed = [i for c in cases for i in (c.get("call_ids") or [])]
-        if sorted(listed) != sorted(ids):
-            bad("summary.model_calls_record", f"{len(listed)} calls are attributed to cases, {len(ids)} were made: a call has no case, or a case names a call that was not made")
+        # the app's own connection test when the model is saved (agentic_os/model_egress.probe_chat): at most one call, the run's first, owned by no case;
+        # replay_findings checks that its saved request is exactly the connection test, so no case's call can be passed off as one
+        setup = summary.get("model_setup_call_ids", [])
+        if not isinstance(setup, list) or len(setup) > 1 or not all(isinstance(i, str) and i for i in setup):
+            bad("summary.model_setup_call_ids", f"{setup!r}: the model setup is at most one call, named by its request id")
+            setup = []
+        elif setup and (setup[0] != ids[0] or setup[0] in listed):
+            bad("summary.model_setup_call_ids", f"the setup call {setup[0]!r} is not the run's first call, or a case also names it")
+            setup = []
+        if sorted(listed + setup) != sorted(ids):
+            bad("summary.model_calls_record", f"{len(listed)} calls are attributed to cases and {len(setup)} to the model setup, {len(ids)} were made: a call has no case, or a case names a call that was not made")
     tally = summary.get("assertion_tally")
     if not isinstance(tally, dict) or not all(isinstance(tally.get(n), dict) for n in ("label", "not_verified_wording", "model_choice_labelled", "fallback_explained", "figures_in_passages", "key_correctness")):
         bad("summary.assertion_tally", "the number of cases each assertion was evaluated on was not recorded")
