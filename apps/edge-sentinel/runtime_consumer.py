@@ -261,7 +261,8 @@ def pull(hs, client, url, token, tenant, mid):
                               headers={"Authorization": "Bearer " + token}, follow_redirects=False, timeout=8)
         if response.status_code in (401, 403):
             error = "revoked_source"
-        response.raise_for_status()
+        if response.status_code != 200:
+            raise ValueError("mission page unavailable")
         page = response.json()
         if cursor:
             prev = hs.one("SELECT projection FROM runtime_events WHERE stream=? AND sequence=?", (stream, cursor))

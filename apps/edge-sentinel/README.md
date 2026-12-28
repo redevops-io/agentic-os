@@ -480,4 +480,4 @@ Persist bookmarks with the existing writable Projects state directory
 artifacts private. Check actual operation receipts separately from UI evidence.
 
 For offline remediation and research see [repair review](REPAIR_REVIEW.md)
-and [memory trials](MEMORY_TRIALS.md). Neither benchmark changes policy.
+and [memory trials](MEMORY_TRIALS.md). These offline exercises leave policy unchanged.
