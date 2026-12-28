@@ -457,3 +457,27 @@ operator receipt from an invocation bound to the same tenant, mission, node and
 capability. Legacy unbound records stay inconclusive. No response action is
 created. To roll back polling, remove its URL and restart. Keep the ledger and
 the previous image available for replay.
+
+### Next-release qualification
+
+Use matching kernel and app revisions. The legacy stack image needs an explicit
+`KERNEL_REF` for the synchronized commit with Mission receipt binding. The
+standalone build uses the checkout. Preserve the running registry digest and
+check a consistent state backup before changing the deployed image. Confirm
+the credential mappings, declared exposure, auth failures for anonymous reads,
+state volume ownership and startup health on a separate staging instance.
+Retain existing deployment gates and rollback to the recorded image if checks fail.
+
+Use the QA standalone Sentinel fixture profile with its approved loopback
+target and frozen plan. Expect at most CORROBORATED. An absent enforcement
+source must stay unavailable. Do not activate a provider or dispatch an
+action for qualification. For the Projects interaction drill, build Projects
+as described in `scripts/check_projects_sentinel_views.py` and run the script
+from the kernel repository. It opens an isolated case, asks about selected
+evidence, resumes the workspace and signs in separately to the native console.
+Persist bookmarks with the existing writable Projects state directory
+(`AGENTIC_OS_WRITES_DIR`). Without it, restart loses the bookmark. Keep browser
+artifacts private. Check actual operation receipts separately from UI evidence.
+
+For offline remediation and research see [repair review](REPAIR_REVIEW.md)
+and [memory trials](MEMORY_TRIALS.md). Neither benchmark changes policy.
