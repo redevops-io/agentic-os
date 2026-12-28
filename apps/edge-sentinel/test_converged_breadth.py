@@ -124,3 +124,16 @@ def test_permissions_sample_and_honest_payload():
 def test_perm_page_is_servable_html():
     assert permissions_ui.PERM_PAGE.lstrip().startswith("<!doctype html>")
     assert "Access Control" in permissions_ui.PERM_PAGE
+
+
+def test_static_scan_refuses_fixture_egress(monkeypatch):
+    import importlib
+    import pytest
+
+    fixture = importlib.import_module("edge-sentinel.fixture_mode")
+    monkeypatch.setattr(fixture, "_INSTALLED", True)
+    monkeypatch.setattr(static_scan, "STATIC_SCAN_MCP_URL", "http://127.0.0.1:1/")
+    monkeypatch.setattr(static_scan.httpx, "post", lambda *a, **kw: pytest.fail("demo egress"))
+    assert static_scan.status({"job_id": "job"})["data"]["error"]
+    with pytest.raises(fixture.DemoRefused):
+        static_scan.scan({"target": "/srv/app"})
