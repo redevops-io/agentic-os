@@ -776,7 +776,9 @@ jobs:
       - name: Upgrade with approvals decided and waiting, then what a downgrade does
         shell: bash
         timeout-minutes: 20
-        run: python packaging/acceptance/upgrade_probe.py --kind "$KIND" --previous "$OLD" --candidate "$NEW" --work "$RUNNER_TEMP/upgrade-work" --out upgrade/result.json
+        # every installer run is bounded and the whole run ends itself, with its evidence, 4 minutes before the step's timeout: a step that is cancelled
+        # on Windows can wait for its processes until the job's timeout and lose its log (rehearsal 52288729574)
+        run: python packaging/acceptance/upgrade_probe.py --kind "$KIND" --previous "$OLD" --candidate "$NEW" --work "$RUNNER_TEMP/upgrade-work" --out upgrade/result.json --deadline-minutes 16
       # upgrade-N for the seven variants (the job id); arm64-upgrade-N for arm64, which the retention job's pattern does not download
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: always()

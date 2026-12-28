@@ -44,11 +44,11 @@ def environment(home: str, port: int) -> dict:
     return env
 
 
-def request(url: str, *, method: str = "GET", body: object = None, headers: "dict | None" = None, token: str = ""):
+def request(url: str, *, method: str = "GET", body: object = None, headers: "dict | None" = None, token: str = "", timeout: float = 60):
     h = {"content-type": "application/json", **(headers or {}), **({"authorization": "Bearer " + token} if token else {})}
     req = urllib.request.Request(url, method=method, data=None if body is None else json.dumps(body).encode(), headers=h)
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read()
             return r.status, json.loads(raw or b"{}")
     except urllib.error.HTTPError as e:
@@ -56,6 +56,10 @@ def request(url: str, *, method: str = "GET", body: object = None, headers: "dic
             return e.code, json.loads(e.read() or b"{}")
         except ValueError:
             return e.code, {}
+
+
+#: how long App.start waits, in all, for the session route once the app has printed its one-time code
+SESSION_WAIT_S = 30.0
 
 
 class App:
@@ -89,9 +93,10 @@ class App:
             with open(path, encoding="utf-8", errors="replace") as fh:
                 raise SystemExit("the app did not start:\n" + fh.read()[-2000:])
         status, made = 0, "no answer within 30 s of waiting for the session route"
-        for _ in range(60):
+        end = time.monotonic() + SESSION_WAIT_S             # 30 s in all: each try's own timeout is what is left of them (it was 60 tries of 60 s)
+        while time.monotonic() < end:
             try:
-                status, made = request(self.url + "/api/local/session", method="POST", body={"code": code})
+                status, made = request(self.url + "/api/local/session", method="POST", body={"code": code}, timeout=max(1.0, min(10.0, end - time.monotonic())))
                 break
             except OSError as e:
                 made = f"timed out after 30 s waiting for the session route: {e}"

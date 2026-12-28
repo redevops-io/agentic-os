@@ -13,11 +13,21 @@ Downgrade is NOT a documented feature of the desktop app, so what the previous v
 OBSERVATION, never as a pass. What IS checked: after going back to the previous version and forward again, nothing the candidate had was lost.
 
 Nothing here signs or publishes. The app runs in a throwaway profile under --work. Installers are installed system-wide on Windows and for
-.deb (needs msiexec rights / sudo), which is why those kinds belong on a throwaway runner."""
+.deb (needs msiexec rights / sudo), which is why those kinds belong on a throwaway runner.
+
+No wait is unbounded and no hang is silent (rehearsal 52288729574 and Q1b 52195177194: three MSI upgrade jobs sat in this step until the job
+timeout and left no log). Every installer and tool runs with its output in a file (never a pipe a left-over child could hold open) and a
+bounded wait; msiexec writes a verbose log (/l*v). A wait that runs out records, prints and fails with the evidence (the msiexec log's tail
+and the processes of the installer and the app, with their parents and command lines) and then ends what it started. Before every Windows
+install and uninstall the app's processes still running are recorded as an observation: an app that keeps its files open across a stop is a
+product finding, not something to clean up quietly. A watchdog (--deadline-minutes, inside the step's own timeout) ends the whole run the
+same way, with every thread's stack, if anything else never returns."""
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import glob
+import io
 import json
 import os
 import platform
@@ -25,6 +35,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -47,17 +58,117 @@ def observe(name: str, value: object) -> None:
 
 
 # ── installing, per kind ────────────────────────────────────────────────────────────────────────────────────────────
+#: the processes that can hold the installer or the installed app: what a hang's evidence lists
+EVIDENCE_PROCESSES = r"^(msiexec|agentic|redevops|rails-mcp|msedgewebview2|uninstall|python)"
+#: how long one msiexec or NSIS run may take (they take seconds on a hosted runner; the job's own timeout is far away)
+INSTALLER_TIMEOUT_S = 240
+#: the msiexec verbose logs written so far (the newest is the one a hang is about)
+MSI_LOGS: list = []
+
+
+def _bounded(cmd: list, timeout: int = 60) -> str:
+    """A tool's output for the evidence; never raises and never waits longer than `timeout`."""
+    try:
+        with io.open(os.devnull, "rb") as nul:
+            r = subprocess.run(cmd, stdin=nul, capture_output=True, text=True, timeout=timeout)
+        return (r.stdout + r.stderr).strip()
+    except Exception as e:  # noqa: BLE001
+        return f"(could not run {os.path.basename(cmd[0])}: {type(e).__name__}: {e})"
+
+
+def processes(pattern: str = EVIDENCE_PROCESSES) -> str:
+    """The running processes whose name matches `pattern`, with their parent and command line (Windows: CIM; elsewhere: ps)."""
+    if sys.platform == "win32":
+        return _bounded(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                         f"Get-CimInstance Win32_Process | Where-Object {{ $_.Name -match '{pattern}' }} | "
+                         "Select-Object ProcessId, ParentProcessId, Name, CreationDate, ExecutablePath, CommandLine | Format-List | Out-String -Width 400"])
+    out = _bounded(["ps", "-axo", "pid,ppid,etime,command"])
+    return "\n".join(l for l in out.splitlines() if re.search(r"msiexec|agentic|redevops|rails-mcp|python", l) or l.lstrip().startswith("PID"))
+
+
+def app_processes(install_dir: str) -> list:
+    """Windows: the processes running from the installed app's folder (path and pid)."""
+    if sys.platform != "win32" or not install_dir:
+        return []
+    folder = install_dir.replace("'", "''")
+    out = _bounded(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                    f"Get-CimInstance Win32_Process | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith('{folder}', "
+                    "[System.StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $($_.ExecutablePath)\" }"])
+    return [l.strip() for l in out.splitlines() if l.strip()]
+
+
+def log_tail(path: str, lines: int = 80) -> str:
+    """The end of a log file; msiexec writes UTF-16 with a byte-order mark."""
+    try:
+        raw = open(path, "rb").read()
+    except OSError as e:
+        return f"(no log {os.path.basename(path)}: {e.__class__.__name__})"
+    text = raw.decode("utf-16", errors="replace") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else raw.decode("utf-8", errors="replace")
+    return "\n".join(text.splitlines()[-lines:])
+
+
+class Hung(RuntimeError):
+    """A tool did not end within its bound: always a failure, never an observation (a downgrade that hangs is not "refused")."""
+
+
+def kill_tree(pid: int) -> str:
+    if sys.platform == "win32":
+        return _bounded(["taskkill", "/PID", str(pid), "/T", "/F"])
+    try:
+        os.kill(pid, 9)
+        return "killed"
+    except OSError as e:
+        return f"{e.__class__.__name__}"
+
+
+def hang_evidence(what: str) -> str:
+    parts = [f"=== {what}", "--- processes:", processes()]
+    if MSI_LOGS:
+        parts += [f"--- the end of {os.path.basename(MSI_LOGS[-1])}:", log_tail(MSI_LOGS[-1])]
+    return "\n".join(parts)
+
+
 class Installer:
     """Install an installer file over whatever is there; ``sidecar()`` is the installed service program."""
 
     def __init__(self, kind: str, work: str):
-        self.kind, self.work, self.side = kind, work, ""
+        self.kind, self.work, self.side, self.n = kind, work, "", 0
 
-    def run(self, *cmd: str, timeout: int = 900, ok_codes=(0,)) -> "subprocess.CompletedProcess[str]":
-        r = subprocess.run(list(cmd), capture_output=True, text=True, timeout=timeout)
-        if r.returncode not in ok_codes:
-            raise RuntimeError(f"{os.path.basename(cmd[0])} exited {r.returncode}: {(r.stdout + r.stderr)[-500:]}")
-        return r
+    def run(self, *cmd: str, timeout: int = 900, ok_codes=(0,), log: str = "") -> "subprocess.CompletedProcess[str]":
+        """Run a tool with its output in files and a bounded wait. Out of time: the evidence is printed and raised, and the tool's process
+        tree is ended (so that nothing it left holds the step open)."""
+        self.n += 1
+        base = os.path.join(self.work, f"run-{self.n}-{os.path.basename(cmd[0])}")
+        with open(base + ".out", "wb") as so, open(base + ".err", "wb") as se, io.open(os.devnull, "rb") as nul:
+            p = subprocess.Popen(list(cmd), stdin=nul, stdout=so, stderr=se)
+        try:
+            code = p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            evidence = hang_evidence(f"{os.path.basename(cmd[0])} did not end within {timeout} s: {' '.join(cmd)}")
+            print(evidence, flush=True)
+            killed = kill_tree(p.pid)
+            try:
+                p.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                pass
+            raise Hung(f"{os.path.basename(cmd[0])} did not end within {timeout} s and was ended ({killed}); the evidence is in the step log. "
+                               + evidence[:2000])
+        out, err = (open(base + s, encoding="utf-8", errors="replace").read() for s in (".out", ".err"))
+        if code not in ok_codes:
+            extra = ("\n--- the end of the msiexec log:\n" + log_tail(log, 40)) if log else ""
+            raise RuntimeError(f"{os.path.basename(cmd[0])} exited {code}: {(out + err)[-500:]}{extra}"[-2500:])
+        return subprocess.CompletedProcess(list(cmd), code, out, err)
+
+    def msiexec(self, *args: str) -> None:
+        log = os.path.join(self.work, f"msiexec-{self.n + 1}.log")
+        MSI_LOGS.append(log)
+        self.run("msiexec", *args, "/qn", "/norestart", "/l*v", log, timeout=INSTALLER_TIMEOUT_S, log=log)
+
+    def still_running(self, before: str) -> None:
+        """Windows: the app's own processes still running before an install or uninstall (they hold its files) are recorded, not ended."""
+        if self.kind in ("msi", "nsis") and self.side:
+            left = app_processes(os.path.dirname(self.side))
+            observe(f"processes of the installed app still running before {before}", left or "none")
 
     def install(self, path: str, downgrade: bool = False) -> str:
         path = os.path.abspath(path)
@@ -75,10 +186,11 @@ class Installer:
                 self.run("hdiutil", "detach", mnt, "-quiet")
             self.side = os.path.join(target, "Contents", "MacOS", "redevops-sidecar")
         elif self.kind in ("msi", "nsis"):
+            self.still_running("installing " + os.path.basename(path))
             if self.kind == "msi":
-                self.run("msiexec", "/i", path, "/qn", "/norestart")
+                self.msiexec("/i", path)
             else:
-                self.run(path, "/S")
+                self.run(path, "/S", timeout=INSTALLER_TIMEOUT_S)
             self.side = self._windows_sidecar()
         elif self.kind == "deb":
             self.run("sudo", "apt-get", "install", "-y", *(["--allow-downgrades"] if downgrade else []), path)
@@ -111,10 +223,11 @@ class Installer:
         return found[0]
 
     def uninstall(self, path: str) -> None:
+        self.still_running("uninstalling")
         if self.kind == "msi":
-            self.run("msiexec", "/x", os.path.abspath(path), "/qn", "/norestart")
+            self.msiexec("/x", os.path.abspath(path))
         elif self.kind == "nsis":
-            self.run(os.path.join(os.path.dirname(self.side), "uninstall.exe"), "/S")
+            self.run(os.path.join(os.path.dirname(self.side), "uninstall.exe"), "/S", timeout=INSTALLER_TIMEOUT_S)
             end = time.monotonic() + 120
             while os.path.exists(self.side):                     # the NSIS uninstaller returns before it has finished
                 if time.monotonic() >= end:
@@ -447,6 +560,37 @@ def verify_upgraded(app: "dp.App", old: dict) -> None:
     check("upgrade: after a restart every decision and application is kept", kept_after == after, [after, kept_after])
 
 
+def write_result(a, kind: str) -> int:
+    failed = sum(r["status"] == "fail" for r in RESULTS)
+    with open(a.out, "w", encoding="utf-8") as fh:
+        json.dump({"platform": platform.platform(), "machine": platform.machine(), "kind": kind, "previous": os.path.basename(a.previous),
+                   "candidate": os.path.basename(a.candidate), "results": RESULTS, "observations": OBSERVATIONS,
+                   "summary": {"pass": len(RESULTS) - failed, "fail": failed}}, fh, indent=1)
+    print(f"{len(RESULTS) - failed} passed, {failed} failed", flush=True)
+    return failed
+
+
+def watchdog(seconds: float, a) -> None:
+    """If the run has not ended after `seconds`: print every thread's stack and the evidence, record a failed check, write the result, end
+    the processes the run started (msiexec, the app) and exit. Never a silent wait for the job's timeout."""
+    def fire():
+        print(f"WATCHDOG: the run did not end within {seconds / 60:.0f} minutes; every thread's stack:", flush=True)
+        faulthandler.dump_traceback(file=sys.stdout, all_threads=True)
+        evidence = hang_evidence("the run's deadline")
+        print(evidence, flush=True)
+        check("the run ended within its deadline", False, evidence[-1500:])
+        try:
+            write_result(a, a.kind)
+        finally:
+            if sys.platform == "win32":
+                for image in ("msiexec.exe", "agentic-r0prime.exe", "redevops-sidecar.exe", "rails-mcp.exe"):
+                    print(_bounded(["taskkill", "/IM", image, "/T", "/F"]), flush=True)
+            os._exit(1)
+    t = threading.Timer(seconds, fire)
+    t.daemon = True
+    t.start()
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--kind", required=True, choices=("dmg", "msi", "nsis", "deb", "appimage"))
@@ -455,7 +599,10 @@ def main(argv=None) -> int:
     ap.add_argument("--work", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--no-downgrade", action="store_true", help="skip the downgrade observation (it is then recorded as not run)")
+    ap.add_argument("--deadline-minutes", type=float, default=16.0,
+                    help="the whole run's limit, inside the step's own timeout: past it the run ends with the evidence and a failed check")
     a = ap.parse_args(argv)
+    watchdog(a.deadline_minutes * 60, a)
     work = os.path.abspath(a.work)
     os.makedirs(work, exist_ok=True)
     home = os.path.join(work, "home")
@@ -483,6 +630,8 @@ def main(argv=None) -> int:
                 back = dp.App(inst.install(a.previous, downgrade=True), home)
                 went_back = True
                 observe("downgrade: the installer accepts installing the previous version over the candidate", True)
+            except Hung:
+                raise                                              # a hang is a failure of the run, not the installer's answer
             except Exception as e:  # noqa: BLE001
                 observe("downgrade: the installer accepts installing the previous version over the candidate", f"no: {e}"[:400])
             if went_back:
@@ -518,11 +667,7 @@ def main(argv=None) -> int:
     finally:
         if app is not None and app.proc is not None and app.proc.poll() is None:
             app.stop()
-        failed = sum(r["status"] == "fail" for r in RESULTS)
-        with open(a.out, "w", encoding="utf-8") as fh:
-            json.dump({"platform": platform.platform(), "machine": platform.machine(), "kind": a.kind, "previous": os.path.basename(a.previous), "candidate": os.path.basename(a.candidate),
-                       "results": RESULTS, "observations": OBSERVATIONS, "summary": {"pass": len(RESULTS) - failed, "fail": failed}}, fh, indent=1)
-        print(f"{len(RESULTS) - failed} passed, {failed} failed")
+        failed = write_result(a, a.kind)
     return 1 if failed else 0
 
 
