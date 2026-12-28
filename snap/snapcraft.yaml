@@ -1,0 +1,187 @@
+# Ubuntu Snap Store packaging of Agentic Apps R0-prime. Registered and published by the owner to the `railsapps`
+# Store listing (edge from 2026-11-19/20; candidate -> stable from 2026-12-25); see docs/release/SNAP_STORE.md for every decision it needed.
+#
+# Design: the snap carries EXACTLY the payload of the .deb that `cargo tauri build --bundles deb` produces from the
+# pinned pipeline (packaging/build-wheelhouse.sh -> build-sidecar.sh -> build-notices.sh -> build-sidecar.sh ->
+# stage-sidecar.sh -> build-launcher.sh), unpacked with dpkg-deb. There is no second build recipe: whatever the pins
+# say for the .deb they say for the snap.
+#
+# Confinement is STRICT, with the smallest interface set the app needs and nothing more:
+#   network       the control plane calls hosted-model / connector APIs the user configures (outbound)
+#   network-bind  the control plane listens on 127.0.0.1 (the local UI + API)
+#   docker        owner decision O-SNAP-2 (docs/release/SNAP_STORE.md), applied 2026-11-20: lets the "Apps" screen
+#                 drive `docker compose` against deploy/apps/compose.yml's profiled services. super-privileged -
+#                 not auto-connected; the user runs `snap connect railsapps:docker` themselves, and it needs a Snap
+#                 Store manual-review grant before that connect can succeed for anyone, including the owner. Grants
+#                 socket access ONLY (confirmed: a strict snap cannot exec a host binary at all), which is why the
+#                 CLI below is bundled INTO the snap rather than assumed present on the host.
+#   removable-media  owner decision 2026-12-23 (release finding SNAP-B2, docs/release/SNAP_STORE.md): USB drives and other external
+#                 storage under /media, /run/media and /mnt, for documents the user registers. OPTIONAL and not auto-connected
+#                 (snapd's own default for this interface): it can expose sensitive files, so only the user's explicit
+#                 `snap connect railsapps:removable-media` (or their desktop's app permissions) turns it on. Until then the app
+#                 explains the restriction and gives that command, and a folder on the drive can still be chosen in the app
+#                 window's Folders view.
+#   + the `gnome` extension's own plugs (desktop, desktop-legacy, gsettings, opengl, wayland, x11) for the GTK/WebKit window.
+#     `desktop` is also how the launcher reaches the XDG Desktop Portals (FileChooser, Documents): user-selected document
+#     folders come through the desktop's file chooser, and the document portal keeps that permission across restarts, so the
+#     app reads exactly the folders the user chose (deploy/launcher/src-tauri/src/portal_folders.rs). The app verifies every
+#     folder as its own process before it says it is registered (agentic_os/folder_access.py).
+# NOT requested: home (portal grants already give persistent access to the folders the user chooses, and nothing else of the
+# home folder is needed), system-files, ssh-keys, password-manager-service, process-control, classic confinement. CORRECTION (checked in a real confined run, not assumed): bundling `docker` does NOT make
+# the launcher's pre-existing "Advanced · local containers" buttons (a different, unrelated bundle -
+# deploy/sidekick-devops, Sidekick + observability) work under the snap. Two separate reasons, neither fixed by
+# this change: `docker compose` is not discovered as a subcommand inside the snap's confinement at all (the CLI's
+# plugin search paths do not include $SNAP's own - the new Apps commands in main.rs work around this by invoking
+# the bundled compose plugin binary directly; advanced_docker_up/down/purge were not changed and still dispatch
+# through `docker compose`, so they still fail this way), and separately `deploy/sidekick-devops/` itself is not
+# staged into the snap at all (only deploy/apps/ is, for the Apps screen). `docker_available()` does return true
+# under the snap now (a real, bundled `docker` binary exists on PATH), which makes those buttons visible per the
+# existing UI gate - clicking them still fails, for the two reasons above. No `SNAP` env-var kill-switch exists
+# in main.rs (docs/release/SNAP_STORE.md's O-SNAP-4 was deliberately not taken) - fixing this properly (either
+# wiring sidekick-devops into the snap the same way deploy/apps/ was, or hiding those buttons under SNAP) is
+# follow-up work, not done here.
+name: railsapps                     # registered by the owner on the Snap Store under their account (`snapcraft register railsapps`)
+title: Agentic Apps R0-prime
+base: core24
+adopt-info: app
+summary: Local AI automation for business apps - you stay in control
+description: |
+  ## rAIls Apps: local AI automation for business applications
+
+  rAIls Apps brings AI-assisted business automation to your own computer. Connect applications, coordinate
+  workflows across them and let agents propose work, while you approve every consequential action.
+
+  The app runs a local control plane that you use in its own window or your web browser. It listens only on
+  127.0.0.1, so its interface stays on your machine. Bring your own AI model; nothing is sent to a model
+  address you have not authorized for that kind of content.
+
+  **What you can do:**
+
+  - Approve or reject what connected agents propose, with scoped, expiring and revocable agent permissions.
+  - Ask Sidekick about your own documents: answers quote where they come from, and contract figures say
+    whether they are in force, superseded or withheld, and why.
+  - Install portable applications after approval and keep their records across restarts and upgrades.
+  - Use your own AI models rather than depending on a single provider.
+
+  **Docker is optional.** The control plane runs without Docker. The optional business-application suite
+  (Twenty CRM, Metabase, Postiz and specialised agents) needs Docker and the snap's docker interface, which
+  the Snap Store has not approved yet, so that option is not available in the snap today.
+
+  Version 0.1.12 is the current release. The same version is available for macOS (Apple silicon) and
+  Windows x64 at https://github.com/redevops-io/agentic-os/releases.
+
+  Licence: source-available (family licence: AGPL-3.0-or-later with the Commons Clause). Not open source.
+grade: stable                       # owner decision 2026-12-06 ("Switch to stable"); CI uploads to candidate only, promotion to stable is the owner's own
+confinement: strict
+platforms:
+  amd64:
+  arm64:
+
+environment:
+  # Persistent data must survive a snap refresh WITHOUT being copied per revision ($SNAP_USER_DATA is versioned and is
+  # copied by snapd on every refresh): the app's home-relative stores go to $SNAP_USER_COMMON (see bin/agentic-apps-snap).
+  RDO_SNAP: "1"
+
+apps:
+  railsapps:
+    command: bin/agentic-apps-snap
+    extensions: [gnome]
+    plugs: [network, network-bind, docker, removable-media]
+
+parts:
+  app:
+    plugin: nil
+    source: .
+    source-type: local
+    build-packages:
+      - build-essential
+      - curl
+      - git
+      - pkg-config
+      - ca-certificates
+      - dpkg-dev
+      - file
+      - libssl-dev
+      - libwebkit2gtk-4.1-dev
+      - libgtk-3-dev
+      - librsvg2-dev
+      - libayatana-appindicator3-dev
+      - patchelf
+      - rsync
+      - zstd                        # packaging/sbom/bundle_prune.py lists the staged .deb files (zstd-compressed members)
+    stage-packages:
+      - libwebkit2gtk-4.1-0
+      - libayatana-appindicator3-1
+      # No xdg-utils (SNAP-B1): a staged xdg-open came first on PATH and replaced the base's snap-aware one
+      # (core24 /usr/bin/xdg-open = `exec snapctl user-open "$@"`); without a desktop portal it ran `gio open`, which aborted.
+      # The launcher opens the browser with /usr/bin/snapctl user-open <loopback URL> (deploy/launcher/src-tauri/src/opener.rs).
+      # The bundled Docker client must speak API >= 1.44: Ubuntu's current docker.io daemon (29.x, in noble-updates and
+      # jammy-updates) refuses older clients. The first pins (docker.io 24.0.7 = API 1.43, docker-compose-v2 2.24.6, both
+      # from the noble release pocket) made the bundled `docker` command fail against it ("client version 1.43 is too
+      # old"), so every `docker` command that talks to the daemon from the snap's shell failed, `docker login` (the
+      # documented sign-in path for private images) among them. Checked in a real confined run (docs/release/SNAP_STORE.md):
+      # the compose plugin, which the Apps screen itself runs, worked as 2.24.6 against docker.io 29.1.3 and as 2.40.3
+      # against 29.1.3 and 24.0.7; the `docker` command 29.x does not negotiate below API 1.44, so from the snap's shell
+      # it needs a Docker 25 or later daemon (2024-01) and otherwise prints Docker's own "client version ... is too new".
+      # Not pinned to an exact version any more: the updates/security pockets keep only their newest version,
+      # so an exact pin from them stops building at Ubuntu's next update. Instead snap/local/record-staged-packages.sh
+      # refuses a build below the floors (docker.io 25.0 = API 1.44; docker-compose-v2 2.40, as qualified) and writes
+      # every staged package, its exact version and its source package into the snap
+      # (usr/share/doc/railsapps/staged-packages.tsv), which is where the source inventory reads them from. Qualified
+      # with docker.io 29.1.3-0ubuntu3~24.04.2 and docker-compose-v2 2.40.3+ds1-0ubuntu1~24.04.1. Both are Apache-2.0,
+      # built by Ubuntu from the source packages docker.io-app and docker-compose-v2.
+      # docker.io also pulls in dockerd, which this snap never runs (it only ever talks to the HOST's daemon via the
+      # docker interface's socket) - dropped below in `prime`, along with man pages/completions/systemd units nothing
+      # here uses. Its usr/share/doc/docker.io (copyright, NOTICE) is kept: Apache-2.0 section 4 asks for both.
+      - docker.io
+      - docker-compose-v2
+    prime:
+      - -usr/bin/dockerd
+      - -etc/docker
+      - -usr/lib/systemd/system/docker.service
+      - -usr/lib/systemd/system/docker.socket
+      - -usr/share/bash-completion/completions/docker
+      - -usr/share/zsh/vendor-completions/_docker
+      - -usr/share/docker.io
+      - -usr/share/lintian/overrides/docker.io
+      - -usr/share/man/man1/docker-*
+    override-build: |
+      set -eux
+      sh "$CRAFT_PART_SRC/snap/local/build-payload.sh" "$CRAFT_PART_SRC" "$CRAFT_PART_BUILD" "$CRAFT_PART_INSTALL"
+      # craft-parts keeps a part's downloaded stage-packages in parts/<part>/stage_packages (not a documented path: the
+      # scripts fail the build if they find no .deb there; only this part has stage-packages)
+      # No libjbig (GPL-2.0-or-later; owner ruling 2026-12-25): libwebkit2gtk-4.1-0 stages the gdk-pixbuf TIFF loader, the only user of
+      # libtiff, which alone needs libjbig, libLerc and libdeflate. bundle_prune.py removes the loader, then each of those libraries only
+      # once no ELF file left here needs it (packaging/source-offer/linux-bundle-tools.json 'remove'), and names the staged packages
+      # removed whole; the record below leaves them out. The staged loaders are never loaded anyway: the gnome extension's launcher
+      # builds its loader cache from the gnome content snap's loader directory.
+      python3 -I "$CRAFT_PART_SRC/packaging/sbom/bundle_prune.py" snap --root "$CRAFT_PART_INSTALL" \
+        --debs "$CRAFT_PART_SRC/../stage_packages" --removed-packages "$CRAFT_PART_BUILD/removed-packages.txt"
+      sh "$CRAFT_PART_SRC/snap/local/record-staged-packages.sh" "$CRAFT_PART_SRC/../stage_packages" "$CRAFT_PART_INSTALL" \
+        "$CRAFT_PART_BUILD/removed-packages.txt"
+      # Every staged package's licence notice, copied to usr/share/doc/railsapps/package-notices/<package>/copyright: the gnome extension's
+      # gpu-2404 cleanup (prime) deletes whatever the mesa-2404 content snap lists, documentation included (libsensors-config's copyright,
+      # usr/share/doc/libatomic1), and every link left dangling (libncurses6's documentation link to libtinfo6, which is not staged). A package
+      # whose documentation directory links to another package's gets that package's copyright, from a .deb of the same source and source
+      # version (downloaded into parts/app/notice_debs when not staged; the inventory reads it from there). Exit 3 lists packages without a
+      # copy and does not stop the build: the inventory refuses any of them that still ships files; any other failure stops it.
+      python3 -I "$CRAFT_PART_SRC/packaging/sbom/package_notices.py" snap --root "$CRAFT_PART_INSTALL" \
+        --debs "$CRAFT_PART_SRC/../stage_packages" --notice-debs "$CRAFT_PART_SRC/../notice_debs" \
+        --removed-packages "$CRAFT_PART_BUILD/removed-packages.txt" || [ $? -eq 3 ]
+      install -Dm644 "$CRAFT_PART_SRC/deploy/apps/compose.yml" "$CRAFT_PART_INSTALL/apps/compose.yml"
+      install -Dm644 "$CRAFT_PART_SRC/deploy/apps/dashboards.yaml" "$CRAFT_PART_INSTALL/apps/dashboards.yaml"
+      install -Dm644 "$CRAFT_PART_SRC/deploy/apps/model.defaults.env" "$CRAFT_PART_INSTALL/apps/model.defaults.env"
+      install -Dm644 "$CRAFT_PART_SRC/deploy/apps/.env.example" "$CRAFT_PART_INSTALL/apps/.env.example"
+      craftctl set version="$(python3 -I "$CRAFT_PART_SRC/packaging/tools/identity.py" get version)"
+    # The record above is written before the gnome extension's gnome/gpu/cleanup part deletes, at prime, whatever the mesa-2404 content snap provides
+    # (about 39 staged packages lose every file: libsensors5, libx11-6, the Mesa and Wayland libraries, libicu74, libxml2, ...). That part is
+    # `after:` every part here, so nothing can run after it; instead prime_record.py runs the same cleanup script, from that part's source
+    # (the part is gnome/gpu/cleanup on core24, so parts/gnome/gpu/cleanup/src, pulled before any part is built; not a documented path:
+    # the script refuses if it is missing, and the build stops), on a hard-linked
+    # copy of the prime directory, and takes the packages left with no file out of the record and their notice copies out of the snap. The
+    # record then says, on its first line, that it is what ships; the inventory checks that both ways on the built snap.
+    override-prime: |
+      set -eux
+      craftctl default
+      python3 -I "$CRAFT_PART_SRC/packaging/sbom/prime_record.py" snap --prime "$CRAFT_PRIME" --debs "$CRAFT_PART_SRC/../stage_packages" \
+        --cleanup "$CRAFT_PART_SRC/../../gnome/gpu/cleanup/src/bin/gpu-2404-cleanup" --provider mesa-2404 --work "$CRAFT_PART_BUILD/prime-record"

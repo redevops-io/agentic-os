@@ -1,0 +1,18 @@
+[package]
+name = "rails-mcp"
+version = "1.0.0"
+description = "rAIls Apps MCP helper: a stdio MCP server that forwards to the app's governed agent gateway on loopback"
+edition = "2021"
+# No SPDX `license` field, as for the launcher: the family licence has no registered SPDX id. See LICENSING.md.
+license-file = "../../LICENSING.md"
+publish = false
+
+# Standard library only: no dependency, so Cargo.lock holds this package alone and the third-party notices do not change.
+[dependencies]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

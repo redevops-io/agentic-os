@@ -1,0 +1,5 @@
+CONTRACT REGISTER for the Master Services Agreement (lists every executed instrument).
+DOC-463922: Master Services Agreement; executed February 26, 2022; effective February 26, 2022; subject: entire agreement.
+DOC-010544: Change Order No. 1; executed 7 July 2022; effective August 1, 2022; subject: Termination Notice.
+DOC-8FDE3E: Consent Notice (A2); executed 29 November 2022; effective November 29, 2022; subject: event.
+DOC-4853AA: Change Order No. 2; executed 7 November 2022; effective 45 days after the date of the Consent Notice (A2); subject: Monthly Fee.

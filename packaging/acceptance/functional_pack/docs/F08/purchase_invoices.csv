@@ -1,0 +1,8 @@
+document,supplier,posting_date,document_type,return_against,item_code,qty,rate,amount
+PD1,Northwind Components,2026-09-20,Debit note (return),PI3,WIDGET,-10,40.00,-400.00
+PI1,Northwind Components,2026-06-20,Invoice,,WIDGET,200,40.00,8000.00
+PI2,Quartz Tooling,2026-06-25,Invoice,,GADGET,90,120.00,10800.00
+PI3,Northwind Components,2026-08-05,Invoice,,WIDGET,100,40.00,4000.00
+PI4,Pacific Packaging,2026-07-15,Invoice,,PACKAGING,1,1500.00,1500.00
+PI5,Orion Freight,2026-07-20,Invoice,,FREIGHT,1,2500.00,2500.00
+PI6,Orion Freight,2026-09-10,Invoice,,FREIGHT,1,1800.00,1800.00

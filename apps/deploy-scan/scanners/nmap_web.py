@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import xml.etree.ElementTree as ET
 
+from .._env import tool_environment
 from ..findings import Finding
 
 #: The "baseline" the profile name promises: common web/infra ports, not a full sweep. A caller that
@@ -35,7 +36,7 @@ def run(target: str) -> list[Finding]:
     host, ports = _parse_target(target)
     proc = subprocess.run(
         ["nmap", "-sV", "-T4", "--open", "-oX", "-", "-p", ports, host],
-        capture_output=True, text=True, timeout=120)
+        capture_output=True, text=True, timeout=120, env=tool_environment())
     if proc.returncode != 0:
         return [Finding(severity="info", name=f"nmap failed: {proc.stderr.strip()[:200]}", target=target)]
 

@@ -11,7 +11,7 @@ Endpoints:
   GET  /health        -> {"status","core":"erpnext","connected": <bool from a cheap call>}
   GET  /api/activity  -> live KPIs (cash, net income, A/R, A/P) + uncategorized txns + close
   GET  /              -> MD3 books dashboard rendered from the live data
-  POST /agent/run     -> {"action":"categorize"|"reconcile"|"close"|"record_revenue"|"reverse_entry"}
+  POST /agent/run     -> {"action":"categorize"|"reconcile"|"close"|"record_revenue"|"post_payment_entry"|"reverse_entry"}
                          every write is approval-gated IN core (returns pending_approval unless the route
                          proved operator Basic auth).
 
@@ -406,6 +406,12 @@ def _record_revenue(body: dict, approval=None) -> dict:
     return core.record_revenue(_with_approval(body, approval))
 
 
+@_guarded(_GATE_APP, "books.post_payment_entry")
+def _post_payment_entry(body: dict, approval=None) -> dict:
+    """Post a payout's balanced clearing Journal Entry (staged unless approved; idempotent; read back)."""
+    return core.post_payment_entry(_with_approval(body, approval))
+
+
 @_guarded(_GATE_APP, "books.reverse_entry")
 def _reverse_entry(body: dict, approval=None) -> dict:
     """Compensating saga undo: cancel the revenue Journal Entry (staged unless approved)."""
@@ -418,6 +424,7 @@ ACTIONS = {
     "reconcile": lambda body, approval: _reconcile(),
     "close": lambda body, approval: _close(approval),
     "record_revenue": _record_revenue,
+    "post_payment_entry": _post_payment_entry,
     "reverse_entry": _reverse_entry,
 }
 
@@ -555,7 +562,7 @@ async def agent_run(request: Request) -> JSONResponse:
         body = {}
     action = (body or {}).get("action", "")
     handler = ACTIONS.get(action) if isinstance(action, str) else None
-    _tool = {"categorize": "books.categorize", "reconcile": "books.reconcile", "close": "books.close", "record_revenue": "books.record_revenue", "reverse_entry": "books.reverse_entry"}.get(action) if isinstance(action, str) else None
+    _tool = {"categorize": "books.categorize", "reconcile": "books.reconcile", "close": "books.close", "record_revenue": "books.record_revenue", "post_payment_entry": "books.post_payment_entry", "reverse_entry": "books.reverse_entry"}.get(action) if isinstance(action, str) else None
     if handler is not None and _tool is not None and (_r := _deny_response(_GATE_APP, _tool)):      # authorise where the tool body runs
         return _r
     if handler is None:

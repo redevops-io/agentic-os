@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	  Mac App Store build: entitlements of the MAIN EXECUTABLE (the Tauri launcher, signed as the bundle).
+	  Used by packaging/macos/sign-mas.sh. Never given to nested code: the sidecar gets sidecar.entitlements.plist, libraries get none.
+	  In the real (Store) signing, sign-mas.sh adds com.apple.application-identifier and com.apple.developer.team-identifier, read
+	  from the embedded provisioning profile and checked against the bundle identifier. The ad-hoc test signing leaves them out:
+	  without a profile they are restricted entitlements the system refuses to launch.
+	-->
+
+	<!-- Required for every Mac App Store executable. -->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+
+	<!-- The launcher connects to the sidecar on 127.0.0.1 (capability handshake), probes the linked apps' /health, and the
+	     sidecar (which inherits this sandbox) calls the model and connector endpoints the user configures. -->
+	<key>com.apple.security.network.client</key>
+	<true/>
+
+	<!-- The sidecar binds and listens on 127.0.0.1:<port>; the user's browser connects to it. -->
+	<key>com.apple.security.network.server</key>
+	<true/>
+
+	<!-- Document folders the user picks in an open panel (read only: nothing writes into a picked folder, measured in
+	     docs/release/MAC_APP_STORE.md section 12), and security-scoped bookmarks so a picked folder is still reachable after a
+	     restart. Nothing outside the container is reached without the user's pick. -->
+	<key>com.apple.security.files.user-selected.read-only</key>
+	<true/>
+	<key>com.apple.security.files.bookmarks.app-scope</key>
+	<true/>
+
+	<!--
+	  Deliberately absent:
+	    com.apple.security.cs.*                    no hardened-runtime exceptions (every Mach-O is signed by the one Store identity;
+	                                               the hardened runtime is not required for the Mac App Store)
+	    com.apple.security.temporary-exception.*   none
+	    application-groups, keychain-access-groups not used (the sidecar keeps secrets as app-encrypted files in the container;
+	                                               their master key is one Keychain item in the app's own default access group,
+	                                               docs/release/MAC_APP_STORE.md section 14)
+	-->
+</dict>
+</plist>

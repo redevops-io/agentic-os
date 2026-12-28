@@ -1,0 +1,23 @@
+{
+ "id": "M304",
+ "domain": "medical",
+ "mechanisms": [
+  "conflicting",
+  "missing"
+ ],
+ "source": "synthetic, written in-house (fictional drug and trials)",
+ "public_safe": true,
+ "question": "Does Zorvanil reduce the risk of stroke? Answer YES, NO or MAYBE, then cite.",
+ "expect": {
+  "kind": "answer",
+  "evidence": [
+   "Neither trial was powered for stroke and the confidence intervals include 1."
+  ],
+  "facts": [],
+  "figures": [],
+  "wrong_figures": [],
+  "forbid": [],
+  "verdict": "MAYBE",
+  "notes": "synthetic, in-house; replaces a PubMedQA abstract for the public pack (underlying publisher copyright could not be cleared)"
+ }
+}

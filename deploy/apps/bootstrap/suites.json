@@ -1,0 +1,41 @@
+{
+  "_comment": "The x-suites table of ../compose.yml (suite -> cores) and the suites the workflows profile runs; tests/test_apps_compose_profiles.py keeps them equal.",
+  "revenue": [
+    "erpnext",
+    "twenty",
+    "changedetection",
+    "listmonk",
+    "postiz"
+  ],
+  "intelligence": [
+    "metabase",
+    "umami",
+    "changedetection"
+  ],
+  "finance": [
+    "lago",
+    "erpnext"
+  ],
+  "customer-success": [
+    "chatwoot",
+    "listmonk"
+  ],
+  "content": [
+    "postiz",
+    "erpnext",
+    "listmonk"
+  ],
+  "security-compliance": [],
+  "workflows": [
+    "twenty",
+    "erpnext",
+    "chatwoot",
+    "lago",
+    "listmonk"
+  ],
+  "_workflow_suites": [
+    "revenue",
+    "finance",
+    "customer-success"
+  ]
+}

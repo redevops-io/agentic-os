@@ -18,12 +18,14 @@ import os
 
 OPERATOR_MARKER = {"approved": True, "by": "operator-basic"}
 
+from agentic_os.secrets.bootstrap import managed_secret as _managed_secret   # the managed secret is never in os.environ
+
 
 def operator_credential() -> tuple[str, str]:
     user = os.environ.get("OPERATOR_BASIC_AUTH_USER", "")
     pw = os.environ.get("OPERATOR_BASIC_AUTH_PASS", "")
     if not (user and pw):
-        combo = os.environ.get("OPERATOR_BASIC_AUTH") or os.environ.get("OUTREACH_BASIC_AUTH") or ""
+        combo = os.environ.get("OPERATOR_BASIC_AUTH") or _managed_secret("OUTREACH_BASIC_AUTH")
         user, _, pw = combo.partition(":")
     return user, pw
 

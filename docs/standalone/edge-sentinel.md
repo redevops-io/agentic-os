@@ -36,9 +36,10 @@ What the standalone image does not do, so nothing is promised that is not there:
 ## Install with Docker Compose (one host)
 
 ```bash
-git clone https://github.com/redevops-io/agentic-os.git
+git clone --branch v0.4.34 https://github.com/redevops-io/agentic-os.git
 cd agentic-os/deploy/standalone/edge-sentinel
 ./bootstrap.sh
+chmod 0444 secrets/* && docker compose up -d   # needed at v0.4.34 on Linux: the container user must be able to read the secret files
 ```
 
 `bootstrap.sh` is the one-time bootstrap. It creates `./secrets/operator_password`, `./secrets/crowdsec_bouncer_key` and `./secrets/crowdsec_machine_password` (random, mode 0600, never printed), copies `.env.example` to `.env`, starts CrowdSec, registers the bouncer key and the `edge-sentinel` watcher login in it, and starts Edge Sentinel. It never overwrites an existing secret. Afterwards:
@@ -167,6 +168,7 @@ Set these in `.env` (Compose) or the Deployment environment (Kubernetes). A name
 | `CROWDSEC_MACHINE_ID`, `CROWDSEC_MACHINE_PASSWORD` (`_FILE`) | none | Watcher login: reads alerts and writes and lifts bans over the LAPI. Without it alerts need `cscli` through Docker, which this image lacks. |
 | `CROWDSEC_FRONT_URL` | `http://localhost:8086` | Target of the dashboard's "Open CrowdSec metrics" button. |
 | `SENTINEL_BLOCK_ENABLED` | unset | `1` makes an approved execution real. |
+| `SENTINEL_ENFORCEMENT_PROBE` | unset | `1` adds `GET /enforcement/<address>`: one word, whether a documentation address (RFC 5737, RFC 3849) has an active ban. No sign-in, reads only, 404 for any other address, never on with `EDGE_SENTINEL_DEMO`. `/health` reports it as `enforcement_probe`. It exists so that a quality check can re-test an edge block. |
 | `SENTINEL_BLOCK_ALLOW_NETWORKS`, `SENTINEL_BLOCK_ALLOW_WIDE_CIDR`, `SENTINEL_BLOCK_MAX_HOURS`, `SENTINEL_PROTECTED_IPS`, `SENTINEL_HOST_IPS` | unset, off, 168 | Ban guard. |
 | `SENTINEL_STATE_DIR` | `/data/state` | Durable case-decision state. |
 | `SENTINEL_REQUIRE_TWO_PERSON` | unset | The approver of an action may not execute it. |

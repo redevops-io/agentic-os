@@ -100,14 +100,17 @@ whose forward path failed ends in `FAILED` if nothing is left behind (no compens
 and in `COMPENSATION_FAILED` if any compensating action failed, was refused or failed verification.
 `run()` never re-runs a `COMPENSATION_FAILED` mission. Interventions go through `POST
 /missions/{mid}/compensation/{retry|approve|acknowledge|verify_manually}` (section 6) -> the guarded
-`MissionRuntime.compensation_intervention` (there is no public `retry_compensation`).
+`MissionRuntime.compensation_intervention` (there is no public `retry_compensation`). A retry after the undo executed
+(`CompensationExecuted`) and only its read-back failed runs the read-back again under the same attempt and never sends the
+undo a second time; a failure or denial marked `final` cannot be retried, only acknowledged (see
+docs/MISSION_EXECUTION.md, compensation read-backs).
 
 Per node, append-only (each payload carries `node_id`, `capability`, `undo`, `idempotency_key` = `{key}:undo`):
 
 | Event | Extra payload |
 |---|---|
 | `CompensationRequested` | `attempt`, `policy`, `reversibility` (idempotency key is `{key}:undo:{attempt}`) |
-| `CompensationUndeclaredTarget` | warning: the declared undo is not a registered capability (it never receives the marker) |
+| `CompensationUndeclaredTarget` | warning: the declared undo is not a registered capability (it is never invoked; the refusal is `undo_unregistered`) |
 | `CompensationApprovalRequired` | parked: `inputs_sha256`, `undo_inputs` (exact inputs shown to the approver) |
 | `CompensationApproved` | `approver`, `reason`, `attempt`, `undo`, `inputs_sha256`, `at`, `exp` |
 | `CompensationAcknowledged` | `actor`, `reason`, `at` (a human accepts that the forward effect remains) |
@@ -138,9 +141,9 @@ with `_node = {node}:undo` so a signed token is bound to the compensation, never
 * **`requires_approval: true`**: the evidence-bound marker alone is NOT enough, and the forward step's approval is
   not reused. The saga **parks** the compensation: `CompensationApprovalRequired` + a needs-you item "Approve
   compensation of <node>" showing the exact undo and inputs. A human approves through the authenticated route
-  (approver credential when `AGENTIC_OS_APPROVER_TOKENS` is set); `CompensationApproved` binds mission, node,
+  (approver credential when the tenant has one in `AGENTIC_OS_APPROVER_TOKENS`); `CompensationApproved` binds mission, node,
   UNDO capability, attempt and the SHA-256 of the exact inputs, with a 1-hour expiry.
-  **Separation of duty:** with `AGENTIC_OS_APPROVER_TOKENS` set, a requester credential cannot approve (403). The
+  **Separation of duty:** once a tenant has an approver in `AGENTIC_OS_APPROVER_TOKENS`, its requester credential cannot approve (403). The
   forward approver's identity is recorded on `ApprovalGranted.approver`; when MORE THAN ONE approver credential is
   configured, that same identity is refused (409) when approving the compensation (identity granularity is
   `role:tenant`, so this only separates distinct approver identities; `admin` is exempt). With approver tokens
@@ -151,12 +154,93 @@ with `_node = {node}:undo` so a signed token is bound to the compensation, never
   marker `own_approval: true`. An approval is single-attempt: a retry needs a new approval.
 * An undo that is not the registry's declaration is refused at **plan time** (`MissionBlocked{reason:
   compensation_undeclared}`) and again at run time (`undo_not_registered`). An undo that names a capability nobody
-  registered ("dangling") gets a `CompensationUndeclaredTarget` warning and is never invoked with the marker; after
+  registered ("dangling") gets a `CompensationUndeclaredTarget` warning and is never invoked: the runner refuses it
+  (`undo_unregistered`, recorded as `ExecutionAuthorityRefused` and `CompensationDenied`) and leaves it to a person; after
   the sunset date **2027-01-01** (`STRICT_UNDO_SUNSET`; env `AGENTIC_OS_STRICT_UNDO_TARGETS=1/0` overrides) such a
   plan is refused at plan time. Kernel fleets still declaring dangling undos (`content.retract`,
   `crm.retract_opportunity`, `crm.delete_activity`, `revenue.retract_followup`) sit on a shrink-only allowlist.
 * A target that equals the forward capability, or is itself a forward action of the same plan, is refused
   (`compensation_target_is_forward_action`), at registration, in the runner and in `Executor.compensate`.
+
+* **Execution authority (separate from the above and from the forward step).** Before each undo runs, the runtime asks whether
+  compensation of that capability is authorized *now*: the owner's envelope must hold a grant on `compensate:<capability>` (only
+  grants with that prefix count, so a forward grant or a bare `*` does not imply it; revocation, expiry and the delegation chain
+  apply), or, outside production and with no envelope, the explicit test policy must list the capability under `compensate`.
+  A denied undo is not executed; it is recorded as `CompensationDenied` (`rule`, `reason`, `effect_remains`), repeated denials of the
+  same reason are not repeated in the log, the step becomes a retained effect with reason `compensation_not_authorized`, and
+  the mission ends `COMPENSATION_FAILED` with `compensation_incomplete`. `retry` (the authenticated route) runs the saga again
+  against current authority: the caller's principal is recorded and is never a substitute for it. `acknowledge` accepts that the
+  effect remains.
+* **Explicit operator compensation.** `MissionRuntime.compensate(mission_id, principal=, ceiling=, reason=, scope=None, node_id=None)`
+  undoes steps the mission already applied (newest first, or one `node_id`) that the failure policy left, or that were denied before
+  authority allowed them. It does not override current authority. It needs an
+  authenticated principal for the mission's tenant, the permission `mission.<scope>.compensate` on `ceiling` (checked on entry and again
+  before each step), and a reason of at least a few words; a mission rebuilt from the log needs `grant_resume` first. The failure
+  policy does not limit it. Each step still has its own request, authorization (`CompensationAuthorized` with `authority_basis`
+  = `envelope` or the test policy, and `operator` = `operator:<id>`), execution, read-back and receipt. Records: `CompensationOperatorRequested` / `CompensationOperatorRefused`.
+  A succeeded or parked mission whose compensation sent something ends `CANCELLED` (one where nothing was sent is left as it was);
+  a failed one stays `FAILED` (or `COMPENSATION_FAILED` if anything remains).
+* **Reservation.** With an authority envelope, each undo takes a ledger reservation at dispatch under its `compensate:` grant
+  (`CompensationAuthorized.lease_id`), counted against the envelope's action, spend, token, call, amount and rate limits like a
+  forward step; a full limit refuses it. A recorded `CompensationApproved` satisfies a per-action `ESCALATE` of that grant; nothing
+  satisfies a `DENY`. The reservation is returned (released) when nothing was sent: the process stopped before the undo was dispatched,
+  or the operator reports `not_applied`. A refusal is not an attempt: an undo refused by a full limit, or by the send count, is checked before it is authorized and does not use up
+  one of the attempts a person can retry with, so an owner who raises the limit can retry at once. If the limit that sizes the undo cannot be
+  read, nothing is sent. An undo that may have been sent and has no recorded result is recorded as uncertain and keeps its
+  reservation counted. A `retry` of an undo that failed without a clear answer (no record, or an error that does not say whether it took
+  effect) by **a person (a signed-in session) or an approver or admin credential** says it did not take effect: that attempt's reservation is
+  returned (budget, spend and the `calls` counter), and the next attempt is sent. A requester credential's retry returns nothing. The earlier
+  attempt stays on the record (its failure, the `released_reservations` of the `CompensationRetryRequested` event, and
+  `reconcile_status: released_by_person_retry` on the reservation). **The sends are counted apart and never refunded**: each undo that is
+  dispatched adds one to `g<i>:sends` on the authority key (visible with `ledger.used(key)`), and a send that would pass the `max_calls` of the
+  grant that allows it is refused (`grant_limit`, nothing sent). So an owner's call limit bounds the undos actually sent, however the
+  reservations were returned: an owner who wants a retry after an unanswered undo sizes `max_calls` for it. A call the operator reports as
+  `not_applied` (or that was staged or skipped) is not a send and is not counted.
+  **A live send is never recovered.** An undo being sent holds a durable claim on its reservation (`send_claim`: owner, host, pid, expiry,
+  renewed by a heartbeat until the send ends; the same rule as the fork driver's claim). Recovery in another process acts on an undo only when
+  that sender is provably gone (same host and the process is not alive, or the claim has expired); an undo whose sender is alive is neither
+  recorded as uncertain nor returned nor retryable. A reservation written by earlier code has no claim and is recovered as before.
+  The claim carries the host, the pid, the boot of the machine (`boot`) and the PID namespace (`pidns`); a pid is observed only when all of
+  host, boot and namespace are this process's own, otherwise the sender is treated as alive until its claim expires (30 s, renewed every 10 s).
+  **What the claim cannot see, stated plainly.** (1) A sender that is frozen or suspended (a stopped container or VM, a laptop asleep, a long
+  pause of the whole process) stops renewing: when the claim expires, recovery treats it as gone, and when the sender wakes it completes its
+  call. (2) A step of the clock on the checking side, or skew between hosts larger than the time left on a claim, reads a live claim as expired
+  (or a dead one as alive for the skew). (3) A sender whose pid cannot be observed from the checker (another host, another PID namespace, a
+  pid that was reused by another program) is trusted only through its claim's expiry. (4) A heartbeat that stops while the send continues has
+  the same effect as (1). In each of these a person's retry of that undo can send it a second time: the second send has a new idempotency key
+  (`:undo:<attempt>`), so a provider does not absorb it, and the sends counter (`g<i>:sends`) shows both. The owner's `max_calls` bounds how
+  many such sends can happen. Before retrying an undo whose sender may only be paused, check the provider first. A stop that left an undo `authorized` or `requested` is
+  resolved at the start of a run, of a person's `retry`/`approve`/`acknowledge`/`verify_manually`, and of `compensate()`: it is recorded as
+  uncertain (it may have been sent) or as a failure that sent nothing (reservation returned), and the needs-you list shows it
+  (`compensation_interrupted`). A `retry` or `approve` on a rebuilt mission needs its resume grant first, before anything is reserved. `acknowledge` and `verify_manually` leave the reservation as it
+  is.
+* **A revocation is not lifted.** A revoked envelope stays revoked, whatever authority version is put after it: nothing a retry, an
+  approval or a newer version does makes an undo run under it. The one other source of undo authority is the owner's explicit **undo
+  authorization**, `MissionRuntime.authorize_undo(mission_id, principal=, ceiling=, reason=, ttl_s=)`: issued by a verified person, for
+  this mission's tenant, who holds `mission.<scope>.authorize_undo` on `ceiling`. A person is a principal of kind `user` that signed in
+  interactively (`method` `projects-sign-in`, see `principal.PERSON_METHODS`) and does not hold the `requester` role. The Projects approval pages and
+  the desktop app give that label to a person resolved from a live session; the governed-writes decision route labels the principal by how the
+  request was identified (`products.principal.current_identification`): a session is `projects-sign-in`, a bearer token `control-token`, HTTP
+  Basic `basic-auth`, a declared single owner `single-owner`. Deciding a governed write does not depend on the label. A bearer token never
+  counts: the control tokens (`admin`, `approver:<tenant>`, `requester:<tenant>`), owner tokens and preauthorizations can be held by an
+  agent or a service, so a principal authenticated by one is refused (`not_a_person`). What remains: the kernel tells a session from a token,
+  not a person from a program driving that person's own signed-in session; and the `ceiling` is only as good as the caller that passes it. It is an envelope of its
+  own (key `undo:<mission>:<n>`, stored and reserved in the same authority store and ledger) with `compensate:<capability>` grants for the
+  capabilities of the steps the mission has applied and no other grant, so it allows no forward action; it names those steps; it expires
+  (at most 24 hours); it allows each undo as many calls as its attempts. It is checked only when the mission's own authority has
+  **lapsed** (revoked, including a tenant-wide revocation, or expired, including an ancestor's) and would otherwise allow that undo: it never
+  stands in for a `forbidden` entry, a missing `compensate:` grant, a resource scope or any other refusal. It is issued with the tenant's
+  current revocation epoch, so a tenant-wide revocation made earlier does not void it. The log is not trusted for its key: the recorded key
+  must be `undo:<this mission>:<n>`, the stored envelope must have the recorded digest and be issued by the recorded person. Issuing and
+  revoking it need the same replay authority as `compensate()` on a rebuilt mission. Record: it is recorded as `UndoAuthorizationIssued` (issuer, reason, steps, expiry, digest), and `revoke_undo_authorization(...)` (same
+  person and permission) revokes it and records `UndoAuthorizationRevoked`; issuing another is a new authorization with a new key.
+  Refused requests are recorded as `UndoAuthorizationRefused` (one record per refused call; nothing limits those yet).
+  A revocation of the authorization between an undo's reservation and its send does not stop that send, the same window the mission's own
+  authority has. Two processes issuing at once cannot take the same key (the next free serial is used) but are not otherwise serialized. It covers plan steps the mission had applied; the effects of fork
+  branches are not covered. The `ceiling` argument is the permission plane's answer for the caller, as for `compensate()`: the code
+  that calls `authorize_undo` (a control-plane route, once there is one) is responsible for passing the real one. It is a Python API;
+  no HTTP route issues it yet. Where no undo
+  authorization exists, a revoked mission's effect is removed outside the runtime and recorded with `acknowledge` or `verify_manually`.
 
 ## 5. Verification
 
@@ -191,7 +275,7 @@ which only `acknowledge` resolves the node.
   `verify_manually`, so the leftover effect and its needs-you item stay surfaced.
 * Routes (under the default-deny gate): `POST /missions/{mid}/compensation/{retry|approve|acknowledge|
   verify_manually}` with body `{node_id?, reason?}`. Unknown/other-tenant mission -> 404; `approve`,
-  `acknowledge`, `verify_manually` need the approver credential when `AGENTIC_OS_APPROVER_TOKENS` is set (a
+  `acknowledge`, `verify_manually` need the approver credential when the tenant has one in `AGENTIC_OS_APPROVER_TOKENS` (a
   requester token gets 403); `retry` is refused to an approver-only credential; wrong state / nothing to do ->
   409. Actor, reason and time are recorded in the log.
 * `explain()`: `compensation` (verified/unverified/failed fold), `not_reversible`, existing
@@ -410,3 +494,36 @@ approval-gated).
 | in-flight missions frozen at COMPENSATE_DECLARED | unchanged behaviour + `LegacyFailurePolicyNotice`; `AGENTIC_OS_RERESOLVE_LEGACY_POLICY=1` to re-resolve |
 | outcome keys | + `completed_steps`, `recovery_actions`, `retained_costs`; `EffectsRetained` payload carries them |
 | `CompensationSpec` | + `disposition: CLEANUP`, + `incurs_ongoing_cost` |
+
+## 11. Rollback classification and residual effects
+
+`rolled_back` used to be true whenever every undo had been read back. It is now true only when **every applied step is compensated and
+verified by an independent read-back, none has a residual effect, and no compensation was denied or left incomplete.**
+
+Per applied (side-effecting, done or since undone) step, `outcome.step_classification` has one of:
+
+| classification | meaning |
+|---|---|
+| `reversible` | an undo is declared and none has been run (not yet attempted, or left by policy) |
+| `compensated` | the undo ran and was verified; may still carry residuals |
+| `irreversible-uncertain` | no undo is declared, or the undo failed, was denied, skipped, unverified, awaits approval or was acknowledged: the effect may still be there |
+
+and its `residual_effects`, each `{effect, kind, source}`:
+
+* `source: declared`: the capability states what remains after a verified undo: `compensation.residual_effects: ["a tombstone row remains", ...]`;
+* `source: undo_result`: the undo's own result says so: `residual_effects: [...]` (texts or `{"effect": ...}`) and/or `residual_unknown: true`
+  (`kind: unknown`);
+* `source: classification`: `unverified` (the undo ran but nothing proved the effect gone, or it was verified manually and not by read-back) or
+  `retained` (the effect remains because the undo failed, was denied or was skipped, or none is declared).
+
+The outcome also has the flat list `residual_effects` (with `node_id` and `capability`), `compensation_state` and `compensation_denied`; the
+mission receipt has `rollback` (`rolled_back`, `compensation_state`, `steps`, `residual_effects`) when a compensation was recorded. The same
+function builds all of it live and from the log after a restart. A fork branch that was compensated appears as a step too.
+
+| Was | Now |
+|---|---|
+| `rolled_back` true when the read-backs passed | also false when a verified compensation declares or reports a residual effect, or any step is not `compensated` |
+| outcome keys | + `step_classification`, `residual_effects`, `compensation_state`, `compensation_denied` |
+| `CompensationSpec` | + `residual_effects` (list of texts, default empty) |
+| fold of `CompensationExecuted` | keeps the undo `result` and the forward `capability` on each node |
+

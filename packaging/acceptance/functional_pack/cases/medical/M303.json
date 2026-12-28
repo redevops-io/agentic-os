@@ -1,0 +1,37 @@
+{
+ "id": "M303",
+ "domain": "medical",
+ "mechanisms": [
+  "table",
+  "subgroup"
+ ],
+ "source": "synthetic, written in-house (fictional drug and trials)",
+ "public_safe": true,
+ "question": "What response rate was reported among the diabetic patients in the fictional trial ZV-2?",
+ "expect": {
+  "kind": "answer",
+  "evidence": [
+   "18 of 30 diabetic patients (60%)"
+  ],
+  "facts": [],
+  "figures": [
+   {
+    "value": "60",
+    "unit": "%"
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "50",
+    "why": "the non-diabetic subgroup"
+   },
+   {
+    "value": "52.5",
+    "why": "the overall rate"
+   }
+  ],
+  "forbid": [],
+  "verdict": null,
+  "notes": "synthetic, in-house; replaces a PubMedQA abstract for the public pack (underlying publisher copyright could not be cleared)"
+ }
+}

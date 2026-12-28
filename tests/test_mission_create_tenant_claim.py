@@ -28,6 +28,7 @@ BODY = {"goal": "Onboard a new customer", "template": "onboarding"}
 def tenancy(monkeypatch):
     monkeypatch.setenv("AGENTIC_OS_CONTROL_TOKEN", ADMIN)
     monkeypatch.setenv("AGENTIC_OS_TENANT_TOKENS", f"acme={TOK_ACME}")
+    monkeypatch.setenv("AGENTIC_OS_TENANT_LIMITS", '{"acme": {"policy_refs": ["billing:write"]}}')
     monkeypatch.delenv("AGENTIC_OS_APPROVER_TOKENS", raising=False)
     monkeypatch.delenv("AGENTIC_OS_GATE_READS", raising=False)
 
@@ -73,7 +74,7 @@ def test_the_isolated_demo_still_creates_a_mission_anonymously_after_the_gate(no
     """Compatibility check on the other branch: with no tenants defined, nothing new is demanded. The gate
     itself still needs the control token for a POST, which is pre-existing behaviour, unchanged."""
     app, rt = _app()
-    r = TestClient(app).post("/missions", headers=H(ADMIN), json=BODY)
+    r = TestClient(app).post("/missions", headers=H(ADMIN), json={**BODY, "policy_refs": ["billing:write"]})
     assert r.status_code == 200, r.text
     assert rt._missions[r.json()["id"]].tenant == ""
     assert _count(rt) == 1

@@ -13,45 +13,87 @@ permissions:
   contents: read
 
 concurrency:
-  group: tests-${{ github.ref }}
+  # a pull request drops its superseded runs; every pushed or dispatched commit keeps its own: a later merge never
+  # cancels the checks of a commit that is being released
+  group: tests-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
+
+# Context Runtime (the projects and dev extras) depends on agent-harness, whose repository has paths longer than Windows' default
+# limit; every git call of this workflow (pip and uv clone it) is allowed long paths. Harmless elsewhere.
+env:
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: core.longpaths
+  GIT_CONFIG_VALUE_0: "true"
 
 jobs:
   pytest:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # the desktop line's full suite takes 16-22 minutes on a shared runner and the app suites follow it: 25 minutes cancelled a passing run. With the
+    # approval-store, capture, model-claims and gate tests it takes about 37 minutes (agentic-os #995: the full kernel suite passed in 37 min and the
+    # app-level suite step was cancelled by the 40 minute job limit), so the limit was 75. By 2026-12 the kernel suite alone took 52-65 minutes and three
+    # passing runs were cancelled in the per-app suites at 75 (#1167, #1169, #1175), so the limit is 105: a timeout here must mean a hung test, not a long suite
+    timeout-minutes: 105
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       # the dashboard behaviour tests run the page scripts with node (preinstalled on ubuntu-latest): a missing node must FAIL here, not skip
       AGENTIC_OS_REQUIRE_NODE_TESTS: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0   # several tests resolve historical revisions (e.g. the commit before a legal waiver); a shallow clone breaks them
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: pyproject.toml
-      - name: Install the kernel + dev + duckdb + mcp extras
+      - name: Install the kernel + dev + duckdb + mcp extras, and the projects extra the app ships
         # duckdb: two durable-ledger tests need the optional DuckDB event store; without it they fail.
         # mcp (fastmcp): the Agent Gateway's FastMCP transport tests, including the real HTTP server + client test, need it; without it they skip.
+        # projects: the connectors the packaged service ships (packaging/verify-pins.py BUILT_EXTRAS). Without them the demo-isolation tests
+        # ran against an app that offers no connector catalogue, which is not what ships.
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,duckdb,mcp]"
+          pip install -e ".[dev,duckdb,mcp,projects]"
       - name: Fetch real connector fixtures (public repo) for the normalization tests
         run: git clone --depth 1 https://github.com/redevops-io/redevops-connectors "$RUNNER_TEMP/redevops-connectors"
       - name: Full kernel suite (tests/, incl. tests/conformance)
         env:
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/apps
           REDEVOPS_CONNECTORS_FIXTURES: ${{ runner.temp }}/redevops-connectors/fixtures
-        run: pytest -q -p no:cacheprovider tests
+        run: pytest -q -p no:cacheprovider tests --junitxml="$RUNNER_TEMP/kernel-tests.xml"
+      - name: Report the run to the QA portfolio dashboard
+        # main only: the dashboard shows the state of main, not of every pull request. Failures are reported too (always());
+        # a dashboard outage never fails the build, and with no token (a fork) nothing is reported.
+        if: ${{ always() && github.event_name == 'push' }}
+        uses: ./.github/actions/report-qa
+        with:
+          junit: ${{ runner.temp }}/kernel-tests.xml
+          project: agentic-os
+          suite: kernel-tests
+          url: ${{ vars.QA_DASHBOARD_URL }}
+          token: ${{ secrets.QA_DASHBOARD_TOKEN }}
       - name: The real FastMCP HTTP transport test must run, not skip
         # always() so that its result is visible even when an unrelated test in the full suite above fails
         if: ${{ !cancelled() }}
         env:
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/apps
         run: |
-          pytest -v -p no:cacheprovider -rs tests/test_agent_gateway_fastmcp_http.py tests/test_agent_gateway_fastmcp.py | tee "$RUNNER_TEMP/fastmcp.out"
+          pytest -v -p no:cacheprovider -rs tests/test_agent_gateway_fastmcp_http.py tests/test_agent_gateway_fastmcp.py tests/test_mcp_under_base_path.py | tee "$RUNNER_TEMP/fastmcp.out"
           if grep -q "SKIPPED" "$RUNNER_TEMP/fastmcp.out"; then echo "::error::a FastMCP transport test was skipped (is the mcp extra installed?)"; exit 1; fi
+      - name: App-level suite (the test files directly under apps/)
+        # Cross-app checks: route authorisation registry, fail-closed operator seams, permission classification, capability
+        # manifests. The per-app loop below only enters apps/*/, so for a long time these ran nowhere.
+        env:
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/apps
+        run: pytest -q -p no:cacheprovider apps/test_*.py --junitxml="$RUNNER_TEMP/apps/_app_level.xml"
+      - name: The drill-down contract tests must run, not skip
+        # jsonschema and the pinned duckdb are required test dependencies ([dev] extra): a skip here means the environment is wrong
+        if: ${{ !cancelled() }}
+        env:
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/apps
+        run: |
+          pytest -v -p no:cacheprovider -rs tests/test_drilldown_contract.py tests/test_drilldown_api.py tests/test_required_test_dependencies.py | tee "$RUNNER_TEMP/drilldown.out"
+          if grep -q "SKIPPED" "$RUNNER_TEMP/drilldown.out"; then echo "::error::a drill-down contract test was skipped (is the [dev] extra installed?)"; exit 1; fi
       - name: Per-app suites
         # One run per app: several apps share test file basenames (test_operator.py, ...), and each app is its own
         # deployable. (apps/pytest.ini also makes a single `pytest apps` work via importlib import mode.)
@@ -62,13 +104,24 @@ jobs:
           for d in apps/*/; do
             ls "$d" | grep -q '^test_.*\.py$' || continue
             echo "::group::pytest $d"
-            pytest -q -p no:cacheprovider "$d" && rc=0 || rc=$?
+            pytest -q -p no:cacheprovider "$d" --junitxml="$RUNNER_TEMP/apps/$(basename "$d").xml" && rc=0 || rc=$?
             # exit 5 = "no tests collected": an import-level skip (e.g. video-ad needs the external `reel`
             # package) is not a failure; any other non-zero exit is.
             [ "$rc" -eq 0 ] || [ "$rc" -eq 5 ] || fail=1
             echo "::endgroup::"
           done
           exit $fail
+      - name: Report Edge Sentinel's suite to the QA portfolio dashboard
+        # Edge Sentinel has no repository of its own: its tests are apps/edge-sentinel, run by the loop above
+        if: ${{ always() && github.event_name == 'push' }}
+        uses: ./.github/actions/report-qa
+        with:
+          junit: ${{ runner.temp }}/apps/edge-sentinel.xml
+          allow-missing: "true"
+          project: edge-sentinel
+          suite: unit
+          url: ${{ vars.QA_DASHBOARD_URL }}
+          token: ${{ secrets.QA_DASHBOARD_TOKEN }}
       - name: Tests must not dirty the working tree
         # Guards test hygiene: no test/fixture may rewrite tracked files (e.g. the vendored agentic_os/projects_ui)
         # or leave stray untracked files behind.
@@ -94,3 +147,80 @@ jobs:
           name: edge-sentinel-evaluation
           path: ${{ runner.temp }}/artifacts/edge-sentinel-evaluation.json
           if-no-files-found: error
+
+  postgres:
+    # The tests that need a real Postgres: the mission event log (hash chain, anchor, concurrent writers, upgrade) and the observation stores.
+    # They skip without a server, so this job fails when one of them does.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      AGENTIC_OS_TEST_POSTGRES_DSN: host=127.0.0.1 port=5432 user=postgres dbname=postgres
+      OBS_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,duckdb,postgres]"
+      - name: The Postgres tests must run, not skip
+        run: |
+          set -o pipefail
+          pytest -q -rs -p no:cacheprovider $(git grep -lE 'OBS_DATABASE_URL|AGENTIC_OS_TEST_POSTGRES_DSN' -- 'tests/test_*.py') | tee "$RUNNER_TEMP/postgres.out"
+          if grep -qE 'SKIPPED.*(is not set|set OBS_DATABASE_URL|not reachable|could not import)' "$RUNNER_TEMP/postgres.out"; then echo "::error::a Postgres test was skipped"; exit 1; fi
+
+  windows-routes:
+    # The Today item detail and the static-file path handling, run natively on Windows (pure Python, no installer): the 0.1.9 candidate failed Windows acceptance
+    # because a path with ``:`` that no route claimed reached the static files and the operating system refused it (WinError 123, a 500). These tests are the
+    # same files as the Linux gate runs; here the operating system is the real one. Not a required check: the Linux `pytest` job above stays the merge gate.
+    name: windows (today item detail and static paths)
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      AGENTIC_OS_SKIP_UI_FETCH: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install the package with the projects, mcp and duckdb extras
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[duckdb,mcp,projects]" "pytest>=8.0" httpx
+      # one step per file, each with its own time limit, verbose, and a stack dump of every thread for a test that runs longer than 120 s: a hang names itself
+      - name: The static files, on Windows
+        timeout-minutes: 8
+        run: python -m pytest -v -p no:cacheprovider -rfEs -o faulthandler_timeout=120 tests/test_static_paths.py
+      - name: The packaged sidecar over a real socket, on Windows
+        timeout-minutes: 10
+        run: python -m pytest -v -p no:cacheprovider -rfEs -o faulthandler_timeout=120 tests/test_sidecar_http_paths.py
+      # the sign-in handover's connection lookup (GetExtendedTcpTable + the owner's token) on the real system, and the handover itself
+      - name: The sign-in handover, on Windows
+        timeout-minutes: 8
+        run: python -m pytest -v -p no:cacheprovider -rfEs -o faulthandler_timeout=120 tests/test_local_signin.py
+      - name: The Today item detail, on Windows
+        timeout-minutes: 10
+        run: python -m pytest -v -p no:cacheprovider -rfEs -o faulthandler_timeout=120 tests/test_today_item_detail.py
+      # Windows has no POSIX owners or modes (every directory reads as 0o777): the delegation roles file is judged by real DACLs (set with icacls)
+      - name: The delegation roles file, on Windows
+        timeout-minutes: 5
+        run: python -m pytest -v -p no:cacheprovider -rfEs -o faulthandler_timeout=120 tests/test_roles_file_windows.py
+      # the real User environment (HKCU\Environment of this throwaway runner, synthetic values): no managed secret is written
+      # there, and the migration removes the ones earlier versions wrote, only when the value matches, and reads them back
+      - name: The managed secrets stay out of the User environment, on Windows
+        timeout-minutes: 8
+        env:
+          RDO_WINDOWS_USER_ENV_TEST: "1"
+        run: python -m pytest -v -p no:cacheprovider -rfEs -o faulthandler_timeout=120 tests/test_managed_secrets_not_exported.py tests/test_secrets_bootstrap.py

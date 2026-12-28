@@ -27,8 +27,13 @@ class OpenAICompatibleTransport:
 
     @classmethod
     def from_env(cls) -> "OpenAICompatibleTransport":
-        from agentic_os.app.llm_settings import llm_api_key, load_llm_settings
-        st = load_llm_settings()           # re-read per call: a changed key reference/provider is live
+        from agentic_os.app.llm_settings import load_llm_settings
+        return cls.from_settings(load_llm_settings())   # re-read per call: a changed key reference/provider is live
+
+    @classmethod
+    def from_settings(cls, st: Any) -> "OpenAICompatibleTransport":
+        """The transport for settings the caller already read (one read per call: the route and the key come from the same settings)."""
+        from agentic_os.app.llm_settings import llm_api_key
         return cls(
             api_key=llm_api_key(st),
             base_url=st.base_url,

@@ -28,6 +28,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
+from .. import sqlite_open
+
+from .authority import ReconciliationClaim
 from .probes import ProbeContext, ProbeOutcome, ProbeRegistry, ProbeResult, Verdict
 from .reconcile import ReconciliationConflict, ReconciliationError
 
@@ -63,6 +66,9 @@ class ReconcileJobs:
 
     def __init__(self, path: str) -> None:
         self.path = path
+        sqlite_open.retry_busy(self._create, 30)     # several processes may create the same fresh job table at once
+
+    def _create(self) -> None:
         with self._conn() as c:
             c.execute("""CREATE TABLE IF NOT EXISTS reconcile_jobs (
                 job_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, node_id TEXT NOT NULL, capability TEXT NOT NULL, tenant TEXT,
@@ -76,8 +82,7 @@ class ReconcileJobs:
             c.execute("CREATE TABLE IF NOT EXISTS reconcile_history (job_id TEXT, ts REAL, kind TEXT, detail TEXT)")
 
     def _conn(self) -> sqlite3.Connection:
-        c = sqlite3.connect(self.path, timeout=30, isolation_level=None)
-        c.execute("PRAGMA journal_mode=WAL")
+        c = sqlite_open.connect(self.path, timeout=30, isolation_level=None)
         c.row_factory = sqlite3.Row
         return c
 
@@ -157,7 +162,7 @@ class ReconcileJobs:
         escalation transition (and so its notification) happens exactly once."""
         def go(c):
             j = c.execute("SELECT * FROM reconcile_jobs WHERE job_id=?", (job_id,)).fetchone()
-            if j is None or j["state"] != "pending" or j["claimed_by"] != owner or j["claim_token"] != token:
+            if j is None or j["state"] != "pending" or j["claimed_by"] != owner or j["claim_token"] != token or not (j["claim_until"] or 0) > now:
                 return {"ok": False, "escalated": False}
             attempts = j["attempts"] + 1
             if escalate:
@@ -175,8 +180,8 @@ class ReconcileJobs:
     def resolve(self, job_id: str, owner: str, token: int, *, resolution: str, now: float) -> bool:
         def go(c):
             cur = c.execute("UPDATE reconcile_jobs SET state='resolved', resolution=?, resolved_at=?, claimed_by=NULL, claim_until=NULL, "
-                            "updated=? WHERE job_id=? AND claimed_by=? AND claim_token=? AND state='pending'",
-                            (resolution, now, now, job_id, owner, token))
+                            "updated=? WHERE job_id=? AND claimed_by=? AND claim_token=? AND state='pending' AND claim_until>?",
+                            (resolution, now, now, job_id, owner, token, now))
             if cur.rowcount == 1:
                 self._log(c, job_id, now, "resolved", resolution=resolution)
             return cur.rowcount == 1
@@ -253,6 +258,14 @@ class ReconciliationSupervisor:
         self.clock, self.rng = clock, rng or random.Random()
         self.notifier, self.on_event, self.leases, self.claim_s = notifier, on_event or (lambda ev: None), mission_leases, claim_s
 
+    @staticmethod
+    def _system_principal(adapter: str):
+        """The supervisor acts on a provider's own answer (a probe), not on a person's word: it is recorded as a service principal
+        issued for this purpose (``method: system-probe``), so the log tells it apart from a human reconciliation."""
+        from ..overlays import Principal  # noqa: PLC0415
+        from .principal import ALL_TENANTS, SYSTEM_PROBE_METHOD, default_issuer  # noqa: PLC0415
+        return default_issuer().issue(Principal(f"system:reconciliation:{adapter}", "service", ("system",), ALL_TENANTS), method=SYSTEM_PROBE_METHOD)
+
     def _emit(self, kind: str, job: dict, **extra) -> None:
         try:
             self.on_event({"type": kind, "job_id": job["job_id"], "mission_id": job["mission_id"], "capability": job["capability"],
@@ -320,7 +333,7 @@ class ReconciliationSupervisor:
                 res = probe(ProbeContext(lease=lease or {}, attempt=attempt, now=now, dispatched_at=dispatched, effect_ref=dict(meta.get("effect_ref") or {})))
             except Exception as e:  # noqa: BLE001 - "I could not look" is a transient failure, never "it did not happen"
                 res = ProbeResult(ProbeOutcome.TRANSIENT_ERROR, detail=f"the probe raised {type(e).__name__}: {str(e)[:150]}")
-            v = self.registry.judge(q, res, dispatched_at=dispatched, now=now)
+            v = self.registry.judge(q, res, dispatched_at=dispatched, now=self.clock())
             verdicts.append(v)
             if v.result is not None and v.result.retry_after_s:
                 retry_after = max(retry_after or 0.0, v.result.retry_after_s)
@@ -329,6 +342,25 @@ class ReconciliationSupervisor:
         detail = "; ".join(f"{v.adapter}: {v.outcome.value}" + (f" ({'downgraded: ' if v.downgraded else ''}{v.reason})" if v.reason else "")
                            for v in verdicts)
         self._emit("RECONCILE_PROBED", job, attempt=attempt, outcomes=sorted(o.value for o in outs))
+        # Provider identity comes from the durable dispatch. Never accept contradictory
+        # provenance or select the first of two different positive read-backs.
+        binding = {k: meta.get(k) for k in ("mission_id", "node_id", "attempt", "capability", "tenant", "action_sha256")}
+        binding["lease_id"] = jid
+        positives = set()
+        for v in verdicts:
+            if v.outcome not in (ProbeOutcome.CONFIRMED_EXECUTED, ProbeOutcome.CONFIRMED_NOT_EXECUTED):
+                continue
+            r = v.result
+            evidence = r.evidence or {}
+            if (any(k in evidence and evidence[k] != value for k, value in binding.items())
+                    or (evidence.get("provider_ref") and evidence["provider_ref"] != r.provider_ref)
+                    or (v.outcome is ProbeOutcome.CONFIRMED_NOT_EXECUTED and (r.provider_ref or r.result is not None))):
+                return self._escalate(job, token, "conflict", "probe evidence contradicts the dispatch", rep)
+            if v.outcome is ProbeOutcome.CONFIRMED_EXECUTED:
+                from .approval import canonical
+                positives.add(canonical([r.provider_ref, r.result]))
+        if len(positives) > 1:
+            return self._escalate(job, token, "conflict", "provider results disagree", rep)
         # 1. conflicting evidence is never resolved either way
         contradiction = (ProbeOutcome.CONFIRMED_NOT_EXECUTED in outs and meta.get("provider_ref"))
         if (ProbeOutcome.CONFIRMED_EXECUTED in outs and ProbeOutcome.CONFIRMED_NOT_EXECUTED in outs) or contradiction:
@@ -338,11 +370,11 @@ class ReconciliationSupervisor:
         # 2. positive evidence
         executed = next((v for v in verdicts if v.outcome is ProbeOutcome.CONFIRMED_EXECUTED), None)
         if executed is not None:
-            return self._apply(job, token, executed, True, rep)
+            return self._apply(job, token, executed, True, rep, meta.get("action_sha256"))
         # 3. authoritative negative (already vetted by the registry: qualified, marked, evidenced, past the visibility window)
         absent = next((v for v in verdicts if v.outcome is ProbeOutcome.CONFIRMED_NOT_EXECUTED), None)
         if absent is not None:
-            return self._apply(job, token, absent, False, rep)
+            return self._apply(job, token, absent, False, rep, meta.get("action_sha256"))
         # 4. no adapter can support reconciliation
         if outs == {ProbeOutcome.UNSUPPORTED}:
             return self._escalate(job, token, "unsupported", verdicts[0].reason, rep)
@@ -357,7 +389,7 @@ class ReconciliationSupervisor:
             rep.retried.append(jid)
             self._emit("RECONCILE_RETRY_SCHEDULED", job, attempt=attempt, next_at=nxt)
 
-    def _apply(self, job: dict, token: int, v: Verdict, executed: bool, rep: TickReport) -> None:
+    def _apply(self, job: dict, token: int, v: Verdict, executed: bool, rep: TickReport, digest: str) -> None:
         jid, mid = job["job_id"], job["mission_id"]
         r = v.result
         ev = dict(r.evidence or {})
@@ -370,8 +402,15 @@ class ReconciliationSupervisor:
             rep.skipped.append(jid)
             return
         try:
-            with (lease_ctx or _Null()):
-                self.rt.reconcile_node(mid, job["node_id"], executed=executed, evidence=ev, actor=f"system:reconciliation:{v.adapter}",
+            with (lease_ctx or _Null()), self.rt._run_lock(mid):
+                current = self.jobs.get(jid)
+                if (not current or current["state"] != "pending" or current["claimed_by"] != self.owner
+                        or current["claim_token"] != token or current["claim_until"] <= self.clock()):
+                    rep.skipped.append(jid)
+                    return
+                self.rt.reconcile_node(mid, job["node_id"], executed=executed, evidence=ev,
+                                       claim=ReconciliationClaim(self.jobs.path, self.owner, token, self.clock, lease_ctx, digest),
+                                       expected_lease_id=jid, principal=self._system_principal(v.adapter),
                                        reason=("the provider lookup confirmed the effect" if executed else
                                                "the provider authoritatively confirmed the effect did not happen"),
                                        result=r.result if executed else None, resume=True)

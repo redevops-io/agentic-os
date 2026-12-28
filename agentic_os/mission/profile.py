@@ -2,13 +2,20 @@
 
 * ``production``  - durable authority store, guard and ledger are REQUIRED; startup fails if any is missing, and
                     every node is checked against the owner's envelope (no envelope = no autonomous action).
-* ``development`` - the permissive local mode is allowed, but it is an explicit choice and is logged.
+* ``development`` - local mode: durable authority is not required. The mission runtime still enforces an owner's envelope when a
+                    mission has one, and refuses side effects when it has none unless the runtime was given an explicit, named
+                    ``AuthorityTestPolicy`` (see ``authority_policy.py``). There is no ambient "development allows" default.
 * ``test``        - injected guards and deterministic clocks; durability is not required.
 
 Selected by ``AGENTIC_OS_PROFILE``. ``AGENTIC_OS_REQUIRE_AUTHORITY=1`` is kept as an alias for ``production``.
-When neither is set the process runs as ``development`` and says so once on the log: an unset profile is never a
-silent grant of authority, but it does not break an existing install that has no envelope database yet. Any other
-value is an error rather than a guess.
+Any other value is an error rather than a guess.
+
+When neither is set, what happens depends on how the code is running:
+
+* A **packaged build** (``AGENTIC_OS_PACKAGED=1``: the frozen desktop sidecar and every shipped image set it) refuses to start. The desktop
+  sidecar never gets that far: ``agentic_os.desktop_profile`` selects ``production`` with durable stores in the per-user state directory
+  before anything else runs, so a missing setting never leaves the production requirements off.
+* A source checkout (a developer's shell, a test run) runs as ``development`` and says so once on the log.
 """
 from __future__ import annotations
 
@@ -18,6 +25,14 @@ import os
 PRODUCTION, DEVELOPMENT, TEST = "production", "development", "test"
 PROFILES = (PRODUCTION, DEVELOPMENT, TEST)
 ENV_PROFILE = "AGENTIC_OS_PROFILE"
+ENV_PACKAGED = "AGENTIC_OS_PACKAGED"
+
+
+def packaged() -> bool:
+    """A shipped build (frozen sidecar, container image), as opposed to a source checkout. Set by the build, not by the person running it."""
+    return os.environ.get(ENV_PACKAGED, "").strip().lower() in ("1", "true", "yes", "on")
+
+
 _log = logging.getLogger("agentic_os.profile")
 _warned = False
 
@@ -35,9 +50,15 @@ def profile() -> str:
         return raw
     if os.environ.get("AGENTIC_OS_REQUIRE_AUTHORITY", "").strip().lower() in ("1", "true", "yes", "on"):
         return PRODUCTION
+    if packaged():
+        raise ProfileError(f"{ENV_PROFILE} is not set in a packaged deployment (a packaged build). Set {ENV_PROFILE}=production (with AGENTIC_OS_AUTHORITY_DB and "
+                           f"AGENTIC_OS_REPLAY_DB on durable storage) for anything that acts on real systems, or {ENV_PROFILE}=development to "
+                           "state that this is an evaluation without the production requirements. It is never assumed.")
     if not _warned:
         _warned = True
-        _log.warning("%s is not set: running as 'development' - authority is NOT enforced. "
+        _log.warning("%s is not set: running as 'development' - the production requirements (durable authority store, operator "
+                     "authorization, replay protection) are NOT enforced; the mission runtime still refuses side effects without an "
+                     "envelope or an explicit test policy. "
                      "Set %s=production (and AGENTIC_OS_AUTHORITY_DB) for any deployment that acts on real systems.",
                      ENV_PROFILE, ENV_PROFILE)
     return DEVELOPMENT
@@ -65,8 +86,24 @@ def assert_authority(guard, *, where: str) -> None:
     """Fail startup (or the call) in production unless a durable guard is wired. Never raises otherwise."""
     announce(where, guard)
     if profile() == PRODUCTION and (guard is None or not getattr(guard, "durable", False)):
-        raise ProfileError(f"{where}: {ENV_PROFILE}=production requires a durable authority store, guard and ledger "
-                           f"(set AGENTIC_OS_AUTHORITY_DB); refusing to run without enforceable authority")
+        raise ProfileError(f"{where}: {ENV_PROFILE}=production requires a durable authority store, guard and ledger, and "
+                           f"{_authority_gap(guard)}; refusing to run without enforceable authority")
+
+
+def _authority_gap(guard) -> str:
+    """What is actually missing, so the refusal never tells an operator to set a variable that is already set."""
+    if guard is not None:
+        return f"the authority guard it was given ({type(guard).__name__}) is not durable"
+    if not os.environ.get("AGENTIC_OS_AUTHORITY_DB", "").strip():
+        return "AGENTIC_OS_AUTHORITY_DB is not set (set it to a file on durable storage)"
+    return ("AGENTIC_OS_AUTHORITY_DB is set but no authority guard was passed to this component "
+            "(the code that builds it did not wire the guard)")
+
+
+def missing_durable_stores(env=None) -> list:
+    """The durable-store variables the production profile needs that are not set, in a fixed order."""
+    e = os.environ if env is None else env
+    return [v for v in ("AGENTIC_OS_AUTHORITY_DB", "AGENTIC_OS_REPLAY_DB") if not (e.get(v, "") or "").strip()]
 
 
 def status(guard=None, *, replay_durable: "bool | None" = None) -> dict:
@@ -77,7 +114,7 @@ def status(guard=None, *, replay_durable: "bool | None" = None) -> dict:
         "AGENTIC_OS_REQUIRE_AUTHORITY", "").strip().lower() in ("1", "true", "yes", "on")
     warnings = []
     if prof != PRODUCTION:
-        warnings.append(f"profile is '{prof}': authority is not enforced")
+        warnings.append(f"profile is '{prof}': the production requirements (durable authority, operator authorization) are not enforced")
     if not explicit:
         warnings.append(f"{ENV_PROFILE} is not set (defaulted to development)")
     if guard is not None and not getattr(guard, "durable", False):
@@ -125,7 +162,11 @@ def check_environment(env=None, *, require_egress: bool = False) -> list:
             problems.append(f"{var} is not set ({what})")
         elif not dir_writable(v):
             problems.append(f"{var}={v!r}: its directory does not exist or is not writable")
-    secret = (e.get("AGENTIC_OS_APPROVAL_SECRET", "") or "")
+    if env is None:                             # this process: the stored value, else the environment variable
+        from agentic_os.secrets.bootstrap import managed_secret  # noqa: PLC0415
+        secret = managed_secret("AGENTIC_OS_APPROVAL_SECRET")
+    else:
+        secret = (e.get("AGENTIC_OS_APPROVAL_SECRET", "") or "")
     if len(secret) < 32:
         problems.append("AGENTIC_OS_APPROVAL_SECRET is missing or shorter than 32 characters (signs approvals and authorizations)")
     if not ((e.get("AGENTIC_OS_CONTROL_TOKEN", "") or "").strip() or (e.get("AGENTIC_OS_TENANT_TOKENS", "") or "").strip()):

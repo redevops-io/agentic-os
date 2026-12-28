@@ -4,8 +4,9 @@ In production a node becomes a Dagster op that POSTs the operator's /invoke (the
 pattern generalized); here an injectable `OperatorClient` runs it in-process. Two guarantees the
 executor is responsible for:
 
-  * exactly-once side effects — retries dedupe on the node's idempotency_key (Dagster gives
-    retry, not exactly-once; the operator + this cache give exactly-once).
+  * a stable idempotency key per node, which the operator and provider dedupe on. This is not
+    exactly-once: those caches may be in memory. The runtime's own limits on repeating a dispatch are in
+    docs/SECURITY_MODEL.md, "Dispatch safety".
   * sagas — a failed/rolled-back side-effecting node is compensated via its `undo` capability.
 """
 from __future__ import annotations
@@ -373,12 +374,15 @@ class Executor:
             # Trusted registry declares this undo and the forward step demonstrably executed: the undo is
             # part of the scope of what ran, so it carries the compensation marker (+ own_approval when the
             # compensation required, and has, its own human approval).
-            inputs["_approval"] = {"approved": True, "compensation": True, **({"own_approval": True} if needs_own else {})}
+            # an undo that needs its own approval names who gave it; otherwise it is the declared policy that allows it, not a person
+            by = str((approval or {}).get("approver") or "") if needs_own else "policy:declared-undo"
+            inputs["_approval"] = {"approved": True, "compensation": True, **({"own_approval": True} if needs_own else {}),
+                                   **({"by": by} if by else {})}
         try:
             out = self.client.invoke(node.operator, node.undo, inputs,
                                      f"{node.idempotency_key}:undo:{int(attempt)}")
         except Exception as e:  # noqa: BLE001
-            return {"undo_error": str(e)}
+            return {"undo_error": str(e), **({"not_applied": True} if getattr(e, "not_applied", False) is True else {})}
         from .verify import result_failed, is_staged  # noqa: PLC0415
         if isinstance(out, dict) and not out.get("undo_error") and not is_staged(out) \
                 and not result_failed(out)[0]:

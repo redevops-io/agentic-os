@@ -37,7 +37,17 @@ def open_mission_for_conversation(
     runtime: Any, transcript: TranscriptArtifact, *, objective: str, fields: Mapping[str, str],
     policy_refs: Optional[list] = None, produced_by: str = "interaction-bridge@0",
 ) -> Any:
-    """Open a Mission from a conversation's sealed intent. ``runtime`` is a ``MissionRuntime``."""
+    """Open a Mission from a conversation's sealed intent. ``runtime`` is a ``MissionRuntime``. ``policy_refs`` names the
+    permissions the mission runs under; there is no default grant, so without them the call is refused (logged) instead of
+    opening a mission that can run nothing."""
+    if not policy_refs:
+        import logging  # noqa: PLC0415
+
+        from agentic_os.mission.grants import InvalidGrants  # noqa: PLC0415
+        msg = ("open_mission_for_conversation needs policy_refs: name the permissions the mission runs under "
+               "(there is no default grant; see docs/MISSION_EXECUTION.md#mission-grants)")
+        logging.getLogger(__name__).warning(msg)
+        raise InvalidGrants(msg)
     intent = sealed_intent_from_transcript(transcript, objective=objective, fields=fields,
                                            produced_by=produced_by)
-    return runtime.create_mission_from_intent(intent, policy_refs=list(policy_refs or []))
+    return runtime.create_mission_from_intent(intent, policy_refs=list(policy_refs))

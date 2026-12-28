@@ -14,6 +14,7 @@ from agentic_os.mission.lifecycle import GateReached
 from agentic_os.mission.registry import CapabilityRegistry
 from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.types import CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep
+from tests._grants import registry_grants
 
 SECRET = "cb-secret"
 
@@ -66,7 +67,7 @@ def setup(chan=None, cfg=None, clock=None):
               "link_base": "https://console.example/needs-you", **(cfg or {})}
     n = gn.GateNotifier(rt.store, {"slack": chan}, config, clock=clock)
     rt.lifecycle.install(n)
-    m = rt.create_mission("act", policy_refs=["*"])
+    m = rt.create_mission("act", policy_refs=registry_grants(rt))
     rt.run(m.id)
     return rt, n, m, chan, clock
 
@@ -140,7 +141,7 @@ def test_duplicate_hooks_ticks_and_restart_yield_one_row_one_send(tmp_path):
     cfg = {"recipients": [{"id": "alice", "channel": "slack", "address": "C1"}], "outbox": db}
     n = gn.GateNotifier(rt.store, {"slack": chan}, cfg, clock=clock)
     rt.lifecycle.install(n)
-    m = rt.create_mission("act", policy_refs=["*"]); rt.run(m.id)
+    m = rt.create_mission("act", policy_refs=registry_grants(rt)); rt.run(m.id)
     node = rt.repo.pending_human(m.id)["node_id"]
     for _ in range(5):
         n.on_gate_reached(GateReached(m.id, node, "op.act"), {})
@@ -185,7 +186,7 @@ def test_rate_limit_per_recipient():
     n = gn.GateNotifier(rt.store, {"slack": chan}, cfg, clock=clock)
     rt.lifecycle.install(n)
     for _ in range(4):
-        m = rt.create_mission("act", policy_refs=["*"]); rt.run(m.id)
+        m = rt.create_mission("act", policy_refs=registry_grants(rt)); rt.run(m.id)
     n.tick(clock())
     assert len(chan.calls) == 2
     clock.t += 61; n.tick(clock()); n.tick(clock())
@@ -484,7 +485,7 @@ def test_b2_restart_survives_pending_rows_and_callback_replay(tmp_path):
     rt = make_rt(); clock = Clock(); chan = FakeChan(script=[SendResult(False, 503, error="x")])
     cfg = {"recipients": [{"id": "a", "channel": "slack", "address": "C1"}], "outbox": db, "reminder_after": 1e9}
     n = gn.GateNotifier(rt.store, {"slack": chan}, cfg, clock=clock); rt.lifecycle.install(n)
-    m = rt.create_mission("act", policy_refs=["*"]); rt.run(m.id)
+    m = rt.create_mission("act", policy_refs=registry_grants(rt)); rt.run(m.id)
     n.tick(clock())                                          # attempt 1 fails -> pending retry persisted
     ref = ref_from(n.outbox.rows()[0]["text"])
     body = json.dumps({"action": "ack", "ref": ref}).encode(); ts = str(int(clock())); sig = gn.sign_callback(SECRET, ts, body)
@@ -498,7 +499,7 @@ def test_b2_restart_survives_pending_rows_and_callback_replay(tmp_path):
 def test_s4_prune_keeps_unresolved_drops_old_resolved():
     rt, n, m, chan, clock = setup(cfg={"retention": 100, "reminder_after": 1e9})
     n.tick(clock())
-    m2 = rt.create_mission("act", policy_refs=["*"]); rt.run(m2.id); n.tick(clock())
+    m2 = rt.create_mission("act", policy_refs=registry_grants(rt)); rt.run(m2.id); n.tick(clock())
     rt.approve(m.id, rt.repo.pending_human(m.id)["node_id"], "approve")
     clock.t += 10; n.tick(clock())                           # resolved now, within retention
     assert len(n.outbox.gates()) == 2

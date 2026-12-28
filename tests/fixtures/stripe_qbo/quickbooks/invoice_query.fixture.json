@@ -1,0 +1,30 @@
+{
+  "QueryResponse": {
+    "Invoice": [
+      {
+        "Balance": 0,
+        "CurrencyRef": {
+          "value": "USD"
+        },
+        "CustomerRef": {
+          "name": "Amy",
+          "value": "58"
+        },
+        "DocNumber": "1001",
+        "Id": "9",
+        "Line": [],
+        "MetaData": {
+          "LastUpdatedTime": "2026-11-25T10:00:00-08:00"
+        },
+        "SyncToken": "1",
+        "TotalAmt": 120.0,
+        "TxnDate": "2026-11-20",
+        "domain": "QBO"
+      }
+    ],
+    "maxResults": 1,
+    "startPosition": 1
+  },
+  "_note": "SYNTHETIC FIXTURE: invented values written from the public API documentation; no provider data, not captured from any account.",
+  "time": "2026-12-02T09:00:01.000-08:00"
+}

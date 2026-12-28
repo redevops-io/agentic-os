@@ -24,19 +24,19 @@ from datetime import date
 from pathlib import Path
 
 from agentic_os.mission.operator_sdk import pending_approval
+from agentic_os.secrets.operator_env import DOCKER_NAMES, NETWORK_NAMES, OperatorCredentialError, operator_environment
 from typing import Callable
+from agentic_os.app_kit.app_env import app_settings
 
 # ── config (env; seed.py writes agents/compliance/.env) ──────────────────────
 # Idempotent .env load so this module is self-sufficient when imported by the operator
 # (i.e. without the FastAPI app having run its own loader first).
 HERE = Path(__file__).resolve().parent
+# The app's own settings file (seed.py writes it), read without exporting its credentials: they stay in this
+# process's memory for this app's code (SETTINGS.get); other settings are set in os.environ when it lacks them
+# (agentic_os.app_kit.app_env).
 _ENV_FILE = HERE / ".env"
-if _ENV_FILE.exists():
-    for _line in _ENV_FILE.read_text().splitlines():
-        _line = _line.strip()
-        if _line and not _line.startswith("#") and "=" in _line:
-            _k, _v = _line.split("=", 1)
-            os.environ.setdefault(_k.strip(), _v.strip())
+SETTINGS = app_settings(_ENV_FILE.parent)
 
 SCAP_RESULTS = Path(os.environ.get("SCAP_RESULTS", str(HERE / "results" / "scan-results.xml")))
 SCAP_REPORT = Path(os.environ.get("SCAP_REPORT", str(HERE / "results" / "report.html")))
@@ -268,6 +268,9 @@ def scan_rc_ok(rc: int) -> bool:
 
 
 _SCAN_LOCK = threading.Lock()
+#: the settings scan.sh reads (none is a credential)
+_SCAN_SETTINGS = ("DOCKER", "SCAN_MODE", "SCAP_IMAGE", "SCAP_PROFILE", "SSG_HASH_FILE", "SSG_VERSION",
+                  "COMPLIANCE_ALLOW_UNPINNED_SSG")
 
 
 def scan() -> dict:
@@ -285,8 +288,15 @@ def scan() -> dict:
             return {"status": "error", "action": "scan", "rc": None,
                     "summary": "a scan is already running", "error": "scan already in progress"}
         try:
+            # the scanner gets the allowlist, its own settings, the docker daemon's address, and only the credentials
+            # AGENTIC_OS_COMPLIANCE_CREDENTIALS names (agentic_os.secrets.operator_env)
+            try:
+                env = operator_environment("COMPLIANCE", settings=_SCAN_SETTINGS + NETWORK_NAMES,
+                                           extra={n: os.environ[n] for n in DOCKER_NAMES if os.environ.get(n)})
+            except OperatorCredentialError as e:
+                return {"status": "error", "action": "scan", "rc": None, "summary": "the scan was not run", "error": str(e)}
             proc = subprocess.run(
-                ["bash", str(script)], capture_output=True, text=True, timeout=600
+                ["bash", str(script)], capture_output=True, text=True, timeout=600, env=env
             )
         finally:
             _SCAN_LOCK.release()
@@ -408,7 +418,7 @@ def remediate(body: dict) -> dict:
                 "available": [f["id"] for f in data["failing"]][:10]}
     fix = meta["fix"] or "Apply the CIS-recommended configuration for this control."
     ticket = {"rule_id": meta["id"], "title": meta["title"], "severity": meta["severity"], "remediation": fix}
-    provider = os.environ.get("COMPLIANCE_TICKETING_URL", "")
+    provider = SETTINGS.get("COMPLIANCE_TICKETING_URL", "")
 
     if not body.get("_approval"):
         return {"status": "pending_approval", "action": "open_remediation_ticket", "approval": "policy_change",

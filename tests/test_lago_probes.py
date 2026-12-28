@@ -230,13 +230,19 @@ def test_without_a_registry_nothing_is_recorded():
 
 
 def test_a_runtime_dispatch_records_the_effect_ref_and_the_supervisor_gives_it_to_the_probe(tmp_path, monkeypatch):
-    from tests.test_reconciliation_supervisor import Q_STRICT, build, tick
-    from agentic_os.mission.runtime import MissionRuntime
+    from tests.test_reconciliation_supervisor import Q_STRICT, World, build, tick
     seen: list = []
     reg = ProbeRegistry()
-    reg.register("*", lambda c: None, Q_STRICT)
+    reg.register("op.second", lambda c: None, Q_STRICT)
     monkeypatch.setattr(reg, "effect_ref", lambda cap, inputs: {"invoice_number": "INV-9"}, raising=True)       # what a declared adapter would extract
-    monkeypatch.setattr(MissionRuntime, "probe_refs", reg, raising=False)
+    boot = World.boot
+
+    def boot_with_registry(world, *args, **kwargs):
+        runtime = boot(world, *args, **kwargs)
+        runtime.probe_refs = reg
+        return runtime
+
+    monkeypatch.setattr(World, "boot", boot_with_registry)
     from agentic_os.mission.probes import ProbeResult
     def probe(ctx):
         seen.append(ctx.effect_ref)

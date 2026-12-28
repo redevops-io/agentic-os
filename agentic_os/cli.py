@@ -57,12 +57,17 @@ def _secrets_cmd(args, b=None, stdin_tty=None) -> int:
             for row in b.status_rows():
                 v = "ok" if row["valid"] else (row["reason"] if row["present"] else "missing")
                 print(f"  {row['name']:26} present={'yes' if row['present'] else 'no':3} "
-                      f"where={','.join(row['where']) or '-':20} valid={v}")
+                      f"where={','.join(row['where']) or '-':20} used={row['used'] or '-':8} valid={v}")
+                if row["env_differs"]:
+                    print(f"  {'':26} the environment variable {row['name']} differs from the stored value and is ignored")
         elif args.scmd == "get":
-            val, _ = b.resolve(args.name)
+            val, _ = b.resolve(args.name)                  # the value the runtime uses: stored first, then the env
             if val is None:
                 print(f"  {args.name} is not set; run `agentic-os secrets init`", file=sys.stderr)
                 return 1
+            if b.env_differs(args.name, val):
+                print(f"  note: the environment variable {args.name} differs from the stored value and is ignored; "
+                      "this is the stored value", file=sys.stderr)
             if args.as_header:
                 if args.name != OUTREACH:
                     print("  --as-header only applies to OUTREACH_BASIC_AUTH", file=sys.stderr)
@@ -110,11 +115,21 @@ def _secrets_cmd(args, b=None, stdin_tty=None) -> int:
                     return 2
             r = b.push(args.only)
             print(f"  pushed {len(r['added'])} key(s) to {r['location']}: {', '.join(r['added']) or '-'}")
+        elif args.scmd == "migrate-env":
+            if b.plat != "windows":
+                print("  nothing to do: only Windows installs wrote the managed secrets into User environment variables")
+                return 0
+            rows = b.migrate_windows_user_env()
+            if not rows:
+                print("  nothing to do: no managed secret is in a User environment variable")
+            for row in rows:
+                print(f"  {row['result']:8} {row['message']}")
+            return 1 if any(r["result"] == "failed" for r in rows) else 0
         elif args.scmd == "where":
             f = b.file
             print(f"  secrets file : {f}   (compose: --env-file {f})")
             print(f"  read it      : grep '^NAME=' {f}" if b.plat != "windows" else
-                  f"  read it      : Select-String '^NAME=' {f}  |  [Environment]::GetEnvironmentVariable('NAME','User')")
+                  f"  read it      : Select-String '^NAME=' {f}")
             print("  vault        : vault kv get -field=NAME <mount>/<REDEVOPS_VAULT_PATH>  (default vibexgen/agentic-os/stack; VAULT_MOUNT=vibexgen)")
             if b.plat == "macos":
                 print("  keychain     : security find-generic-password -s redevops -a NAME -w")
@@ -125,6 +140,28 @@ def _secrets_cmd(args, b=None, stdin_tty=None) -> int:
         print(f"  error: {e}", file=sys.stderr)
         return 1
     return 0
+
+
+def _drilldown_access_cmd(args, store) -> int:
+    """Give / take away the local owner's permission to read one project's recorded mission history (drill-down). Recorded in the
+    drill-down audit log (``--audit``, required: an unrecorded grant is not offered). See agentic_os/drilldown/operator.py."""
+    import getpass
+    from .drilldown.operator import LOCAL_OWNER_ID, GrantRefused, grant_local_inspect, revoke_local_inspect
+    from .evidence_query import JsonlAuditSink
+    who = args.operator or getpass.getuser()
+    audit = JsonlAuditSink(args.audit)
+    try:
+        if args.pcmd == "allow-drilldown":
+            g = grant_local_inspect(store, args.project, operator=who, audit=audit)
+            print(f"  granted: {LOCAL_OWNER_ID} may read the recorded history of project {args.project} (evidence.{args.project}.inspect, grant {g.id}); recorded in {args.audit}")
+            print(f"  revoke : agentic-os permissions revoke-drilldown --project {args.project} --audit {args.audit}" + (f" --dir {args.dir}" if args.dir else ""))
+            return 0
+        n = revoke_local_inspect(store, args.project, operator=who, audit=audit)
+        print(f"  revoked {n} grant(s) of {LOCAL_OWNER_ID} on project {args.project}; recorded in {args.audit}; effective on the next request")
+        return 0
+    except GrantRefused as e:
+        print(f"  error: {e}", file=sys.stderr)
+        return 2
 
 
 def _permissions_cmd(args) -> int:
@@ -204,6 +241,8 @@ def _permissions_cmd(args) -> int:
             n = store.recover_counter()
             print(f"  recorded: the rollback counter is re-established at {n}")
             return 0
+        if args.pcmd in ("allow-drilldown", "revoke-drilldown"):
+            return _drilldown_access_cmd(args, store)
         if args.pcmd == "list":
             for g in sorted(store.list(), key=lambda g: (g.resource_name, g.subject)):
                 print(f"  {g.id}  {g.subject_kind}:{g.subject}  {g.resource_kind}:{g.resource_name}  {','.join(g.actions)}  by {g.created_by}")
@@ -248,6 +287,13 @@ def main(argv: list[str] | None = None) -> int:
     pai = sperm.add_parser("audit-identifiers", help="read-only: list stored grants whose names break the current identifier contract (nothing is changed)")
     pai.add_argument("--dir", default=None)
     pai.add_argument("--json", action="store_true", help="machine-readable report")
+    for name, text in (("allow-drilldown", "give the local session holder the permission to read one project's recorded mission history (default: no one has it)"),
+                       ("revoke-drilldown", "take that permission away again (effective on the next request)")):
+        pd = sperm.add_parser(name, help=text)
+        pd.add_argument("--project", required=True, help="the project id (the permission scope), e.g. customer-ops")
+        pd.add_argument("--audit", required=True, help="the drill-down audit log (PROJECTS_DRILLDOWN_AUDIT_PATH): the action is recorded there")
+        pd.add_argument("--dir", default=None, help="permissions directory (PROJECTS_DRILLDOWN_GRANTS_DIR; default: $PERMISSIONS_DIR or ~/.config/redevops/permissions)")
+        pd.add_argument("--operator", default=None, help="who is doing this (default: the OS user name)")
     pk = sperm.add_parser("key", help="create a PERMISSIONS_KEY env file for Docker Compose / Kubernetes (the key is never printed)")
     pk.add_argument("--env-file", required=True, help="the new 0600 file to write PERMISSIONS_KEY=... into (never overwritten)")
     pk.add_argument("--from-key-file", default=None, help="reuse the key of an existing key file (continuity for a running deployment)")
@@ -258,6 +304,14 @@ def main(argv: list[str] | None = None) -> int:
     pr = sperm.add_parser("revoke", help="revoke one grant by id")
     pr.add_argument("id")
     pr.add_argument("--dir", default=None)
+    sl = sub.add_parser("ledger", help="operator recovery for the approval ledger (never run automatically)")
+    slsub = sl.add_subparsers(dest="lcmd", required=True)
+    from .approval_stores import add_adoption_arguments
+    add_adoption_arguments(slsub.add_parser(
+        "adopt-checkpoint", help="give a ledger that has no checkpoint its first one: shows what would be trusted; --confirm to do it"))
+    sa = sub.add_parser("authority", help="the owner's envelopes that authorize missions (production profile)")
+    from .mission.authority_cli import add_arguments as add_authority_arguments
+    add_authority_arguments(sa.add_subparsers(dest="acmd", required=True))
     sp = sub.add_parser("secrets", help="auto-generate / inspect platform secrets")
     ss = sp.add_subparsers(dest="scmd", required=True)
     si = ss.add_parser("init", help="generate missing secrets (idempotent, never overwrites)")
@@ -278,6 +332,7 @@ def main(argv: list[str] | None = None) -> int:
     sp_.add_argument("--only", nargs="+", metavar="NAME")
     sp_.add_argument("--dry-run", action="store_true")
     sp_.add_argument("--yes", action="store_true")
+    ss.add_parser("migrate-env", help="Windows: remove the User environment variables earlier versions wrote (only when the value matches)")
     ss.add_parser("where", help="platform locations and fetch commands")
     args = p.parse_args(argv)
 
@@ -285,6 +340,12 @@ def main(argv: list[str] | None = None) -> int:
         return _permissions_cmd(args)
     if args.cmd == "secrets":
         return _secrets_cmd(args)
+    if args.cmd == "authority":
+        from .mission.authority_cli import run as run_authority
+        return run_authority(args)
+    if args.cmd == "ledger":
+        from .approval_stores import run_adoption
+        return run_adoption(args)
     if args.cmd == "up":
         from .secrets.bootstrap import ensure_secrets
         ensure_secrets()

@@ -1,0 +1,197 @@
+# Throwaway REAL application cores for the workflow-template integration tests (packaging/acceptance/workflows/run.sh):
+# Twenty, Chatwoot, ERPNext, Lago and Listmonk with their databases. Synthetic data only. Every published port is on 127.0.0.1;
+# every secret comes from the environment file run.sh generates in its own throwaway directory. Images pinned by digest.
+# Use a project name of your own (run.sh: wf-templates-<pid>); `docker compose -p <yours> down -v` removes exactly this.
+# When the suite's own compose (deploy/apps, `workflows` profile) is available, run.sh can target it instead (WF_CORES=external).
+x-cw: &cw
+  image: chatwoot/chatwoot:v4.19.1@sha256:a0d571a3a2f78f4fa4b1d7c21a53309c0184068d6021b3664ab37788faef04c1
+  environment: &cw_env
+    FRONTEND_URL: "http://127.0.0.1:${WF_CHATWOOT_PORT}"
+    SECRET_KEY_BASE: "${WF_CW_SECRET}"
+    RAILS_ENV: production
+    NODE_ENV: production
+    INSTALLATION_ENV: docker
+    RAILS_LOG_TO_STDOUT: "true"
+    ENABLE_ACCOUNT_SIGNUP: "false"
+    FORCE_SSL: "false"
+    POSTGRES_HOST: cw-db
+    POSTGRES_PORT: "5432"
+    POSTGRES_USERNAME: chatwoot
+    POSTGRES_PASSWORD: "${WF_PG_PASSWORD}"
+    POSTGRES_DATABASE: chatwoot_production
+    REDIS_URL: redis://cw-redis:6379
+  depends_on: {cw-db: {condition: service_healthy}, cw-redis: {condition: service_healthy}}
+x-erp: &erp
+  image: frappe/erpnext:v16.53.0@sha256:b192e88b4fb7ec18bd63d1aa01c466010e6a155ec92387ba214afb3c29731a64
+  volumes: [erp-sites:/home/frappe/frappe-bench/sites, erp-logs:/home/frappe/frappe-bench/logs]
+x-lago: &lago
+  image: getlago/api:v1.53.0@sha256:4d1001772009beea6348b95b24938c3c289574516a312b1c191e83adbb546c8b
+  environment: &lago_env
+    DATABASE_URL: "postgresql://lago:${WF_PG_PASSWORD}@lago-db:5432/lago?search_path=public"
+    REDIS_URL: redis://lago-redis:6379
+    RAILS_ENV: production
+    RAILS_LOG_TO_STDOUT: "true"
+    SECRET_KEY_BASE: "${WF_LAGO_SECRET}"
+    LAGO_RSA_PRIVATE_KEY: "${WF_LAGO_RSA}"
+    LAGO_ENCRYPTION_PRIMARY_KEY: "${WF_LAGO_K1}"
+    LAGO_ENCRYPTION_DETERMINISTIC_KEY: "${WF_LAGO_K2}"
+    LAGO_ENCRYPTION_KEY_DERIVATION_SALT: "${WF_LAGO_K3}"
+    LAGO_API_URL: "http://127.0.0.1:${WF_LAGO_PORT}"
+    LAGO_FRONT_URL: "http://127.0.0.1:${WF_LAGO_PORT}"
+    LAGO_DISABLE_SIGNUP: "true"
+    LAGO_DISABLE_SEGMENT: "true"
+    LAGO_DISABLE_PDF_GENERATION: "true"
+    LAGO_USE_AWS_S3: "false"
+    LAGO_USE_GCS: "false"
+  depends_on: {lago-db: {condition: service_healthy}, lago-redis: {condition: service_healthy}}
+
+services:
+  # ── Twenty ──
+  tw-db:
+    image: postgres:16@sha256:5db6dac2ef5dcff512f4f00a009c3c332b9f2f28f24277175bf3e4a3d02ef83a
+    environment: {POSTGRES_USER: postgres, POSTGRES_PASSWORD: "${WF_PG_PASSWORD}", POSTGRES_DB: default}
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U postgres -d default"], interval: 5s, timeout: 5s, retries: 30}
+  tw-redis:
+    image: redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
+    healthcheck: {test: ["CMD", "redis-cli", "ping"], interval: 5s, timeout: 5s, retries: 30}
+  tw-server:
+    image: twentycrm/twenty:v2.54.0@sha256:e64479a4daa9211864eb45ffdf15ce7a44a3664850dab06213105027538fce1e
+    depends_on: {tw-db: {condition: service_healthy}, tw-redis: {condition: service_healthy}}
+    restart: on-failure
+    ports: ["127.0.0.1:${WF_TWENTY_PORT}:3000"]
+    environment: &twenty_env
+      SERVER_URL: "http://127.0.0.1:${WF_TWENTY_PORT}"
+      PG_DATABASE_URL: "postgres://postgres:${WF_PG_PASSWORD}@tw-db:5432/default"
+      REDIS_URL: "redis://tw-redis:6379"
+      APP_SECRET: "${WF_APP_SECRET}"
+      STORAGE_TYPE: local
+      IS_MULTIWORKSPACE_ENABLED: "false"
+      IS_SIGN_UP_DISABLED: "false"
+      DISABLE_DB_MIGRATIONS: "false"
+  tw-worker:
+    image: twentycrm/twenty:v2.54.0@sha256:e64479a4daa9211864eb45ffdf15ce7a44a3664850dab06213105027538fce1e
+    depends_on: {tw-server: {condition: service_started}}
+    command: ["node", "dist/queue-worker/queue-worker"]
+    environment: {<<: *twenty_env, DISABLE_DB_MIGRATIONS: "true", DISABLE_CRON_JOBS_REGISTRATION: "true"}
+
+  # ── Chatwoot ──
+  cw-db:
+    image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+    environment: {POSTGRES_USER: chatwoot, POSTGRES_PASSWORD: "${WF_PG_PASSWORD}", POSTGRES_DB: chatwoot_production}
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U chatwoot -d chatwoot_production"], interval: 5s, timeout: 5s, retries: 30}
+  cw-redis:
+    image: redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
+    healthcheck: {test: ["CMD", "redis-cli", "ping"], interval: 5s, timeout: 5s, retries: 30}
+  cw-prepare:
+    <<: *cw
+    command: ["bundle", "exec", "rails", "db:chatwoot_prepare"]
+    restart: "no"
+  cw-rails:
+    <<: *cw
+    depends_on: {cw-db: {condition: service_healthy}, cw-redis: {condition: service_healthy}, cw-prepare: {condition: service_completed_successfully}}
+    command: ["bundle", "exec", "rails", "s", "-p", "3000", "-b", "0.0.0.0"]
+    ports: ["127.0.0.1:${WF_CHATWOOT_PORT}:3000"]
+    environment: {<<: *cw_env, WEB_CONCURRENCY: "1", RAILS_MAX_THREADS: "5"}
+  cw-sidekiq:
+    <<: *cw
+    depends_on: {cw-db: {condition: service_healthy}, cw-redis: {condition: service_healthy}, cw-prepare: {condition: service_completed_successfully}}
+    command: ["bundle", "exec", "sidekiq", "-C", "config/sidekiq.yml", "-c", "5"]
+
+  # ── ERPNext (site "frontend") ──
+  erp-db:
+    image: mariadb:11.8@sha256:c4124d1afa875e47f2892edf26b482fa54f796e2f342d3717a04ca091a22a9bd
+    healthcheck: {test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"], start_period: 5s, interval: 5s, timeout: 5s, retries: 30}
+    command: [--character-set-server=utf8mb4, --collation-server=utf8mb4_unicode_ci, --skip-character-set-client-handshake]
+    environment: {MYSQL_ROOT_PASSWORD: "${WF_ERP_DB_ROOT}", MARIADB_ROOT_PASSWORD: "${WF_ERP_DB_ROOT}"}
+  erp-redis-cache:
+    image: redis:6.2-alpine@sha256:63d5174750e285bc3069c4519c53c8b6de6ebe70715140a6c9d21d6f04b77319
+  erp-redis-queue:
+    image: redis:6.2-alpine@sha256:63d5174750e285bc3069c4519c53c8b6de6ebe70715140a6c9d21d6f04b77319
+  erp-configurator:
+    <<: *erp
+    restart: "no"
+    entrypoint: [bash, -c]
+    command:
+      - >
+        ls -1 apps > sites/apps.txt;
+        bench set-config -g db_host erp-db; bench set-config -gp db_port 3306;
+        bench set-config -g redis_cache "redis://erp-redis-cache:6379"; bench set-config -g redis_queue "redis://erp-redis-queue:6379";
+        bench set-config -g redis_socketio "redis://erp-redis-queue:6379"; bench set-config -gp socketio_port 9000;
+  erp-create-site:
+    <<: *erp
+    restart: "no"
+    depends_on: {erp-db: {condition: service_healthy}, erp-configurator: {condition: service_completed_successfully}}
+    environment: {ADMIN_PWD: "${WF_ERP_ADMIN}", DB_ROOT_PWD: "${WF_ERP_DB_ROOT}"}
+    entrypoint: [bash, -c]
+    command:
+      - >
+        wait-for-it -t 120 erp-db:3306; wait-for-it -t 120 erp-redis-cache:6379; wait-for-it -t 120 erp-redis-queue:6379;
+        bench new-site --mariadb-user-host-login-scope='%' --admin-password="$$ADMIN_PWD" --db-root-username=root --db-root-password="$$DB_ROOT_PWD"
+        --install-app erpnext --set-default frontend &&
+        (grep -q encryption_key sites/frontend/site_config.json ||
+        bench --site frontend set-config encryption_key "$$(python3 -c 'import base64,os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())')")
+  erp-backend:
+    <<: *erp
+    depends_on: {erp-create-site: {condition: service_completed_successfully}}
+  erp-websocket:
+    <<: *erp
+    depends_on: {erp-create-site: {condition: service_completed_successfully}}
+    command: [node, /home/frappe/frappe-bench/apps/frappe/socketio.js]
+  erp-queue:
+    <<: *erp
+    depends_on: {erp-create-site: {condition: service_completed_successfully}}
+    command: [bench, worker, --queue, "long,default,short"]
+  erp-frontend:
+    <<: *erp
+    depends_on: [erp-backend, erp-websocket]
+    command: [nginx-entrypoint.sh]
+    environment: {BACKEND: "erp-backend:8000", FRAPPE_SITE_NAME_HEADER: frontend, SOCKETIO: "erp-websocket:9000", UPSTREAM_REAL_IP_ADDRESS: 127.0.0.1,
+                  UPSTREAM_REAL_IP_HEADER: X-Forwarded-For, UPSTREAM_REAL_IP_RECURSIVE: "off", PROXY_READ_TIMEOUT: 120, CLIENT_MAX_BODY_SIZE: 50m}
+    ports: ["127.0.0.1:${WF_ERP_PORT}:8080"]
+
+  # ── Lago ──
+  lago-db:
+    image: getlago/postgres-partman:15.0-alpine@sha256:27a1e3a1138a69b5a0911ce125dfa613b9ced07604a2d781b9d31141f7f96036
+    environment: {POSTGRES_USER: lago, POSTGRES_PASSWORD: "${WF_PG_PASSWORD}", POSTGRES_DB: lago}
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U lago -d lago"], interval: 5s, timeout: 5s, retries: 30}
+  lago-redis:
+    image: redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
+    healthcheck: {test: ["CMD", "redis-cli", "ping"], interval: 5s, timeout: 5s, retries: 30}
+  lago-migrate:
+    <<: *lago
+    restart: "no"
+    command: ["./scripts/migrate.sh"]
+  lago-api:
+    <<: *lago
+    depends_on: {lago-migrate: {condition: service_completed_successfully}}
+    command: ["./scripts/start.api.sh"]
+    ports: ["127.0.0.1:${WF_LAGO_PORT}:3000"]
+  lago-worker:
+    <<: *lago
+    depends_on: {lago-migrate: {condition: service_completed_successfully}}
+    command: ["./scripts/start.worker.sh"]
+
+  # ── Listmonk ──
+  lm-db:
+    image: postgres:16@sha256:5db6dac2ef5dcff512f4f00a009c3c332b9f2f28f24277175bf3e4a3d02ef83a
+    environment: {POSTGRES_USER: listmonk, POSTGRES_PASSWORD: "${WF_PG_PASSWORD}", POSTGRES_DB: listmonk}
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U listmonk -d listmonk"], interval: 5s, timeout: 5s, retries: 30}
+  lm-app:
+    image: listmonk/listmonk:v6.2.0@sha256:f535d59e14991337a9f2d570273685378ae86b0d7698c3e00da444e3bc205286
+    depends_on: {lm-db: {condition: service_healthy}}
+    command: [sh, -c, "./listmonk --install --idempotent --yes --config '' && ./listmonk --upgrade --yes --config '' && ./listmonk --config ''"]
+    ports: ["127.0.0.1:${WF_LISTMONK_PORT}:9000"]
+    environment:
+      LISTMONK_app__address: "0.0.0.0:9000"
+      LISTMONK_db__host: lm-db
+      LISTMONK_db__port: "5432"
+      LISTMONK_db__user: listmonk
+      LISTMONK_db__password: "${WF_PG_PASSWORD}"
+      LISTMONK_db__database: listmonk
+      LISTMONK_db__ssl_mode: disable
+      LISTMONK_ADMIN_USER: wfadmin
+      LISTMONK_ADMIN_PASSWORD: "${WF_LM_ADMIN}"
+
+volumes:
+  erp-sites: {}
+  erp-logs: {}

@@ -1,0 +1,38 @@
+schema: redevops.integration-qualification/v1
+id: changedetection-market-radar-fixture
+connector: changedetection
+component:
+  name: Market Radar app (website change watching over changedetection.io)
+  kind: app
+  paths:
+  - apps/market-radar/core.py
+  - apps/market-radar/operator.py
+operations:
+- name: add watch
+  access: write
+  result: A watch was posted to the changedetection API and a repeat of the same request created nothing more.
+- name: brief
+  access: read
+  result: The brief was read-only and its numbers were computed from the live watches the fake returned.
+implementation:
+  commit: 78c54dc24e2019002dc32e8789b02bc093f575fe
+  ref: main
+  product: agentic-os-apps
+service: null
+subject: repository-code
+class: fixture-tested
+run: null
+data: synthetic
+evidence:
+- kind: test-code
+  path: apps/market-radar/test_operator.py
+  commit: 78c54dc24e2019002dc32e8789b02bc093f575fe
+simulated:
+- changedetection.io (a fake core inside the test)
+- the Mission Runtime's operator client, driving the operator over a test HTTP client
+limitations:
+- 'Fixture-tested only: no changedetection.io was contacted by this test file.'
+public_text:
+  title: 'changedetection.io: the Market Radar app, tested with a fake core'
+  verified: 'The Market Radar app''s own tests pass against a fake changedetection.io: it adds a watch once and reads a brief without changing anything.
+    No real changedetection.io was contacted in these tests.'

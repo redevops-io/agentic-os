@@ -36,15 +36,31 @@ find_python_with_agentic_os() {
 
 PY="$(find_python_with_agentic_os || true)"
 
+# This bundle's own database passwords and signing key (into ./.env), after the platform secrets.
+bundle_passwords() { sh "$(dirname -- "$0")/bundle-passwords.sh"; }
+
 if [ -n "$PY" ]; then
   set -- secrets init --backend "$BACKEND"
   [ "${REDEVOPS_SECRETS_NO_SHELL_PROFILE:-0}" = "1" ] && set -- "$@" --no-shell-profile
-  exec "$PY" -m agentic_os.cli "$@"
+  "$PY" -m agentic_os.cli "$@"
+  bundle_passwords
+  echo "  next, in this directory: docker compose --env-file .env --env-file <secrets file> --profile <agent> up -d"
+  echo "        one --profile per agent to run (revenue, intelligence, content, finance, customer-success, security-compliance);"
+  echo "        without one only the front door, Projects and the console start"
+  exit 0
 fi
 
 if [ "$BACKEND" = "vault" ]; then
   echo "  error: REDEVOPS_SECRETS_BACKEND=vault needs a Python environment with agentic_os installed" >&2
   echo "         (no fallback to the local file - that would silently downgrade the requested backend)." >&2
+  exit 1
+fi
+
+# `auto` means Vault when Vault is configured, and this fallback cannot write to Vault: writing the local file here
+# would be the same silent downgrade. Saying `file` is how to ask for the local file on purpose.
+if [ "$BACKEND" != "file" ] && [ -n "${VAULT_ADDR:-}" ] && [ -n "${VAULT_TOKEN:-}" ]; then
+  echo "  error: VAULT_ADDR and VAULT_TOKEN are set, but writing to Vault needs a Python environment with agentic_os" >&2
+  echo "         installed. Nothing was written. Install it, or set REDEVOPS_SECRETS_BACKEND=file to use a local file." >&2
   exit 1
 fi
 
@@ -80,4 +96,7 @@ gen AGENTIC_OS_APPROVAL_SECRET "$(hex32)"
 gen TWENTY_APP_SECRET "$(hex32)"
 gen OUTREACH_BASIC_AUTH "operator:$(urlsafe24)"
 echo "  secrets file: $F"
-echo "  next: docker compose --env-file \"$F\" up -d"
+bundle_passwords
+echo "  next: docker compose --env-file .env --env-file \"$F\" --profile <agent> up -d"
+echo "        one --profile per agent to run (revenue, intelligence, content, finance, customer-success, security-compliance);"
+echo "        without one only the front door, Projects and the console start"

@@ -19,19 +19,17 @@ from pathlib import Path
 import httpx
 
 from . import fixture_mode     # demo-mode boundary: no external read, and no side effect at all
+from agentic_os.app_kit.app_env import app_settings
 
-# Idempotent .env load (mirrors core.py) so the module is self-sufficient when imported standalone.
+# The app's own settings file (seed.py writes it), read without exporting its credentials: they stay in this
+# process's memory for this app's code (SETTINGS.get); other settings are set in os.environ when it lacks them
+# (agentic_os.app_kit.app_env).
 _ENV_FILE = Path(__file__).resolve().parent / ".env"
-if _ENV_FILE.exists():
-    for _line in _ENV_FILE.read_text().splitlines():
-        _line = _line.strip()
-        if _line and not _line.startswith("#") and "=" in _line:
-            _k, _v = _line.split("=", 1)
-            os.environ.setdefault(_k.strip(), _v.strip())
+SETTINGS = app_settings(_ENV_FILE.parent)
 
-PORTABASE_API_URL = os.environ.get("PORTABASE_API_URL", "http://host.docker.internal:8887").rstrip("/")
-PORTABASE_API_TOKEN = os.environ.get("PORTABASE_API_TOKEN", "")
-PORTABASE_FRONT_URL = os.environ.get("PORTABASE_FRONT_URL", PORTABASE_API_URL).rstrip("/")
+PORTABASE_API_URL = SETTINGS.get("PORTABASE_API_URL", "http://host.docker.internal:8887").rstrip("/")
+PORTABASE_API_TOKEN = SETTINGS.get("PORTABASE_API_TOKEN", "")
+PORTABASE_FRONT_URL = SETTINGS.get("PORTABASE_FRONT_URL", PORTABASE_API_URL).rstrip("/")
 
 
 def _pb_get(path: str):

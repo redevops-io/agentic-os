@@ -19,6 +19,7 @@ from agentic_os.mission.registry import CapabilityRegistry
 from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.types import (
     CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState)
+from tests._grants import registry_grants
 
 NOW = 5_000_000.0
 
@@ -62,7 +63,7 @@ def _rt(env=None, *, spec=None, store=None, ledger=None, now=NOW):
 
 
 def _go(rt, policy=None, **kw):
-    m = rt.create_mission("act", policy_refs=["*"], policy=policy or _policy(), tenant="acme", principal="owner", **kw)
+    m = rt.create_mission("act", policy_refs=registry_grants(rt), policy=policy or _policy(), tenant="acme", principal="owner", **kw)
     return rt.run(m.id)
 
 
@@ -113,7 +114,7 @@ def test_unmigrated_rule_keeps_the_human_gate_even_with_a_matching_grant():
 
 def test_legacy_approval_constraints_are_never_waived():
     rt, _ = _rt(_env())
-    m = rt.create_mission("act", policy_refs=["*"], constraints=["approval:side_effecting"], tenant="acme", principal="owner")
+    m = rt.create_mission("act", policy_refs=registry_grants(rt), constraints=["approval:side_effecting"], tenant="acme", principal="owner")
     assert rt.run(m.id).state == MissionState.WAITING_HUMAN
 
 

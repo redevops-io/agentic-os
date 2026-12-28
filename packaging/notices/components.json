@@ -1,0 +1,633 @@
+{
+ "schema": 1,
+ "comment": "Static knowledge for components that no package metadata describes. Presence of a text is not a clearance; 'unverified' strings are shown in THIRD_PARTY_NOTICES.txt. Keys: <purltype>:<normalised name>[@version]. An entry with 'for_versions' applies only to those component versions; any other version is reported as missing, so its evidence is re-checked. 'for_source_ids' does the same with the identification of the source a library was built from, as packaging/sbom/analyze.py reads it from the shipped file (the SBOM property redevops:source-id, e.g. SQLITE_SOURCE_ID).",
+ "entries": {
+  "pypi:certifi": {
+   "decision": "D-LIC-4",
+   "note": "MPL-2.0. The wheel's LICENSE file is only the MPL notice header ('If a copy of the MPL was not distributed with this file...'); the full MPL-2.0 text is added from mozilla.org. cacert.pem (the Mozilla CA list) is its own source form; MPL-2.0 section 3.2 (Executable Form) handling is an owner/counsel decision.",
+   "texts": [
+    "MPL-2.0.txt"
+   ]
+  },
+  "pypi:cryptography": {
+   "decision": "D-LIC-6",
+   "note": "The wheel statically links OpenSSL 4.0.2 and 39 Rust crates; see the generic OpenSSL entry and its own SBOM inside the wheel."
+  },
+  "pypi:knowledge-frontier": {
+   "decision": "D-LIC-2",
+   "declared": "AGPL-3.0-or-later (plain; pyproject at tag v0.1.0)",
+   "missing_reason": "tag v0.1.0 has no LICENSE file; the LICENSE added on 2026-10-13 (commit d32a82af) is marked 'LICENSE INTENT INFERRED - owner to confirm'"
+  },
+  "pypi:redevops-connectors": {
+   "decision": "D-LIC-2",
+   "declared": "AGPL-3.0-or-later (pyproject at tag v0.1.0); later main declares the family licence",
+   "missing_reason": "tag v0.1.0 has no LICENSE file; the family-licence files added on 2026-10-13 (commit d990280a) are marked 'LICENSE INTENT INFERRED - owner to confirm'"
+  },
+  "pypi:runtime-contracts": {
+   "decision": "D-LIC-3",
+   "note": "Family licence (AGPL-3.0-or-later with the Commons Clause) per its own LICENSE.md."
+  },
+  "pypi:context-runtime": {
+   "decision": "D-A2",
+   "note": "Context Runtime core (contract-fact extraction and resolution, context_runtime.contracts), shipped in the desktop sidecar by owner decision D-A2 (2026-12-06). Family licence (AGPL-3.0-or-later with the Commons Clause) per its own LICENSE.md. agent-harness is not shipped: it is Context Runtime's optional `agents` extra (the tool layer) from 0.7.1, which the sidecar does not install, and context_runtime.contracts does not import it."
+  },
+  "pypi:duckdb": {
+   "decision": "D-LIC-6",
+   "note": "Optional extra backend, included in the sidecar build (extras projects,duckdb). The wheel statically links third-party libraries whose notices are not separately listed."
+  },
+  "pypi:pyyaml": {
+   "note": "The compiled _yaml extension embeds libyaml; its notice is covered by the generic libyaml entry."
+  },
+  "pypi:pydantic-core": {
+   "note": "Embeds Rust crates; their notices are not separately listed (see decision D-LIC-6)."
+  },
+  "cargo:selectors": {
+   "texts": [
+    "MPL-2.0.txt"
+   ],
+   "declared": "MPL-2.0 (crates.io declaration)",
+   "decision": "D-LIC-13",
+   "unverified": "The crate package holds no licence file; the generic MPL-2.0 text is shown, without the crate's copyright notice. File-level copyleft (MPL-2.0 section 3.2) handling is as for certifi (D-LIC-4)."
+  },
+  "npm:react": {
+   "decision": "D-LIC-7",
+   "texts": [
+    "React-18.3.1-MIT-LICENSE.txt"
+   ],
+   "note": "MIT licence text of the React 18.3.1 repository (the same text for react, react-dom and scheduler); the vendored UI bundle carries the licence banners only."
+  },
+  "npm:react-dom": {
+   "decision": "D-LIC-7",
+   "texts": [
+    "React-18.3.1-MIT-LICENSE.txt"
+   ],
+   "note": "MIT licence text of the React 18.3.1 repository (the same text for react, react-dom and scheduler); the vendored UI bundle carries the licence banners only."
+  },
+  "npm:scheduler": {
+   "decision": "D-LIC-7",
+   "texts": [
+    "React-18.3.1-MIT-LICENSE.txt"
+   ],
+   "note": "MIT licence text of the React 18.3.1 repository (the same text for react, react-dom and scheduler); the vendored UI bundle carries the licence banners only."
+  },
+  "key:certifi-bundle": {
+   "decision": "D-LIC-4",
+   "texts": [
+    "MPL-2.0.txt"
+   ],
+   "texts_from_wheel": false,
+   "declared": "MPL-2.0",
+   "note": "Mozilla CA certificate bundle (cacert.pem) inside certifi, MPL-2.0. The text shown is the full MPL-2.0; the certifi wheel's own LICENSE (an MPL notice header) is listed under the certifi component."
+  },
+  "key:pyinstaller-runtime": {
+   "decision": "D-LIC-6",
+   "texts": [
+    "PyInstaller-6.22.3-COPYING.txt"
+   ],
+   "texts_from_wheel": false,
+   "note": "PyInstaller COPYING.txt: GPL-2.0-or-later with the Bootloader Exception; runtime hooks Apache-2.0. Its bootloader and pyimod runtime are inside the sidecar executable.",
+   "licence_applies": "GPL-2.0-or-later with the PyInstaller Bootloader Exception for the bootloader and the pyimod runtime modules inside the sidecar executable: they are redistributed under GPL-2.0-or-later, so the exact PyInstaller 6.22.3 source distribution is offered and hosted with this release (SOURCE-OFFER.md); the Bootloader Exception (COPYING.txt, below) is what lets the executable that embeds them be distributed under its own licence. The runtime hooks are Apache-2.0."
+  },
+  "key:launcher": {
+   "not_third_party": "first-party: the Agentic Apps launcher; its licence is the product licence (LICENSING.md). Its third-party crates are listed individually.",
+   "decision": ""
+  },
+  "key:helper": {
+   "not_third_party": "first-party: the agent MCP helper rails-mcp (deploy/mcp-helper), shipped next to the launcher; its licence is the product licence (LICENSING.md). It uses the Rust standard library only; any third-party crate it links is listed individually.",
+   "decision": ""
+  },
+  "key:sidecar": {
+   "not_third_party": "first-party: the frozen sidecar executable; its contents are listed component by component.",
+   "decision": ""
+  },
+  "key:ui-bundle": {
+   "not_third_party": "first-party: the vendored Projects UI bundle (agentic_os/projects_ui); the product licence applies (LICENSING.md); the React libraries inside it are listed as react / react-dom.",
+   "decision": ""
+  },
+  "key:platform:wkwebview": {
+   "not_third_party": "system component of macOS (WKWebView / WebKit): linked as an operating-system library, not redistributed in the artifact.",
+   "decision": ""
+  },
+  "key:licenses-folder": {
+   "not_third_party": "first-party: the Licenses folder itself (product licence files and these notices), embedded in the sidecar by the second freeze pass",
+   "decision": ""
+  },
+  "cargo:objc2": {
+   "decision": "D-LIC-18",
+   "note": "The crate is derived from Apple SDKs shipped with Xcode; its repository states that it is unclear whether distributing derived works is allowed under the Xcode licence (madsmtm/objc2 LICENSE.md, 'Apple SDKs'). The crate package carries no licence file and the upstream repository root holds only a licence-selection statement (LICENSE.md), not the MIT/Zlib/Apache texts. Owner/counsel decision.",
+   "texts": [
+    "objc2-LICENSE-MIT.txt"
+   ],
+   "unverified": "The standard MIT / Zlib / Apache-2.0 texts shown are from the madsmtm/objc2 repository at a LATER commit (8a5abacd, 2026-03-18 'Include license text in the repository'); the commit the packaged crate was built from holds only the licence-selection statement LICENSE.md (shown too, as UPSTREAM-SOURCE). The copyright line of the later text ('Copyright 2026 Mads Marquart') was not checked against the packaged version."
+  },
+  "cargo:block2": {
+   "decision": "D-LIC-18",
+   "note": "The crate is derived from Apple SDKs shipped with Xcode; its repository states that it is unclear whether distributing derived works is allowed under the Xcode licence (madsmtm/objc2 LICENSE.md, 'Apple SDKs'). The crate package carries no licence file and the upstream repository root holds only a licence-selection statement (LICENSE.md), not the MIT/Zlib/Apache texts. Owner/counsel decision.",
+   "texts": [
+    "objc2-LICENSE-MIT.txt"
+   ],
+   "unverified": "The standard MIT / Zlib / Apache-2.0 texts shown are from the madsmtm/objc2 repository at a LATER commit (8a5abacd, 2026-03-18 'Include license text in the repository'); the commit the packaged crate was built from holds only the licence-selection statement LICENSE.md (shown too, as UPSTREAM-SOURCE). The copyright line of the later text ('Copyright 2026 Mads Marquart') was not checked against the packaged version."
+  },
+  "cargo:dispatch2": {
+   "decision": "D-LIC-18",
+   "note": "The crate is derived from Apple SDKs shipped with Xcode; its repository states that it is unclear whether distributing derived works is allowed under the Xcode licence (madsmtm/objc2 LICENSE.md, 'Apple SDKs'). The crate package carries no licence file and the upstream repository root holds only a licence-selection statement (LICENSE.md), not the MIT/Zlib/Apache texts. Owner/counsel decision.",
+   "texts": [
+    "objc2-LICENSE-ZLIB.txt",
+    "objc2-LICENSE-APACHE.txt",
+    "objc2-LICENSE-MIT.txt"
+   ],
+   "unverified": "The standard MIT / Zlib / Apache-2.0 texts shown are from the madsmtm/objc2 repository at a LATER commit (8a5abacd, 2026-03-18 'Include license text in the repository'); the commit the packaged crate was built from holds only the licence-selection statement LICENSE.md (shown too, as UPSTREAM-SOURCE). The copyright line of the later text ('Copyright 2026 Mads Marquart') was not checked against the packaged version."
+  },
+  "cargo:objc2-app-kit": {
+   "decision": "D-LIC-18",
+   "note": "The crate is derived from Apple SDKs shipped with Xcode; its repository states that it is unclear whether distributing derived works is allowed under the Xcode licence (madsmtm/objc2 LICENSE.md, 'Apple SDKs'). The crate package carries no licence file and the upstream repository root holds only a licence-selection statement (LICENSE.md), not the MIT/Zlib/Apache texts. Owner/counsel decision.",
+   "texts": [
+    "objc2-LICENSE-ZLIB.txt",
+    "objc2-LICENSE-APACHE.txt",
+    "objc2-LICENSE-MIT.txt"
+   ],
+   "unverified": "The standard MIT / Zlib / Apache-2.0 texts shown are from the madsmtm/objc2 repository at a LATER commit (8a5abacd, 2026-03-18 'Include license text in the repository'); the commit the packaged crate was built from holds only the licence-selection statement LICENSE.md (shown too, as UPSTREAM-SOURCE). The copyright line of the later text ('Copyright 2026 Mads Marquart') was not checked against the packaged version."
+  },
+  "cargo:objc2-core-foundation": {
+   "decision": "D-LIC-18",
+   "note": "The crate is derived from Apple SDKs shipped with Xcode; its repository states that it is unclear whether distributing derived works is allowed under the Xcode licence (madsmtm/objc2 LICENSE.md, 'Apple SDKs'). The crate package carries no licence file and the upstream repository root holds only a licence-selection statement (LICENSE.md), not the MIT/Zlib/Apache texts. Owner/counsel decision.",
+   "texts": [
+    "objc2-LICENSE-ZLIB.txt",
+    "objc2-LICENSE-APACHE.txt",
+    "objc2-LICENSE-MIT.txt"
+   ],
+   "unverified": "The standard MIT / Zlib / Apache-2.0 texts shown are from the madsmtm/objc2 repository at a LATER commit (8a5abacd, 2026-03-18 'Include license text in the repository'); the commit the packaged crate was built from holds only the licence-selection statement LICENSE.md (shown too, as UPSTREAM-SOURCE). The copyright line of the later text ('Copyright 2026 Mads Marquart') was not checked against the packaged version."
+  },
+  "cargo:objc2-core-graphics": {
+   "decision": "D-LIC-18",
+   "note": "The crate is derived from Apple SDKs shipped with Xcode; its repository states that it is unclear whether distributing derived works is allowed under the Xcode licence (madsmtm/objc2 LICENSE.md, 'Apple SDKs'). The crate package carries no licence file and the upstream repository root holds only a licence-selection statement (LICENSE.md), not the MIT/Zlib/Apache texts. Owner/counsel decision.",
+   "texts": [
+    "objc2-LICENSE-ZLIB.txt",
+    "objc2-LICENSE-APACHE.txt",
+    "objc2-LICENSE-MIT.txt"
+   ],
+   "unverified": "The standard MIT / Zlib / Apache-2.0 texts shown are from the madsmtm/objc2 repository at a LATER commit (8a5abacd, 2026-03-18 'Include license text in the repository'); the commit the packaged crate was built from holds only the licence-selection statement LICENSE.md (shown too, as UPSTREAM-SOURCE). The copyright line of the later text ('Copyright 2026 Mads Marquart') was not checked against the packaged version."
+  },
+  "cargo:objc2-encode": {
+   "decision": "D-LIC-18",
+   "note": "The crate is derived from Apple SDKs shipped with Xcode; its repository states that it is unclear whether distributing derived works is allowed under the Xcode licence (madsmtm/objc2 LICENSE.md, 'Apple SDKs'). The crate package carries no licence file and the upstream repository root holds only a licence-selection statement (LICENSE.md), not the MIT/Zlib/Apache texts. Owner/counsel decision.",
+   "texts": [
+    "objc2-LICENSE-MIT.txt"
+   ],
+   "unverified": "The standard MIT / Zlib / Apache-2.0 texts shown are from the madsmtm/objc2 repository at a LATER commit (8a5abacd, 2026-03-18 'Include license text in the repository'); the commit the packaged crate was built from holds only the licence-selection statement LICENSE.md (shown too, as UPSTREAM-SOURCE). The copyright line of the later text ('Copyright 2026 Mads Marquart') was not checked against the packaged version."
+  },
+  "cargo:objc2-exception-helper": {
+   "decision": "D-LIC-18",
+   "note": "The crate is derived from Apple SDKs shipped with Xcode; its repository states that it is unclear whether distributing derived works is allowed under the Xcode licence (madsmtm/objc2 LICENSE.md, 'Apple SDKs'). The crate package carries no licence file and the upstream repository root holds only a licence-selection statement (LICENSE.md), not the MIT/Zlib/Apache texts. Owner/counsel decision.",
+   "texts": [
+    "objc2-LICENSE-ZLIB.txt",
+    "objc2-LICENSE-APACHE.txt",
+    "objc2-LICENSE-MIT.txt"
+   ],
+   "unverified": "The standard MIT / Zlib / Apache-2.0 texts shown are from the madsmtm/objc2 repository at a LATER commit (8a5abacd, 2026-03-18 'Include license text in the repository'); the commit the packaged crate was built from holds only the licence-selection statement LICENSE.md (shown too, as UPSTREAM-SOURCE). The copyright line of the later text ('Copyright 2026 Mads Marquart') was not checked against the packaged version."
+  },
+  "cargo:objc2-foundation": {
+   "decision": "D-LIC-18",
+   "note": "The crate is derived from Apple SDKs shipped with Xcode; its repository states that it is unclear whether distributing derived works is allowed under the Xcode licence (madsmtm/objc2 LICENSE.md, 'Apple SDKs'). The crate package carries no licence file and the upstream repository root holds only a licence-selection statement (LICENSE.md), not the MIT/Zlib/Apache texts. Owner/counsel decision.",
+   "texts": [
+    "objc2-LICENSE-MIT.txt"
+   ],
+   "unverified": "The standard MIT / Zlib / Apache-2.0 texts shown are from the madsmtm/objc2 repository at a LATER commit (8a5abacd, 2026-03-18 'Include license text in the repository'); the commit the packaged crate was built from holds only the licence-selection statement LICENSE.md (shown too, as UPSTREAM-SOURCE). The copyright line of the later text ('Copyright 2026 Mads Marquart') was not checked against the packaged version."
+  },
+  "cargo:objc2-io-surface": {
+   "decision": "D-LIC-18",
+   "note": "The crate is derived from Apple SDKs shipped with Xcode; its repository states that it is unclear whether distributing derived works is allowed under the Xcode licence (madsmtm/objc2 LICENSE.md, 'Apple SDKs'). The crate package carries no licence file and the upstream repository root holds only a licence-selection statement (LICENSE.md), not the MIT/Zlib/Apache texts. Owner/counsel decision.",
+   "texts": [
+    "objc2-LICENSE-ZLIB.txt",
+    "objc2-LICENSE-APACHE.txt",
+    "objc2-LICENSE-MIT.txt"
+   ],
+   "unverified": "The standard MIT / Zlib / Apache-2.0 texts shown are from the madsmtm/objc2 repository at a LATER commit (8a5abacd, 2026-03-18 'Include license text in the repository'); the commit the packaged crate was built from holds only the licence-selection statement LICENSE.md (shown too, as UPSTREAM-SOURCE). The copyright line of the later text ('Copyright 2026 Mads Marquart') was not checked against the packaged version."
+  },
+  "cargo:objc2-web-kit": {
+   "decision": "D-LIC-18",
+   "note": "The crate is derived from Apple SDKs shipped with Xcode; its repository states that it is unclear whether distributing derived works is allowed under the Xcode licence (madsmtm/objc2 LICENSE.md, 'Apple SDKs'). The crate package carries no licence file and the upstream repository root holds only a licence-selection statement (LICENSE.md), not the MIT/Zlib/Apache texts. Owner/counsel decision.",
+   "texts": [
+    "objc2-LICENSE-ZLIB.txt",
+    "objc2-LICENSE-APACHE.txt",
+    "objc2-LICENSE-MIT.txt"
+   ],
+   "unverified": "The standard MIT / Zlib / Apache-2.0 texts shown are from the madsmtm/objc2 repository at a LATER commit (8a5abacd, 2026-03-18 'Include license text in the repository'); the commit the packaged crate was built from holds only the licence-selection statement LICENSE.md (shown too, as UPSTREAM-SOURCE). The copyright line of the later text ('Copyright 2026 Mads Marquart') was not checked against the packaged version."
+  },
+  "cargo:r-efi": {
+   "decision": "D-LIC-13",
+   "package_files": [
+    "AUTHORS"
+   ],
+   "declared": "MIT OR Apache-2.0 OR LGPL-2.1-or-later (Cargo.toml)",
+   "note": "The crate package (and the upstream repository at the packaged commit db87f6c8, tag v5.2.0) holds no LICENSE file. The licence statement of the project is in its AUTHORS file, which is shown here verbatim: it says the project is triple-licensed (MIT, Apache-2.0, LGPL-2.1-or-later) and reproduces the MIT permission notice and the Apache-2.0 and LGPL-2.1+ notice headers, with the copyright lines of Red Hat, Microsoft and David Rheinsberg. The full Apache-2.0 and LGPL-2.1 texts are not part of the package. The crate is in the dependency graph of the Windows launcher build and in the macOS set as a transitive dependency; the choice among the three licences is the redistributor's (register item D-LIC-13).",
+   "unverified": "AUTHORS is the package's own file (sha256 recorded in notices-report.json) and was compared with AUTHORS at upstream commit db87f6c8 (identical); a licence statement in AUTHORS rather than in a LICENSE file is a fact about this crate, not a clearance.",
+   "licence_applies": "MIT, one of the three licences the project offers (MIT OR Apache-2.0 OR LGPL-2.1-or-later): the crate is used and redistributed here under the MIT licence, whose permission notice and copyright lines are in the AUTHORS file shown below. Its exact source is also hosted with this release (SOURCE-OFFER.md, \"Exact source copies hosted with this version\"; owner ruling 2026-12-26)."
+  },
+  "key:gcc-runtime:libgcc_s.so.1": {
+   "decision": "D-LIC-6",
+   "declared": "GPL-3.0-or-later WITH GCC-exception-3.1",
+   "texts": [
+    "GCC-14.2.0-COPYING3.txt",
+    "GCC-14.2.0-COPYING.RUNTIME.txt"
+   ],
+   "note": "GCC runtime library that PyInstaller copies from the Linux build machine into the sidecar archive. Published by the GCC project under GPL-3.0-or-later with the GCC Runtime Library Exception 3.1; the Ubuntu package and its source package are named in SOURCE-OFFER.md.",
+   "unverified": "The licence is the one the GCC project publishes for these libraries; it is not read from the shipped file.",
+   "licence_applies": "GPL-3.0-or-later with the GCC Runtime Library Exception 3.1. The library file itself is redistributed under GPL-3.0-or-later (COPYING3, below), so its complete corresponding source, the Ubuntu gcc-14 source package of the exact version, is offered and hosted with this release (SOURCE-OFFER.md); the Runtime Library Exception (COPYING.RUNTIME, below) is what lets the programs that use the library be distributed under their own licences."
+  },
+  "key:gcc-runtime:libstdc++.so.6": {
+   "decision": "D-LIC-6",
+   "declared": "GPL-3.0-or-later WITH GCC-exception-3.1",
+   "texts": [
+    "GCC-14.2.0-COPYING3.txt",
+    "GCC-14.2.0-COPYING.RUNTIME.txt"
+   ],
+   "note": "GCC runtime library that PyInstaller copies from the Linux build machine into the sidecar archive. Published by the GCC project under GPL-3.0-or-later with the GCC Runtime Library Exception 3.1; the Ubuntu package and its source package are named in SOURCE-OFFER.md.",
+   "unverified": "The licence is the one the GCC project publishes for these libraries; it is not read from the shipped file.",
+   "licence_applies": "GPL-3.0-or-later with the GCC Runtime Library Exception 3.1. The library file itself is redistributed under GPL-3.0-or-later (COPYING3, below), so its complete corresponding source, the Ubuntu gcc-14 source package of the exact version, is offered and hosted with this release (SOURCE-OFFER.md); the Runtime Library Exception (COPYING.RUNTIME, below) is what lets the programs that use the library be distributed under their own licences."
+  },
+  "key:ms-dll:vcruntime140.dll": {
+   "declared": "Microsoft proprietary (texts below: Visual Studio 2022 licence terms and Distributable List; the PSF's Windows-build conditions)",
+   "decision": "D-LIC-6",
+   "texts": [
+    "Microsoft-Visual-Studio-2022-Community-license-terms.txt",
+    "Microsoft-Visual-Studio-2022-Enterprise-Professional-license-terms.txt",
+    "Microsoft-Visual-Studio-2022-redistribution.txt",
+    "CPython-3.12.10-Windows-binary-LICENSE.txt"
+   ],
+   "note": "MSVC 14.42 runtime (Visual Studio 2022 17.12), file version 14.42.34438.0, inside the sidecar archive. OBSERVED in native-packaging run 51438372691 (windows-2022, 2026-12-23): byte-identical to tools/vcruntime140.dll of the PSF's NuGet package python 3.12.10, the copy that comes with the python.org Windows build the sidecar is frozen with (actions/setup-python 3.12.10). Texts: the Visual Studio 2022 licence terms (Community; Enterprise/Professional), whose DISTRIBUTABLE CODE section points to the Distributable List (section 'Visual C++ Runtime Files'), and the PSF's Windows-build LICENSE.txt with its 'Additional Conditions for this Windows binary build'. Windows on Arm64: OBSERVED in windows-prebuild-r0prime-arm64 run 52016459056 (windows-11-arm, 2026-12-26): the sidecar's VCRUNTIME140.dll (Arm64, file version 14.42.34438.0, sha256 560cd0ab1ec81b8b2197b119e198453a9c23d2f9e846f15c79a26bf5d75b68c4) is byte-identical to tools/vcruntime140.dll of the PSF's NuGet package pythonarm64 3.12.10 (sha256 e397423b13b1f1db294cd822b13a695b9f95193f2dc4572ff30dd5cd83b99c37), whose tools/LICENSE.txt is byte-identical to the CPython text below; the Arm64 build ships no VCRUNTIME140_1.dll.",
+   "unverified": "Which Visual Studio edition's terms governed the upstream redistribution, and which Microsoft terms govern these copies (Visual Studio Distributable Code or the separate Visual C++ 2015-2022 Runtime licence), is for counsel (pins-08). The texts are the versions Microsoft and the PSF publish now (fetched 2026-12-23), not versions dated to the 14.42 release; the version is that of native-packaging run 51438372691 (windows-2022, 2026-12-23). Word's automatic numbering of the two Visual Studio licence documents is not reproduced in the texts: the DISTRIBUTABLE CODE section is the one the texts call Section 4 (Community) and Section 5 (Enterprise/Professional).",
+   "for_versions": [
+    "14.42.34438.0"
+   ]
+  },
+  "key:ms-dll:vcruntime140_1.dll": {
+   "declared": "Microsoft proprietary (texts below: Visual Studio 2022 licence terms and Distributable List; the PSF's Windows-build conditions)",
+   "decision": "D-LIC-6",
+   "texts": [
+    "Microsoft-Visual-Studio-2022-Community-license-terms.txt",
+    "Microsoft-Visual-Studio-2022-Enterprise-Professional-license-terms.txt",
+    "Microsoft-Visual-Studio-2022-redistribution.txt",
+    "CPython-3.12.10-Windows-binary-LICENSE.txt"
+   ],
+   "note": "MSVC 14.42 runtime (Visual Studio 2022 17.12), file version 14.42.34438.0, inside the sidecar archive. OBSERVED in native-packaging run 51438372691 (windows-2022, 2026-12-23): byte-identical to tools/vcruntime140_1.dll of the PSF's NuGet package python 3.12.10, the copy that comes with the python.org Windows build the sidecar is frozen with (actions/setup-python 3.12.10). Texts: the Visual Studio 2022 licence terms (Community; Enterprise/Professional), whose DISTRIBUTABLE CODE section points to the Distributable List (section 'Visual C++ Runtime Files'), and the PSF's Windows-build LICENSE.txt with its 'Additional Conditions for this Windows binary build'.",
+   "unverified": "Which Visual Studio edition's terms governed the upstream redistribution, and which Microsoft terms govern these copies (Visual Studio Distributable Code or the separate Visual C++ 2015-2022 Runtime licence), is for counsel (pins-08). The texts are the versions Microsoft and the PSF publish now (fetched 2026-12-23), not versions dated to the 14.42 release; the version is that of native-packaging run 51438372691 (windows-2022, 2026-12-23). Word's automatic numbering of the two Visual Studio licence documents is not reproduced in the texts: the DISTRIBUTABLE CODE section is the one the texts call Section 4 (Community) and Section 5 (Enterprise/Professional).",
+   "for_versions": [
+    "14.42.34438.0"
+   ]
+  },
+  "key:ms-dll:ucrtbase.dll": {
+   "declared": "Microsoft proprietary (texts below: Windows SDK licence terms and REDIST.TXT list)",
+   "decision": "D-LIC-6",
+   "texts": [
+    "Microsoft-Windows-SDK-license-terms-WIN10SDK.txt",
+    "Microsoft-Windows-SDK-redist-lists.txt"
+   ],
+   "note": "Universal C Runtime, file version 10.0.26100.1742, inside the sidecar archive. OBSERVED in native-packaging run 51438372691 (windows-2022, 2026-12-23): byte-identical to c/Redist/10.0.26100.0/ucrt/DLLs/x64/ucrtbase.dll of Microsoft's NuGet package Microsoft.Windows.SDK.CPP 10.0.26100.1742 (the UCRT redistributable folder of Windows SDK 10.0.26100). Texts: the licence that package names (Windows SDK for Windows 10 terms; its Distributable Code section points to the REDIST.TXT list) and that list, which names Redist\\ucrt\\DLLs\\x64\\ucrtbase.dll. Windows on Arm64 ships no ucrtbase.dll (packaging/tools/windows_ucrt.py, finding W-ARM-1): the copy PyInstaller found on the windows-11-arm runner (10.0.26100.10248) is not the SDK's Arm64 redistributable one, and Windows 10+ always loads the system copy.",
+   "unverified": "The licence text is the one the 10.0.26100.1742 NuGet package names (EULAID WIN10SDK.RTM.AUG_2018); UNVERIFIED that the Windows SDK installed on the build image presents the same text. Which terms govern these copies is for counsel (pins-08).",
+   "for_versions": [
+    "10.0.26100.1742"
+   ]
+  },
+  "key:ms-apiset": {
+   "declared": "Microsoft proprietary (texts below: Windows SDK licence terms and REDIST.TXT list)",
+   "decision": "D-LIC-6",
+   "texts": [
+    "Microsoft-Windows-SDK-license-terms-WIN10SDK.txt",
+    "Microsoft-Windows-SDK-redist-lists.txt"
+   ],
+   "note": "42 Universal CRT API-set forwarders (api-ms-win-*.dll), file version 10.0.26100.1742, inside the sidecar archive. OBSERVED in native-packaging run 51438372691 (windows-2022, 2026-12-23): all 42 byte-identical to c/Redist/10.0.26100.0/ucrt/DLLs/x64 of Microsoft's NuGet package Microsoft.Windows.SDK.CPP 10.0.26100.1742. Texts: as for ucrtbase.dll. The REDIST.TXT list (as fetched 2026-12-23, 'UPDATED 10/21/2024') names 38 of them under Redist\\ucrt\\DLLs\\x64; api-ms-win-core-fibers-l1-1-0, api-ms-win-core-fibers-l1-1-1, api-ms-win-core-kernel32-legacy-l1-1-1 and api-ms-win-core-sysinfo-l1-2-0 are not named on it. Windows on Arm64 ships no api-ms-win-*.dll (packaging/tools/windows_ucrt.py, finding W-ARM-1): the SDK has no Arm64 redistributable forwarders, and the copies PyInstaller found on the windows-11-arm runner (10.0.26100.9457) came from the runner's Windows installation.",
+   "unverified": "The licence text is the one the 10.0.26100.1742 NuGet package names (EULAID WIN10SDK.RTM.AUG_2018); UNVERIFIED that the Windows SDK installed on the build image presents the same text. Which terms govern these copies is for counsel (pins-08). The four forwarders the list does not name are an open item for counsel too.",
+   "for_versions": [
+    "10.0.26100.1742"
+   ]
+  },
+  "key:platform:webview2": {
+   "declared": "Microsoft proprietary (text below: Microsoft Software License Terms, Microsoft Edge WebView2 Runtime)",
+   "decision": "D-LIC-9",
+   "texts": [
+    "Microsoft-Edge-WebView2-Runtime-license-terms-en-us.txt"
+   ],
+   "note": "Microsoft Edge WebView2 Runtime Evergreen Standalone Installer, embedded in the Windows NSIS/MSI installers via tauri.conf.json bundle.windows.webviewInstallMode=offlineInstaller (previously downloadBootstrapper, which did not redistribute it). OBSERVED in native-packaging run 51438372691 (windows-2022, 2026-12-23): both installers carry MicrosoftEdgeWebView2RuntimeInstallerX64.exe (Microsoft Edge Update Setup 1.3.329.19, whose payload names WebView2 Runtime 159.0.4402.78). The text below is Microsoft's own, as served on 2026-12-23 to the Standalone Installer download dialog of developer.microsoft.com/microsoft-edge/webview2; see its section 2 (DISTRIBUTABLE CODE) and section 9 (REQUIRED NOTICES TO END USERS).",
+   "unverified": "The text carries no version or date; it is the one Microsoft serves now, not one read from the embedded installer. tauri-bundler downloads the installer at bundle time from a moving Microsoft link, so another build can embed another Runtime version. Whether the application disables Microsoft Defender SmartScreen, and whether and where the product gives the notices of section 9, were not established here (owner/counsel: D-LIC-9, D-LIC-10). The SBOM's own record of this component (packaging/sbom/generate_sbom.py) still says that it is not bundled; that record predates offlineInstaller."
+  },
+  "cargo:webview2-com-sys@0.38.2": {
+   "decision": "D-LIC-9",
+   "texts": [
+    "Microsoft.Web.WebView2-1.0.3650.58-LICENSE.txt"
+   ],
+   "note": "The crate statically links Microsoft's WebView2 loader (WebView2LoaderStatic.lib of WebView2 SDK 1.0.3650.58) into the launcher on the MSVC target (src/lib.rs: link(name = \"WebView2LoaderStatic\", kind = \"static\")). Its x64/WebView2LoaderStatic.lib is byte-identical to build/native/x64/WebView2LoaderStatic.lib of Microsoft's NuGet package Microsoft.Web.WebView2 1.0.3650.58 (compared 2026-12-23). The first text is that package's LICENSE.txt; the crate's own licence texts follow it.",
+   "unverified": "The loader's presence in the launcher is OBSERVED by its strings in the binary of native-packaging run 51438372691 (windows-2022, 2026-12-23) (the EmbeddedBrowserWebView.dll path and the WebView2 client GUIDs), not by a symbol-level comparison. The package's NOTICE.txt (Antlr3.Runtime, StringTemplate4) is not shown: whether any of that code is in the static loader was not established. The comparison is of the x64 library, the architecture the Windows installers are built for.",
+   "declared": "MIT (the crate); the statically linked Microsoft WebView2 loader: the WebView2 SDK licence (first text below)"
+  },
+  "cargo:self_cell": {
+   "decision": "D-LIC-13",
+   "declared": "Apache-2.0 OR GPL-2.0-only",
+   "licence_applies": "Apache-2.0, one of the two licences the project offers (Apache-2.0 OR GPL-2.0-only): the crate is used and redistributed here under the Apache License 2.0 (its LICENSE-APACHE, shown below); the GPL-2.0-only alternative is not the one used. Its exact source is also hosted with this release (SOURCE-OFFER.md, \"Exact source copies hosted with this version\"; owner ruling 2026-12-26)."
+  },
+  "cargo:libappindicator-sys@0.9.0": {
+   "decision": "D-LIC-13",
+   "declared": "Apache-2.0 OR MIT (Cargo.toml)",
+   "texts": [
+    "libappindicator-rs-libappindicator-sys-v0.9.0-LICENSE-MIT.txt"
+   ],
+   "note": "The crate package (crates.io, sha256 6e9ec52138abedcc58dc17a7c6c0c00a2bdb4f3427c7f63fa97fd0d859155caf, equal to the crates.io index cksum and the Cargo.lock checksum) holds no licence file, and its Cargo.toml names no repository. Its .cargo_vcs_info.json names commit eafd1e3682a1247f595410266091e9684021cb6f of tauri-apps/libappindicator-rs (path_in_vcs 'sys'), which is the tag libappindicator-sys-v0.9.0; the package's Cargo.toml.orig, src/lib.rs and CHANGELOG.md are byte-identical to sys/ at that commit. The text below is LICENSE-MIT at the root of the repository at that commit (texts/MANIFEST.json: source URL and sha256). The crate is linked into the Linux launcher (tray icon).",
+   "unverified": "The MIT text is the upstream repository's file at the exact commit the package was published from, not a file of the package (the package ships none).",
+   "licence_applies": "MIT, one of the two licences the project offers (Apache-2.0 OR MIT): the crate is used and redistributed here under the MIT licence, whose text and copyright lines (qDot; Tauri Apps Contributors) are in the repository's LICENSE-MIT shown below; the Apache-2.0 alternative is not the one used (owner ruling 2026-12-26)."
+  },
+  "key:platform:webkit2gtk": {
+   "decision": "",
+   "declared": "as stated in the Debian copyright file of each Ubuntu package named below (shown in full)",
+   "system_packages": [
+    "libwebkit2gtk-4.1-0",
+    "libjavascriptcoregtk-4.1-0"
+   ],
+   "note": "WebKitGTK is an operating-system library. The .deb does not contain it: it declares it as a package dependency (Depends: libwebkit2gtk-4.1-0) and uses the copy the host installs. The AppImage bundles the Ubuntu packages from the build machine and carries each one's Debian copyright file at usr/share/doc/<package>/copyright, recorded with its sha256 in linux-appimage-inventory-<arch>.json. The snap stages the same Ubuntu packages and carries their copyright files at usr/share/doc/railsapps/package-notices/<package>/copyright (snap-inventory-<arch>.json). The text below is the Debian copyright file of the exact Ubuntu package versions named with it, read from the package database of the build machine (the same files finalize_appimage.py copies into the AppImage; check_notices_vs_sbom.py --appimage-inventory compares version and sha256 with the AppImage's inventory)."
+  }
+ },
+ "static_components": [
+  {
+   "name": "cpython",
+   "version": "3.12.10",
+   "declared": "PSF-2.0",
+   "present_in": [
+    "macos",
+    "windows"
+   ],
+   "decision": "D-LIC-6",
+   "texts": [
+    "CPython-3.12.10-LICENSE.txt",
+    "CPython-3.12.10-Doc-license.rst"
+   ],
+   "unverified": "Which bundled-library notices of Doc/license.rst apply to the shipped python.org-style build was not traced."
+  },
+  {
+   "name": "openssl",
+   "version": "3.0.16",
+   "declared": "Apache-2.0",
+   "present_in": [
+    "macos",
+    "windows"
+   ],
+   "decision": "D-LIC-6",
+   "texts": [
+    "OpenSSL-LICENSE.txt"
+   ],
+   "note": "libcrypto/libssl shipped beside the interpreter."
+  },
+  {
+   "name": "openssl-in-cryptography",
+   "version": "4.0.2",
+   "declared": "Apache-2.0 (expected)",
+   "present_in": [
+    "macos",
+    "windows"
+   ],
+   "decision": "D-LIC-6",
+   "texts": [
+    "OpenSSL-LICENSE.txt"
+   ],
+   "unverified": "The text shown is LICENSE.txt of upstream tag openssl-4.0.2 (byte-identical to 3.0.16); the statically linked bytes were not compared with that tag."
+  },
+  {
+   "name": "pyinstaller",
+   "version": "6.22.3",
+   "declared": "GPL-2.0-or-later with Bootloader Exception; runtime hooks Apache-2.0",
+   "present_in": [
+    "macos",
+    "windows"
+   ],
+   "decision": "D-LIC-6",
+   "texts": [
+    "PyInstaller-6.22.3-COPYING.txt"
+   ],
+   "unverified": "The version used by the R0 build was unpinned; 6.22.3 is the R0-prime pin.",
+   "licence_applies": "GPL-2.0-or-later with the PyInstaller Bootloader Exception for the bootloader and the pyimod runtime modules inside the sidecar executable: they are redistributed under GPL-2.0-or-later, so the exact PyInstaller 6.22.3 source distribution is offered and hosted with this release (SOURCE-OFFER.md); the Bootloader Exception (COPYING.txt, below) is what lets the executable that embeds them be distributed under its own licence. The runtime hooks are Apache-2.0."
+  },
+  {
+   "name": "react",
+   "version": "18.3.1",
+   "declared": "MIT",
+   "present_in": [
+    "macos",
+    "windows"
+   ],
+   "decision": "D-LIC-7",
+   "texts": [
+    "React-18.3.1-MIT-LICENSE.txt"
+   ],
+   "note": "Projects UI bundle (agentic_os/projects_ui/assets); version literal found in the bundle."
+  },
+  {
+   "name": "react-dom",
+   "version": "18.3.1",
+   "declared": "MIT",
+   "present_in": [
+    "macos",
+    "windows"
+   ],
+   "decision": "D-LIC-7",
+   "texts": [
+    "React-18.3.1-MIT-LICENSE.txt"
+   ]
+  },
+  {
+   "name": "scheduler",
+   "version": "0.23.2",
+   "declared": "MIT",
+   "present_in": [
+    "macos",
+    "windows"
+   ],
+   "decision": "D-LIC-7",
+   "texts": [
+    "React-18.3.1-MIT-LICENSE.txt"
+   ],
+   "unverified": "Version inferred from react-dom 18.3.1; the bundle banner names only scheduler.production.min.js. Other npm packages in the bundle were not enumerated (the npm lock of the UI build is not recorded)."
+  },
+  {
+   "name": "libyaml",
+   "version": "",
+   "declared": "MIT (expected)",
+   "present_in": [
+    "macos",
+    "windows"
+   ],
+   "decision": "D-LIC-6",
+   "texts": [],
+   "missing_reason": "libyaml is linked into PyYAML's _yaml extension; no libyaml licence text ships in the PyYAML wheel",
+   "unverified": "Presence in the frozen archive follows the wheel contents; not confirmed by a scan."
+  },
+  {
+   "name": "duckdb-embedded-libraries",
+   "version": "",
+   "declared": "various (not enumerated)",
+   "present_in": [
+    "macos",
+    "windows"
+   ],
+   "decision": "D-LIC-6",
+   "texts": [],
+   "missing_reason": "third-party libraries embedded in the DuckDB binary are not listed in the wheel's licence file"
+  },
+  {
+   "name": "microsoft-vc-runtime",
+   "version": "VCRUNTIME140 14.42.34438.0; ucrtbase 10.0.26100.1742",
+   "declared": "Microsoft proprietary (redistribution terms UNVERIFIED)",
+   "present_in": [
+    "windows"
+   ],
+   "decision": "D-LIC-6",
+   "texts": [],
+   "missing_reason": "no licence text ships: Microsoft's terms for these files were READ (docs/legal/COUNSEL_BRIEF.md section 7) and name two different regimes (Visual Studio 'Distributable Code' for files from the VS redist folder; the separate 'Visual C++ 2015-2022 Runtime' licence for the Redistributable package) - which of them governs the copies inside the Python installation the build used is not established",
+   "unverified": "SUPERSEDED as the source of the Windows notices by the entries key:ms-dll:vcruntime140.dll, key:ms-dll:vcruntime140_1.dll, key:ms-dll:ucrtbase.dll and key:ms-apiset, which match the SBOM's components and carry Microsoft's texts; this static entry matches no SBOM component, so it never printed. Terms read 2026-11-04 (learn.microsoft.com pages and the Visual C++ 2015-2022 Runtime licence document, sha256 in docs/legal/sources/MANIFEST.json); provenance of the shipped copies and the governing terms are for counsel."
+  },
+  {
+   "name": "libffi",
+   "version": "8 (libffi-8.dll)",
+   "declared": "MIT (libffi LICENSE at v3.4.4)",
+   "present_in": [
+    "windows"
+   ],
+   "decision": "D-LIC-6",
+   "texts": [
+    "libffi-3.4.4-LICENSE.txt"
+   ],
+   "unverified": "libffi-8.dll was not read; the text is libffi 3.4.4's (the version CPython v3.12.10 PCbuild/get_externals.bat names for its Windows build)."
+  },
+  {
+   "name": "sqlite",
+   "version": "3.49.1",
+   "declared": "Public domain (the SQLite authors' dedication, shown below)",
+   "present_in": [
+    "windows"
+   ],
+   "decision": "D-LIC-6",
+   "texts": [
+    "sqlite-3.49.1-dedication.txt"
+   ],
+   "for_versions": [
+    "3.49.1"
+   ],
+   "for_source_ids": [
+    "2025-02-18 13:38:58 873d4e274b4988d260ba8354a9718324a1c26187a4ab4c1cc0227c03d0f10e70"
+   ],
+   "note": "sqlite3.dll is the SQLite library of CPython's Windows distribution, bundled into the sidecar because code imports sqlite3. Its version is read from the shipped file by packaging/sbom/analyze.py: CPython's PC/sqlite3.rc writes the version of the SQLite source it builds into the DLL's version resource (FILEVERSION and FileVersion 3.49.1.0, i.e. SQLite 3.49.1), and the file carries SQLite's own SQLITE_SOURCE_ID 2025-02-18 13:38:58 873d4e27..., the source identification of the SQLite 3.49.1 release (sqlite.org/releaselog/3_49_1.html). CPython v3.12.10 PCbuild/get_externals.bat names sqlite-3.49.1.0, the tag of python/cpython-source-deps whose sqlite3.h defines SQLITE_VERSION \"3.49.1\" and that SQLITE_SOURCE_ID. The text below is the dedication at the top of sqlite3.h as embedded in that tag's amalgamation sqlite3.c (texts/MANIFEST.json: source, the extraction, and the SHA3-256 of sqlite3.c, equal to the one sqlite.org publishes for 3.49.1). The entry applies only to that version and that source identification: a sqlite3.dll of another release is reported as missing again. Windows on Arm64: OBSERVED in windows-prebuild-r0prime-arm64 run 52016459056 (windows-11-arm, 2026-12-26): the sidecar's Arm64 sqlite3.dll (1424752 bytes, sha256 7fc506ea5e3744fbe6ce600ae47f46bc85f999fe203cb91873ca877885598e2c; FileVersion 3.49.1.0 and the same SQLITE_SOURCE_ID) is byte-identical to tools/DLLs/sqlite3.dll of the PSF's NuGet package pythonarm64 3.12.10 (sha256 e397423b13b1f1db294cd822b13a695b9f95193f2dc4572ff30dd5cd83b99c37).",
+   "unverified": "The dedication is taken from the source of SQLite 3.49.1 (the amalgamation CPython builds sqlite3.dll from), not from the shipped binary, which carries no notice text. Whether a notice text is legally needed for a public-domain component is for counsel (D-LIC-6); the dedication is included as the conservative, informational choice.",
+   "licence_applies": "Public domain (the SQLite authors' dedication): the authors disclaim copyright to the source code and, in place of a legal notice, give the blessing shown below. No licence beyond what the dedication says is claimed here."
+  },
+  {
+   "name": "nsis-and-wix-installer-stubs",
+   "version": "",
+   "declared": "NSIS: zlib/libpng, bzip2 and Common Public License 1.0 parts (COPYING); WiX Toolset v3: Microsoft Reciprocal License",
+   "present_in": [
+    "windows"
+   ],
+   "decision": "D-LIC-9",
+   "texts": [
+    "NSIS-trunk-COPYING.txt",
+    "WiX3-LICENSE.txt"
+   ],
+   "unverified": "SUPERSEDED as the source of the Windows notices by the reference notice windows-installer-tools (below): this static entry matches no SBOM component, so it never printed (the 0.1.12 installers built from 0c419c17 carried no NSIS or WiX text). Versions per tauri-cli 2.11.4 -> tauri-bundler 2.9.4: NSIS 3.11, WiX 3.14.1, LZMA compression observed. The NSIS text is the trunk COPYING of 2026-11-04."
+  }
+ ],
+ "reference_notices": [
+  {
+   "id": "libyaml",
+   "limitation": "L-LIBYAML",
+   "title": "libyaml (statically linked into PyYAML's _yaml extension)",
+   "declared": "MIT",
+   "decision": "D-LIC-6",
+   "texts": [
+    "libyaml-0.2.5-License.txt"
+   ],
+   "note": "PyYAML 6.0.3's CI builds its wheels against libyaml ref 0.2.5; the text is yaml/libyaml tag 0.2.5 License.",
+   "unverified": "The libyaml version linked in the shipped _yaml extension was not read from the binary."
+  },
+  {
+   "id": "libffi",
+   "limitation": "L-LIBFFI",
+   "title": "libffi (linked by _cffi_backend and CPython's _ctypes)",
+   "declared": "MIT",
+   "decision": "D-LIC-6",
+   "texts": [
+    "libffi-3.4.4-LICENSE.txt"
+   ],
+   "note": "libffi v3.4.4 LICENSE (the version CPython v3.12.10 names for its Windows build).",
+   "unverified": "The libffi actually linked on macOS (system or bundled) and in the shipped Windows file libffi-8.dll was not read."
+  },
+  {
+   "id": "cpython-interpreter-libraries",
+   "limitation": "L-CPYTHON-EXT",
+   "title": "Libraries observed inside the interpreter library of the local macOS candidate (python-build-standalone CPython 3.12.10): bzip2, Tcl/Tk, expat",
+   "title_mas": "Libraries observed inside the interpreter library of the macOS build (python-build-standalone CPython 3.12.10): bzip2, Tcl/Tk, expat",
+   "declared": "bzip2 licence; Tcl/Tk licence (BSD-style); MIT (expat)",
+   "decision": "D-LIC-6",
+   "texts": [
+    "bzip2-1.0.8-LICENSE.txt",
+    "Tcl-8.6.14-license.terms.txt",
+    "Tk-8.6.14-license.terms.txt",
+    "expat-2.6.3-COPYING.txt"
+   ],
+   "note": "Version banners found by `strings` in libpython3.12.dylib of the interpreter that built the local candidate: OpenSSL 3.0.16 (text shown under OpenSSL), expat_2.6.3, bzip2 1.0.8, Tcl/Tk 8.6.14 (statically inside the library although tkinter is excluded from the sidecar archive), libmpdec (BSD-2, covered by CPython's Doc/license.rst acknowledgements).",
+   "note_mas": "Version banners found by `strings` in libpython3.12.dylib of the python-build-standalone interpreter the macOS build is made with: OpenSSL 3.0.16 (text shown under OpenSSL), expat_2.6.3, bzip2 1.0.8, Tcl/Tk 8.6.14 (statically inside the library although tkinter is excluded from the sidecar archive), libmpdec (BSD-2, covered by CPython's Doc/license.rst acknowledgements).",
+   "unverified": "Read from one interpreter build (python-build-standalone via uv). The CI builds use the runner image's python.org CPython (pins-06), whose linked libraries are a different set; a build of that interpreter was not examined."
+  },
+  {
+   "id": "duckdb-third-party",
+   "limitation": "L-DUCKDB",
+   "title": "DuckDB and the third-party libraries of its source tree (statically embedded in the _duckdb extension)",
+   "declared": "MIT (DuckDB); various (third_party)",
+   "decision": "D-LIC-6",
+   "texts": [
+    "duckdb-1.5.5-LICENSE.txt",
+    "duckdb-1.5.5-third_party-brotli-LICENSE.txt",
+    "duckdb-1.5.5-third_party-concurrentqueue-LICENSE.txt",
+    "duckdb-1.5.5-third_party-fast_float-LICENSE.txt",
+    "duckdb-1.5.5-third_party-fastpforlib-LICENSE.txt",
+    "duckdb-1.5.5-third_party-fmt-LICENSE.txt",
+    "duckdb-1.5.5-third_party-fsst-LICENSE.txt",
+    "duckdb-1.5.5-third_party-httplib-LICENSE.txt",
+    "duckdb-1.5.5-third_party-hyperloglog-LICENSE.txt",
+    "duckdb-1.5.5-third_party-jaro_winkler-LICENSE.txt",
+    "duckdb-1.5.5-third_party-jemalloc-LICENSE.txt",
+    "duckdb-1.5.5-third_party-libpg_query-LICENSE.txt",
+    "duckdb-1.5.5-third_party-lz4-LICENSE.txt",
+    "duckdb-1.5.5-third_party-mbedtls-LICENSE.txt",
+    "duckdb-1.5.5-third_party-miniz-LICENSE.txt",
+    "duckdb-1.5.5-third_party-parquet-LICENSE.txt",
+    "duckdb-1.5.5-third_party-pcg-LICENSE.txt",
+    "duckdb-1.5.5-third_party-pdqsort-LICENSE.txt",
+    "duckdb-1.5.5-third_party-re2-LICENSE.txt",
+    "duckdb-1.5.5-third_party-ska_sort-LICENSE.txt",
+    "duckdb-1.5.5-third_party-skiplist-LICENSE.txt",
+    "duckdb-1.5.5-third_party-snappy-LICENSE.txt",
+    "duckdb-1.5.5-third_party-snowball-LICENSE.txt",
+    "duckdb-1.5.5-third_party-tdigest-LICENSE.txt",
+    "duckdb-1.5.5-third_party-tdigest-NOTICES.txt",
+    "duckdb-1.5.5-third_party-thrift-thrift-LICENSE.txt",
+    "duckdb-1.5.5-third_party-utf8proc-LICENSE.txt",
+    "duckdb-1.5.5-third_party-vergesort-LICENSE.txt",
+    "duckdb-1.5.5-third_party-yyjson-LICENSE.txt",
+    "duckdb-1.5.5-third_party-zstd-LICENSE.txt"
+   ],
+   "note": "Texts of the DuckDB source tree at tag v1.5.5 (commit d8cdaa33): the root LICENSE and every third_party/*/LICENSE (and tdigest NOTICES).",
+   "unverified": "Which of these third-party libraries are linked into the shipped _duckdb extension was NOT established; the whole tree's licence files are shown so that none is missing."
+  },
+  {
+   "id": "windows-installer-tools",
+   "platforms": [
+    "windows"
+   ],
+   "title": "NSIS 3.11 and WiX Toolset 3.14.1 parts inside the Windows installers (.exe: NSIS stub, LZMA decompressor and plug-ins; .msi: WiX UI custom action, bitmaps and icons)",
+   "declared": "NSIS: zlib/libpng, bzip2 (bzip2 module), CPL-1.0 (LZMA module); WiX Toolset v3: MS-RL",
+   "decision": "D-LIC-9",
+   "texts": [
+    "NSIS-trunk-COPYING.txt",
+    "WiX3-LICENSE.txt"
+   ],
+   "note": "These files are added by the installer tools (tauri-bundler 2.9.4 of tauri-cli 2.11.4) and are not in the SBOM of the sidecar and the launcher. Where their source is: SOURCE-OFFER.md, section 3.",
+   "unverified": "The NSIS text is the NSIS trunk COPYING of 2026-11-04, not read from the 3.11 release; the NSIS and WiX versions are those tauri-bundler 2.9.4 downloads, not read from the installers."
+  }
+ ]
+}

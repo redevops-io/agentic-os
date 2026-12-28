@@ -1,0 +1,50 @@
+{
+  "_comment": "The ONE synthetic tenant ./suite.sh seeds into every core: a roofing contractor (the tenant, TENANT in keys.env) and three of its accounts. Every name, address and amount is invented; e-mail addresses use the reserved .example domain.",
+  "tenant": {"name": "Summit Roofing Co.", "slug": "summit-roofing", "domain": "summit-roofing.example", "country": "United States",
+             "timezone": "America/Chicago"},
+  "items": [
+    {"code": "ROOF-INSPECT", "name": "Roof inspection", "rate": 450},
+    {"code": "LEAK-REPAIR", "name": "Leak repair (per section)", "rate": 1200},
+    {"code": "MAINT-PLAN", "name": "Annual maintenance plan", "rate": 2400}
+  ],
+  "accounts": [
+    {
+      "key": "harbor-view", "name": "Harbor View Apartments", "domain": "harborview.example", "employees": 40,
+      "contact": {"first": "Dana", "last": "Reyes", "email": "dana.reyes@harborview.example", "title": "Facilities Manager"},
+      "opportunity": {"name": "Harbor View - roof replacement, building C", "stage": "PROPOSAL", "amount": 48000},
+      "invoices": [
+        {"ref": "SUITE-INV-1001", "lago": true, "days_ago": 45, "terms_days": 30,
+         "lines": [{"code": "LEAK-REPAIR", "qty": 3, "rate": 1200}, {"code": "ROOF-INSPECT", "qty": 1, "rate": 450}]}
+      ],
+      "sales_orders": [
+        {"ref": "SUITE-SO-2001", "deliver_in_days": 21, "lines": [{"code": "LEAK-REPAIR", "qty": 2, "rate": 1200}]}
+      ],
+      "conversations": [
+        {"ref": "harbor-leak", "priority": "urgent",
+         "message": "Water is coming through the ceiling of unit 3B again after last night's storm. This is the second leak since your repair. We need someone today, and we are holding the open invoice until this is fixed."}
+      ]
+    },
+    {
+      "key": "cedar-ridge", "name": "Cedar Ridge Schools", "domain": "cedarridge.example", "employees": 220,
+      "contact": {"first": "Sam", "last": "Patel", "email": "sam.patel@cedarridge.example", "title": "Operations Director"},
+      "opportunity": {"name": "Cedar Ridge - maintenance plan renewal", "stage": "MEETING", "amount": 2400},
+      "invoices": [
+        {"ref": "SUITE-INV-1002", "lago": false, "days_ago": 20, "terms_days": 30,
+         "lines": [{"code": "MAINT-PLAN", "qty": 1, "rate": 2400}],
+         "payment": {"reference": "SUITE-PAY-3001", "amount": 2040, "days_ago": 5,
+                     "remarks": "Bank transfer received; the amount was keyed in as 2040.00 (the remittance advice says 2400.00)"}}
+      ],
+      "conversations": [
+        {"ref": "cedar-question", "message": "Our accounts team says the payment for the maintenance plan was 2,400 but your statement shows a balance. Can you check?"}
+      ]
+    },
+    {
+      "key": "lakeside-dental", "name": "Lakeside Dental Group", "domain": "lakesidedental.example", "employees": 18, "lead_only": true,
+      "contact": {"first": "Alex", "last": "Kim", "email": "alex.kim@lakesidedental.example", "title": "Practice Manager"},
+      "opportunity": {"name": "Lakeside Dental - new roof quote", "stage": "NEW", "amount": 15000},
+      "conversations": [
+        {"ref": "lakeside-inquiry", "message": "Hi, we are opening a second clinic and the roof needs work before we move in. Could you quote a replacement?"}
+      ]
+    }
+  ]
+}

@@ -64,6 +64,8 @@ def intent(*, objective="recover_overdue_payment", sealed=True, blocking=False,
     return draft.seal() if sealed and not blocking else draft
 
 
+from tests._grants import registry_grants  # noqa: E402
+
 GRANT = ["billing:write"]
 
 
@@ -128,8 +130,9 @@ class TestTheSentenceIsUnreachable:
         would pass by the plan never depending on anything."""
         first = _runtime(EventStore()).create_mission_from_intent(
             intent(), policy_refs=GRANT)
-        second = _runtime(EventStore()).create_mission_from_intent(
-            intent(objective="onboard_customer"), policy_refs=["*"])
+        rt = _runtime(EventStore())
+        second = rt.create_mission_from_intent(
+            intent(objective="onboard_customer"), policy_refs=registry_grants(rt))
         assert first.template != second.template
 
 

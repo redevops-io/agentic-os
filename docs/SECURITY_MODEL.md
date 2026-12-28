@@ -6,11 +6,15 @@ Control plane, security profile and the operator authority boundary, approval to
 
 - [Control-plane auth, idempotency cache and multi-replica limits](#control-plane-auth-idempotency-cache-and-multi-replica-limits) (was `CONTROL_PLANE_SECURITY.md`)
 - [Security profile and the operator authority boundary](#security-profile-and-the-operator-authority-boundary) (was `SECURITY_PROFILE.md`)
+- [Authority selectors and amounts](#authority-selectors-and-amounts) (rc2)
+- [Hosted default-profile posture](#hosted-default-profile-posture)
 - [Signed approval tokens (HTTP operators)](#signed-approval-tokens-http-operators) (was `APPROVAL_TOKENS.md`)
 - [Permissions plane — access-control admin](#permissions-plane--access-control-admin) (was `permissions.md`)
 - [Gate notifications](#gate-notifications) (was `GATE_NOTIFICATIONS.md`)
 - [Child agents](#child-agents)
+- [Deal closing: action classes and explicit grants](#deal-closing-action-classes-and-explicit-grants)
 - [Context integrity and the sentinel feed](#context-integrity-and-the-sentinel-feed)
+- [Execution authority in every profile, operator principals and integrity records](#execution-authority-in-every-profile-operator-principals-and-integrity-records)
 
 ## Control-plane auth, idempotency cache and multi-replica limits
 
@@ -47,14 +51,14 @@ The main control plane still accepts the legacy `X-API-Key` (`AGENTIC_OS_API_KEY
 | Env var | Meaning |
 |---|---|
 | `AGENTIC_OS_CONTROL_TOKEN` | Admin token (same as the other control surfaces). Acts on all tenants. |
-| `AGENTIC_OS_TENANT_TOKENS` | Optional `tenantA=<tokA>,tenantB=<tokB>`. A tenant (requester) token can only create/read/approve/simulate missions whose `tenant` equals its own; the tenant comes from the token, never a header or body. Cross-tenant and untenanted missions return **404**, identical to "not found". Reads (list, inbox, events...) are filtered to the tenant. |
-| `AGENTIC_OS_TENANT_LIMITS` | Optional JSON `{"tenantA": {"policy_refs": ["x:read"], "budget_usd": 25}}`. A tenant caller's grants and spend ceiling come from here, never from the request: a wildcard grant is refused, requested grants are intersected with the list, and the budget is clamped. A tenant with no entry gets no grants. |
-| `AGENTIC_OS_APPROVER_TOKENS` | Optional `tenantA=<tokA2>`: separation of duty. When set (for any tenant), requester tokens get **403** on `/approve`; only the tenant's approver token (or the admin token) can approve. Approver tokens can read their tenant and approve but cannot create or simulate. **When unset, requester == approver** (the token that created a mission can approve its gates). |
+| `AGENTIC_OS_TENANT_TOKENS` | Optional `tenantA=<tokA>,tenantB=<tokB>`. A tenant (requester) token can only create/read/simulate missions whose `tenant` equals its own; the tenant comes from the token, never a header or body. Cross-tenant and untenanted missions return **404**, identical to "not found". Reads (list, inbox, events...) are filtered to the tenant. |
+| `AGENTIC_OS_TENANT_LIMITS` | Optional JSON `{"tenantA": {"policy_refs": ["x:read"], "budget_usd": 25}}`. A tenant caller's grants and spend ceiling come from here, never from the request: a wildcard grant is refused, requested grants are intersected with the list, and the budget is clamped. A tenant with no entry gets no grants. An entry may set `expires_at` (RFC 3339 with its offset, or epoch seconds): from that moment the tenant's requester and approver tokens are refused (401), with no restart and nothing to revoke. An unreadable value counts as expired. |
+| `AGENTIC_OS_APPROVER_TOKENS` | Optional per-tenant credential such as `tenantA=<tokA2>`. Requester credentials always receive **403** on mission approval. A distinct tenant approver or administrator must decide. Approvers can read and approve within their tenant and cannot create or simulate. A shared token identifies a credential role. Individual attribution requires authenticated personal principals. |
 | `AGENTIC_OS_GATE_READS` | Default **on**. `0`/`false`/`no`/`off` opts out so reads are open and unscoped for anonymous callers. **Unsafe off loopback**: anyone can read every tenant's goals, inputs, events and evidence. Mutations stay gated either way. |
 
 Invalid config fails closed: a token shared by two tenants, a tenant/approver token equal to another token, or a duplicate tenant raises `ConfigError` at `mount()` and answers **503** with the reason from the gate.
 * neither token variable set -> **503**; missing/wrong token -> **401**; trailing-slash 307 redirects land on the gated route.
-* Approvals: bearer token + tenant ownership (+ approver credential if configured); `decision` is validated; `_approval*` keys are stripped from `edit`; body flags such as `approved: true` are ignored. The signed approval token that operators verify at `/invoke` (`mission/approval.py`) is unchanged.
+* Approvals: a tenant-authorized human approver or administrator distinct from the requester; `decision` is validated; `_approval*` keys are stripped from `edit`; body flags such as `approved: true` are ignored. The signed approval token that operators verify at `/invoke` (`mission/approval.py`) is unchanged.
 * Cockpit page: escapes text and attribute contexts, uses `data-*` + one delegated listener (no inline handlers), and asks for the token in an in-page form kept **in memory only** (lost on reload; nothing in web storage).
 
 #### Deployment notes
@@ -68,7 +72,9 @@ Invalid config fails closed: a token shared by two tenants, a tenant/approver to
 Same-origin only by default (the bundled UI is served by the API itself). Opt in to cross-origin callers with `PROJECTS_CORS_ORIGINS=https://a.example,https://b.example`.
 
 ### Operator idempotency cache
-`Operator.invoke` dedupes on `(capability, inputs, Idempotency-Key)` (exactly-once for successful side effects).
+`Operator.invoke` dedupes on `(capability, inputs, Idempotency-Key)`: while that operator process is up, a repeat of a call that succeeded is
+answered from the cache instead of running the handler again. This is not an exactly-once guarantee: the cache is in memory, bounded and
+per process, and it is empty after a restart. What the mission runtime itself guarantees about repeats is in "Dispatch safety" below.
 * Failure-shaped results (`mission.verify.result_failed`) and raised exceptions are **not** cached, so a retry after the backend recovers re-executes. A side-effect-free staged `pending_approval` result is cached; the approved retry carries `_approval` and so has a different key.
 * Bounded LRU: `AGENTIC_OS_IDEMPOTENCY_MAX` (default 10000).
 * **Per-process.** Not shared between replicas.
@@ -107,14 +113,41 @@ keeps those apart.
 
 | Profile | Meaning |
 |---|---|
-| `production` | A durable authority store, guard and ledger are required; the mission runtime, gateway and Fleet refuse to start without one. Every mission node is checked against the owner's envelope. Operators refuse a side-effecting call that has no approval or execution authorization, and require a durable, shared replay store. |
-| `development` | Permissive local mode. Explicit and logged. |
-| `test` | Injected guards and clocks; durability not required. |
+| `production` | A durable authority store, guard and ledger are required; the mission runtime, gateway and Fleet refuse to start without one. Every mission node is checked against the owner's envelope. Operators require a durable, shared replay store. |
+| `development` | Local mode: durability is not required. The mission runtime and an operator's `/invoke` enforce authority exactly as in production, and otherwise refuse side effects unless an explicit, named test policy was configured (see "Execution authority in every profile" and "The operator boundary" below). |
+| `test` | Injected guards and clocks; durability not required. Same rule as `development`. |
 
-An **unset** profile behaves as `development` and logs a warning (once per component), so an install without an envelope
-database keeps working. `AGENTIC_OS_REQUIRE_AUTHORITY=1` is kept as an alias for `production`. Any other value is an error.
+An **unset** profile behaves as `development` and logs a warning (once per component). The mission runtime no longer runs
+side effects in `development` without an envelope or a test policy; an install that has neither must declare one. `AGENTIC_OS_REQUIRE_AUTHORITY=1` is kept as an alias for `production`. Any other value is an error.
 Official production deployments must set `AGENTIC_OS_PROFILE=production` explicitly; the Compose file passes the variable
 through to every service that decides authority (empty means development).
+
+**The control plane's mission service (`/missions`) in production.** It is built with the durable guard from
+`AGENTIC_OS_AUTHORITY_DB` (store and ledger, the same wiring as the Fleet and the agent gateway). It also needs, on durable storage:
+- `AGENTIC_OS_REPLAY_DB`;
+- a durable event log: `MISSION_EVENT_BACKEND=jsonl` or `duckdb` with a `MISSION_EVENT_PATH` file (never `:memory:`), `postgres` with
+  `MISSION_EVENT_DSN`, or the JSONL file in `MISSION_EVENT_LOG` (checked at start like `jsonl`: its directory must exist and be writable,
+  and it is anchored).
+
+When one is missing the mission service does not start, the log names each variable to set, and `/missions` answers 404. The rest of
+the control plane starts.
+
+A mission created over HTTP carries the authenticated principal behind the credential. Every node is authorized by the owner's envelope
+stored under `<tenant>:<principal id>`: for example `acme:requester:acme` for the tenant token of `acme`, or `acme:admin` for the admin
+token creating a mission for `acme`, whose body must then name the tenant. Without such an envelope the node is refused
+(`AuthorityDeclined`) and the mission fails.
+
+The operator issues the envelope with `agentic-os authority put-envelope` (and `list`, `revoke`; `agentic_os/mission/authority_cli.py`).
+It holds only what the command states: the named capabilities, a risk tier, required spend and action ceilings, a required lifetime of at
+most 366 days, and no delegation. Commands for Docker and Kubernetes are in `docs/CONTAINER_IMAGES.md`.
+
+An approval never raises a ceiling. A step that would pass the envelope's spend, action or token ceiling, or a grant's call or
+amount total, waits with a prompt that names the ceiling, how much of it is used and the two ways out: reject the step, or have the
+owner replace the envelope with a higher ceiling (`agentic-os authority put-envelope --replace`) and then approve it.
+`POST /missions/<id>/approve` on such a step answers 409 with the same text and records nothing; after the envelope is replaced, the
+same approval runs the step.
+
+Tests: `tests/test_production_mission_service.py`.
 
 ### Route-policy enforcement does not wait for the profile
 
@@ -147,7 +180,9 @@ a typo in a security variable is not a licence to stop enforcing.
 - `AGENTIC_OS_BEHIND_PROXY=1` / `FORWARDED_ALLOW_IPS=127.0.0.1` — something forwards other callers' requests to this
   process (uvicorn's own switch, the address of the proxy whose `X-Forwarded-For` is trusted).
 - `AGENTIC_OS_BEHIND_PROXY=0` — nothing forwards here; a loopback peer really is a client on this machine. This is
-  the **only** route to the advisory posture, and it is a claim about topology, not a default.
+  the **only** route to the advisory posture, and it is a claim about topology, not a default. `agentic-os-projects`
+  makes it for you only while its local capability gate is on; with `AGENTIC_OS_LOCAL_CAPABILITY=off` nothing is declared
+  unless you declare it.
 - `AGENTIC_OS_BIND_HOST=0.0.0.0` (or `::`, or a named address) — other machines can reach this process, which
   outranks the front statement and enforces everything.
 
@@ -168,13 +203,53 @@ token, no anonymous operator access).
 
 ### The operator boundary
 
-In production an operator's `POST /invoke` runs a **side-effecting** capability only if the call carries one of:
+An operator's `POST /invoke` runs a **side-effecting** capability only when all three of the following hold, in **every** profile
+(`production`, `development`, `test` and unset). The profile does not change what is required; it only decides whether an explicit test
+policy may stand in (see below). Implementation: `agentic_os/mission/invoke_gate.py`, called from `Operator.router()`.
 
-1. a **human approval token** (`approval.py`): unchanged, bound to operator, capability, mission, node and inputs, single-use; or
-2. an **execution authorization** (`execution_auth.py`): issued only after the owner's envelope and policy were evaluated.
+1. **An authenticated identity.** An `AuthenticatedPrincipal` (`mission/principal.py`) built from the caller credential that
+   `control_auth` accepted (`X-Control-Token`, or `Authorization: Bearer` for existing callers; admin or tenant token). The credential-less
+   caller that `AGENTIC_OS_OPERATOR_ALLOW_ANONYMOUS=1` allows in development is marked `anonymous` and is not an identity: it can call a
+   read-only capability, never a side-effecting one (401). The flag is not honoured in production at all (503, as if unset).
+2. **Current, scoped authority**, evaluated when the call arrives with `AuthorityGuard.check` (revocation, expiry, delegation chain, scope,
+   resources, tier, wall clock; no counter moves), never remembered from an earlier decision:
+   * a verified **execution authorization** (`execution_auth.py`, below): the operator reads the reservation behind it from the shared
+     authority ledger, takes the envelope key from there, and checks that envelope again. A reservation it cannot find, or one for another
+     capability or tenant, is a refusal. An operator with no authority store cannot re-evaluate: it refuses in production, and outside
+     production accepts the signed authorization as the control point's decision (the audit record says `execution_authorization`);
+   * or a verified **human approval** bound to a mission whose envelope covers the call (the mission's own key, then `<tenant>:direct`, or
+     whatever `Operator(authority_keys=...)` returns). An approval alone is not authority;
+   * or, outside production only, an explicit **test policy** that lists the capability, and only while no envelope covers the call.
+   A tenant credential acts only for its own tenant; the all-tenant admin credential acts for the tenant of the authorization or envelope.
+3. **The applicable approval.** A capability declared `approval_required` runs only with a verified approval token bound to its exact inputs;
+   an execution authorization can never stand in for it (403). Without one the call stages (`pending_approval`, nothing runs) after authority
+   has been established, so a caller without authority gets the refusal, not an approval prompt. An envelope verdict of `ESCALATE` (a tier or
+   amount past the grant) also needs a verified approval. A human approval satisfies an `ESCALATE`; it never overrides a `DENY` (revoked,
+   expired, forbidden, out of scope, integrity failure).
 
-A valid operator or tenant token alone is refused with 403 *before* the handler runs (it neither executes nor stages).
-Reads need only authentication.
+**Read-only capabilities** (not `side_effecting`, not `approval_required`) need a credential whenever one is configured and no envelope
+outside production. This is the rule the mission runtime applies to a read-only node. In production a read-only call still needs the
+authenticated credential; the operator does not evaluate an envelope for it.
+
+**Test policy (non-production only).** With nothing configured, every side-effecting `/invoke` is refused (401 for no identity, 403
+otherwise) and no handler runs. The only way to run without an envelope or approval is an `AuthorityTestPolicy` (`mission/authority_policy.py`)
+given to `Operator(test_policy=...)`, read from the JSON file named by `AGENTIC_OS_OPERATOR_TEST_POLICY`, or set as the class attribute
+`Operator.test_policy` by a test suite: a name, a stated reason, `allow` patterns, `anonymous_operators` (the credential-less caller then runs
+as the named test identity `test-identity:<name>`, recorded as unauthenticated) and `unapproved` patterns (the capabilities whose mandatory
+approval it waives). It is shown by `GET /_security` (`invoke.test_policy`, and a warning), in the `X-Authority-Basis` response header (and `X-Authority-Approval` when it waived an approval) and in
+every audit record. It never overrides an envelope that denies the call. In production a policy given to the constructor or the environment
+raises `ProfileError` and a class-level default is ignored. `AGENTIC_OS_ALLOW_UNAPPROVED_INVOKE` is no longer read (a warning says so).
+
+**Audit.** Every refusal, staged call and side-effecting allow is recorded: operator, capability, who (id, kind, tenant, method,
+authenticated or test identity), tenant, mission, reservation, envelope key and digest, rule, reason, authority basis, approval state, profile,
+test policy, a SHA-256 of the inputs (never the inputs), idempotency key. Records go to a bounded in-memory ring (`Operator.gate.audit.recent`),
+the `agentic_os.operator.audit` logger and, when `AGENTIC_OS_OPERATOR_AUDIT_LOG` (or `Operator(audit_store=...)`) names a hash-chained
+`EventStore`, to that log (stream `operator-invoke:<operator>`). With a durable store configured, a side-effecting call whose allow
+record cannot be written is refused (503) instead of run unrecorded. A plain read is kept in the ring only.
+
+**What a refusal says.** The wording is fixed: `authentication required: ...` (401) or `execution authorization required: this call is not
+authorised` (403), whatever the reason. It does not say whether an envelope, a mission, a reservation or the capability exists; an unknown
+capability is refused like a real one. The rule and reason are in the audit record only.
 
 An execution authorization is bound to: operator, capability, tenant, mission, node, attempt, reservation (lease), envelope
 digest, idempotency key and the canonical effective inputs. Change a recipient, an amount, the capability or the key and it no
@@ -194,8 +269,13 @@ as an approval or the reverse. An authorization can never satisfy a capability t
 fresh authorization exists for that attempt, so the effect cannot be retried by minting another token. Reconcile it
 (`AuthorityGuard.reconcile(lease, executed)`) after an independent check.
 
-Operators that share the runtime's `AGENTIC_OS_AUTHORITY_DB` settle (or mark UNKNOWN) the reservation behind an authorization they
-consumed; required for the direct-action flow, redundant with the runtime for mission calls.
+Operators that share the runtime's `AGENTIC_OS_AUTHORITY_DB` re-evaluate the envelope behind an authorization on arrival and settle (or mark
+UNKNOWN) the reservation behind one they consumed; the shared database is required for the direct-action flow and for the call-time check.
+
+Limits: `Operator.invoke()` (the in-process path used by `LocalOperatorClient` and by tests) is not the HTTP surface and does not run this
+gate: its caller is the trusted runtime, which has already decided. The `principal` proof is an in-process HMAC (see "Operator principals").
+Execution authorizations are re-evaluated only by an operator that can read the authority ledger; one without it relies on the signature and the
+120 second lifetime outside production, and refuses in production.
 
 ### The apps' own REST routes
 
@@ -218,7 +298,7 @@ Contexts: **human** (operator credential, admin token, or a tenant token that ho
 On a multiplexed `/agent/run` route an agent earns an approval marker only for actions listed in the route's `agent_actions` (none by default).
 
 `approval_required` is enforced on every operator `/invoke` in every profile: without a verified human approval the handler does not run
-(`AGENTIC_OS_ALLOW_UNAPPROVED_INVOKE=1` is a non-production testing override).
+(a mandatory approval is waived only by an explicit, named test policy that lists the capability under `unapproved`, outside production; see "The operator boundary").
 
 Adding a write route without a policy fails CI. See `audit/operator_capability_inventory.md` (generated by `scripts/audit_operator_capabilities.py`)
 and findings F20 to F22 in `audit/autonomy-authority-audit.md`, including what this does NOT cover (the kernel services, and network egress).
@@ -243,7 +323,8 @@ POST /missions/{id}/reconcile
  "reason": "...", "result": {...only when later steps read what this node produced...}}
 ```
 
-`not_executed` releases the reservation and the same mission re-runs the node once; `executed` settles it and marks the node done from the evidence. Completed work is never
+`not_executed` releases the reservation and the same mission re-runs the node once; `executed` settles it and marks the node done from the evidence. A reservation that is
+already settled (an operator that shares the ledger confirmed it ran) can only be reconciled as `executed`. Completed work is never
 rerun; a requester credential can never reconcile; the actor is the credential; the evidence and reason are on the mission log. See `audit/autonomy-authority-audit.md` step 8.
 
 ### The reconciliation supervisor
@@ -256,9 +337,100 @@ non-authoritative "not found" is not observed, not confirmed absent. Independent
 ### Hard limits and reconciliation
 
 The serial mission loop enforces `deadline`, `wall_clock_s` (active run time of one driver segment), `usd` and `tokens`: a reached ceiling stops the mission with a
-`HardLimitReached` event and a reason. A reservation that may already have produced an effect is never sent again: the runtime refuses a second dispatch in every
-profile, and `mission/reconcile.py` settles or releases it only when an independent probe proves the outcome, otherwise it stays counted and is flagged for a person
-(`python -m agentic_os.mission.reconcile list|run|resolve`). No provider probes ship yet, so today unknown outcomes need a person.
+`HardLimitReached` event and a reason. `mission/reconcile.py` settles or releases a dispatched or unknown reservation only when an independent probe proves the
+outcome, otherwise it stays counted and is flagged for a person (`python -m agentic_os.mission.reconcile list|run|resolve`). No provider probes ship yet, so today
+unknown outcomes need a person.
+
+### Dispatch safety: what is and is not guaranteed
+
+These hold for mission plan nodes (serial and concurrent waves) and fork branches, in a runtime with an authority guard (the production profile requires a durable
+one). Tests: `tests/test_dispatch_safety.py`, `tests/test_compensation_dispatch.py`; the cases in `tests/dispatch_conformance.json` state them
+independently of the implementation language.
+
+* **A reservation behind every side effect.** Whatever cleared the step (the envelope, a standing grant, a person's approval, a mission rebuilt from the log), a
+  reservation is held in the authority ledger before the request is sent, and current authority is checked at that moment. Without one the step is not sent
+  (`no_reservation`). One exception, outside production only: a mission that has no envelope and runs under an explicit `AuthorityTestPolicy` has no reservation,
+  because that policy keeps no counters.
+* **An approval is not a budget.** It satisfies an `ESCALATE` of the matching grant for that one action (an amount or tier past it). It never satisfies a `DENY`, a
+  mission-policy `DENY` that applies at dispatch, or a cumulative limit (`max_actions`, `usd`, `tokens`, `max_calls`, `max_total_amount`, rate). When a limit is
+  full, nothing is sent, the approval is invalidated and the step asks again (`escalation_parks`), or the mission stops. Values an approval's `edit` changes are
+  checked by the grant's selectors and limits together with the planned ones.
+* **Recorded first, settled second.** The runtime settles a reservation only after the step's outcome is in the mission log.
+* **No outcome, no resend.** A side-effecting step that the log shows as dispatched with no recorded outcome is not dispatched again by the runtime. A recorded
+  success is settled from the log. A result held for verification waits for a person, and accepting it commits that result without a second call. A released
+  reservation (the call is known not to have run) allows a new attempt. In every other case, whether the reservation is dispatched, unknown, settled or missing,
+  the mission parks in `WAITING_RECONCILIATION`. A reservation released only by a ledger-level probe pass (`Reconciler.run_once`), with nothing recorded in the
+  mission log, counts as "not yet confirmed": the step parks and a person reconciles it. A new plan revision (`re_evaluate`) is refused while a step or fork
+  branch of the mission has no recorded outcome or is waiting for reconciliation (`ReplanRefused`), because a revision gives its steps new ids.
+* **Undo.** An undo that was authorized and has no recorded result is recorded as uncertain (`outcome_unknown`) and is not sent again on its own: the
+  next `run()` records it and ends the mission `COMPENSATION_FAILED`, where a person retries or acknowledges it. When the ledger shows it was never
+  dispatched, or the operator reports `not_applied`, nothing was sent: its reservation is returned and the next saga may retry. A retry of an
+  undo that failed without a clear answer, by a person or an approver or admin credential (never a requester), returns that attempt's
+  reservation, but the sends actually made are counted apart (`g<i>:sends`), never refunded and held to the owner's call limit. A live send is
+  never recovered by another process (a durable `send_claim` with a heartbeat on its reservation). The claim cannot see a frozen or suspended
+  sender, a clock step or skew, or a sender whose pid it cannot observe (another host, boot or PID namespace): in those cases a person's retry can send
+  the undo twice (see COMPENSATION.md, section 4). A stop that left an undo authorized or requested is resolved by the next run, retry or
+  `compensate()`. A refusal is not an attempt.
+
+What is **not** guaranteed:
+
+* **Not exactly-once.** A step can park although nothing was sent (the process stopped between marking the reservation and sending). A person who reconciles
+  `not_executed` causes a second request, and if the first one did reach the provider, it is a second effect. Operators and providers should honour the
+  `Idempotency-Key`. An explicit retry of an uncertain undo uses the next attempt's key, which a provider deduplicating by key does not absorb.
+* **A new plan revision is a new program.** Once nothing is unresolved, `re_evaluate` plans again and its steps run as new steps, including ones the earlier
+  revision completed.
+* **No guard, no ledger** (development and test profiles only). After a restart a step with no recorded success is dispatched again with the same idempotency key.
+  A result held for verification is still not requested again. Covering the rest would need a reconciliation path that does not depend on a ledger.
+* **Compensation reservations** apply where an envelope covers the mission; outside production, under the explicit test policy, there is
+  none. A compensation read-back or precondition check is a read and takes none.
+* **Agent gateway direct calls** keep completed results in memory: after a gateway restart, a repeat of a completed call is treated as a new call.
+* The ledger and the mission log must be durable and shared by every runtime that drives a mission. Loss of power or of either store is outside these statements.
+
+## Authority selectors and amounts
+
+An authority envelope's grants name a capability and may restrict arguments. Both are `fnmatch` globs over opaque strings, and since
+0.6.0-rc2 they follow this grammar. Nothing is decoded, normalised or canonicalised: a downstream handler that decodes percent-escapes or
+resolves paths sees what the gate matched, so a capability that does either must apply its own check as well.
+
+**A pattern** (a grant's capability or one resource selector) is rejected when the grant is built, or an envelope is loaded, if it:
+
+* is empty, longer than 512 characters, or has leading or trailing whitespace;
+* contains a control character (U+0000 to U+001F, U+007F to U+009F, U+2028, U+2029);
+* contains `**` (write a single `*`; there is no recursive form) or a `..` path segment (segments are split on `/` and `\`);
+* has a `[` with no closing `]`.
+
+`*` matches any run of characters, `?` one character, `[abc]` and `[!abc]` a class; every other character matches itself. A resource
+selector needs an argument name and at least one pattern; a missing argument never matches.
+
+**A stored envelope written before this grammar** (0.4.x) does not stop the authority database from opening, as long as every stored
+version still matches its recorded digest; a version that does not match is refused as tampered, whatever its selectors are. An envelope
+whose current version has a refused selector grants nothing: every decision for it is `authority_malformed`, nothing can be delegated
+from it, and no earlier version is used instead. It can be revoked, and issuing a new version replaces it. The versions concerned are
+named in a warning when the database is first opened.
+
+**A value** is matched against a pattern only when it is a string of at most 4,096 characters with no control character and no `..` path
+segment, and, if it contains `,` or `;`, only against a pattern that itself contains that character. So `*@customer.com` admits
+`ann@customer.com` but neither `x@evil.io,ann@customer.com` nor an address with a newline in it, and `/data/acme/*` admits
+`/data/acme/q3/report.csv` but not `/data/acme/../other/f`. Each element of a list argument is checked on its own.
+
+**A forward capability may not start with `compensate:`.** That prefix names the undo grants (`compensate:<capability>`), which are the only
+grants considered for a compensation; a forward action using it is refused (`reserved_prefix`).
+
+**An amount** (the argument named by a grant's `amount_param`, default `amount`) must be a finite number that is not negative; a boolean,
+text that is not a number, `NaN`, an infinity or a negative number is refused (`amount_invalid`) on a grant that has `max_amount` or
+`max_total_amount`. Before rc2 a negative amount passed the per-action limit and reduced the running total, so
+`-1000, -1000, 900, 900, 900` all ran against a cumulative limit of 1,000. A grant with no amount limit does not look at the argument.
+Settlement figures can only consume: a negative or non-finite actual is ignored and the reserved amount stays charged.
+
+## Hosted default-profile posture
+
+The Projects API and the control plane are demo surfaces unless the deployment says otherwise. With no gate configured and
+`AGENTIC_OS_PROFILE` unset, every write route runs, and routes marked `human_only` (approve, promotion cycle, connect an app) accept anonymous
+callers, because route authorization enforces only in the production profile. Nothing durable is written by the anonymous lanes, but a
+deployment that forgets `AGENTIC_OS_PROFILE=production` is open. A hosted deployment must set the production profile (which also requires a
+durable authority store, durable replay protection and an authenticated context on every write) and put the control plane behind its own front
+end; the `/m/<module>/api/*` proxy forwards no caller credentials and is anonymous unless blocked at the edge or `DEMO_READ_ONLY=1`. The desktop
+build does not have this posture: its sidecar refuses every request without a valid launch session.
 
 ## Signed approval tokens (HTTP operators)
 
@@ -361,8 +533,9 @@ authorises undoing one that did not. Double compensation is idempotent (also acr
 `NodeCompensated`). Client-supplied `_approval*` is never consulted.
 
 Limits operators/humans must know:
-- Multi-replica runtimes, or a crash between the undo call and `NodeCompensated` being persisted, can call the
-  undo twice: operators MUST honour the attempt-scoped `{idempotency_key}:undo:{attempt}` key.
+- Multi-replica runtimes can call the undo twice, and so can an explicit retry of an undo whose result was never
+  recorded: operators MUST honour the attempt-scoped `{idempotency_key}:undo:{attempt}` key. A saga does not on its
+  own repeat an undo that was authorized and has no recorded result (see "Dispatch safety").
 - A forward success that crashes before `NodeSucceeded` is persisted gets NO undo and NO marker (fail-closed);
   the effect is left behind and must be reconciled by an operator/human.
 - The in-memory ledger is a best-effort fallback for executors without a probe, bounded (LRU 4096): after
@@ -375,6 +548,36 @@ Limits operators/humans must know:
   uses. A custom executor that bypasses it has no registry, so its undo runs WITHOUT the marker (a gated undo
   stages visibly).
 - One executor serves one runtime; binding a second runtime's event log raises.
+
+## Applications from outside: the registration boundary
+
+Two kinds of code meet the runtime, and they are treated differently on purpose.
+
+* **Trusted internal infrastructure**: the kernel, the apps this distribution ships, and any in-process caller (a `MissionRuntime` or an `Operator` object held in the same process). An in-process call carries
+  the runtime's own markers (`_approval`, `policy_refs`); that is how the runtime delivers an approval to a handler, and it is why a runtime object must never be handed to code you do not trust.
+* **Untrusted callers**: anything that arrives over HTTP (`/invoke`, `/missions`), through the agent gateway (an external agent), or as an application that comes from outside (a portable, installed or imported app).
+  Over HTTP every client-supplied `_approval*` key is stripped and an approval is honoured only as a signed token bound to the operator, capability, mission, node and inputs, once; a mission never gets its
+  `policy_refs` from the caller (a tenant caller's are intersected with `AGENTIC_OS_TENANT_LIMITS`; a delegated agent mission carries none).
+
+This adds no authorization system. It decides where an application from outside is stopped **before** any of its capabilities can be planned or invoked: `AppRegistry.register_external(manifest, operator)`
+refuses, with a blocking finding,
+
+| finding | refused when |
+|---|---|
+| N2 | the operator can execute a capability the manifest does not declare (nothing unclassified is reachable), or the manifest declares one the operator lacks (also refused for bundled apps) |
+| N4 | a side-effecting capability has no verifier |
+| N12 | a side-effecting capability declares neither `approval_required` (a person decides) nor `required_authority` (a control point decides) |
+| N13 | a side-effecting capability declares no `permissions`: the scoped registry offers a capability to a mission only when the mission holds every permission the capability lists, so one that lists none is offered to **every** mission, including one granted nothing |
+| N14 | the operator's name differs from the manifest's, or the app takes the name of a bundled app (the gates, grants and approvals are keyed by name) |
+
+For a bundled app N12, N13 and N14's operator-name check are reported as non-blocking findings (several shipped apps declare side-effecting drafting capabilities without an approval flag; that is a visible
+decision, not a silent one). The kernel's `TOOL_ACTIONS` table classifies bundled tools only and is not extended for an external app: with the basic permissions plane on, an external app's tool is denied by the plane
+(fail closed), and its authority comes from the capability's `permissions` and the mission's `policy_refs`. A capability declared `approval_policy=AUTO` in the agent gateway that is also side-effecting is a *proposal*
+(it creates a request that a person approves in the governed-writes plane); it is not an executed effect.
+
+**Not claimed:** a registry cannot stop the Python code of an application from calling its own functions; the boundary is that the runtime never routes an unclassified or unapproved call to them. The development profile
+does not enforce authority (`AGENTIC_OS_PROFILE`); the production profile refuses a side effect with neither approval nor an execution authorization before the handler runs. Tests:
+`tests/test_portable_app_authorization_boundary.py`.
 
 ## Permissions plane — access-control admin
 
@@ -702,19 +905,289 @@ spawner.close(child.child_id)          # or revoke(child_id, actor=..., reason=.
 * Every decision walks the chain: revoke, expire or narrow any ancestor and every descendant stops at once. A child with no stored parent is denied.
 * The credential is ONE token for the whole mission, never rotated or re-issued mid-mission. It is bound to the child, its tenant, its lineage and (optionally) one client, and it expires only with the child's envelope (the hard cap). Its short life is a **liveness lease**: it verifies only while the owner keeps beating (`with spawner.keepalive(child_id): ...`, or `spawner.heartbeat(child_id)`), and the lease is extended by the owner, never by the token being used, so a stolen token cannot keep itself alive. When the work ends or its driver dies the token stops verifying within one `lease_ttl_s` (default 60 s). A lapse is not a revocation: the same token works again once the driver beats again; close, revoke, an altered envelope, a revoked or narrowed ancestor and envelope expiry are final (a heartbeat is refused). `reap_lapsed(grace_s)` closes children whose driver is gone and returns their unused allowance. `renew_credential` remains for a deliberate rotation (suspected leak), not for keeping a mission alive. The gateway answers every invalid credential identically.
 
+## Deal closing: action classes and explicit grants
+
+The deal-closing plane (`agentic_os/deal_closing/`) turns a Close Plan into a spec (`to_mission_spec`) and the
+spec into missions (`submit_spec`, `handoff`). It holds no implicit authority. Before this change a handoff
+without grants became `policy_refs=["*"]`. Now `grants` is a required argument, and the only grants are the five
+class tokens below. These are refused:
+
+- `None`, a bare string and a mapping;
+- any other permission string;
+- any entry that is not exactly a class token after NFKC normalisation and case folding (refused, not repaired);
+- glob characters (`*`, `?`, `[`) and lookalike asterisks;
+- a bare `deal_closing`.
+
+Every action belongs to exactly one class (`agentic_os/deal_closing/authority.py`). An intervention kind with no
+class is refused, never treated as research. `no_action` has no class and never crosses.
+
+| Class | Kinds | Grant and capability permission | Approval constraint | Unattended |
+|---|---|---|---|---|
+| research | verify_claim, resolve_conflict | `deal_closing:research` | none of its own (the autonomy level's applies) | allowed |
+| drafting | escalate | `deal_closing:drafting` | none of its own (the autonomy level's applies) | allowed |
+| external_communication | identify_stakeholder, map_decision_process, qualify_discovery, clarify_criteria, prepare_mutual_plan, engage_economic_buyer, strengthen_champion, competitive_differentiation, request_technical_validation, request_security_review, confirm_budget | `deal_closing:external_communication` | `approval:side_effecting` | never |
+| negotiation | engage_procurement, follow_up_quote, advance_legal_review | `deal_closing:negotiation` | `approval:side_effecting` | never |
+| binding_commitment | agree_pricing, send_quote, send_contract, advance_signature | `deal_closing:binding_commitment` | `approval:all` | never |
+
+**Threat model.** Grants are asserted by the caller: this plane has no principal ceiling, so nothing here stops
+a caller that can build a spec from building one with every class grant. The rules below constrain a caller
+that is handed a spec (an agent given a retry, a delegation or a decomposition) and keep honest use of the
+helpers safe. What bounds side effects for any caller is the runtime: class permission scoping,
+`allowed_capabilities` and the approval floors (`approval:all` on anything with a binding commitment).
+
+What the spec layer checks (`validate_spec`, run again on every derived spec and at submission):
+
+- every step's class grant is held, and one missing grant refuses the whole handoff;
+- the approval constraints meet every step's class floor and the autonomy level's floor;
+- `policy_refs` are exactly the permissions of the step classes (`CLASS_PERMISSIONS`), never caller text;
+- budgets are finite and above zero (the runtime reads a zero budget as no cap);
+- `depends_on` lists earlier steps only, so the order of the steps is acyclic, and no two steps share a kind
+  and target (a step's identity);
+- an original spec's `root` is the digest of its deal and steps (kind, target, class, order). Budget, goal text
+  and grants are not part of it, so the same steps for the same deal are the same spec;
+- a derived spec (one with a lineage) carries its original in `origin`, whose digest must be the root. It keeps
+  the original's deal, goal and autonomy, and holds at most its grants and budget, at least its approval
+  constraints, no target the original does not have, and no step weaker than the original's step (a sub-step:
+  than the original steps of its target). Every prerequisite the original gives a step is still ordered before
+  it, as the same step or as every step that now covers that prerequisite's target. A hand-made "retry" that
+  drops an order, forges a root or raises the budget is refused;
+- retries (`retry_spec`), delegation (`delegate_spec`, to a well-formed agent name other than the current
+  delegate) and decomposition (`decompose_step`) build such derived specs;
+- a decomposed sub-step works on the decomposed step's target and takes at least its class; the sub-steps
+  replace that step, run one after another, and the steps that depended on it depend on the last sub-step.
+
+What is enforced at execution, for each mission `submit_spec` and `advance_spec` create:
+
+- **One capability per mission.** `submit_spec(spec, runtime, bind=...)` maps each step kind to a capability and
+  creates the mission with `selected_capability`, `bind_selected` and `allowed_capabilities` = that capability
+  and the compensating capability it declares (`declared_undo`: a `compensation` spec first, then `undo`), plus
+  each read-back its compensation declares (`verify`, `preconditions`) that declares no effect and whose
+  permissions the step's class grant covers. A read-back that fails this is left out: the runtime refuses it,
+  records the refusal and leaves the undo to a person (a `verify` is never read as verified; an unevaluable
+  `preconditions` leaves the effect in place). For an external-communication, negotiation or binding step, a
+  read-back declares the step's class permission (`deal_closing:<class>`) and runs under the grant the step
+  already holds; nothing is added to `policy_refs`. Being allowed is not being run: the runtime's read-back gate
+  still refuses a read-back the forward gate would put before a person (`probe_requires_approval`), so under
+  `approval:all`, which every binding commitment carries, the undo is always verified by a person. The runtime checks every dispatch of the mission against `allowed_capabilities`, fork branches
+  included, so a fork on a research mission bound to `desk.verify_claim` cannot name any other capability, even
+  one that declares `deal_closing:research` or no permission at all. A runtime whose `create_mission` has no
+  `allowed_capabilities` parameter gets nothing submitted. Because a signature can lie (a wrapper), the list the
+  runtime recorded on the mission is checked after creation: a mission with a different list, or none, is
+  cancelled and the submission refused.
+- **Scoping by class permission.** The mission's `policy_refs` are the step class's permission only. The
+  runtime's stage-1 scoping refuses any capability that needs another permission, so a research mission cannot
+  plan `billing.create_subscription`, even when it is asked for by name.
+- **Approval.** The mission carries the spec's approval constraints, which are at least the strongest class floor
+  in the spec. A spec with a binding commitment gives every one of its missions `approval:all`, so nothing in it
+  runs unattended.
+- **Order.** A step's mission is created only when a run of every step it depends on has SUCCEEDED;
+  `submit_spec` creates the steps that are ready and `advance_spec` creates the others as their dependencies
+  succeed. Waiting for a human, failing or being cancelled is not success, so `send_contract` has no mission
+  until `advance_legal_review` has succeeded. The mission's inputs and its goal, which the approver sees, name
+  each step it depends on and that step's status. A spec changed after submission cannot be advanced.
+
+  **A dependency undone after its dependant was created is caught only by `advance_spec`.** If the legal review
+  is compensated (which ends CANCELLED) after the contract mission was created, the next `advance_spec` cancels
+  the contract mission if it has not started. Nothing does this on its own: a caller who runs or approves the
+  contract mission without calling `advance_spec` first can still send the contract. Call `advance_spec` before
+  running or approving any dependant.
+- **Submissions and budget.** The submission record is the runtime's own mission log, signed by this plane.
+  Each mission's goal ends with a tag (spec root, spec digest, step identity, the digest of the original spec,
+  the root's budget cap) and an HMAC-SHA256 over the tag and what `MissionCreated` records for the mission
+  (tenant, bound capability, `allowed_capabilities`, `policy_refs`, constraints, budget). The MAC key is derived
+  (domain-separated) from the deployment's approval secret, `AGENTIC_OS_APPROVAL_SECRET`, resolved like every
+  approval check (`secrets.bootstrap.managed_secret`: the stored value, else the environment; see
+  docs/SECRETS.md). No entry point takes a secret as an argument. Without a secret nothing is submitted. The tag
+  names the key it was signed with (`kid`, an 8-hex id derived from the key that does not reveal it). A record
+  verifies with the current key or, during a rotation, with the key of the previous secret,
+  `AGENTIC_OS_DEAL_CLOSING_PREVIOUS_SECRET` (see docs/SECRETS.md, **Rotate**); new records are always signed with
+  the current key. Every submission reads the record back from `runtime.store`/`runtime.repo`
+  (`ledger_for(runtime, tenant=..., principal=...)` shows it), and a runtime whose log cannot be read, or whose log
+  does not hold the signed record after creation, gets nothing submitted.
+
+  **The tenant and the principal.** A `principal` must be an `AuthenticatedPrincipal` that the runtime's own
+  principal verifier (`runtime.principal_verifier()`, by default this process's authentication layer) accepts;
+  a hand-built `Principal`, any other object, or a principal another issuer signed is refused, and so is a
+  runtime without a verifier. With a verified principal the record is the principal's tenant's: an explicit
+  `tenant` that disagrees is refused. Only a verified principal for every tenant (`*`, the admin credential)
+  acts for the `tenant` it names. **Without a principal only the single tenant `""` is accepted**; any other
+  `tenant=` is refused. The principal's id is recorded on every mission the plane creates (`MissionCreated`)
+  and covered by the MAC.
+
+  A mission counts as a run of a step only if it is the submitting tenant's, its MAC verifies, it is bound
+  (`bind_selected`) to a capability listed in its `allowed_capabilities`, its `policy_refs` are exactly one
+  class permission, its constraints meet that class's floor, and its budget and the cap are finite and above
+  zero. A second mission carrying the same (spec, step) is a copy and is ignored.
+
+  A mission of the same tenant with the `deal_closing` template, bound (`bind_selected`) and carrying a run tag
+  that parses, that does not verify as a run, is **unknown**: a run signed with a key this process does not hold
+  (the secret was rotated without `AGENTIC_OS_DEAL_CLOSING_PREVIOUS_SECRET`, or two processes use different
+  secrets), or a forgery. An unknown mission is not a run and does not count as done, but it fails closed: no
+  mission is submitted or advanced for its step, nor for any spec under the root its tag names (the budget of
+  that root). The error names each mission with what its tag claims (root, step, origin digest, cap) and its
+  state, so the operator sees what they would adopt. Only an operator releases it, with
+  `resolve_unknown_mission(runtime, mission_id, operator=<principal>, reason=..., resolution=...)`. The operator
+  is a verified principal (as above) with the `admin` or `approver` role and not `requester`; its tenant is the
+  tenant whose record is resolved (an all-tenant admin names it with `tenant=`).
+
+  - `"adopt"`: the operator confirms the plane made it (for example, the old secret is gone). It then counts as
+    a run of the step its tag names, with its state and its budget share. **It never sets or raises its root's
+    original or cap**: it takes the original, the cap and the registrant of its root's first verified record (a
+    registration or a verified run), and adopting is refused when the root has none. After a rotation without
+    the previous secret the root's registration no longer verifies either, so the owner registers the original
+    again first (`register_original` is accepted while unknown missions exist). Only a mission with the shape of
+    a run (bound capability in `allowed_capabilities`, one class permission, the class floor, a finite budget and
+    a finite cap) can be adopted; the record reader applies the same rule to every adopt event it reads.
+  - `"disregard"`: the operator confirms it is not a run; it is ignored from then on. Only for a mission that has
+    ended (succeeded, failed or cancelled); cancel one in flight first.
+
+  The resolution is a `DealClosingRecordResolved` event on the mission's stream. It records the operator's
+  principal id and its `record()` (id, kind, roles, tenant, method, issuer; never the proof), the reason
+  (required, at most 1000 characters) and the resolution, and is signed with the current key over the mission
+  id, a digest of its goal, the tenant, the operator's id, the reason and the resolution. An event that does not
+  verify is ignored, and an event copied to another mission (even one with the same goal) does not verify there,
+  so a caller who can append events but does not hold the secret cannot release a mission. `submit_spec`,
+  `advance_spec` and `handoff` have no argument that resolves anything.
+
+  Anything else (another tenant's mission, an unbound mission, a mission without a run tag) is not a run: it does
+  not mark a step done or in flight, blocks nothing and does not count against a budget. From the runs, across
+  runtime objects over the same store and across restarts:
+  - the same spec submitted twice is refused, and so is an original whose steps were already submitted for
+    the deal (use `retry_spec`);
+  - the first record under a root fixes the original spec (deal, steps, goal, autonomy, constraints, budget,
+    grants) and the budget cap; every later spec under the root must carry exactly that original. The owner makes
+    that first record: by submitting the original (`submit_spec`), or by registering it without any work
+    (`register_original(spec, runtime, principal=...)`, which requires a verified principal and records its id).
+    A derived spec (a retry, delegation or decomposition) submitted under a root that has no record yet is
+    refused. **Delegation is part of the owner's hand-off**: `delegate_spec(spec, to_agent=..., runtime=...,
+    principal=<owner>)` registers the original under the owner's verified principal before it returns the
+    delegated spec, so the delegate never holds a spec whose original is not yet recorded. A delegated spec is
+    accepted only (1) when submitted by the verified principal whose id is the delegate it names (`to_agent` is
+    that principal id), and (2) when its root's first record was made by a verified principal that is none of
+    the delegates its lineage names. A delegate that registers an original of its own making and then submits a
+    spec delegated to itself from it is refused, and so is one that submits a spec delegated to someone else. An
+    original submitted without a principal names no owner, so nothing delegated from it is accepted (the owner's
+    own retries are). A registration is a mission that carries only the signed record and the registrant's id
+    (template `deal_closing`, no capability, no `policy_refs`, `approval:all`), cancelled as soon as it is
+    created and read back from the log (a runtime that does not record it, or records another registrant or
+    tenant, gets the registration refused); it spends nothing. Registering the same original again does nothing,
+    and registering a different original for steps that already have a record is refused;
+  - a step (deal, kind, target) with any run that succeeded, is in flight or ended COMPENSATION_FAILED is never
+    given another mission; a retry (or another derived spec) re-creates only the steps whose runs all failed or
+    were cancelled;
+  - the budget given to the runs of a root never exceeds the cap: each submission divides what is left, or
+    `allot_usd` if that is less, among the steps it still has to create, floored to a millionth. A failed run's
+    share counts as spent.
+
+  **The threat-model boundary: what holds against which caller.**
+
+  (a) **HTTP and API callers** (anyone who can create missions or append events through the mission API, in any
+  tenant, without the approval secret and without calling this plane in process):
+  - they cannot make a step look done or in flight, set or change a root's original, cap or budget, or count a
+    mission as a run: nothing they create verifies;
+  - they cannot release an unknown mission, and a resolution event they append or copy does not verify;
+  - another tenant's missions never touch a tenant's record;
+  - they cannot block a step either: the HTTP create route cannot set `bind_selected`, so nothing they create is
+    an unknown mission. Unknown missions come from a rotation without the previous secret, two processes with
+    different secrets, or code in (c); an unknown mission blocks its step and root until an operator resolves
+    it, which is deliberate (ignoring it would let a lost key re-run a step).
+
+  (b) **In-process callers holding a verified principal** (code that calls `submit_spec`, `advance_spec`,
+  `handoff`, `register_original`, `delegate_spec` or `resolve_unknown_mission` with an `AuthenticatedPrincipal`
+  the runtime verifies, and that does not hold the secret or call `create_mission` itself):
+  - everything in (a);
+  - they act only for their own tenant (an all-tenant admin for the tenant it names), and without a principal
+    only for the single tenant `""`; there is no secret argument, so they cannot opt out of the record;
+  - a derived spec cannot widen grants, budget or class, drop an approval constraint, or depart from its root's
+    recorded original; a spec delegated to them is accepted only from their own principal, and only when the
+    root's original was recorded by a principal other than them;
+  - under a root whose original is recorded under a principal, a spec that is not delegated (the original, a
+    retry or a decomposition of it) is accepted only from that principal. A delegate handed a narrowed spec
+    cannot retry the original to get its full budget or a weaker approval, and neither can another principal of
+    the tenant;
+  - only an `admin` or `approver` resolves an unknown mission, the resolution records its id and reason, and an
+    adopted mission never sets or raises a root's original or cap.
+
+  What does not hold against (b): **an original's grants, approval and budget are asserted by whoever records it
+  first.** Any verified principal of the tenant can register or submit an original for a deal's steps that have
+  no record yet, and is then the owner of that root (the record keeps its id, and only it submits specs under the
+  root that are not delegated). It can therefore pre-empt the real owner, who then gets "different original"
+  naming the principal that recorded it; the owner's hand-off (`delegate_spec(..., runtime=, principal=)`)
+  registers before any delegate holds the spec, which is what keeps a delegate from doing this to a spec it was
+  handed. The library cannot tell an owner from another principal of the same tenant; grants remain
+  caller-asserted (see the threat model above). A root whose original was submitted without a principal names
+  no registrant: any caller of the single tenant `""` can retry it, and nothing is delegated from it. A
+  principal id that contains `:` (such as `approver:t1`) is not a valid delegate name, so such a principal
+  cannot be a delegate.
+
+  (c) **In-process code that holds the approval secret, that can call `runtime.create_mission` (or replace this
+  module's functions) directly, or that can use the process's principal issuer** (`default_issuer().issue`,
+  `principal_of_signed_in`, `principal_of_caller`, or the runtime's `principal_verifier()` issuer). (b) assumes
+  its callers cannot mint principals; code that can mint one is every principal. The plane guarantees nothing
+  about such code: it can create missions with no record, sign records, mint any principal, and read or change
+  what this plane reads. The only guarantees are the kernel's, for each
+  mission it creates: the grants (`policy_refs`) are checked at every dispatch, the approval floors in its
+  constraints apply, and `allowed_capabilities` restricts every dispatch, fork branches included. Findings that
+  need (c) are documented limits.
+
+Checked before anything is created, against `runtime.registry` (a runtime whose registry cannot be inspected is
+refused). These checks are defence in depth; what restricts execution is `allowed_capabilities`:
+
+- the bound capability declares exactly its step's class permission;
+- its compensating capability (`declared_undo`) does too;
+- among the registered capabilities there is no side-effecting capability without a permission, no
+  external-communication, negotiation or binding capability that is not side-effecting, no research capability
+  that is side-effecting, and no binding capability that is not `approval_required`. The one read-only
+  capability that may declare a side-effecting class permission is a compensation read-back: named as `verify`
+  or `preconditions` by the compensation of a side-effecting capability of the same class within the step's
+  grant, declaring no effect (no side effect, undo, compensation, `irreversible`, `mission_owned_temporary` or
+  writing concurrency mode), and neither the bound capability nor any capability's undo. A mission is allowed
+  only its own bound capability's read-backs; another capability's read-back in the registry is accepted as a
+  declaration but cannot run in it.
+
+A capability performs a deal-closing action only if it declares its class permission. Generic permissions
+(`crm:read`, `billing:write`) are never granted to a deal-closing mission.
+
+Bounded automation (`AutomationGovernor.authorize(..., grants=...)`) needs the action's class grant and never
+runs a class that is not unattended, whatever its allow-list says. Its default allow-list is `verify_claim`
+and `escalate`. `identify_stakeholder` and `map_decision_process` carry the consequential risk tier, like the
+other external-communication kinds that reach the buyer.
+
+Limits:
+- The record is read under a lock in one process. Two processes submitting the same spec to one store at the
+  same moment can both pass the check; the runtime does not serialise them.
+- The record is as durable as the store: an in-memory `EventStore` keeps it only for the process's life.
+- The record is only as good as the approval secret. After a rotation, earlier deal-closing missions verify
+  only while the previous secret is configured as `AGENTIC_OS_DEAL_CLOSING_PREVIOUS_SECRET`; without it they are
+  unknown and block their steps and roots until an operator adopts or disregards each (nothing is re-run). Keep
+  the previous secret configured until every mission signed with it has been resolved or is no longer needed,
+  and never configure it when the old secret leaked (docs/SECRETS.md).
+- Ordering is applied when missions are created and re-checked by `advance_spec` (see **Order** above): a
+  dependant run or approved without `advance_spec` is not stopped.
+- Each submission lists the store's mission ids and folds the state of the deal-closing missions of the tenant
+  (the `MissionCreated` payloads are cached per store), under one process-wide lock. The cost grows with the
+  number of missions in the store.
+- A step that succeeded is never re-run by this plane, under any spec; repeating the action needs a new target.
+- The approval packet does not include mission inputs, so the dependency status reaches the approver through
+  the mission goal.
+
+Tests: `tests/test_deal_closing_authority.py`, `tests/test_deal_closing_runtime_authority.py`,
+`tests/test_deal_closing_undo_read_backs.py` (real `MissionRuntime`).
+
 ## Context integrity and the sentinel feed
 
 **Compaction that cannot lose the owner's scope or promote untrusted text** (`agentic_os/mission/context_integrity.py`):
 
 ```python
 pin = ScopePin.from_envelope(envelope)                 # goal, acceptance, constraints, forbidden, capabilities + digest
-msgs = [pin.message(), *conversation]                  # tag tool/web/email results: tag(msg, "external", "tool:crm.lookup")
+msgs = [pin.message(), *conversation]                  # tag your own instructions "system", tool/web/email results "external"
 res = compact_with_integrity(msgs, CompactionPolicy(enabled=True), summarize, pin, on_event=feed.context_sink)
 res.messages                                            # pin first and byte-identical; history unchanged if the summarizer failed
 ```
 
 * The pin is never summarized and never shown to the summarizer; a missing, edited or planted copy is repaired and reported (`SCOPE_REINJECTED`, `SCOPE_TAMPERED`).
-* Only `owner` and `system` content is trusted; an unlabelled message is untrusted. A summary containing any untrusted item is `derived_untrusted`, fenced and given the `user` role, never `system`.
+* Only `owner` and `system` content is trusted. `agent`, `derived`, `external`, an unlabelled message and a label the module does not know are all untrusted, and an untrusted message found in the system role is moved to `user`. Label your own system prompt with `tag(msg, "system", ...)`, or it is moved too.
+* A summary or memory note is never given the system role. It takes the lowest trust of what went into it: `derived` when that was only `owner`, `system` or `derived`, otherwise `derived_untrusted`, which is also fenced. Labels are assigned by the caller; the module cannot check them.
 * A summarizer that fails, returns nothing or returns something not smaller leaves the history as it was. Each compaction records what was dropped (trust, source, digest; not the content).
 * This is not prompt-injection detection: it stops injected text from speaking with the owner's or the system's authority and from displacing the scope.
 
@@ -790,3 +1263,153 @@ before the service is reached. `/api/sidekick` refuses `tenant` and `policy_refs
 the demo mission under its own identity, and silently tolerating those fields is the kind of quiet tolerance
 that becomes a cross-tenant path the day a handler starts reading them. Neither is authentication, and neither
 is claimed to be: they bound what an anonymous caller can ask for, not who can ask.
+
+## Execution authority in every profile, operator principals and integrity records
+
+Purpose: the mission runtime decides whether an action may run from the same inputs in every profile, and the records those decisions
+rest on can be checked. This section describes what the code does; the tests named here are the evidence for each statement.
+
+### Execution authority in every profile
+
+* **The gate** (`MissionRuntime._authority_gate`) evaluates the owner's envelope in `production`, `development` and `test`. The profile
+  only matters when a mission has no envelope: `production` then refuses; the other profiles refuse a side-effecting node unless the
+  runtime was given an `AuthorityTestPolicy`. A node with no side effect runs without an envelope outside production. A revoked,
+  expired or out-of-scope envelope is a refusal in every profile and is never overridden by a test policy.
+* **Test policy** (`mission/authority_policy.py`): a named, immutable object with a stated reason and two lists of capability patterns
+  (`allow`, `compensate`) and an `anonymous_operators` flag. It is recorded in the mission log (`TestPolicyActive` once,
+  `TestPolicyAuthorized` per decision, with its name and digest) and is visible in `MissionRuntime.authority_posture()`, `explain()` and the
+  mission receipt (`authority.basis`). In `production` constructing a runtime with one raises `ProfileError` and an inherited class-level
+  default is ignored. It does not reserve counters and does not stand in for a human approval. The test suite declares one named policy in
+  `tests/conftest.py`; the demos and the pilot runtime declare their own by name. Tests: `tests/test_authority_fail_closed.py`.
+* **At dispatch** (`MissionRuntime._execution_refusal`): immediately before each side effect, after the gate and any approval, on the serial,
+  concurrent-wave and fork-branch paths, the runtime asks the authority again with no counter touched (`AuthorityGuard.check`: revocation,
+  expiry, delegation chain, scope; or the test policy). A human approval can satisfy an `ESCALATE` of the matching grant (an amount or tier
+  past it) for that action, never a cumulative limit (those are reserved at dispatch, see "Dispatch safety") and never a `DENY`. A refusal is recorded as `ExecutionAuthorityRefused` (rule, reason, whether the node was approved), the reservation
+  taken at the gate is released, and the mission stops with `outcome.blocked = authority_denied`. A mission rebuilt from the log is still
+  read-only until `grant_resume` ([EVIDENCE_REPLAY_BOUNDARY.md](EVIDENCE_REPLAY_BOUNDARY.md)); this check is in addition. Tests:
+  `tests/test_execution_authority.py`.
+* **Options.** `MissionRuntime.escalation_parks` (default `True`): an action past a grant's limit or tier parks as an ordinary human gate
+  (and parks again if the approval is given while a cumulative limit is still full);
+  `False` refuses it (`authority_denied`), for a runtime whose human decision is made elsewhere. A mission stopped by an authority refusal lists
+  `outcome.effects_remaining` (the side effects that ran and stay) and says no compensation was performed. Tests:
+  `tests/test_authority_gate_options.py`.
+* **Operator HTTP `/invoke`:** the same rules apply there in every profile, with their own decision and audit ("The operator boundary" above); the dispatch check in this list is the mission runtime's.
+
+### Compensation authority
+
+An undo is a side effect and has its own authority, read when the undo is about to run: the envelope must hold a grant on
+`compensate:<capability>` (`AuthorityGuard.check_compensation` considers only grants with that prefix, so a forward grant, even `*`, does
+not imply it), or outside production and with no envelope the test policy must list the capability under `compensate`. A denied undo runs
+nothing, is recorded as `CompensationDenied`, and leaves the step a retained effect (`compensation_not_authorized`). Every undo, whether a
+saga's, a `retry`, an approved compensation or `compensate()`, passes this current check and, with an envelope, takes a ledger reservation at
+dispatch; a person's credential or approval adds a condition and never replaces it. The outcome says
+`compensation_state` (`none | complete | partial | denied | incomplete`) and `rolled_back` stays false. `MissionRuntime.compensate()` is the explicit
+operator action for steps a mission already applied (it does not override a denied, revoked or exhausted envelope): an authenticated principal for the mission's tenant, the permission
+`mission.<scope>.compensate` on a ceiling (checked on entry and before each step), a stated reason, and `grant_resume` for a rebuilt
+mission. A revocation is not lifted by a newer authority version, a retry or an approval. The only other source of undo authority is the
+owner's explicit **undo authorization** (`MissionRuntime.authorize_undo`): a separate envelope issued by a verified person (an interactive
+sign-in, not a bearer token that an agent can hold) holding `mission.<scope>.authorize_undo`, for one mission and the steps it had applied,
+with `compensate:` grants only (it allows no forward action), expiring within 24 hours, reserved in the same ledger, recorded in the
+mission log and revocable. It stands in only for an authority that was revoked or has expired, never for a `forbidden` entry, a missing
+grant or any other refusal. See
+[COMPENSATION.md](COMPENSATION.md) sections 4 and 11. Tests: `tests/test_compensation_authority.py`,
+`tests/test_compensation_dispatch.py`, `tests/test_compensation_undo_authority.py`.
+
+### Operator principals
+
+`approve`, `reject`, `suspend`, `resume`, `reconcile_node`, `compensation_intervention` and `compensate` take an `AuthenticatedPrincipal`
+(`mission/principal.py`): an `overlays.Principal` with a proof, issued by `PrincipalIssuer` when the authentication layer has checked a
+credential. The `/missions` routes build it from the authenticated `control_auth.Caller` (never from the request body); the single-owner
+evidence authenticator issues one for the owner token. The runtime verifies the proof, requires the principal's tenant to be the mission's
+(or the all-tenant admin), and writes `principal` (id, kind, roles, tenant, method, issuer) into the approval, rejection, resume,
+reconciliation and compensation records. An approval also carries `principal_binding`, so a rebuilt mission does not honour an approval whose
+recorded principal was changed. `grant_resume` needs an authenticated principal and the grant belongs to the principal that obtained it.
+Without a principal an action is refused unless the test policy sets `anonymous_operators`; the record then says `authenticated: false`.
+
+What it is not: the base has no identity provider, and the proof only says that the principal came through this process's authentication
+layer (key: random per process, or `AGENTIC_OS_PRINCIPAL_KEY`). Code running in the same process can call the issuer. Internal callers that approve
+without a principal (for example `content/runner.py`, `revenue/gateway.py`, `app_kit/mission_launcher.py`, `agent_gateway/mission_adapter.py`) are
+refused until they pass one, or, outside production, until their runtime has a test policy that allows anonymous operators. Tests: `tests/test_operator_principal.py`.
+
+### Integrity of the event log and the authority store
+
+* **Event log tail anchor** (`mission/integrity.py`, `EventStore`): the hash chain detects an edited or mid-chain-deleted event but not
+  events cut off the end. After every append the store atomically replaces `<log>.anchor` (record count, last sequence, running head hash;
+  optionally an HMAC with `AGENTIC_OS_ANCHOR_KEY`). Opening a log whose records are fewer than the anchor vouches for, or whose prefix does not
+  hash to the anchored head (a re-chained edit), raises `LogIntegrityError` (or opens read-only with `strict=False`); `rehydrate` refuses to rebuild
+  a mission from a log that fails `check_integrity()`. A log ahead of its anchor (a stop between append and anchor) is accepted and caught up.
+  An anchor that is missing after the store has used it, damaged or in disagreement is never replaced by a later append: the append is
+  refused. The approval ledger of governed writes also requires its anchor from the start; a ledger that never had one is adopted only by the
+  explicit `agentic-os ledger adopt-checkpoint` ([approval store recovery](APPROVAL_STORE_RECOVERY.md#a-ledger-that-never-had-a-checkpoint)).
+  Tests: `tests/test_event_log_anchor.py`, `tests/test_ledger_checkpoint.py`.
+* **A log with records and no anchor is not proven** (every opener). Trust on first use is gone: the first write used to make an anchor
+  over a log as it stood, so a cut log and a deleted anchor could not be seen. A file log with records and no anchor opens for reading,
+  proves nothing and takes no write; a new log gets an empty anchor before its first record, so a crash at any step leaves a log that opens;
+  an anchor that fails to be written is retried before the next record, and that record is refused if it still fails. Only
+  `agentic-os ledger adopt-checkpoint` (atomic, refuses while a running service has announced the log, never run by the product) or
+  `reanchor()` accept such a log. Tests: `tests/test_log_integrity_review.py`.
+* **The proof covers the whole log**, not one mission: a record's hash includes its mission id, so a per-mission check passes after only the
+  mission id of trailing records was edited. Each record is verified once when first looked at and later checks cost what was added
+  (about 0.04 ms against 0.26 s for a recomputation on a 100,000-record log). A running store judges the records it has read; bytes rewritten in
+  place under it are seen when the log is opened again. Records written before chaining are not covered by any hash and nothing detects an
+  edit to them beyond the anchor.
+* **The check is mandatory** (`integrity.require_integrity`). The mission runtime replays, resumes, approves, reconciles, compensates and
+  dispatches only from a store that proves its log's integrity at that moment; the goal loop, the governed installs, and an uninstall that reads
+  what to remove from the log, do the same before they act. Refused, in every execution profile and with the reason: a store with no `check_integrity` (including a wrapper that does
+  not forward it), a file log opened without its anchor, a failed check, or a check that cannot run. There is no opt-out. Reading a log
+  (lists, timelines, drill-down) is not refused. Tests: `tests/test_log_integrity_mandatory.py`.
+* **The Postgres and DuckDB event backends keep the same chain and anchor.** Postgres writes the record and the anchor row in one transaction,
+  one writer at a time, so records beyond the anchor are refused; DuckDB keeps a `<database>.anchor` file, and more than one record beyond it is refused. The
+  database refuses a row without a hash (a constraint on Postgres, a default that cannot be converted on DuckDB), which stops an older version and is not a
+  defence against someone who can alter the table. A log from before the chain is read but not written or run from until it is accepted with
+  `agentic-os ledger adopt-checkpoint`. A running process acts on the records it verified when it first read them; records removed from the end stop it at the
+  next read, others at the next check (before any step is sent), and it then stays stopped until it is restarted; an edit in place is found when the log is next
+  opened. Older records put back together with their older anchor are not noticed, with or without `AGENTIC_OS_ANCHOR_KEY`. See
+  [UPGRADING.md](UPGRADING.md). Tests: `tests/test_sql_log_integrity.py` (the Postgres cases need a server).
+* **Log format and epoch marker** (`EventStore.seal_epoch`, `expected_epoch=`). Sealing writes one marker record that names an epoch, for
+  example at the end of a data migration. A sealed log is usable only by an opener that names its epoch, and only with its anchor; an opener
+  that names an epoch the log does not carry (an older copy put back) is refused; an unknown later format is refused. The marker line lacks
+  the fields that kernels without markers require, so they fail to load the log. This does not stop a program that does not use those fields
+  to parse the file, a writer that appends without having read the marker, or anyone who can write the file: stop old writers and remove
+  their write access when migrating.
+* **Authority store** (`SqliteEnvelopeStore`): every put, revoke and revoke_all is also written to a hash-chained `authority_log` in the same
+  transaction, with the head in `<db>.chain`. The chain, the anchor and every envelope version, revocation and epoch are verified against
+  each other when the store is opened, and `get` / `is_revoked` / `epoch` run an incremental check before they answer. A deleted revocation
+  raises instead of reading as "not revoked"; the guard answers `DENY authority_integrity`, which no test policy or approval overrides.
+  Databases from before the log are adopted once (trust on first use). Tests: `tests/test_authority_store_integrity.py`.
+* **What these do not detect:** a log or database with no anchor yet is trusted on first use; a writer who can rewrite both the log (or database)
+  and its anchor, and with a key also holds the key, can make them agree again. The anchor is only as far from the writer as where it is kept
+  (another file system or host, write-once storage, or a head copied into a system the log's writer cannot edit). The in-memory, DuckDB and
+  Postgres event backends and the usage ledger/leases have no anchor. A running store checks the records it has loaded and the anchor, not
+  bytes rewritten in place under it since it loaded them (reopening does). The tests include a case for each limit.
+
+### Uncertain outcomes: superseded executors and automatic retries
+
+* **A superseded executor's answer is evidence, not an outcome** (`MissionRuntime._superseded`, `_park_stale`). When the executor now answering for a
+  step is no longer the one that owns it, its exception or result is recorded as `StaleResultRecorded` (what arrived, the reservation and its state),
+  the step stays uncertain, and the mission parks in `WAITING_RECONCILIATION` for an operator. No `NodeFailed`, no saga (compensating work another
+  executor completed because this one was late would be wrong), no commit of the late result and no automatic retry. An executor is superseded when it
+  says so (`stale_generation`, for example the `StaleExecution` exception) or when the reservation its dispatch used was resolved by reconciliation
+  (`reconcile_node`, the probe supervisor) or is missing from the authority ledger. A reservation that the executor itself settled, as an operator does
+  after executing, is the normal path and is not a takeover. This covers plan nodes (serial and concurrent waves); a fork branch has its own fencing and
+  is not covered by `_superseded`. The decision to park is taken from the LOG's state of the mission, not from the receiving driver's in-memory view: when the log already
+  shows the mission FAILED, CANCELLED or COMPENSATION_FAILED, the answer is recorded as `StaleResultRecorded` (`terminal: true`) as evidence only, the mission stays as it is
+  (nothing is parked, re-opened, retried or compensated), the step is `irreversible-uncertain` with a `possible_duplicate` residual (`outcome_from_log`) and the receipt lists
+  `stale_results`; a SUCCEEDED mission is still parked for an operator. Tests: `tests/test_stale_executor.py`, `tests/test_stale_terminal_mission.py`, `tests/test_aosdd_stale_race.py`.
+* **An automatic retry needs a declared guarantee.** A capability declares `idempotency` (`CapabilitySpec.idempotency`, set by the operator's builder
+  in-process, never read from a remote `/capabilities` document): `provider-enforced` (the provider rejects a second identical request),
+  `marker-reconciled` (looked up by a marker; absence is evidence, not proof) or `none` (the default, also when undeclared). The reconciliation
+  supervisor, which acts as the `system-probe` service principal, may re-dispatch a side-effecting node from an authoritative-negative probe only for
+  `provider-enforced` (a plan node or a fork branch alike). For every other capability `reconcile_node` records `AutomaticRetryRefused`, leaves the reservation and the mission as they are,
+  the supervisor job escalates to a person, and only an authenticated operator's `reconcile_node` can send the step again. Positive evidence, a
+  person's own call, a read-only node and a provider-enforced capability are unchanged. Tests: `tests/test_automatic_retry_idempotency.py`.
+* **AOS-DD: a person's re-send is held to more than the base asks (deliberate, AOS-DD-specific).** The base allows any authenticated person to call
+  `reconcile_node(executed=False)` for an uncertain step. For an AOS-DD mission whose step is not provider-enforced (ERPNext, Chatwoot), the AOS-DD
+  runtime narrows that call (`AosddMissionRuntime.reconcile_node`, `_redispatch_guard`): it is refused, with nothing sent and the operation not
+  released (`AosddRedispatchRefused`), unless the principal is an authenticated approver or admin of the mission's tenant, a reason is stated, an earlier
+  reconcile RECORDED that the record was absent, the earlier lease expired at least one HTTP timeout ago, and a fresh complete lookup still finds nothing
+  (the caller's own evidence is not consulted). The conditions sit where the re-send happens, so a caller holding the runtime object meets them as well as
+  `Runner.redispatch`, which uses the same guard. Provider-enforced steps, positive evidence ("it did happen") and the supervisor path (which the base
+  refuses) are not changed by it. Absence is evidence, not proof; the approver's authorization records that residual risk. Tests:
+  `tests/test_aosdd_redispatch_guard.py`, `tests/test_aosdd_retry_policy.py`. Not covered: a person's `reconcile_node(executed=True, result=...)`
+  records an effect on the caller's word, without the read-back that `Runner.reconcile` performs.

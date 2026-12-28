@@ -17,6 +17,7 @@ from agentic_os.mission.types import (
     CapabilityManifest, CapabilitySpec, NodeCost, Node, ExecutionGraph, ExecutionIntent,
     IntentStep, Mission, MissionState, Budget,
 )
+from tests._grants import registry_grants
 
 GRANTS = ["billing:write", "support:write", "books:write", "compliance:write"]
 
@@ -149,6 +150,11 @@ def test_restart_resume_from_event_log(tmp_path):
     rt2 = MissionRuntime(reg, Executor(client), store=store2)
     m2 = rt2.rehydrate(m.id)
     assert m2.state == MissionState.WAITING_HUMAN and m.id not in rt2._plans or True
+    # a reconstructed mission is read-only until a resume authorization is granted (replay boundary, D-1)
+    from agentic_os.evidence_query.authz import StaticCeiling
+    from agentic_os.overlays import Principal
+    from tests._principals import authn
+    rt2.grant_resume(m.id, principal=authn("owner"), ceiling=StaticCeiling({"evidence.local"}), scope="local")
     rt2.approve(m.id, node_id, "approve")
     assert rt2._missions[m.id].state == MissionState.SUCCEEDED
 
@@ -177,15 +183,14 @@ def _saga_fleet():
     reg = CapabilityRegistry()
     reg.register(CapabilityManifest("billing", [
         CapabilitySpec("charge", "billing", provides=["charged"], side_effecting=True,
-                       undo="refund", permissions=["*"]),
-        CapabilitySpec("refund", "billing", side_effecting=True, irreversible=True, irreversible_note="test fixture", permissions=["*"])]))
+                       undo="refund"),
+        CapabilitySpec("refund", "billing", side_effecting=True, irreversible=True, irreversible_note="test fixture")]))
     reg.register(CapabilityManifest("books", [
         CapabilitySpec("book", "books", provides=["booked"], side_effecting=True,
-                       undo="reverse", permissions=["*"]),
-        CapabilitySpec("reverse", "books", side_effecting=True, irreversible=True, irreversible_note="test fixture", permissions=["*"])])) 
+                       undo="reverse"),
+        CapabilitySpec("reverse", "books", side_effecting=True, irreversible=True, irreversible_note="test fixture")])) 
     reg.register(CapabilityManifest("email", [
-        CapabilitySpec("notify", "email", provides=["notified"], side_effecting=True,
-                       permissions=["*"])]))
+        CapabilitySpec("notify", "email", provides=["notified"], side_effecting=True)]))
     undone = []
     handlers = {
         "charge": lambda i: {"charge_id": "ch_1"},
@@ -200,7 +205,7 @@ def _saga_fleet():
 def test_saga_compensation_on_failure():
     reg, client, undone = _saga_fleet()
     rt = MissionRuntime(reg, Executor(client), planner=_FailPlanner())
-    m = rt.create_mission("charge and notify", policy_refs=["*"], failure_policy="COMPENSATE_DECLARED")
+    m = rt.create_mission("charge and notify", policy_refs=registry_grants(rt), failure_policy="COMPENSATE_DECLARED")
     rt.run(m.id)
     assert m.state == MissionState.FAILED
     # both completed side-effecting nodes were compensated (reverse-order)
@@ -212,8 +217,19 @@ def test_saga_compensation_on_failure():
 
 
 # ─── learning ─────────────────────────────────────────────────────────────────
-def test_capability_learning_updates_confidence():
+def test_capability_learning_records_without_rewriting_confidence_by_default():
     rt, reg, _ = _runtime()
+    before = reg.get("billing.create_subscription").confidence
     for ok in (True, True, False, True):
         rt.learning.record_capability("billing.create_subscription", ok)
+    assert rt.learning.capability_confidence("billing.create_subscription") == 0.75   # recorded
+    assert reg.get("billing.create_subscription").confidence == before                # not written back
+
+
+def test_capability_learning_updates_confidence_when_opted_in():
+    from agentic_os.mission.learning import LearningRouter
+    _, reg, _ = _runtime()
+    learning = LearningRouter(reg, adaptive_confidence=True)
+    for ok in (True, True, False, True):
+        learning.record_capability("billing.create_subscription", ok)
     assert reg.get("billing.create_subscription").confidence == 0.75

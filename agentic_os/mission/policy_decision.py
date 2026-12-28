@@ -50,9 +50,11 @@ class PolicyDecisionPlane:
         reversibility = 1.0 if (reversible or not node.side_effecting) else 0.0
 
         # uncertainty — the least-confident of (learned track record, capability confidence,
-        # and any belief this node consumes from world state).
+        # and any belief this node consumes from world state). The learned track record is an executor-reported
+        # success rate; it enters the risk score only when the learner opted in (planning_confidence is None by
+        # default — see mission/learning.py). A learner without planning_confidence keeps the older reader.
         confs = [cap.confidence if cap else 0.9]
-        learned = self.learning.capability_confidence(node.capability) if self.learning else None
+        learned = self._learned_confidence(node.capability)
         if learned is not None:
             confs.append(learned)
         for v in node.inputs.values():
@@ -77,7 +79,8 @@ class PolicyDecisionPlane:
         coverage = 1.0 if (not node.side_effecting or needs_verification(node)) else 0.0
 
         granted = self.granted_of(mission)
-        permissioned = "*" in granted or cap is None or all(p in granted for p in (cap.permissions or []))
+        from .grants import permits  # noqa: PLC0415
+        permissioned = permits(cap, granted)
         regulatory = self._regulatory(node, cap)
 
         # Multi-factor by design (a single risk×value threshold is too reductive): irreversibility is
@@ -96,6 +99,12 @@ class PolicyDecisionPlane:
         return RiskFactors(reversibility=reversibility, uncertainty=uncertainty, monetary=monetary,
                            novelty=novelty, blast_radius=blast_radius, verification_coverage=coverage,
                            permissioned=permissioned, regulatory=regulatory, score=round(min(1.0, score), 3))
+
+    def _learned_confidence(self, capability: str):
+        if self.learning is None:
+            return None
+        read = getattr(self.learning, "planning_confidence", None) or getattr(self.learning, "capability_confidence", None)
+        return read(capability) if read is not None else None
 
     # ── the decision: OR of the rules ───────────────────────────────────────────
     def decide(self, node, world, mission, graph) -> ApprovalDecision:

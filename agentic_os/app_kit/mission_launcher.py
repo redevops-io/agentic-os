@@ -22,7 +22,9 @@ class MissionRuntimeLauncher:
     """A ``MissionLauncher`` backed by a ``MissionRuntime`` (duck-typed on ``create_mission``)."""
 
     runtime: Any
-    policy_refs: Sequence[str] = field(default_factory=lambda: ("*",))
+    # The grants every mission this launcher authors runs under. Required: there is no default, and never '*'
+    # (mission/grants.py). A launcher without grants refuses to launch.
+    policy_refs: Sequence[str] = ()
     principal: Any = None        # default delegating principal when the request carries none
 
     def launch(self, request: MissionRequest) -> str:
@@ -39,6 +41,12 @@ class MissionRuntimeLauncher:
         refused. The delegating principal and ``intervention_id`` are carried onto the mission."""
         import inspect
 
+        if not self.policy_refs:
+            msg = ("this launcher has no policy_refs: construct MissionRuntimeLauncher(..., policy_refs=[...]) with the "
+                   "permissions its missions run under (there is no default grant)")
+            import logging  # noqa: PLC0415
+            logging.getLogger(__name__).warning(msg)
+            raise LaunchRefused(msg)
         kwargs: dict = {"policy_refs": list(self.policy_refs), "inputs": dict(request.inputs or {})}
         principal = getattr(request, "principal", None) or self.principal
         try:

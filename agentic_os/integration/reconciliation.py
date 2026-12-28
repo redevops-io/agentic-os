@@ -27,6 +27,7 @@ class BalanceTxn:
     amount: int
     currency: str = "usd"
     description: str = ""
+    invoice_ref: str = ""         # business document number the component relates to (refund/dispute), if known
 
 
 @dataclass

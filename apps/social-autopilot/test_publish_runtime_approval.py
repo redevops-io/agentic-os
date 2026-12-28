@@ -13,6 +13,7 @@ from agentic_os.mission.operator_sdk import LocalOperatorClient
 from agentic_os.mission.registry import CapabilityRegistry
 from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.types import MissionState
+from tests._grants import registry_grants
 
 core = importlib.import_module("social-autopilot.core")
 t_op = importlib.import_module("social-autopilot.test_operator")
@@ -41,7 +42,7 @@ def _approve_publish(rt, **extra):
     req = MissionRequest(goal="publish the staged post", capability="social.publish",
                          required_capabilities=("social.publish",), inputs={"id": "post-1", **extra}, gated=True,
                          intervention_id="iv-1", opportunity_id="op-1", action_kind="publish", subject="post-1")
-    mid = MissionRuntimeLauncher(rt).launch(req)
+    mid = MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt)).launch(req)
     rt.run(mid)
     assert rt._missions[mid].state is MissionState.WAITING_HUMAN
     assert _FakePsql.updates == []                       # nothing written before approval

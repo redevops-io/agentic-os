@@ -22,6 +22,7 @@ process. A deployment swaps the case source and adapter, not the contract.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import re
 import threading
@@ -29,6 +30,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+from agentic_os import local_time
 from agentic_os.overlays import Principal
 
 STATES = ("needs_action", "waiting", "scheduled", "running", "verified", "failed", "dismissed")
@@ -87,6 +89,36 @@ def _item(*, tenant: str, project: str, key: str, dedupe: str, title: str, reaso
     return base
 
 
+def _nothing_summary(priorities: Optional[dict]) -> str:
+    """The lock-screen line when no item needs the person: "nothing" only when the reader answered."""
+    state = ((priorities or {}).get("pending") or {})
+    return "Nothing needs you" if state.get("state", "ok") == "ok" else (state.get("cannot_tell") or "I cannot tell right now what needs you")
+
+
+def _headline(n: int, priorities: Optional[dict], captures: Optional[dict] = None, scheduled: int = 0) -> str:
+    """"Nothing needs you" only when the sources answered and nothing waits; if the approvals could not be read, say so. The saved notes and
+    reminders are a source too: while they cannot be read, or are still being read, there is no all-clear. ``scheduled`` reminders (set, not
+    done, not yet due) are said with the all-clear, so that a reminder the person just set is not read as gone."""
+    state = ((priorities or {}).get("pending") or {})
+    notes = (captures or {}).get("cannot_tell", "") if (captures or {}).get("state") in ("unavailable", "loading") else ""
+    if n:
+        return (f"{n} thing{'s' if n != 1 else ''} need{'s' if n == 1 else ''} your decision."
+                + (" This may be out of date: the approvals cannot be read right now." if state.get("state") == "stale" else "")
+                + (f" {notes}" if notes else ""))
+    if state.get("state", "ok") != "ok":
+        return (state.get("cannot_tell") or "I cannot tell right now what needs you") + "." + (f" {notes}" if notes else "")
+    if notes:
+        return notes
+    if scheduled:
+        return f"Nothing needs you right now. {scheduled} reminder{'s are' if scheduled != 1 else ' is'} set for later."
+    return "Nothing needs you right now."
+
+
+def _build_intake(today: "Today"):
+    from agentic_os.capture import Intake  # noqa: PLC0415
+    return Intake(today, clock=today.clock, store=today.capture_store)
+
+
 # ── projections over the existing surfaces ────────────────────────────────────────────
 def project_priorities(prio: Optional[dict], *, tenant: str, project: str, now: float) -> List[dict]:
     out: List[dict] = []
@@ -95,7 +127,7 @@ def project_priorities(prio: Optional[dict], *, tenant: str, project: str, now: 
             subject, action = d.get("subject", ""), d.get("proposed_action", "")
             out.append(_item(
                 tenant=tenant, project=project, key=f"priority:{d.get('candidate_id') or subject}",
-                dedupe=_norm(subject), title=subject, reason=d.get("rationale", ""), state=state,
+                dedupe=_norm(d.get("dedupe_key") or subject), title=subject, reason=d.get("rationale", ""), state=state,
                 score=float(d.get("priority", 0.0)), label=action, executable=False,
                 source_refs=[d.get("candidate_id", "")], confidence=d.get("confidence"), now=now,
                 source_app=d.get("source_app", ""), risk_tier=d.get("risk_tier", ""),
@@ -106,8 +138,10 @@ def project_priorities(prio: Optional[dict], *, tenant: str, project: str, now: 
 def project_attention(att: Optional[Sequence[dict]], *, tenant: str, project: str, now: float) -> List[dict]:
     out: List[dict] = []
     for a in att or []:
+        if a.get("kind") == "unavailable":          # a state, not a thing to decide: the headline says it (feed), the Attention view lists it
+            continue
         out.append(_item(
-            tenant=tenant, project=project, key=f"attention:{a.get('id')}", dedupe=_norm(a.get("reason", "")),
+            tenant=tenant, project=project, key=f"attention:{a.get('id')}", dedupe=_norm(a.get("dedupe_key") or a.get("reason", "")),
             title=a.get("title", ""), reason=a.get("reason", "") or a.get("consequence", ""),
             state="needs_action", score=float(a.get("priority", 0)) / 100.0, label=a.get("title", ""),
             executable=False, source_refs=[a.get("source_ref", "") or a.get("id", "")], confidence=None,
@@ -182,6 +216,8 @@ class _Reminder:
     snoozed_until: float = 0.0
     owner: str = "You"
     category: str = ""
+    tz: str = ""                 # the label of the zone its time was read in (agentic_os.local_time): shown in that zone
+    legacy_utc: bool = False     # set by a version before 0.1.12, which read its day and hour in UTC (agentic_os.capture._set_in_utc)
     events: List[dict] = field(default_factory=list)
 
 
@@ -246,6 +282,33 @@ def _seed_cases(now: float) -> List[_Case]:
     ]
 
 
+def _shown_as_utc(zone: Any, ts: float) -> bool:
+    """Whether ``zone``'s wall clock at ``ts`` reads as UTC's does (London in winter, Reykjavik, Accra): a reminder set in UTC needs no word then."""
+    day, h, m, _ = zone.wall(ts)
+    g = time.gmtime(ts)
+    return (day.year, day.month, day.day, h, m) == (g.tm_year, g.tm_mon, g.tm_mday, g.tm_hour, g.tm_min)
+
+
+#: Notification settings before the person changes any (and of a ledger that keeps none: the sample sandbox).
+DEFAULT_PREFS: Dict[str, Any] = {"enabled": True, "quiet_start": None, "quiet_end": None, "tz_offset_minutes": 0}
+
+
+def _valid_prefs(doc: Any) -> Dict[str, Any]:
+    """The saved settings that are well formed, over the defaults: a value that is not (a hand-edited or damaged row) is left at its default."""
+    out = dict(DEFAULT_PREFS)
+    if not isinstance(doc, dict):
+        return out
+    if isinstance(doc.get("enabled"), bool):
+        out["enabled"] = doc["enabled"]
+    tz = doc.get("tz_offset_minutes")
+    if isinstance(tz, int) and not isinstance(tz, bool) and -840 <= tz <= 840:
+        out["tz_offset_minutes"] = tz
+    s, e = doc.get("quiet_start"), doc.get("quiet_end")
+    if all(isinstance(h, int) and not isinstance(h, bool) and 0 <= h <= 23 for h in (s, e)):
+        out["quiet_start"], out["quiet_end"] = s, e
+    return out
+
+
 class Today:
     """One tenant/project's Today feed plus the governed ledger for its cases (in memory, sample data)."""
 
@@ -258,13 +321,19 @@ class Today:
         self._lock = threading.RLock()
         self._bridge = ExternalApprovalBridge()
         self._operator = ExternalAgentOperator(adapter or FakeExternalAgentAdapter())
-        self.simulated = bool(getattr(self._operator.adapter, "simulated", False))   # nothing real can have been sent
+        self.simulated = self._operator.simulated
         self._cases: Dict[str, _Case] = {}
         self._reminders: Dict[str, _Reminder] = {}
         self._intake: Any = None
+        self.capture_store: Any = None                   # an agentic_os.capture.CaptureStore makes the intake durable
+        self.store_state: Optional[dict] = None          # set by whoever hands this Today out: the typed state of the durable store itself
+        self._init_lock = threading.Lock()               # one build of the intake: a second reader waits for it (a bounded time), then is told "loading"
+        self._init_failure: Optional[tuple] = None       # (reason, number) of the build that failed last: the readers that were waiting for it share it
+        self._init_failures = 0                          # builds that have failed so far. A counter, not a clock: a coarse clock (Windows ticks ~16 ms) cannot tell "was waiting for it" from "asked just after it"
         self._undo: Dict[str, dict] = {}                 # batch undo tokens (single use, expiring)
         self._seen: Dict[str, float] = {}                # notification keys already acknowledged
-        self._prefs: Dict[str, Any] = {"enabled": True, "quiet_start": None, "quiet_end": None, "tz_offset_minutes": 0}
+        self._prefs: Dict[str, Any] = dict(DEFAULT_PREFS)
+        self._prefs_loaded = False                       # read from ``capture_store`` at first use (see _load_prefs)
         # sample_cases=False is the FAIL-CLOSED mode for a real deployment: no sample work, nothing executable —
         # the feed is only the read-only projection of real signals until a governed case source + authenticated
         # tenant/actor binding exist. (The only adapter here is the in-repo fake; it can never reach a provider.)
@@ -338,7 +407,7 @@ class Today:
         if c.phase == "unknown":      # approved and submitted, outcome unconfirmed: not done, not failed
             return "waiting", c.failure, False
         if c.snoozed_until > now:
-            return "scheduled", f"Snoozed until {time.strftime('%a %H:%M', time.gmtime(c.snoozed_until))} UTC.", False
+            return "scheduled", f"Snoozed until {local_time.zone_from_label(None).describe(c.snoozed_until, with_date=False)}.", False
         if c.phase == "sent":
             if now >= c.follow_up_at:
                 return "needs_action", "No response yet — time to follow up.", True
@@ -389,23 +458,76 @@ class Today:
         return ""
 
     # ── the feed ────────────────────────────────────────────────────────────────────
+    def captures_state(self) -> Optional[dict]:
+        """The typed state of the saved notes and reminders (``state``, ``authoritative``, ``reason``, ``cannot_tell``), None when this Today keeps
+        none. The saved reminders are loaded with the intake, BEFORE the feed is made: if they cannot be loaded, or another request is still loading
+        them, the answer is ``unavailable`` or ``loading``, never an empty list with an all-clear."""
+        from agentic_os import capture as _capture  # noqa: PLC0415
+        from agentic_os.capture import LOADING_TEXT, UNAVAILABLE_TEXT, CaptureError  # noqa: PLC0415
+
+        def unavailable(reason: str) -> dict:
+            return {"state": "unavailable", "authoritative": False, "reason": reason, "cannot_tell": UNAVAILABLE_TEXT}
+        given = self.store_state
+        if given is not None and given.get("state") != "ok":
+            return given                                   # the store itself is not usable (or this deployment has none)
+        if self.capture_store is None:
+            return given
+        if self._intake is None:
+            seen = self._init_failures                     # the builds that had failed when this request asked
+            # A build in progress is waited for, not started again and not answered with half of it. Only a build slower than the bound is "loading".
+            if not self._init_lock.acquire(timeout=_capture.INTAKE_WAIT_S):
+                return {"state": "loading", "authoritative": False, "reason": "saved notes are being read", "cannot_tell": LOADING_TEXT}
+            try:
+                if self._intake is None:
+                    failed = self._init_failure
+                    if failed is not None and failed[1] > seen:
+                        return unavailable(failed[0])           # a build failed after this request asked, while it waited: the same answer, no second build
+                    try:
+                        self._intake = _build_intake(self)
+                        self._init_failure = None
+                    except CaptureError as e:
+                        reason = getattr(e, "reason", e.detail)
+                        self._init_failures += 1
+                        self._init_failure = (reason, self._init_failures)
+                        return unavailable(reason)
+            finally:
+                self._init_lock.release()
+        return {"state": "ok", "authoritative": True, "reason": "", "cannot_tell": ""}
+
+    def checkpoint(self):
+        """A way back to this moment for the reminders and the cases (what a note that fails to save must leave as it found them)."""
+        with self._lock:
+            reminders = dict(self._reminders)
+            cases = copy.deepcopy(self._cases)
+
+        def undo() -> None:
+            with self._lock:
+                self._reminders.clear()
+                self._reminders.update(reminders)
+                self._cases.clear()
+                self._cases.update(cases)
+        return undo
+
     def feed(self, priorities: Optional[dict] = None, attention: Optional[Sequence[dict]] = None) -> dict:
+        captures = self.captures_state()                    # first, and outside the lock: the intake adds its reminders under it
         with self._lock:
             now = self.clock()
             items = project_priorities(priorities, tenant=self.tenant, project=self.project, now=now)
             items += project_attention(attention, tenant=self.tenant, project=self.project, now=now)
             items += [self._view(c, i, now) for i, c in self._cases.items() if c.surfaced]
             items += [self._reminder_view(r, i, now) for i, r in self._reminders.items()]
+            scheduled = sum(1 for r in self._reminders.values() if not r.done and (r.snoozed_until > now or now < r.due))
             merged = merge_items(items)
             counts = {s: 0 for s in STATES}
             for it in merged:
                 counts[it["state"]] += 1
             n = counts["needs_action"]
-            return {"project_id": self.project, "generated_at": now,
+            said = (priorities or {}).get("pending")
+            return {"project_id": self.project, "generated_at": now, **({"pending": said} if said else {}),
                     "basis": "sample" if self.sample_cases else (priorities or {}).get("basis", "live"),
                     "simulated_actions": self.sample_cases,
-                    "headline": (f"{n} thing{'s' if n != 1 else ''} need{'s' if n == 1 else ''} your decision."
-                                 if n else "Nothing needs you right now."),
+                    "headline": _headline(n, priorities, captures, scheduled),
+                    **({"captures": captures} if captures is not None else {}),
                     "counts": counts, "items": merged,
                     "handled_automatically": (priorities or {}).get("handled_automatically", 0),
                     "abstained": (priorities or {}).get("abstained", 0)}
@@ -497,7 +619,7 @@ class Today:
             try:
                 out = self._operator.operator.invoke(
                     req.capability,
-                    {"_outcome": req.inputs["_outcome"], "decision_id": decision.decision_id, "goal": req.goal,
+                    {"permission_scope": req.permission_scope, "inputs": dict(req.inputs), "decision_id": decision.decision_id, "goal": req.goal,
                      "bounded_context": dict(req.bounded_context), "project_id": req.project_id,
                      "mission_id": req.mission_id}, req.idempotency_key)
             except Exception as exc:              # noqa: BLE001 — after the approval is consumed ANY error is ambiguous
@@ -506,13 +628,15 @@ class Today:
             receipt = out.get("receipt", {})
             c.receipt, c.verification = receipt, out.get("verification", "")
             status = receipt.get("status", "")
-            if out.get("outcome_unknown"):
+            confirmed = status == "SUCCEEDED" and out.get("verified") is True and c.verification == "verified"
+            if (out.get("outcome_unknown") or out.get("pending")
+                    or not (confirmed or (self.simulated and status == "FAILED"))):
                 # may have gone out: keep the SAME idempotency key (attempt unchanged) and require reconcile
                 c.phase, c.unknown_key, c.unknown_digest = "unknown", req.idempotency_key, digest
                 c.failure = ("Not confirmed — it may have been sent. Check delivery before trying again, "
                              "so the same message is not sent twice.")
                 self._log(c, "unknown", c.failure)
-            elif status == "SUCCEEDED":
+            elif confirmed:
                 c.phase, c.sent_digest = "sent", digest
                 c.follow_up_at = now + c.follow_up_s
                 self._log(c, "sent", "Sent through the governed path")
@@ -531,8 +655,8 @@ class Today:
         """Settle an approved send whose outcome is unconfirmed, from a read, before anything can be retried.
 
         Without ``manual`` the provider is asked (lookup by idempotency key + independent probe): found → sent,
-        absent → failed (a retry is then safe and gets a fresh key), no answer → still unknown. ``manual`` is a
-        person's own statement ("delivered" | "not_delivered"), recorded with who said it."""
+        absent → failed (a retry is then safe and gets a fresh key), no answer → still unknown. Only the bundled
+        simulation accepts manual statements ("delivered" | "not_delivered")."""
         with self._lock:
             c = self._case(item_id)
             if c.phase != "unknown":
@@ -541,13 +665,13 @@ class Today:
             if manual is not None:
                 if manual not in ("delivered", "not_delivered"):
                     raise TodayError(422, "bad_manual", "manual must be 'delivered' or 'not_delivered'")
-                if not by or by == "user:operator" and not self.simulated:
-                    raise TodayError(403, "manual_reconcile_needs_an_identified_approver",
-                                     "a manual reconciliation must be recorded by an identified, authorised person")
+                if not (self.simulated and self._operator.simulated) or not isinstance(by, str) or not by.strip():
+                    raise TodayError(403, "manual_reconciliation_unavailable",
+                                     "manual reconciliation is available only for simulated sends")
                 outcome = "found" if manual == "delivered" else "absent"
                 why, verification = f"{by} confirmed manually: {manual.replace('_', ' ')}", "unverified"
             else:
-                res = self._operator.reconcile(c.unknown_key)
+                res = self._operator.reconcile(c.unknown_key, request_digest=c.unknown_digest)
                 outcome, why, verification = res["outcome"], res.get("reason", ""), res.get("verification", "")
             if outcome == "found":
                 c.phase, c.sent_digest = "sent", c.unknown_digest
@@ -565,10 +689,10 @@ class Today:
 
     @property
     def intake(self):
-        from agentic_os.capture import Intake
-        if self._intake is None:
-            self._intake = Intake(self, clock=self.clock)
-        return self._intake
+        with self._init_lock:                     # one intake per ledger, also when two requests ask for it together
+            if self._intake is None:
+                self._intake = _build_intake(self)
+            return self._intake
 
     # ── intake hooks (agentic_os.capture routes into these; Today stays a projection) ──
     def known_cases(self) -> List[tuple]:
@@ -592,12 +716,12 @@ class Today:
             self._log(c, "evidence", "Added your note as evidence")
             return {"item_id": item_id, "title": c.title, "state": self._state(c, self.clock())[0]}
 
-    def add_reminder(self, *, capture_id: str, text: str, due: float) -> dict:
+    def add_reminder(self, *, capture_id: str, text: str, due: float, tz: Optional[str] = None, legacy_utc: bool = False) -> dict:
         with self._lock:
             now = self.clock()
             rid = stable_id(self.tenant, self.project, "reminder:" + capture_id)
             if rid not in self._reminders:
-                r = _Reminder(text=text, due=due, capture_id=capture_id, created=now)
+                r = _Reminder(text=text, due=due, capture_id=capture_id, created=now, tz=tz or "", legacy_utc=bool(legacy_utc))
                 r.events.append({"at": now, "kind": "created", "text": "Reminder set from your note"})
                 self._reminders[rid] = r
             return {"item_id": rid, "due": due}
@@ -608,13 +732,17 @@ class Today:
         elif r.snoozed_until > now:
             state, reason = "scheduled", "Snoozed."
         elif now < r.due:
-            state, reason = "scheduled", f"Reminder for {time.strftime('%a %d %b %H:%M', time.gmtime(r.due))} UTC."
+            state, reason = "scheduled", f"Reminder for {local_time.zone_from_label(r.tz).describe(r.due)}."
+            if r.legacy_utc and not _shown_as_utc(local_time.zone_from_label(r.tz), r.due):
+                reason += (f" An earlier version of the app set this as {time.strftime('%H:%M', time.gmtime(r.due))} UTC. If you meant that hour"
+                           " on your own clock, mark it done and set it again.")
         else:
             state, reason = "needs_action", "Your reminder is due."
         it = _item(tenant=self.tenant, project=self.project, key="reminder:" + r.capture_id, dedupe="reminder" + _norm(r.text),
                    title=f"Reminder: {r.text}", reason=reason, state=state, score=0.6, label="Mark done",
                    executable=False, source_refs=["capture:" + r.capture_id], confidence=None, now=now,
-                   kind="reminder", deadline=r.due, owner=r.owner, simulated=True, observed_at=r.created,
+                   # the person's own note: nothing about it is simulated, and it comes from them, not from a connected product
+                   kind="reminder", deadline=r.due, owner=r.owner, simulated=False, origin="you", observed_at=r.created,
                    category=r.category, epoch=int(max(r.snoozed_until, r.due)),
                    evidence_refs=["capture:" + r.capture_id])
         it["id"] = item_id
@@ -635,12 +763,25 @@ class Today:
             self._log(c, "snoozed", f"Snoozed for {int(seconds // 60)} minutes")
             return self.item(item_id)
 
-    def dismiss(self, item_id: str) -> dict:
+    def dismiss(self, item_id: str, *, actor: Optional[str] = None, keep: bool = True) -> dict:
+        """``actor`` is who the server authenticated for this call: the saved note's history names them (a reminder marked done).
+        ``keep=False`` (a batch, which holds this Today's lock and can be undone) changes the reminder in this ledger only."""
+        with self._lock:
+            r = self._reminders.get(item_id)
+            capture_id = r.capture_id if keep and r is not None and not r.done else None
+        if capture_id is not None:
+            # A reminder marked done is put away in the saved notes FIRST, so that it does not come back after a restart; if that cannot be
+            # saved, it stays not done and the error says so (CaptureStoreError, 503). The intake takes its own lock and then this Today's, so
+            # it is called with this Today's lock released.
+            intake = self._intake
+            if intake is not None:
+                intake.mark_done(capture_id, actor=actor)
         with self._lock:
             r = self._reminders.get(item_id)
             if r is not None:
-                r.done = True
-                r.events.append({"at": self.clock(), "kind": "done", "text": "Marked done"})
+                if not r.done:
+                    r.done = True
+                    r.events.append({"at": self.clock(), "kind": "done", "text": "Marked done"})
                 return self.item(item_id)
             c = self._case(item_id)
             if c.phase in ("sent", "outcome"):
@@ -697,7 +838,7 @@ class Today:
                     if action == "snooze":
                         self.snooze(iid, seconds=seconds)
                     elif action == "dismiss":
-                        self.dismiss(iid)
+                        self.dismiss(iid, keep=False)          # under this lock: never through the intake (its lock comes first)
                     elif action == "assign":
                         obj.owner = label
                     else:
@@ -740,6 +881,21 @@ class Today:
                     "restored_count": sum(1 for r in results if r["restored"])}
 
     # ── notifications: derived from the feed, never a second workflow ────────────────
+    def _load_prefs(self) -> Optional[str]:
+        """Read the person's notification settings from the durable store, once. Returns why they cannot be read (and then they are read
+        again at the next call), or "" when they are known: read, never saved (the defaults), or kept in memory only (no store: the sample)."""
+        with self._lock:
+            if self._prefs_loaded or self.capture_store is None:
+                return ""
+            from agentic_os.capture import CaptureStoreError  # noqa: PLC0415
+            try:
+                doc = self.capture_store.load_prefs(self.tenant, self.project)
+            except CaptureStoreError as e:
+                return e.reason
+            self._prefs = _valid_prefs(doc)
+            self._prefs_loaded = True
+            return ""
+
     def _quiet_now(self, now: float) -> bool:
         s, e = self._prefs["quiet_start"], self._prefs["quiet_end"]
         if s is None or e is None or s == e:
@@ -751,8 +907,12 @@ class Today:
         """What would interrupt the user right now. Only items genuinely in ``needs_action`` count, so a snoozed
         or waiting item is silent until its wake condition makes it actionable again (its key then changes and
         it notifies once). ``summary`` is content-free so it is safe on a lock screen; titles are in-app only."""
+        why = self._load_prefs()
+        if not why and (self.store_state or {}).get("state") == "unavailable":
+            why = self.store_state.get("reason") or "the file that keeps them cannot be used"
         feed = self.feed(priorities, attention)
         now = feed["generated_at"]
+        notes = (feed.get("captures") or {}).get("cannot_tell", "") if (feed.get("captures") or {}).get("state") in ("unavailable", "loading") else ""
         actionable = [i for i in feed["items"] if i["state"] == "needs_action"]
         quiet = self._quiet_now(now)
         pending = []
@@ -763,11 +923,18 @@ class Today:
             pending.append({"key": key, "id": it["id"], "title": it["user_title"], "reason": it["reason"],
                             "kind": it.get("kind", "signal"), "resurfaced": bool(it.get("resurfaced"))})
         n = len(actionable)
-        silenced = quiet or not self._prefs["enabled"]
+        # While the person's saved settings cannot be read they are not known: nothing interrupts (they may have turned notifications off, or
+        # be in their quiet hours), the items stay listed in Today, and ``prefs_state`` says why, so the defaults are never shown as theirs.
+        silenced = quiet or not self._prefs["enabled"] or bool(why)
+        said = feed.get("pending")
         return {"generated_at": now, "count": n,
-                "summary": f"{n} thing{'s' if n != 1 else ''} need{'s' if n == 1 else ''} you" if n else "Nothing needs you",
+                # ``count`` counts the items listed. While what waits is not known it is not a total: a badge or tray must not read 0 as "nothing"
+                # ("pending" below is the list of notifications, so the state of what waits has its own key). The saved reminders are part of what waits.
+                "count_known": (not said or said.get("state") == "ok") and not notes, **({"pending_state": said} if said else {}),
+                "summary": (f"{n} thing{'s' if n != 1 else ''} need{'s' if n == 1 else ''} you" if n else (notes or _nothing_summary(priorities))),
                 "pending": [] if silenced else pending, "suppressed": len(pending) if silenced else 0,
-                "quiet_now": quiet, "prefs": dict(self._prefs)}
+                "quiet_now": quiet, "prefs": dict(self._prefs),
+                "prefs_state": {"state": "unavailable", "reason": why} if why else {"state": "ok", "reason": ""}}
 
     def ack_notifications(self, keys: Sequence[str]) -> dict:
         if not isinstance(keys, (list, tuple)) or len(keys) > 100 or any(not isinstance(k, str) or len(k) > 120 for k in keys):
@@ -783,19 +950,37 @@ class Today:
     def set_notification_prefs(self, *, enabled: Optional[bool] = None, quiet_start: Optional[int] = None,
                                quiet_end: Optional[int] = None, tz_offset_minutes: Optional[int] = None,
                                clear_quiet: bool = False) -> dict:
+        """Change the notification settings. With a durable store (the installed app) they are saved there FIRST, so that they are kept
+        after a restart and an upgrade; if they cannot be read or saved, nothing changes and the error says so (503), never a success."""
         with self._lock:
+            if (self.store_state or {}).get("state") == "unavailable":
+                # the ledger made while the saved notes cannot be read: a change here would be forgotten at the next restart
+                raise TodayError(503, "prefs_unavailable", "your notification settings cannot be saved right now, so nothing was changed: "
+                                 + (self.store_state.get("reason") or "the file that keeps them cannot be used"))
+            why = self._load_prefs()                      # a change is made to what was saved, never to the defaults in its place
+            if why:
+                raise TodayError(503, "prefs_unavailable", "your saved notification settings cannot be read, so nothing was changed: " + why)
+            prefs = dict(self._prefs)
             if enabled is not None:
-                self._prefs["enabled"] = bool(enabled)
+                prefs["enabled"] = bool(enabled)
             if tz_offset_minutes is not None:
                 if not -840 <= tz_offset_minutes <= 840:
                     raise TodayError(422, "bad_prefs", "tz_offset_minutes must be within +/-14h")
-                self._prefs["tz_offset_minutes"] = int(tz_offset_minutes)
+                prefs["tz_offset_minutes"] = int(tz_offset_minutes)
             if clear_quiet:
-                self._prefs["quiet_start"] = self._prefs["quiet_end"] = None
+                prefs["quiet_start"] = prefs["quiet_end"] = None
             elif quiet_start is not None or quiet_end is not None:
                 if quiet_start is None or quiet_end is None or not (0 <= quiet_start <= 23 and 0 <= quiet_end <= 23):
                     raise TodayError(422, "bad_prefs", "quiet hours need a start and an end hour, 0-23")
-                self._prefs["quiet_start"], self._prefs["quiet_end"] = int(quiet_start), int(quiet_end)
+                prefs["quiet_start"], prefs["quiet_end"] = int(quiet_start), int(quiet_end)
+            if self.capture_store is not None:
+                from agentic_os.capture import CaptureStoreError  # noqa: PLC0415
+                try:
+                    self.capture_store.save_prefs(self.tenant, self.project, prefs, self.clock())
+                except CaptureStoreError as e:
+                    raise TodayError(503, "prefs_unavailable", "your notification settings could not be saved, so nothing was changed: "
+                                     + e.reason) from None
+            self._prefs = prefs
             return dict(self._prefs)
 
     def observe_outcome(self, item_id: str) -> dict:
