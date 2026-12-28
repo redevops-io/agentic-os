@@ -396,7 +396,7 @@ def test_the_app_sends_the_launchers_key_only_to_a_build_that_takes_it(tmp_path)
 
 
 def test_a_key_that_was_not_kept_is_explained_by_the_app_and_the_key_never_appears(tmp_path):
-    secret = "probe-secret-0123456789"
+    secret = "dummy-" + "x" * 12                                      # a stand-in, never a real key
     log = tmp_path / "serve.log"
     log.write_text("INFO started\nredevops-sidecar: the credential store could not be opened (PermissionError); keys cannot be kept\n"
                    f"ERROR echo {secret}\n")
