@@ -98,6 +98,15 @@ def _caps(st: Dict[str, Any]) -> list:
 def make_router(hub: ProductHub) -> APIRouter:
     r = APIRouter()
 
+    @r.get("/api/products/interactive/{view_id}")
+    def interactive_view(view_id: str, thread: str, project: str):
+        from fastapi.responses import JSONResponse
+        views = getattr(hub, "views", None)
+        view = views.read(view_id, thread, project) if views else None
+        if not view:
+            raise HTTPException(404, {"error": "view_unavailable"})
+        return JSONResponse(view, headers={"Cache-Control": "no-store"})
+
     @r.get("/api/products")
     def _products() -> Dict[str, Any]:
         return {"products": [public_status(s) for s in hub.statuses()],

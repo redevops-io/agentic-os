@@ -1648,6 +1648,11 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
     ``ctx.objectRef``. The real Sidekick compiles requests through the wizard + Mission Runtime;
     this keeps the surface live meanwhile. ``context`` is the person's own context service
     (the installed app only): when they ask about their follow-up workflow it is answered from their rules."""
+    if "interactive" in ctx:
+        from agentic_os.products import hub_for
+        from agentic_os.products.interactive import UNAVAILABLE
+        views = getattr(hub_for(provider), "views", None)
+        return views.answer(ctx, text) if views else UNAVAILABLE
     t = (text or "").lower()
     obj = ctx.get("objectRef") or "this"
     # The person's own documents come before the app's built-in explainers: a question about their contract that happens to contain a word the explainers key on
