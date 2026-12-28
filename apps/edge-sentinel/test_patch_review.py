@@ -42,32 +42,25 @@ def test_memory_stress_control_cannot_use_rules():
 
 
 def test_model_can_only_select_a_supplied_forward_pin(monkeypatch):
-    import json
+    from types import SimpleNamespace
 
-    class Connection:
-        status = 200
-        choice = "1.1"
+    choice = "1.1"
 
-        def __init__(self, host, port, timeout):
-            assert (host, port) == ("127.0.0.1", 11234)
+    def rank(prompt, **kwargs):
+        assert "sensitive-name" not in prompt and "private" not in prompt
+        return choice
 
-        def request(self, method, path, body, headers):
-            assert "sensitive-name" not in body and "private" not in body
-
-        def getresponse(self):
-            return self
-
-        def read(self, size):
-            return json.dumps({"choices": [{"message": {"content": self.choice}}]})
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr("http.client.HTTPConnection", Connection)
+    monkeypatch.setattr("agentic_os.app.llm.governed_text", rank)
+    monkeypatch.setattr("agentic_os.app.llm_settings.load_llm_settings",
+                        lambda: SimpleNamespace(base_url="http://127.0.0.1:11234/v1"))
     args = (b"# private\nsensitive-name==1.0\n", "sensitive-name", "1.0", ["1.1", "0.9"])
     result = review.local_proposal(*args)
     assert result["selected"] == "1.1" and "private" not in result["diff"]
     for choice in ("0.9", "3.0", "unknown"):
-        Connection.choice = choice
         with pytest.raises(ValueError):
             review.local_proposal(*args)
+    choice = "1.1"
+    fixture = importlib.import_module("edge-sentinel.fixture_mode")
+    monkeypatch.setattr(fixture, "_INSTALLED", True)
+    with pytest.raises(ValueError):
+        review.local_proposal(*args)

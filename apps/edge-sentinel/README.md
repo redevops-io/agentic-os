@@ -422,6 +422,6 @@ the memory and fresh controls. Neither arm changes permissions or live detection
 
 For optional local ranking of previously approved fixes, add `--local-proposal`
 before the file path and supply only `package`, `current` and an `approved`
-array of numeric versions. NemoChonk at 127.0.0.1 port 11234 receives version
+array of numeric versions. Configure the governed gateway with REDEVOPS_LLM_BASE_URL set to http://127.0.0.1:11234/v1 and REDEVOPS_LLM_MODEL set to the local model ID. The model receives version
 numbers only. Selection cannot establish compatibility or security. Recheck
 the generated candidate with trusted evidence in the offline review step.

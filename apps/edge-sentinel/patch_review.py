@@ -62,7 +62,10 @@ def assess_patch(content, package, current, fixed, rule, before, after, tests):
 
 def local_proposal(content, package, current, approved):
     """Ask the local model to rank approved fixes. Send numeric versions only."""
-    from http.client import HTTPConnection
+    from agentic_os.app.llm import governed_text
+    from agentic_os.app.llm_settings import load_llm_settings
+    from agentic_os.governance.classification import DataClassification
+    from . import fixture_mode
 
     if not isinstance(approved, list) or not 1 <= len(approved) <= 8:
         raise ValueError("expected one to eight approved releases")
@@ -76,18 +79,14 @@ def local_proposal(content, package, current, approved):
     prompt = ("Choose the smallest forward compatible version change among the supplied fixes. "
               "Prefer the same major and minor. Return only a version string from the list, "
               "or ABSTAIN when no forward version exists. Current " + current + ". Fixes " + json.dumps(approved))
-    conn = HTTPConnection("127.0.0.1", 11234, timeout=90)
-    try:
-        body = json.dumps({"model": str(Path.home() / ".mlx-serve/models/dsif2012/NemoChonk-Nano-95B-A7B-Preview-MLX-MXFP4-BF16-MTP"),
-                           "messages": [{"role": "user", "content": prompt}], "max_tokens": 512,
-                           "temperature": 0})
-        conn.request("POST", "/v1/chat/completions", body, {"Content-Type": "application/json"})
-        response = conn.getresponse()
-        if response.status != 200:
-            raise ValueError("local model unavailable")
-        choice = json.loads(response.read(65536))["choices"][0]["message"]["content"].strip()
-    finally:
-        conn.close()
+    if fixture_mode.enabled() or fixture_mode.read_refusal("patch ranking"):
+        raise ValueError("model ranking disabled in fixture mode")
+    settings = load_llm_settings()
+    if (settings.base_url or "").rstrip("/") != "http://127.0.0.1:11234/v1":
+        raise ValueError("local model route required")
+    response = governed_text(prompt, classifications=(DataClassification.SECRET,),
+                             max_tokens=512, temperature=0)
+    choice = (response or "").strip()
     if choice not in options or tuple(map(int, choice.split("."))) <= tuple(map(int, current.split("."))):
         raise ValueError("no approved forward release selected")
     return {**options[choice], "selected": choice}
