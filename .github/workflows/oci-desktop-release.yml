@@ -1,0 +1,239 @@
+# Publishes the signed Windows on Arm (arm64) desktop installers as an OCI artifact on the public GHCR package ghcr.io/redevops-io/agentic-apps-desktop
+# (owner decision: arm64 is published there, tag <product version>-windows-arm64, beside <product version>-manifest). They are never files of the GitHub
+# Release: the seven-variant release names them only under ghcr_artifacts of its owner-signed release-manifest.json (scripts/release/verify_signed.py), and
+# release-publish.yml cannot name the group. Manual dispatch only, from the protected branch release/0.6.0, with a typed confirmation; narrow, owner-approved
+# exception to decision pins-05 (tests/test_workflow_no_publish.py PUBLISH_ALLOWED_WORKFLOWS). Hard gates, in order, any of which refuses the push:
+#   0. the windows group's freeze pin (the arm64 build is made at it: the four Windows workflows carry one BUILD_COMMIT) is set and agrees with freeze.json.
+#   1. the distribution gate and 2. the Projects UI source published, exactly as release-publish.
+#   3. the release manifest packaging/release/manifests/<release_tag>.json (scripts/release/release_manifest.py, group windows-arm64, channel ghcr) is valid for the
+#      group: provenance, the windows pin, the two arm64 variants, every installer's qualification records (the real-build audit included); its files come from
+#      the windows-signing-r0prime-arm64.yml run the person named, on release/0.6.0, and from no other run; each downloaded file has the manifest's sha256 and size;
+#      the run's EVIDENCE.txt names the group's commit and a passed verification, and its SHA256SUMS hold; the run's Store-track results have all six rows passed.
+#   4. the owner-signed release-manifest.json of the GitHub Release <release_tag> verifies (SSHSIG, namespace redevops-qa-release@v1, the release key in this
+#      checkout), is of the group's commit, and names under ghcr_artifacts.windows-arm64 exactly these installers (name, sha256, size) and none under platforms.
+#   5. the source gate (each installer's source offer, notices) and the release state (each installer a release: channel ghcr) of the staged files.
+#   6. the privacy scan of exactly the files pushed, every installer opened, with the private denylist.
+#   7. nothing is overwritten: a tag that exists is left alone when its layers are exactly these files and refused otherwise; what is pushed is read back
+#      anonymously (the package is public) and must be the manifest digest pushed, in the layout, with exactly the scanned files.
+# oras is pinned by version and by the sha256 of its release tarball. The GITHUB_TOKEN needs write access to the package: a package pushed by hand must grant this
+# repository write access under its Actions access settings (or inherit it from the linked repository).
+name: oci-desktop-release
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub Release tag, for example r0prime-v0.1.13: its owner-signed release-manifest.json(.sig) and packaging/release/manifests/<tag>.json (group windows-arm64) name the files"
+        required: true
+      arm64_signing_run_id:
+        description: "The windows-signing-r0prime-arm64.yml run (on release/0.6.0) whose signed-containers-final is published: the run the manifest names"
+        required: true
+      confirm:
+        description: "Type exactly: PUBLISH OCI <release_tag> windows-arm64 <arm64_signing_run_id>"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oci-desktop-release
+  cancel-in-progress: false
+
+jobs:
+  windows-arm64:
+    runs-on: ubuntu-24.04
+    # the package write is reachable only through the protected `release` environment (main, release/* and v* tags)
+    environment: release
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    env:
+      TAG: ${{ inputs.release_tag }}
+      CONFIRM: ${{ inputs.confirm }}
+      RUN_ID: ${{ inputs.arm64_signing_run_id }}
+      GROUP: windows-arm64
+      PACKAGE: ghcr.io/redevops-io/agentic-apps-desktop
+    steps:
+      - name: Check the confirmation, the branch and the inputs
+        run: |
+          [ "$CONFIRM" = "PUBLISH OCI $TAG $GROUP $RUN_ID" ] || { echo "the confirmation does not match: type PUBLISH OCI $TAG $GROUP $RUN_ID"; exit 1; }
+          [ "$GITHUB_REF" = "refs/heads/release/0.6.0" ] || { echo "dispatch from the protected branch release/0.6.0 only (got $GITHUB_REF)"; exit 1; }
+          [[ "$TAG" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "release_tag: letters, digits, dot, dash and underscore only"; exit 1; }
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "arm64_signing_run_id: a run id (digits)"; exit 1; }
+
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Gate 0 - the windows group's freeze pin (the commit the arm64 build is made at) is set and agrees with freeze.json and its commit
+        run: python3 -I packaging/signing/check_freeze.py --require-frozen --group windows
+
+      - name: Gate 1 - the distribution gate must pass (every legal decision DECIDED and signed, every About slot filled)
+        run: python3 -I packaging/check-distribution-gate.py --platform all --distribution --about-slots
+
+      - name: Gate 2 - the Projects UI source must actually be published, not just the policy decided
+        run: |
+          python3 -I -c '
+          import json, sys
+          doc = json.load(open("packaging/projects_ui.lock.json"))
+          if not doc.get("source_commit_published"):
+              print("packaging/projects_ui.lock.json: source_commit_published is not true: refusing to publish a distribution artifact.", file=sys.stderr)
+              sys.exit(1)
+          print("source_commit_published: true")
+          '
+
+      - name: Gate 3 - the manifest gives every file of the windows-arm64 group its provenance and qualification, and agrees with the freeze
+        run: |
+          python3 -I scripts/release/release_manifest.py validate --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUP" --tag "$TAG" --repo . --freeze packaging/signing/freeze.json
+
+      - name: Gate 3 - the group's files come from the named arm64 signing run on release/0.6.0, and only from it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I scripts/release/release_manifest.py sources --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUP" > "$RUNNER_TEMP/sources.tsv"
+          PIN="$(python3 -I packaging/signing/check_freeze.py --print-group windows </dev/null)"
+          [ -s "$RUNNER_TEMP/sources.tsv" ] || { echo "the manifest names no build run for $GROUP"; exit 1; }
+          while IFS=$'\t' read -r group workflow run artifact; do
+            [ "$run" = "$RUN_ID" ] || { echo "$group: $artifact comes from run $run, not the named arm64 signing run $RUN_ID"; exit 1; }
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" > "$RUNNER_TEMP/run-$run.json" </dev/null
+            echo "$group: $artifact from $workflow run $run"
+            python3 -I scripts/release/release_manifest.py check-run --group "$group" --workflow "$workflow" --run-id "$run" --run-json "$RUNNER_TEMP/run-$run.json" \
+              --pin "${PIN%% *}" --arm64-signing-run-id "$RUN_ID" --artifact "$artifact" --repo . </dev/null
+          done < "$RUNNER_TEMP/sources.tsv"
+
+      - name: Gate 5 (tools) - what opens the installers (the stage step reads each installer's release state; the source gate and the privacy scan open every one)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools squashfs-tools
+          sudo apt-get install -y -qq zstd
+
+      - name: Download the group's files from the signing run, and stage exactly the files the manifest names (each installer a release, channel ghcr)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cut -f3,4 "$RUNNER_TEMP/sources.tsv" | sort -u | while IFS=$'\t' read -r run artifact; do
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" -n "$artifact" -D "dl/$artifact" </dev/null
+          done
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n arm64-store-track -D store-track
+          python3 -I scripts/release/release_manifest.py stage --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUP" --from dl --into oci --channel ghcr
+
+      - name: Gate 3 - the signing run's evidence names the group's commit and a passed verification, and its SHA256SUMS hold
+        run: |
+          ARM_COMMIT="$(python3 -I packaging/signing/check_freeze.py --print-group windows | cut -d' ' -f1)"
+          grep -q "build commit $ARM_COMMIT" dl/signed-containers-final/EVIDENCE.txt || { echo "EVIDENCE.txt does not name the windows group's commit $ARM_COMMIT"; exit 1; }
+          grep -q "RESULT: signify verification PASS" dl/signed-containers-final/EVIDENCE.txt || { echo "EVIDENCE.txt does not record a PASS verification"; exit 1; }
+          cd dl/signed-containers-final && sha256sum --check --strict SHA256SUMS
+
+      - name: Gate 4 - the owner-signed release-manifest.json of the release verifies, and names exactly these installers (ghcr_artifacts) and the Store-track rows passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p signed
+          bash packaging/acceptance/gh_release_download.sh "$TAG" -R "$GITHUB_REPOSITORY" -p release-manifest.json -p release-manifest.json.sig -p release-signing-key.pub -D signed
+          cmp -s signed/release-signing-key.pub packaging/signing/release-signing-key.pub || { echo "the release's release-signing-key.pub is not the release key in this checkout"; exit 1; }
+          ARM_COMMIT="$(python3 -I packaging/signing/check_freeze.py --print-group windows | cut -d' ' -f1)"
+          python3 -I scripts/release/verify_signed.py sshsig --manifest signed/release-manifest.json --sig signed/release-manifest.json.sig \
+            --pubkey packaging/signing/release-signing-key.pub --commit "$ARM_COMMIT"
+          python3 -I scripts/release/release_manifest.py oci-check --manifest "packaging/release/manifests/$TAG.json" --group "$GROUP" --staged oci \
+            --signed-manifest signed/release-manifest.json --store-track store-track/store-track-results.json
+
+      # validate --files also runs the source gate (scripts/release/source_gate.py) on every staged installer
+      - name: Gate 5 - the staged files are exactly the manifest's, with their source offer and notices; each installer is a release (channel ghcr)
+        run: |
+          python3 -I scripts/release/release_manifest.py validate --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUP" --tag "$TAG" --repo . --freeze packaging/signing/freeze.json --files oci
+          python3 -I scripts/release/release_manifest.py installers --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUP" --files oci > "$RUNNER_TEMP/installers.txt"
+          [ "$(wc -l < "$RUNNER_TEMP/installers.txt")" -eq 2 ] || { echo "expected the two arm64 installers"; exit 1; }
+          python3 -I packaging/release_state.py check --channel ghcr $(cat "$RUNNER_TEMP/installers.txt")
+
+      - name: Assemble the two artifacts - the installers' (with the signed release manifest and its key) and the release manifest's own
+        run: |
+          cp signed/release-manifest.json signed/release-manifest.json.sig oci/
+          cp packaging/signing/release-signing-key.pub oci/
+          mkdir -p oci-manifest
+          cp signed/release-manifest.json signed/release-manifest.json.sig packaging/signing/release-signing-key.pub oci-manifest/
+          ls -l oci oci-manifest
+
+      # Exactly the files pushed are scanned first; the two directories hold nothing else (the push step pushes every file of each).
+      - name: Gate 6 - no personal or secret data in any file about to be pushed
+        env:
+          PRIVACY_DENYLIST: ${{ secrets.PRIVACY_DENYLIST }}
+          PRIVACY_PUBLIC_EMAILS: ${{ vars.PRIVACY_PUBLIC_EMAILS }}
+        run: |
+          python3 -I scripts/release/privacy_scan.py scan --require-open --require-denylist oci/* oci-manifest/*
+          sha256sum oci/* oci-manifest/* | awk '{print $1}' | sort -u > "$RUNNER_TEMP/scanned.sha256"
+
+      - name: Install oras pinned to v1.5.0
+        env:
+          ORAS_SHA256: a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/oras.tar.gz" https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz
+          echo "${ORAS_SHA256}  $RUNNER_TEMP/oras.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/oras"
+          tar -xzf "$RUNNER_TEMP/oras.tar.gz" -C "$RUNNER_TEMP/oras" oras
+          echo "$RUNNER_TEMP/oras" >> "$GITHUB_PATH"
+
+      # A tag that exists is never overwritten: it is left alone when its layers are exactly these files (a re-run), refused otherwise.
+      - name: Gate 7 (before) - refuse to overwrite an existing tag with other files
+        run: |
+          read -r ARM_TAG MAN_TAG <<< "$(python3 -I scripts/release/release_manifest.py oci-tag --manifest "packaging/release/manifests/$TAG.json" --group "$GROUP")"
+          echo "ARM_TAG=$ARM_TAG" >> "$GITHUB_ENV"; echo "MAN_TAG=$MAN_TAG" >> "$GITHUB_ENV"
+          echo '{}' > "$RUNNER_TEMP/anonymous.json"
+          oras repo tags --registry-config "$RUNNER_TEMP/anonymous.json" "$PACKAGE" > "$RUNNER_TEMP/tags.txt"
+          for pair in "$ARM_TAG:oci" "$MAN_TAG:oci-manifest"; do
+            tag="${pair%%:*}" dir="${pair#*:}"
+            if grep -qxF -- "$tag" "$RUNNER_TEMP/tags.txt"; then
+              oras manifest fetch --registry-config "$RUNNER_TEMP/anonymous.json" "$PACKAGE:$tag" > "$RUNNER_TEMP/existing-$tag.json"
+              python3 -I scripts/release/oci_desktop_artifact.py check --oci-manifest "$RUNNER_TEMP/existing-$tag.json" --dir "$dir" \
+                || { echo "$PACKAGE:$tag exists with other files: nothing is overwritten (replacing a published tag is the owner's decision, outside this workflow)"; exit 1; }
+              echo "$PACKAGE:$tag exists with exactly these files: not pushed again"
+            else
+              echo "$PACKAGE:$tag does not exist: it is pushed"
+            fi
+          done
+
+      - name: Push the tags that do not exist yet
+        id: push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          COMMIT="$(python3 -I packaging/signing/check_freeze.py --print-group windows | cut -d' ' -f1)"
+          VERSION="${ARM_TAG%-"$GROUP"}"
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io --registry-config "$RUNNER_TEMP/push-auth.json" -u "$GITHUB_ACTOR" --password-stdin
+          for pair in "$ARM_TAG:oci:$GROUP" "$MAN_TAG:oci-manifest:manifest"; do
+            IFS=: read -r tag dir what <<< "$pair"
+            if grep -qxF -- "$tag" "$RUNNER_TEMP/tags.txt"; then echo "$tag: exists with these files, not pushed"; continue; fi
+            python3 -I scripts/release/oci_desktop_artifact.py annotations --version "$VERSION" --revision "$COMMIT" \
+              --title "Agentic Apps R0-prime $VERSION ($what)" --out "$RUNNER_TEMP/annotations-$tag.json"
+            FILES=()
+            while IFS= read -r f; do FILES+=("${f}:application/octet-stream"); done < <(cd "$dir" && ls -1)
+            (cd "$dir" && oras push --registry-config "$RUNNER_TEMP/push-auth.json" --artifact-type application/vnd.redevops.agentic-apps.desktop.v1 \
+              --annotation-file "$RUNNER_TEMP/annotations-$tag.json" --format json "$PACKAGE:$tag" "${FILES[@]}") > "$RUNNER_TEMP/pushed-$tag.json"
+            echo "pushed $PACKAGE:$tag $(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["digest"])' "$RUNNER_TEMP/pushed-$tag.json")"
+          done
+          oras logout ghcr.io --registry-config "$RUNNER_TEMP/push-auth.json"
+          rm -f "$RUNNER_TEMP/push-auth.json"
+
+      # Runs whenever the push step ran, also when it failed half-way: what is public is checked, anonymously, against what was scanned.
+      - name: Gate 7 (after) - read back anonymously - each tag is the digest pushed (or the one found), in the layout, with exactly the scanned files
+        if: ${{ always() && (steps.push.outcome == 'success' || steps.push.outcome == 'failure' || steps.push.outcome == 'cancelled') }}
+        run: |
+          for pair in "$ARM_TAG:oci" "$MAN_TAG:oci-manifest"; do
+            tag="${pair%%:*}" dir="${pair#*:}"
+            oras manifest fetch --registry-config "$RUNNER_TEMP/anonymous.json" "$PACKAGE:$tag" > "$RUNNER_TEMP/public-$tag.json"
+            GOT="sha256:$(sha256sum "$RUNNER_TEMP/public-$tag.json" | cut -d' ' -f1)"
+            if [ -f "$RUNNER_TEMP/pushed-$tag.json" ]; then
+              WANT="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["digest"])' "$RUNNER_TEMP/pushed-$tag.json")"
+              ANN=(--annotations "$RUNNER_TEMP/annotations-$tag.json")
+            else
+              WANT="sha256:$(sha256sum "$RUNNER_TEMP/existing-$tag.json" | cut -d' ' -f1)"
+              ANN=()
+            fi
+            [ "$GOT" = "$WANT" ] || { echo "$PACKAGE:$tag is $GOT publicly, not $WANT: THE PUBLIC ARTIFACT IS NOT WHAT WAS PUSHED - tell the owner now"; exit 1; }
+            python3 -I scripts/release/oci_desktop_artifact.py check --oci-manifest "$RUNNER_TEMP/public-$tag.json" --dir "$dir" "${ANN[@]}"
+            rm -rf "pulled-$tag" && mkdir "pulled-$tag"
+            oras pull --registry-config "$RUNNER_TEMP/anonymous.json" -o "pulled-$tag" "$PACKAGE@$GOT"
+            (cd "pulled-$tag" && sha256sum * | awk '{print $1}' | sort -u) > "$RUNNER_TEMP/public-$tag.sha256"
+            comm -23 "$RUNNER_TEMP/public-$tag.sha256" "$RUNNER_TEMP/scanned.sha256" | grep . && { echo "$PACKAGE:$tag serves a file that was not scanned"; exit 1; }
+            echo "$PACKAGE:$tag = $GOT: public, the layout, exactly the scanned files"
+          done

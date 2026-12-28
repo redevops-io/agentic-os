@@ -137,6 +137,7 @@ OIDC_SIGNING_WORKFLOWS = {
 # accident": every OTHER file in the tree is still held to the full, zero-exception check below.
 PUBLISH_ALLOWED_WORKFLOWS = {
     "backfill-linux-sources.yml": "adds the exact Ubuntu sources (and inventories) of the Linux bundles an EXISTING release already distributes to that release, from main only, in the release environment; add-only, never installers (tests/test_backfill_linux_sources.py pins its guards)",
+    "oci-desktop-release.yml": "GHCR publish of the signed Windows on Arm (arm64) desktop installers named under ghcr_artifacts of the owner-signed release manifest, from release/0.6.0 only, in the release environment; add-only, never overwrites a tag (tests/test_windows_arm64_qualification.py pins its guards)",
     "oci-edge-sentinel.yml": "signed GHCR publish of the Edge Sentinel standalone image",
     "oci-maintenance-release.yml": "signed GHCR publish of a patch of already published runtime and Projects images, dispatched from main only and approved in the maintenance-release environment; never installers",
     "oci-redevops-ts.yml": "signed GHCR publish of the single-pull bundle, from main only; container images and a compose artifact, never installers",

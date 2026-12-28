@@ -125,6 +125,26 @@ A desktop release page must carry, besides the installers:
   release-manifest` (on the release branch) refuses a platform without its SBOM and lists each SBOM's sha256 in the
   manifest, so the one signature covers them.
 
+**Windows on Arm (arm64) goes to GHCR, not to the release page.** The signed arm64 MSI and NSIS setup are the OCI artifact
+`ghcr.io/redevops-io/agentic-apps-desktop:<app version>-windows-arm64`. The signed release manifest is pushed beside it as
+`<app version>-manifest`. Both tags are public, add-only and never overwritten. The steps:
+
+1. Qualify the arm64 installers. Dispatch `desktop-candidate-acceptance.yml` with `windows_arm64_source_run_id` (the arm64
+   prebuild or signing run) and `windows_arm64_source_artifact`. Its `arm64-retention` job fails unless every gate that runs on
+   windows-x64 ran and passed on both arm64 variants. The seven-variant `retention` job and `required_gates.json` do not change.
+2. Before signing the release manifest, put the arm64 signing run's `signed-containers-final` under
+   `<evidence>/signed/windows-arm64-container`. `verify_signed.py release-manifest` then names the arm64 installers under
+   `ghcr_artifacts.windows-arm64`, outside `platforms`.
+3. Give the per-artifact manifest `packaging/release/manifests/<tag>.json` a `windows-arm64` group. Its channel is `ghcr` and
+   its build is the arm64 signing run. Each installer needs the same qualification records as any installer, the real-build
+   audit included.
+4. Dispatch `oci-desktop-release.yml` from `release/0.6.0` with `release_tag`, `arm64_signing_run_id` and the confirmation
+   `PUBLISH OCI <release_tag> windows-arm64 <arm64_signing_run_id>`. It runs in the `release` environment and checks, in
+   order: the freeze, the distribution and UI gates, the manifest and the run, the owner's signature, the source and release
+   state, and the privacy scan. It then pushes with a pinned `oras` and reads the result back anonymously.
+
+The package must grant this repository's Actions write access.
+
 After publishing, run the check of the published release and wait for it:
 
 ```bash
