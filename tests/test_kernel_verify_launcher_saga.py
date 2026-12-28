@@ -16,6 +16,7 @@ from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.types import (CapabilityManifest, CapabilitySpec, MissionState, Node,
                                       VerificationDecision)
 from agentic_os.mission.verify import CompositeVerifier, result_failed
+from tests._grants import registry_grants
 
 FAILED_SHAPES = [
     {"success": False}, {"errors": ["boom"]}, {"status_code": 403}, {"http_status": 502}, {"lago_status": 500},
@@ -49,10 +50,10 @@ def _verify(result, outputs=None, assertions=None):
     reg = CapabilityRegistry()
     reg.register(CapabilityManifest("o", [CapabilitySpec(
         "c", "o", provides=["k"], outputs=outputs if outputs is not None else {"k": "boolean"},
-        side_effecting=True, permissions=["*"])]))
+        side_effecting=True, permissions=["o:act"])]))
     node = Node(capability="c", operator="o", side_effecting=True)
-    v = CompositeVerifier(reg, lambda m: {"*"})
-    return v.verify(node, result, None, types.SimpleNamespace(policy_refs=["*"])).decision
+    v = CompositeVerifier(reg, lambda m: {"o:act"})
+    return v.verify(node, result, None, types.SimpleNamespace(policy_refs=["o:act"])).decision
 
 
 @pytest.mark.parametrize("shape", FAILED_SHAPES)
@@ -94,12 +95,12 @@ class _OnePlanner:
 def test_ungated_node_returning_staged_result_fails_not_commits():
     reg = CapabilityRegistry()
     reg.register(CapabilityManifest("o", [CapabilitySpec(
-        "stage", "o", provides=["done"], outputs={"done": "boolean"}, permissions=["*"])]))
+        "stage", "o", provides=["done"], outputs={"done": "boolean"})]))
     op = Operator("o", [capability("stage", lambda i: pending_approval("stage", done=False),
                                    provides=["done"], outputs={"done": "boolean"})])
     rt = MissionRuntime(reg, Executor(LocalOperatorClient({"o": op})),
                         planner=_OnePlanner(IntentStep(outcome="done", need="do it")))
-    m = rt.create_mission("do it", policy_refs=["*"])
+    m = rt.create_mission("do it", policy_refs=registry_grants(rt))
     rt.run(m.id)
     assert m.state == MissionState.FAILED
     failed = [e for e in rt.repo.timeline(m.id) if e["type"] == "NodeFailed"]
@@ -134,21 +135,21 @@ class _Stub:
 def test_launcher_refuses_extra_side_effecting_capability_and_cancels():
     rt = _Stub([("demo.send_email", True), ("demo.delete_all", True)])
     with pytest.raises(LaunchRefused):
-        MissionRuntimeLauncher(rt).launch(_req())
+        MissionRuntimeLauncher(rt, policy_refs=["demo:send"]).launch(_req())
     assert rt.cancelled == ["m-1"] and not rt.ran
     assert issubclass(LaunchRefused, BridgeError)
 
 
 def test_launcher_allows_read_only_extras_and_carries_principal_and_intervention():
     rt = _Stub([("demo.lookup", False), ("demo.send_email", True)])
-    assert MissionRuntimeLauncher(rt).launch(_req()) == "m-1"
+    assert MissionRuntimeLauncher(rt, policy_refs=["demo:send"]).launch(_req()) == "m-1"
     assert rt.created == {"principal": "alice", "intervention_id": "iv-9"}
 
 
 def test_launcher_refuses_when_plan_cannot_be_inspected():
     rt = _Stub([])
     with pytest.raises(LaunchRefused):
-        MissionRuntimeLauncher(rt).launch(_req())
+        MissionRuntimeLauncher(rt, policy_refs=["demo:send"]).launch(_req())
 
 
 def test_real_runtime_records_intervention_and_principal_on_mission():
@@ -157,7 +158,7 @@ def test_real_runtime_records_intervention_and_principal_on_mission():
     reg = CapabilityRegistry()
     reg.register(op.manifest)
     rt = MissionRuntime(reg, Executor(LocalOperatorClient({"demo": op})))
-    mid = MissionRuntimeLauncher(rt).launch(_req(goal="sent"))
+    mid = MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt)).launch(_req(goal="sent"))
     mission = rt._missions[mid]
     assert mission.intervention_id == "iv-9" and mission.principal == "alice"
     created = [e for e in rt.repo.timeline(mid) if e["type"] == "MissionCreated"][0]
@@ -177,7 +178,7 @@ def test_drive_without_approving_leaves_gate_parked():
     reg = CapabilityRegistry()
     reg.register(op.manifest)
     rt = MissionRuntime(reg, Executor(LocalOperatorClient({"demo": op})))
-    mid = MissionRuntimeLauncher(rt).launch(_req(goal="sent"))
+    mid = MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt)).launch(_req(goal="sent"))
     mission = drive(rt, mid, approver=lambda m, n: "reject")
     assert mission.state == MissionState.FAILED
 
@@ -193,15 +194,15 @@ class _SagaPlanner:
 def _saga_rt(undo):
     reg = CapabilityRegistry()
     reg.register(CapabilityManifest("billing", [CapabilitySpec(
-        "charge", "billing", provides=["charged"], side_effecting=True, undo="refund", permissions=["*"])]))
+        "charge", "billing", provides=["charged"], side_effecting=True, undo="refund")]))
     reg.register(CapabilityManifest("email", [CapabilitySpec(
-        "notify", "email", provides=["notified"], side_effecting=True, permissions=["*"]),
+        "notify", "email", provides=["notified"], side_effecting=True),
         CapabilitySpec("refund", "email", side_effecting=True, irreversible=True,
-                       irreversible_note="test fixture", permissions=["*"])]))
+                       irreversible_note="test fixture")]))
     handlers = {"charge": lambda i: {"charge_id": "c1"},
                 "notify": lambda i: (_ for _ in ()).throw(RuntimeError("smtp down")), "refund": undo}
     rt = MissionRuntime(reg, Executor(InMemoryOperatorClient(handlers)), planner=_SagaPlanner())
-    m = rt.create_mission("charge and notify", policy_refs=["*"], failure_policy="COMPENSATE_DECLARED")
+    m = rt.create_mission("charge and notify", policy_refs=registry_grants(rt), failure_policy="COMPENSATE_DECLARED")
     rt.run(m.id)
     return rt, m
 

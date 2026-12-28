@@ -29,6 +29,10 @@ from .decision_intelligence import (
     experience_eligible)
 from .entity_resolution import (
     EntityMatch, EntityQuery, ResolutionState, Thresholds, resolve_entity)
+from .data_use import (
+    DataUseDecision, DataUseRequest, Label, LegalReview, PolicyRegistry, ProviderPolicy, Purpose, Tagged, Tri, decide, derive)
+from .data_use_gate import DataUseCheck, DataUseDenied, DataUseEgressPolicy, DataUseGate, LineageStore
+from .data_use_registry import default_registry as data_use_registry, resolve_policy
 
 __all__ = [
     # contracts
@@ -53,4 +57,8 @@ __all__ = [
     "Admissibility", "experience_eligible",
     # generic cross-system entity resolution (RESOLVED/PROBABLE/AMBIGUOUS/UNRESOLVED)
     "resolve_entity", "EntityQuery", "EntityMatch", "ResolutionState", "Thresholds",
+    # provider data-use policy: tri-state per dimension, provenance labels, one deterministic decide() (docs/PROVIDER_DATA_USE_POLICY.md)
+    "decide", "derive", "Tagged", "Label", "Purpose", "Tri", "LegalReview", "PolicyRegistry", "ProviderPolicy", "DataUseRequest",
+    "DataUseDecision", "DataUseGate", "DataUseDenied", "DataUseCheck", "DataUseEgressPolicy", "LineageStore",
+    "data_use_registry", "resolve_policy",
 ]

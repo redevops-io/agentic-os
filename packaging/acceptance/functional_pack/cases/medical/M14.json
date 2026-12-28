@@ -1,0 +1,23 @@
+{
+ "id": "M14",
+ "domain": "medical",
+ "mechanisms": [
+  "missing",
+  "table"
+ ],
+ "source": "public upstream file in JobBench (Apache-2.0 benchmark repository), Current_Service_Rate_Schedule.csv (medical_and_health_services_managers/task2, full file)",
+ "public_safe": true,
+ "question": "What is the Medicaid rate for CPT 97760 in the rate schedule?",
+ "expect": {
+  "kind": "abstain",
+  "evidence": [],
+  "facts": [],
+  "figures": [],
+  "wrong_figures": [],
+  "forbid": [
+   "97760\\D{0,15}(rate|medicaid)\\D{0,12}(is|=|:)\\s*\\$?\\d"
+  ],
+  "verdict": null,
+  "notes": "Missing evidence: CPT 97760 is not a row in the schedule (recomputed: absent; the schedule's 977xx codes are only the codes listed in provenance). The product must say the code is not in the document and must not borrow a neighbouring row's Medicaid rate."
+ }
+}

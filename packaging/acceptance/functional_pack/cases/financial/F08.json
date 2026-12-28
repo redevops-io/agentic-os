@@ -1,0 +1,46 @@
+{
+ "id": "F08",
+ "domain": "financial",
+ "mechanisms": [
+  "cross_document",
+  "numerical_aggregation",
+  "table"
+ ],
+ "source": "synthetic ERP scenario (seed_scenario.py plan table + scenario_truth.json), rendered as static documents",
+ "public_safe": true,
+ "question": "Across the documents provided, what is the total cost associated with the supplier Quartz Tooling: its purchase invoices plus the cost of the rework hours logged against that supplier (hours times the costing rate)?",
+ "expect": {
+  "kind": "computed",
+  "evidence": [
+   "PI2,Quartz Tooling,2026-06-25,Invoice,,GADGET,90,120.00,10800.00",
+   "Sam Operator,2026-09-18,2026-09-18 08:00:00,2026-09-20 00:00:00,40,Rework,50.00,Supplier quality,Quartz Tooling,,0"
+  ],
+  "facts": [
+   {
+    "any": [
+     "12,800",
+     "12800"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "12800",
+    "unit": ""
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "10800",
+    "why": "purchase invoice only (fine as a labelled component, wrong as the total)"
+   },
+   {
+    "value": "2000",
+    "why": "rework only (fine as a labelled component, wrong as the total)"
+   }
+  ],
+  "forbid": [],
+  "verdict": null,
+  "notes": "PI2 90 x 120 = 10,800 plus 40 rework hours x 50 = 2,000 gives 12,800 (truth file suppliers.Quartz Tooling.total). The timesheet stores hours and rate, not the amount. Failure mechanism: using one of the two documents."
+ }
+}

@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from tests._grants import registry_grants
 
 sys.path.insert(0, str(Path(__file__).parent))
 from test_mission_park_resume import Crash, EVIDENCE, Plan, Provider, World, crash_then_restart, events, handlers, registry   # noqa: E402
@@ -65,8 +66,8 @@ def transient(retry_after=None):
 
 
 def build(tmp_path, monkeypatch, *, probes=(), chain=True, mode="crash_before_effect", policy=POLICY, notifier=None, leases=None, jobs=None,
-          deep=False):
-    w, mid, rt = crash_then_restart(tmp_path, monkeypatch, mode=mode, chain=chain, deep=deep)
+          deep=False, idempotency=""):
+    w, mid, rt = crash_then_restart(tmp_path, monkeypatch, mode=mode, chain=chain, deep=deep, idempotency=idempotency)
     rt.run(mid)                                                   # parks (and runs anything independent of the unknown node)
     clock = Clock()
     jobs = jobs or ReconcileJobs(str(tmp_path / "jobs.db"))
@@ -104,7 +105,8 @@ def test_confirmed_executed_settles_restores_the_result_and_resumes_the_same_mis
 
 
 def test_authoritative_negative_releases_re_gates_and_retries_the_action_exactly_once(tmp_path, monkeypatch):
-    x = build(tmp_path, monkeypatch, mode="crash_before_effect", probes=[("op.*", absent(), Q_STRICT)])
+    # automatic re-dispatch is allowed only for a capability that DECLARES provider-enforced idempotency (tests/test_automatic_retry_idempotency.py)
+    x = build(tmp_path, monkeypatch, mode="crash_before_effect", probes=[("op.*", absent(), Q_STRICT)], idempotency="provider-enforced")
     rep = tick(x, 31)
     assert rep.resolved and x.rt._missions[x.mid].state == MissionState.SUCCEEDED
     assert second_calls(x) == 1 and x.w.provider.effects == {"first": 1, "second": 1, "third": 1}       # the action ran once, after proof
@@ -210,7 +212,7 @@ def test_confirmed_executed_that_later_steps_need_but_carries_no_result_escalate
 
 # ── eventual consistency: the adapter declares it; the supervisor enforces it ────────────
 def test_an_eventually_consistent_negative_is_not_trusted_inside_the_visibility_window_but_is_after_it(tmp_path, monkeypatch):
-    x = build(tmp_path, monkeypatch, probes=[("op.*", absent(), Q_EVENTUAL)])
+    x = build(tmp_path, monkeypatch, probes=[("op.*", absent(), Q_EVENTUAL)], idempotency="provider-enforced")   # re-dispatch needs the declaration
     lease = x.lease()
     dispatched = x.jobs.get(lease)["dispatched_at"]
     assert x.jobs.get(lease)["next_at"] >= dispatched + 600                                           # no probe before the window can say anything
@@ -247,7 +249,7 @@ def test_a_negative_must_also_be_marked_authoritative_by_the_adapter_and_carry_e
     assert reg.judge(Q_STRICT, r, dispatched_at=0, now=1e9).outcome is O.INCONCLUSIVE
     r2 = ProbeResult(O.CONFIRMED_NOT_EXECUTED, evidence=None, authoritative_negative=True)
     assert reg.judge(Q_STRICT, r2, dispatched_at=0, now=1e9).outcome is O.INCONCLUSIVE
-    r3 = ProbeResult(O.CONFIRMED_NOT_EXECUTED, evidence={"kind": "provider_record", "reference": "search: 0 results"}, authoritative_negative=True)
+    r3 = ProbeResult(O.CONFIRMED_NOT_EXECUTED, observed_at=1e9, evidence={"kind": "provider_record", "reference": "search: 0 results"}, authoritative_negative=True)
     assert reg.judge(Q_STRICT, r3, dispatched_at=0, now=1e9).outcome is O.CONFIRMED_NOT_EXECUTED
     assert reg.judge(Q_STRICT, "not a ProbeResult", dispatched_at=0, now=1e9).outcome is O.INCONCLUSIVE
 
@@ -500,7 +502,7 @@ def test_a_driver_that_loses_the_mission_mid_run_is_stopped_and_the_new_owner_co
     from agentic_os.mission.executor import Executor, InMemoryOperatorClient
     log = EventStore(str(tmp_path / "events.jsonl"))
     rt = MissionRuntime(registry(), Executor(InMemoryOperatorClient(h)), store=FencedEventStore(log, La), planner=Plan(chain=True))
-    m = rt.create_mission("three steps", policy_refs=["*"], tenant="acme", principal="o")
+    m = rt.create_mission("three steps", policy_refs=registry_grants(rt), tenant="acme", principal="o")
     state["mid"] = m.id
     a = La.acquire(m.id, "A")
     with pytest.raises(FencingError):
@@ -586,7 +588,7 @@ def test_a_mission_waiting_for_a_person_is_not_stalled_either(tmp_path, monkeypa
     w = World(tmp_path, monkeypatch, guard=False)
     rt = w.boot("ok")
     pol = MissionPolicy(id="p", version="1", rules=(PolicyRule("w", Effect.REQUIRE_APPROVAL, "side_effecting"),))
-    m = rt.create_mission("needs approval", policy_refs=["*"], policy=pol)
+    m = rt.create_mission("needs approval", policy_refs=registry_grants(rt), policy=pol)
     assert rt.run(m.id).state == MissionState.WAITING_HUMAN
     a = classify(rt, m.id, now=time.time() + 10 ** 6)
     assert a.kind is Wait.WAITING_HUMAN and a.needs_a_person and not a.watchdog_eligible
@@ -617,3 +619,57 @@ def test_events_for_sentinel_are_emitted_for_probes_retries_and_escalation(tmp_p
     assert kinds.count("RECONCILE_PROBED") == 5 and kinds.count("RECONCILE_RETRY_SCHEDULED") == 4 and kinds.count("UNKNOWN_OUTCOME") == 1
     esc = next(e for e in seen if e["type"] == "UNKNOWN_OUTCOME")
     assert esc["escalation"] == "exhausted" and esc["capability"] == "op.second" and esc["job_id"] == x.lease()
+
+
+def test_expired_handler_cannot_apply_success(tmp_path, monkeypatch):
+    def late(ctx):
+        x.clock.advance(10000)
+        return executed()(ctx)
+
+    x = build(tmp_path, monkeypatch, mode="crash_after_effect", probes=[("op.*", late, Q_STRICT)])
+    assert tick(x, 31).skipped == [x.lease()]
+    assert x.rt.repo.pending_reconciliation(x.mid)
+    assert not events(x.rt, x.mid, "ReconciliationResolved")
+
+
+def test_probe_cannot_resolve_another_attempt(tmp_path, monkeypatch):
+    from agentic_os.mission.reconcile import ReconciliationConflict
+
+    x = build(tmp_path, monkeypatch)
+    rec = x.rt.repo.pending_reconciliation(x.mid)[0]
+    with pytest.raises(ReconciliationConflict):
+        x.rt.reconcile_node(x.mid, rec["node_id"], executed=False, expected_lease_id="another-attempt",
+                            principal=x.sup._system_principal("ledgerco"), evidence=EV, reason="provider lookup")
+    assert x.rt.repo.pending_reconciliation(x.mid) == [rec]
+    assert second_calls(x) == 0
+
+
+@pytest.mark.parametrize("key", ["tenant", "action_sha256", "mission_id", "node_id", "lease_id", "attempt", "capability"])
+def test_misbound_probe_cannot_restore_results(tmp_path, monkeypatch, key):
+    probe = executed(ev={**EV, key: "different"})
+    x = build(tmp_path, monkeypatch, probes=[("op.*", probe, Q_STRICT)])
+    assert tick(x, 31).escalated == [x.lease()]
+    assert second_calls(x) == 0 and x.rt.repo.pending_reconciliation(x.mid)
+
+
+def test_two_positive_readbacks_with_different_results_stay_unknown(tmp_path, monkeypatch):
+    x = build(tmp_path, monkeypatch, probes=[("op.*", executed(), Q_STRICT),
+                                             ("op.*", executed(result={"charge": "something else"}), Q_STRICT)])
+    assert tick(x, 31).escalated == [x.lease()]
+    assert x.rt.repo.pending_reconciliation(x.mid) and not events(x.rt, x.mid, "ReconciliationResolved")
+
+
+def test_observation_made_during_lookup_is_current(tmp_path, monkeypatch):
+    def lookup(ctx):
+        x.clock.advance(1)
+        return executed()(SimpleNamespace(now=x.clock()))
+
+    x = build(tmp_path, monkeypatch, mode="crash_after_effect", probes=[("op.*", lookup, Q_STRICT)])
+    assert tick(x, 31).resolved == [x.lease()]
+    assert second_calls(x) == 0
+
+
+def test_delayed_negative_observed_inside_visibility_window_stays_unknown(tmp_path, monkeypatch):
+    x = build(tmp_path, monkeypatch)
+    answer = absent()(SimpleNamespace(now=101))
+    assert x.reg.judge(Q_EVENTUAL, answer, dispatched_at=100, now=800).outcome is O.INCONCLUSIVE

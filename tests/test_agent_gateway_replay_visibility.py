@@ -493,6 +493,8 @@ def test_a_reconciled_result_is_replayed_only_to_the_request_it_was_authorised_f
     prov.fail_next = True
     refund(gw, who)
     (lease,) = gw.unresolved_calls("acme:agent")
+    from tests._mission_readback import VerifiedProvider
+    gw.evidence_verifier = VerifiedProvider(lambda *_: "applied", {"ok": True, "provider_object_id": "obj_1"})
     gw.reconcile_call(lease["lease_id"], executed=True, evidence=EVIDENCE, actor="ops@acme", reason="refund obj_1 is in the dashboard",
                       result={"ok": True, "provider_object_id": "obj_1"})
     changed = refund(gw, who, amount=99)
@@ -551,6 +553,8 @@ def test_a_reconciled_write_that_is_not_declared_idempotent_is_not_sent_again():
     prov.fail_next = True                                                      # the provider timed out after applying the refund
     assert refund_plain(gw, who).status is GatewayStatus.ERROR and prov.sends == 1
     (lease,) = gw.unresolved_calls("acme:agent")
+    from tests._mission_readback import VerifiedProvider
+    gw.evidence_verifier = VerifiedProvider(lambda *_: "applied", {"ok": True, "provider_object_id": "obj_1"})
     gw.reconcile_call(lease["lease_id"], executed=True, evidence=EVIDENCE, actor="ops@acme", reason="refund obj_1 is in the dashboard",
                       result={"ok": True, "provider_object_id": "obj_1"})
     again = refund_plain(gw, who)
@@ -564,6 +568,7 @@ def test_a_write_reconciled_as_not_executed_may_be_sent_again():
     prov.fail_next = True
     refund_plain(gw, who)
     (lease,) = gw.unresolved_calls("acme:agent")
+    gw.evidence_verifier = lambda *_: "not_applied"
     gw.reconcile_call(lease["lease_id"], executed=False, evidence=EVIDENCE, actor="ops@acme", reason="no refund exists for this key")
     assert refund_plain(gw, who).ok and prov.sends == 2                       # a person attested that it did not happen
 

@@ -1,0 +1,120 @@
+{
+ "schema": "aos.suite-manifest/v1",
+ "suite": "community",
+ "env_dir": "/abs/suite-state",
+ "secrets": {
+  "store": "file",
+  "path": "/abs/suite-state/keys.env",
+  "format": "dotenv",
+  "mode": "0600"
+ },
+ "services": [
+  {
+   "id": "twenty",
+   "label": "Twenty",
+   "url": "http://127.0.0.1:3000",
+   "kind": "core",
+   "connection": {
+    "provider": "twenty",
+    "fields": {
+     "base_url": "http://127.0.0.1:3000",
+     "api_key": {
+      "ref": "TWENTY_API_KEY"
+     }
+    }
+   }
+  },
+  {
+   "id": "erpnext",
+   "label": "Erpnext",
+   "url": "http://127.0.0.1:8000",
+   "kind": "core",
+   "connection": {
+    "provider": "erpnext",
+    "fields": {
+     "base_url": "http://127.0.0.1:8000",
+     "api_key": {
+      "ref": "ERPNEXT_API_KEY"
+     },
+     "api_secret": {
+      "ref": "ERPNEXT_API_SECRET"
+     }
+    }
+   }
+  },
+  {
+   "id": "chatwoot",
+   "label": "Chatwoot",
+   "url": "http://127.0.0.1:3030",
+   "kind": "core",
+   "connection": {
+    "provider": "chatwoot",
+    "fields": {
+     "base_url": "http://127.0.0.1:3030",
+     "api_token": {
+      "ref": "CHATWOOT_API_TOKEN"
+     },
+     "account_id": "1"
+    }
+   }
+  },
+  {
+   "id": "lago",
+   "label": "Lago",
+   "url": "http://127.0.0.1:3020",
+   "kind": "core",
+   "connection": {
+    "provider": "lago",
+    "fields": {
+     "base_url": "http://127.0.0.1:3020",
+     "api_key": {
+      "ref": "LAGO_API_KEY"
+     }
+    }
+   }
+  },
+  {
+   "id": "listmonk",
+   "label": "Listmonk",
+   "url": "http://127.0.0.1:9000",
+   "kind": "core",
+   "connection": {
+    "provider": "listmonk",
+    "fields": {
+     "base_url": "http://127.0.0.1:9000",
+     "api_user": "suite-api",
+     "api_token": {
+      "ref": "LISTMONK_API_TOKEN"
+     }
+    }
+   }
+  },
+  {
+   "id": "umami",
+   "label": "Umami",
+   "url": "http://127.0.0.1:3040",
+   "kind": "core",
+   "connection": {
+    "provider": "umami",
+    "fields": {
+     "base_url": "http://127.0.0.1:3040",
+     "username": "admin",
+     "password": {
+      "ref": "UMAMI_ADMIN_PASS"
+     },
+     "website_id": "0b6e4a52-5d3c-4f7b-9a1e-2c8d7f6e5a41"
+    }
+   }
+  },
+  {
+   "id": "postiz",
+   "label": "Postiz",
+   "url": "http://127.0.0.1:5000",
+   "kind": "core"
+  }
+ ],
+ "compose_project": "rails-suite",
+ "profiles": [
+  "workflows"
+ ]
+}

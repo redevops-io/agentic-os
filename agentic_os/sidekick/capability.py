@@ -19,6 +19,8 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
 
+from agentic_os.user_context.declaration import ContextSupport
+
 
 class CapabilityDomain(str, Enum):
     """The commercial-lifecycle families (plan §2/§4)."""
@@ -75,6 +77,10 @@ class SidekickCapability:
     status: str = "DESIGNED_ONLY"                           # audit status (see capability matrix)
     code_ref: str = ""                                      # where the implementation lives
     handler: Optional[Callable[..., Any]] = field(default=None, compare=False)
+    #: the user context this capability understands (agentic_os.user_context): which keys a person may set for it, of which role and scope. Sidekick holds
+    #: no per-application knowledge; a capability that honours a person's preferences, rules or conventions DECLARES them here, and only declared keys
+    #: are ever read. Declare only what the bound handler really honours: a key nothing reads would promise an effect it does not have.
+    context_support: Optional[ContextSupport] = None
 
     def __post_init__(self) -> None:
         if not self.capability_id or "." not in self.capability_id:
@@ -82,6 +88,8 @@ class SidekickCapability:
         head = self.capability_id.split(".", 1)[0]
         if head != self.domain.value:
             raise ValueError(f"capability_id {self.capability_id!r} does not match domain {self.domain.value!r}")
+        if self.context_support is not None and self.context_support.capability_id != self.capability_id:
+            raise ValueError(f"context_support is declared for {self.context_support.capability_id!r}, not {self.capability_id!r}")
 
     @property
     def bound(self) -> bool:
@@ -138,6 +146,10 @@ class CapabilityRegistry:
 
     def all(self) -> Tuple[SidekickCapability, ...]:
         return tuple(self._caps[k] for k in sorted(self._caps))
+
+    def context_supports(self) -> Tuple[ContextSupport, ...]:
+        """What each capability that declares user-context support understands (for the context screen and the resolver)."""
+        return tuple(c.context_support for c in self.all() if c.context_support is not None)
 
     def by_domain(self, domain: CapabilityDomain) -> Tuple[SidekickCapability, ...]:
         return tuple(c for c in self.all() if c.domain == domain)

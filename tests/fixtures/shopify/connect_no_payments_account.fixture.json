@@ -1,0 +1,23 @@
+{
+  "_note": "SYNTHETIC FIXTURE: invented values written from Shopify's Admin GraphQL 2026-10 reference pages. Not captured from, and not run against, any Shopify store (payouts cannot exist on a development store). Proves the code honours the documented shape, not that Shopify behaves this way.",
+  "data": {
+    "shop": {
+      "id": "gid://shopify/Shop/1",
+      "name": "Synthetic Dev Store",
+      "myshopifyDomain": "synthetic-dev-store.myshopify.com",
+      "currencyCode": "USD"
+    },
+    "shopifyPaymentsAccount": null
+  },
+  "extensions": {
+    "cost": {
+      "requestedQueryCost": 4,
+      "actualQueryCost": 4,
+      "throttleStatus": {
+        "maximumAvailable": 2000.0,
+        "currentlyAvailable": 1996,
+        "restoreRate": 100.0
+      }
+    }
+  }
+}

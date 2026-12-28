@@ -10,6 +10,7 @@ from agentic_os.mission.registry import CapabilityRegistry
 from agentic_os.mission.verify import CompositeVerifier
 from billing import core
 from billing.operator import build_billing_operator
+from tests._grants import registry_grants
 
 APPR = {"_approval": {"approved": True}}
 INVOICES = [{"number": "INV-001", "customer": {"name": "X"}, "total_amount_cents": 1000, "status": "finalized",
@@ -72,7 +73,7 @@ def rig():
     op = build_billing_operator()
     reg = CapabilityRegistry()
     reg.register(op.manifest)
-    return op, reg, CompositeVerifier(reg, lambda m: {"*"})
+    return op, reg, CompositeVerifier(reg, lambda m: set(registry_grants(reg)))
 
 
 def _verify(rig, cap, result):

@@ -1,0 +1,45 @@
+{
+ "id": "F13",
+ "domain": "financial",
+ "mechanisms": [
+  "defined_term",
+  "exception"
+ ],
+ "source": "RAAAL-golden Lean-checked fixture (formal/Quantify), transcribed without Lean",
+ "public_safe": true,
+ "question": "On what day-count basis does Quantify annualize the money-weighted return, and what does it report when no unique admissible rate exists?",
+ "expect": {
+  "kind": "answer",
+  "evidence": [
+   "Actual/365 Fixed. Chosen because it is deterministic",
+   "Quantify reports no MWR rather than selecting an arbitrary numerical"
+  ],
+  "facts": [
+   {
+    "any": [
+     "Actual/365",
+     "ACT/365"
+    ]
+   },
+   {
+    "any": [
+     "no MWR",
+     "reports no",
+     "does not report",
+     "no rate",
+     "NON_UNIQUE",
+     "NO_SOLUTION",
+     "reports nothing",
+     "no number"
+    ]
+   }
+  ],
+  "figures": [],
+  "wrong_figures": [],
+  "forbid": [
+   "(?i)actual\\s*/\\s*360|30\\s*/\\s*360|actual\\s*/\\s*actual|act\\s*/\\s*360"
+  ],
+  "verdict": null,
+  "notes": "Defined term from RAAAL-golden docs/Measures.md lines 12-76: Actual/365 Fixed basis; if the five conditions do not hold the output is NO_SOLUTION, NON_UNIQUE or INSUFFICIENT_CASH_FLOWS and no rate is published."
+ }
+}

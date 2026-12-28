@@ -11,6 +11,7 @@ from agentic_os.mission.registry import CapabilityRegistry
 from agentic_os.mission.verify import CompositeVerifier
 from compliance import core
 from compliance.operator import build_compliance_operator
+from tests._grants import registry_grants
 
 APPR = {"_approval": {"approved": True}}
 RULE = "xccdf_org.ssgproject.content_rule_ssh_disable_root_login"
@@ -35,7 +36,7 @@ def rig(monkeypatch, tmp_path):
     op = build_compliance_operator()
     reg = CapabilityRegistry()
     reg.register(op.manifest)
-    return op, reg, CompositeVerifier(reg, lambda m: {"*"})
+    return op, reg, CompositeVerifier(reg, lambda m: set(registry_grants(reg)))
 
 
 def _verify(rig, cap, result):

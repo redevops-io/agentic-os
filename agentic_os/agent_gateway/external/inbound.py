@@ -47,7 +47,13 @@ class InboundExternalAgentBridge:
         if not request.goal.strip():
             raise InboundError("malformed inbound request: empty goal")            # fail closed
         constraints = self._requested_constraints(request)
-        mission = self.runtime.create_mission(request.goal, constraints=constraints)
+        # Grants come from the deployment (AGENTIC_OS_MISSION_GRANTS_INBOUND), never from the request: the agent's
+        # permission scope travels only as requested constraints. Unset or invalid, MissionGrantsNotConfigured is raised
+        # and nothing is recorded.
+        from agentic_os.mission.path_grants import grants_for   # noqa: PLC0415
+        grants, allowed = grants_for("inbound", getattr(self.runtime, "registry", None))
+        mission = self.runtime.create_mission(request.goal, constraints=constraints, policy_refs=grants,
+                                              **({"allowed_capabilities": allowed} if allowed is not None else {}))
         ran = self.runtime.run(mission.id)
         state = _state_name(ran)
         return MissionHandle(mission_id=ran.id, state=state, needs_approval=(state == "WAITING_HUMAN"))

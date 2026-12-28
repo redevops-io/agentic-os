@@ -1,0 +1,2193 @@
+{
+  "generated": "by `python -m qualification.integrations generate`; never edited by hand",
+  "generator": "qualification.integrations/2",
+  "record_schema": "redevops.integration-qualification/v1",
+  "records": [
+    {
+      "class": "fixture-tested",
+      "component": {
+        "kind": "app",
+        "name": "Market Radar app (website change watching over changedetection.io)",
+        "paths": [
+          "apps/market-radar/core.py",
+          "apps/market-radar/operator.py"
+        ]
+      },
+      "connector": "changedetection",
+      "data": "synthetic",
+      "evidence": [
+        {
+          "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+          "kind": "test-code",
+          "path": "apps/market-radar/test_operator.py"
+        }
+      ],
+      "id": "changedetection-market-radar-fixture",
+      "identity": {
+        "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+        "kind": "repository-commit"
+      },
+      "implementation": {
+        "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+        "in_published_release": false,
+        "product": "agentic-os-apps",
+        "ref": "main",
+        "releases": []
+      },
+      "limitations": [
+        "Fixture-tested only: no changedetection.io was contacted by this test file."
+      ],
+      "operations": [
+        {
+          "access": "write",
+          "name": "add watch",
+          "result": "A watch was posted to the changedetection API and a repeat of the same request created nothing more."
+        },
+        {
+          "access": "read",
+          "name": "brief",
+          "result": "The brief was read-only and its numbers were computed from the live watches the fake returned."
+        }
+      ],
+      "public_text": {
+        "title": "changedetection.io: the Market Radar app, tested with a fake core",
+        "verified": "The Market Radar app's own tests pass against a fake changedetection.io: it adds a watch once and reads a brief without changing anything. No real changedetection.io was contacted in these tests."
+      },
+      "run": null,
+      "schema": "redevops.integration-qualification/v1",
+      "service": null,
+      "simulated": [
+        "changedetection.io (a fake core inside the test)",
+        "the Mission Runtime's operator client, driving the operator over a test HTTP client"
+      ],
+      "subject": "repository-code"
+    },
+    {
+      "class": "real-service-tested",
+      "component": {
+        "kind": "test-harness-adapter",
+        "name": "Chatwoot adapter and event mapper local to the real-service harness",
+        "paths": [
+          "packaging/acceptance/real_services/chatwoot_boundary.py",
+          "packaging/acceptance/real_services/real_chatwoot.py"
+        ]
+      },
+      "connector": "chatwoot",
+      "data": "synthetic",
+      "evidence": [
+        {
+          "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+          "kind": "test-code",
+          "path": "packaging/acceptance/real_services/real_chatwoot.py"
+        },
+        {
+          "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+          "kind": "test-code",
+          "path": "packaging/acceptance/real_services/chatwoot_boundary.py"
+        },
+        {
+          "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+          "kind": "test-code",
+          "path": "packaging/acceptance/real_services/chatwoot_setup.py"
+        },
+        {
+          "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+          "kind": "test-code",
+          "path": "packaging/acceptance/real_services/compose.chatwoot.yml"
+        },
+        {
+          "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+          "kind": "test-code",
+          "path": "packaging/acceptance/real_services/run.sh"
+        },
+        {
+          "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+          "kind": "public-report",
+          "path": "docs/integrations/REAL_SERVICE_TIER.md"
+        }
+      ],
+      "exercised_paths": [
+        "agentic_os/integration/webhook_verifiers.py",
+        "agentic_os/integration/durable_inbox.py",
+        "agentic_os/integration/webhook_route.py"
+      ],
+      "id": "chatwoot-boundary-harness-real-20261130",
+      "identity": {
+        "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+        "kind": "repository-commit"
+      },
+      "implementation": {
+        "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+        "in_published_release": false,
+        "product": "integration-layer",
+        "ref": "qual/int-real-services",
+        "releases": []
+      },
+      "limitations": [
+        "This run drove an adapter that lives in the harness. It does not qualify the product's Chatwoot adapter (workflow W2), which has not had its own real-service run.",
+        "What it does show about the product is the webhook verifier, the durable inbox and the boundary's behaviour against a real Chatwoot.",
+        "One Chatwoot instance at one version and one account; other channels, SSO and permission-limited roles were not tried.",
+        "Chatwoot did not retry a failed webhook delivery; that was observed once."
+      ],
+      "operations": [
+        {
+          "access": "webhook",
+          "name": "message_created and conversation events",
+          "result": "Account and inbox webhooks delivered signed events matching the scheme the product verifier assumes; tampered, wrong-secret, stale, forged and unsigned deliveries were refused and a re-posted delivery recognised as a duplicate."
+        },
+        {
+          "access": "webhook",
+          "name": "inbound pipeline",
+          "result": "Real events went through the durable inbox; a customer's message was told from the team's own writes and a STOP became a suppression."
+        },
+        {
+          "access": "write",
+          "name": "private note and public reply",
+          "result": "Written through the harness-local adapter after approval and read back; a reply after STOP was refused with nothing sent."
+        },
+        {
+          "access": "write",
+          "name": "conversation status",
+          "result": "Resolved and reopened under a terms grant and read back; an invalid status was refused before any request."
+        }
+      ],
+      "public_text": {
+        "title": "Chatwoot: webhooks and boundary writes tested against a real Chatwoot, through a test-harness adapter",
+        "verified": "On 2026-11-30 the product's webhook verifier and durable inbox were run on one developer machine against a real self-hosted Chatwoot 4.19.1 Community with synthetic data: 33 of 33 checks passed. Writes went through an adapter that exists only in the test harness, so this does not qualify the product's own Chatwoot adapter."
+      },
+      "qualifies_product_adapter": false,
+      "run": {
+        "date": "2026-11-30",
+        "failed": 0,
+        "id": "20261130",
+        "passed": 33,
+        "scope": "one Mac with Docker Desktop, throwaway containers removed at the end, evidence kept by the operator and not published",
+        "skipped": null,
+        "url": null,
+        "where": "developer-machine"
+      },
+      "schema": "redevops.integration-qualification/v1",
+      "service": {
+        "deployment": "self-hosted-throwaway",
+        "edition": "Community, self-hosted, API channel inbox",
+        "images": [
+          {
+            "digest": "sha256:a0d571a3a2f78f4fa4b1d7c21a53309c0184068d6021b3664ab37788faef04c1",
+            "ref": "chatwoot/chatwoot:v4.19.1@sha256:a0d571a3a2f78f4fa4b1d7c21a53309c0184068d6021b3664ab37788faef04c1"
+          },
+          {
+            "digest": "sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f",
+            "ref": "pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f"
+          },
+          {
+            "digest": "sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f",
+            "ref": "redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f"
+          }
+        ],
+        "product": "chatwoot",
+        "version": "4.19.1"
+      },
+      "simulated": [
+        "the customer (an incoming message on an API-channel inbox; no WhatsApp, e-mail or web widget)",
+        "the Chatwoot adapter and event mapper, which are written for the harness and are not the product's own adapter"
+      ],
+      "subject": "repository-code"
+    },
+    {
+      "class": "real-service-tested",
+      "component": {
+        "kind": "app",
+        "name": "Support app against Chatwoot",
+        "paths": [
+          "apps/support/app.py",
+          "apps/support/core.py",
+          "apps/support/operator.py"
+        ]
+      },
+      "connector": "chatwoot",
+      "data": "synthetic",
+      "evidence": [
+        {
+          "kind": "ci-run",
+          "url": "https://github.com/redevops-io/agentic-os/actions/runs/45501792422/job/138826692462"
+        },
+        {
+          "commit": "32cd76ab7c9016aa10f099e699ddb19d6155352d",
+          "kind": "test-code",
+          "path": "scripts/integration-checks/check_support_chatwoot.py"
+        },
+        {
+          "commit": "32cd76ab7c9016aa10f099e699ddb19d6155352d",
+          "kind": "test-code",
+          "path": "scripts/integration-checks/run_with_throwaway_core.sh"
+        },
+        {
+          "commit": "32cd76ab7c9016aa10f099e699ddb19d6155352d",
+          "kind": "test-code",
+          "path": ".github/workflows/integration-checks.yml"
+        }
+      ],
+      "exercised_paths": [
+        "apps/support/app.py",
+        "apps/support/core.py",
+        "apps/support/operator.py"
+      ],
+      "id": "chatwoot-support-ci-20261124",
+      "identity": {
+        "commit": "32cd76ab7c9016aa10f099e699ddb19d6155352d",
+        "kind": "repository-commit"
+      },
+      "implementation": {
+        "commit": "32cd76ab7c9016aa10f099e699ddb19d6155352d",
+        "in_published_release": false,
+        "product": "agentic-os-apps",
+        "ref": "test/integration-checks-real-cores",
+        "releases": []
+      },
+      "limitations": [
+        "The app was checked against the Chatwoot Application API only; webhooks and other channels were not part of this check.",
+        "The Chatwoot image digest was not recorded in the run log; the image is named by its published tag.",
+        "The workflow ran on the pull request's merge with main at the time, not on the commit alone.",
+        "The pull request (#782) was squash-merged into main as bc99586e42a12043e192a4be1412f8072ec9e171, so this commit is the pull request's head and is not part of main's history.",
+        "One instance of one core version, synthetic data, one account."
+      ],
+      "operations": [
+        {
+          "access": "read",
+          "name": "list conversations",
+          "result": "The app listed the conversation from the real Chatwoot, with no sample data."
+        },
+        {
+          "access": "write",
+          "name": "draft reply",
+          "result": "Chatwoot held exactly one new message and it was a private note; nothing customer-visible was created."
+        },
+        {
+          "access": "write",
+          "name": "resolve, escalate and welcome message",
+          "result": "Each was staged without approval and changed nothing in Chatwoot; with approval the conversation read back as resolved and the welcome message read back as outgoing and not private."
+        }
+      ],
+      "public_text": {
+        "title": "Chatwoot: the Support app checked against a real Chatwoot",
+        "verified": "On 2026-11-24 a public CI run started a throwaway Chatwoot 4.18.0 Community and ran the Support app against it: 20 of 20 checks passed. A drafted reply stayed a private note, resolving, escalating and sending a welcome message waited for approval and changed nothing without it, and approved actions read back correctly from Chatwoot."
+      },
+      "run": {
+        "conclusion": "success",
+        "date": "2026-11-24",
+        "failed": 0,
+        "id": "45501792422",
+        "passed": 20,
+        "scope": "the integration-checks job for support; passed counts the checks that reported ok: true",
+        "skipped": null,
+        "url": "https://github.com/redevops-io/agentic-os/actions/runs/45501792422/job/138826692462",
+        "where": "public-ci"
+      },
+      "schema": "redevops.integration-qualification/v1",
+      "service": {
+        "deployment": "self-hosted-throwaway",
+        "edition": "Community, self-hosted",
+        "images": [
+          {
+            "digest": null,
+            "digest_note": "The run log does not show this image's digest: the script pulled it implicitly with a docker run whose output went to a file that was not kept. Only the published tag is known.",
+            "ref": "chatwoot/chatwoot:v4.18.0"
+          },
+          {
+            "digest": "sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f",
+            "ref": "pgvector/pgvector:pg16"
+          },
+          {
+            "digest": "sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe",
+            "ref": "redis:7-alpine"
+          }
+        ],
+        "product": "chatwoot",
+        "version": "4.18.0"
+      },
+      "simulated": [
+        "the operator's approval, which the check script supplies"
+      ],
+      "subject": "repository-code"
+    },
+    {
+      "class": "fixture-tested",
+      "component": {
+        "kind": "product-component",
+        "name": "Chatwoot adapter and workflow W2, omnichannel customer communication",
+        "paths": [
+          "agentic_os/integration/chatwoot_adapter.py",
+          "agentic_os/integration/w2.py",
+          "agentic_os/integration/w2_receiver.py",
+          "agentic_os/integration/w2_service.py"
+        ]
+      },
+      "connector": "chatwoot",
+      "data": "synthetic",
+      "evidence": [
+        {
+          "commit": "1ec7d35b159f58d6df7a178dfe18b21060990de0",
+          "kind": "test-code",
+          "path": "tests/test_w2_boundary.py"
+        },
+        {
+          "commit": "1ec7d35b159f58d6df7a178dfe18b21060990de0",
+          "kind": "test-code",
+          "path": "tests/test_w2_webhooks.py"
+        },
+        {
+          "commit": "1ec7d35b159f58d6df7a178dfe18b21060990de0",
+          "kind": "test-code",
+          "path": "tests/test_w2_workflow.py"
+        },
+        {
+          "commit": "1ec7d35b159f58d6df7a178dfe18b21060990de0",
+          "kind": "test-code",
+          "path": "tests/test_w2_entry_points.py"
+        }
+      ],
+      "id": "chatwoot-w2-adapter-fixture",
+      "identity": {
+        "commit": "1ec7d35b159f58d6df7a178dfe18b21060990de0",
+        "kind": "repository-commit"
+      },
+      "implementation": {
+        "commit": "1ec7d35b159f58d6df7a178dfe18b21060990de0",
+        "in_published_release": false,
+        "product": "integration-layer",
+        "ref": "feat/int-w2-chatwoot",
+        "releases": []
+      },
+      "limitations": [
+        "This adapter has not had its own real-service run, so it is not qualified above fixture-tested.",
+        "The real-service run of 2026-11-30 against Chatwoot drove an adapter that lives in the test harness, not this one.",
+        "The webhook signature scheme is implemented as documented; against a real Chatwoot it has been checked only through the verifier in the harness run."
+      ],
+      "operations": [
+        {
+          "access": "webhook",
+          "name": "message_created webhook",
+          "result": "Deliveries produced by the Chatwoot simulator with the documented signature were verified and turned into interaction events; a duplicate delivery gave one message and one reply."
+        },
+        {
+          "access": "write",
+          "name": "private note, reply, assignment and status",
+          "result": "Written through the adapter to the Chatwoot simulator only after a person's approval of exactly that text, or under a standing permission for a routine class."
+        }
+      ],
+      "public_text": {
+        "title": "Chatwoot adapter for workflow W2: tested with a simulator, not yet against a real Chatwoot",
+        "verified": "The product's Chatwoot adapter and workflow W2 pass their tests against a Chatwoot simulator. They have not been run against a real Chatwoot, so they are not qualified as working with the real service."
+      },
+      "run": null,
+      "schema": "redevops.integration-qualification/v1",
+      "service": null,
+      "simulated": [
+        "Chatwoot (the repository's own simulator)",
+        "the customer's channel (WhatsApp, Messenger, Instagram, Telegram, e-mail)"
+      ],
+      "subject": "repository-code"
+    },
+    {
+      "class": "real-service-tested",
+      "component": {
+        "kind": "workflow",
+        "name": "QA finding, approved edge block and re-test through Projects, Edge Sentinel and CrowdSec",
+        "paths": [
+          "deploy/combined/bundle-remediation.sh",
+          "deploy/combined/compose.bundle.yml"
+        ]
+      },
+      "connector": "crowdsec",
+      "data": "synthetic",
+      "end_to_end": false,
+      "evidence": [
+        {
+          "kind": "ci-run",
+          "url": "https://github.com/redevops-io/agentic-os/actions/runs/45501834990/job/138831144667"
+        },
+        {
+          "commit": "5956a577a9659d9237c3b26df8be60c3bf7843bf",
+          "kind": "test-code",
+          "path": "deploy/combined/bundle-remediation.sh"
+        },
+        {
+          "commit": "5956a577a9659d9237c3b26df8be60c3bf7843bf",
+          "kind": "test-code",
+          "path": ".github/workflows/bundle-install-e2e.yml"
+        },
+        {
+          "commit": "5956a577a9659d9237c3b26df8be60c3bf7843bf",
+          "kind": "test-code",
+          "path": "deploy/combined/compose.bundle.yml"
+        }
+      ],
+      "exercised_paths": [
+        "deploy/combined/bundle-remediation.sh",
+        "deploy/combined/compose.bundle.yml"
+      ],
+      "id": "crowdsec-edge-block-bundle-0-1-8-ci-20261124",
+      "identity": {
+        "digests": [
+          "sha256:2f527c9bb8b367120eb08b82890aa912ce96bfa1ada93dda0721700e4b4e0dde",
+          "sha256:3eafa41f32e5fa970a6dd49b01866dfa62fbb02b68d2ab83ea336d91f6060874",
+          "sha256:d9f4a9e2b34af5c0ee61feb5a325faf1f387432f0210378467beabdd214190e6",
+          "sha256:db1e171f1e24ec948d73c7c80172b7c0abf9940659617c21d663f14a0e128f9c"
+        ],
+        "kind": "published-images"
+      },
+      "implementation": {
+        "commit": "5956a577a9659d9237c3b26df8be60c3bf7843bf",
+        "in_published_release": null,
+        "product": "edge-sentinel",
+        "ref": "main",
+        "releases": []
+      },
+      "limitations": [
+        "The check shows CrowdSec's decision list holding the ban and Edge Sentinel's enforcement page reporting it; it does not show a firewall or bouncer dropping traffic.",
+        "The subject is the published images listed under service.images, identified by their digests; implementation.commit only names the repository commit whose scripts ran, so no release is derived from it.",
+        "The run as a whole ended in failure: a separate job (an arm64 host emulating amd64) failed, and the native arm64 job did not run the remediation step. This record rests on the linux-amd64 job only.",
+        "Published bundle 0.1.8 on linux-amd64: Edge Sentinel 0.6.6 with redevops-qa 0.6.5."
+      ],
+      "operations": [
+        {
+          "access": "read",
+          "name": "CrowdSec decision list before and after",
+          "result": "CrowdSec's own decision list (asked with cscli) held no ban for 203.0.113.7 before, and a ban for it after."
+        },
+        {
+          "access": "write",
+          "name": "edge block of 203.0.113.7",
+          "result": "Proposed, approved and executed through Projects; Edge Sentinel wrote a real CrowdSec decision and read it back, and the same QA plan then passed against the same instance."
+        }
+      ],
+      "public_text": {
+        "title": "CrowdSec: an approved edge block, tested with the published Edge Sentinel and QA images",
+        "verified": "On 2026-11-24 a public CI run installed the published combined bundle 0.1.8 (Edge Sentinel 0.6.6, redevops-qa 0.6.5, CrowdSec v1.7.8) on a clean amd64 Linux runner. A QA plan failed against the live Edge Sentinel, an edge block for a documentation address was approved and executed through Projects, CrowdSec's own decision list then held the ban, and the same plan passed: 12 of 12 checks. The run as a whole is recorded as failed because a separate arm64-emulation job failed."
+      },
+      "run": {
+        "conclusion": "failure",
+        "date": "2026-11-24",
+        "failed": 0,
+        "id": "45501834990",
+        "passed": 12,
+        "scope": "the linux-amd64 job: the remediation step, 12 checks; the run as a whole is recorded as failed",
+        "skipped": null,
+        "url": "https://github.com/redevops-io/agentic-os/actions/runs/45501834990/job/138831144667",
+        "where": "public-ci"
+      },
+      "schema": "redevops.integration-qualification/v1",
+      "service": {
+        "deployment": "self-hosted-throwaway",
+        "edition": "open source, self-hosted, online API off",
+        "images": [
+          {
+            "digest": "sha256:2f527c9bb8b367120eb08b82890aa912ce96bfa1ada93dda0721700e4b4e0dde",
+            "ref": "crowdsecurity/crowdsec:v1.7.8@sha256:2f527c9bb8b367120eb08b82890aa912ce96bfa1ada93dda0721700e4b4e0dde"
+          },
+          {
+            "digest": "sha256:d9f4a9e2b34af5c0ee61feb5a325faf1f387432f0210378467beabdd214190e6",
+            "ref": "ghcr.io/redevops-io/edge-sentinel:0.6.6@sha256:d9f4a9e2b34af5c0ee61feb5a325faf1f387432f0210378467beabdd214190e6"
+          },
+          {
+            "digest": "sha256:db1e171f1e24ec948d73c7c80172b7c0abf9940659617c21d663f14a0e128f9c",
+            "ref": "ghcr.io/redevops-io/redevops-qa:0.6.5@sha256:db1e171f1e24ec948d73c7c80172b7c0abf9940659617c21d663f14a0e128f9c"
+          },
+          {
+            "digest": "sha256:3eafa41f32e5fa970a6dd49b01866dfa62fbb02b68d2ab83ea336d91f6060874",
+            "ref": "ghcr.io/redevops-io/redevops-projects:bundle-0.1.8-d4c27ec25017@sha256:3eafa41f32e5fa970a6dd49b01866dfa62fbb02b68d2ab83ea336d91f6060874"
+          }
+        ],
+        "product": "crowdsec",
+        "version": "v1.7.8"
+      },
+      "simulated": [
+        "attacker traffic: the banned address is a documentation address (RFC 5737) and CrowdSec did not detect an attack in this run; the finding came from the QA plan"
+      ],
+      "subject": "published-images"
+    },
+    {
+      "class": "real-service-tested",
+      "component": {
+        "kind": "workflow",
+        "name": "QA finding, approved edge block and re-test through Projects, Edge Sentinel and CrowdSec",
+        "paths": [
+          "deploy/combined/bundle-remediation.sh",
+          "deploy/combined/compose.bundle.yml"
+        ]
+      },
+      "connector": "crowdsec",
+      "data": "synthetic",
+      "end_to_end": false,
+      "evidence": [
+        {
+          "kind": "ci-run",
+          "url": "https://github.com/redevops-io/agentic-os/actions/runs/45512576978"
+        },
+        {
+          "commit": "df6a4933e57c7664fa5355b4f9a5965608954c6f",
+          "kind": "test-code",
+          "path": "deploy/combined/bundle-remediation.sh"
+        },
+        {
+          "commit": "df6a4933e57c7664fa5355b4f9a5965608954c6f",
+          "kind": "test-code",
+          "path": ".github/workflows/bundle-install-e2e.yml"
+        },
+        {
+          "commit": "df6a4933e57c7664fa5355b4f9a5965608954c6f",
+          "kind": "test-code",
+          "path": "deploy/combined/compose.bundle.yml"
+        }
+      ],
+      "exercised_paths": [
+        "deploy/combined/bundle-remediation.sh",
+        "deploy/combined/compose.bundle.yml"
+      ],
+      "id": "crowdsec-edge-block-bundle-0-1-9-ci-20261124",
+      "identity": {
+        "digests": [
+          "sha256:03e23173f9505ae4215c2e66e48a3ece9308605780e6e08dddcdfddc705635ec",
+          "sha256:2f527c9bb8b367120eb08b82890aa912ce96bfa1ada93dda0721700e4b4e0dde",
+          "sha256:4c29f03891efd82b0f7afedcc694a8a7320f80d023e1340c53976435cf383f0e",
+          "sha256:d9f4a9e2b34af5c0ee61feb5a325faf1f387432f0210378467beabdd214190e6"
+        ],
+        "kind": "published-images"
+      },
+      "implementation": {
+        "commit": "df6a4933e57c7664fa5355b4f9a5965608954c6f",
+        "in_published_release": null,
+        "product": "edge-sentinel",
+        "ref": "main",
+        "releases": []
+      },
+      "limitations": [
+        "The check shows CrowdSec's decision list holding the ban and Edge Sentinel's enforcement page reporting it; it does not show a firewall or bouncer dropping traffic.",
+        "The subject is the published images listed under service.images, identified by their digests; implementation.commit only names the repository commit whose scripts ran, so no release is derived from it.",
+        "Published bundle 0.1.9: Edge Sentinel 0.6.6 with redevops-qa 0.6.6."
+      ],
+      "operations": [
+        {
+          "access": "read",
+          "name": "CrowdSec decision list before and after",
+          "result": "CrowdSec's own decision list (asked with cscli) held no ban for 203.0.113.7 before, and a ban for it after."
+        },
+        {
+          "access": "write",
+          "name": "edge block of 203.0.113.7",
+          "result": "Proposed, approved and executed through Projects; Edge Sentinel wrote a real CrowdSec decision and read it back, and the same QA plan then passed against the same instance."
+        }
+      ],
+      "public_text": {
+        "title": "CrowdSec: an approved edge block, tested with the published bundle 0.1.9 on both architectures",
+        "verified": "On 2026-11-24 a public CI run installed the published combined bundle 0.1.9 (Edge Sentinel 0.6.6, redevops-qa 0.6.6, CrowdSec v1.7.8) on clean amd64 and arm64 Linux runners. A QA plan failed against the live Edge Sentinel, an edge block for a documentation address was approved and executed through Projects, CrowdSec's own decision list then held the ban, and the same plan passed: 12 of 12 checks on each architecture."
+      },
+      "run": {
+        "conclusion": "success",
+        "date": "2026-11-24",
+        "failed": 0,
+        "id": "45512576978",
+        "passed": 12,
+        "scope": "the remediation step, 12 checks, on each of linux-amd64 and linux-arm64 (both passed); passed counts one architecture",
+        "skipped": null,
+        "url": "https://github.com/redevops-io/agentic-os/actions/runs/45512576978",
+        "where": "public-ci"
+      },
+      "schema": "redevops.integration-qualification/v1",
+      "service": {
+        "deployment": "self-hosted-throwaway",
+        "edition": "open source, self-hosted, online API off",
+        "images": [
+          {
+            "digest": "sha256:2f527c9bb8b367120eb08b82890aa912ce96bfa1ada93dda0721700e4b4e0dde",
+            "ref": "crowdsecurity/crowdsec:v1.7.8@sha256:2f527c9bb8b367120eb08b82890aa912ce96bfa1ada93dda0721700e4b4e0dde"
+          },
+          {
+            "digest": "sha256:d9f4a9e2b34af5c0ee61feb5a325faf1f387432f0210378467beabdd214190e6",
+            "ref": "ghcr.io/redevops-io/edge-sentinel:0.6.6@sha256:d9f4a9e2b34af5c0ee61feb5a325faf1f387432f0210378467beabdd214190e6"
+          },
+          {
+            "digest": "sha256:4c29f03891efd82b0f7afedcc694a8a7320f80d023e1340c53976435cf383f0e",
+            "ref": "ghcr.io/redevops-io/redevops-qa:0.6.6@sha256:4c29f03891efd82b0f7afedcc694a8a7320f80d023e1340c53976435cf383f0e"
+          },
+          {
+            "digest": "sha256:03e23173f9505ae4215c2e66e48a3ece9308605780e6e08dddcdfddc705635ec",
+            "ref": "ghcr.io/redevops-io/redevops-projects:bundle-0.1.9-df6a4933e57c@sha256:03e23173f9505ae4215c2e66e48a3ece9308605780e6e08dddcdfddc705635ec"
+          }
+        ],
+        "product": "crowdsec",
+        "version": "v1.7.8"
+      },
+      "simulated": [
+        "attacker traffic: the banned address is a documentation address (RFC 5737) and CrowdSec did not detect an attack in this run; the finding came from the QA plan"
+      ],
+      "subject": "published-images"
+    },
+    {
+      "class": "fixture-tested",
+      "component": {
+        "kind": "app",
+        "name": "Books app (accounting over ERPNext)",
+        "paths": [
+          "apps/books/core.py",
+          "apps/books/operator.py"
+        ]
+      },
+      "connector": "erpnext",
+      "data": "synthetic",
+      "evidence": [
+        {
+          "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+          "kind": "test-code",
+          "path": "apps/books/test_operator.py"
+        }
+      ],
+      "id": "erpnext-books-fixture",
+      "identity": {
+        "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+        "kind": "repository-commit"
+      },
+      "implementation": {
+        "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+        "in_published_release": false,
+        "product": "agentic-os-apps",
+        "ref": "main",
+        "releases": []
+      },
+      "limitations": [
+        "Fixture-tested only: no ERPNext was contacted by this test file."
+      ],
+      "operations": [
+        {
+          "access": "write",
+          "name": "record revenue and reverse an entry",
+          "result": "A journal entry was posted and reversed as a saga; a reversal was reported only when the document really changed state, and a failed submit was reported as an error."
+        },
+        {
+          "access": "write",
+          "name": "categorize",
+          "result": "Without approval only a preview was staged and nothing was written; with approval a tag was written and nothing else."
+        },
+        {
+          "access": "read",
+          "name": "reconcile and close",
+          "result": "A deposit was matched to an invoice, the close checklist was computed from the data, and the close refused to stage when checks failed or ERPNext was unavailable."
+        }
+      ],
+      "public_text": {
+        "title": "ERPNext: the Books app, tested with a fake ERPNext",
+        "verified": "The Books app's own tests pass against a fake ERPNext: writes wait for approval, a posted entry can be reversed, and the close refuses to proceed when its checks fail. No real ERPNext was contacted in these tests."
+      },
+      "run": null,
+      "schema": "redevops.integration-qualification/v1",
+      "service": null,
+      "simulated": [
+        "ERPNext (a fake core inside the test with one open invoice and one matching deposit)",
+        "the Mission Runtime's operator client, driving the operator over a test HTTP client"
+      ],
+      "subject": "repository-code"
+    },
+    {
+      "class": "fixture-tested",
+      "component": {
+        "kind": "workflow",
+        "name": "Workflow W4, a qualified lead to an appointment, Google Calendar adapter",
+        "paths": [
+          "agentic_os/integration/calendar_adapters.py",
+          "agentic_os/integration/calendar_ops.py",
+          "agentic_os/integration/w4.py",
+          "agentic_os/integration/w4_service.py"
+        ]
+      },
+      "connector": "google-calendar",
+      "data": "synthetic",
+      "end_to_end": false,
+      "evidence": [
+        {
+          "commit": "b7dddb1c23e67b850203940841dad401b4c4132c",
+          "kind": "test-code",
+          "path": "tests/test_w4_calendar_boundary.py"
+        },
+        {
+          "commit": "b7dddb1c23e67b850203940841dad401b4c4132c",
+          "kind": "test-code",
+          "path": "tests/test_w4_scheduling.py"
+        },
+        {
+          "commit": "b7dddb1c23e67b850203940841dad401b4c4132c",
+          "kind": "test-code",
+          "path": "tests/test_w4_workflow.py"
+        },
+        {
+          "commit": "b7dddb1c23e67b850203940841dad401b4c4132c",
+          "kind": "test-code",
+          "path": "tests/test_w4_service.py"
+        }
+      ],
+      "id": "google-calendar-w4-appointments-fixture",
+      "identity": {
+        "commit": "b7dddb1c23e67b850203940841dad401b4c4132c",
+        "kind": "repository-commit"
+      },
+      "implementation": {
+        "commit": "b7dddb1c23e67b850203940841dad401b4c4132c",
+        "in_published_release": false,
+        "product": "integration-layer",
+        "ref": "feat/int-w4-appointments",
+        "releases": []
+      },
+      "limitations": [
+        "No Google service was contacted, and the simulator's shapes come from memory of the public documentation, so they may differ from the real API.",
+        "Fixture-tested only."
+      ],
+      "operations": [
+        {
+          "access": "read",
+          "name": "calendar.availability.read",
+          "result": "Free and busy times were read from the calendar simulator."
+        },
+        {
+          "access": "write",
+          "name": "calendar.event.create, reschedule and cancel",
+          "result": "A taken time was refused with nothing created, six workers on one slot made one booking, and a reschedule or cancel touched only events the product made."
+        }
+      ],
+      "public_text": {
+        "title": "Appointment workflow W4 with Google Calendar: tested with a simulator",
+        "verified": "Workflow W4 passes its tests against a simulator of the Google Calendar API: it books a free time without double booking and moves or cancels only its own events. The real Google service was not contacted."
+      },
+      "run": null,
+      "schema": "redevops.integration-qualification/v1",
+      "service": null,
+      "simulated": [
+        "Google Calendar (a simulator that speaks the REST shapes as the provider's public documentation was remembered)",
+        "the CRM and the message provider (workflow W1's simulators)"
+      ],
+      "subject": "repository-code"
+    },
+    {
+      "class": "real-service-tested",
+      "component": {
+        "kind": "app",
+        "name": "Billing app against Lago",
+        "paths": [
+          "apps/billing/app.py",
+          "apps/billing/core.py"
+        ]
+      },
+      "connector": "lago",
+      "data": "synthetic",
+      "evidence": [
+        {
+          "kind": "ci-run",
+          "url": "https://github.com/redevops-io/agentic-os/actions/runs/45501792422/job/138826692511"
+        },
+        {
+          "commit": "32cd76ab7c9016aa10f099e699ddb19d6155352d",
+          "kind": "test-code",
+          "path": "scripts/integration-checks/check_billing_lago.py"
+        },
+        {
+          "commit": "32cd76ab7c9016aa10f099e699ddb19d6155352d",
+          "kind": "test-code",
+          "path": "scripts/integration-checks/run_with_throwaway_core.sh"
+        },
+        {
+          "commit": "32cd76ab7c9016aa10f099e699ddb19d6155352d",
+          "kind": "test-code",
+          "path": ".github/workflows/integration-checks.yml"
+        }
+      ],
+      "exercised_paths": [
+        "apps/billing/app.py",
+        "apps/billing/core.py"
+      ],
+      "id": "lago-billing-ci-20261124",
+      "identity": {
+        "commit": "32cd76ab7c9016aa10f099e699ddb19d6155352d",
+        "kind": "repository-commit"
+      },
+      "implementation": {
+        "commit": "32cd76ab7c9016aa10f099e699ddb19d6155352d",
+        "in_published_release": false,
+        "product": "agentic-os-apps",
+        "ref": "test/integration-checks-real-cores",
+        "releases": []
+      },
+      "limitations": [
+        "A refund (credit note) is not available in open-source Lago, so a successful refund was not exercised.",
+        "The Lago image digest was not recorded in the run log; the image is named by its published tag.",
+        "Time cannot be advanced through the Lago API: the two invoices were marked overdue directly in the throwaway database.",
+        "The workflow ran on the pull request's merge with main at the time, not on the commit alone.",
+        "The pull request (#782) was squash-merged into main as bc99586e42a12043e192a4be1412f8072ec9e171, so this commit is the pull request's head and is not part of main's history.",
+        "One instance of one core version, synthetic data, one account."
+      ],
+      "operations": [
+        {
+          "access": "read",
+          "name": "list overdue invoices",
+          "result": "The app showed both real invoices and Lago reported them as overdue and unpaid."
+        },
+        {
+          "access": "write",
+          "name": "retry a payment",
+          "result": "Staged without approval; with approval exactly one account's overdue invoice was sent to Lago, the other account's was not touched, and a result was called verified only if Lago read the invoice back as paid."
+        },
+        {
+          "access": "write",
+          "name": "refund",
+          "result": "Refused or staged for every incomplete request; an approved refund was refused by open-source Lago (403, feature not available) and the app reported it as not executed."
+        }
+      ],
+      "public_text": {
+        "title": "Lago: the Billing app checked against a real Lago",
+        "verified": "On 2026-11-24 a public CI run started a throwaway open-source Lago v1.53.0 and ran the Billing app against it: 18 of 18 checks passed. The app showed real overdue invoices, retried only the approved account's invoice and reported a result as verified only when Lago read it back as paid; Lago refused the refund and the app said it was not executed."
+      },
+      "run": {
+        "conclusion": "success",
+        "date": "2026-11-24",
+        "failed": 0,
+        "id": "45501792422",
+        "passed": 18,
+        "scope": "the integration-checks job for billing; passed counts the checks that reported ok: true",
+        "skipped": null,
+        "url": "https://github.com/redevops-io/agentic-os/actions/runs/45501792422/job/138826692511",
+        "where": "public-ci"
+      },
+      "schema": "redevops.integration-qualification/v1",
+      "service": {
+        "deployment": "self-hosted-throwaway",
+        "edition": "open source, self-hosted",
+        "images": [
+          {
+            "digest": null,
+            "digest_note": "The run log does not show this image's digest: the script pulled it implicitly with a docker run whose output went to a file that was not kept. Only the published tag is known.",
+            "ref": "getlago/api:v1.53.0"
+          },
+          {
+            "digest": "sha256:27a1e3a1138a69b5a0911ce125dfa613b9ced07604a2d781b9d31141f7f96036",
+            "ref": "getlago/postgres-partman:15.0-alpine"
+          },
+          {
+            "digest": "sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe",
+            "ref": "redis:7-alpine"
+          }
+        ],
+        "product": "lago",
+        "version": "v1.53.0"
+      },
+      "simulated": [
+        "the operator's approval, which the check script supplies"
+      ],
+      "subject": "repository-code"
+    },
+    {
+      "class": "fixture-tested",
+      "component": {
+        "kind": "app",
+        "name": "Lifecycle app (e-mail campaigns over Listmonk)",
+        "paths": [
+          "apps/lifecycle/core.py",
+          "apps/lifecycle/operator.py"
+        ]
+      },
+      "connector": "listmonk",
+      "data": "synthetic",
+      "evidence": [
+        {
+          "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+          "kind": "test-code",
+          "path": "apps/lifecycle/test_operator.py"
+        }
+      ],
+      "id": "listmonk-lifecycle-fixture",
+      "identity": {
+        "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+        "kind": "repository-commit"
+      },
+      "implementation": {
+        "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+        "in_published_release": false,
+        "product": "agentic-os-apps",
+        "ref": "main",
+        "releases": []
+      },
+      "limitations": [
+        "Fixture-tested only: no Listmonk was contacted by this test file.",
+        "Only drafts are created; sending is left to a person."
+      ],
+      "operations": [
+        {
+          "access": "write",
+          "name": "compose a campaign draft",
+          "result": "A draft campaign was created and read back by id; an empty body was an error, and a status that was not draft was reported as an error, never as verified."
+        },
+        {
+          "access": "read",
+          "name": "segment and flow suggestions",
+          "result": "They were advisory and read-only with a model, and reported that no model was available without one."
+        }
+      ],
+      "public_text": {
+        "title": "Listmonk: the Lifecycle app, tested with a fake Listmonk",
+        "verified": "The Lifecycle app's own tests pass against a fake Listmonk: it creates a draft campaign and reads it back, and never reports a draft as verified when the read-back disagrees. No real Listmonk was contacted in these tests."
+      },
+      "run": null,
+      "schema": "redevops.integration-qualification/v1",
+      "service": null,
+      "simulated": [
+        "Listmonk (a fake core inside the test with one list and one draft campaign)",
+        "the Mission Runtime's operator client, driving the operator over a test HTTP client"
+      ],
+      "subject": "repository-code"
+    },
+    {
+      "class": "fixture-tested",
+      "component": {
+        "kind": "app",
+        "name": "Control Tower app (business intelligence over Metabase)",
+        "paths": [
+          "apps/control-tower/core.py",
+          "apps/control-tower/operator.py"
+        ]
+      },
+      "connector": "metabase",
+      "data": "synthetic",
+      "evidence": [
+        {
+          "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+          "kind": "test-code",
+          "path": "apps/control-tower/test_operator.py"
+        }
+      ],
+      "id": "metabase-control-tower-fixture",
+      "identity": {
+        "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+        "kind": "repository-commit"
+      },
+      "implementation": {
+        "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+        "in_published_release": false,
+        "product": "agentic-os-apps",
+        "ref": "main",
+        "releases": []
+      },
+      "limitations": [
+        "Fixture-tested only: no Metabase was contacted by this test file.",
+        "The app's README describes runs against a real Metabase, but no recorded run is part of this record."
+      ],
+      "operations": [
+        {
+          "access": "read",
+          "name": "summary, ask and refresh",
+          "result": "KPIs were read, a question was routed to a query template and answered, a refresh re-ran the dashboard, and an unmatched question asked for clarification instead of giving a different answer."
+        },
+        {
+          "access": "read",
+          "name": "Metabase unavailable",
+          "result": "A refresh with Metabase down was reported as an error, not as done."
+        }
+      ],
+      "public_text": {
+        "title": "Metabase: the Control Tower app, tested with a fake Metabase",
+        "verified": "The Control Tower app's own tests pass against a fake Metabase: it reads KPIs, answers questions through query templates, refreshes, and reports an unavailable Metabase as an error. No real Metabase was contacted in these tests."
+      },
+      "run": null,
+      "schema": "redevops.integration-qualification/v1",
+      "service": null,
+      "simulated": [
+        "Metabase (a fake core inside the test that answers the dataset queries)",
+        "the Mission Runtime's operator client, driving the operator over a test HTTP client"
+      ],
+      "subject": "repository-code"
+    },
+    {
+      "class": "fixture-tested",
+      "component": {
+        "kind": "workflow",
+        "name": "Workflow W4, a qualified lead to an appointment, Microsoft Graph calendar adapter",
+        "paths": [
+          "agentic_os/integration/calendar_adapters.py",
+          "agentic_os/integration/calendar_ops.py",
+          "agentic_os/integration/w4.py",
+          "agentic_os/integration/w4_service.py"
+        ]
+      },
+      "connector": "microsoft-graph",
+      "data": "synthetic",
+      "end_to_end": false,
+      "evidence": [
+        {
+          "commit": "b7dddb1c23e67b850203940841dad401b4c4132c",
+          "kind": "test-code",
+          "path": "tests/test_w4_calendar_boundary.py"
+        },
+        {
+          "commit": "b7dddb1c23e67b850203940841dad401b4c4132c",
+          "kind": "test-code",
+          "path": "tests/test_w4_scheduling.py"
+        },
+        {
+          "commit": "b7dddb1c23e67b850203940841dad401b4c4132c",
+          "kind": "test-code",
+          "path": "tests/test_w4_workflow.py"
+        },
+        {
+          "commit": "b7dddb1c23e67b850203940841dad401b4c4132c",
+          "kind": "test-code",
+          "path": "tests/test_w4_service.py"
+        }
+      ],
+      "id": "microsoft-graph-w4-appointments-fixture",
+      "identity": {
+        "commit": "b7dddb1c23e67b850203940841dad401b4c4132c",
+        "kind": "repository-commit"
+      },
+      "implementation": {
+        "commit": "b7dddb1c23e67b850203940841dad401b4c4132c",
+        "in_published_release": false,
+        "product": "integration-layer",
+        "ref": "feat/int-w4-appointments",
+        "releases": []
+      },
+      "limitations": [
+        "No Microsoft Graph service was contacted, and the simulator's shapes come from memory of the public documentation, so they may differ from the real API.",
+        "Fixture-tested only."
+      ],
+      "operations": [
+        {
+          "access": "read",
+          "name": "calendar.availability.read",
+          "result": "Free and busy times were read from the calendar simulator."
+        },
+        {
+          "access": "write",
+          "name": "calendar.event.create, reschedule and cancel",
+          "result": "A taken time was refused with nothing created, six workers on one slot made one booking, and a reschedule or cancel touched only events the product made."
+        }
+      ],
+      "public_text": {
+        "title": "Appointment workflow W4 with Microsoft Graph calendar: tested with a simulator",
+        "verified": "Workflow W4 passes its tests against a simulator of the Microsoft Graph calendar API: it books a free time without double booking and moves or cancels only its own events. The real Microsoft Graph service was not contacted."
+      },
+      "run": null,
+      "schema": "redevops.integration-qualification/v1",
+      "service": null,
+      "simulated": [
+        "Microsoft Graph calendar (a simulator that speaks the REST shapes as the provider's public documentation was remembered)",
+        "the CRM and the message provider (workflow W1's simulators)"
+      ],
+      "subject": "repository-code"
+    },
+    {
+      "class": "fixture-tested",
+      "component": {
+        "kind": "app",
+        "name": "Compliance app (OpenSCAP results, explanations and remediation tickets)",
+        "paths": [
+          "apps/compliance/core.py",
+          "apps/compliance/operator.py"
+        ]
+      },
+      "connector": "openscap",
+      "data": "synthetic",
+      "evidence": [
+        {
+          "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+          "kind": "test-code",
+          "path": "apps/compliance/test_operator.py"
+        }
+      ],
+      "id": "openscap-compliance-fixture",
+      "identity": {
+        "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+        "kind": "repository-commit"
+      },
+      "implementation": {
+        "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+        "in_published_release": false,
+        "product": "agentic-os-apps",
+        "ref": "main",
+        "releases": []
+      },
+      "limitations": [
+        "Fixture-tested only: oscap was not run by this test file."
+      ],
+      "operations": [
+        {
+          "access": "read",
+          "name": "scan results and explanation",
+          "result": "An OpenSCAP XCCDF results fixture with two failing and one passing control was parsed into KPIs and each rule was explained from the SCAP content."
+        },
+        {
+          "access": "write",
+          "name": "remediate and file consent",
+          "result": "A remediation waited for approval and then opened a ticket, not a fix on a host; a consent entry was staged without approval and appended to the ledger only with it, with a hash chain that detects tampering."
+        }
+      ],
+      "public_text": {
+        "title": "OpenSCAP: the Compliance app, tested with a results fixture",
+        "verified": "The Compliance app's own tests pass against a fixture of OpenSCAP results: it parses them into figures, explains rules, and opens a remediation ticket only after approval. The OpenSCAP scanner itself was not run in these tests."
+      },
+      "run": null,
+      "schema": "redevops.integration-qualification/v1",
+      "service": null,
+      "simulated": [
+        "OpenSCAP (a fixture XCCDF results file; the scan script was pointed at a path that does not exist, so the real scanner was not run)",
+        "the Mission Runtime's operator client, driving the operator over a test HTTP client"
+      ],
+      "subject": "repository-code"
+    },
+    {
+      "class": "fixture-tested",
+      "component": {
+        "kind": "product-component",
+        "name": "Webhook signature verification and the durable inbox",
+        "paths": [
+          "agentic_os/integration/webhook_verifiers.py",
+          "agentic_os/integration/durable_inbox.py",
+          "agentic_os/integration/webhook_route.py"
+        ]
+      },
+      "connector": "platform",
+      "data": "synthetic",
+      "evidence": [
+        {
+          "commit": "ae21a8ba0dcc940f84d5dc5ef35819bdafbfcb11",
+          "kind": "test-code",
+          "path": "tests/test_integration_webhooks.py"
+        },
+        {
+          "commit": "ae21a8ba0dcc940f84d5dc5ef35819bdafbfcb11",
+          "kind": "test-code",
+          "path": "tests/test_integration_durable_inbox.py"
+        },
+        {
+          "commit": "ae21a8ba0dcc940f84d5dc5ef35819bdafbfcb11",
+          "kind": "test-code",
+          "path": "tests/test_integration_foundation.py"
+        }
+      ],
+      "id": "platform-webhook-inbox-fixture",
+      "identity": {
+        "commit": "ae21a8ba0dcc940f84d5dc5ef35819bdafbfcb11",
+        "kind": "repository-commit"
+      },
+      "implementation": {
+        "commit": "ae21a8ba0dcc940f84d5dc5ef35819bdafbfcb11",
+        "in_published_release": false,
+        "product": "integration-layer",
+        "ref": "feat/int-i1-webhook-consent-outbox",
+        "releases": []
+      },
+      "limitations": [
+        "Fixture-tested only: no real service, provider sandbox or production use.",
+        "The Chatwoot and Twenty schemes were checked against the real services in a separate run (see the real-service records); the other providers were not."
+      ],
+      "operations": [
+        {
+          "access": "webhook",
+          "name": "webhook signature schemes",
+          "result": "Meta, Telegram, Stripe, a generic HMAC and Frappe deliveries signed by the tests with each provider's documented scheme were verified or refused by the repository's code."
+        },
+        {
+          "access": "webhook",
+          "name": "durable inbox",
+          "result": "Crash recovery, lease fencing, concurrent workers, the dead-letter queue and the replay window passed against the repository's own store."
+        }
+      ],
+      "public_text": {
+        "title": "Webhook verification and durable inbox: tested with fixtures",
+        "verified": "The repository's webhook verifiers for several providers and its durable inbox pass their tests with signatures produced by the tests. No provider was contacted."
+      },
+      "run": null,
+      "schema": "redevops.integration-qualification/v1",
+      "service": null,
+      "simulated": [
+        "every provider: the signatures are produced by the tests, no provider was contacted"
+      ],
+      "subject": "repository-code"
+    },
+    {
+      "class": "fixture-tested",
+      "component": {
+        "kind": "workflow",
+        "name": "Workflow W3, a generated file to an approved Postiz post",
+        "paths": [
+          "agentic_os/integration/publishing.py",
+          "agentic_os/integration/w3.py"
+        ]
+      },
+      "connector": "postiz",
+      "data": "synthetic",
+      "end_to_end": false,
+      "evidence": [
+        {
+          "commit": "1731a3ebf18c31675824f33907874bf53ab2b9fd",
+          "kind": "test-code",
+          "path": "tests/test_w3_publishing.py"
+        },
+        {
+          "commit": "1731a3ebf18c31675824f33907874bf53ab2b9fd",
+          "kind": "test-code",
+          "path": "tests/test_w3_reliability.py"
+        },
+        {
+          "commit": "1731a3ebf18c31675824f33907874bf53ab2b9fd",
+          "kind": "test-code",
+          "path": "tests/test_w3_rules.py"
+        },
+        {
+          "commit": "1731a3ebf18c31675824f33907874bf53ab2b9fd",
+          "kind": "test-code",
+          "path": "tests/test_w3_cross_app.py"
+        }
+      ],
+      "id": "postiz-w3-publishing-fixture",
+      "identity": {
+        "commit": "1731a3ebf18c31675824f33907874bf53ab2b9fd",
+        "kind": "repository-commit"
+      },
+      "implementation": {
+        "commit": "1731a3ebf18c31675824f33907874bf53ab2b9fd",
+        "in_published_release": false,
+        "product": "integration-layer",
+        "ref": "feat/int-w3-publishing",
+        "releases": []
+      },
+      "limitations": [
+        "Fixture-tested only: no Postiz, social account or media service was contacted and nothing was posted."
+      ],
+      "operations": [
+        {
+          "access": "write",
+          "name": "social.post.draft and social.post.schedule",
+          "result": "A post waited for a person to approve the exact bytes of the file; one changed byte voided the approval and nothing reached the Postiz simulator."
+        }
+      ],
+      "public_text": {
+        "title": "Publishing workflow W3: tested with simulators",
+        "verified": "Workflow W3 passes its tests against a Postiz simulator: a post is published only as a person's approval of the exact bytes of the file, and a changed byte voids it. No Postiz or social account was contacted."
+      },
+      "run": null,
+      "schema": "redevops.integration-qualification/v1",
+      "service": null,
+      "simulated": [
+        "Postiz (a SQLite simulator behind a mock transport)",
+        "the media service (a fake)",
+        "signed webhooks produced by the tests"
+      ],
+      "subject": "repository-code"
+    },
+    {
+      "class": "real-service-tested",
+      "component": {
+        "kind": "product-component",
+        "name": "CRM boundary and Twenty adapter",
+        "paths": [
+          "agentic_os/integration/adapters.py",
+          "agentic_os/integration/outbound.py",
+          "agentic_os/integration/outbox.py"
+        ]
+      },
+      "connector": "twenty",
+      "data": "synthetic",
+      "evidence": [
+        {
+          "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+          "kind": "test-code",
+          "path": "packaging/acceptance/real_services/real_twenty.py"
+        },
+        {
+          "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+          "kind": "test-code",
+          "path": "packaging/acceptance/real_services/common.py"
+        },
+        {
+          "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+          "kind": "test-code",
+          "path": "packaging/acceptance/real_services/twenty_setup.py"
+        },
+        {
+          "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+          "kind": "test-code",
+          "path": "packaging/acceptance/real_services/compose.twenty.yml"
+        },
+        {
+          "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+          "kind": "test-code",
+          "path": "packaging/acceptance/real_services/run.sh"
+        },
+        {
+          "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+          "kind": "test-code",
+          "path": "tests/test_real_services_harness.py"
+        },
+        {
+          "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+          "kind": "public-report",
+          "path": "docs/integrations/REAL_SERVICE_TIER.md"
+        }
+      ],
+      "exercised_paths": [
+        "agentic_os/integration/adapters.py",
+        "agentic_os/integration/outbound.py",
+        "agentic_os/integration/outbox.py"
+      ],
+      "id": "twenty-boundary-real-20261130",
+      "identity": {
+        "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+        "kind": "repository-commit"
+      },
+      "implementation": {
+        "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+        "in_published_release": false,
+        "product": "integration-layer",
+        "ref": "qual/int-real-services",
+        "releases": []
+      },
+      "limitations": [
+        "One instance of one Twenty version with one Admin API key role and one workspace.",
+        "Twenty Cloud, permission-limited roles, other versions, companies, field updates beyond stage and custom stage vocabularies were not tried.",
+        "A connection cut after Twenty did the work was resolved by looking the record up by its natural key; Twenty ignores idempotency keys.",
+        "Twenty's retry behaviour was observed once (no retry after a server error).",
+        "The run evidence is kept by the operator; this record names the public test code that produced it."
+      ],
+      "operations": [
+        {
+          "access": "read",
+          "name": "crm.person.read / crm.opportunity.read",
+          "result": "People and opportunities created outside the adapter were found by e-mail in any letter case, by contact and name, and by paging."
+        },
+        {
+          "access": "write",
+          "name": "crm.person.upsert",
+          "result": "One person per address: a re-delivered lead made no second person, eight concurrent upserts of one new lead ended with one person, with approval per action and under a terms grant."
+        },
+        {
+          "access": "write",
+          "name": "crm.opportunity.create",
+          "result": "Created and read back from Twenty's own REST and database; a bad reference and a missing record are definite failures."
+        },
+        {
+          "access": "write",
+          "name": "crm.opportunity.update_stage",
+          "result": "Stage changed to a stock Twenty stage and read back; a stage with no mapping is refused before any request."
+        },
+        {
+          "access": "webhook",
+          "name": "person.created",
+          "result": "Twenty delivered the event signed with HMAC-SHA256 over the millisecond timestamp, a colon and the raw body; tampered, wrong-secret and stale deliveries were refused and a re-posted delivery was recognised as a duplicate."
+        }
+      ],
+      "public_text": {
+        "title": "Twenty CRM: person and opportunity writes tested against a real Twenty",
+        "verified": "On 2026-11-30 the integration layer's CRM boundary and Twenty adapter were run on one developer machine against a real self-hosted Twenty v2.54.0 in throwaway containers, with synthetic data: 54 of 54 checks passed. They covered reading people and opportunities, creating or updating a person, creating an opportunity and moving its stage (each both with a person's approval and under a terms grant, a standing permission), the outcome of a request whose answer was lost, and Twenty's webhook for a new person. The message provider was simulated."
+      },
+      "run": {
+        "date": "2026-11-30",
+        "failed": 0,
+        "id": "20261130",
+        "passed": 54,
+        "scope": "one Mac with Docker Desktop, throwaway containers removed at the end, evidence kept by the operator and not published",
+        "skipped": null,
+        "url": null,
+        "where": "developer-machine"
+      },
+      "schema": "redevops.integration-qualification/v1",
+      "service": {
+        "deployment": "self-hosted-throwaway",
+        "edition": "self-hosted, one workspace, one Admin API key role",
+        "images": [
+          {
+            "digest": "sha256:e64479a4daa9211864eb45ffdf15ce7a44a3664850dab06213105027538fce1e",
+            "ref": "twentycrm/twenty:v2.54.0@sha256:e64479a4daa9211864eb45ffdf15ce7a44a3664850dab06213105027538fce1e"
+          },
+          {
+            "digest": "sha256:5db6dac2ef5dcff512f4f00a009c3c332b9f2f28f24277175bf3e4a3d02ef83a",
+            "ref": "postgres:16@sha256:5db6dac2ef5dcff512f4f00a009c3c332b9f2f28f24277175bf3e4a3d02ef83a"
+          },
+          {
+            "digest": "sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f",
+            "ref": "redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f"
+          }
+        ],
+        "product": "twenty",
+        "version": "v2.54.0"
+      },
+      "simulated": [
+        "the message provider (the repository's own simulator)"
+      ],
+      "subject": "repository-code"
+    },
+    {
+      "class": "real-service-tested",
+      "component": {
+        "kind": "app",
+        "name": "Outreach engine app against Twenty",
+        "paths": [
+          "apps/outreach-engine/app.py",
+          "apps/outreach-engine/core.py",
+          "apps/outreach-engine/operator.py"
+        ]
+      },
+      "connector": "twenty",
+      "data": "synthetic",
+      "evidence": [
+        {
+          "kind": "ci-run",
+          "url": "https://github.com/redevops-io/agentic-os/actions/runs/45501792422/job/138826691957"
+        },
+        {
+          "commit": "32cd76ab7c9016aa10f099e699ddb19d6155352d",
+          "kind": "test-code",
+          "path": "scripts/integration-checks/check_outreach_twenty.py"
+        },
+        {
+          "commit": "32cd76ab7c9016aa10f099e699ddb19d6155352d",
+          "kind": "test-code",
+          "path": "scripts/integration-checks/run_with_throwaway_core.sh"
+        },
+        {
+          "commit": "32cd76ab7c9016aa10f099e699ddb19d6155352d",
+          "kind": "test-code",
+          "path": ".github/workflows/integration-checks.yml"
+        }
+      ],
+      "exercised_paths": [
+        "apps/outreach-engine/app.py",
+        "apps/outreach-engine/core.py",
+        "apps/outreach-engine/operator.py"
+      ],
+      "id": "twenty-outreach-engine-ci-20261124",
+      "identity": {
+        "commit": "32cd76ab7c9016aa10f099e699ddb19d6155352d",
+        "kind": "repository-commit"
+      },
+      "implementation": {
+        "commit": "32cd76ab7c9016aa10f099e699ddb19d6155352d",
+        "in_published_release": false,
+        "product": "agentic-os-apps",
+        "ref": "test/integration-checks-real-cores",
+        "releases": []
+      },
+      "limitations": [
+        "Only the outreach path was run: lead approval into Twenty. The integration boundary and Twenty webhooks were not part of this check.",
+        "The workflow ran on the pull request's merge with main at the time, not on the commit alone.",
+        "The pull request (#782) was squash-merged into main as bc99586e42a12043e192a4be1412f8072ec9e171, so this commit is the pull request's head and is not part of main's history.",
+        "One instance of one core version, synthetic data, one account."
+      ],
+      "operations": [
+        {
+          "access": "read",
+          "name": "outreach status",
+          "result": "The app reported Twenty as connected and listed the new opportunity with a link to it."
+        },
+        {
+          "access": "write",
+          "name": "approve a lead (company, person, opportunity)",
+          "result": "Nothing reached Twenty without the approval marker; with it Twenty held exactly one company, one person and one opportunity, correctly linked, and a second approval created nothing more."
+        },
+        {
+          "access": "write",
+          "name": "key Twenty refuses",
+          "result": "With a refused key the app reported the lead as not synced."
+        }
+      ],
+      "public_text": {
+        "title": "Twenty CRM: the Outreach app checked against a real Twenty",
+        "verified": "On 2026-11-24 a public CI run started a throwaway Twenty v2.27.0 and ran the Outreach app against it: 12 of 12 checks passed. Approving a lead created exactly one company, one person and one opportunity in Twenty, linked correctly; without approval, or with a key Twenty refuses, nothing was created and the app said so."
+      },
+      "run": {
+        "conclusion": "success",
+        "date": "2026-11-24",
+        "failed": 0,
+        "id": "45501792422",
+        "passed": 12,
+        "scope": "the integration-checks job for outreach-engine; passed counts the checks that reported ok: true",
+        "skipped": null,
+        "url": "https://github.com/redevops-io/agentic-os/actions/runs/45501792422/job/138826691957",
+        "where": "public-ci"
+      },
+      "schema": "redevops.integration-qualification/v1",
+      "service": {
+        "deployment": "self-hosted-throwaway",
+        "edition": "self-hosted",
+        "images": [
+          {
+            "digest": "sha256:61a190e9dda07afc4d3d1b9b53fd1cd8cf23da8dfe4dd1f1176b1cbb0932106e",
+            "ref": "twentycrm/twenty:v2.27.0"
+          },
+          {
+            "digest": "sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f",
+            "ref": "pgvector/pgvector:pg16"
+          },
+          {
+            "digest": "sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe",
+            "ref": "redis:7-alpine"
+          }
+        ],
+        "product": "twenty",
+        "version": "v2.27.0"
+      },
+      "simulated": [
+        "the operator's approval, which the check script supplies"
+      ],
+      "subject": "repository-code"
+    },
+    {
+      "class": "fixture-tested",
+      "component": {
+        "kind": "workflow",
+        "name": "Workflow W1, lead to follow-up, against simulators",
+        "paths": [
+          "agentic_os/integration/w1.py",
+          "agentic_os/integration/w1_service.py",
+          "agentic_os/integration/w1_receiver.py",
+          "agentic_os/integration/adapters.py"
+        ]
+      },
+      "connector": "twenty",
+      "data": "synthetic",
+      "end_to_end": false,
+      "evidence": [
+        {
+          "commit": "8756f58a0aa041226f8c9d2037d2ae3353a33873",
+          "kind": "test-code",
+          "path": "tests/test_w1_workflow.py"
+        },
+        {
+          "commit": "8756f58a0aa041226f8c9d2037d2ae3353a33873",
+          "kind": "test-code",
+          "path": "tests/test_w1_service.py"
+        },
+        {
+          "commit": "8756f58a0aa041226f8c9d2037d2ae3353a33873",
+          "kind": "test-code",
+          "path": "tests/test_w1_connectivity.py"
+        }
+      ],
+      "id": "twenty-w1-lead-followup-fixture",
+      "identity": {
+        "commit": "8756f58a0aa041226f8c9d2037d2ae3353a33873",
+        "kind": "repository-commit"
+      },
+      "implementation": {
+        "commit": "8756f58a0aa041226f8c9d2037d2ae3353a33873",
+        "in_published_release": false,
+        "product": "integration-layer",
+        "ref": "feat/int-i4-w1-lead-followup",
+        "releases": []
+      },
+      "limitations": [
+        "Fixture-tested only. The Twenty adapter and the workflow had a separate real-service run (see the real-service records); this record is the simulator tier.",
+        "No message provider or lead source was contacted."
+      ],
+      "operations": [
+        {
+          "access": "write",
+          "name": "lead to conversion",
+          "result": "A signed lead became a person and an opportunity in a CRM simulator, a follow-up waited for approval or a standing policy, and a conversion was recorded; forged, replayed, ambiguous, suppressed and unconsented leads were refused."
+        },
+        {
+          "access": "webhook",
+          "name": "lead intake",
+          "result": "Signed lead deliveries were produced by the tests and accepted or refused."
+        }
+      ],
+      "public_text": {
+        "title": "Lead follow-up workflow: tested with simulators",
+        "verified": "Workflow W1 passes its tests against simulators of the CRM and the message provider, including refusal of forged, replayed and unconsented leads. No real service was contacted in these tests."
+      },
+      "run": null,
+      "schema": "redevops.integration-qualification/v1",
+      "service": null,
+      "simulated": [
+        "the CRM (a Twenty simulator)",
+        "the message provider (a simulator)",
+        "the lead source (webhooks signed by the tests)"
+      ],
+      "subject": "repository-code"
+    },
+    {
+      "class": "real-service-tested",
+      "component": {
+        "kind": "workflow",
+        "name": "Workflow W1, lead to follow-up, with Twenty as the CRM",
+        "paths": [
+          "agentic_os/integration/w1.py",
+          "agentic_os/integration/w1_service.py",
+          "agentic_os/integration/w1_receiver.py",
+          "agentic_os/integration/adapters.py"
+        ]
+      },
+      "connector": "twenty",
+      "data": "synthetic",
+      "end_to_end": false,
+      "evidence": [
+        {
+          "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+          "kind": "test-code",
+          "path": "packaging/acceptance/real_services/real_w1.py"
+        },
+        {
+          "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+          "kind": "test-code",
+          "path": "packaging/acceptance/real_services/common.py"
+        },
+        {
+          "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+          "kind": "test-code",
+          "path": "packaging/acceptance/real_services/twenty_setup.py"
+        },
+        {
+          "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+          "kind": "test-code",
+          "path": "packaging/acceptance/real_services/compose.twenty.yml"
+        },
+        {
+          "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+          "kind": "test-code",
+          "path": "packaging/acceptance/real_services/run.sh"
+        },
+        {
+          "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+          "kind": "public-report",
+          "path": "docs/integrations/REAL_SERVICE_TIER.md"
+        }
+      ],
+      "exercised_paths": [
+        "agentic_os/integration/w1.py",
+        "agentic_os/integration/w1_service.py",
+        "agentic_os/integration/w1_receiver.py",
+        "agentic_os/integration/adapters.py"
+      ],
+      "id": "twenty-w1-lead-followup-real-20261130",
+      "identity": {
+        "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+        "kind": "repository-commit"
+      },
+      "implementation": {
+        "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+        "in_published_release": false,
+        "product": "integration-layer",
+        "ref": "qual/int-real-services",
+        "releases": []
+      },
+      "limitations": [
+        "The lead source and the message provider were simulated, so the workflow was not run end to end against real services.",
+        "Meta lead retrieval, WhatsApp windows and templates, and a real mailbox were not exercised.",
+        "One Twenty instance at one version and one workspace."
+      ],
+      "operations": [
+        {
+          "access": "webhook",
+          "name": "lead intake and qualification",
+          "result": "Forged and unsigned lead deliveries were refused with Twenty untouched; a signed lead was accepted and a repeat of it ignored."
+        },
+        {
+          "access": "write",
+          "name": "person, opportunity and follow-up",
+          "result": "A lead went through three approval cards (person, opportunity, follow-up), under a terms grant and under a standing policy, and the person and linked opportunity were read back from Twenty."
+        },
+        {
+          "access": "write",
+          "name": "conversion",
+          "result": "A signed payment event moved the real opportunity to CUSTOMER; a conversion for nobody moved nothing."
+        },
+        {
+          "access": "read",
+          "name": "read back",
+          "result": "Twenty's REST interface and its database agreed on the people the workflow made."
+        }
+      ],
+      "public_text": {
+        "title": "Lead follow-up workflow: tested against a real Twenty, with a simulated lead source and message provider",
+        "verified": "On 2026-11-30 workflow W1 (a lead arrives, is qualified, becomes a person and an opportunity in the CRM, gets a follow-up after approval, and converts on payment) was run on one developer machine against a real self-hosted Twenty v2.54.0 with synthetic data: 19 of 19 checks passed. The lead source and the message provider were simulated, so this is not an end-to-end run."
+      },
+      "run": {
+        "date": "2026-11-30",
+        "failed": 0,
+        "id": "20261130",
+        "passed": 19,
+        "scope": "one Mac with Docker Desktop, throwaway containers removed at the end, evidence kept by the operator and not published",
+        "skipped": null,
+        "url": null,
+        "where": "developer-machine"
+      },
+      "schema": "redevops.integration-qualification/v1",
+      "service": {
+        "deployment": "self-hosted-throwaway",
+        "edition": "self-hosted, one workspace, one Admin API key role",
+        "images": [
+          {
+            "digest": "sha256:e64479a4daa9211864eb45ffdf15ce7a44a3664850dab06213105027538fce1e",
+            "ref": "twentycrm/twenty:v2.54.0@sha256:e64479a4daa9211864eb45ffdf15ce7a44a3664850dab06213105027538fce1e"
+          },
+          {
+            "digest": "sha256:5db6dac2ef5dcff512f4f00a009c3c332b9f2f28f24277175bf3e4a3d02ef83a",
+            "ref": "postgres:16@sha256:5db6dac2ef5dcff512f4f00a009c3c332b9f2f28f24277175bf3e4a3d02ef83a"
+          },
+          {
+            "digest": "sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f",
+            "ref": "redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f"
+          }
+        ],
+        "product": "twenty",
+        "version": "v2.54.0"
+      },
+      "simulated": [
+        "the lead source (signed webhooks produced by the test harness; the Meta lead read is a table)",
+        "the message provider (the repository's own simulator)",
+        "the person's context entries (a real context store with synthetic entries)"
+      ],
+      "subject": "repository-code"
+    }
+  ],
+  "schema": "redevops.integration-qualification-snapshot/v2",
+  "source": {
+    "git_head": null,
+    "record_count": 19,
+    "records_sha256": "356b84d9b27403b49e9a366a294a23dbd1b8160e3338cb6b527eaa2b5795ad81",
+    "release_rule": "implementation.releases lists each published (non-draft, non-prerelease) release whose BUILD commit has implementation.commit as an ancestor, with relation tested-files-unchanged (the record's exercised paths are byte-identical in the build) or contains-commit-files-changed, the release's line, and ships_component (whether that line ships the tested files). in_published_release is true only for tested-files-unchanged in a line that ships the component; it is null for a record whose subject is published images (identity is the image digests).",
+    "releases_list": {
+      "file": "qualification/integrations/releases.json",
+      "lines": {
+        "desktop": {
+          "description": "Signed desktop installers built from the signed manifest's release_commit (the tag can be later than the build). The installers hold a built sidecar, the launcher and the Projects UI bundle; which repository files they contain is not established here, so the line ships none of the paths a record tests.",
+          "ships": []
+        },
+        "kernel-source": {
+          "description": "A source release of the kernel from main: the tag's whole tree is the release. Installers and images are not what this line is.",
+          "ships": [
+            "*"
+          ]
+        },
+        "other": {
+          "description": "A release whose build commit could not be established; nothing is derived from it.",
+          "ships": []
+        }
+      },
+      "published_releases": [
+        {
+          "build_commit": "4796e4c2e9c3a3b877bac1706f356bd53e5e29fe",
+          "line": "kernel-source",
+          "published_at": "2026-08-05T00:39:17Z",
+          "release_tree": null,
+          "tag": "v0.1.0",
+          "tag_commit": "4796e4c2e9c3a3b877bac1706f356bd53e5e29fe"
+        },
+        {
+          "build_commit": "feeca065cbd8923267c9d4f28bdfd4f8da905ee4",
+          "line": "kernel-source",
+          "published_at": "2026-09-18T14:14:58Z",
+          "release_tree": null,
+          "tag": "v0.3.2",
+          "tag_commit": "feeca065cbd8923267c9d4f28bdfd4f8da905ee4"
+        },
+        {
+          "build_commit": "4603678129377a2961e1abae7f40e5c91bde2beb",
+          "line": "kernel-source",
+          "published_at": "2026-09-28T20:09:28Z",
+          "release_tree": null,
+          "tag": "v0.3.6",
+          "tag_commit": "4603678129377a2961e1abae7f40e5c91bde2beb"
+        },
+        {
+          "build_commit": "e10d5286b01a2078cf95eea0edd8e4aa02133eaf",
+          "line": "kernel-source",
+          "published_at": "2026-09-29T00:58:22Z",
+          "release_tree": null,
+          "tag": "v0.3.7",
+          "tag_commit": "e10d5286b01a2078cf95eea0edd8e4aa02133eaf"
+        },
+        {
+          "build_commit": "68d3a851ebaa416049d0d6333c20f9bee51809ab",
+          "line": "kernel-source",
+          "published_at": "2026-10-13T23:38:31Z",
+          "release_tree": null,
+          "tag": "v0.3.28",
+          "tag_commit": "68d3a851ebaa416049d0d6333c20f9bee51809ab"
+        },
+        {
+          "build_commit": "5f202ebe0343ae522ef68135173107ff4e627327",
+          "line": "kernel-source",
+          "published_at": "2026-10-14T12:10:07Z",
+          "release_tree": null,
+          "tag": "v0.3.29",
+          "tag_commit": "5f202ebe0343ae522ef68135173107ff4e627327"
+        },
+        {
+          "build_commit": "d26e6cd62a777534705bba1dfe66e2efd453b642",
+          "line": "kernel-source",
+          "published_at": "2026-10-14T13:57:33Z",
+          "release_tree": null,
+          "tag": "v0.3.30",
+          "tag_commit": "d26e6cd62a777534705bba1dfe66e2efd453b642"
+        },
+        {
+          "build_commit": "8639af77ace9c3cc8583275ecc6a1d4c1b312650",
+          "line": "kernel-source",
+          "published_at": "2026-10-16T22:50:39Z",
+          "release_tree": null,
+          "tag": "v0.3.38",
+          "tag_commit": "8639af77ace9c3cc8583275ecc6a1d4c1b312650"
+        },
+        {
+          "build_commit": "b26f57edaaf989c16ffbf3f9c957f1ddebe349bc",
+          "line": "kernel-source",
+          "published_at": "2026-10-17T14:14:22Z",
+          "release_tree": null,
+          "tag": "v0.3.39",
+          "tag_commit": "b26f57edaaf989c16ffbf3f9c957f1ddebe349bc"
+        },
+        {
+          "build_commit": "7e1f407003f7bf233685e7c1d3006fa3960fb974",
+          "line": "kernel-source",
+          "published_at": "2026-10-21T19:04:36Z",
+          "release_tree": null,
+          "tag": "v0.3.40",
+          "tag_commit": "7e1f407003f7bf233685e7c1d3006fa3960fb974"
+        },
+        {
+          "build_commit": "144e9f173a510650c09d7208d29822bd201edb66",
+          "line": "kernel-source",
+          "published_at": "2026-10-21T19:23:18Z",
+          "release_tree": null,
+          "tag": "v0.3.41",
+          "tag_commit": "144e9f173a510650c09d7208d29822bd201edb66"
+        },
+        {
+          "build_commit": "56565f1790e11a2a8df545afd7b1455f1432588d",
+          "line": "kernel-source",
+          "published_at": "2026-10-22T12:35:47Z",
+          "release_tree": null,
+          "tag": "v0.3.42",
+          "tag_commit": "56565f1790e11a2a8df545afd7b1455f1432588d"
+        },
+        {
+          "build_commit": "fcd35cf86aa52781979ceacfcafbb4fd1c6649e4",
+          "line": "kernel-source",
+          "published_at": "2026-10-23T19:15:34Z",
+          "release_tree": null,
+          "tag": "v0.3.43",
+          "tag_commit": "fcd35cf86aa52781979ceacfcafbb4fd1c6649e4"
+        },
+        {
+          "build_commit": "b12961cc94b0d72467393d9a6e56561450a16cf0",
+          "line": "kernel-source",
+          "published_at": "2026-10-29T17:11:25Z",
+          "release_tree": null,
+          "tag": "v0.4.0",
+          "tag_commit": "b12961cc94b0d72467393d9a6e56561450a16cf0"
+        },
+        {
+          "build_commit": "5342fc6562be07bbb4fa3955a718bbddf323148f",
+          "line": "kernel-source",
+          "published_at": "2026-10-29T21:19:28Z",
+          "release_tree": null,
+          "tag": "v0.4.1",
+          "tag_commit": "5342fc6562be07bbb4fa3955a718bbddf323148f"
+        },
+        {
+          "build_commit": "efb9a642471b7ff1dd54fff66bda907ccad2538b",
+          "line": "desktop",
+          "published_at": "2026-11-13T16:34:41Z",
+          "release_tree": "35bf9338711c951c4269f4759b131e8484fe5385",
+          "tag": "v0.6.1",
+          "tag_commit": "efb9a642471b7ff1dd54fff66bda907ccad2538b"
+        },
+        {
+          "build_commit": "1a9efa2a0b31bf8eed849d52a3c48788678d2382",
+          "line": "kernel-source",
+          "published_at": "2026-11-24T03:39:54Z",
+          "release_tree": null,
+          "tag": "v0.4.3",
+          "tag_commit": "1a9efa2a0b31bf8eed849d52a3c48788678d2382"
+        },
+        {
+          "build_commit": "1272f06060c33f50da6c408c7200e482e2dc6c56",
+          "line": "kernel-source",
+          "published_at": "2026-11-24T15:15:03Z",
+          "release_tree": null,
+          "tag": "v0.4.4",
+          "tag_commit": "1272f06060c33f50da6c408c7200e482e2dc6c56"
+        },
+        {
+          "build_commit": "df74a72130f4d5ed1da26198b56445a99e9d5353",
+          "line": "kernel-source",
+          "published_at": "2026-11-24T22:37:19Z",
+          "release_tree": null,
+          "tag": "v0.4.5",
+          "tag_commit": "df74a72130f4d5ed1da26198b56445a99e9d5353"
+        },
+        {
+          "build_commit": "18e0ae2a7266d804b937367b01078f60800ce724",
+          "line": "kernel-source",
+          "published_at": "2026-11-24T23:06:28Z",
+          "release_tree": null,
+          "tag": "v0.4.6",
+          "tag_commit": "18e0ae2a7266d804b937367b01078f60800ce724"
+        },
+        {
+          "build_commit": "fad45dd6011d173e3dd9581f069dee3f206afb0d",
+          "line": "kernel-source",
+          "published_at": "2026-11-25T00:24:38Z",
+          "release_tree": null,
+          "tag": "v0.4.7",
+          "tag_commit": "fad45dd6011d173e3dd9581f069dee3f206afb0d"
+        },
+        {
+          "build_commit": "346538ccae07bceeb0a55c15773918028e8e62b6",
+          "line": "kernel-source",
+          "published_at": "2026-11-25T01:14:43Z",
+          "release_tree": null,
+          "tag": "v0.4.8",
+          "tag_commit": "346538ccae07bceeb0a55c15773918028e8e62b6"
+        },
+        {
+          "build_commit": "559d2e7148414b09c0c17e79586d8f8bfd9f5f49",
+          "line": "kernel-source",
+          "published_at": "2026-11-25T02:02:13Z",
+          "release_tree": null,
+          "tag": "v0.4.9",
+          "tag_commit": "559d2e7148414b09c0c17e79586d8f8bfd9f5f49"
+        },
+        {
+          "build_commit": "90916c157c3dd5e0b9400bac5cd5ea068053fd42",
+          "line": "kernel-source",
+          "published_at": "2026-11-25T03:06:32Z",
+          "release_tree": null,
+          "tag": "v0.4.10",
+          "tag_commit": "90916c157c3dd5e0b9400bac5cd5ea068053fd42"
+        },
+        {
+          "build_commit": "c1b919f87a310dbc7782dd4a49a54e914cc00b23",
+          "line": "kernel-source",
+          "published_at": "2026-11-25T03:39:57Z",
+          "release_tree": null,
+          "tag": "v0.4.11",
+          "tag_commit": "c1b919f87a310dbc7782dd4a49a54e914cc00b23"
+        },
+        {
+          "build_commit": "d458e1fc8a2d8dbe4ec7f71c998b23c9af2e734a",
+          "line": "kernel-source",
+          "published_at": "2026-11-25T04:16:05Z",
+          "release_tree": null,
+          "tag": "v0.4.12",
+          "tag_commit": "d458e1fc8a2d8dbe4ec7f71c998b23c9af2e734a"
+        },
+        {
+          "build_commit": "660abb705ffbb7f4a98711b50fa8423c11dbd32c",
+          "line": "kernel-source",
+          "published_at": "2026-11-25T04:48:19Z",
+          "release_tree": null,
+          "tag": "v0.4.13",
+          "tag_commit": "660abb705ffbb7f4a98711b50fa8423c11dbd32c"
+        },
+        {
+          "build_commit": "0dd49f1b2b73e1ec15718724d517a38439511276",
+          "line": "kernel-source",
+          "published_at": "2026-11-25T08:07:31Z",
+          "release_tree": null,
+          "tag": "v0.4.14",
+          "tag_commit": "0dd49f1b2b73e1ec15718724d517a38439511276"
+        },
+        {
+          "build_commit": "d530a05bfd831ab2a89a3d245002f9ffeb9a8bfd",
+          "line": "desktop",
+          "published_at": "2026-11-25T13:51:14Z",
+          "release_tree": "34c9cdb75931a7a8ab6a6a97c5e9dd59559ecc6a",
+          "tag": "r0prime-v0.1.5",
+          "tag_commit": "24e1fd240ebf97427c22b62914905f9916898df9"
+        },
+        {
+          "build_commit": "0f208422c37fdb812c7bb55bf90b0be6921e8530",
+          "line": "kernel-source",
+          "published_at": "2026-11-25T14:38:47Z",
+          "release_tree": null,
+          "tag": "v0.4.15",
+          "tag_commit": "0f208422c37fdb812c7bb55bf90b0be6921e8530"
+        },
+        {
+          "build_commit": "e28a56bf56f9edb40d9c9429ce2bc35796d7b478",
+          "line": "kernel-source",
+          "published_at": "2026-11-25T17:18:07Z",
+          "release_tree": null,
+          "tag": "v0.4.16",
+          "tag_commit": "e28a56bf56f9edb40d9c9429ce2bc35796d7b478"
+        },
+        {
+          "build_commit": "c40c5619280642c8c9f8289f0322feb6ca9572b3",
+          "line": "desktop",
+          "published_at": "2026-11-25T19:03:08Z",
+          "release_tree": "0145303372f8662a134e9ab741309735e8c978f2",
+          "tag": "r0prime-v0.1.6",
+          "tag_commit": "b9727ee112aac43c684f4ab84eecba6ae97b0d36"
+        },
+        {
+          "build_commit": "0cf6fa2656ed911db662b5020df74bb69d645b1e",
+          "line": "kernel-source",
+          "published_at": "2026-11-25T20:48:30Z",
+          "release_tree": null,
+          "tag": "v0.4.17",
+          "tag_commit": "0cf6fa2656ed911db662b5020df74bb69d645b1e"
+        },
+        {
+          "build_commit": "a35936b6a06be8cfb54d7cfb39d38211e9e52f33",
+          "line": "kernel-source",
+          "published_at": "2026-11-26T01:16:46Z",
+          "release_tree": null,
+          "tag": "v0.4.18",
+          "tag_commit": "a35936b6a06be8cfb54d7cfb39d38211e9e52f33"
+        },
+        {
+          "build_commit": "088faaa2bed22e71770477f96da769fbb0266488",
+          "line": "kernel-source",
+          "published_at": "2026-11-26T02:13:21Z",
+          "release_tree": null,
+          "tag": "v0.4.19",
+          "tag_commit": "088faaa2bed22e71770477f96da769fbb0266488"
+        },
+        {
+          "build_commit": "e8836dc330905575528384cc66365632993d1108",
+          "line": "kernel-source",
+          "published_at": "2026-11-26T03:03:46Z",
+          "release_tree": null,
+          "tag": "v0.4.20",
+          "tag_commit": "e8836dc330905575528384cc66365632993d1108"
+        },
+        {
+          "build_commit": "c0229c64430f7f7f06fad363bb1e76fd5a194508",
+          "line": "kernel-source",
+          "published_at": "2026-11-26T04:25:55Z",
+          "release_tree": null,
+          "tag": "v0.4.21",
+          "tag_commit": "c0229c64430f7f7f06fad363bb1e76fd5a194508"
+        },
+        {
+          "build_commit": "84f0c9cec7206c882454e13aa108978674849a6c",
+          "line": "desktop",
+          "published_at": "2026-11-26T13:26:24Z",
+          "release_tree": "7b0896769788257ae6ae96b81f9a4474826adef9",
+          "tag": "r0prime-v0.1.7",
+          "tag_commit": "e9a3c23f1e75c5fe8b4c23f4d2c8b0fc8f1f5da0"
+        },
+        {
+          "build_commit": "bf1195adfc94cd668fe2305a68f2e611b70e1535",
+          "line": "kernel-source",
+          "published_at": "2026-11-26T16:21:49Z",
+          "release_tree": null,
+          "tag": "v0.4.22",
+          "tag_commit": "bf1195adfc94cd668fe2305a68f2e611b70e1535"
+        },
+        {
+          "build_commit": "08774ed3568c6ce5d9dbfdfc007c842f27074991",
+          "line": "kernel-source",
+          "published_at": "2026-11-26T18:24:13Z",
+          "release_tree": null,
+          "tag": "v0.4.23",
+          "tag_commit": "08774ed3568c6ce5d9dbfdfc007c842f27074991"
+        },
+        {
+          "build_commit": "ee21b64b79fba100ca5b30f2750217981b603698",
+          "line": "kernel-source",
+          "published_at": "2026-11-26T20:27:35Z",
+          "release_tree": null,
+          "tag": "v0.4.24",
+          "tag_commit": "ee21b64b79fba100ca5b30f2750217981b603698"
+        },
+        {
+          "build_commit": "1dfc52d966e31f9790b67f1453295f469d23b182",
+          "line": "kernel-source",
+          "published_at": "2026-11-26T21:16:43Z",
+          "release_tree": null,
+          "tag": "v0.4.25",
+          "tag_commit": "1dfc52d966e31f9790b67f1453295f469d23b182"
+        },
+        {
+          "build_commit": "0048a3ec946b86de9504484e12140d431335b251",
+          "line": "kernel-source",
+          "published_at": "2026-11-26T22:19:08Z",
+          "release_tree": null,
+          "tag": "v0.4.26",
+          "tag_commit": "0048a3ec946b86de9504484e12140d431335b251"
+        },
+        {
+          "build_commit": "753509c42daee824811ea8bde7d8b7bd1d680c2d",
+          "line": "kernel-source",
+          "published_at": "2026-11-27T01:56:58Z",
+          "release_tree": null,
+          "tag": "v0.4.27",
+          "tag_commit": "753509c42daee824811ea8bde7d8b7bd1d680c2d"
+        },
+        {
+          "build_commit": "cdbd1185ec16d2737952f0538f80d7684356c437",
+          "line": "kernel-source",
+          "published_at": "2026-11-27T04:22:17Z",
+          "release_tree": null,
+          "tag": "v0.4.28",
+          "tag_commit": "cdbd1185ec16d2737952f0538f80d7684356c437"
+        },
+        {
+          "build_commit": "7bf8918bd6e66178a365f98a2636cff382fe403b",
+          "line": "kernel-source",
+          "published_at": "2026-11-27T07:26:20Z",
+          "release_tree": null,
+          "tag": "v0.4.29",
+          "tag_commit": "7bf8918bd6e66178a365f98a2636cff382fe403b"
+        },
+        {
+          "build_commit": "72184f9be586e9d1a3152c985a7f425a38a1e95a",
+          "line": "kernel-source",
+          "published_at": "2026-11-27T13:11:01Z",
+          "release_tree": null,
+          "tag": "v0.4.30",
+          "tag_commit": "72184f9be586e9d1a3152c985a7f425a38a1e95a"
+        },
+        {
+          "build_commit": "70f12ba97b096d59f2513818930445c55fa6ba84",
+          "line": "kernel-source",
+          "published_at": "2026-11-27T15:34:13Z",
+          "release_tree": null,
+          "tag": "v0.4.31",
+          "tag_commit": "70f12ba97b096d59f2513818930445c55fa6ba84"
+        },
+        {
+          "build_commit": "b1b1f19da8a17a9e01797d35321e0161e1dabd38",
+          "line": "kernel-source",
+          "published_at": "2026-11-27T18:24:47Z",
+          "release_tree": null,
+          "tag": "v0.4.32",
+          "tag_commit": "b1b1f19da8a17a9e01797d35321e0161e1dabd38"
+        },
+        {
+          "build_commit": "4c84bad58905e6cf5b2a701cfce821af044f2dde",
+          "line": "kernel-source",
+          "published_at": "2026-11-27T20:03:54Z",
+          "release_tree": null,
+          "tag": "v0.4.33",
+          "tag_commit": "4c84bad58905e6cf5b2a701cfce821af044f2dde"
+        },
+        {
+          "build_commit": "4a757864413b954f9b1b663880d0d0c0647ac3b3",
+          "line": "kernel-source",
+          "published_at": "2026-11-28T00:56:47Z",
+          "release_tree": null,
+          "tag": "v0.4.34",
+          "tag_commit": "4a757864413b954f9b1b663880d0d0c0647ac3b3"
+        },
+        {
+          "build_commit": "1169e89cb0bc0f8b96fbdf1798d6cb27f919f19e",
+          "line": "desktop",
+          "published_at": "2026-11-29T22:55:02Z",
+          "release_tree": "bc06a9fb4bc2a21b50184f8ad0dde7179cbb3c04",
+          "tag": "r0prime-v0.1.8",
+          "tag_commit": "46314fb5ed20da25dd2a78a93e91b466c9ff9a37"
+        }
+      ],
+      "sha256": "76d2ab5e042baf3fafd8996d1ea77eccd5ce3cb5de75c8d4bbeefca1b595d346"
+    },
+    "repository": "redevops-io/agentic-os"
+  }
+}

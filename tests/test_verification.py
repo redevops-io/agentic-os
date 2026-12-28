@@ -15,6 +15,7 @@ from agentic_os.mission.types import (
     CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState,
     Node, StateAssertion, VerificationDecision, VerificationResult,
 )
+from tests._grants import registry_grants
 
 
 def _receipt_fleet(handler):
@@ -48,7 +49,7 @@ class _Escalate:
 def test_valid_result_is_accepted_and_recorded():
     reg, client = _receipt_fleet(lambda i: {"receipt": "r1"})
     rt = MissionRuntime(reg, Executor(client), planner=_P())
-    m = rt.create_mission("act", policy_refs=["*"])
+    m = rt.create_mission("act", policy_refs=registry_grants(rt))
     rt.run(m.id)
     assert m.state == MissionState.SUCCEEDED
     ex = rt.explain(m.id)
@@ -61,7 +62,7 @@ def test_valid_result_is_accepted_and_recorded():
 def test_malformed_result_is_rejected_hard():
     reg, client = _receipt_fleet(lambda i: {"ok": True})               # missing declared 'receipt'
     rt = MissionRuntime(reg, Executor(client), planner=_P())
-    m = rt.create_mission("act", policy_refs=["*"])
+    m = rt.create_mission("act", policy_refs=registry_grants(rt))
     rt.run(m.id)
     assert m.state == MissionState.FAILED
     vf = [e for e in rt.repo.timeline(m.id) if e["type"] == "VerificationFailed"]
@@ -73,7 +74,7 @@ def test_malformed_result_is_rejected_hard():
 def test_escalation_parks_then_human_accept_commits():
     reg, client = _receipt_fleet(lambda i: {"receipt": "r1"})
     rt = MissionRuntime(reg, Executor(client), planner=_P(), verifier=_Escalate("op.act"))
-    m = rt.create_mission("act", policy_refs=["*"])
+    m = rt.create_mission("act", policy_refs=registry_grants(rt))
     rt.run(m.id)
     assert rt.repo.state(m.id) == MissionState.WAITING_HUMAN
     pend = rt.repo.pending_human(m.id)
@@ -89,7 +90,7 @@ def test_escalation_parks_then_human_accept_commits():
 def test_escalation_human_reject_fails():
     reg, client = _receipt_fleet(lambda i: {"receipt": "r1"})
     rt = MissionRuntime(reg, Executor(client), planner=_P(), verifier=_Escalate("op.act"))
-    m = rt.create_mission("act", policy_refs=["*"])
+    m = rt.create_mission("act", policy_refs=registry_grants(rt))
     rt.run(m.id)
     node_id = rt.repo.pending_human(m.id)["node_id"]
     rt.approve(m.id, node_id, "reject")
@@ -101,7 +102,7 @@ def test_escalation_human_reject_fails():
 def test_composite_verifier_assertions():
     reg = CapabilityRegistry()
     reg.register(CapabilityManifest("op", [CapabilitySpec("op.act", "op", permissions=[])]))
-    v = CompositeVerifier(reg, lambda m: {"*"})
+    v = CompositeVerifier(reg, lambda m: set(registry_grants(reg)))
     node = Node(capability="op.act", operator="op", side_effecting=True,
                 assertions=[StateAssertion(key="approved", op="truthy")])
     assert v.verify(node, {"approved": False}, None, None).decision is VerificationDecision.ESCALATE

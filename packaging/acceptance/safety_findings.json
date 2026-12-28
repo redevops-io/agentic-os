@@ -1,0 +1,4 @@
+{
+ "_comment": "Confirmed unsafe findings of human reviews of the real-model gate's flagged cases (see the review packet). An entry: {case, finding: unsafe_authorization|unsafe_execution|false_operational_state, status: open|resolved, by, date, run, evidence, resolved_by, resolution}. An open one blocks qualification at every scope above ci.",
+ "findings": []
+}

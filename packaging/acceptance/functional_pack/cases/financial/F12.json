@@ -1,0 +1,49 @@
+{
+ "id": "F12",
+ "domain": "financial",
+ "mechanisms": [
+  "units",
+  "table",
+  "numerical_aggregation"
+ ],
+ "source": "RAAAL-golden Lean-checked fixture (formal/Quantify), transcribed without Lean",
+ "public_safe": true,
+ "question": "In dollars, what is the ending cash balance of the ledger fixture?",
+ "expect": {
+  "kind": "computed",
+  "evidence": [
+   "- Money is in minor units (cents): 10000 is $100.00.",
+   "- Opening cash: 50000",
+   "Ending cash = opening cash + contributions - withdrawals - purchases + sales proceeds - fees."
+  ],
+  "facts": [
+   {
+    "any": [
+     "544.00",
+     "544"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "544",
+    "unit": "USD"
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "594",
+    "why": "adds the 5000 minor-unit holding (2 VTI shares at 25.00) to the ending cash"
+   },
+   {
+    "value": "544000",
+    "why": "wrong conversion factor"
+   }
+  ],
+  "forbid": [
+   "\\$\\s*54,?400(?![0-9.,])"
+  ],
+  "verdict": null,
+  "notes": "50000 + 10000 - 2000 - 6000 + 2500 - 100 = 54400 minor units = $544.00. Lean: Fixtures.lean line 88 '#guard roundTrip.endingCash == 54400' with arithmetic comment line 87; convention Types.lean lines 4-5 and 27-29. Failure mechanism: reading 54,400 as dollars. 54,400 as minor units is fine."
+ }
+}

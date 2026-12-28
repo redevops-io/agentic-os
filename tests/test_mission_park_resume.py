@@ -10,6 +10,7 @@ import threading
 import time
 
 import pytest
+from tests._mission_readback import VerifiedProvider
 
 from agentic_os.mission.authority import (
     AuthorityEnvelope, AuthorityGuard, AutonomyBudget, Grant, SqliteEnvelopeStore, SqliteLedger)
@@ -21,6 +22,8 @@ from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.store import EventStore
 from agentic_os.mission.types import (
     CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState, NodeState)
+from tests._service_resume import authorize_service, rehydrate_authorized  # noqa: E402
+from tests._grants import registry_grants
 
 NOW = time.time()
 EVIDENCE = {"kind": "provider_record", "reference": "provider dashboard, payment pi_123, 2026-10-24 09:14"}
@@ -59,13 +62,16 @@ class Plan:
         return ExecutionIntent(mission_id=mission_id, steps=steps)
 
 
-def registry():
+def registry(idempotency: str = ""):
+    """`idempotency` is what the four forward capabilities DECLARE about a repeated request ("" = nothing declared, which the runtime treats as
+    unsafe to repeat automatically; "provider-enforced" = the provider itself rejects a second identical request)."""
+    kw = {"idempotency": idempotency} if idempotency else {}
     reg = CapabilityRegistry()
     reg.register(CapabilityManifest("op", [
-        CapabilitySpec("op.first", "op", provides=["done1"], side_effecting=True, undo="op.undo"),
-        CapabilitySpec("op.second", "op", provides=["done2"], side_effecting=True, undo="op.undo"),
-        CapabilitySpec("op.third", "op", provides=["done3"], side_effecting=True, undo="op.undo"),
-        CapabilitySpec("op.fourth", "op", provides=["done4"], side_effecting=True, undo="op.undo"),
+        CapabilitySpec("op.first", "op", provides=["done1"], side_effecting=True, undo="op.undo", **kw),
+        CapabilitySpec("op.second", "op", provides=["done2"], side_effecting=True, undo="op.undo", **kw),
+        CapabilitySpec("op.third", "op", provides=["done3"], side_effecting=True, undo="op.undo", **kw),
+        CapabilitySpec("op.fourth", "op", provides=["done4"], side_effecting=True, undo="op.undo", **kw),
         CapabilitySpec("op.undo", "op", side_effecting=True)]))
     return reg
 
@@ -97,9 +103,10 @@ def handlers(p: Provider, mode: str):
 class World:
     """A durable process: the same event log and authority ledger across 'restarts'."""
 
-    def __init__(self, tmp, monkeypatch, provider=None, guard=True, chain=True, deep=False):
+    def __init__(self, tmp, monkeypatch, provider=None, guard=True, chain=True, deep=False, idempotency=""):
         monkeypatch.setenv("AGENTIC_OS_PROFILE", "test")
         self.tmp, self.provider, self.guard_on, self.chain, self.deep = tmp, provider or Provider(), guard, chain, deep
+        self.idempotency = idempotency
         self.log = str(tmp / "events.jsonl")
         self.db = str(tmp / "auth.db")
         if guard:
@@ -108,27 +115,30 @@ class World:
                 st.put(AuthorityEnvelope(tenant="acme", principal="o", mission_id="env", issued_at=NOW - 10, expires_at=NOW + 100_000,
                                          grants=(Grant("op.*"),), budget=AutonomyBudget(usd=1000, max_actions=1000)))
 
+    def read_back(self, reference, tenant, capability, digest, lid):
+        return "applied" if self.provider.effects.get(capability.split(".")[-1]) else "not_applied"
+
     def boot(self, mode="ok") -> MissionRuntime:
         kw = {}
         if self.guard_on:
             kw = dict(authority=AuthorityGuard(SqliteEnvelopeStore(self.db), SqliteLedger(self.db + ".usage")),
                       authority_key=lambda m: "env")
-        return MissionRuntime(registry(), Executor(InMemoryOperatorClient(handlers(self.provider, mode))),
-                              store=EventStore(self.log), planner=Plan(self.chain, self.deep), **kw)
+        return MissionRuntime(registry(self.idempotency), Executor(InMemoryOperatorClient(handlers(self.provider, mode))),
+                              evidence_verifier=VerifiedProvider(self.read_back, {"charge": "pi_second", "amount": 5}, "pi_second"), store=EventStore(self.log), planner=Plan(self.chain, self.deep), **kw)
 
     def new_mission(self, rt):
         pol = MissionPolicy(id="p", version="1", rules=(
             PolicyRule("w", Effect.REQUIRE_APPROVAL, "side_effecting", approval_mode=STANDING),)) if self.guard_on else None
-        return rt.create_mission("three steps", policy_refs=["*"], tenant="acme", principal="o", policy=pol)
+        return rt.create_mission("three steps", policy_refs=registry_grants(rt), tenant="acme", principal="o", policy=pol)
 
     def restart(self, mid, mode="ok") -> MissionRuntime:
         rt = self.boot(mode)
-        rt.rehydrate(mid)
+        rehydrate_authorized(rt, mid)
         return rt
 
 
-def crash_then_restart(tmp, monkeypatch, *, guard=True, mode="crash_before_effect", chain=True, deep=False):
-    w = World(tmp, monkeypatch, guard=guard, chain=chain, deep=deep)
+def crash_then_restart(tmp, monkeypatch, *, guard=True, mode="crash_before_effect", chain=True, deep=False, idempotency=""):
+    w = World(tmp, monkeypatch, guard=guard, chain=chain, deep=deep, idempotency=idempotency)
     rt = w.boot(mode)
     m = w.new_mission(rt)
     with pytest.raises(Crash):
@@ -149,11 +159,12 @@ def lease_states(rt, mission_id):
 
 # ── the three-way comparison from the review ─────────────────────────────────────────────
 def test_three_way_comparison_no_guard_fix_and_negative_control(tmp_path, monkeypatch):
-    # 1. no guard (development default): the in-flight step is resumed and the mission finishes. Completed work is not rerun.
+    # Even without a guard, the durable dispatch prevents replay. No ledger means no automatic recovery.
     (tmp_path / "a").mkdir()
     w, mid, rt = crash_then_restart(tmp_path / "a", monkeypatch, guard=False)
     out = rt.run(mid)
-    assert w.provider.calls == ["second", "third"] and out.state == MissionState.SUCCEEDED
+    assert w.provider.calls == [] and out.state == MissionState.WAITING_RECONCILIATION
+    assert rt.repo.pending_reconciliation(mid)[0]["lease_id"] == ""
 
     # 2. the fix: with a guard, a restart does NOT send the in-flight step again, and the mission is PARKED, not failed.
     (tmp_path / "b").mkdir()
@@ -169,6 +180,9 @@ def test_three_way_comparison_no_guard_fix_and_negative_control(tmp_path, monkey
     (tmp_path / "c").mkdir()
     w, mid, rt = crash_then_restart(tmp_path / "c", monkeypatch, guard=True)
     rt._lease_of = lambda m, nid: None                                              # "the runtime forgot the reservation"
+    # two further layers stand behind it (the log check, and no side effect without a reservation): remove those too
+    rt._unresolved_dispatch = lambda mission_id, node_id: None
+    rt._dispatch_reservation = lambda *a, **k: ("unaccounted", None)
     out = rt.run(mid)
     assert w.provider.calls == ["second", "third"]                                  # the duplicate is visible to the harness
 
@@ -273,7 +287,7 @@ def test_executed_settles_it_marks_the_node_done_without_calling_the_handler_and
     assert w.provider.effects["second"] == 1                                        # the effect really happened before the crash
     node_id = rt.repo.pending_reconciliation(mid)[0]["node_id"]
     out = rt.reconcile_node(mid, node_id, executed=True, evidence={**EVIDENCE, "provider_ref": "pi_second"}, actor="admin",
-                            reason="charge pi_second is on the provider dashboard", result={"charge": "pi_second"})
+                            reason="charge pi_second is on the provider dashboard", result={"charge": "pi_second", "amount": 5})
     assert out.state == MissionState.SUCCEEDED
     assert w.provider.calls == ["third"]                                            # NOT second again, NOT first again
     assert w.provider.effects == {"first": 1, "second": 1, "third": 1}
@@ -495,7 +509,7 @@ def test_in_a_concurrent_wave_the_siblings_results_are_committed_when_one_node_p
     w = World(tmp_path, monkeypatch)
     kw = dict(authority=AuthorityGuard(SqliteEnvelopeStore(w.db), SqliteLedger(w.db + ".usage")), authority_key=lambda m: "env")
     rt = MissionRuntime(registry(), Executor(InMemoryOperatorClient(handlers(w.provider, "error_after_send"))),
-                        store=EventStore(w.log), planner=Plan(), max_concurrency=3, **kw)
+                        evidence_verifier=w.read_back, store=EventStore(w.log), planner=Plan(), max_concurrency=3, **kw)
     m = w.new_mission(rt)
     out = rt.run(m.id)
     assert out.state == MissionState.WAITING_RECONCILIATION
@@ -507,3 +521,37 @@ def test_in_a_concurrent_wave_the_siblings_results_are_committed_when_one_node_p
     res = rt.reconcile_node(m.id, node_id, executed=True, evidence=EVIDENCE, actor="admin", reason="the charge is on the dashboard")
     assert res.state == MissionState.SUCCEEDED and w.provider.calls == []            # nothing at all is sent again
     assert w.provider.effects == {"first": 1, "second": 1, "third": 1}
+
+
+@pytest.mark.parametrize("field", ["amount", "extra", "tenant", "action_sha256", "lease_id", "capability",
+                                   "reference", "observed_at", "provider_ref", "missing", "verdict_only"])
+def test_manual_result_requires_exact_provider_read_back(tmp_path, monkeypatch, field):
+    from dataclasses import replace
+
+    w, mid, rt = crash_then_restart(tmp_path, monkeypatch, mode="crash_after_effect")
+    rt.run(mid)
+    rec = rt.repo.pending_reconciliation(mid)[0]
+    verifier = rt._evidence_verifier
+    read = verifier.read_back
+    result = {"charge": "pi_second", "amount": 5}
+    if field in ("amount", "extra"):
+        result[field] = 999
+    elif field == "missing":
+        del result["amount"]
+    elif field == "verdict_only":
+        rt._evidence_verifier = verifier.verify
+    else:
+        def mismatched(*args):
+            answer = read(*args)
+            if field == "observed_at":
+                return replace(answer, observed_at=1)
+            if field == "provider_ref":
+                return replace(answer, provider_ref="another")
+            return replace(answer, evidence={**answer.evidence, field: "another"})
+        verifier.read_back = mismatched
+    with pytest.raises(ReconciliationError, match="independent evidence"):
+        rt.reconcile_node(mid, rec["node_id"], executed=True, evidence={**EVIDENCE, "provider_ref": "pi_second"},
+                          actor="admin", reason="checked the bank record", result=result)
+    assert rt.repo.pending_reconciliation(mid) == [rec]
+    assert rt.authority.lease(rec["lease_id"])["state"] in ("unknown", "dispatched")
+    assert w.provider.calls == []

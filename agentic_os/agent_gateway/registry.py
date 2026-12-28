@@ -24,11 +24,14 @@ _log = logging.getLogger("agentic_os.agent_gateway")
 PUBLIC_ERROR_CODES = frozenset({
     "capability_error",                 # the default: a handler or port raised and nothing more is said
     "gateway_error",                    # a gateway seam (authority, budget, approvals, egress, audit, authorizer) itself raised
+    "audit_unavailable",                # the audit log cannot be written, so the call was refused before anything was done
     "duration_exceeded",
     "memory_ceiling_unenforceable",
     "execution_class_denied",
     "idempotency_conflict",             # an idempotency key was reused for a different request (arguments, caller scope or capability)
     "idempotency_in_progress",          # the first call under this idempotency key has not finished
+    "mission_grants_not_configured",    # the deployment has not set the grants of delegated missions (AGENTIC_OS_MISSION_GRANTS_GATEWAY)
+    "duplicate_action",                 # the same business action (its declared business key) is already open, unresolved or done
 })
 _CONTAINED_FAILURE = re.compile(r"contained_failure\(rc=-?\d{1,4}\)")          # the sandbox's exit-status code; its stderr is never part of it
 _LOG_TEXT_MAX = 4000
@@ -56,16 +59,24 @@ def _public_code(exc: BaseException, default: str) -> str:
     return default
 
 
-def client_safe_error(exc: BaseException, *, where: str = "", request_id: str = "", default: str = "capability_error") -> str:
+def client_safe_error(exc: BaseException, *, where: str = "", request_id: str = "", default: str = "capability_error",
+                      redact: bool = False) -> str:
     """The only part of an exception an external caller may see: a code from the fixed set ``PUBLIC_ERROR_CODES`` (or
     ``contained_failure(rc=N)``), otherwise ``default``. The code is chosen from the allow-list, never copied out of the message.
 
     The full exception, with its traceback, goes to the server log (logger ``agentic_os.agent_gateway``, WARNING), together with the
     capability and the request id the caller also receives, so a report can be matched to a log line. The log therefore holds the raw
-    exception text by design: treat it as sensitive. Control characters are escaped so the text cannot forge a log line."""
+    exception text by design: treat it as sensitive. Control characters are escaped so the text cannot forge a log line.
+
+    ``redact`` (a call a customer's agent made): the log gets the exception type and where it was raised, never its text, so nothing a
+    handler put in an exception message (a connector's credential, another customer's data) is written for such a call."""
     try:
         import traceback as _tb
-        detail = "".join(_tb.format_exception(type(exc), exc, exc.__traceback__))
+        if redact:
+            frames = _tb.extract_tb(exc.__traceback__)
+            detail = type(exc).__name__ + (f" at {frames[-1].filename}:{frames[-1].lineno}" if frames else "") + " (message withheld)"
+        else:
+            detail = "".join(_tb.format_exception(type(exc), exc, exc.__traceback__))
     except Exception:  # noqa: BLE001
         detail = type(exc).__name__
     _log.warning("capability %s raised %s (request %s): %s", _neutralise(where or "?"), type(exc).__name__, _neutralise(request_id or "?"),
@@ -82,6 +93,10 @@ class HandlerResult:
     source_refs: Tuple[str, ...] = ()
     evidence_refs: Tuple[str, ...] = ()
     error: str = ""
+    note: str = ""                      # a short, non-secret sentence for the caller (why a result is empty), never data
+    #: with ok=False only: the handler refused before anything was applied (a closed window, its own validation). A business action's
+    #: reservation is then returned instead of being kept UNKNOWN, so the corrected action may be submitted again (business_keys.py).
+    not_applied: bool = False
 
 
 class CapabilityHandler(Protocol):
@@ -135,6 +150,11 @@ class CapabilityRegistry:
     # ── the per-principal filter ────────────────────────────────────────────────
     def _permitted(self, m: CapabilityManifest, gp: GatewayPrincipal,
                    authorize: Authorizer) -> bool:
+        # 0. a customer's agent sees only the customer-facing capabilities, whatever else a deployment registers (and whether or not they
+        #    declare a permission): visibility == permission, so the rest cannot be named or called by it either.
+        from .principals import CUSTOMER_FACING, is_customer_agent   # noqa: PLC0415
+        if is_customer_agent(gp) and m.name not in CUSTOMER_FACING:
+            return False
         # 1. OAuth scopes: the token must carry every scope the capability declares.
         if not set(m.scopes).issubset(set(gp.scopes)):
             return False

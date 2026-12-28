@@ -45,7 +45,10 @@ def _env(env):
     """An explicitly passed mapping wins even when it is empty — `env={}` means "check this mapping",
     not "I have nothing, use the process environment". (Passing `env or os.environ` silently did the
     latter, so a test that passed an empty mapping read the ambient environment instead.)"""
-    return os.environ if env is None else env
+    if env is not None:
+        return env
+    from agentic_os.app_kit.app_env import app_settings  # noqa: PLC0415  (the app's .env and *_FILE credentials)
+    return app_settings(os.path.dirname(os.path.abspath(__file__))).environ()
 
 
 def _flag(env, name: str) -> bool:

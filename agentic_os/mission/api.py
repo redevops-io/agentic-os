@@ -9,9 +9,11 @@ import math
 from typing import Any
 
 from .api_gate import GATE, admin_only, caller_of, public
-from .control_auth import approver_tokens, tenant_limits
+from .grants import WILDCARD, InvalidGrants, known_permissions, validate as validate_grants
+from .control_auth import separation_applies, tenant_limits
 from .approval import strip_approval_keys
-from .runtime import MissionRuntime
+from .principal import PrincipalError
+from .runtime import MissionRuntime, ResumeDriveFailed, ResumeNotAuthorized, ResumeNotNeeded
 from .simulator import simulate
 from .types import Budget, to_jsonable
 
@@ -26,6 +28,30 @@ def _tenancy_enabled() -> bool:
         return True
 
 
+class CredentialResumeCeiling:
+    """The control-plane credential rules, read by the permission plane when a person resumes a mission (``grant_resume``): the
+    credential that passed the route's role checks holds ``evidence.<tenant>.resume`` for its own tenant (every tenant for the admin
+    credential), and nothing else (never ``reexecute``, never another scope's action)."""
+
+    def __init__(self, caller) -> None:
+        self.tenant = getattr(caller, "tenant", None)
+
+    def allows(self, principal, permission: str) -> bool:
+        parts = str(permission).split(".")
+        if len(parts) != 3 or parts[0] != "evidence" or parts[2] != "resume":
+            return False
+        return self.tenant is None or parts[1] == self.tenant
+
+
+def _grants_refused(status: int, detail: str):
+    """A refused mission creation for its grants: logged (a deployment learns what to configure) and answered with ``detail``."""
+    import logging  # noqa: PLC0415
+
+    from fastapi import HTTPException  # noqa: PLC0415   (FastAPI is imported lazily, see the module docstring)
+    logging.getLogger("agentic_os.mission.api").warning("POST /missions refused (%s): %s", status, detail)
+    return HTTPException(status, detail)
+
+
 def build_router(runtime: MissionRuntime):
     from fastapi import APIRouter, HTTPException, Request
     from pydantic import BaseModel, Field
@@ -37,6 +63,7 @@ def build_router(runtime: MissionRuntime):
         goal: str = Field(max_length=20_000)
         constraints: list[str] = Field(default=[], max_length=100)
         policy_refs: list[str] | None = Field(default=None, max_length=100)
+        allowed_capabilities: list[str] | None = Field(default=None, max_length=100)   # optional: the only capabilities it may bind
         template: str | None = None
         budget_usd: float | None = None
         tenant: str = ""            # honoured ONLY for the unscoped admin token; a tenant token forces its own tenant
@@ -50,16 +77,31 @@ def build_router(runtime: MissionRuntime):
 
     def _tenant_of(mid: str) -> str:
         m = runtime._missions.get(mid)
-        return (getattr(m, "tenant", "") or "") if m else ""
+        if m is None:
+            held = runtime.unverified_view(mid)         # a mission held back for want of a provable log: its tenant is what its record says
+            return held["tenant"] if held else ""
+        return getattr(m, "tenant", "") or ""
 
     def _visible(mid: str, request: Request) -> bool:
         c = caller_of(request)
         return c is None or c.tenant is None or _tenant_of(mid) == c.tenant
 
     def _authorize_mission(mid: str, request: Request) -> None:
-        """404 for unknown AND for another tenant's mission (no existence leak)."""
+        """404 for unknown AND for another tenant's mission (no existence leak). A mission that exists but is held back because its log cannot
+        be proven answers 409 with the reason, to whoever may see it: it is not "not found"."""
+        if mid in runtime.unverified and _visible(mid, request):
+            held = runtime.unverified_view(mid)
+            raise HTTPException(409, f"mission {mid} is unavailable: {held['unavailable']} {held['remedy']}")
         if mid not in runtime._missions or not _visible(mid, request):
             raise HTTPException(404, "mission not found")
+
+    def _principal(caller):
+        """The authenticated principal behind the credential (never a name taken from the request body). The router gate resolves a
+        caller for every POST; if it ever did not, the action is refused."""
+        from .principal import principal_of_caller  # noqa: PLC0415
+        if caller is None:
+            raise HTTPException(401, "an authenticated credential is required for this action")
+        return principal_of_caller(caller)
 
     def _deny_approver(request: Request) -> None:
         c = caller_of(request)
@@ -77,7 +119,22 @@ def build_router(runtime: MissionRuntime):
             "active_plan": to_jsonable(plan) if plan else None,
             "pending_human": runtime.repo.pending_human(mid),
             "pending_reconciliation": runtime.repo.pending_reconciliation(mid),
+            "failure": _failure_of(mid) if m.state.value == "failed" else None,
         }
+
+    def _failure_of(mid: str) -> "dict | None":
+        """Why a failed mission stopped, from its own event log: the last block reason or the last failed node with the operator's error. The
+        cockpit shows it; without it a mission just reads "failed"."""
+        why = None
+        for e in runtime.repo.timeline(mid):
+            p = e.get("payload") or {}
+            if e["type"] == "MissionBlocked":
+                why = {"kind": "blocked", "reason": p.get("reason"), "detail": str(p.get("detail") or p.get("notes") or "")[:500]}
+            elif e["type"] in ("NodeFailed", "VerificationFailed"):
+                res = p.get("operator") if isinstance(p.get("operator"), dict) else {}
+                why = {"kind": "node", "capability": p.get("capability"), "reason": res.get("error") or p.get("reason") or p.get("decision"),
+                       "detail": str(res.get("summary") or p.get("error") or "")[:500]}
+        return why
 
     @router.post("")
     def create(body: CreateMission, request: Request):
@@ -96,21 +153,53 @@ def build_router(runtime: MissionRuntime):
         req_usd = body.budget_usd
         if req_usd is not None and (not math.isfinite(req_usd) or req_usd < 0):
             raise HTTPException(422, "budget_usd must be a finite number >= 0")
+        req_refs = body.policy_refs
         if c is not None and c.tenant is not None:
             # a tenant caller never chooses its own authority: grants and the spend ceiling come from server config
             allowed, cap = tenant_limits(c.tenant)
-            req_refs = body.policy_refs
-            if req_refs is not None and "*" in req_refs:
-                raise HTTPException(422, "wildcard policy_refs are not accepted")
-            policy_refs = list(allowed) if req_refs is None else [r for r in req_refs if r in set(allowed)]
+            if req_refs is not None and WILDCARD in req_refs:
+                raise _grants_refused(422, "wildcard policy_refs are not accepted")
+            if req_refs is None:
+                # the tenant's configured grants that are mission permissions (its policy_refs also hold route permissions
+                # such as writes:decide, which no capability requires): server config narrowing itself, not a caller's request
+                try:
+                    known = known_permissions(runtime.registry)
+                except InvalidGrants as e:
+                    raise _grants_refused(422, str(e)) from e
+                policy_refs = [r for r in allowed if r in known]
+                if not policy_refs:
+                    from .control_auth import ENV_TENANT_LIMITS  # noqa: PLC0415
+                    raise _grants_refused(422, f"tenant {c.tenant!r} has no mission grants configured: add the mission "
+                                               f"permissions to its policy_refs in {ENV_TENANT_LIMITS}")
+            else:
+                outside = [r for r in req_refs if r not in set(allowed)]
+                if outside:
+                    raise _grants_refused(403, f"policy_refs {outside} are not granted to this tenant")
+                policy_refs = list(req_refs)
             ceiling = Budget().usd if cap is None else cap
             req_usd = ceiling if req_usd is None else min(req_usd, ceiling)
         else:
-            policy_refs = ["*"] if body.policy_refs is None else body.policy_refs
+            # The unscoped admin/control credential names the grants explicitly. Nothing is assumed: no grants, no mission.
+            if req_refs is None:
+                raise _grants_refused(422, "policy_refs is required: name the permissions this mission runs under "
+                                         "(there is no default grant)")
+            policy_refs = list(req_refs)
+        try:
+            policy_refs = validate_grants(policy_refs, runtime.registry, require=True)
+        except InvalidGrants as e:
+            raise _grants_refused(422, str(e)) from e
         budget = Budget(usd=req_usd) if req_usd is not None else None
-        m = runtime.create_mission(body.goal, constraints=body.constraints,
-                                   policy_refs=policy_refs, template=body.template, budget=budget,
-                                   tenant=tenant)
+        # With an authority guard wired (the production profile), the mission carries the authenticated principal behind the
+        # credential: the owner's envelope for that principal (``<tenant>:<principal id>``) is what authorizes its actions.
+        # Requester separation also applies when the development profile has no guard.
+        principal = _principal(c) if c is not None and not c.anonymous else None
+        try:
+            m = runtime.create_mission(body.goal, constraints=body.constraints,
+                                       policy_refs=policy_refs, template=body.template, budget=budget,
+                                       tenant=tenant, principal=principal,
+                                       **({"allowed_capabilities": body.allowed_capabilities} if body.allowed_capabilities is not None else {}))
+        except InvalidGrants as e:
+            raise _grants_refused(422, str(e)) from e
         runtime.run(m.id)
         return _mission_view(m.id)
 
@@ -144,8 +233,8 @@ def build_router(runtime: MissionRuntime):
     def approve(mid: str, body: Approve, request: Request):
         _authorize_mission(mid, request)
         c = caller_of(request)
-        if c is not None and c.role == "requester" and approver_tokens():
-            # separation of duty: AGENTIC_OS_APPROVER_TOKENS is set, so the requester credential cannot approve
+        if c is not None and c.role == "requester":
+            # A missing approver credential cannot grant the requester decision rights.
             raise HTTPException(403, "approval requires an approver credential")
         if body.decision not in _DECISIONS:
             raise HTTPException(422, f"decision must be one of {sorted(_DECISIONS)}")
@@ -153,13 +242,58 @@ def build_router(runtime: MissionRuntime):
         # authority is the authenticated decision above + the signed token the operator verifies at /invoke.
         edit = strip_approval_keys(dict(body.edit)) if body.edit else None
         c = caller_of(request)
-        actor = "admin" if c is None or c.role == "admin" else f"{c.role}:{c.tenant}"
         from .runtime import ApprovalError  # noqa: PLC0415
         try:
-            runtime.approve(mid, body.node_id, body.decision, edit, actor=actor)
+            runtime.approve(mid, body.node_id, body.decision, edit, principal=_principal(c))
+        except ResumeNotAuthorized:
+            # a mission reconstructed from the log is read-only until a resume authorization is granted (replay boundary)
+            raise HTTPException(403, "mission was reconstructed from the log; resuming it needs a resume authorization: "
+                                     f"POST /missions/{mid}/resume")
+        except PrincipalError as e:
+            raise HTTPException(403, str(e))
         except ApprovalError as e:
             raise HTTPException(409, str(e))
         return _mission_view(mid)
+
+    class Resume(BaseModel):
+        tenant: str = ""        # the mission's tenant: required with the admin credential, optional (and must match) with a tenant one
+
+    @router.post("/{mid}/resume")
+    def resume(mid: str, request: Request, body: Resume | None = None):
+        """Resume a mission rebuilt from the log after a restart, so it can be decided and continue. Who may: the credentials that may
+        approve it (tenant-scoped, 404 cross-tenant; a requester credential is refused where the tenant has an approver). The admin
+        credential must name the mission's tenant (``"default"`` for a mission without one). The grant goes through the runtime's
+        permission check and is recorded with the principal that asked (``ReplayAuthorized``); approving still needs approve's own
+        credential. The owner's authority is read again first, on a repeat too (revoked or expired: 403, nothing dispatched). A repeat
+        while the grant is current grants nothing and answers with ``granted_now: false``. A mission waiting for an approval, or paused by an
+        operator, is not driven. If driving fails, the grant is withdrawn and the answer is 500 naming any step already sent. The
+        answer says what happens next: the approval it waits for, steps waiting for reconciliation, outstanding steps."""
+        _authorize_mission(mid, request)
+        c = caller_of(request)
+        if c is None:                      # the router gate always resolves a caller for a POST; refuse if it ever did not
+            raise HTTPException(401, "an authenticated credential is required for this action")
+        if c.role == "requester" and separation_applies(c.tenant):
+            raise HTTPException(403, "resuming requires an approver credential")
+        named = (body.tenant if body else "").strip()
+        scope = _tenant_of(mid) or "default"
+        if c.tenant is None:
+            if not named:
+                raise HTTPException(422, "the admin credential must name the mission's tenant: {\"tenant\": \"<tenant>\"}")
+            if named != scope:
+                raise HTTPException(403, "the named tenant is not this mission's tenant")
+        elif named and named != c.tenant:
+            raise HTTPException(403, "the named tenant is not this credential's tenant")
+        try:
+            report = runtime.resume_mission(mid, principal=_principal(c), ceiling=CredentialResumeCeiling(c), scope=scope)
+        except ResumeNotNeeded as e:
+            raise HTTPException(409, str(e))
+        except ResumeDriveFailed as e:
+            raise HTTPException(500, str(e))
+        except ResumeNotAuthorized as e:
+            raise HTTPException(403, str(e))
+        except PrincipalError as e:
+            raise HTTPException(403, str(e))
+        return {**_mission_view(mid), "resume": report}
 
     class Reconcile(BaseModel):
         node_id: str
@@ -183,11 +317,10 @@ def build_router(runtime: MissionRuntime):
             raise HTTPException(403, "reconciliation requires an approver or admin credential, not a requester credential")
         if body.outcome not in ("executed", "not_executed"):
             raise HTTPException(422, "outcome must be 'executed' or 'not_executed'")
-        actor = "admin" if c.role == "admin" else f"{c.role}:{c.tenant}"
         from .reconcile import ReconciliationConflict, ReconciliationError  # noqa: PLC0415
         try:
-            runtime.reconcile_node(mid, body.node_id, executed=body.outcome == "executed", evidence=body.evidence, actor=actor,
-                                   reason=body.reason, result=body.result, resume=body.resume)
+            runtime.reconcile_node(mid, body.node_id, executed=body.outcome == "executed", evidence=body.evidence,
+                                   reason=body.reason, result=body.result, resume=body.resume, principal=_principal(c))
         except ReconciliationConflict as e:
             raise HTTPException(409, str(e))
         except ReconciliationError as e:
@@ -205,22 +338,21 @@ def build_router(runtime: MissionRuntime):
     def compensation(mid: str, action: str, body: CompensationAction, request: Request):
         """Operator path for COMPENSATION_FAILED (docs/COMPENSATION.md): retry | approve | acknowledge |
         verify_manually. Behind the router-level gate; tenant-scoped (404 cross-tenant); approve/acknowledge/
-        verify_manually need the approver credential when AGENTIC_OS_APPROVER_TOKENS is set; retry is not
+        verify_manually need the approver credential when the tenant has one (AGENTIC_OS_APPROVER_TOKENS); retry is not
         available to an approver-only credential. Who/when/why is recorded in the mission log."""
         _authorize_mission(mid, request)
         if action not in _COMP_ACTIONS:
             raise HTTPException(404, "unknown compensation action")
         c = caller_of(request)
         if action in _COMP_APPROVER_ACTIONS:
-            if c is not None and c.role == "requester" and approver_tokens():
+            if c is not None and c.role == "requester" and separation_applies(c.tenant):
                 raise HTTPException(403, "this compensation action requires an approver credential")
         else:
             _deny_approver(request)
-        actor = "admin" if c is None or c.role == "admin" else f"{c.role}:{c.tenant}"
         from .compensation_runner import InterventionError  # noqa: PLC0415
         try:
-            runtime.compensation_intervention(mid, action, actor=actor, reason=(body.reason or "")[:500],
-                                              node_id=body.node_id)
+            runtime.compensation_intervention(mid, action, reason=(body.reason or "")[:500], node_id=body.node_id,
+                                              principal=_principal(c))
         except InterventionError as e:
             raise HTTPException(409, str(e))
         return _mission_view(mid)
@@ -270,6 +402,24 @@ def build_capabilities_router(runtime: MissionRuntime):
     return router
 
 
+def _approval_binding(runtime, mid: str, node_id: str) -> "dict | None":
+    """What an approval of this node is bound to. A capability that applies a saved plan (infra.provision) refuses to run unless the approval
+    carries the digest of the plan that was reviewed. The digest comes from the result of the plan step this node depends on, exactly as it
+    was recorded; the cockpit shows it and sends it back as the approval's `plan_digest` edit. The server never fills it in at approval time:
+    an approver who was shown an older plan sends the older digest, and the operator refuses it (stale or swapped plan)."""
+    plan = runtime._plans.get(mid)
+    node = next((n for n in (plan.graph.nodes if plan else []) if n.id == node_id), None)
+    if node is None:
+        return None
+    deps, found = set(node.depends_on or []), None
+    for e in runtime.repo.timeline(mid):
+        p = e.get("payload") or {}
+        res = p.get("result")
+        if e["type"] == "NodeSucceeded" and p.get("node_id") in deps and isinstance(res, dict) and res.get("plan_digest"):
+            found = {"plan_digest": str(res["plan_digest"]), "from": p.get("capability"), "summary": str(res.get("summary") or "")[:300]}
+    return found
+
+
 def build_cockpit_router(runtime: MissionRuntime):
     """P6 — the human-facing shell: an inbox of open human tasks + a one-page cockpit to launch,
     watch, approve/resolve and EXPLAIN a mission. No build step; vanilla JS over the JSON API."""
@@ -284,8 +434,20 @@ def build_cockpit_router(runtime: MissionRuntime):
         rows = runtime.inbox()
         if c is not None and c.tenant is not None:
             rows = [r for r in rows
-                    if (getattr(runtime._missions.get(r["mission_id"]), "tenant", "") or "") == c.tenant]
+                    if ((getattr(runtime._missions[r["mission_id"]], "tenant", "") or "") if r["mission_id"] in runtime._missions
+                        else (runtime.unverified_view(r["mission_id"]) or {}).get("tenant", "")) == c.tenant]
+        for r in rows:
+            if r.get("kind") == "approval" and r.get("node_id") and r["mission_id"] in runtime._missions:
+                binding = _approval_binding(runtime, r["mission_id"], r["node_id"])
+                if binding:
+                    r["binding"] = binding
         return {"inbox": rows}
+
+    @router.get("/templates")
+    def templates(request: Request):
+        """The mission templates this runtime can plan, for the cockpit's menu."""
+        from .templates import TEMPLATES  # noqa: PLC0415
+        return {"templates": sorted(TEMPLATES)}
 
     @router.get("/buildinfo")
     @public
@@ -395,17 +557,16 @@ pre{white-space:pre-wrap;font-size:12px;color:#cfd0d8;margin:6px 0 0;background:
 <div class=top>
   <h1>🛰 Mission Plane <span class=dim style="font-weight:500">· redevops.io Agentic OS v5</span></h1>
   <div class=row>
-    <input id=goal placeholder="New mission goal…" style="width:230px">
-    <select id=tpl><option value="">no template</option><option value=product_launch>product_launch</option>
-      <option value=revenue_rescue>revenue_rescue</option><option value=onboarding>onboarding</option>
-      <option value=invoice_recovery>invoice_recovery</option></select>
+    <input id=goal aria-label="Mission goal" placeholder="New mission goal…" style="width:230px">
+    <select id=tpl aria-label="Mission template"><option value="">no template</option></select>
+    <input id=grants aria-label="Mission grants" title="The permissions this mission runs under, comma-separated. Required with the control token; a tenant token may leave it empty to use its configured grants. There is no default grant and no '*'." placeholder="grants, e.g. infra:read,infra:write" style="width:200px">
     <button data-act=launch>Launch</button>
     <button class="sec" data-act=refresh>↻</button>
   </div>
 </div>
 <form id=authbar hidden class=row style="padding:8px 20px;background:#271f13;border-bottom:1px solid var(--line)">
   <span>Bearer token required (control or tenant token). Held in memory only.</span>
-  <input id=tokin type=password autocomplete=off placeholder="token" style="width:240px">
+  <input id=tokin aria-label="Control or tenant token" type=password autocomplete=off placeholder="token" style="width:240px">
   <button type=submit class=sm>Use token</button>
 </form>
 
@@ -439,13 +600,19 @@ let CUR=null, TAB='graph';
 async function launch(){
   const g=document.getElementById('goal').value.trim(); if(!g)return;
   const t=document.getElementById('tpl').value||null;
-  const m=await api('/missions',{method:'POST',headers:{'content-type':'application/json'},
-    body:JSON.stringify({goal:g,template:t})});
+  // the mission's grants are named by the person launching it: there is no default grant (docs/MISSION_EXECUTION.md#mission-grants)
+  const grants=document.getElementById('grants').value.split(/[\s,]+/).filter(Boolean);
+  const body={goal:g,template:t}; if(grants.length) body.policy_refs=grants;
+  const m=await api('/missions',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+  if(!m||!m.id){ alert('Mission not created: '+((m&&m.detail)?(typeof m.detail==='string'?m.detail:JSON.stringify(m.detail)):'refused')); return; }
   document.getElementById('goal').value=''; CUR=m.id; await refreshAll(); openMission(m.id);
 }
-async function decide(mid,node,decision,kind){
+async function decide(mid,node,decision,kind,digest){
   let edit=null;
   if(kind==='disambiguation'){const v=(document.getElementById('v_'+node)||{}).value; edit={value:v};}
+  // An approval of a plan-applying step carries the digest of the plan THIS page showed. It is the value rendered in the packet, never one
+  // fetched now: if the plan changed since, the operator refuses the older digest.
+  if(decision==='approve'&&digest){edit={plan_digest:digest};}
   await api(`/missions/${mid}/approve`,{method:'POST',headers:{'content-type':'application/json'},
     body:JSON.stringify({node_id:node,decision,edit})});
   await refreshAll(); if(CUR)openMission(CUR);
@@ -453,7 +620,16 @@ async function decide(mid,node,decision,kind){
 async function simulate(mid){await api(`/missions/${mid}/simulate`,{method:'POST'}); openMission(mid);}
 
 /* ── left rail ── */
+let TPL_LOADED=false;
+async function loadTemplates(){
+  if(TPL_LOADED) return;
+  const r=await api('/templates'); if(!r||!Array.isArray(r.templates)) return;
+  const sel=document.getElementById('tpl'), keep=sel.value;
+  sel.innerHTML='<option value="">no template</option>'+r.templates.map(t=>`<option value="${esc(t)}">${esc(t)}</option>`).join('');
+  sel.value=keep; TPL_LOADED=true;
+}
 async function refreshAll(){
+  loadTemplates();
   const [ib,ml]=await Promise.all([api('/inbox'),api('/missions')]);
   const inb=ib.inbox||[];
   document.getElementById('ibx_n').textContent=inb.length?`(${inb.length})`:'';
@@ -462,12 +638,13 @@ async function refreshAll(){
     const ctl = t.kind==='disambiguation'
       ? `<input id="v_${esc(t.node_id)}" placeholder="authoritative value" style="width:150px">
          <button class=sm ${A('decide',t.mission_id,t.node_id,'resolve','disambiguation')}>Resolve</button>`
-      : `<button class=sm ${A('decide',t.mission_id,t.node_id,'approve')}>Approve</button>
+      : `<button class=sm ${A('decide',t.mission_id,t.node_id,'approve','approval',(t.binding||{}).plan_digest||'')}>Approve</button>
          <button class="sm red" ${A('decide',t.mission_id,t.node_id,'reject')}>Reject</button>`;
+    const bind = t.binding ? `<div class="ev mut" data-plan-digest="${esc(t.binding.plan_digest)}">· approving binds plan <code>${esc(String(t.binding.plan_digest).slice(0,16))}…</code>${t.binding.summary?' · '+esc(t.binding.summary):''}</div>` : '';
     return `<div class=packet><div class=row style="justify-content:space-between">
         <b>${esc(t.kind)}</b><a ${A('open',t.mission_id)}>open ↗</a></div>
       <div class="mut" style="font-size:12px">${esc(t.goal||'')}</div>
-      <div style="margin:5px 0">${esc(t.prompt||'')}</div>${ev}
+      <div style="margin:5px 0">${esc(t.prompt||'')}</div>${ev}${bind}
       <div class=row style="margin-top:8px">${ctl}</div></div>`;
   }).join('') : '<div class=dim>Nothing waiting. 🎉</div>';
 
@@ -569,6 +746,9 @@ function renderDetail(){
      <div class=stat><b>${Math.round((proj.expected_latency_ms||0)/1000)}s</b><span>latency</span></div>
      <div class=stat><b>${esc(proj.expected_approvals||0)}</b><span>approvals</span></div></div>` : '';
 
+  const why = m.failure ? `<div class=packet data-failure><b>Why it failed</b>
+     <div style="margin:5px 0">${esc(m.failure.capability||m.failure.kind||'')}${m.failure.reason?' · <code>'+esc(m.failure.reason)+'</code>':''}</div>
+     <div class=mut style="font-size:12px">${esc(m.failure.detail||'')}</div></div>` : '';
   const tabs=['graph','world','timeline','explain'];
   const tabbar=tabs.map(t=>`<div class="tab${t===TAB?' on':''}" ${A('tab',t)}>${t==='graph'?'Graph · Tasks':t[0].toUpperCase()+t.slice(1)}</div>`).join('');
 
@@ -631,6 +811,7 @@ function renderDetail(){
         <div class=dim style="font-size:12px">${esc(m.template||'no template')}
           ${m.outcome?' · outcome: <code>'+esc(m.outcome)+'</code>':''}</div></div>
       ${pill(m.state)}</div>
+    ${why}
     ${projStrip}
     <div class=tabs style="margin-top:14px">${tabbar}</div>
     ${body}`;
@@ -653,9 +834,10 @@ setInterval(()=>{ refreshAll(); }, 5000);
 // Deep-link from /overview: /cockpit?template=<t>&goal=<g>[&run=1] pre-fills the launch form so a
 // customer lands with the workflow ready to run (run=1 launches it immediately).
 (function(){
-  const p=new URLSearchParams(location.search), g=p.get('goal'), t=p.get('template');
+  const p=new URLSearchParams(location.search), g=p.get('goal'), t=p.get('template'), gr=p.get('grants');
   if(!g && !t) return;
   if(g) document.getElementById('goal').value=g;
+  if(gr) document.getElementById('grants').value=gr;
   if(t){const s=document.getElementById('tpl');
     if(![...s.options].some(o=>o.value===t)){const o=document.createElement('option');o.value=t;o.textContent=t;s.appendChild(o);}
     s.value=t;}

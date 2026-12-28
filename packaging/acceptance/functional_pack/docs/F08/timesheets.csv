@@ -1,0 +1,14 @@
+employee,date,from_time,to_time,hours,activity_type,costing_rate_per_hour,project,supplier,reference_sales_invoice,is_billable
+Sam Operator,2026-07-20,2026-07-20 08:00:00,2026-07-20 10:00:00,2,Support,50.00,Service Alpha Retail,,,0
+Sam Operator,2026-07-22,2026-07-22 08:00:00,2026-07-22 20:00:00,12,Support,50.00,Service Birch Logistics,,,0
+Sam Operator,2026-08-02,2026-08-02 08:00:00,2026-08-02 11:00:00,3,Support,50.00,Service Cedar Foods,,,0
+Sam Operator,2026-08-05,2026-08-05 08:00:00,2026-08-05 16:00:00,8,Support,50.00,Service Delta Health,,,0
+Sam Operator,2026-08-25,2026-08-25 08:00:00,2026-08-25 18:00:00,10,Support,50.00,Service Ember Studios,,,0
+Sam Operator,2026-09-01,2026-09-01 08:00:00,2026-09-01 10:00:00,2,Support,50.00,Service Fjord Marine,,,0
+Sam Operator,2026-09-05,2026-09-05 08:00:00,2026-09-05 14:00:00,6,Rework,50.00,Service Birch Logistics,,,0
+Sam Operator,2026-09-08,2026-09-08 08:00:00,2026-09-08 16:00:00,8,Rework,50.00,Service Ember Studios,,,0
+Sam Operator,2026-09-12,2026-09-12 08:00:00,2026-09-12 10:00:00,2,Rework,50.00,Service Delta Health,,,0
+Sam Operator,2026-09-03,2026-09-03 08:00:00,2026-09-03 11:00:00,3,Cancellation Handling,50.00,Service Ember Studios,,ACC-SINV-2026-00010,0
+Sam Operator,2026-08-10,2026-08-10 08:00:00,2026-08-10 10:00:00,2,Cancellation Handling,50.00,Service Fjord Marine,,ACC-SINV-2026-00011,0
+Sam Operator,2026-09-18,2026-09-18 08:00:00,2026-09-20 00:00:00,40,Rework,50.00,Supplier quality,Quartz Tooling,,0
+Sam Operator,2026-09-22,2026-09-22 08:00:00,2026-09-22 14:00:00,6,Rework,50.00,Supplier quality,Northwind Components,,0

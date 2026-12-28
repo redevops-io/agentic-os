@@ -1,3 +1,9 @@
+{{- $profile := .Values.profile | default "" | toString -}}
+{{- if eq $profile "production" -}}
+{{- fail "profile=production is not supported by this chart: the Sidekick server wires no authority store, so it would not start. Use profile=development for an evaluation, which does not enforce the production requirements." -}}
+{{- else if ne $profile "development" -}}
+{{- fail (printf "profile is required and has no default: --set profile=development (an evaluation, the production requirements are not enforced; this server does not support production). Got %q" $profile) -}}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -27,6 +33,7 @@ spec:
             readOnlyRootFilesystem: false
           ports: [{containerPort: 8000}]
           env:
+            - {name: AGENTIC_OS_PROFILE, value: {{ $profile | quote }}}
             - {name: MODEL_ENDPOINT, value: {{ .Values.model.endpoint | quote }}}
             - {name: INSPECT_NAMESPACE, value: {{ .Values.inspect.namespace | quote }}}
             - {name: PROMETHEUS_URL, value: {{ .Values.observability.prometheusUrl | quote }}}

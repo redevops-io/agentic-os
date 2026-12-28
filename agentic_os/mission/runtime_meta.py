@@ -16,6 +16,7 @@ from functools import lru_cache
 import os
 from pathlib import Path
 import subprocess
+from agentic_os._platform.child_env import child_environment
 
 try:  # the canonicalization + schema version constants are the source of truth
     from runtime_contracts import (
@@ -48,7 +49,7 @@ def _source_commit() -> str:
         root = Path(__file__).resolve().parents[2]
         return subprocess.check_output(
             ["git", "-C", str(root), "rev-parse", "--short=12", "HEAD"],
-            text=True, stderr=subprocess.DEVNULL, timeout=2.0,
+            text=True, stderr=subprocess.DEVNULL, timeout=2.0, env=child_environment(),
         ).strip() or "unknown"
     except Exception:  # noqa: BLE001
         return "unknown"

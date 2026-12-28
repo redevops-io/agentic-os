@@ -33,12 +33,14 @@ import os
 import platform as _platform
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Callable, Dict, Tuple
 
 from runtime_contracts.canonical import content_hash
 from runtime_contracts.models import ExecutionConstraint
+from agentic_os._platform.child_env import child_environment
 
 CONTRACT_VERSION = "device-posture/v1"
 
@@ -67,10 +69,10 @@ class Decision(str, Enum):
 
 
 class Verdict(str, Enum):
-    #: The mandatory floor is met: a container runtime binary (docker or podman) is on PATH and the platform can apply POSIX resource limits to
-    #: a child process. It does NOT mean the membrane uses that runtime or that execution is isolated: the membrane runs the same child
-    #: process, with an environment scrub, a throwaway working directory and resource limits, on every platform. Nothing probes whether the
-    #: runtime's daemon is running.
+    #: The mandatory floor is met: a container runtime's engine (docker or podman) answered on its socket (:mod:`.container_runtime`; a
+    #: command on PATH alone is not enough) and the platform can apply POSIX resource limits to a child process. It does NOT mean the membrane
+    #: uses that runtime or that execution is isolated: the membrane runs the same child process, with an environment scrub, a throwaway
+    #: working directory and resource limits, on every platform.
     VERIFIED = "verified"
     BLOCKED = "blocked"     #: the floor is not met; no execution class is granted
     #: No container runtime (docker/podman) was found on a native desktop host (Windows or macOS, outside WSL). Steps could only run
@@ -88,7 +90,7 @@ class DeviceFacts:
     """What was observed about the host. Conservative defaults = an unknown, untrusted box."""
 
     platform: str = "unknown"
-    #: "docker" | "podman" | "" (none found).
+    #: "docker" | "podman" whose engine answered (:func:`.container_runtime.check`), or "" (none found, or not reachable).
     container_runtime: str = ""
     disk_encryption: bool = False
     secure_credential_store: bool = False
@@ -209,8 +211,16 @@ def derive(facts: DeviceFacts) -> DevicePosture:
         classes[ExecutionClass.LOCAL_CONTAINER] = Decision.ALLOW
     else:
         classes[ExecutionClass.LOCAL_CONTAINER] = Decision.DENY
-        reasons.append("containment unsupported on this platform "
-                       "(rootless membrane needs a POSIX host; on Windows run inside WSL2)")
+        # The reason text is part of the posture id (rcv1 over reasons): the generic text is origin/main's and must not move
+        # (tests/test_native_posture_and_membrane.py pins ids computed with it). The macOS-specific wording is the RC line's and
+        # applies only to a darwin platform, which has no pinned id.
+        if str(facts.platform).startswith("darwin"):
+            reasons.append("containment unsupported on this platform "
+                           "(the rootless membrane needs a Linux/POSIX host that enforces memory limits: "
+                           "not macOS; on Windows run inside WSL2)")
+        else:
+            reasons.append("containment unsupported on this platform "
+                           "(rootless membrane needs a POSIX host; on Windows run inside WSL2)")
 
     # HOST_PROCESS — only on a hardened device, and never without a human.
     if facts.disk_encryption and facts.secure_credential_store:
@@ -280,11 +290,12 @@ def _probe_platform() -> str:
     return f"{sysname or 'unknown'}-{arch or 'unknown'}"
 
 
-def _probe_container_runtime() -> str:
-    for rt in ("docker", "podman"):
-        if shutil.which(rt):
-            return rt
-    return ""
+def _probe_container_runtime(result=None) -> str:
+    """The runtime whose engine answered, or "": a ``docker`` command on PATH whose engine cannot be reached (the strict snap without its
+    docker interface, a user outside the docker group, an engine that is not started) is not a container runtime this device can use."""
+    from .container_runtime import check
+    result = check() if result is None else result
+    return result.runtime if result.verified else ""
 
 
 def _probe_tailscale() -> bool:
@@ -292,7 +303,7 @@ def _probe_tailscale() -> bool:
         return False
     try:
         out = subprocess.run(["tailscale", "status"], capture_output=True, text=True,
-                             timeout=5)
+                             timeout=5, env=child_environment())
         return out.returncode == 0 and "Logged out" not in out.stdout
     except (OSError, subprocess.SubprocessError):
         return False
@@ -303,7 +314,7 @@ def _probe_gpu() -> str:
         try:
             out = subprocess.run(
                 ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
-                capture_output=True, text=True, timeout=5)
+                capture_output=True, text=True, timeout=5, env=child_environment())
             if out.returncode == 0 and out.stdout.strip():
                 return out.stdout.strip().splitlines()[0].strip()
         except (OSError, subprocess.SubprocessError):
@@ -320,18 +331,57 @@ def _probe_secure_credential_store(platform_str: str) -> bool:
                 or shutil.which("kwalletd5"))
 
 
-def _probe_containment_supported() -> bool:
-    # The rootless membrane uses `resource.setrlimit` + subprocess preexec — POSIX only.
-    if os.name != "posix":
-        return False
+#: Platforms whose kernel refuses a finite address-space / data-segment / RSS rlimit, so the
+#: rootless membrane cannot enforce its memory ceiling there. macOS: `setrlimit(RLIMIT_AS, <466 GiB)`
+#: fails with EINVAL (even `ulimit -v`), and RLIMIT_DATA/RLIMIT_RSS likewise. The membrane
+#: therefore FAILS CLOSED on these platforms rather than run a capability without its ceiling.
+_MEMORY_CEILING_UNENFORCEABLE = ("darwin",)
+
+
+def _host_platform() -> str:
+    """``sys.platform`` of the host (one seam, so tests can simulate another platform)."""
+    return sys.platform
+
+
+def _resource_importable() -> bool:
+    """Whether the POSIX-only ``resource`` module is importable here (a second seam, independent of
+    :func:`_host_platform`: the real interpreter either has this module or it does not, regardless of
+    which platform a test is simulating via that seam)."""
     try:
         import resource  # noqa: F401
-        return True
     except ImportError:
         return False
+    return True
 
 
-def probe_device() -> DeviceFacts:
+def containment_unsupported_reason() -> str:
+    """Why the rootless membrane cannot enforce its ceilings on this host, or "" if it can.
+
+    A stable, human-readable reason (it reaches the launcher's device report, the posture
+    ledger and the agent gateway's error). Decided from the platform, not by trial: the
+    answer must be deterministic and must never depend on running a capability uncontained.
+    """
+    plat = _host_platform()
+    if plat.startswith(_MEMORY_CEILING_UNENFORCEABLE):
+        return (f"{plat}: the kernel refuses a finite RLIMIT_AS/RLIMIT_DATA/RLIMIT_RSS, so a "
+                "memory ceiling cannot be enforced (no containment backend; run on Linux)")
+    if plat.startswith(("win", "cygwin")):
+        # `os.name` is deliberately not consulted here: unlike `plat` (via `_host_platform`), it is
+        # the real interpreter's OS and is not part of the seam tests mock, so checking it would make
+        # this always report "unsupported" on a real Windows host regardless of the platform under test.
+        return f"{plat}: the rootless membrane needs a POSIX host (on Windows run inside WSL2)"
+    if not _resource_importable():
+        return f"{plat}: the `resource` module is unavailable"
+    return ""
+
+
+def _probe_containment_supported() -> bool:
+    # The rootless membrane uses `resource.setrlimit` + subprocess preexec, and needs a kernel that
+    # honours RLIMIT_AS: Linux (incl. WSL2). Not macOS (see _MEMORY_CEILING_UNENFORCEABLE).
+    return containment_unsupported_reason() == ""
+
+
+def probe_device(runtime_check=None) -> DeviceFacts:
     """Inspect the real host. Each probe is best-effort; failures fall back to the
     conservative default, so a probe error narrows authority rather than widening it.
 
@@ -339,11 +389,14 @@ def probe_device() -> DeviceFacts:
     and safer under-reported): :attr:`DeviceFacts.disk_encryption` and
     :attr:`DeviceFacts.network_exposure`. A launcher with platform-specific rights
     (``fdesetup``/``manage-bde``, interface inspection) supplies these explicitly.
+
+    ``runtime_check`` is a :class:`.container_runtime.RuntimeCheck` already made (the device report shows it), so the engine is asked once.
     """
     platform_str = _probe_platform()
     return DeviceFacts(
         platform=platform_str,
-        container_runtime=_probe_container_runtime(),
+        # called without an argument when none is given: tests replace this probe with a zero-argument stand-in
+        container_runtime=_probe_container_runtime() if runtime_check is None else _probe_container_runtime(runtime_check),
         secure_credential_store=_probe_secure_credential_store(platform_str),
         gpu=_probe_gpu(),
         tailscale_connected=_probe_tailscale(),

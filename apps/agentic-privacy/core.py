@@ -40,56 +40,53 @@ except ImportError:       # non-POSIX dev host
 import logging
 
 import httpx
+from agentic_os.app_kit.app_env import app_settings
 
 _log = logging.getLogger("agentic_os.privacy")
 
 # --- config (env; the FastAPI app / seed writes agents/agentic-privacy/.env) --------
-# Idempotent .env load so this module is self-sufficient when imported by the operator
-# (i.e. without the FastAPI app having run its own loader first).
+# The app's own settings file (seed.py writes it), read without exporting its credentials: they stay in this
+# process's memory for this app's code (SETTINGS.get); other settings are set in os.environ when it lacks them
+# (agentic_os.app_kit.app_env).
 _ENV_FILE = Path(__file__).resolve().parent / ".env"
-if _ENV_FILE.exists():
-    for _line in _ENV_FILE.read_text().splitlines():
-        _line = _line.strip()
-        if _line and not _line.startswith("#") and "=" in _line:
-            _k, _v = _line.split("=", 1)
-            os.environ.setdefault(_k.strip(), _v.strip())
+SETTINGS = app_settings(_ENV_FILE.parent)
 
 TENANT = os.environ.get("PRIVACY_TENANT", "Meridian Wealth Management")
 DATA_DIR = os.environ.get("PRIVACY_DATA_DIR", "/data")
 SLA_DAYS = int(os.environ.get("PRIVACY_SLA_DAYS", "30"))  # GDPR 30 / CCPA 45
 
-ERPNEXT_URL = os.environ.get("ERPNEXT_URL", "").rstrip("/")
-ERPNEXT_KEY = os.environ.get("ERPNEXT_API_KEY", "")
-ERPNEXT_SEC = os.environ.get("ERPNEXT_API_SECRET", "")
+ERPNEXT_URL = SETTINGS.get("ERPNEXT_URL", "").rstrip("/")
+ERPNEXT_KEY = SETTINGS.get("ERPNEXT_API_KEY", "")
+ERPNEXT_SEC = SETTINGS.get("ERPNEXT_API_SECRET", "")
 
-LISTMONK_URL = os.environ.get("LISTMONK_API_URL", "").rstrip("/")
+LISTMONK_URL = SETTINGS.get("LISTMONK_API_URL", "").rstrip("/")
 LISTMONK_USER = os.environ.get("LISTMONK_API_USER", "")
-LISTMONK_TOKEN = os.environ.get("LISTMONK_API_TOKEN", "")
+LISTMONK_TOKEN = SETTINGS.get("LISTMONK_API_TOKEN", "")
 
-CHATWOOT_URL = os.environ.get("CHATWOOT_API_URL", "").rstrip("/")
-CHATWOOT_TOKEN = os.environ.get("CHATWOOT_API_TOKEN", "")
+CHATWOOT_URL = SETTINGS.get("CHATWOOT_API_URL", "").rstrip("/")
+CHATWOOT_TOKEN = SETTINGS.get("CHATWOOT_API_TOKEN", "")
 CHATWOOT_ACCT = os.environ.get("CHATWOOT_ACCOUNT_ID", "1")
 
-LAGO_URL = os.environ.get("LAGO_API_URL", "").rstrip("/")
-LAGO_KEY = os.environ.get("LAGO_API_KEY", "")
+LAGO_URL = SETTINGS.get("LAGO_API_URL", "").rstrip("/")
+LAGO_KEY = SETTINGS.get("LAGO_API_KEY", "")
 
-UMAMI_URL = os.environ.get("UMAMI_URL", "").rstrip("/")
+UMAMI_URL = SETTINGS.get("UMAMI_URL", "").rstrip("/")
 
-ZITADEL_URL = os.environ.get("ZITADEL_API_URL", "").rstrip("/")
-ZITADEL_TOKEN = os.environ.get("ZITADEL_API_TOKEN", "")
+ZITADEL_URL = SETTINGS.get("ZITADEL_API_URL", "").rstrip("/")
+ZITADEL_TOKEN = SETTINGS.get("ZITADEL_API_TOKEN", "")
 
 S3_BUCKET = os.environ.get("PRIVACY_S3_BUCKET", "")
 S3_REGION = os.environ.get("AWS_REGION", "us-east-1")
 
 # Verification email: prefer Postmark, then SMTP, else log-only (dev). PRIVACY_PUBLIC_URL
 # is the externally-reachable base used to build the verification link.
-POSTMARK_TOKEN = os.environ.get("POSTMARK_API_TOKEN", "")
+POSTMARK_TOKEN = SETTINGS.get("POSTMARK_API_TOKEN", "")
 PRIVACY_FROM_EMAIL = os.environ.get("PRIVACY_FROM_EMAIL", "privacy@redevops.io")
-PRIVACY_PUBLIC_URL = os.environ.get("PRIVACY_PUBLIC_URL", "").rstrip("/")
+PRIVACY_PUBLIC_URL = SETTINGS.get("PRIVACY_PUBLIC_URL", "").rstrip("/")
 SMTP_HOST = os.environ.get("SMTP_HOST", "")
 SMTP_PORT = int(os.environ.get("SMTP_PORT", "587"))
 SMTP_USER = os.environ.get("SMTP_USER", "")
-SMTP_PASS = os.environ.get("SMTP_PASS", "")
+SMTP_PASS = SETTINGS.get("SMTP_PASS", "")
 
 RETENTION_DAYS = int(os.environ.get("PRIVACY_RETENTION_DAYS", "730"))  # 2 years default
 

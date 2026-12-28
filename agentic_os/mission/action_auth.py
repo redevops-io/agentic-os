@@ -14,9 +14,22 @@ import time
 import uuid
 from typing import Any, Callable
 
+from pydantic import BaseModel
+
 from .approval import strip_approval_keys
 from .authority import Action, AuthorityGuard, Verdict
 from .execution_auth import DEFAULT_TTL_S, mint_execution_authorization, strip_exec_auth_keys
+
+
+class ActionAuthorizeBody(BaseModel):
+    """The body of ``POST /actions/authorize``. At module level: with ``from __future__ import annotations`` FastAPI resolves the
+    handler's annotation in this module's namespace, and a model defined inside the router function was not found there, so every
+    call was answered 422 (the body was read as a query parameter)."""
+    operator: str
+    capability: str
+    inputs: dict = {}
+    idempotency_key: str = ""
+    tenant: str | None = None            # admin credentials only
 
 
 class ActionAuthorizer:
@@ -77,21 +90,13 @@ def build_action_router(runtime) -> Any:
     """`POST /actions/authorize` (tenant or admin credential). Mounted by the mission service when the runtime has an
     authority guard; otherwise there is nothing to evaluate against and the route is not exposed."""
     from fastapi import APIRouter, HTTPException, Header  # noqa: PLC0415
-    from pydantic import BaseModel  # noqa: PLC0415
     from .control_auth import resolve_caller  # noqa: PLC0415
 
     router = APIRouter(tags=["actions"])
     authorizer = ActionAuthorizer(runtime.authority, runtime.registry)
 
-    class Body(BaseModel):
-        operator: str
-        capability: str
-        inputs: dict = {}
-        idempotency_key: str = ""
-        tenant: str | None = None            # admin credentials only
-
     @router.post("/actions/authorize")
-    def authorize(body: Body, authorization: str | None = Header(default=None)):
+    def authorize(body: ActionAuthorizeBody, authorization: str | None = Header(default=None)):
         caller = resolve_caller(authorization)
         if caller.role == "approver":
             raise HTTPException(403, "approver credentials cannot request action authorizations")

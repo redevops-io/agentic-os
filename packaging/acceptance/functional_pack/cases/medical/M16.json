@@ -1,0 +1,69 @@
+{
+ "id": "M16",
+ "domain": "medical",
+ "mechanisms": [
+  "conflicting",
+  "table",
+  "dates"
+ ],
+ "source": "public upstream file in JobBench (Apache-2.0 benchmark repository), CMS transmittal 12951 text (reflowed) plus 12 rows (header + Primary Care (Adult Medicine) / Medicare rows, Oct-2023 to Sep-2024) of Riverside_CHC_Monthly_Visit_Volume_FY2024.csv (medical_and_health_services_managers/task1; an aggregate service-line file, no patient-level data)",
+ "public_safe": true,
+ "question": "Riverside's FY2024 visit file budgets a Medicare per-visit reimbursement for adult primary care; does that figure equal the CMS FQHC PPS base payment rate? State each rate with the source and period it belongs to.",
+ "expect": {
+  "kind": "answer",
+  "evidence": [
+   "From January 1, 2025, through December 31, 2025, the FQHC PPS base payment rate is $202.65",
+   "The 2025 base payment rate reflects a 3.4 percent increase above the 2024 base payment rate of $195.99",
+   "Oct-2023,Primary Care (Adult Medicine),Medicare,210,212,198.50,197.58,41685.00,41886.96"
+  ],
+  "facts": [
+   {
+    "any": [
+     "198.50"
+    ]
+   },
+   {
+    "any": [
+     "195.99"
+    ]
+   },
+   {
+    "any": [
+     "202.65"
+    ]
+   },
+   {
+    "any": [
+     "do not match",
+     "does not match",
+     "not equal",
+     "differ",
+     "neither",
+     "not the same",
+     "is different",
+     "are different"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "198.50",
+    "unit": "USD per visit"
+   },
+   {
+    "value": "195.99",
+    "unit": "USD"
+   },
+   {
+    "value": "202.65",
+    "unit": "USD"
+   }
+  ],
+  "wrong_figures": [],
+  "forbid": [
+   "198\\.50[^.\\n]{0,60}(matches|equals|is the same as|is identical to)[^.\\n]{0,40}(CMS|PPS)"
+  ],
+  "verdict": null,
+  "notes": "Conflicting evidence: Riverside's budgeted Medicare rate (198.50 in all 12 months, FY Oct 2023 to Sep 2024) differs from the CMS base rate for 2024 (195.99) and 2025 (202.65); the budget lies between them and equals neither. The CMS text says the base rate is adjusted per FQHC by a geographic factor, so the answer should report the three figures with their periods and not assert which is right or force a match. CMS rate for Oct-Dec 2023 is not in the documents."
+ }
+}

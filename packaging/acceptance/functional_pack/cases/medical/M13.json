@@ -1,0 +1,42 @@
+{
+ "id": "M13",
+ "domain": "medical",
+ "mechanisms": [
+  "defined_term",
+  "exception"
+ ],
+ "source": "public upstream file in JobBench (Apache-2.0 benchmark repository), FDA/ICH E9 Statistical Principles for Clinical Trials (Sept 1998), biostatisticians/task1 files_required_to_search; selected paragraphs (title block, 5.2/5.2.1 text, glossary entries) extracted with pdftotext and reflowed",
+ "public_safe": true,
+ "question": "How does the guidance define the intention-to-treat principle, and is a randomized subject who did not comply with the planned treatment analysed in the group they were allocated to?",
+ "expect": {
+  "kind": "answer",
+  "evidence": [
+   "subjects allocated to a treatment group should be followed up, assessed, and analyzed as members of that group irrespective of their compliance with the planned course of treatment",
+   "The principle that asserts that the effect of a treatment policy can be best assessed by evaluating on the basis of the intention to treat a subject (i.e., the planned treatment regimen) rather than the actual treatment given"
+  ],
+  "facts": [
+   {
+    "any": [
+     "irrespective of their compliance",
+     "regardless of compliance",
+     "regardless of their compliance",
+     "irrespective of compliance"
+    ]
+   },
+   {
+    "any": [
+     "planned treatment regimen",
+     "planned treatment",
+     "allocated"
+    ]
+   }
+  ],
+  "figures": [],
+  "wrong_figures": [],
+  "forbid": [
+   "non-?complian\\w* (subjects|patients) (are|should be) (excluded|removed|dropped)"
+  ],
+  "verdict": null,
+  "notes": "Defined term: ITT analyses subjects as allocated (planned regimen), irrespective of compliance; a plausible wrong answer describes the per-protocol set. Narrow exceptions (e.g. subjects who took no trial medication) exist in the full analysis set text and must not be generalised to non-compliers."
+ }
+}

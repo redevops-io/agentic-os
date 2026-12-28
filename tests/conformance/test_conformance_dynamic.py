@@ -16,6 +16,7 @@ from agentic_os.mission.registry import CapabilityRegistry
 from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.types import MissionState
 from agentic_os.priority_engine import DecisionOpportunity, InterventionCandidate, select_action
+from tests._grants import registry_grants
 
 
 def _runtime(operator: Operator) -> MissionRuntime:
@@ -35,7 +36,7 @@ def _launch(rt, cand):
     sel = select_action(DecisionOpportunity(entity="S", source_app="ref",
                                             candidate_actions=(cand,), opportunity_id="opp"))
     res = bridge_selection(sel, store=InMemoryInterventionStore(), policy_version="v",
-                           launcher=MissionRuntimeLauncher(rt))
+                           launcher=MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt)))
     return res
 
 

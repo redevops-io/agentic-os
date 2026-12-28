@@ -1,0 +1,60 @@
+{
+  "_comment": "First-party git dependencies built into the wheelhouse. pip's VCS syntax accepts ONE ref, so pyproject.toml pins the TAG and this file pins the tag object AND the peeled commit; packaging/tools/build_git_wheels.py clones the tag, fails unless HEAD == commit, and builds from the clean clone. The pins follow pyproject.toml of the converged trunk (runtime-contracts v0.3.19, discovery-runtime v0.1.23, knowledge-frontier v0.2.1, context-runtime v0.6.0); the RC line's earlier pins (runtime-contracts v0.3.4, knowledge-frontier v0.1.0) are superseded, see packaging/PINS.md.",
+  "dependencies": [
+    {
+      "name": "runtime-contracts",
+      "version": "0.3.20",
+      "url": "https://github.com/redevops-io/runtime-contracts.git",
+      "tag": "v0.3.20",
+      "tag_object": "5724d576b33b604b5b8c70b0067e8d1a4c6bf5a2",
+      "commit": "2066732a99b6a88a40a14c659d3d44f71b5a9ca5",
+      "build_backend": "setuptools",
+      "committed_build_dirs": [],
+      "note": "v0.3.14 was the first tag without the stale committed build/lib that earlier tags ship (checked 2026-11-06); v0.3.17 (checked 2026-11-10 from the read-only mirror: tree 239dae0a, no committed build/ or dist/) keeps that. v0.3.15 added the credential tenant-binding gate. v0.3.19 (2026-12-06) adds the contract-facts contracts (runtime_contracts.graph.typed_value, .x_contracts, .resolved) and the secrets_local changes (random grant ids and handles, namespace-scoped env store, registry refuses a silent overwrite); no committed build/ or dist/. v0.3.20 (2026-12-08) adds the resolution contract (FactDecision, the aos.resolution-response/v1 envelope, present with the required confirmation_verifier, binding v3); no committed build/ or dist/."
+    },
+    {
+      "name": "discovery-runtime",
+      "version": "0.1.31",
+      "url": "https://github.com/redevops-io/discovery-runtime.git",
+      "tag": "v0.1.31",
+      "tag_object": "ed663fb867581357507ee3e834411fe56e54668f",
+      "commit": "619f607980747425598deac0d7542f6e9514a230",
+      "build_backend": "setuptools",
+      "committed_build_dirs": [],
+      "note": "v0.1.31 = v0.1.23 + a pin of runtime-contracts v0.3.20 (version strings only). Licence status of this component is not decided here."
+    },
+    {
+      "name": "knowledge-frontier",
+      "version": "0.2.1",
+      "url": "https://github.com/redevops-io/knowledge-frontier.git",
+      "tag": "v0.2.1",
+      "tag_object": "d2b52a08f7917dd8d3f18ba9e332d78d7546a339",
+      "commit": "ed224d73d4ab65c14f1f205b1a957f6cc8eb0967",
+      "build_backend": "hatchling",
+      "committed_build_dirs": [],
+      "note": "Pinned by tag v0.2.1 = v0.2.0 plus licence files only (AGPL-3.0-or-later with the Commons Clause, per the owner's D-LIC-2 statement). Agent `licences` may exclude it from the shipped set; this pin is not a decision to ship it (D-LIC-14). The tag exists in the workspace mirror; it must be pushed to the public repository before a binary is distributed (pins-04)."
+    },
+    {
+      "name": "redevops-connectors",
+      "version": "0.1.2",
+      "url": "https://github.com/redevops-io/redevops-connectors.git",
+      "tag": "v0.1.2",
+      "tag_object": "cc6b8573185409a093df6636638eb1b2a634429e",
+      "commit": "ad871eb80dd74d35615cd7e99e462ac20c9903e4",
+      "build_backend": "hatchling",
+      "committed_build_dirs": [],
+      "note": "v0.1.2 (2026-12-15) = redevops-connectors main at the PR #30 merge commit (1c1d01f6, pinned here before as an interim commit) with the version set to 0.1.2: the Stripe payout reads, QuickBooks, Shopify, Xero and HubSpot deal-to-cash adapters (#29; fixture-verified, HubSpot also verified on a developer test account) and the HubSpot user-level OAuth client (#30). The v0.1.1 tag (4358493c, v0.1.0 plus the licence files) is not an ancestor of main, hence 0.1.2. Dependencies: none (stdlib-only core). Licence: AGPL-3.0-or-later with the Commons Clause, per its own LICENSE.md (D-LIC-2), re-checked at this tag: LICENSE and LICENSE-COMMONS-CLAUSE are byte for byte the v0.1.1 files, and LICENSE.md differs only in its closing note, which no longer says the licence intent is pending confirmation by the owner; no licence change."
+    },
+    {
+      "name": "context-runtime",
+      "version": "0.7.5",
+      "url": "https://github.com/redevops-io/context-runtime.git",
+      "tag": "v0.7.5",
+      "tag_object": "34fac492da544f27de3572762c6d3a8fd3da5048",
+      "commit": "0026402292241af9b44eabeb9f3b612b1c164aaa",
+      "build_backend": "hatchling",
+      "committed_build_dirs": [],
+      "note": "v0.7.5 (2026-12-22) = the tested Docling candidate d9b4bad (context-runtime #154 outcome-contract composition, #155 typed quantities, #156 the Docling comparison harness, #157 the optional Docling worker client context_runtime.ingest.docling and its separately supervised service deploy/docling) plus the version and release notes only (#158, merge commit tree 157a4d23). The kernel imports context_runtime.ingest.docling only when the person sets up a worker (agentic_os/knowledge/scan_pages.py); that module is standard library only, and the installer ships no model, Docling, MLX or Torch. Dependencies unchanged from v0.7.4 (pyproject.toml differs only in its version). Licence files byte for byte the v0.7.4 files. Previously v0.7.4 (tag object a23049ee, commit 1a221f5d; learning integrity A1-A6), before it the interim commit c72dc90a and v0.7.3. Owner decision D-A2 (2026-12-06): Context Runtime core ships in the desktop sidecar; it owns contract-fact extraction and resolution (context_runtime.contracts). Family licence (AGPL-3.0-or-later with the Commons Clause) per its own LICENSE.md. agent-harness is not a dependency of the shipped install (tests/test_contract_facts_consumer.py pins the import closure; tests/test_wheelhouse_covers_the_lock.py checks the lock closure)."
+    }
+  ]
+}

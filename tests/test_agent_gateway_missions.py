@@ -11,6 +11,14 @@ from agentic_os.agent_gateway import (
     AgentGateway, DevTokenVerifier, GatewayPrincipal, GatewayRequest, GatewayStatus,
     MissionRuntimeAdapter, McpGatewayBridge, register_mission_capabilities)
 from agentic_os.agent_gateway.registry import CapabilityRegistry
+from tests._grants import path_registry
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _gateway_mission_grants(monkeypatch):
+    monkeypatch.setenv("AGENTIC_OS_MISSION_GRANTS_GATEWAY", "ops:read")      # the deployment's grants for delegated missions
 
 
 # ── a faithful MissionRuntime double (same public contract the adapter uses) ────────
@@ -27,8 +35,10 @@ class _FakeRuntime:
     def __init__(self, run_state="WAITING_HUMAN"):
         self.run_state = run_state
         self.created, self.ran, self.suspended, self.resumed = [], [], [], []
-    def create_mission(self, goal, *, constraints=None):
+        self.registry, self.policy_refs = path_registry(), []
+    def create_mission(self, goal, *, constraints=None, policy_refs=None, **kw):
         self.created.append((goal, tuple(constraints or ())))
+        self.policy_refs.append(list(policy_refs or []))
         return _Mission("mission:1", "PLANNED")
     def run(self, mid):
         self.ran.append(mid)
@@ -45,14 +55,14 @@ class _FakeRuntime:
         self.resumed.append((mid, actor)); return _Mission(mid, "RUNNING")
 
 
-def _wire(run_state="WAITING_HUMAN", grants=("missions.delegate", "missions.read", "missions.control")):
+def _wire(run_state="WAITING_HUMAN", grants=("ops:read", "missions.delegate", "missions.read", "missions.control")):
     rt = _FakeRuntime(run_state)
     adapter = MissionRuntimeAdapter(rt)
     dev = DevTokenVerifier()
     reg = register_mission_capabilities(CapabilityRegistry(), adapter)
     gw = AgentGateway(registry=reg, authorize=dev.authorize, mission=adapter)   # adapter is the MissionPort
-    token = dev.issue("agent", tenant="acme", grants=grants)
-    return rt, gw, dev, token, GatewayPrincipal(Principal("agent", "service", (), "acme"))
+    token = dev.issue("agent", tenant="acme", scopes=("missions.delegate", "ops:read",), grants=grants)
+    return rt, gw, dev, token, GatewayPrincipal(Principal("agent", "service", (), "acme"), scopes=("missions.delegate", "ops:read",))
 
 
 # ── delegation ──────────────────────────────────────────────────────────────────────
@@ -74,7 +84,7 @@ def test_delegated_mission_that_completes_does_not_flag_approval():
 
 def test_delegate_requires_permission():
     rt, gw, dev, _, _ = _wire(grants=("missions.read",))       # no missions.delegate grant
-    gp = GatewayPrincipal(Principal("agent", "service", (), "acme"))
+    gp = GatewayPrincipal(Principal("agent", "service", (), "acme"), scopes=("missions.delegate", "ops:read",))
     r = gw.invoke(GatewayRequest(gp, "missions.delegate_goal", {"goal": "x"}))
     assert r.status is GatewayStatus.DENIED                    # not visible ⇒ unknown_capability
     assert rt.created == []                                    # never reached the runtime

@@ -1,8 +1,9 @@
 """The route-policy enforcement posture: profile-gated today, plus an opt-in exposure gate.
 
 Background, measured rather than assumed. `route_authz` computes a policy for every write route and acts on it
-only under the production profile, while `deploy/apps/compose.yml` passes `AGENTIC_OS_PROFILE` through unset,
-whose documented meaning is "development, with a warning". Of the 81 write-route policies declared across the
+only under the production profile, while `deploy/apps/compose.yml` passed `AGENTIC_OS_PROFILE` through unset,
+whose documented meaning was "development, with a warning" (since 2026-12-11 it requires an explicit value and the
+desktop Apps screen chooses development). Of the 81 write-route policies declared across the
 kernel and the 17 apps, the 29 that can DENY (`authority_required`, `human_only`) deny nothing on a default
 `docker compose up`, and a write route with no policy at all is logged rather than refused. The other 52 are
 `stages_only`, `operator_boundary`, `read_only` and `public_intake`, which `decide()` never refuses — they are
@@ -258,11 +259,15 @@ def _published_services():
         for name, svc in (doc.get("services") or {}).items():
             if not (svc.get("ports") or []):
                 continue
-            env = " ".join(str(e) for e in (svc.get("environment") or []))
+            raw = svc.get("environment") or []
+            # the mapping form (`KEY: value`) is read the same as the list form (`KEY=value`)
+            env = " ".join(f"{k}={v}" for k, v in raw.items()) if isinstance(raw, dict) else " ".join(str(e) for e in raw)
             # Only services running Agentic OS code can read our variables; a digest-pinned third-party image
             # (Caddy, Twenty, Metabase, Postiz) is part of the topology but not a service this check can make
-            # declare anything. Including them would bury the services that can act.
-            ours = bool(svc.get("build")) or "agentic" in str(svc.get("image", "")).lower()
+            # declare anything. Including them would bury the services that can act. The community suite images
+            # (rails-suite-<suite>) and Projects (redevops-projects) run Agentic OS code.
+            image = str(svc.get("image", "")).lower()
+            ours = bool(svc.get("build")) or any(n in image for n in ("agentic", "rails-suite-", "redevops-projects"))
             if ours:
                 out.append((str(f.relative_to(root)), name, env))
     return out
