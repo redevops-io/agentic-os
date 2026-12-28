@@ -146,13 +146,47 @@ jobs:
         uses: dtolnay/rust-toolchain@18f0487477426dce244608110aa2660c2893deb7  # branch 1.98.1
         with:
           toolchain: "1.98.1"
+      # Machine set-up, not a check: a verification run may name a zone per platform (verify_timezones); an empty input (the default) changes no machine.
+      # The zone every job ran in is recorded either way (zone.json), as a new process reads it.
       - name: The machine's time zone (set only for a verification run that names this platform in verify_timezones; the zone that ran is recorded either way)
         id: timezone
         shell: bash
         env:
           VERIFY_TZ: ${{ inputs.verify_timezones }}
           VARIANT: ${{ matrix.name }}
-        run: python -I packaging/acceptance/set_timezone.py --variant "$VARIANT" --spec "$VERIFY_TZ" --out zone.json
+        run: |
+          PLATFORM="${VARIANT%% (*}"
+          ZONE=""
+          IFS=',' read -ra PAIRS <<< "$VERIFY_TZ"
+          for pair in "${PAIRS[@]}"; do
+            pair="$(echo "$pair" | tr -d ' ')"; [ -n "$pair" ] || continue
+            p="${pair%%=*}"; z="${pair#*=}"
+            case "$p" in macos-arm64|windows-x64|windows-arm64|linux-amd64|linux-arm64) ;; *) echo "verify_timezones: $p is not a platform"; exit 1 ;; esac
+            [[ "$z" =~ ^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$ ]] || { echo "verify_timezones: $z is not an IANA zone name"; exit 1; }
+            [ "$p" = "$PLATFORM" ] && ZONE="$z"
+          done
+          if [ -n "$ZONE" ]; then
+            case "$RUNNER_OS" in
+              Windows)
+                case "$ZONE" in
+                  UTC|Etc/UTC) W="UTC" ;; Asia/Kolkata) W="India Standard Time" ;; Asia/Kathmandu) W="Nepal Standard Time" ;;
+                  America/Los_Angeles) W="Pacific Standard Time" ;; America/Sao_Paulo) W="E. South America Standard Time" ;;
+                  Europe/Berlin) W="W. Europe Standard Time" ;; Asia/Tokyo) W="Tokyo Standard Time" ;;
+                  *) echo "verify_timezones: no Windows zone is mapped for $ZONE"; exit 1 ;;
+                esac
+                tzutil /s "$W" ;;
+              macOS) sudo systemsetup -settimezone "$ZONE" >/dev/null; echo "TZ=$ZONE" >> "$GITHUB_ENV" ;;
+              *) sudo timedatectl set-timezone "$ZONE"; echo "TZ=$ZONE" >> "$GITHUB_ENV" ;;
+            esac
+          fi
+          if [ -n "$ZONE" ] && [ "$RUNNER_OS" != Windows ]; then export TZ="$ZONE"; fi     # the later steps read it from GITHUB_ENV
+          python -I -c 'import json, os, sys, time, subprocess
+          t = time.localtime()
+          rec = {"variant": os.environ["VARIANT"], "requested": sys.argv[1] or "(none: the runner own zone)", "tm_zone": t.tm_zone,
+                 "utc_offset_minutes": t.tm_gmtoff // 60, "strftime": time.strftime("%Z %z")}
+          if os.name == "nt":
+              rec["windows_zone"] = subprocess.run(["tzutil", "/g"], capture_output=True, text=True).stdout.strip()
+          json.dump(rec, open("zone.json", "w"), indent=1); print("time zone:", json.dumps(rec))' "$ZONE"
       - name: Download the candidate installer (and the previous published one, where there is one)
         id: download
         shell: bash
@@ -551,18 +585,6 @@ jobs:
           cargo install tauri-driver --locked --quiet
           pip install --quiet selenium
           xvfb-run -a python packaging/acceptance/launcher_gui.py "$(command -v agentic-r0prime)" launcher_gui.json
-      # Independent of WebDriver: the launcher started as a double-click starts it, its process machine (native, not emulated), its window, the sidecar
-      # it starts when "Start & open" is pressed through UI Automation (/healthz), and a clean close (WM_CLOSE). The WebDriver gate below still runs and
-      # still decides the launcher window's checks.
-      - name: Windows - the app starts natively without WebDriver (process machine, window, the sidecar's health, a clean close)
-        id: launcher-native
-        if: always() && runner.os == 'Windows'
-        shell: pwsh
-        timeout-minutes: 10
-        run: |
-          $app = Join-Path (Split-Path $env:SIDECAR) 'agentic-r0prime.exe'
-          $arch = if ('${{ matrix.arch }}' -eq 'arm64') { 'arm64' } else { 'x64' }
-          python packaging/acceptance/native_start.py --launcher $app --arch $arch --out native_start.json
       - name: Windows - the launcher window (Start, Stop, About, close)
         id: launcher-windows
         if: always() && runner.os == 'Windows'
@@ -704,7 +726,6 @@ jobs:
             open-screens-evidence/*.png
             open-screens-webkit-evidence/*.png
             launcher_gui.json
-            native_start.json
             zone.json
             state_before.json
             state_after.json
@@ -746,7 +767,7 @@ jobs:
           - {name: linux-arm64 (deb), kind: deb, runner: ubuntu-24.04-arm, artifact: redevops-ubuntu-24.04-arm, find: "*.deb", previous: "*_arm64.deb"}
           - {name: linux-arm64 (AppImage), kind: appimage, runner: ubuntu-24.04-arm, artifact: redevops-ubuntu-24.04-arm, find: "*.AppImage", previous: "*_aarch64.AppImage"}
     runs-on: ${{ matrix.variant.runner }}
-    timeout-minutes: 75
+    timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
       RUN_ID: ${{ inputs.run_id }}
@@ -804,13 +825,6 @@ jobs:
         # every installer run is bounded and the whole run ends itself, with its evidence, 4 minutes before the step's timeout: a step that is cancelled
         # on Windows can wait for its processes until the job's timeout and lose its log (rehearsal 52288729574)
         run: python packaging/acceptance/upgrade_probe.py --kind "$KIND" --previous "$OLD" --candidate "$NEW" --work "$RUNNER_TEMP/upgrade-work" --out upgrade/result.json --deadline-minutes 16
-      # Windows: upgrade AND downgrade with the app running and with it stopped; every installer run's exit code and meaning, its msiexec verbose log
-      # (kept beside the result), the processes and held files before and after; a hang fails with that evidence (installer_lifecycle.py)
-      - name: Windows - upgrade and downgrade with the app running and stopped (exit codes, msiexec logs, processes, the data after)
-        if: always() && runner.os == 'Windows'
-        shell: bash
-        timeout-minutes: 35
-        run: python packaging/acceptance/installer_lifecycle.py --kind "$KIND" --previous "$OLD" --candidate "$NEW" --work "$RUNNER_TEMP/lifecycle-work" --out upgrade/lifecycle.json --deadline-minutes 30
       # upgrade-N for the seven variants (the job id); arm64-upgrade-N for arm64, which the retention job's pattern does not download
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: always()
@@ -863,7 +877,7 @@ jobs:
           - {name: windows-arm64 (msi), kind: msi, runner: windows-11-arm, find: "*.msi", previous: "*_arm64_en-US.msi"}
           - {name: windows-arm64 (nsis exe), kind: nsis, runner: windows-11-arm, find: "*-setup.exe", previous: "*_arm64-setup.exe"}
     runs-on: ${{ matrix.variant.runner }}
-    timeout-minutes: 80
+    timeout-minutes: 40
     env:
       GH_TOKEN: ${{ github.token }}
       RUN_ID: ${{ inputs.run_id }}

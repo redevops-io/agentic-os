@@ -2,9 +2,12 @@
 
 1. Time zones: the "From this app, at ..." label is read by one pattern everywhere, proven against every clock label the app can write (every IANA
    zone, every whole-quarter-hour offset, Windows' long zone names), UTC, positive and negative offsets; a verification run can set a zone per
-   platform without changing the default qualification.
+   platform (an optional input, empty by default) without changing the default qualification.
 2. The native arm64 start without WebDriver (native_start.py) and its Windows helpers.
-3. The installer lifecycle with the app running and stopped (installer_lifecycle.py): exit codes and their meanings, the four scenarios.
+3. The installer lifecycle with the app running and stopped (installer_lifecycle.py): exit codes and their meanings, the four scenarios, the
+   running app started as a person starts it, and no mix of versions after an exit 0.
+   native_start.py and installer_lifecycle.py are evidence scripts, run by a diagnostic workflow: the qualification workflow runs only the scripts
+   that packaging/acceptance/required_gates.json names (owner-frozen), so they are not steps of it until the owner adds them there.
 4. Upgrade integrity: settings and credentials kept and working, recorded in a before/after matrix (upgrade_probe.py).
 5. GHCR: each installer's os and architecture read from its own bytes (installer_arch.py), recorded in the annotations and checked again on the
    read-back; one version everywhere (oci_desktop_artifact.py versions)."""
@@ -46,7 +49,6 @@ def _load(name: str, path: Path):
 
 ia = _load("installer_arch", REL / "installer_arch.py")
 oci = _load("oci_desktop_artifact", REL / "oci_desktop_artifact.py")
-import set_timezone as stz  # noqa: E402
 import upgrade_probe as up  # noqa: E402
 import installer_lifecycle as lc  # noqa: E402
 import native_start as ns  # noqa: E402
@@ -151,49 +153,76 @@ def test_the_browser_check_records_the_labels_it_saw():
     assert "clock_labels_seen" in mjs and mjs.count("noteLabel(norm(") == 2
 
 
-def test_a_verification_zone_is_set_per_platform_and_the_default_changes_nothing(tmp_path, monkeypatch):
-    assert stz.parse("") == {}
-    assert stz.parse("windows-x64=Asia/Kolkata, linux-arm64=Asia/Kathmandu") == {"windows-x64": "Asia/Kolkata", "linux-arm64": "Asia/Kathmandu"}
-    for bad in ("windows=Asia/Kolkata", "linux-amd64=../etc", "linux-amd64=UTC,linux-amd64=UTC", "linux-amd64=Asia Kolkata"):
-        with pytest.raises(ValueError):
-            stz.parse(bad)
-    assert stz.platform_of("windows-arm64 (nsis exe)") == "windows-arm64"
-    called = []
-    monkeypatch.setattr(stz, "apply", lambda z: called.append(z) or "x")
-    out = tmp_path / "zone.json"
-    assert stz.main(["--variant", "linux-amd64 (deb)", "--spec", "windows-x64=Asia/Kolkata", "--out", str(out)]) == 0
-    assert called == [] and json.loads(out.read_text())["requested"].startswith("(none")
-    assert "utc_offset_minutes" in json.loads(out.read_text())["observed"]
-    assert stz.main(["--variant", "windows-x64 (msi)", "--spec", "windows-x64=Asia/Kolkata", "--out", str(out)]) == 0
-    assert called == ["Asia/Kolkata"]
-    assert set(stz.WINDOWS_ZONES) >= {"UTC", "Asia/Kolkata", "America/Los_Angeles", "Asia/Kathmandu"}
+def _timezone_step():
+    wf = yaml.safe_load((WF / "desktop-candidate-acceptance.yml").read_text(encoding="utf-8"))
+    steps = wf["jobs"]["candidate"]["steps"]
+    ids = [s.get("id") for s in steps]
+    return wf, steps, ids, steps[ids.index("timezone")]
+
+
+def _run_timezone_step(tmp_path, spec: str, variant: str, runner_os: str = "Linux"):
+    _, _, _, step = _timezone_step()
+    shim = tmp_path / "bin"
+    shim.mkdir(exist_ok=True)
+    (shim / "python").unlink(missing_ok=True)
+    (shim / "python").symlink_to(sys.executable)
+    for tool in ("sudo", "tzutil"):              # a zone that would really be set is recorded, never applied, here
+        (shim / tool).write_text("#!/bin/sh\necho \"$0 $*\" >> \"$CALLS\"\n")
+        (shim / tool).chmod(0o755)
+    env = {"PATH": f"{shim}:/usr/bin:/bin", "VERIFY_TZ": spec, "VARIANT": variant, "RUNNER_OS": runner_os,
+           "GITHUB_ENV": str(tmp_path / "github_env"), "CALLS": str(tmp_path / "calls")}
+    r = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+    calls = (tmp_path / "calls").read_text() if (tmp_path / "calls").exists() else ""
+    return r, calls
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="the step runs in bash on the runners")
+def test_a_verification_zone_is_set_per_platform_and_the_default_changes_nothing(tmp_path):
+    r, calls = _run_timezone_step(tmp_path, "", "linux-amd64 (deb)")
+    assert r.returncode == 0, r.stderr and calls == ""
+    rec = json.loads((tmp_path / "zone.json").read_text())
+    assert rec["requested"].startswith("(none") and "utc_offset_minutes" in rec
+    r, calls = _run_timezone_step(tmp_path, "windows-x64=Asia/Kolkata, linux-arm64=Asia/Kathmandu", "linux-amd64 (deb)")
+    assert r.returncode == 0 and calls == "", "a zone for another platform changes nothing here"
+    r, calls = _run_timezone_step(tmp_path, "linux-amd64=Asia/Kathmandu", "linux-amd64 (deb)")
+    assert r.returncode == 0 and "timedatectl set-timezone Asia/Kathmandu" in calls
+    assert json.loads((tmp_path / "zone.json").read_text())["requested"] == "Asia/Kathmandu"
+    assert "TZ=Asia/Kathmandu" in (tmp_path / "github_env").read_text()
+    (tmp_path / "calls").unlink()
+    r, calls = _run_timezone_step(tmp_path, "windows-x64=Asia/Kolkata", "windows-x64 (msi)", "Windows")
+    assert r.returncode == 0 and 'tzutil /s India Standard Time' in calls
+    for bad in ("windows=Asia/Kolkata", "linux-amd64=../etc", "linux-amd64=Asia Kolkata;x"):
+        r, calls = _run_timezone_step(tmp_path, bad, "linux-amd64 (deb)")
+        assert r.returncode != 0, bad
+    r, _ = _run_timezone_step(tmp_path, "windows-x64=Pacific/Chatham", "windows-x64 (msi)", "Windows")
+    assert r.returncode != 0 and "no Windows zone is mapped" in r.stdout
 
 
 def test_the_workflow_sets_a_zone_only_when_asked_and_records_it():
-    wf = yaml.safe_load((WF / "desktop-candidate-acceptance.yml").read_text(encoding="utf-8"))
+    wf, steps, ids, tz = _timezone_step()
     inp = wf[True]["workflow_dispatch"]["inputs"]["verify_timezones"]
     assert inp["default"] == "" and inp["required"] is False
-    steps = wf["jobs"]["candidate"]["steps"]
-    ids = [s.get("id") for s in steps]
-    tz = steps[ids.index("timezone")]
-    assert "set_timezone.py" in tz["run"] and "inputs.verify_timezones" in tz["env"]["VERIFY_TZ"] and ids.index("timezone") < ids.index("download")
+    assert "inputs.verify_timezones" in tz["env"]["VERIFY_TZ"] and ids.index("timezone") < ids.index("download")
+    assert "packaging/acceptance/" not in tz["run"], "setting the zone is machine set-up, not an acceptance script"
     upload = next(s for s in steps if "upload-artifact" in str(s.get("uses")))
-    assert "zone.json" in upload["with"]["path"] and "native_start.json" in upload["with"]["path"]
+    assert "zone.json" in upload["with"]["path"]
 
 
 # ── 2. the native start, without WebDriver ─────────────────────────────────────────────────────────────────────────────────────────
 
-def test_the_native_start_runs_before_the_webdriver_gate_is_not_softened_and_names_every_check():
-    wf = yaml.safe_load((WF / "desktop-candidate-acceptance.yml").read_text(encoding="utf-8"))
+def test_the_native_start_is_evidence_the_webdriver_gate_is_not_softened_and_every_check_is_named():
+    wf_text = (WF / "desktop-candidate-acceptance.yml").read_text(encoding="utf-8")
+    wf = yaml.safe_load(wf_text)
     steps = wf["jobs"]["candidate"]["steps"]
     ids = [s.get("id") for s in steps]
-    native = steps[ids.index("launcher-native")]
-    assert ids.index("launcher-native") < ids.index("launcher-windows")
-    assert "continue-on-error" not in native and "native_start.py" in native["run"] and "'arm64'" in native["run"]
     assert "continue-on-error" not in steps[ids.index("launcher-windows")]
+    # not a qualification step until the owner names it in required_gates.json (frozen): the workflow runs no unlisted script
+    for script in ("native_start.py", "installer_lifecycle.py", "set_timezone.py"):
+        assert script not in wf_text, script
     src = (ACC / "native_start.py").read_text(encoding="utf-8")
-    for must in ("ProcessMachineTypeInfo", "IsWow64Process2", "EnumWindows", "UI Automation", "/healthz", "WM_CLOSE"):
-        assert must in src + (ACC / "win_native.py").read_text(encoding="utf-8"), must
+    helpers = (ACC / "win_native.py").read_text(encoding="utf-8")
+    for must in ("ProcessMachineTypeInfo", "IsWow64Process2", "EnumWindows", "UI Automation", "/healthz", "WM_CLOSE", "tree_ports", "main_window"):
+        assert must in src + helpers, must
     assert "UNSUPPORTED" not in src.split('"""', 2)[2]
 
 
@@ -214,6 +243,23 @@ def test_the_windows_helpers_answer_off_windows_without_raising():
     table = [{"pid": 1, "ppid": 0}, {"pid": 2, "ppid": 1}, {"pid": 3, "ppid": 2}, {"pid": 4, "ppid": 9}]
     assert [p["pid"] for p in wn.descendants(1, table)] == [2, 3]
     assert wn.IMAGE_FILE_MACHINE[0xAA64] == "arm64" and wn.IMAGE_FILE_MACHINE[0x8664] == "x64"
+    assert wn.tree_ports(1, table) == [] and wn.main_window(1) is None
+
+
+def test_the_window_closed_is_the_apps_own_never_a_helper_or_ime_window(monkeypatch):
+    monkeypatch.setattr(wn, "windows_of", lambda pid: [
+        {"hwnd": 1, "title": "", "visible": True, "rect": [0, 0, 16, 16]},
+        {"hwnd": 2, "title": "Default IME", "visible": False, "rect": [0, 0, 0, 0]},
+        {"hwnd": 3, "title": "MSCTFIME UI", "visible": True, "rect": [0, 0, 2000, 2000]},
+        {"hwnd": 4, "title": "Agentic Apps R0-prime", "visible": True, "rect": [78, 78, 654, 757]},
+        {"hwnd": 5, "title": "tooltip", "visible": True, "rect": [0, 0, 10, 10]}])
+    assert wn.main_window(7)["hwnd"] == 4
+
+
+def test_the_sidecar_port_is_read_from_its_one_file_child_too(monkeypatch):
+    table = [{"pid": 10, "ppid": 1}, {"pid": 11, "ppid": 10}]
+    monkeypatch.setattr(wn, "listening_ports", lambda pid: {10: [], 11: [53111]}.get(pid, []))
+    assert wn.tree_ports(10, table) == [53111]
 
 
 # ── 3. the installer lifecycle ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -245,17 +291,23 @@ def test_the_installer_exit_code_is_the_answer_and_a_hang_still_fails(tmp_path, 
         lc.run_installer(inst, "msi", str(exe))
 
 
-def test_the_lifecycle_runs_in_the_windows_upgrade_jobs_bounded_and_keeps_its_logs():
-    wf = yaml.safe_load((WF / "desktop-candidate-acceptance.yml").read_text(encoding="utf-8"))
-    for job in ("upgrade", "arm64-upgrade"):
-        steps = wf["jobs"][job]["steps"]
-        life = next(s for s in steps if "installer_lifecycle.py" in str(s.get("run")))
-        mins = int(re.search(r"--deadline-minutes (\d+)", life["run"]).group(1))
-        assert mins < life["timeout-minutes"] and "runner.os == 'Windows'" in life["if"]
-        assert "upgrade/lifecycle.json" in life["run"]
-        assert sum(int(s.get("timeout-minutes", 0)) for s in steps) <= wf["jobs"][job]["timeout-minutes"] + 5
+def test_an_exit_0_with_a_mix_of_versions_fails():
+    old, new = {"launcher": "a1", "sidecar": "b1"}, {"launcher": "a2", "sidecar": "b2"}
+    assert lc.files_replaced(old, new, new) == (True, {"launcher": True, "sidecar": True})
+    # what NSIS did with the app running: the new launcher, the old sidecar (held by the running process), exit 0
+    assert lc.files_replaced(old, {"launcher": "a2", "sidecar": "b1"}, new) == (False, {"launcher": True, "sidecar": False})
+    assert lc.files_replaced(old, new, None)[0] is False and lc.files_replaced(old, {}, new)[0] is False
+
+
+def test_the_running_app_is_started_as_a_person_starts_it_and_the_logs_are_kept():
     src = (ACC / "installer_lifecycle.py").read_text(encoding="utf-8")
+    body = src.split("def scenario(", 1)[1]
+    assert "start_like_a_person(folder)" in body and '"Start & open"' in src and "tree_ports" in src
+    assert body.index("app.stop()") < body.index("start_like_a_person(folder)"), "the probe's own server is not the running app"
+    assert "no process of the app is left hanging" in body and "files_replaced(" in body
     assert '"/l*v"' in src and "shutil.copy(log" in src
+    assert lc.SCENARIOS.index(("upgrade", "stopped")) < lc.SCENARIOS.index(("upgrade", "running"))
+    assert lc.SCENARIOS.index(("downgrade", "stopped")) < lc.SCENARIOS.index(("downgrade", "running"))
 
 
 # ── 4. upgrade integrity ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -299,6 +351,23 @@ def test_the_app_sends_the_launchers_key_only_to_a_build_that_takes_it(tmp_path)
     assert app.env["PROBE_MODEL_KEY"] == "x"
     app.sidecar = sys.executable
     assert app.takes("--credentials-key-on-stdin") is False           # python's own usage text does not name it
+
+
+def test_a_key_that_was_not_kept_is_explained_by_the_app_and_the_key_never_appears(tmp_path):
+    secret = "probe-secret-0123456789"
+    log = tmp_path / "serve.log"
+    log.write_text("INFO started\nredevops-sidecar: the credential store could not be opened (PermissionError); keys cannot be kept\n"
+                   f"ERROR echo {secret}\n")
+
+    class FakeApp:
+        key_sent, log_path = True, str(log)
+
+        def person(self, path, method="GET", body=None):
+            return 200, {"credentials": {"available": False, "words": "not open"}}
+    ev = up.credential_evidence(FakeApp(), {"detail": {"error": "credentials_unavailable", "words": f"x {secret}"}}, secret)
+    assert secret not in json.dumps(ev) and ev["credentials"] == {"available": False, "words": "not open"}
+    assert ev["refusal"]["error"] == "credentials_unavailable" and any("could not be opened" in ln for ln in ev["log"])
+    assert "credential_evidence(app, made, kept_key)" in (ACC / "upgrade_probe.py").read_text(encoding="utf-8")
 
 
 # ── 5. GHCR: architecture and version ─────────────────────────────────────────────────────────────────────────────────────────────

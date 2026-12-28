@@ -5,8 +5,9 @@
 
 Four scenarios, each from a clean machine state (nothing installed, a new profile): upgrade stopped, upgrade running, downgrade stopped,
 downgrade running. "From" is installed and used (a note, an agent, approvals decided and one left waiting: upgrade_probe.seed), then "to" is
-installed over it. "Running": the installed launcher (its window) and the installed sidecar serving the profile are running from the install
-folder while the installer runs (what a person who installs an update without quitting the app has).
+installed over it. "Running": the installed launcher is started as a person starts it, its "Start & open" is pressed (UI Automation, no
+WebDriver), and the installer runs while the launcher's window is up and the sidecar THE LAUNCHER started answers on its port (what a person
+who installs an update without quitting the app has: the launcher holds the sidecar's tether, as in use).
 
 For EVERY installer run the result holds: the exit code and its meaning (0, 3010 restart required, 1641 restart started, 1603 fatal error,
 1618 another installation in progress, ...), how long it took, the msiexec verbose log (/l*v, kept as a file beside the result, and its lines
@@ -17,7 +18,8 @@ evidence and is never retried quietly.
 What is ASSERTED, whatever the installer chooses to do with a running app (each scenario):
   - the installer ends within its bound, with an exit code that Windows Installer (or NSIS) documents;
   - its outcome is consistent: a success (0, 3010, 1641) leaves the "to" version registered, and on 0 the installed launcher and sidecar are
-    the "to" version's files; a failure leaves the "from" version registered and its files in place (a clean refusal, rolled back);
+    the "to" version's files, byte for byte the files the same installer puts there with the app stopped (never a mix of the new launcher and
+    the old sidecar reported as a success); a failure leaves the "from" version registered and its files in place (a clean refusal, rolled back);
   - after the app is stopped, the installed app starts and the person's data is all there (the approvals, decisions and applications as
     they were, no saved file gone);
   - no process of the app is left hanging: each one that was running either still answers or has ended.
@@ -54,6 +56,41 @@ LOG_LINES = re.compile(r"RESTART MANAGER|Restart Manager|RmShutdown|RmRegister|i
 APP_IMAGES = ("agentic-r0prime.exe", "redevops-sidecar.exe", "rails-mcp.exe", "msedgewebview2.exe")
 SCENARIOS = (("upgrade", "stopped"), ("upgrade", "running"), ("downgrade", "stopped"), ("downgrade", "running"))
 RECORD: list = []
+#: the installed files each installer leaves with the app stopped (its stopped scenario runs first): what "replaced" means with it running
+EXPECTED: dict = {}
+
+
+def files_replaced(before: dict, after: dict, want: "dict | None") -> tuple:
+    """(ok, {file: replaced}): after an exit 0 every program file is the one this installer puts there (`want`, from its run with the app
+    stopped) and none is still the one it upgraded from: a new launcher beside the old sidecar is a failure, whatever the exit code said."""
+    replaced = {k: bool(want) and bool(after) and after.get(k) == want.get(k) and after.get(k) != (before or {}).get(k) for k in ("launcher", "sidecar")}
+    return all(replaced.values()), replaced
+
+
+def start_like_a_person(folder: str) -> dict:
+    """The installed launcher started as a double-click starts it, and "Start & open" pressed: {launcher (Popen), sidecar pid, ports, health}."""
+    import subprocess
+    launcher = subprocess.Popen([os.path.join(folder, "agentic-r0prime.exe")], cwd=folder, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    got = {"launcher": launcher, "window": wait(lambda: wn.main_window(launcher.pid), 60)}
+    got["start_button"] = wn.invoke_button(launcher.pid, "Start & open", timeout=60) if got["window"] else "no window"
+    side = wait(lambda: [p for p in wn.descendants(launcher.pid, wn.processes()) if str(p.get("name", "")).lower() == "redevops-sidecar.exe"], 120)
+    got["sidecar_pid"] = int(side[0]["pid"]) if side else None
+    got["ports"] = (wait(lambda: wn.tree_ports(got["sidecar_pid"]), 90) or []) if side else []
+    got["health"] = {p: health(p) for p in got["ports"]}
+    return got
+
+
+def health(port: int) -> object:
+    import urllib.error
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{int(port)}/healthz", timeout=5) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except Exception as e:  # noqa: BLE001
+        return type(e).__name__
 
 
 def sha(path: str) -> str:
@@ -138,16 +175,14 @@ def scenario(a, inst: "up.Installer", direction: str, app_mode: str, n: int) -> 
     old = up.seed(app)
     before = up.snapshot(app, old["ids"])
     files_before = app.files()
+    app.stop()                                       # the probe's own server: the person's data is seeded; it is not "the app running"
     launcher = None
-    if app_mode == "stopped":
-        app.stop()
-    else:
-        import subprocess
-        launcher = subprocess.Popen([os.path.join(folder, "agentic-r0prime.exe")], cwd=folder, stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        up.check(f"{name}: the launcher window is up before the installer runs",
-                 bool(wait(lambda: [w for w in wn.windows_of(launcher.pid) if w["visible"]], 60)), wn.windows_of(launcher.pid))
-        rec["running"] = {"launcher_pid": launcher.pid, "sidecar_pid": app.proc.pid}
+    if app_mode == "running":
+        run = start_like_a_person(folder)
+        launcher = run.pop("launcher")
+        rec["running"] = {"launcher_pid": launcher.pid, **{k: v for k, v in run.items() if k != "window"}}
+        up.check(f"{name}: before the installer runs, the launcher's window is up and the sidecar it started answers (/healthz 200)",
+                 bool(run["window"]) and any(v == 200 for v in run["health"].values()), rec["running"])
     rec["before"] = app_state(folder)
     try:
         rec["installer"] = run_installer(inst, a.kind, to)
@@ -168,26 +203,26 @@ def scenario(a, inst: "up.Installer", direction: str, app_mode: str, n: int) -> 
     rec["to_files"] = {"launcher": sha(os.path.join(os.path.dirname(new_side or side), "agentic-r0prime.exe")), "sidecar": sha(new_side)} if new_side else {}
     running_after = []
     if app_mode == "running":
-        alive = {"launcher": launcher.poll() is None, "sidecar": app.proc.poll() is None}
-        answers = None
-        if alive["sidecar"]:
-            try:
-                answers = app.person("/api/approvals")[0]
-            except Exception as e:  # noqa: BLE001
-                answers = f"{type(e).__name__}"
-        rec["running_after"] = {**alive, "sidecar_answers": answers}
-        running_after = [k for k, v in alive.items() if v]
-        up.check(f"{name}: each app process that was running still answers or has ended (none is left hanging)",
-                 (not alive["sidecar"] or answers == 200) and (not alive["launcher"] or bool(wn.windows_of(launcher.pid))), rec["running_after"])
-        for h in [w["hwnd"] for w in wn.windows_of(launcher.pid) if w["visible"]] if alive["launcher"] else []:
-            wn.close_window(h)
-        if alive["sidecar"]:
-            app.stop()
-        if launcher.poll() is None:
-            try:
-                launcher.wait(timeout=30)
-            except Exception:  # noqa: BLE001
-                up._bounded(["taskkill", "/PID", str(launcher.pid), "/T", "/F"])
+        mine = [p for p in rec["after"]["processes"] if str(p.get("name", "")).lower() in ("agentic-r0prime.exe", "redevops-sidecar.exe")]
+        alive = {"launcher": launcher.poll() is None, "launcher_window": bool(wn.main_window(launcher.pid)) if launcher.poll() is None else False,
+                 "app_processes": mine}
+        ports = sorted({q for p in mine if str(p.get("name", "")).lower() == "redevops-sidecar.exe" for q in wn.listening_ports(int(p["pid"]))})
+        alive["sidecar_ports"] = {q: health(q) for q in ports}
+        rec["running_after"] = alive
+        running_after = sorted({str(p.get("name")) for p in mine})
+        sidecars = [p for p in mine if str(p.get("name", "")).lower() == "redevops-sidecar.exe"]
+        hanging = (alive["launcher"] and not alive["launcher_window"]) or (bool(sidecars) and not any(v == 200 for v in alive["sidecar_ports"].values()))
+        up.check(f"{name}: no process of the app is left hanging (each one still running answers: the launcher with its window, a sidecar on "
+                 "its port)", not hanging, alive)
+        win = wn.main_window(launcher.pid) if launcher.poll() is None else None
+        if win:
+            wn.close_window(win["hwnd"])
+        try:
+            launcher.wait(timeout=30)
+        except Exception:  # noqa: BLE001
+            pass
+        for image in ("agentic-r0prime.exe", "redevops-sidecar.exe"):
+            up._bounded(["taskkill", "/IM", image, "/T", "/F"])
     rec["what_the_installer_did_with_the_running_app"] = (
         "n/a (the app was stopped)" if app_mode == "stopped" else
         ("closed it (no process of it was left running)" if not running_after else f"left it running ({', '.join(running_after)})")
@@ -199,8 +234,14 @@ def scenario(a, inst: "up.Installer", direction: str, app_mode: str, n: int) -> 
         up.check(f"{name}: a success leaves the version it installed registered (and only it)", reg_ok,
                  [rec["registered_before"], rec["registered_after"], to_version])
         if code == 0:
-            up.check(f"{name}: an exit 0 leaves the installed launcher and sidecar replaced (not the files it was upgrading from)",
-                     bool(rec["to_files"]) and rec["to_files"] != rec["from_files"], [rec["from_files"], rec["to_files"]])
+            key = os.path.basename(to)
+            if app_mode == "stopped":
+                EXPECTED.setdefault(key, rec["to_files"])
+            want = EXPECTED.get(key)
+            rec["expected_files"] = want
+            ok, rec["files_replaced"] = files_replaced(rec["from_files"], rec["to_files"], want)
+            up.check(f"{name}: an exit 0 leaves the installed launcher AND sidecar replaced, each the file this installer puts there with the "
+                     "app stopped (no mix of versions)", ok, {"from": rec["from_files"], "after": rec["to_files"], "this installer's files": want})
     else:
         up.check(f"{name}: a refusal leaves the version it was upgrading from registered, with its files (rolled back)",
                  rec["registered_after"] == rec["registered_before"] and rec["to_files"] == rec["from_files"],

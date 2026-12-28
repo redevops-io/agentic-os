@@ -700,12 +700,29 @@ def keep_credential(app: "dp.App", model: KeyedModel, kept_key: str) -> dict:
     s, made = app.person("/api/model-egress", "POST", {"url": model.url, "categories": ["question"], "model": KEPT_MODEL, "key": kept_key,
                                                         "note": "upgrade probe: a kept key"})
     auth = ((made or {}).get("authorization") or {}) if isinstance(made, dict) else {}
-    check("candidate: a model key typed into the app is kept, encrypted (key_stored), never shown back",
-          s == 200 and auth.get("key_stored") is True and kept_key not in json.dumps(made), [s, {k: auth.get(k) for k in ("id", "key_stored")}])
+    kept = s == 200 and auth.get("key_stored") is True and kept_key not in json.dumps(made)
+    check("candidate: a model key typed into the app is kept, encrypted (key_stored), never shown back", kept,
+          [s, {k: auth.get(k) for k in ("id", "key_stored")}] if kept else [s, credential_evidence(app, made, kept_key)])
     ok, ev = endpoint_works(app, model, auth.get("id", ""), kept_key) if auth.get("id") else (False, "not kept")
     check("candidate: the kept key is used: the model server received exactly it", ok, ev)
     mark("credential: a key kept in the candidate's encrypted store", "after the upgrade", ok)
     return {"endpoint": auth.get("id", ""), "key": kept_key}
+
+
+def credential_evidence(app: "dp.App", made: object, secret: str) -> dict:
+    """Why a key was not kept, in the app's own words: the refusal, the credential store's state as the Model view reads it, and the app's log
+    lines about the store. The key itself is never part of it (removed wherever it would appear)."""
+    s, got = app.person("/api/model-egress")
+    lines = []
+    try:
+        with open(getattr(app, "log_path", "") or os.devnull, encoding="utf-8", errors="replace") as fh:
+            lines = [ln.strip()[:300] for ln in fh if "credential" in ln.lower() or "traceback" in ln.lower() or "error" in ln.lower()][-12:]
+    except OSError:
+        pass
+    ev = {"refusal": (made or {}).get("detail", made) if isinstance(made, dict) else made,
+          "credentials": (got or {}).get("credentials") if s == 200 and isinstance(got, dict) else [s, got],
+          "key_sent_on_the_tether": app.key_sent, "log": lines}
+    return json.loads(json.dumps(ev).replace(secret, "<the key>")) if secret else ev
 
 
 def prefs_of(app: "dp.App", project: str):

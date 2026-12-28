@@ -113,7 +113,7 @@ def main(argv=None) -> int:
             sm = wn.process_machine(side["pid"])
             EVIDENCE["sidecar_machine"] = sm
             check(f"4. the sidecar runs as {want}, not emulated", sm["process"] == want, sm)
-            ports = wait(lambda: wn.listening_ports(side["pid"]), 90, 1.0) or []
+            ports = wait(lambda: wn.tree_ports(side["pid"]), 90, 1.0) or []     # the one-file sidecar's Python CHILD is what listens
             EVIDENCE["sidecar_ports"] = ports
             health = {p: http_status(f"http://127.0.0.1:{p}/healthz") for p in ports}
             api = {p: http_status(f"http://127.0.0.1:{p}/api/projects") for p in ports}
@@ -121,19 +121,27 @@ def main(argv=None) -> int:
             check("4. the sidecar answers its health endpoint on loopback (/healthz 200)", any(v == 200 for v in health.values()), health)
             check("4. the sidecar refuses its API without the session (401)", any(api[p] == 401 for p in ports if health.get(p) == 200), api)
             EVIDENCE["port"] = next((p for p in ports if health.get(p) == 200), None)
-        hwnds = [w["hwnd"] for w in wn.windows_of(proc.pid) if w["visible"]]
-        for h in hwnds:
-            wn.close_window(h)
+        # As a person closes it: WM_CLOSE to the app's own window only (not to the launcher's untitled helper windows or the IME's)
+        win = wn.main_window(proc.pid)
+        EVIDENCE["closed_window"] = win
+        t0 = time.monotonic()
+        if win:
+            wn.close_window(win["hwnd"])
         try:
             proc.wait(timeout=30)
         except subprocess.TimeoutExpired:
             pass
+        EVIDENCE["launcher_exit_seconds"] = round(time.monotonic() - t0, 1) if proc.poll() is not None else None
         gone = wait(lambda: not [p for p in wn.processes() if str(p.get("name", "")).lower() in ("agentic-r0prime.exe", "redevops-sidecar.exe")], 30)
         port = EVIDENCE.get("port")
         freed = port is None or wait(lambda: not listening(port), 10)
+        # what was left, to tell a close that was ignored (the window is still there) from an exit that does not finish (the window is gone,
+        # the process is not), and a sidecar left behind by a launcher that did end
+        EVIDENCE["after_close"] = {"launcher_running": proc.poll() is None, "launcher_windows": wn.windows_of(proc.pid) if proc.poll() is None else [],
+                                   "processes": wn.processes(), "port_still_listening": (not freed) if port else None,
+                                   "seconds": round(time.monotonic() - t0, 1)}
         check("5. closing the window (WM_CLOSE) ends the launcher and its sidecar within 30 s, and frees the port",
-              bool(hwnds) and proc.poll() is not None and bool(gone) and bool(freed),
-              {"windows_closed": len(hwnds), "launcher_exit": proc.poll(), "left": wn.processes()})
+              bool(win) and proc.poll() is not None and bool(gone) and bool(freed), EVIDENCE["after_close"])
     except Exception as e:  # noqa: BLE001 - a run that stops is a failed run, recorded
         check("the run reached its end", False, f"{type(e).__name__}: {e}")
     finally:

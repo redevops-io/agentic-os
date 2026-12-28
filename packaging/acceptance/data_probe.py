@@ -91,6 +91,7 @@ class App:
     def start(self) -> None:
         self.runs += 1
         path = os.path.join(tempfile.mkdtemp(prefix="probe-log-"), "serve.log")
+        self.log_path = path
         with_key = bool(self.credentials_key) and self.takes("--credentials-key-on-stdin")
         with open(path, "wb") as log:
             self.proc = subprocess.Popen([self.sidecar, "serve", "--exit-on-stdin-eof"] + (["--credentials-key-on-stdin"] if with_key else []),

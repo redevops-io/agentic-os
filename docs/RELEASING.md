@@ -164,6 +164,26 @@ differs. The Windows on Arm installers are never files of the release page. They
    - that no existing tag differs.
    It then pushes the absent tags with a pinned `oras` and reads every tag back anonymously.
 
+**Platform and version, before the push and on the read-back.** Each platform tag names its platform, os and architecture in its
+manifest annotations (`io.redevops.desktop.platform`, `.os`, `.architecture`; OCI names `darwin`, `windows`, `linux`, `amd64`,
+`arm64`). Each installer layer carries its own os, architecture and the evidence they were read from. They are read from the
+installer's own bytes (`scripts/release/installer_arch.py`), never from its name:
+
+| Format | What is read |
+|---|---|
+| MSI | the Summary Information Template (`x64;...`, `Arm64;...`) and the PE machine of the launcher and the sidecar inside it |
+| NSIS setup.exe | the PE machine of the launcher and the sidecar inside it (the NSIS stub itself is x86 for every target) |
+| deb | the control file's `Architecture` and the ELF machine of the launcher and the sidecar |
+| AppImage | the ELF machine of the AppImage runtime and of the launcher and the sidecar in its squashfs |
+| DMG | the Mach-O CPU type of the app's launcher and sidecar |
+
+A tag whose installer is of another platform refuses the publication. `oci_desktop_artifact.py versions` refuses unless one
+version holds everywhere: the tag prefix, `product.version` of the release's group manifest, every installer file name, and the
+`app_version` that `deploy/compat/releases.json` pairs with the release tag. That entry's `manifest_sha256` must also be the
+signed `release-manifest.json`, and its `build_commit` that file's `release_commit`. After the push, the read-back checks
+the digest, the layout, the manifest and layer annotations, the architectures read again from the public bytes, and the
+versions again.
+
 The package must grant this repository's Actions write access.
 
 After publishing, run the check of the published release and wait for it:

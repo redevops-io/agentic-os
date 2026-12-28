@@ -130,6 +130,24 @@ def listening_ports(pid: int) -> list:
     return sorted({int(x) for x in out.split() if x.isdigit()})
 
 
+def tree_ports(pid: int, table: "list | None" = None) -> list:
+    """The loopback ports `pid` OR a process below it listens on. A PyInstaller one-file program (the sidecar) is two processes: the
+    bootloader that was started and the Python child it unpacks and runs, and the CHILD is the one that listens."""
+    table = processes() if table is None else table
+    ports = set(listening_ports(pid))
+    for p in descendants(pid, table):
+        ports.update(listening_ports(int(p["pid"])))
+    return sorted(ports)
+
+
+def main_window(pid: int) -> "dict | None":
+    """The window a person sees and closes: the largest visible top-level window of `pid` that has a title (a Tauri launcher also owns
+    small untitled helper windows and the IME windows, which are not its window and must not be sent WM_CLOSE)."""
+    titled = [w for w in windows_of(pid) if w["visible"] and w["title"] and not w["title"].startswith(("Default IME", "MSCTFIME"))]
+    area = lambda w: max(0, w["rect"][2] - w["rect"][0]) * max(0, w["rect"][3] - w["rect"][1])  # noqa: E731
+    return max(titled, key=area) if titled else None
+
+
 def held_files(folder: str) -> list:
     """The executables and libraries under `folder` that cannot be opened for writing now (a running program holds its image): what a
     files-in-use condition of an installer is about."""
