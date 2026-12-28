@@ -45,7 +45,7 @@ COPY apps/edge-sentinel /tmp/app-src
 RUN mkdir -p /opt/app/edge_sentinel && cd /tmp/app-src \
  && for f in *.py; do case "$f" in test_*) ;; *) cp "$f" /opt/app/edge_sentinel/ ;; esac; done \
  && mkdir -p /opt/app/edge_sentinel/ui /opt/app/edge_sentinel/soc2 \
- && cp ui/index.html ui/app.js ui/api.js ui/dom.js ui/app.css ui/icon.svg /opt/app/edge_sentinel/ui/ \
+ && cp ui/index.html ui/app.js ui/api.js ui/dom.js ui/app.css ui/workflow.js ui/workflow.css ui/icon.svg /opt/app/edge_sentinel/ui/ \
  && for f in soc2/*.py; do case "$f" in */_testkit.py|*/test_*) ;; *) cp "$f" /opt/app/edge_sentinel/soc2/ ;; esac; done \
  && touch /opt/app/edge_sentinel/__init__.py
 

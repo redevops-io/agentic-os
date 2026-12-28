@@ -188,7 +188,7 @@ def test_the_image_carries_the_soc2_catalogue_the_catalogue_route_reads():
 
 def test_the_image_carries_the_console_and_turns_it_on():
     assert "SENTINEL_UI=1" in DOCKERFILE and "cp ui/index.html" in DOCKERFILE
-    served = {"index.html", "app.js", "api.js", "dom.js", "app.css", "icon.svg"}
+    served = {"index.html", "app.js", "api.js", "dom.js", "app.css", "workflow.css", "workflow.js", "icon.svg"}
     assert served == {p.name for p in (HERE / "ui").iterdir()}, "every console file must be both served (ui_routes.FILES) and copied by the Dockerfile"
     for name in served:
         assert name in DOCKERFILE, name
