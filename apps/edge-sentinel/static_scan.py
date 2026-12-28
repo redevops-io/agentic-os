@@ -26,22 +26,15 @@ Config (env): STATIC_SCAN_MCP_URL, STATIC_SCAN_TOKEN (optional bearer for starti
 """
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import httpx
 
-# Idempotent .env load (mirrors core.py) so the module is self-sufficient when imported standalone.
-_ENV_FILE = Path(__file__).resolve().parent / ".env"
-if _ENV_FILE.exists():
-    for _line in _ENV_FILE.read_text().splitlines():
-        _line = _line.strip()
-        if _line and not _line.startswith("#") and "=" in _line:
-            _k, _v = _line.split("=", 1)
-            os.environ.setdefault(_k.strip(), _v.strip())
+from agentic_os.app_kit.app_env import app_settings
 
-STATIC_SCAN_MCP_URL = os.getenv("STATIC_SCAN_MCP_URL", "")
-STATIC_SCAN_TOKEN = os.getenv("STATIC_SCAN_TOKEN", "")
+SETTINGS = app_settings(Path(__file__).resolve().parent)
+STATIC_SCAN_MCP_URL = SETTINGS.get("STATIC_SCAN_MCP_URL", "")
+STATIC_SCAN_TOKEN = SETTINGS.get("STATIC_SCAN_TOKEN", "")
 
 
 def configured() -> bool:
@@ -51,6 +44,12 @@ def configured() -> bool:
 def _call(tool: str, arguments: dict) -> dict:
     if not STATIC_SCAN_MCP_URL:
         return {"error": "static scanning is unavailable (STATIC_SCAN_MCP_URL unset)"}
+    from . import fixture_mode
+
+    if tool == "scan_start":
+        fixture_mode.refuse_if_enabled("static scan")
+    elif reason := fixture_mode.read_refusal("static scan status"):
+        return {"error": reason}
     headers = {"Authorization": f"Bearer {STATIC_SCAN_TOKEN}"} if STATIC_SCAN_TOKEN else {}
     try:
         r = httpx.post(STATIC_SCAN_MCP_URL,
