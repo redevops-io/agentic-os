@@ -2,8 +2,14 @@
 """The GHCR OCI artifact of desktop installers (ghcr.io/redevops-io/agentic-apps-desktop): its annotations, and whether a manifest read from the registry
 is exactly the files of a directory in that layout. Standard library only. Used by .github/workflows/oci-desktop-release.yml.
 
-    oci_desktop_artifact.py annotations --version V --title T --revision COMMIT --out FILE   the manifest annotations, an oras --annotation-file
+    oci_desktop_artifact.py annotations --version V --title T --revision COMMIT --out FILE [--platform TAG --arch-json FILE]
+                                                                                             the annotations, an oras --annotation-file (the
+                                                                                             platform's os and architecture, per tag and per installer)
     oci_desktop_artifact.py check --oci-manifest FILE --dir DIR [--annotations FILE]         exit 0: the layout, and exactly DIR's files; 1: not
+    oci_desktop_artifact.py arch-check --dir DIR --out FILE                                  every installer of every DIR/<platform tag>/ is of that
+                                                                                             tag's os and architecture, read from its own bytes
+    oci_desktop_artifact.py versions --release-tag T --version V --signed-manifest M --pairing deploy/compat/releases.json --dir DIR
+                                                                                             one version everywhere (below)
     oci_desktop_artifact.py assets --signed-manifest FILE                                    the GitHub Release asset names of every file it names
     oci_desktop_artifact.py plan --signed-manifest FILE --signed-dir DIR --version V --release-files DIR --into DIR
                                                                                              one directory per platform tag, and manifest/
@@ -24,6 +30,14 @@ platform tag. It writes nothing unless every file verifies. The platform tags:
   manifest        release-manifest.json, release-manifest.json.sig, release-signing-key.pub
 
 Each platform tag also carries those three files, as the 0.6.1-* tags do. Snaps are not mirrored: the Snap Store distributes them.
+
+PLATFORM AND VERSION, verified before the push and again on what is read back. Each platform tag records its os and architecture in its manifest
+annotations (io.redevops.desktop.platform, .os, .architecture; OCI names: darwin/windows/linux, amd64/arm64) and each installer layer its own
+(.os, .architecture and the evidence they were read from), and they must be what the installer's bytes say (installer_arch.py: the PE machine of
+the launcher and the sidecar inside an MSI or NSIS installer and the MSI Template, the deb Architecture and ELF e_machine, the AppImage runtime and
+payload ELF, the Mach-O CPU type in the DMG). `versions` refuses unless the version is the same everywhere: the tag prefix = product.version of
+the release's group manifest = the version in every installer file name = the app_version that deploy/compat/releases.json pairs with the release
+tag, whose manifest_sha256 is the signed release-manifest.json and whose build_commit is its release_commit.
 
 The layout is the one of the tags pushed before (0.6.1-*): an OCI image manifest of artifactType application/vnd.redevops.agentic-apps.desktop.v1, the empty
 config, one layer per file (mediaType application/octet-stream, annotation org.opencontainers.image.title = the file name) and the manifest annotations
@@ -55,14 +69,29 @@ MANIFEST_FILES = ("release-manifest.json", "release-manifest.json.sig", "release
 RELEASE_TAGS = {"macos-arm64": ("macos", ("_aarch64.dmg",)), "windows-x64": ("windows", ("_x64_en-us.msi", "_x64-setup.exe")),
                 "linux-amd64": ("linux", ("_amd64.deb", "_amd64.appimage")), "linux-arm64": ("linux", ("_arm64.deb", "_aarch64.appimage"))}
 HEX64 = re.compile(r"[0-9a-f]{64}")
+#: the platform of a tag and of an installer layer, in the annotations (OCI os and architecture names)
+PLATFORM_KEY, OS_KEY, ARCH_KEY, ARCH_EVIDENCE_KEY = ("io.redevops.desktop.platform", "io.redevops.desktop.os", "io.redevops.desktop.architecture",
+                                                     "io.redevops.desktop.architecture.evidence")
 REPO_ROOT = Path(__file__).resolve().parents[2]
+#: the directories of a staged desktop set: one per tag suffix
+TAG_DIRS = ("macos-arm64", "windows-x64", "windows-arm64", "linux-amd64", "linux-arm64", "manifest")
 
 
-def annotations(version: str, title: str, revision: str, created: str | None = None) -> dict:
-    return {"$manifest": {"org.opencontainers.image.created": created or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                          "org.opencontainers.image.description": f"Signed desktop installers; verify with release-manifest.json.sig (SSHSIG, key {RELEASE_KEY_FPR})",
-                          "org.opencontainers.image.revision": revision, "org.opencontainers.image.source": SOURCE, TITLE: title,
-                          "org.opencontainers.image.version": version}}
+def annotations(version: str, title: str, revision: str, created: str | None = None, platform: str | None = None, arch: list | None = None) -> dict:
+    """The oras --annotation-file: "$manifest" (the tag's), and, with `platform`, its os and architecture, and one entry per installer (by file name)
+    with the os, architecture and evidence installer_arch.py read from it (`arch`: its results for this tag)."""
+    out = {"$manifest": {"org.opencontainers.image.created": created or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                         "org.opencontainers.image.description": f"Signed desktop installers; verify with release-manifest.json.sig (SSHSIG, key {RELEASE_KEY_FPR})",
+                         "org.opencontainers.image.revision": revision, "org.opencontainers.image.source": SOURCE, TITLE: title,
+                         "org.opencontainers.image.version": version}}
+    if platform is not None:
+        out["$manifest"][PLATFORM_KEY] = platform
+        ia = _module("installer_arch", REPO_ROOT / "scripts" / "release" / "installer_arch.py")
+        if platform in ia.TAG_PLATFORMS:
+            out["$manifest"][OS_KEY], out["$manifest"][ARCH_KEY] = ia.TAG_PLATFORMS[platform]
+        for r in arch or []:
+            out[r["file"]] = {OS_KEY: r["os"], ARCH_KEY: r["arch"], ARCH_EVIDENCE_KEY: "; ".join(f"{k}: {v}" for k, v in sorted(r["evidence"].items()))[:900]}
+    return out
 
 
 def sha256_file(path: Path) -> str:
@@ -106,6 +135,60 @@ def problems(manifest, directory: Path, want_annotations: dict | None = None) ->
         want = want_annotations.get("$manifest", want_annotations)
         if (manifest.get("annotations") or {}) != want:
             out.append("the manifest annotations are not the ones this run wrote")
+        for t, x in zip(titles, layers):
+            have = {k: v for k, v in ((x or {}).get("annotations") or {}).items() if k != TITLE}
+            if have != want_annotations.get(t, {}):
+                out.append(f"{t}: its layer annotations (os, architecture) are not the ones this run wrote")
+    return out
+
+
+def arch_check(directory: Path) -> tuple:
+    """({tag: [installer_arch results]}, problems): every installer of every platform tag directory, read from its own bytes, is of the tag's os
+    and architecture (the manifest/ directory holds none)."""
+    ia = _module("installer_arch", REPO_ROOT / "scripts" / "release" / "installer_arch.py")
+    rs = _module("release_state", REPO_ROOT / "packaging" / "release_state.py")
+    found, problems = {}, []
+    for d in sorted(p for p in directory.iterdir() if p.is_dir() and p.name != "manifest"):
+        files = [p for p in sorted(d.iterdir()) if p.is_file() and rs.is_installer_name(p.name)]
+        found[d.name], why = ia.check(d.name, files)
+        problems += why
+    if not found:
+        problems.append(f"{directory}: no platform tag directory")
+    return found, problems
+
+
+def version_problems(release_tag: str, version: str, signed_path: Path, pairing_path: Path, directory: Path) -> list:
+    """One version everywhere: the tag directories' names (the tags are <version>-<dir>), every installer file name, the app_version that the
+    pairing (deploy/compat/releases.json) gives the release tag, whose manifest_sha256 is the signed manifest and build_commit its release_commit."""
+    out = []
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version or ""):
+        return [f"version {version!r} is not MAJOR.MINOR.PATCH"]
+    rs = _module("release_state", REPO_ROOT / "packaging" / "release_state.py")
+    try:
+        signed = json.loads(signed_path.read_text(encoding="utf-8"))
+        pairing = json.loads(pairing_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return [f"unreadable: {type(e).__name__}"]
+    rows = [r for r in pairing.get("desktop") or [] if isinstance(r, dict) and r.get("release_tag") == release_tag]
+    if len(rows) != 1:
+        out.append(f"{pairing_path.name}: {len(rows)} desktop entries for {release_tag}, not one (add the release's entry first)")
+    else:
+        r = rows[0]
+        if r.get("app_version") != version:
+            out.append(f"{pairing_path.name}: {release_tag} is app {r.get('app_version')}, not {version}")
+        if r.get("manifest_sha256") != sha256_file(signed_path):
+            out.append(f"{pairing_path.name}: the manifest_sha256 of {release_tag} is not the signed release-manifest.json's")
+        if r.get("build_commit") != signed.get("release_commit"):
+            out.append(f"{pairing_path.name}: the build_commit of {release_tag} is not the signed manifest's release_commit")
+    named = [str(f.get("name", "")) for files in (signed.get("platforms") or {}).values() for f in (files if isinstance(files, list) else [])]
+    named += [str(f.get("name", "")) for files in (signed.get("ghcr_artifacts") or {}).values() for f in (files if isinstance(files, list) else [])]
+    out += [f"the signed manifest names {n}, not of version {version}" for n in named if f"_{version}_" not in n]
+    for d in sorted(p for p in directory.iterdir() if p.is_dir()) if directory.is_dir() else []:
+        if d.name not in TAG_DIRS:
+            out.append(f"{d.name}: not a tag of the desktop set ({', '.join(TAG_DIRS)})")
+        for p in sorted(d.iterdir()):
+            if p.is_file() and rs.is_installer_name(p.name) and f"_{version}_" not in p.name:
+                out.append(f"{d.name}/{p.name}: not of version {version} (the tag is {version}-{d.name})")
     return out
 
 
@@ -225,6 +308,14 @@ def main(argv=None) -> int:
     a_ = sub.add_parser("annotations")
     for k in ("--version", "--title", "--revision", "--out"):
         a_.add_argument(k, required=True)
+    a_.add_argument("--platform")
+    a_.add_argument("--arch-json")
+    ac = sub.add_parser("arch-check")
+    ac.add_argument("--dir", required=True)
+    ac.add_argument("--out", required=True)
+    vs = sub.add_parser("versions")
+    for k in ("--release-tag", "--version", "--signed-manifest", "--pairing", "--dir"):
+        vs.add_argument(k, required=True)
     c = sub.add_parser("check")
     c.add_argument("--oci-manifest", required=True)
     c.add_argument("--dir", required=True)
@@ -241,8 +332,26 @@ def main(argv=None) -> int:
     sc.add_argument("--commit", required=True)
     a = ap.parse_args(argv)
     if a.cmd == "annotations":
-        Path(a.out).write_text(json.dumps(annotations(a.version, a.title, a.revision), indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        arch = json.loads(Path(a.arch_json).read_text(encoding="utf-8")).get(a.platform, []) if a.arch_json and a.platform else []
+        Path(a.out).write_text(json.dumps(annotations(a.version, a.title, a.revision, platform=a.platform, arch=arch), indent=1, sort_keys=True) + "\n",
+                               encoding="utf-8")
         return 0
+    if a.cmd == "arch-check":
+        found, refused = arch_check(Path(a.dir))
+        Path(a.out).write_text(json.dumps(found, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        for tag, rows in found.items():
+            for r in rows:
+                print(f"{tag}: {r['file']} is {r['os']}/{r['arch']} ({'; '.join(f'{k}: {v}' for k, v in sorted(r['evidence'].items()))})")
+        for p in refused:
+            print("OCI MIRROR REFUSED (architecture): " + p, file=sys.stderr)
+        return 1 if refused else 0
+    if a.cmd == "versions":
+        refused = version_problems(a.release_tag, a.version, Path(a.signed_manifest), Path(a.pairing), Path(a.dir))
+        for p in refused:
+            print("OCI MIRROR REFUSED (version): " + p, file=sys.stderr)
+        if not refused:
+            print(f"one version everywhere: {a.version} ({a.release_tag}): the tags, every installer, the pairing, the signed manifest")
+        return 1 if refused else 0
     if a.cmd == "assets":
         by_tag, refused = entries(json.loads(Path(a.signed_manifest).read_text(encoding="utf-8")))
         for p in refused:

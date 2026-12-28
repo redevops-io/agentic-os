@@ -65,20 +65,40 @@ SESSION_WAIT_S = 30.0
 class App:
     """The installed sidecar in one per-user home, started and stopped."""
 
-    def __init__(self, sidecar: str, home: str):
+    def __init__(self, sidecar: str, home: str, extra_env: "dict | None" = None, credentials_key: str = ""):
+        """``extra_env``: more variables for the app (for example the variable a model key is named by). ``credentials_key``: the credential
+        store's master key, sent on the tether as a desktop launcher sends it (``serve --credentials-key-on-stdin``), when this build's ``serve``
+        takes that flag; a build before the credential store gets none (``self.key_sent`` says which)."""
         self.sidecar, self.home, self.runs = sidecar, os.path.abspath(home), 0
         os.makedirs(self.home, exist_ok=True)
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
         self.env, self.url, self.session, self.proc = environment(self.home, self.port), f"http://127.0.0.1:{self.port}", {}, None
+        self.env.update(extra_env or {})
+        self.credentials_key, self.key_sent, self._flags = credentials_key, False, {}
+
+    def takes(self, flag: str) -> bool:
+        """Whether this build's ``serve`` names `flag` in its usage text (bounded; asked once per App)."""
+        if flag not in self._flags:
+            try:
+                r = subprocess.run([self.sidecar, "serve", "--help"], env=self.env, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+                self._flags[flag] = flag in (r.stdout + r.stderr).decode("utf-8", "replace")
+            except (OSError, subprocess.TimeoutExpired):
+                self._flags[flag] = False
+        return self._flags[flag]
 
     def start(self) -> None:
         self.runs += 1
         path = os.path.join(tempfile.mkdtemp(prefix="probe-log-"), "serve.log")
+        with_key = bool(self.credentials_key) and self.takes("--credentials-key-on-stdin")
         with open(path, "wb") as log:
-            self.proc = subprocess.Popen([self.sidecar, "serve", "--exit-on-stdin-eof"], stdin=subprocess.PIPE, stdout=log,
-                                         stderr=subprocess.STDOUT, env=self.env)
+            self.proc = subprocess.Popen([self.sidecar, "serve", "--exit-on-stdin-eof"] + (["--credentials-key-on-stdin"] if with_key else []),
+                                         stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, env=self.env)
+        if with_key:                                       # the launcher's first line on the tether: the store's key (only the key field)
+            self.proc.stdin.write(json.dumps({"credentials_key": self.credentials_key}).encode() + b"\n")
+            self.proc.stdin.flush()
+        self.key_sent = with_key
         code = None
         for _ in range(240):
             with open(path, encoding="utf-8", errors="replace") as fh:
