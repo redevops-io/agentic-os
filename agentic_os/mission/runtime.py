@@ -530,8 +530,12 @@ class MissionRuntime:
         # `policy_refs` is part of the record, not only of the object. Without
         # it the log says what happened and cannot say why it was allowed, and
         # `rehydrate` had no choice but to invent an authority on restart.
+        from .principal import default_issuer
+        authenticated = (principal is not None and default_issuer().verify(principal)
+                         and principal.tenant == tenant)
         self.store.append("MissionCreated", m.id,
-                          {"goal": goal, "template": template, "constraints": m.constraints,
+                          {**({"authenticated_actor": principal.id} if authenticated else {}),
+                           "goal": goal, "template": template, "constraints": m.constraints,
                            "policy_refs": list(m.policy_refs or []),
                            **({"allowed_capabilities": list(m.allowed_capabilities)} if m.allowed_capabilities else {}),
                            # Carry the delegating identity + which argument keys were supplied (keys, not

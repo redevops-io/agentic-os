@@ -1,6 +1,10 @@
 {
   "doc": "Maintained configuration contract for apps/edge-sentinel. Every environment variable the README documents must appear here with the component that actually reads it, and every entry here must still resolve in that component's code: apps/edge-sentinel/test_readme_config_claims.py enforces both directions, so a variable cannot be documented without being consumed and cannot stop being consumed without being noticed. `owner` is `edge-sentinel` for a variable this app reads itself and `agentic-os` for a kernel variable this app inherits. It records what the code does, not an aspiration; a new variable is added here in the change that reads it.",
   "variables": [
+    { "name": "SENTINEL_MISSION_URL", "owner": "edge-sentinel", "default": "", "purpose": "Authenticated Mission control-plane base URL. Empty disables polling." },
+    { "name": "SENTINEL_MISSION_IDS", "owner": "edge-sentinel", "default": "", "purpose": "Comma-separated approved mission references." },
+    { "name": "SENTINEL_MISSION_TOKEN", "owner": "edge-sentinel", "default": "", "purpose": "Private tenant-scoped Mission control credential for reads." },
+    { "name": "SENTINEL_MISSION_TENANT", "owner": "edge-sentinel", "default": "", "purpose": "Expected server-authenticated tenant." },
     { "name": "CROWDSEC_LAPI_URL", "owner": "edge-sentinel", "default": "http://localhost:8086", "purpose": "CrowdSec Local API base for reading decisions." },
     { "name": "CROWDSEC_BOUNCER_KEY", "owner": "edge-sentinel", "default": "", "purpose": "X-Api-Key for GET /v1/decisions." },
     { "name": "CROWDSEC_CONTAINER", "owner": "edge-sentinel", "default": "agentic-cores-crowdsec-1", "purpose": "Container name used for cscli exec (alerts, ban enforcement)." },
