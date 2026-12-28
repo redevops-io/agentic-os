@@ -189,7 +189,6 @@ _NOT_WIRED = [
     ("enrichment", "enrichment providers (DNS, RDAP, certificates, threat intel) are contracts without a live provider; none is configured"),
     ("evaluation", "the evaluation and learning harness runs in the test suite; it has no runtime input"),
     ("risk_bridge", "the risk handoff has no receiving service in this deployment (Agentic Compliance owns that side)"),
-    ("ai_security", "AI-security assessment consumes runtime-event/v10 objects from the Mission Runtime; use agent-events for plain event ingestion"),
     ("cti_graph", "the CTI graph needs a TAXII or OpenCTI source; none is configured (IOC normalisation and ATT&CK mapping are available)"),
     ("detection_publish", "detection publishing has no consumer here; Sigma/YARA validation is available"),
 ]
@@ -224,7 +223,7 @@ def info(request: Request, p: Principal = Depends(viewer)):
             # could send without being stood down, and a read role is not the audience for that.
             "authorization": _authorization.authorization_config().health(),
             "features": {"cases": True, "actions": True, "events": True, "hunt": True, "attack": True, "ioc": True, "detections": True,
-                         "agent_events": True, "soc2": True, "users": True},
+                         "agent_events": True, "ai_security": True, "soc2": True, "users": True},
             "unavailable": unavailable,
             "auth": {"methods": ["session", "basic", "service", "approval"], "roles": list(identity.ROLES)},
             "you": p.public()}

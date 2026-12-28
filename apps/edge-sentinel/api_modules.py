@@ -96,6 +96,19 @@ async def agent_events(request: Request, p: Principal = Depends(api_v1.operator)
     if minimum not in ("info", "low", "medium", "high", "critical"):
         raise api_v1._err(422, "invalid_body", "min_severity must be info, low, medium, high or critical")
     try:
+        if "runtime_events" in b:
+            from .ai_security import investigate_batch
+
+            if set(b) != {"runtime_events"}:
+                raise ValueError("runtime_events requires a separate batch")
+            review = investigate_batch(b["runtime_events"])
+            if not review["findings"]:
+                return {"case_id": None, "review": review}
+            signal = {"kind": "runtime_assessment", "subject": review["fingerprint"],
+                      "source": "runtime-event/v10", "severity": "high" if review["needs_readback"] else "medium",
+                      "detail": " / ".join(review["next_checks"])}
+            result = live.ingest_agent_event(signal, actor=p.actor if p.kind == "user" else "service", via=p.via)
+            return {**result, "review": review}
         return live.ingest_agent_event(b, actor=p.actor if p.kind == "user" else "service", via=p.via, min_severity=minimum)
     except ValueError as e:
         raise api_v1._err(422, "invalid_event", str(e)) from None
