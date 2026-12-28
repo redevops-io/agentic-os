@@ -174,7 +174,7 @@ jobs:
                   Europe/Berlin) W="W. Europe Standard Time" ;; Asia/Tokyo) W="Tokyo Standard Time" ;;
                   *) echo "verify_timezones: no Windows zone is mapped for $ZONE"; exit 1 ;;
                 esac
-                tzutil /s "$W" ;;
+                MSYS_NO_PATHCONV=1 tzutil /s "$W" ;;     # Git Bash would turn "/s" into the path "S:/" (TZUTIL: Invalid command line parameter)
               macOS) sudo systemsetup -settimezone "$ZONE" >/dev/null; echo "TZ=$ZONE" >> "$GITHUB_ENV" ;;
               *) sudo timedatectl set-timezone "$ZONE"; echo "TZ=$ZONE" >> "$GITHUB_ENV" ;;
             esac

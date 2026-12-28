@@ -662,13 +662,20 @@ def endpoint_works(app: "dp.App", model: KeyedModel, auth_id: str, key: str) -> 
                 "right_key_received": model.used_with(key, n0), "requests": len(model.calls) - n0}
 
 
+def not_in_this_build(status: int, body: object) -> bool:
+    """A route the build does not have: 404 or 405, or (app 0.1.7) the deny-by-default 403 of its authorization middleware, which names a
+    route it has no policy for ("POST /api/model-egress has no authorization policy")."""
+    return status in (404, 405) or (status == 403 and "has no authorization policy" in json.dumps(body))
+
+
 def seed_settings(app: "dp.App", model: KeyedModel, project: str) -> dict:
     """The previous version: a model endpoint authorized for questions, its key named by a variable (the only way a key reached an app
     before the credential store). A build without model endpoints (app 0.1.7) has nothing of this to keep: that is said, not passed."""
-    s, made = app.person("/api/model-egress", "POST", {"url": model.url, "categories": ["question"], "model": PROBE_MODEL, "key_env": KEY_ENV,
-                                                        "note": "upgrade probe", "save_anyway": True})
-    if s in (404, 405):
-        observe("previous: this version has no model endpoints (nothing of that kind to keep)", s)
+    seen, view = app.person("/api/model-egress")
+    s, made = (seen, view) if seen != 200 else app.person("/api/model-egress", "POST", {"url": model.url, "categories": ["question"], "model": PROBE_MODEL,
+                                                                                     "key_env": KEY_ENV, "note": "upgrade probe", "save_anyway": True})
+    if not_in_this_build(seen, view) or not_in_this_build(s, made):
+        observe("previous: this version has no model endpoints (nothing of that kind to keep)", [seen, view if seen != 200 else "", s])
         for item in ("setting: the model endpoint the person authorized", "credential: the key it is used with (named variable)"):
             mark(item, "previous", None, "not in this version")
         return {}

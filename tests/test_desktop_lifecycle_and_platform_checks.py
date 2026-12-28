@@ -191,6 +191,8 @@ def test_a_verification_zone_is_set_per_platform_and_the_default_changes_nothing
     (tmp_path / "calls").unlink()
     r, calls = _run_timezone_step(tmp_path, "windows-x64=Asia/Kolkata", "windows-x64 (msi)", "Windows")
     assert r.returncode == 0 and 'tzutil /s India Standard Time' in calls
+    # Git Bash rewrites a lone "/s" into the path "S:/" (run 52310185305: "TZUTIL: Invalid command line parameter S:/.")
+    assert re.search(r"MSYS_NO_PATHCONV=1 tzutil /s ", _timezone_step()[3]["run"])
     for bad in ("windows=Asia/Kolkata", "linux-amd64=../etc", "linux-amd64=Asia Kolkata;x"):
         r, calls = _run_timezone_step(tmp_path, bad, "linux-amd64 (deb)")
         assert r.returncode != 0, bad
@@ -360,6 +362,24 @@ def test_the_probe_covers_settings_credentials_data_and_function_in_every_phase(
                  "downgrade: installing the previous version deletes nothing the person saved", '"matrix": MATRIX'):
         assert must in src, must
     assert set(up.PHASES) == {"previous", "after the upgrade", "after a restart", "after the downgrade (previous version)", "after going forward again"}
+
+
+def test_a_previous_version_without_model_endpoints_is_an_observation_not_a_failure(monkeypatch):
+    # app 0.1.7 (r0prime-v0.1.8): its authorization middleware denies a route it has no policy for (run 52310185305, every upgrade from it)
+    deny = {"error": "forbidden", "reason": "POST /api/model-egress has no authorization policy"}
+    assert up.not_in_this_build(403, deny) and up.not_in_this_build(404, {}) and up.not_in_this_build(405, {})
+    assert not up.not_in_this_build(403, {"error": "forbidden", "reason": "no session"}) and not up.not_in_this_build(200, {})
+    calls = []
+
+    class Old:
+        def person(self, path, method="GET", body=None):
+            calls.append(method)
+            return 403, dict(deny, reason=f"{method} /api/model-egress has no authorization policy")
+    up.RESULTS.clear()
+    up.OBSERVATIONS.clear()
+    assert up.seed_settings(Old(), None, "p") == {} and calls == ["GET"]
+    assert not [r for r in up.RESULTS if r["status"] == "fail"]
+    assert any("no model endpoints" in o["observation"] for o in up.OBSERVATIONS)
 
 
 def test_the_app_sends_the_launchers_key_only_to_a_build_that_takes_it(tmp_path):
