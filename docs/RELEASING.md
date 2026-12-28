@@ -125,9 +125,24 @@ A desktop release page must carry, besides the installers:
   release-manifest` (on the release branch) refuses a platform without its SBOM and lists each SBOM's sha256 in the
   manifest, so the one signature covers them.
 
-**Windows on Arm (arm64) goes to GHCR, not to the release page.** The signed arm64 MSI and NSIS setup are the OCI artifact
-`ghcr.io/redevops-io/agentic-apps-desktop:<app version>-windows-arm64`. The signed release manifest is pushed beside it as
-`<app version>-manifest`. Both tags are public, add-only and never overwritten. The steps:
+**The desktop set on GHCR.** The whole signed set is also an OCI artifact on `ghcr.io/redevops-io/agentic-apps-desktop`, one tag per
+platform, in the layout of the `0.6.1-*` tags:
+
+| Tag | Files |
+|---|---|
+| `<app version>-macos-arm64` | the notarized DMG and `sbom-macos-arm64.cdx.json` |
+| `<app version>-windows-x64` | the signed MSI and setup.exe and `sbom-windows-x64.cdx.json` |
+| `<app version>-windows-arm64` | the signed arm64 MSI and setup.exe (no SBOM yet) |
+| `<app version>-linux-amd64` | the deb, the AppImage and `sbom-linux-amd64.cdx.json` |
+| `<app version>-linux-arm64` | the deb, the AppImage and `sbom-linux-arm64.cdx.json` |
+| `<app version>-manifest` | `release-manifest.json`, `.sig` and `release-signing-key.pub` |
+
+Every platform tag also carries those three manifest files. Snaps are not pushed: the Snap Store distributes them. The tags are
+public and add-only, and none is ever overwritten.
+
+The macOS, Windows x64 and Linux tags mirror the published GitHub Release byte for byte. The workflow downloads each file that
+the owner-signed `release-manifest.json` names under `platforms` and `sbom` from the release, and refuses if one is missing or
+differs. The Windows on Arm installers are never files of the release page. They come from the arm64 signing run.
 
 1. Qualify the arm64 installers. Dispatch `desktop-candidate-acceptance.yml` with `windows_arm64_source_run_id` (the arm64
    prebuild or signing run) and `windows_arm64_source_artifact`. Its `arm64-retention` job fails unless every gate that runs on
@@ -137,11 +152,17 @@ A desktop release page must carry, besides the installers:
    `ghcr_artifacts.windows-arm64`, outside `platforms`.
 3. Give the per-artifact manifest `packaging/release/manifests/<tag>.json` a `windows-arm64` group. Its channel is `ghcr` and
    its build is the arm64 signing run. Each installer needs the same qualification records as any installer, the real-build
-   audit included.
-4. Dispatch `oci-desktop-release.yml` from `release/0.6.0` with `release_tag`, `arm64_signing_run_id` and the confirmation
-   `PUBLISH OCI <release_tag> windows-arm64 <arm64_signing_run_id>`. It runs in the `release` environment and checks, in
-   order: the freeze, the distribution and UI gates, the manifest and the run, the owner's signature, the source and release
-   state, and the privacy scan. It then pushes with a pinned `oras` and reads the result back anonymously.
+   audit included. The other groups keep their channel: GHCR is only a mirror of them.
+4. Publish the GitHub Release as usual (`release-publish`). Then dispatch `oci-desktop-release.yml` from `release/0.6.0` with
+   `release_tag`, `arm64_signing_run_id` and the confirmation `PUBLISH OCI <release_tag> desktop <arm64_signing_run_id>`.
+   It runs in the `release` environment and verifies every tag before it pushes any:
+   - the freeze, the distribution and UI gates, and the arm64 group's manifest and run;
+   - the owner's signature;
+   - every file of the release;
+   - the source gate and release state of every installer;
+   - the privacy scan;
+   - that no existing tag differs.
+   It then pushes the absent tags with a pinned `oras` and reads every tag back anonymously.
 
 The package must grant this repository's Actions write access.
 

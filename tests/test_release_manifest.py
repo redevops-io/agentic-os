@@ -1231,3 +1231,19 @@ def test_release_publish_cannot_name_the_arm64_group():
     assert "windows-arm64" not in RM.WORKFLOW_PUBLISHABLE
     t = (ROOT / ".github" / "workflows" / "release-publish.yml").read_text()
     assert "windows-arm64" not in t and "ghcr" not in t
+
+
+def test_the_desktop_set_on_ghcr_is_one_tag_per_platform_and_the_manifest_and_the_release_groups_keep_their_channel(arm64, capsys):
+    assert RM.oci_all_tags(arm64.doc) == ["0.1.12-macos-arm64", "0.1.12-windows-x64", "0.1.12-windows-arm64", "0.1.12-linux-amd64", "0.1.12-linux-arm64",
+                                          "0.1.12-manifest"]
+    assert set(RM.oci_tags(arm64.doc, "windows-arm64")) <= set(RM.oci_all_tags(arm64.doc))
+    assert not any("snap" in t for t in RM.oci_all_tags(arm64.doc))                   # the Snap Store distributes snaps
+    assert {g: RM.CHANNELS[g] for g in ("windows", "linux-deb", "linux-appimage", "macos-dmg")} == {
+        "windows": "github-release", "linux-deb": "github-release", "linux-appimage": "github-release", "macos-dmg": "github-release"}
+    assert RM.OCI_GROUPS == ("windows-arm64",)                                         # the mirror of the release groups is not a channel of theirs
+    m = arm64.tmp / "m.json"
+    m.write_text(json.dumps(arm64.doc))
+    assert RM.main(["oci-tags", "--manifest", str(m)]) == 0
+    assert capsys.readouterr().out.split() == RM.oci_all_tags(arm64.doc)
+    m.write_text(json.dumps({**arm64.doc, "product": {"version": "0.1"}}))
+    assert RM.main(["oci-tags", "--manifest", str(m)]) != 0

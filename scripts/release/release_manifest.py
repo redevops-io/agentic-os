@@ -14,6 +14,7 @@
     release_manifest.py oci-check --manifest M --group G --staged DIR --signed-manifest FILE --store-track FILE   an OCI group's staged files against the
                                                                           owner-signed release-manifest.json and the arm64 signing run's Store-track rows
     release_manifest.py oci-tag  --manifest M --group G                  the GHCR tags: <product version>-<group> and <product version>-manifest
+    release_manifest.py oci-tags --manifest M                            every GHCR tag of the desktop set, one a line (OCI_PLATFORM_TAGS, then -manifest)
     release_manifest.py existing --before RELEASE.json --publish DIR          before the upload: still a prerelease, nothing replaced
         [--manifest M --groups G --set-aside DIR]                             (source files already on it, same sha256: set aside, not uploaded)
     release_manifest.py published-check --scanned F --before F --published F --notes F   after it: what is public is what was scanned
@@ -44,6 +45,11 @@ windows-arm64 (nsis exe), each with the same qualification records an installer 
 requires the owner-signed release-manifest.json to name exactly these files and the signing run's six Store-track rows to have passed. They are qualified by
 desktop-candidate-acceptance.yml (inputs windows_arm64_source_run_id / windows_arm64_source_artifact) like the other installers, with their own retention check
 (scripts/release/windows_arm64_retention.py): every gate that runs on windows-x64 must also have run and passed on each arm64 variant.
+
+THE DESKTOP SET ON GHCR (owner decision 2026-12-28). oci-desktop-release.yml pushes the whole set: windows-arm64 as above, and a byte-identical mirror of the
+published GitHub Release's installers and SBOMs (macos-arm64, windows-x64, linux-amd64, linux-arm64), one tag per platform (OCI_PLATFORM_TAGS, `oci-tags`).
+That mirror is not a channel of those groups: their channel, their records and this file's checks of them are unchanged. Their bytes are taken from the release
+and must be the files of the owner-signed release-manifest.json (scripts/release/oci_desktop_artifact.py plan).
 
 `validate` refuses: a group or file without provenance; an installer without a qualification record; a record whose sha256 is not the one named; a record that does not
 bind THIS installer's sha256 and THIS group's commit (presign-record, postsign-record, release-gate-report, integrated-journey and real-build-audit bind both;
@@ -99,6 +105,10 @@ OCI_FREEZE_GROUP = {"windows-arm64": "windows"}
 #: where an OCI group is published, and the key of the owner-signed release-manifest.json (schema /1) that names its files (scripts/release/verify_signed.py)
 OCI_REPOSITORY = "ghcr.io/redevops-io/agentic-apps-desktop"
 SIGNED_MANIFEST_OCI_KEY = "ghcr_artifacts"
+#: the platform tags of the whole desktop set on GHCR (owner decision 2026-12-28), each <product version>-<platform>, beside <product version>-manifest.
+#: windows-arm64 is the OCI group above; the others mirror the published GitHub Release byte for byte (scripts/release/oci_desktop_artifact.py plan): GHCR is an
+#: additional mirror of those groups, their channel stays github-release. A snap is never mirrored (the Snap Store distributes it).
+OCI_PLATFORM_TAGS = ("macos-arm64", "windows-x64", "windows-arm64", "linux-amd64", "linux-arm64")
 #: what release-publish fetches from a workflow run by itself; the notarized dmg is made on the owner's machine and is staged by hand (SIGNING-PROCEDURE-R0PRIME.md).
 #: snap: only its source files (inventories, source index, mirrored sources) go to the GitHub Release; the .snap itself goes to the Snap Store (snap-railsapps.yml)
 WORKFLOW_PUBLISHABLE = ("windows", "linux-deb", "linux-appimage", "snap")
@@ -1008,14 +1018,25 @@ def _presign_record():
     return sys.modules["_rm_presign_record"]
 
 
+def _oci_version(doc: dict) -> str:
+    version = str((doc.get("product") or {}).get("version") or "")
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise Refused(f"product.version {version!r} is not a plain version (MAJOR.MINOR.PATCH): it names the GHCR tags")
+    return version
+
+
 def oci_tags(doc: dict, group: str) -> tuple:
     """(<product version>-<group>, <product version>-manifest): the GHCR tags of an OCI group and of the release's signed manifest."""
     if group not in OCI_GROUPS or group not in (doc.get("groups") or {}):
         raise Refused(f"{group}: not an OCI group of this manifest ({', '.join(OCI_GROUPS)})")
-    version = str((doc.get("product") or {}).get("version") or "")
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
-        raise Refused(f"product.version {version!r} is not a plain version (MAJOR.MINOR.PATCH): it names the GHCR tags")
+    version = _oci_version(doc)
     return f"{version}-{group}", f"{version}-manifest"
+
+
+def oci_all_tags(doc: dict) -> list:
+    """Every GHCR tag of the desktop set: <product version>-<platform> for each of OCI_PLATFORM_TAGS, then <product version>-manifest."""
+    version = _oci_version(doc)
+    return [f"{version}-{p}" for p in OCI_PLATFORM_TAGS] + [f"{version}-manifest"]
 
 
 def oci_problems(doc: dict, group: str, staged: Path, signed_manifest, store_track) -> list:
@@ -1258,6 +1279,8 @@ def main(argv=None) -> int:
     ot = sub.add_parser("oci-tag", help="the GHCR tags of an OCI group: <product version>-<group> and <product version>-manifest, on one line")
     for k in ("--manifest", "--group"):
         ot.add_argument(k, required=True)
+    ots = sub.add_parser("oci-tags", help="every GHCR tag of the desktop set, one a line")
+    ots.add_argument("--manifest", required=True)
     d = sub.add_parser("harness-digest", help="the sha256 a hand-run harness names: of its scripts as committed at --commit")
     d.add_argument("--repo", required=True)
     d.add_argument("--commit", required=True)
@@ -1291,6 +1314,9 @@ def main(argv=None) -> int:
         doc = load(a.manifest)
         if a.cmd == "oci-tag":
             print(" ".join(oci_tags(doc, a.group)))
+            return 0
+        if a.cmd == "oci-tags":
+            print("\n".join(oci_all_tags(doc)))
             return 0
         if a.cmd == "oci-check":
             def read(path):

@@ -300,7 +300,7 @@ def test_the_oci_commands(tmp_path, capsys):
 
 
 def oci_steps():
-    return jobs(OCI)["windows-arm64"]["steps"]
+    return jobs(OCI)["desktop"]["steps"]
 
 
 def index(steps, needle):
@@ -311,19 +311,20 @@ def test_the_oci_workflow_is_a_confirmed_dispatch_from_release_0_6_0_in_the_rele
     doc = yaml.safe_load(OCI.read_text(encoding="utf-8"))
     assert set(doc[True]) == {"workflow_dispatch"} and set(doc[True]["workflow_dispatch"]["inputs"]) == {"release_tag", "arm64_signing_run_id", "confirm"}
     assert doc["permissions"] == {"contents": "read"}
-    job = doc["jobs"]["windows-arm64"]
-    assert list(doc["jobs"]) == ["windows-arm64"] and job["environment"] == "release"
+    job = doc["jobs"]["desktop"]
+    assert list(doc["jobs"]) == ["desktop"] and job["environment"] == "release"
     assert job["permissions"] == {"contents": "read", "actions": "read", "packages": "write"}
     first = job["steps"][0]["run"]
-    assert '[ "$CONFIRM" = "PUBLISH OCI $TAG $GROUP $RUN_ID" ]' in first and '[ "$GITHUB_REF" = "refs/heads/release/0.6.0" ]' in first
+    assert '[ "$CONFIRM" = "PUBLISH OCI $TAG desktop $RUN_ID" ]' in first and '[ "$GITHUB_REF" = "refs/heads/release/0.6.0" ]' in first
     for s in job["steps"]:
         if "uses" in s:
             assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", s["uses"]), s["uses"]
     text = OCI.read_text(encoding="utf-8")
     assert "set -x" not in text and "--force" not in text and "oras manifest delete" not in text and "oras tag" not in text
+    assert "snap" not in "".join(str(s.get("run", "")) for s in job["steps"]).lower()          # the Snap Store distributes snaps: never pushed here
 
 
-def test_the_oci_workflow_pins_oras_and_checks_everything_before_the_push():
+def test_every_tag_is_verified_before_any_push():
     steps = oci_steps()
     install = steps[index(steps, "Install oras")]
     assert re.fullmatch(r"[0-9a-f]{64}", install["env"]["ORAS_SHA256"]) and "sha256sum -c -" in install["run"]
@@ -331,29 +332,139 @@ def test_the_oci_workflow_pins_oras_and_checks_everything_before_the_push():
     push = index(steps, "oras push")
     order = [index(steps, n) for n in ("check_freeze.py --require-frozen --group windows", "check-distribution-gate.py", "source_commit_published",
                                        "release_manifest.py validate", "--arm64-signing-run-id", "--channel ghcr", "sha256sum --check --strict SHA256SUMS",
-                                       "verify_signed.py sshsig", "release_manifest.py oci-check", "release_state.py check --channel ghcr",
-                                       "privacy_scan.py scan --require-open --require-denylist", "Install oras", "refuse to overwrite")]
-    assert order == sorted(order) and order[-1] < push
-    before = steps[index(steps, "refuse to overwrite")]["run"]
-    assert "oras repo tags --registry-config \"$RUNNER_TEMP/anonymous.json\"" in before and "oci_desktop_artifact.py check" in before and "exit 1" in before
+                                       "verify_signed.py sshsig", "release_manifest.py oci-check", "oci_desktop_artifact.py plan", "oci_desktop_artifact.py source-check",
+                                       "release_state.py check --channel ghcr", "privacy_scan.py scan --require-open --require-denylist", "Install oras",
+                                       "refuse to overwrite any existing tag")]
+    assert order == sorted(order) and order[-1] == push - 1
+    assert sum("oras push" in str(s.get("run", "")) for s in steps) == 1                  # one push step, after every gate
+    before = steps[push - 1]["run"]
+    assert 'oras repo tags --registry-config "$RUNNER_TEMP/anonymous.json"' in before and "oci_desktop_artifact.py check" in before
+    assert "for d in stage/*" in before and "refused=1" in before and '[ "$refused" -eq 0 ]' in before and "NOTHING is pushed" in before
     p = steps[push]
-    assert p["id"] == "push" and "--password-stdin" in p["run"] and 'grep -qxF -- "$tag" "$RUNNER_TEMP/tags.txt"' in p["run"] and "continue" in p["run"]
+    assert p["id"] == "push" and "--password-stdin" in p["run"] and '< "$RUNNER_TEMP/to-push.txt"' in p["run"]
     assert "oras logout" in p["run"] and 'rm -f "$RUNNER_TEMP/push-auth.json"' in p["run"]
     back = steps[push + 1]
-    assert "steps.push.outcome" in back["if"] and "anonymous.json" in back["run"] and "oras pull" in back["run"] and "scanned.sha256" in back["run"]
-    assert '[ "$GOT" = "$WANT" ]' in back["run"]
-    assert steps[index(steps, "privacy_scan.py scan")]["env"]["PRIVACY_DENYLIST"] == "${{ secrets.PRIVACY_DENYLIST }}"
+    assert "steps.push.outcome" in back["if"] and "for d in stage/*" in back["run"] and "anonymous.json" in back["run"] and "oras pull" in back["run"]
+    assert '[ "$GOT" = "$WANT" ]' in back["run"] and "scanned.sha256" in back["run"]
+    scan = steps[index(steps, "privacy_scan.py scan")]
+    assert scan["env"]["PRIVACY_DENYLIST"] == "${{ secrets.PRIVACY_DENYLIST }}" and "stage/*/*" in scan["run"]
     text = OCI.read_text(encoding="utf-8")
-    assert text.count("secrets.") == 1 and text.count("oras push") == 1
-    assert "ghcr.io/redevops-io/agentic-apps-desktop" in text
+    assert text.count("secrets.") == 1 and "ghcr.io/redevops-io/agentic-apps-desktop" in text
 
 
-def test_the_oci_workflow_reads_the_owner_signed_manifest_of_the_release_and_the_named_run_only():
+def test_the_release_groups_are_mirrored_from_the_published_release_and_the_tags_are_exactly_the_set():
     steps = oci_steps()
     g4 = steps[index(steps, "verify_signed.py sshsig")]["run"]
-    assert "gh_release_download.sh \"$TAG\"" in g4 and "release-manifest.json.sig" in g4
+    assert 'gh_release_download.sh "$TAG"' in g4 and "release-manifest.json.sig" in g4
     assert "cmp -s signed/release-signing-key.pub packaging/signing/release-signing-key.pub" in g4
     srcs = steps[index(steps, "--arm64-signing-run-id")]["run"]
     assert '[ "$run" = "$RUN_ID" ]' in srcs
     dl = steps[index(steps, "gh run download")]["run"]
-    assert 'gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n arm64-store-track' in dl
+    assert 'gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n arm64-store-track' in dl and '--into "stage/$GROUP" --channel ghcr' in dl
+    mirror = steps[index(steps, "oci_desktop_artifact.py plan")]["run"]
+    assert "oci_desktop_artifact.py assets --signed-manifest signed/release-manifest.json" in mirror and 'gh_release_download.sh "$TAG"' in mirror
+    assert "release_manifest.py oci-tags" in mirror and 'diff "$RUNNER_TEMP/want-tags.txt" "$RUNNER_TEMP/have-tags.txt"' in mirror
+    state = steps[index(steps, "release_state.py check --channel ghcr")]["run"]
+    assert '"${INSTALLERS[@]}"' in state and "release-evidence" in state and "dl/signed-containers-final/EVIDENCE.txt" in state
+
+
+# ── the mirror plan: the published release's files, verified against the owner-signed manifest ──────────────────────────────────────
+
+def mirror_world(tmp_path, version="0.1.12"):
+    names = {"macos": [f"Agentic Apps R0-prime_{version}_aarch64.dmg"], "windows": [f"Agentic Apps R0-prime_{version}_x64-setup.exe", f"Agentic Apps R0-prime_{version}_x64_en-US.msi"],
+             "linux": [f"Agentic Apps R0-prime_{version}_amd64.deb", f"Agentic Apps R0-prime_{version}_amd64.AppImage", f"Agentic Apps R0-prime_{version}_arm64.deb",
+                       f"Agentic Apps R0-prime_{version}_aarch64.AppImage"]}
+    rel = tmp_path / "release-files"
+    rel.mkdir()
+
+    def entry(name):
+        body = ("bytes of " + name).encode()
+        (rel / ODA.release_asset_name(name)).write_bytes(body)
+        return {"name": name, "sha256": hashlib.sha256(body).hexdigest(), "size": len(body)}
+    signed = {"schema": "redevops.release-manifest/1", "release": "0.6.0", "release_commit": "d" * 40,
+              "platforms": {k: [entry(n) for n in v] for k, v in names.items()},
+              "sbom": [entry(f"sbom-{t}.cdx.json") for t in ODA.RELEASE_TAGS],
+              "ghcr_artifacts": {"windows-arm64": [{"name": "Agentic Apps R0-prime_0.1.12_arm64-setup.exe", "sha256": "e" * 64, "size": 1}]}}
+    sd = tmp_path / "signed"
+    sd.mkdir()
+    (sd / "release-manifest.json").write_text(json.dumps(signed))
+    (sd / "release-manifest.json.sig").write_text("sig")
+    (sd / "release-signing-key.pub").write_text("key")
+    return signed, sd, rel
+
+
+def test_the_mirror_plan_writes_one_directory_per_platform_tag_in_the_0_6_1_layout(tmp_path):
+    signed, sd, rel = mirror_world(tmp_path)
+    into = tmp_path / "stage"
+    written = ODA.plan(sd / "release-manifest.json", sd, "0.1.12", rel, into)
+    assert written == ["macos-arm64", "windows-x64", "linux-amd64", "linux-arm64", "manifest"]
+    files = {d.name: sorted(p.name for p in d.iterdir()) for d in into.iterdir()}
+    assert files["manifest"] == sorted(ODA.MANIFEST_FILES)
+    assert files["macos-arm64"] == sorted(["Agentic Apps R0-prime_0.1.12_aarch64.dmg", "sbom-macos-arm64.cdx.json", *ODA.MANIFEST_FILES])
+    assert files["windows-x64"] == sorted(["Agentic Apps R0-prime_0.1.12_x64-setup.exe", "Agentic Apps R0-prime_0.1.12_x64_en-US.msi", "sbom-windows-x64.cdx.json", *ODA.MANIFEST_FILES])
+    assert files["linux-amd64"] == sorted(["Agentic Apps R0-prime_0.1.12_amd64.deb", "Agentic Apps R0-prime_0.1.12_amd64.AppImage", "sbom-linux-amd64.cdx.json", *ODA.MANIFEST_FILES])
+    assert files["linux-arm64"] == sorted(["Agentic Apps R0-prime_0.1.12_arm64.deb", "Agentic Apps R0-prime_0.1.12_aarch64.AppImage", "sbom-linux-arm64.cdx.json", *ODA.MANIFEST_FILES])
+    for tag in written:                                                          # each directory is exactly one artifact of the layout
+        assert ODA.problems(layout(into / tag), into / tag) == []
+    assert sorted(Path(p).name for p in ODA.installers(into)) == sorted(n for k in ("linux-amd64", "linux-arm64", "macos-arm64", "windows-x64") for n in files[k]
+                                                                        if not n.startswith(("sbom-", "release-")))
+    with pytest.raises(ValueError, match="exists already"):                         # never written over
+        ODA.plan(sd / "release-manifest.json", sd, "0.1.12", rel, into)
+
+
+@pytest.mark.parametrize("change,text", [
+    (lambda s, rel: (rel / "Agentic.Apps.R0-prime_0.1.12_arm64.deb").unlink(), "is not on the published release"),
+    (lambda s, rel: (rel / "sbom-macos-arm64.cdx.json").unlink(), "is not on the published release"),
+    (lambda s, rel: (rel / "Agentic.Apps.R0-prime_0.1.12_x64_en-US.msi").write_bytes(b"other"), "is not the file the signed manifest names"),
+    (lambda s, rel: s["platforms"]["windows"][0].update(sha256="0" * 64), "is not the file the signed manifest names"),
+    (lambda s, rel: s["platforms"]["windows"][0].update(size=1), "is not the file the signed manifest names"),
+    (lambda s, rel: s["platforms"].pop("macos"), "macos-arm64: the signed release-manifest.json names no installer"),
+    (lambda s, rel: s["platforms"]["macos"].append({"name": "Agentic Apps R0-prime_0.1.12_x64.dmg", "sha256": "0" * 64, "size": 1}), "has no platform tag"),
+    (lambda s, rel: s["platforms"]["windows"].append({"name": "Agentic Apps R0-prime_0.1.12_arm64-setup.exe", "sha256": "0" * 64, "size": 1}), "has no platform tag"),
+    (lambda s, rel: s["platforms"].update(snap=[{"name": "railsapps_0.1.12_amd64.snap", "sha256": "0" * 64, "size": 1}]), "has no platform tag"),
+    (lambda s, rel: s["sbom"].append({"name": "sbom-windows-arm64.cdx.json", "sha256": "0" * 64, "size": 1}), "is the SBOM of no platform tag"),
+    (lambda s, rel: s.update(schema="redevops.release-manifest/2"), "not schema redevops.release-manifest/1"),
+])
+def test_the_mirror_plan_refuses_and_writes_nothing(tmp_path, change, text):
+    signed, sd, rel = mirror_world(tmp_path)
+    change(signed, rel)
+    (sd / "release-manifest.json").write_text(json.dumps(signed))
+    with pytest.raises(ValueError, match=re.escape(text)):
+        ODA.plan(sd / "release-manifest.json", sd, "0.1.12", rel, tmp_path / "stage")
+    assert not (tmp_path / "stage").exists()
+
+
+def test_the_mirror_plan_refuses_installers_of_another_version_and_a_foreign_manifest(tmp_path):
+    signed, sd, rel = mirror_world(tmp_path, version="0.1.11")
+    with pytest.raises(ValueError, match="is not an installer of app version 0.1.12"):
+        ODA.plan(sd / "release-manifest.json", sd, "0.1.12", rel, tmp_path / "stage")
+    other = tmp_path / "other.json"
+    other.write_text(json.dumps({**signed, "release": "x"}))
+    with pytest.raises(ValueError, match="another release-manifest.json"):
+        ODA.plan(other, sd, "0.1.11", rel, tmp_path / "stage")
+    assert not (tmp_path / "stage").exists()
+
+
+def test_the_mirror_commands(tmp_path, capsys):
+    signed, sd, rel = mirror_world(tmp_path)
+    assert ODA.main(["assets", "--signed-manifest", str(sd / "release-manifest.json")]) == 0
+    assets = capsys.readouterr().out.split("\n")
+    assert "Agentic.Apps.R0-prime_0.1.12_x64_en-US.msi" in assets and "sbom-linux-arm64.cdx.json" in assets and not any(" " in a for a in assets)
+    assert not any("arm64-setup.exe" in a for a in assets)                         # windows-arm64 is never a file of the release
+    args = ["plan", "--signed-manifest", str(sd / "release-manifest.json"), "--signed-dir", str(sd), "--version", "0.1.12", "--release-files", str(rel)]
+    assert ODA.main(args + ["--into", str(tmp_path / "stage")]) == 0
+    (rel / "sbom-linux-amd64.cdx.json").unlink()
+    assert ODA.main(args + ["--into", str(tmp_path / "stage2")]) == 1
+    assert "OCI MIRROR REFUSED" in capsys.readouterr().err and not (tmp_path / "stage2").exists()
+
+
+def test_the_real_signed_manifest_of_the_last_release_maps_onto_the_four_release_tags():
+    # the shape verify_signed.py release-manifest writes (r0prime-v0.1.12, app 0.1.11), names only
+    signed = {"schema": "redevops.release-manifest/1", "platforms": {
+        "linux": [{"name": n} for n in ("Agentic Apps R0-prime_0.1.11_aarch64.AppImage", "Agentic Apps R0-prime_0.1.11_amd64.AppImage",
+                                        "Agentic Apps R0-prime_0.1.11_amd64.deb", "Agentic Apps R0-prime_0.1.11_arm64.deb")],
+        "macos": [{"name": "Agentic Apps R0-prime_0.1.11_aarch64.dmg"}],
+        "windows": [{"name": "Agentic Apps R0-prime_0.1.11_x64-setup.exe"}, {"name": "Agentic Apps R0-prime_0.1.11_x64_en-US.msi"}]},
+        "sbom": [{"name": f"sbom-{t}.cdx.json"} for t in ("linux-amd64", "linux-arm64", "macos-arm64", "windows-x64")]}
+    by_tag, problems = ODA.entries(signed)
+    assert problems == [] and {t: len(v) for t, v in by_tag.items()} == {"macos-arm64": 2, "windows-x64": 3, "linux-amd64": 3, "linux-arm64": 3}
