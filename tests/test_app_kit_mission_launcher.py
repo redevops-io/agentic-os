@@ -21,6 +21,7 @@ from agentic_os.priority_engine import (
     InterventionCandidate,
     select_action,
 )
+from tests._grants import registry_grants
 
 
 def _runtime(operator: Operator) -> MissionRuntime:
@@ -58,7 +59,7 @@ def _select(candidate):
 def test_ungated_action_runs_to_succeeded_end_to_end():
     op = _demo_operator()
     rt = _runtime(op)
-    launcher = MissionRuntimeLauncher(rt)
+    launcher = MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt))
     store = InMemoryInterventionStore()
 
     cand = _candidate("draft outreach", "draft_outreach", "demo.draft_outreach",
@@ -79,7 +80,7 @@ def test_ungated_action_runs_to_succeeded_end_to_end():
 def test_gated_action_parks_then_executes_on_approval():
     op = _demo_operator()
     rt = _runtime(op)
-    launcher = MissionRuntimeLauncher(rt)
+    launcher = MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt))
     store = InMemoryInterventionStore()
 
     cand = _candidate("send proposal", "send_proposal", "demo.send_proposal",
@@ -109,7 +110,7 @@ def test_drive_auto_approves_gate():
     cand = _candidate("send proposal", "send_proposal", "demo.send_proposal",
                       risk=RiskTier.CONSEQUENTIAL, approval=ApprovalPolicy.REQUIRED)
     res = bridge_selection(_select(cand), store=store, policy_version="v",
-                           launcher=MissionRuntimeLauncher(rt))
+                           launcher=MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt)))
     mission = drive(rt, res.mission_id, approver=auto_approve_for_tests)                     # auto-approves the gate
     assert mission.state is MissionState.SUCCEEDED
 
@@ -137,9 +138,9 @@ def test_launch_carries_inputs_and_refuses_a_mis_bound_capability():
             return types.SimpleNamespace(id="m-1")
 
     ok = _Stub(["demo.send_proposal"])
-    assert MissionRuntimeLauncher(ok).launch(req) == "m-1"
+    assert MissionRuntimeLauncher(ok, policy_refs=["demo:send"]).launch(req) == "m-1"
     assert ok.got_inputs == {"account": "A1"}                       # inputs are no longer dropped
 
     wrong = _Stub(["demo.delete_all"])                              # discovery bound an unrelated capability
     with pytest.raises(BridgeError):
-        MissionRuntimeLauncher(wrong).launch(req)                   # refused, not run
+        MissionRuntimeLauncher(wrong, policy_refs=["demo:send"]).launch(req)                   # refused, not run

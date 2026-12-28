@@ -363,6 +363,7 @@ class ActionReceipt:
     external_url: str = ""
     error: str = ""
     decision_id: str = ""
+    outcome: str = ""              # the provider's own outcome when it reports one (applied/not_applied/pending/unknown/failed)
     receipt_id: str = field(default_factory=lambda: _id("rcpt"))
     at: str = field(default_factory=_now)
 

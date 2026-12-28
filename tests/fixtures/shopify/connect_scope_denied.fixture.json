@@ -1,0 +1,23 @@
+{
+  "_note": "SYNTHETIC FIXTURE: invented values written from Shopify's Admin GraphQL 2026-10 reference pages. Not captured from, and not run against, any Shopify store (payouts cannot exist on a development store). Proves the code honours the documented shape, not that Shopify behaves this way.",
+  "data": {
+    "shop": {
+      "id": "gid://shopify/Shop/1",
+      "name": "Synthetic Test Shop",
+      "myshopifyDomain": "synthetic-test-shop.myshopify.com",
+      "currencyCode": "USD"
+    },
+    "shopifyPaymentsAccount": null
+  },
+  "errors": [
+    {
+      "message": "Access denied for shopifyPaymentsAccount field. Required access: `read_shopify_payments_accounts` access scope.",
+      "path": [
+        "shopifyPaymentsAccount"
+      ],
+      "extensions": {
+        "code": "ACCESS_DENIED"
+      }
+    }
+  ]
+}

@@ -2,6 +2,7 @@
 import json
 
 from agentic_os.mission.store import EventStore, MemoryEventStore, verify_chain
+from tests._grants import registry_grants
 
 
 def _fill(store):
@@ -40,7 +41,8 @@ def test_deleting_or_reordering_an_event_is_detected(tmp_path):
     lines = path.read_text().splitlines()
     del lines[2]                                                          # drop NodeDispatched
     path.write_text("\n".join(lines) + "\n")
-    rep = EventStore(str(path)).verify()
+    assert EventStore(str(path), strict=False).integrity.status == "truncated"    # the anchor notices the shorter log too (tests/test_event_log_anchor.py)
+    rep = EventStore(str(path), anchor=False).verify()
     assert not rep.ok and "missing" in rep.reason
 
 
@@ -58,7 +60,8 @@ def test_legacy_unchained_records_are_counted_not_failed(tmp_path):
     path = tmp_path / "log.jsonl"
     path.write_text(json.dumps({"seq": 1, "ts": 1.0, "type": "MissionCreated", "mission_id": "m1",
                                 "payload": {}}) + "\n")
-    store = EventStore(str(path))
+    store = EventStore(str(path), strict=False)
+    store.reanchor()                                       # a log from before anchors is accepted on purpose, never by a write
     store.append("NodeDispatched", "m1", {"node_id": "n1"})
     rep = store.verify()
     assert rep.ok and rep.unchained == 1 and rep.checked == 1
@@ -69,7 +72,7 @@ def test_mission_receipt_exposes_the_head_and_chain_status():
     from agentic_os.app_kit.mission_launcher import MissionRuntimeLauncher
     from agentic_os.mission.receipt import mission_receipt
     rt = _rt(_op())
-    mid = MissionRuntimeLauncher(rt).launch(_req())
+    mid = MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt)).launch(_req())
     rt.run(mid)
     rt.approve(mid, rt.repo.pending_human(mid)["node_id"], "approve", actor="approver:acme")
     r = mission_receipt(rt, mid)
@@ -101,7 +104,7 @@ def test_receipt_and_assurance_tolerate_an_old_style_store():
     from agentic_os.app_kit.mission_launcher import MissionRuntimeLauncher
     from agentic_os.mission.receipt import mission_receipt
     rt = _rt(_op())
-    mid = MissionRuntimeLauncher(rt).launch(_req())
+    mid = MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt)).launch(_req())
     rt.run(mid)
     for e in rt.store.all():                      # simulate events from a store without chaining
         e.hash = ""

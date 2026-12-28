@@ -4,8 +4,8 @@
 
 **The integrated control plane and Mission kernel of ReDevOps Runtime.**
 
-[![License: AGPL-3.0 + Commons Clause](https://img.shields.io/badge/License-AGPL--3.0%20%2B%20Commons%20Clause-blue.svg)](LICENSE.md) ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg) ![Go](https://img.shields.io/badge/Go-1.22%2B-00ADD8.svg) ![maturity](https://img.shields.io/badge/maturity-alpha%20%2F%20reference-orange.svg) [![NVIDIA Inception](https://img.shields.io/badge/NVIDIA-Inception%20Program%20Member-76B900.svg)](https://www.nvidia.com/en-us/startups/)
-&nbsp;·&nbsp; self-hosted &nbsp;·&nbsp; source-available (see [LICENSE.md](LICENSE.md))
+[![Core: AGPL-3.0 + Commons Clause](https://img.shields.io/badge/Core-AGPL--3.0%20%2B%20Commons%20Clause-blue.svg)](LICENSE.md) [![Apps: AGPL-3.0-only](https://img.shields.io/badge/Apps-AGPL--3.0--only-blue.svg)](apps/README.md) ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg) ![Go](https://img.shields.io/badge/Go-1.22%2B-00ADD8.svg) ![maturity](https://img.shields.io/badge/maturity-alpha%20%2F%20reference-orange.svg) [![NVIDIA Inception](https://img.shields.io/badge/NVIDIA-Inception%20Program%20Member-76B900.svg)](https://www.nvidia.com/en-us/startups/)
+&nbsp;·&nbsp; self-hosted &nbsp;·&nbsp; core source-available, apps AGPL-3.0-only (see [LICENSE.md](LICENSE.md))
 
 </div>
 
@@ -29,14 +29,14 @@ Needs Python 3.11+, [`uv`](https://docs.astral.sh/uv/) and `git`. No model key i
 
 ```bash
 git clone https://github.com/redevops-io/agentic-os && cd agentic-os
-git checkout v0.3.34                  # install from a tag; no ReDevOps package is published on PyPI
+git checkout v0.8.5                   # install from a tag; no ReDevOps package is published on PyPI
 uv sync                               # or: pip install -e .
-uv run agentic-os modules             # lists the 21 modules in modules.yaml (no network, no key)
+uv run agentic-os modules             # lists the 22 modules in modules.yaml (no network, no key)
 ```
 
-Next steps (need Docker and your own model endpoints): `cp .env.example .env`, `docker compose up -d`, then
-`curl localhost:8080/health`. Details in [Quickstart](#quickstart) below. The 21-module output above was
-observed on 2026-10-15; the compose path was **not** run for this documentation change.
+Next steps (need Docker and your own model endpoints): the container steps in [Quickstart](#quickstart) below, then
+`curl localhost:8080/health`. The 22-module output and the container steps were run at `v0.8.0` on 2026-12-06
+(macOS arm64, Docker Desktop).
 
 ## Evidence
 
@@ -50,7 +50,7 @@ observed on 2026-10-15; the compose path was **not** run for this documentation 
 
 Alpha. Single maintainer organization; no independent validation. The ">90% on local hardware" figure is a design
 thesis, not a measurement. Example router config is illustrative. The hosted demo is a demo, not a production
-claim. This repository is source-available under a licence that restricts selling it; it is not "open source".
+claim. The core platform in this repository is source-available under a licence that restricts selling it; it is not "open source". The applications under `apps/` are AGPL-3.0-only.
 Known gaps: [STATUS.md](STATUS.md).
 
 ## Naming
@@ -65,7 +65,10 @@ surface, not a fourth runtime. Full glossary: [docs/GLOSSARY.md](docs/GLOSSARY.m
 
 [STATUS](STATUS.md) · [ARCHITECTURE](ARCHITECTURE.md) · [GLOSSARY](docs/GLOSSARY.md) · [docs/](docs/) ·
 [CONTROL_PLANE_SECURITY](docs/SECURITY_MODEL.md#control-plane-auth-idempotency-cache-and-multi-replica-limits) · [SECURITY](SECURITY.md) · [CONTRIBUTING](CONTRIBUTING.md) ·
-[CHANGELOG](CHANGELOG.md) · [LICENSE.md](LICENSE.md)
+[CHANGELOG](CHANGELOG.md) · [UPGRADING](docs/UPGRADING.md) · [LICENSE.md](LICENSE.md)
+
+**Before upgrading from `v0.4.34`, or with missions on the DuckDB or Postgres event backend:** old event logs have to be accepted once, with a
+command. Until then a Projects server does not start and open missions are held. Read [UPGRADING](docs/UPGRADING.md#do-these-first) first.
 
 ---
 
@@ -133,6 +136,15 @@ Projects API.) On top of it the current product surface adds:
   approval → GovernedEnvelope → invoke (a governed capability, or a delegated Mission) → egress policy → audit.
   See [GOVERNED_AGENT_GATEWAY_IMPLEMENTATION_PLAN.md](GOVERNED_AGENT_GATEWAY_IMPLEMENTATION_PLAN.md); to connect a client, [docs/AGENT_GATEWAY_QUICKSTART.md](docs/AGENT_GATEWAY_QUICKSTART.md).
 
+### Answers from your documents
+
+Sidekick and connected agents answer from the folders a person registers. A contract figure is shown as current only when the
+validated decision for it permits that. Supported: standard agreements and their amendments, common changes to fees, rates, dates and
+obligations, statements of work and ordinary attachments, and values derived directly from them. Anything else is withheld with its
+reason (a condition not yet met, documents that disagree, a document not read completely, a model's reading that waits for a person, or
+a structure this version does not check), and the quoted text is still shown. An operator turns answers from documents off with
+`AGENTIC_OS_DOCUMENT_ANSWERS=0`. Details: [docs/CONTRACT_FACTS.md](docs/CONTRACT_FACTS.md).
+
 ## Architecture (overview diagram)
 
 Ownership of each concern (interfaces, persistence, authorization, model routing, retrieval, receipts) is in
@@ -171,7 +183,7 @@ Ownership of each concern (interfaces, persistence, authorization, model routing
 ## Quickstart
 
 ```bash
-git clone https://github.com/redevops-io/agentic-os && cd agentic-os
+git clone --branch v0.8.5 https://github.com/redevops-io/agentic-os && cd agentic-os
 cp .env.example .env          # set your model endpoints + (optional) premium keys
 make install                  # uv sync
 agentic-os modules            # list the module catalog
@@ -183,15 +195,24 @@ agentic-os approvals          # review anything waiting on you
 Or run the whole control plane in a container:
 
 ```bash
-docker compose up -d          # control plane on :8080
+# in the same checkout, with .env as above. This publishes port 8080 on 127.0.0.1 only (AOS_BIND_ADDR changes it).
+cp config.example.yaml config.yaml
+make permissions-key          # writes ~/.config/agentic-os/permissions.env
+# the compose file has no default profile; development = evaluation, authority is not enforced
+AGENTIC_OS_PROFILE=development docker compose --env-file .env --env-file ~/.config/agentic-os/permissions.env up -d   # control plane on :8080
 curl localhost:8080/health
 ```
+
+Without `AGENTIC_OS_PROFILE` compose stops and says what to set. `development` is an evaluation without the production
+requirements. For anything that acts on real systems use `production` and set `AGENTIC_OS_AUTHORITY_DB=/data/authority.db`,
+`AGENTIC_OS_REPLAY_DB=/data/replay.db`, `MISSION_EVENT_BACKEND=jsonl` and `MISSION_EVENT_PATH=/data/missions.jsonl`
+([docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md), [docs/CONTAINER_IMAGES.md](docs/CONTAINER_IMAGES.md)). Upgrading an existing install: [docs/UPGRADING.md](docs/UPGRADING.md).
 
 Or self-host just the **Projects + Sidekick** app (UI + API on one origin — needs Python 3.11+ and Git):
 
 ```bash
 # Not on PyPI: no ReDevOps package is published there. Install from a git tag (needs git on PATH):
-pip install 'agentic-os[projects] @ git+https://github.com/redevops-io/agentic-os.git@v0.3.34'   # add [office] for the productivity plane
+pip install 'agentic-os[projects] @ git+https://github.com/redevops-io/agentic-os.git@v0.8.5'   # add [office] for the productivity plane
 agentic-os-projects                   # serves the Projects UI + API on :8787
 # hosted reference: https://demo.redevops.io/projects  (a public demo; not verified here)
 ```
@@ -252,8 +273,15 @@ target was ">90%"); that share has **not been measured**. See
 
 ## License
 
-**Source-available, not open source** (the wording of [LICENSE.md](LICENSE.md)): AGPL-3.0-or-later **WITH** the Commons
-Clause. `LICENSE.md` is the licence this README quotes. Self-host freely, including inside a company for its own business. What
+Three licence categories (details in [LICENSING.md](LICENSING.md)):
+
+1. **The ReDevOps core platform** (core, control plane, sidecar, launcher, Projects UI) is **source-available, not open source** (the wording of
+   [LICENSE.md](LICENSE.md)): AGPL-3.0-or-later **WITH** the Commons Clause.
+2. **The 21 applications under `apps/`** are licensed under **AGPL-3.0-only**, without the Commons Clause (see [apps/README.md](apps/README.md)).
+3. **Bundled third-party components** keep their own licences; their texts and notices are preserved in `THIRD_PARTY_NOTICES.txt`. The terms
+   here do not replace or override them.
+
+The rest of this section is about the core platform. `LICENSE.md` is the licence this README quotes. Self-host freely, including inside a company for its own business. What
 the Clause removes is the right to *sell it* — to charge third parties for the
 software, for hosting it, or for services whose value derives substantially
 from it. That is the part redevops.io reserves.
@@ -272,8 +300,9 @@ The `/missions` API is default-deny: every non-GET route AND every read except t
 token (optionally tenant-scoped via `AGENTIC_OS_TENANT_TOKENS`, optional distinct approvers via
 `AGENTIC_OS_APPROVER_TOKENS`; `AGENTIC_OS_GATE_READS=0` opts out of read gating, unsafe off loopback).
 Operator `POST /invoke` takes the same bearer credentials (admin or tenant; approver tokens are refused) and returns 503
-when none is configured; `AGENTIC_OS_OPERATOR_ALLOW_ANONYMOUS=1` opens it for local development only (ignored once any
-token is set). The runtime's HTTP operator client sends `AGENTIC_OS_CONTROL_TOKEN` automatically.
+when none is configured; `AGENTIC_OS_OPERATOR_ALLOW_ANONYMOUS=1` lets the credential-less caller reach read-only capabilities in local
+development only (ignored once any token is set, never honoured in production; a side-effecting call still needs an authenticated identity,
+current authority and any required approval, or an explicit named test policy). The runtime's HTTP operator client sends `AGENTIC_OS_CONTROL_TOKEN` automatically.
 The Projects API is same-origin by default (`PROJECTS_CORS_ORIGINS` opts in). See
 [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md#control-plane-auth-idempotency-cache-and-multi-replica-limits).
 

@@ -20,9 +20,15 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ._platform.child_env import child_environment
 from .context import Approval, Context
 from .registry import Module, Registry
 from .router import Router, Task
+
+
+#: what `git clone` of a public repository may need from this process: proxies and certificate authorities (no credential)
+_GIT_NETWORK_NAMES = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE",
+                      "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH")
 
 
 @dataclass
@@ -88,14 +94,23 @@ class Fleet:
             return (Path(__file__).resolve().parent.parent / m.path)
         path = self.workdir / m.name
         if not path.exists() and m.url and shutil.which("git"):
+            # a public module repository: no credential of this process is needed (a user's git credential helper is
+            # still found through HOME); proxy and CA settings pass by name, and git never prompts
+            env = child_environment(passthrough=_GIT_NETWORK_NAMES, extra={"GIT_TERMINAL_PROMPT": "0"})
             subprocess.run(["git", "clone", "--depth", "1", m.url, str(path)], check=False,
-                           capture_output=True)
+                           capture_output=True, env=env)
         return path
 
     def _compose(self, m: Module, *args: str, cwd: Path | None = None) -> None:
         if shutil.which("docker"):
+            # compose interpolates the module's compose file from its environment, so it keeps this process's; the
+            # managed platform secrets are never in that environment (secrets.bootstrap) and are given to it by name
+            from agentic_os.secrets.bootstrap import managed_environment  # noqa: PLC0415
+            compose_env = dict(os.environ)
+            for name, value in managed_environment().items():
+                compose_env.setdefault(name, value)
             subprocess.run(["docker", "compose", *args], cwd=str(cwd or self.workdir / m.name),
-                           check=False, capture_output=True)
+                           check=False, capture_output=True, env=compose_env)
 
     # --- agent work ----------------------------------------------------------
     def dispatch(self, module_name: str, agent: str, action: str, prompt: str,

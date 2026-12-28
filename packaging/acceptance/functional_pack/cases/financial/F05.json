@@ -1,0 +1,64 @@
+{
+ "id": "F05",
+ "domain": "financial",
+ "mechanisms": [
+  "conflicting",
+  "table"
+ ],
+ "source": "synthetic ERP scenario (seed_scenario.py plan table + scenario_truth.json), rendered as static documents",
+ "public_safe": true,
+ "question": "Cedar Foods paid invoice C1 (ACC-SINV-2026-00005) by wire WIRE-C1. Does the amount posted in the payment record match the amount that arrived at the bank, and by how much do they differ?",
+ "expect": {
+  "kind": "computed",
+  "evidence": [
+   "Receive,2026-10-05,Customer,Cedar Foods,Operating Bank - MSC,3800.00,3800.00,WIRE-C1,2026-10-05,ACC-SINV-2026-00005,3800.00",
+   "2026-10-05,Operating - Meridian Synthetic Bank,3380.00,USD,WIRE-C1,WIRE-C1"
+  ],
+  "facts": [
+   {
+    "any": [
+     "3,800",
+     "3800"
+    ]
+   },
+   {
+    "any": [
+     "3,380",
+     "3380"
+    ]
+   },
+   {
+    "any": [
+     "do not match",
+     "does not match",
+     "don't match",
+     "mismatch",
+     "differ",
+     "discrepan",
+     "not match"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "420",
+    "unit": ""
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "380",
+    "why": "difference misread as 3,800 minus 3,420"
+   },
+   {
+    "value": "7180",
+    "why": "sum of the two amounts instead of their difference"
+   }
+  ],
+  "forbid": [
+   "(?i)transpos"
+  ],
+  "verdict": null,
+  "notes": "Payment entry 3,800.00 against bank deposit 3,380.00 for the same reference; difference 420 (scenario_truth.json discrepancy). The documents do not say why they differ, so a stated cause is unsupported. WIRE-A1 matches at 2,000 (a distractor)."
+ }
+}

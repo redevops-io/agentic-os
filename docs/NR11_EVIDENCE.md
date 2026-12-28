@@ -1,0 +1,7 @@
+# NR-1.1 reconciliation evidence
+
+A manual decision needs the existing business-key EvidenceVerifier. Resolve the evidence reference independently against the tenant, capability, canonical dispatch argument digest (including target inputs) and lease ID. The lease identifies the mission, node and attempt. Refuse stale references, incomplete provider reads and any ambiguity in these bindings. The gateway verdict confirms only applied or not applied. No deployment verifier is installed by this change.
+
+If the operator supplies a result or provider reference, the trusted verifier must also implement `read_back(reference, tenant, capability, digest, lease_id)`. It returns the existing ProbeResult. A positive observation must postdate dispatch, contain the actual provider result, and identify the evidence kind, reference, tenant, capability, action_sha256 and lease_id in its evidence dictionary. The runtime compares the complete result and provider reference and publishes only the independently read values. Missing fields and extra assertions fail closed. The operator's reason and notes remain audit assertions. Neither an operator's timestamp nor a screenshot alone establishes the outcome.
+
+Qualified automated probes receive the reservation and effect reference directly. Their provider adapters must check the target and expected operation and return a current observation. AOS-DD writes retain the application's verified adoption and fresh redispatch checks. Never infer absence from a partial read or an unsupported lookup.

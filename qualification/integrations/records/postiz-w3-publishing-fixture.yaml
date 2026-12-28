@@ -1,0 +1,46 @@
+schema: redevops.integration-qualification/v1
+id: postiz-w3-publishing-fixture
+connector: postiz
+component:
+  name: Workflow W3, a generated file to an approved Postiz post
+  kind: workflow
+  paths:
+  - agentic_os/integration/publishing.py
+  - agentic_os/integration/w3.py
+operations:
+- name: social.post.draft and social.post.schedule
+  access: write
+  result: A post waited for a person to approve the exact bytes of the file; one changed byte voided the approval and nothing reached the Postiz simulator.
+implementation:
+  commit: 1731a3ebf18c31675824f33907874bf53ab2b9fd
+  ref: feat/int-w3-publishing
+  product: integration-layer
+service: null
+subject: repository-code
+class: fixture-tested
+run: null
+data: synthetic
+evidence:
+- kind: test-code
+  path: tests/test_w3_publishing.py
+  commit: 1731a3ebf18c31675824f33907874bf53ab2b9fd
+- kind: test-code
+  path: tests/test_w3_reliability.py
+  commit: 1731a3ebf18c31675824f33907874bf53ab2b9fd
+- kind: test-code
+  path: tests/test_w3_rules.py
+  commit: 1731a3ebf18c31675824f33907874bf53ab2b9fd
+- kind: test-code
+  path: tests/test_w3_cross_app.py
+  commit: 1731a3ebf18c31675824f33907874bf53ab2b9fd
+simulated:
+- Postiz (a SQLite simulator behind a mock transport)
+- the media service (a fake)
+- signed webhooks produced by the tests
+limitations:
+- 'Fixture-tested only: no Postiz, social account or media service was contacted and nothing was posted.'
+end_to_end: false
+public_text:
+  title: 'Publishing workflow W3: tested with simulators'
+  verified: 'Workflow W3 passes its tests against a Postiz simulator: a post is published only as a person''s approval of the exact bytes of the file, and
+    a changed byte voids it. No Postiz or social account was contacted.'

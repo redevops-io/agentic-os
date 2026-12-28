@@ -12,6 +12,7 @@ from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.types import CapabilityManifest, MissionState
 
 from tests.test_compensation_contracts import OPT_IN, _Planner, _boom, _readback, _spec, _types
+from tests._grants import registry_grants
 
 OUTCOMES = ["locked", "fixed", "reported"]
 
@@ -55,7 +56,7 @@ class Fx:
         self.rt = MissionRuntime(reg, Executor(InMemoryOperatorClient(self.handlers)),
                                  planner=_Planner(*OUTCOMES))
         self.client = self.rt.executor.client
-        self.m = self.rt.create_mission("remediate", policy_refs=["*"], **({"failure_policy": policy} if policy else {}))
+        self.m = self.rt.create_mission("remediate", policy_refs=registry_grants(self.rt), **({"failure_policy": policy} if policy else {}))
         self.rt.run(self.m.id)
         while self.m.state == MissionState.WAITING_HUMAN:
             self.rt.approve(self.m.id, self.rt.repo.pending_human(self.m.id)["node_id"])

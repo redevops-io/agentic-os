@@ -183,7 +183,7 @@ class VoiceActionBridge:
             # the attempt was abandoned) at the write boundary. The gateway's authority ledger knows how far the attempt got.
             if not rec.get("side_effecting"):
                 return ActionStatus.FAILED.value, Reason.BRIDGE_UNAVAILABLE
-            lease = self.gateway.authority.lease(rec.get("last_correlation", "")) if self.gateway.authority is not None else None
+            lease = self._reservation(rec.get("last_correlation", ""))
             state = (lease or {}).get("state", "none" if self.gateway.authority is not None else "unknown")
             if state in ("none", "reserved", "released"):
                 return ActionStatus.FAILED.value, Reason.BRIDGE_UNAVAILABLE         # it never left: asking again is safe
@@ -404,12 +404,17 @@ class VoiceActionBridge:
         except Exception:  # noqa: BLE001 - the effect (if any) already happened; the journal head stays 'in flight' -> outcome_unknown
             _log.warning("could not journal the outcome of %s (correlation %s)", out.action_id, out.correlation_id)
 
+    def _reservation(self, corr: str) -> Optional[dict]:
+        """The authority reservation of an attempt. A gateway that has no ``reservation`` names it after the request."""
+        if self.gateway.authority is None:
+            return None
+        find = getattr(self.gateway, "reservation", None) or self.gateway.authority.lease
+        return find(corr)
+
     def _lease_state(self, corr: str) -> str:
-        g = self.gateway.authority
-        if g is None:
+        if self.gateway.authority is None:
             return "unknown"
-        lease = g.lease(corr)
-        return (lease or {}).get("state", "none")
+        return (self._reservation(corr) or {}).get("state", "none")
 
     def _unknown_or_failed(self, spec: ToolSpec, corr: str, action_id: str, b: SessionBinding, reason: str = Reason.DOWNSTREAM_ERROR) -> ActionResult:
         if spec.side_effecting and self._lease_state(corr) not in ("released", "none"):
@@ -420,6 +425,8 @@ class VoiceActionBridge:
         sid = b.session_id
         st = res.status
         if st is GatewayStatus.DENIED:
+            if res.decision.reason == "authority:already_executed":         # it ran, and neither side still holds its receipt
+                return ActionResult(ActionStatus.OUTCOME_UNKNOWN, Reason.NO_DOWNSTREAM_RECEIPT, action_id, corr, sid, spec.name)
             if res.decision.reason == "authority:outcome_unknown":
                 return ActionResult(ActionStatus.OUTCOME_UNKNOWN, Reason.OUTCOME_UNKNOWN, action_id, corr, sid, spec.name)
             return ActionResult(ActionStatus.DENIED, Reason.POLICY_DENIED, action_id, corr, sid, spec.name, retry_safe=True)
@@ -567,7 +574,8 @@ class VoiceActionBridge:
         corr = rec.get("last_correlation", "")
         if executed and not (isinstance(result, dict) and result.get("provider_object_id")):
             raise ValueError("an executed outcome needs the downstream receipt (result with provider_object_id)")
-        self.gateway.reconcile_call(corr, executed=executed, evidence=evidence, actor=actor, reason=reason, result=result)
+        lease = self._reservation(corr)
+        self.gateway.reconcile_call(lease["lease_id"] if lease else corr, executed=executed, evidence=evidence, actor=actor, reason=reason, result=result)
         status = ActionStatus.COMPLETED if executed else ActionStatus.FAILED
         self._append(EV_RECONCILED, rec["tenant"], {
             "action_id": action_id, "correlation_id": corr, "tenant": rec["tenant"], "session_id": rec["session_id"], "tool": rec["tool"],

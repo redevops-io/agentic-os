@@ -24,7 +24,7 @@ from pathlib import Path
 from agentic_os.mission.bootstrap import bootstrap, INSTALLED
 from agentic_os.mission.device_posture import DeviceFacts, Verdict, bootstrap as posture_bootstrap
 from agentic_os.mission.default_llm import resolve_llm
-from agentic_os.mission.event_backends import DuckDBEventStore
+from agentic_os.mission.store import EventStore
 from agentic_os.mission.governed_install import execute_install, install_status, InstallAlreadyDone, S_COMPLETED
 from agentic_os.mission.inference_posture import (
     derive_inference_posture, NetworkTrust, Mode,
@@ -59,8 +59,8 @@ def _ok_fetch(url, timeout):
 def run_simulated() -> dict:
     steps = {k: "SKIP" for k in STEPS}
     tmp = Path(tempfile.mkdtemp(prefix="rdo-accept-"))
-    ledger = str(tmp / "ledger.duckdb")
-    store = DuckDBEventStore(ledger)
+    ledger = str(tmp / "ledger.jsonl")
+    store = EventStore(ledger)           # the hash-chained, anchored log: an install is only executed from a verifiable one
     pair_down = lambda: PairStatus(available=False)   # noqa: E731 — no local AI yet
 
     # 1) posture (fresh device VERIFIED)
@@ -106,10 +106,9 @@ def run_simulated() -> dict:
     steps["verification"] = ("PASS" if result.receipt and result.receipt.ok
                              and install_status(store, result.install_id) == S_COMPLETED
                              and node_recorded else "FAIL")
-    store.close()
 
     # 8) restart recovery — reopen the durable ledger; state rehydrates by fold
-    store2 = DuckDBEventStore(ledger)
+    store2 = EventStore(ledger)
     steps["restart_recovery"] = ("PASS" if install_status(store2, result.install_id) == S_COMPLETED
                                  and pair_install_status(store2, pid) == S_COMPLETED else "FAIL")
 
@@ -120,7 +119,6 @@ def run_simulated() -> dict:
         steps["idempotency"] = "FAIL"   # should have refused
     except InstallAlreadyDone:
         steps["idempotency"] = "PASS"
-    store2.close()
     return steps
 
 

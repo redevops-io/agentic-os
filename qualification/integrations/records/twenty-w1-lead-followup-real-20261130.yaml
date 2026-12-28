@@ -1,0 +1,91 @@
+schema: redevops.integration-qualification/v1
+id: twenty-w1-lead-followup-real-20261130
+connector: twenty
+component:
+  name: Workflow W1, lead to follow-up, with Twenty as the CRM
+  kind: workflow
+  paths:
+  - agentic_os/integration/w1.py
+  - agentic_os/integration/w1_service.py
+  - agentic_os/integration/w1_receiver.py
+  - agentic_os/integration/adapters.py
+operations:
+- name: lead intake and qualification
+  access: webhook
+  result: Forged and unsigned lead deliveries were refused with Twenty untouched; a signed lead was accepted and a repeat of it ignored.
+- name: person, opportunity and follow-up
+  access: write
+  result: A lead went through three approval cards (person, opportunity, follow-up), under a terms grant and under a standing policy, and the person and
+    linked opportunity were read back from Twenty.
+- name: conversion
+  access: write
+  result: A signed payment event moved the real opportunity to CUSTOMER; a conversion for nobody moved nothing.
+- name: read back
+  access: read
+  result: Twenty's REST interface and its database agreed on the people the workflow made.
+implementation:
+  commit: a23f5b2889fa40319b31309ae2048a4ac0725d0a
+  ref: qual/int-real-services
+  product: integration-layer
+service:
+  product: twenty
+  version: v2.54.0
+  edition: self-hosted, one workspace, one Admin API key role
+  deployment: self-hosted-throwaway
+  images:
+  - ref: twentycrm/twenty:v2.54.0@sha256:e64479a4daa9211864eb45ffdf15ce7a44a3664850dab06213105027538fce1e
+    digest: sha256:e64479a4daa9211864eb45ffdf15ce7a44a3664850dab06213105027538fce1e
+  - ref: postgres:16@sha256:5db6dac2ef5dcff512f4f00a009c3c332b9f2f28f24277175bf3e4a3d02ef83a
+    digest: sha256:5db6dac2ef5dcff512f4f00a009c3c332b9f2f28f24277175bf3e4a3d02ef83a
+  - ref: redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
+    digest: sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
+subject: repository-code
+class: real-service-tested
+run:
+  id: '20261130'
+  date: '2026-11-30'
+  where: developer-machine
+  url: null
+  skipped: null
+  scope: one Mac with Docker Desktop, throwaway containers removed at the end, evidence kept by the operator and not published
+  passed: 19
+  failed: 0
+data: synthetic
+evidence:
+- kind: test-code
+  path: packaging/acceptance/real_services/real_w1.py
+  commit: a23f5b2889fa40319b31309ae2048a4ac0725d0a
+- kind: test-code
+  path: packaging/acceptance/real_services/common.py
+  commit: a23f5b2889fa40319b31309ae2048a4ac0725d0a
+- kind: test-code
+  path: packaging/acceptance/real_services/twenty_setup.py
+  commit: a23f5b2889fa40319b31309ae2048a4ac0725d0a
+- kind: test-code
+  path: packaging/acceptance/real_services/compose.twenty.yml
+  commit: a23f5b2889fa40319b31309ae2048a4ac0725d0a
+- kind: test-code
+  path: packaging/acceptance/real_services/run.sh
+  commit: a23f5b2889fa40319b31309ae2048a4ac0725d0a
+- kind: public-report
+  path: docs/integrations/REAL_SERVICE_TIER.md
+  commit: a23f5b2889fa40319b31309ae2048a4ac0725d0a
+exercised_paths:
+- agentic_os/integration/w1.py
+- agentic_os/integration/w1_service.py
+- agentic_os/integration/w1_receiver.py
+- agentic_os/integration/adapters.py
+simulated:
+- the lead source (signed webhooks produced by the test harness; the Meta lead read is a table)
+- the message provider (the repository's own simulator)
+- the person's context entries (a real context store with synthetic entries)
+limitations:
+- The lead source and the message provider were simulated, so the workflow was not run end to end against real services.
+- Meta lead retrieval, WhatsApp windows and templates, and a real mailbox were not exercised.
+- One Twenty instance at one version and one workspace.
+end_to_end: false
+public_text:
+  title: 'Lead follow-up workflow: tested against a real Twenty, with a simulated lead source and message provider'
+  verified: 'On 2026-11-30 workflow W1 (a lead arrives, is qualified, becomes a person and an opportunity in the CRM, gets a follow-up after approval, and
+    converts on payment) was run on one developer machine against a real self-hosted Twenty v2.54.0 with synthetic data: 19 of 19 checks passed. The lead
+    source and the message provider were simulated, so this is not an end-to-end run.'

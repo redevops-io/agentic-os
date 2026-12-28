@@ -1,0 +1,28 @@
+{
+  "_note": "SYNTHETIC fixture hand-written from Xero's published OpenAPI schema; not a recording of any organisation.",
+  "BankTransactions": [
+    {
+      "BankTransactionID": "d1111111-1111-4111-8111-111111111111",
+      "Type": "RECEIVE",
+      "Status": "AUTHORISED",
+      "IsReconciled": false,
+      "Reference": "redevops:payout=po_FX0001;",
+      "LineAmountTypes": "NoTax",
+      "CurrencyCode": "USD",
+      "BankAccount": {"AccountID": "b0b0b0b0-0000-4000-8000-000000000001", "Code": "090", "Name": "Business Bank Account"},
+      "Date": "/Date(1773100800000+0000)/",
+      "DateString": "2026-03-10T00:00:00",
+      "UpdatedDateUTC": "/Date(1773100800000+0000)/",
+      "SubTotal": 148.08,
+      "TotalTax": 0.00,
+      "Total": 148.08,
+      "LineItems": [
+        {"Description": "Clear processor payout po_FX0001 [inv= src=]", "UnitAmount": 380.00, "Quantity": 1.00, "AccountCode": "610", "TaxType": "NONE", "LineAmount": 380.00},
+        {"Description": "Processor fee po_FX0001 [inv= src=txn_FX0001:fee]", "UnitAmount": -3.78, "Quantity": 1.00, "AccountCode": "404", "TaxType": "NONE", "LineAmount": -3.78},
+        {"Description": "Refund settlement po_FX0001 [inv=1001 src=txn_FX0004]", "UnitAmount": -25.00, "Quantity": 1.00, "AccountCode": "611", "TaxType": "NONE", "LineAmount": -25.00},
+        {"Description": "Dispute hold (open item) po_FX0001 [inv=1003 src=txn_FX0005]", "UnitAmount": -180.00, "Quantity": 1.00, "AccountCode": "612", "TaxType": "NONE", "LineAmount": -180.00},
+        {"Description": "Processor fee po_FX0001 [inv= src=txn_FX0002:fee]", "UnitAmount": -23.14, "Quantity": 1.00, "AccountCode": "404", "TaxType": "NONE", "LineAmount": -23.14}
+      ]
+    }
+  ]
+}

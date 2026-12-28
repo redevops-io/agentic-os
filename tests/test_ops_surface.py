@@ -87,6 +87,7 @@ def test_this_surface_adds_no_write_route_and_so_needs_no_route_policy():
 
 _SERVED = textwrap.dedent("""
     import sys, uvicorn
+    import agentic_os                    # as every service does: FastAPI needs it with opentelemetry-api 1.46 (_otel_compat)
     from fastapi import FastAPI
     app = FastAPI()
 

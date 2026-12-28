@@ -1,0 +1,15 @@
+invoice_no,remarks,customer,posting_date,status,document_type,return_against,amended_from,item_code,qty,price_list_rate,discount_percentage,document_discount_amount,net_total,comments
+ACC-SINV-2026-00001,seed A1,Alpha Retail,2026-07-05,Submitted,Invoice,,,WIDGET,20,100.00,0,0.00,2000.00,
+ACC-SINV-2026-00002,seed A2,Alpha Retail,2026-08-12,Submitted,Invoice,,,GADGET,10,200.00,10,0.00,1800.00,aos-approval id=APR-101 approver=usr-cfo action=apply_discount
+ACC-SINV-2026-00003,seed B1,Birch Logistics,2026-07-10,Submitted,Invoice,,,WIDGET,30,100.00,25,0.00,2250.00,
+ACC-SINV-2026-00004,seed B2,Birch Logistics,2026-09-02,Submitted,Invoice,,,GADGET,8,200.00,0,160.00,1440.00,aos-approval id=APR-102 approver=usr-sales-director action=apply_discount
+ACC-SINV-2026-00005,seed C1,Cedar Foods,2026-07-18,Submitted,Invoice,,,WIDGET,40,100.00,5,0.00,3800.00,aos-approval id=APR-103 approver=usr-cfo action=apply_discount
+ACC-SINV-2026-00006,seed C2,Cedar Foods,2026-08-20,Submitted,Invoice,,,GADGET,10,200.00,20,0.00,1600.00,aos-approval id=APR-104 approver=usr-sales-director action=apply_discount
+ACC-SINV-2026-00007,seed D1,Delta Health,2026-07-25,Submitted,Invoice,,,GADGET,12,200.00,0,0.00,2400.00,
+ACC-SINV-2026-00008,seed D2,Delta Health,2026-09-10,Submitted,Invoice,,,WIDGET,20,100.00,0,0.00,2000.00,
+ACC-SINV-2026-00009,seed E1,Ember Studios,2026-08-01,Submitted,Invoice,,,WIDGET,25,100.00,40,0.00,1500.00,
+ACC-SINV-2026-00010,seed E2,Ember Studios,2026-08-15,Cancelled,Invoice,,,GADGET,5,200.00,0,0.00,1000.00,
+ACC-SINV-2026-00011,seed F1,Fjord Marine,2026-07-30,Cancelled,Invoice,,,GADGET,15,200.00,0,0.00,3000.00,
+ACC-SINV-2026-00011-1,seed F1,Fjord Marine,2026-07-30,Submitted,Invoice,,ACC-SINV-2026-00011,GADGET,15,200.00,0,0.00,3000.00,
+ACC-SINV-2026-00012,seed F2,Fjord Marine,2026-09-15,Submitted,Invoice,,,WIDGET,10,100.00,0,0.00,1000.00,
+ACC-SINV-2026-00013,seed CN-D2,Delta Health,2026-09-20,Submitted,Credit note (return),ACC-SINV-2026-00008,,WIDGET,-20,100.00,0,0.00,-2000.00,

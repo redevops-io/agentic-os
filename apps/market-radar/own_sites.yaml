@@ -1,0 +1,191 @@
+# The company's own sites, as Market Intelligence audits them every week (apps/market-radar/seo_weekly.py).
+#
+# One entry per domain. Each domain keeps its own positioning, target queries, competitors and baseline: nothing is shared
+# between them except this file's format, which seo_registry.validate() enforces.
+#
+# Rules for the values:
+# * competitors: only products whose own page was read and whose relevance is recorded in `basis`, with the date it was read.
+#   Unknown competitors are an empty list, never a guess.
+# * baseline: every field is the string UNKNOWN until it is measured. A measured field is {value, measured_on, source};
+#   a bare number is refused by the validator, so no value can appear without saying where it came from. The technical fields
+#   below were measured by this workflow's first run; the search, citation and analytics fields wait for their sources.
+# * repo: the repository the site is built from; draft pull requests with recommendations go there and nowhere else.
+schema_version: 1
+registry_version: "2026-12-06.2"
+
+defaults:
+  freshness_days: 365          # a content page whose newest known date is older than this is reported as stale
+  max_pages: 200               # pages read per audit (the sitemap's first N; the result says when it is partial)
+  max_link_checks: 300         # distinct internal link targets checked per audit
+  citation_engines: [chatgpt-search, perplexity, google-ai-overviews, bing-copilot, claude]
+
+domains:
+  - domain: redevops.io
+    origin: https://redevops.io
+    repo: redevops-io/redevops-io-web
+    base_branch: main
+    positioning: >-
+      rAIls, the Runtime Agentic Intelligence Stack: a self-hostable runtime where AI agents decide, act, verify outcomes and
+      learn, under governance and approvals.
+    target_queries:
+      - self-hosted AI agent runtime
+      - governed AI agents with human approval
+      - AI agent approval workflow
+      - verifiable AI agent execution
+      - agentic runtime for business workflows
+    competitors: []
+    content_inventory:
+      sitemap_url: https://redevops.io/sitemap.xml
+    private_paths: []
+    baseline:
+      pages_in_sitemap: {value: 120, measured_on: "2026-12-06", source: "market-intelligence technical audit, day-0 run"}
+      pages_indexable: {value: 120, measured_on: "2026-12-06", source: "market-intelligence technical audit, day-0 run"}
+      technical_findings: {value: 36, measured_on: "2026-12-06", source: "market-intelligence technical audit, day-0 run"}
+      structured_data_errors: {value: 0, measured_on: "2026-12-06", source: "market-intelligence technical audit (pages with errors), day-0 run"}
+      broken_internal_links: {value: 4, measured_on: "2026-12-06", source: "market-intelligence technical audit, day-0 run"}
+      search_crawlers_blocked: {value: 0, measured_on: "2026-12-06", source: "market-intelligence technical audit (robots.txt), day-0 run"}
+      search_console_clicks_28d: UNKNOWN
+      search_console_impressions_28d: UNKNOWN
+      indexed_pages: UNKNOWN
+      ai_search_citations: UNKNOWN
+      visitors_30d: UNKNOWN
+      conversions_30d: UNKNOWN
+
+  - domain: redevops.app
+    origin: https://redevops.app
+    repo: redevops-io/redevops-app-web
+    base_branch: main
+    positioning: >-
+      rAIls Apps: self-hosted AI agents that find what needs attention across a business's own apps and propose the fix; a
+      person approves each change and every step is recorded.
+    target_queries:
+      - self-hosted AI agents for business apps
+      - human in the loop AI agent approval
+      - Chatwoot AI self-hosted
+      - Lago dunning open source
+      - Twenty CRM API create opportunity
+      - CrowdSec approve ban
+    competitors:
+      - name: Cloudron
+        url: https://www.cloudron.io/pricing.html
+        basis: installs self-hosted apps; does not make them act together (vendor pricing page read for Market Intelligence round 2)
+        verified_on: "2026-11-24"
+      - name: n8n
+        url: https://docs.n8n.io/advanced-ai/human-in-the-loop-tools/
+        basis: puts a human review step on selected AI tool calls inside a workflow someone builds (vendor documentation)
+        verified_on: "2026-11-25"
+    content_inventory:
+      sitemap_url: https://redevops.app/sitemap-index.xml
+    private_paths: []
+    baseline:
+      pages_in_sitemap: {value: 70, measured_on: "2026-12-06", source: "market-intelligence technical audit, day-0 run"}
+      pages_indexable: {value: 70, measured_on: "2026-12-06", source: "market-intelligence technical audit, day-0 run"}
+      technical_findings: {value: 0, measured_on: "2026-12-06", source: "market-intelligence technical audit, day-0 run"}
+      structured_data_errors: {value: 0, measured_on: "2026-12-06", source: "market-intelligence technical audit (pages with errors), day-0 run"}
+      broken_internal_links: {value: 0, measured_on: "2026-12-06", source: "market-intelligence technical audit, day-0 run"}
+      search_crawlers_blocked: {value: 0, measured_on: "2026-12-06", source: "market-intelligence technical audit (robots.txt), day-0 run"}
+      search_console_clicks_28d: UNKNOWN
+      search_console_impressions_28d: UNKNOWN
+      indexed_pages: UNKNOWN
+      ai_search_citations: UNKNOWN
+      visitors_30d: UNKNOWN
+      conversions_30d: UNKNOWN
+
+  - domain: quantify.club
+    origin: https://quantify.club
+    repo: redevops-io/RAAAL
+    base_branch: master
+    positioning: >-
+      Interactive quantitative finance research and analytics: portfolio optimization, efficient frontiers, risk and covariance
+      estimation, with methodology and limitations published next to each result.
+    target_queries:
+      - quantitative finance research
+      - portfolio optimization
+      - Markowitz efficient frontier
+      - Critical Line Algorithm
+      - covariance estimation for portfolio risk
+      - systematic investment research
+      - factor investing
+      - reproducible backtesting
+    competitors: []
+    content_inventory:
+      sitemap_url: https://quantify.club/sitemap.xml
+    private_paths: []
+    baseline:
+      pages_in_sitemap: {value: 0, measured_on: "2026-12-06", source: "market-intelligence technical audit, day-0 run"}
+      pages_indexable: {value: 0, measured_on: "2026-12-06", source: "market-intelligence technical audit, day-0 run"}
+      technical_findings: {value: 5, measured_on: "2026-12-06", source: "market-intelligence technical audit, day-0 run"}
+      structured_data_errors: {value: 0, measured_on: "2026-12-06", source: "market-intelligence technical audit (pages with errors), day-0 run"}
+      broken_internal_links: {value: 1, measured_on: "2026-12-06", source: "market-intelligence technical audit, day-0 run"}
+      search_crawlers_blocked: {value: 0, measured_on: "2026-12-06", source: "market-intelligence technical audit (robots.txt), day-0 run"}
+      search_console_clicks_28d: UNKNOWN
+      search_console_impressions_28d: UNKNOWN
+      indexed_pages: UNKNOWN
+      ai_search_citations: UNKNOWN
+      visitors_30d: UNKNOWN
+      conversions_30d: UNKNOWN
+
+  - domain: telegrambot.ai
+    origin: https://telegrambot.ai
+    repo: redevops-io/telegrambot_ai_web
+    base_branch: main
+    positioning: >-
+      Private AI assistants for individuals and small Telegram groups: persistent knowledge, document-aware answers and
+      workflow automation, with stated privacy, deployment and data handling.
+    target_queries:
+      - AI assistant for Telegram groups
+      - private Telegram AI bot
+      - Telegram bot with persistent memory
+      - document-aware Telegram assistant
+      - small team knowledge sharing in Telegram
+      - Telegram workflow automation
+    competitors: []
+    content_inventory:
+      sitemap_url: https://telegrambot.ai/sitemap.xml
+    private_paths: []
+    baseline:
+      pages_in_sitemap: {value: 0, measured_on: "2026-12-06", source: "market-intelligence technical audit, day-0 run"}
+      pages_indexable: {value: 0, measured_on: "2026-12-06", source: "market-intelligence technical audit, day-0 run"}
+      technical_findings: {value: 5, measured_on: "2026-12-06", source: "market-intelligence technical audit, day-0 run"}
+      structured_data_errors: {value: 0, measured_on: "2026-12-06", source: "market-intelligence technical audit (pages with errors), day-0 run"}
+      broken_internal_links: {value: 0, measured_on: "2026-12-06", source: "market-intelligence technical audit, day-0 run"}
+      search_crawlers_blocked: {value: 0, measured_on: "2026-12-06", source: "market-intelligence technical audit (robots.txt), day-0 run"}
+      search_console_clicks_28d: UNKNOWN
+      search_console_impressions_28d: UNKNOWN
+      indexed_pages: UNKNOWN
+      ai_search_citations: UNKNOWN
+      visitors_30d: UNKNOWN
+      conversions_30d: UNKNOWN
+
+  - domain: nutrients.tech
+    origin: https://nutrients.tech
+    repo: redevops-io/nutrients-web-app
+    base_branch: main
+    positioning: >-
+      Evidence-based nutrition research discovery and education: summaries of studies with design, population, findings and
+      limitations, linked to their sources.
+    target_queries:
+      - nutrition research summaries
+      - micronutrients
+      - vitamins and minerals research
+      - nutritional biochemistry
+      - evidence-based supplementation research
+      - nutrient interactions
+      - nutrition science newsletter
+    competitors: []
+    content_inventory:
+      sitemap_url: https://nutrients.tech/sitemap.xml
+    private_paths: []
+    baseline:
+      pages_in_sitemap: {value: 0, measured_on: "2026-12-06", source: "market-intelligence technical audit, day-0 run"}
+      pages_indexable: {value: 0, measured_on: "2026-12-06", source: "market-intelligence technical audit, day-0 run"}
+      technical_findings: {value: 6, measured_on: "2026-12-06", source: "market-intelligence technical audit, day-0 run"}
+      structured_data_errors: {value: 0, measured_on: "2026-12-06", source: "market-intelligence technical audit (pages with errors), day-0 run"}
+      broken_internal_links: {value: 0, measured_on: "2026-12-06", source: "market-intelligence technical audit, day-0 run"}
+      search_crawlers_blocked: {value: 0, measured_on: "2026-12-06", source: "market-intelligence technical audit (robots.txt), day-0 run"}
+      search_console_clicks_28d: UNKNOWN
+      search_console_impressions_28d: UNKNOWN
+      indexed_pages: UNKNOWN
+      ai_search_citations: UNKNOWN
+      visitors_30d: UNKNOWN
+      conversions_30d: UNKNOWN

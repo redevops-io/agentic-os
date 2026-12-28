@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (c) 2025-2026 RedevOps.
+# Copyright (c) 2025-2026 ReDevOps.io.
 # Licensed under the GNU Affero General Public License v3.0 or later, as modified by the Commons Clause License (see LICENSE.md).
 """Generate docs/TOOL_CLASSIFICATION_INVENTORY.md: one row per classified tool (the inventory behind agentic_os/tool_actions.py).
 
@@ -25,17 +25,29 @@ from agentic_os.tool_actions import PUBLIC_INTAKE_ROUTES, TOOL_ACTIONS  # noqa: 
 PUBLIC_INTAKE_TOOLS = {(app, tool) for app, routes in PUBLIC_INTAKE_ROUTES.items() for tool in routes.values()}
 
 CLASSIFICATION_BASIS = "classified by reading the code (AI-assisted review, 2026-10; not an external audit)"
+#: planes of the kernel itself that are classified here although no app directory registers them: where their tools are
+#: declared, and when they were classified
+KERNEL_PLANES = {"governed-writes": (("agentic_os/agent_gateway/app_record_capabilities.py", "agentic_os/governed_writes/actions.py",
+                                      "agentic_os/governed_writes/workflow_actions.py"),
+                                     "classified by reading the code (AI-assisted review, 2026-11; not an external audit)")}
 CATEGORIES = ("read-only-state", "writes-local-or-persistent-artifacts", "launches external process or network", "dynamically selected behaviour", "public intake: unauthenticated by design")
 
 # launches an external process, or reads/writes another system over the network (a scan, a deploy, a CRM/e-mail/payment API, an editor service)
 EXTERNAL = {
     "supply_chain_scan", "list_vulnerabilities", "scan_app", "scan_apps", "sbom", "malware_scan", "scan_deployment", "ban_ip", "sentinel.block_ip", "sentinel.unblock_ip",
     "propose_network_policy", "compliance.scan", "compliance.remediate", "compliance.file_consent", "billing.dunning", "billing.refund", "billing.create_subscription",
-    "billing.cancel_subscription", "chase_overdue", "refund", "books.categorize", "books.close", "books.record_revenue", "books.reverse_entry", "infra.provision",
+    "billing.cancel_subscription", "chase_overdue", "refund", "books.categorize", "books.close", "books.record_revenue", "books.post_payment_entry", "books.reverse_entry", "infra.provision",
     "infra.destroy_delta", "outreach.approve", "outreach.send_all", "outreach.discover", "social.publish", "social.record_reel", "social.vibex_generate", "assistant.push_assets",
     "crm.score_lead", "crm.research", "crm.draft_outreach", "crm.qualify", "lifecycle.compose_campaign", "support.draft_reply", "support.resolve", "support.escalate",
     "support.send_onboarding", "document.publish", "document.apply_patch", "document.set_label", "growth.reallocate_budget", "radar.add_watch", "add_watch", "privacy.intake",
-    "privacy.access", "privacy.delete", "social.draft", "social.draft_visual",
+    "privacy.access", "privacy.delete", "social.draft", "social.draft_visual", "radar.synthetic_study",
+    "radar.site_audit", "radar.verify_change", "radar.reassess",          # read the audited site over the network (public pages only)
+    # governed writes: once a person approves, each changes ERPNext, the support desk or the CRM over the network. Its lookups
+    # only query those platform services (read)
+    "erp.request_comment", "erp.request_draft_purchase_order", "support.request_private_note", "crm.request_company", "crm.request_person",
+    # the workflow templates' writes (served only to workflow runs): after approval each sends a Chatwoot message, writes a Twenty note or
+    # task, or performs up to four of these steps
+    "support.request_outreach", "crm.request_note", "crm.request_task", "workflows.request_steps",
 }
 # the behaviour is chosen by the caller's input (a mode flag, a playbook/target/vars argument, a free-form query): classified at the strictest action it can perform
 DYNAMIC = {"infra.plan", "infra.drift", "infra.configure", "infra.rollback_release", "infra.provision", "infra.destroy_delta", "compliance.scan", "scan_app", "scan_apps",
@@ -57,6 +69,18 @@ def category(tool: str, action: str, app: str = "") -> str:
 
 
 def evidence(app: str, tool: str) -> str:
+    if app in KERNEL_PLANES:
+        # status tools are named from their application's prefix at registration; their classification table row is the evidence
+        rels = (*KERNEL_PLANES[app][0], "agentic_os/tool_actions.py")
+        for rel in rels:                                   # the declaration first (a module may name a tool before declaring it)
+            for i, line in enumerate((ROOT / rel).read_text(encoding="utf-8").splitlines(), 1):
+                if re.search(rf"""WriteAction\(\s*["']{re.escape(tool)}["']""", line):
+                    return f"{rel}:{i}"
+        for rel in rels:
+            for i, line in enumerate((ROOT / rel).read_text(encoding="utf-8").splitlines(), 1):
+                if re.search(rf"""["']{re.escape(tool)}["']""", line):
+                    return f"{rel}:{i}"
+        return "UNFOUND"
     base = ROOT / "apps" / app
     for name in ("operator.py", "app.py", "assistant.py", "core.py") + tuple(sorted(p.name for p in base.glob("*.py") if p.name not in ("operator.py", "app.py", "assistant.py", "core.py"))):
         f = base / name
@@ -69,6 +93,8 @@ def evidence(app: str, tool: str) -> str:
 
 
 def approval(app: str, tool: str) -> str:
+    if app in KERNEL_PLANES:
+        return "yes (a person approves each change in the Mission Runtime gate)" if TOOL_ACTIONS[app][tool] != "read" else "no"
     f = ROOT / "apps" / app / "operator.py"
     if not f.is_file():
         return "no (console / route tool; consequential effects are staged by the core)" if TOOL_ACTIONS[app][tool] != "read" else "no"
@@ -96,7 +122,7 @@ def main() -> None:
     print("|---|---|---|---|---|---|---|")
     for app in sorted(TOOL_ACTIONS):
         for tool, action in sorted(TOOL_ACTIONS[app].items()):
-            print(f"| `{tool}` | {app} | {action} | {category(tool, action, app)} | {evidence(app, tool)} | {approval(app, tool)} | {CLASSIFICATION_BASIS} |")
+            print(f"| `{tool}` | {app} | {action} | {category(tool, action, app)} | {evidence(app, tool)} | {approval(app, tool)} | {KERNEL_PLANES.get(app, (None, CLASSIFICATION_BASIS))[1]} |")
 
 
 if __name__ == "__main__":

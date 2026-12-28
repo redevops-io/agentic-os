@@ -20,7 +20,7 @@ from agentic_os.tool_actions import TOOL_ACTIONS  # noqa: E402
 
 BODIES = {
     "books": {"_categorize": "books.categorize", "_reconcile": "books.reconcile", "_close": "books.close", "_record_revenue": "books.record_revenue",
-              "_reverse_entry": "books.reverse_entry"},
+              "_post_payment_entry": "books.post_payment_entry", "_reverse_entry": "books.reverse_entry"},
     "billing": {"_chase_overdue": "chase_overdue", "_refund": "refund", "_create_subscription": "billing.create_subscription",
                 "_cancel_subscription": "billing.cancel_subscription"},
     "compliance": {"_scan": "compliance.scan", "_explain": "compliance.explain", "_remediate": "compliance.remediate", "_file_consent": "compliance.file_consent"},

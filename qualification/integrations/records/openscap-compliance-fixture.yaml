@@ -1,0 +1,39 @@
+schema: redevops.integration-qualification/v1
+id: openscap-compliance-fixture
+connector: openscap
+component:
+  name: Compliance app (OpenSCAP results, explanations and remediation tickets)
+  kind: app
+  paths:
+  - apps/compliance/core.py
+  - apps/compliance/operator.py
+operations:
+- name: scan results and explanation
+  access: read
+  result: An OpenSCAP XCCDF results fixture with two failing and one passing control was parsed into KPIs and each rule was explained from the SCAP content.
+- name: remediate and file consent
+  access: write
+  result: A remediation waited for approval and then opened a ticket, not a fix on a host; a consent entry was staged without approval and appended to the
+    ledger only with it, with a hash chain that detects tampering.
+implementation:
+  commit: 78c54dc24e2019002dc32e8789b02bc093f575fe
+  ref: main
+  product: agentic-os-apps
+service: null
+subject: repository-code
+class: fixture-tested
+run: null
+data: synthetic
+evidence:
+- kind: test-code
+  path: apps/compliance/test_operator.py
+  commit: 78c54dc24e2019002dc32e8789b02bc093f575fe
+simulated:
+- OpenSCAP (a fixture XCCDF results file; the scan script was pointed at a path that does not exist, so the real scanner was not run)
+- the Mission Runtime's operator client, driving the operator over a test HTTP client
+limitations:
+- 'Fixture-tested only: oscap was not run by this test file.'
+public_text:
+  title: 'OpenSCAP: the Compliance app, tested with a results fixture'
+  verified: 'The Compliance app''s own tests pass against a fixture of OpenSCAP results: it parses them into figures, explains rules, and opens a remediation
+    ticket only after approval. The OpenSCAP scanner itself was not run in these tests.'

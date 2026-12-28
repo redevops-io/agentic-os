@@ -1,0 +1,38 @@
+# The publication privacy gate, tested in CI with SYNTHETIC identities only (scripts/release/privacy_selftest.py derives them from the run id,
+# so none is written in the repository). No secret is read here, ever: a pull request runs its own copy of the code.
+#   selftest       every positive and negative case of both mechanisms (private denylist, PRIVACY_PUBLIC_EMAILS) and every leak route
+#   demonstration  only on a branch named privacy-demo/...: the gate runs over a synthetic leak exactly as a publication step runs it, so the
+#                  JOB FAILS. Afterwards: privacy_selftest.py check-log --seed <run id> <downloaded job log> must find 0 synthetic values.
+name: privacy-gate-selftest
+on:
+  pull_request:
+    paths:
+      - .github/workflows/privacy-gate-selftest.yml
+      - scripts/release/privacy_scan.py
+      - scripts/release/privacy_selftest.py
+      - scripts/release/publish.py
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  selftest:
+    name: synthetic positive and negative cases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Every case, through the real command line
+        run: python3 -I scripts/release/privacy_selftest.py run --seed "$GITHUB_RUN_ID"
+  demonstration:
+    name: demonstration - a synthetic hit fails the job
+    if: startsWith(github.head_ref, 'privacy-demo/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
+      - name: The publication gate over a synthetic leak (this step is meant to FAIL)
+        run: python3 -I scripts/release/privacy_selftest.py demo-hit --seed "$GITHUB_RUN_ID"

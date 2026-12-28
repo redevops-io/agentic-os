@@ -1,0 +1,11 @@
+{
+ "_comment": "What names the candidate, per platform group (required_gates.json platform_groups). A group is frozen on its own: correcting one group re-freezes that group only, and the others keep their pins and their qualification. The windows group is also set, in the same change, in BUILD_COMMIT and TREE_PREFIX of the four Windows workflows (with PRODUCT_SLUG and PRODUCT_VERSION; checklist in SIGNING-PROCEDURE-R0PRIME.md). release-publish reads the pin of each group it publishes. check_freeze.py refuses a run if a pin it needs is a placeholder or differs from this file or from the commit.",
+ "product_slug": "Agentic Apps R0-prime_0.1.12",
+ "product_version": "0.1.12",
+ "groups": {
+  "linux-appimage": {"commit": "d4588f2f3358a567191f756740e4bb0d19d4daac", "tree": "79b7aeb4838393428043e1cdefeedbba3191a581"},
+  "linux-deb": {"commit": "d4588f2f3358a567191f756740e4bb0d19d4daac", "tree": "79b7aeb4838393428043e1cdefeedbba3191a581"},
+  "macos-dmg": {"commit": "d4588f2f3358a567191f756740e4bb0d19d4daac", "tree": "79b7aeb4838393428043e1cdefeedbba3191a581"},
+  "windows": {"commit": "d4588f2f3358a567191f756740e4bb0d19d4daac", "tree": "79b7aeb4838393428043e1cdefeedbba3191a581", "tree_prefix": "79b7aeb4"}
+ }
+}

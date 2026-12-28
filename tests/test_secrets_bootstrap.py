@@ -1,8 +1,10 @@
 import base64
 import logging
 import os
+import re
 import stat
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -10,6 +12,7 @@ from agentic_os import cli
 from agentic_os.mission import approval, operator_sdk
 from agentic_os.secrets import bootstrap as bs
 from agentic_os.secrets.managed import APPROVAL, MANAGED, OUTREACH, TWENTY, NAMES
+from tests._keychain import no_keychain_env
 
 posix = pytest.mark.skipif(sys.platform.startswith("win"), reason="posix perms")
 
@@ -97,6 +100,77 @@ def test_shell_block_add_replace_no_duplicate_and_backup(tmp_path):
     assert (tmp_path / ".bashrc.bak-redevops").read_text() == "export A=1\n"
 
 
+
+@posix
+def test_shell_backup_is_private_from_creation(tmp_path, monkeypatch):
+    rc = tmp_path / ".bashrc"
+    rc.write_text("export TOKEN_LIKE=1\n")
+    os.chmod(rc, 0o644)
+    seen = []
+    real_open = os.open
+
+    def spy(path, flags, mode=0o777, *a, **kw):
+        if str(path).endswith(".bak-redevops"):
+            seen.append((flags, mode))
+        return real_open(path, flags, mode, *a, **kw)
+
+    monkeypatch.setattr(bs.os, "open", spy)
+    old = os.umask(0)  # the widest umask: the mode must not depend on it
+    try:
+        mk(tmp_path).init()
+    finally:
+        os.umask(old)
+    bak = tmp_path / ".bashrc.bak-redevops"
+    assert bak.read_text() == "export TOKEN_LIKE=1\n"
+    assert stat.S_IMODE(bak.stat().st_mode) == 0o600
+    assert seen and all(f & os.O_EXCL and f & os.O_CREAT and m == 0o600 for f, m in seen)
+
+
+@posix
+def test_shell_backup_keeps_a_stricter_rc_mode(tmp_path):
+    rc = tmp_path / ".bashrc"
+    rc.write_text("export A=1\n")
+    os.chmod(rc, 0o644)
+    assert bs._backup_mode(rc) == 0o600
+    os.chmod(rc, 0o400)
+    assert bs._backup_mode(rc) == 0o400
+    bak = tmp_path / ".bashrc.bak-redevops"
+    bs._write_private_backup(bak, "export A=1\n", bs._backup_mode(rc))
+    assert stat.S_IMODE(bak.stat().st_mode) == 0o400 and bak.read_text() == "export A=1\n"
+    os.chmod(rc, 0o600)
+
+
+@posix
+def test_shell_backup_never_follows_a_planted_link(tmp_path):
+    rc = tmp_path / ".bashrc"
+    rc.write_text("export A=1\n")
+    target = tmp_path / "elsewhere"
+    (tmp_path / ".bashrc.bak-redevops").symlink_to(target)
+    mk(tmp_path).init()
+    assert not target.exists()
+
+
+@posix
+def test_existing_open_backup_is_tightened_and_reported(tmp_path):
+    rc = tmp_path / ".bashrc"
+    rc.write_text("export A=1\n")
+    bak = tmp_path / ".bashrc.bak-redevops"
+    bak.write_text("export A=1\n")
+    os.chmod(bak, 0o644)  # as earlier versions left it
+    dry = mk(tmp_path).init(dry_run=True)
+    assert any("would tighten" in a and str(bak) in a for a in dry["actions"])
+    assert stat.S_IMODE(bak.stat().st_mode) == 0o644
+    r = mk(tmp_path).init()
+    assert any(str(bak) in a and "0644 to 0600" in a for a in r["actions"])
+    assert stat.S_IMODE(bak.stat().st_mode) == 0o600
+    assert bak.read_text() == "export A=1\n"
+    again = mk(tmp_path).init()
+    assert not any("tightened" in a for a in again["actions"])
+    # also without the shell block
+    os.chmod(bak, 0o640)
+    r = mk(tmp_path).init(shell_profile=False)
+    assert any("0640 to 0600" in a for a in r["actions"]) and stat.S_IMODE(bak.stat().st_mode) == 0o600
+
 def test_macos_rc_files(tmp_path):
     (tmp_path / ".bash_profile").write_text("")
     mk(tmp_path, platform="darwin").init()
@@ -139,8 +213,9 @@ def test_windows_runner_and_file(tmp_path):
     b.init()
     assert b.file == tmp_path / "AppData/redevops/secrets.env"
     assert any(a[0] == "icacls" for a, _ in calls)
-    ps = [(a, e) for a, e in calls if a[0] == "powershell"]
-    assert {e["RDV_N"] for _, e in ps} == set(NAMES)
+    # no User environment variable is written (every process of the user would inherit it): the file only
+    assert not [a for a, _ in calls if a[0] == "powershell"]
+    assert set(fileof(b)) == set(NAMES)
     vals = set(fileof(b).values())
     assert all(v not in " ".join(a) for a, _ in calls for v in vals)  # never on argv
     assert not (tmp_path / ".bashrc").exists()
@@ -244,7 +319,8 @@ def test_cli_get_decode_b64_name(tmp_path, monkeypatch, capsys):
 def test_rotate_requires_confirmation(tmp_path, monkeypatch, capsys):
     run(tmp_path, monkeypatch, ["secrets", "init", "--no-shell-profile"], capsys)
     old = bs.read_secrets_file(tmp_path / "s.env")[TWENTY]
-    monkeypatch.setattr("sys.stdin", open(os.devnull))  # not a TTY
+    import io
+    monkeypatch.setattr("sys.stdin", io.StringIO())  # not a TTY (on Windows the NUL device reports a TTY)
     rc, o = run(tmp_path, monkeypatch, ["secrets", "rotate", TWENTY], capsys)
     assert rc == 2 and "sessions" in o.out and bs.read_secrets_file(tmp_path / "s.env")[TWENTY] == old
     rc, o = run(tmp_path, monkeypatch, ["secrets", "rotate", TWENTY, "--yes"], capsys)
@@ -252,7 +328,7 @@ def test_rotate_requires_confirmation(tmp_path, monkeypatch, capsys):
     assert rc == 0 and new != old and new not in o.out
 
 
-def test_approval_reads_file_when_env_unset_and_prefers_env(tmp_path, monkeypatch):
+def test_approval_reads_the_stored_value_and_the_environment_only_when_nothing_is_stored(tmp_path, monkeypatch):
     f = tmp_path / "s.env"
     f.write_text(f"{APPROVAL}={'a' * 40}\n")
     monkeypatch.setenv("REDEVOPS_SECRETS_FILE", str(f))
@@ -261,11 +337,12 @@ def test_approval_reads_file_when_env_unset_and_prefers_env(tmp_path, monkeypatc
     tok = approval.mint_approval_token(operator="o", capability="c", mission_id=None, node_id=None,
                                        inputs={}, marker={"ok": 1})
     assert tok and approval.verify_approval_token(None, tok, operator="o", capability="c", inputs={})
-    monkeypatch.setenv(APPROVAL, "b" * 40)
+    monkeypatch.setenv(APPROVAL, "b" * 40)                 # a stale or stray variable does not override the stored value
+    assert approval._secret_bytes() == b"a" * 40
+    f.unlink()                                             # nothing stored (a container): the environment is used
     assert approval._secret_bytes() == b"b" * 40
     assert approval.verify_approval_token(None, tok, operator="o", capability="c", inputs={}) is None
     monkeypatch.delenv(APPROVAL)
-    f.unlink()
     assert approval._secret_bytes() == b""
 
 
@@ -321,6 +398,15 @@ def test_sidekick_answers_secrets_questions(q, eid):
     assert "SECRETS.md" in str(r) and "secret" in r["text"].lower()
 
 
+def _bundle_env(tmp: Path):
+    """Keep the bundle step away from the repo's own .env and the machine's Docker: a stand-in `docker` with no volumes."""
+    fake = tmp / "bin" / "docker"
+    fake.parent.mkdir(parents=True, exist_ok=True)
+    fake.write_text("#!/bin/sh\nexit 0\n")
+    fake.chmod(0o755)
+    return {"REDEVOPS_BUNDLE_ENV": str(tmp / "bundle.env")}
+
+
 def test_shell_bootstrap_script_idempotent(tmp_path):
     import shutil
     import subprocess
@@ -328,12 +414,14 @@ def test_shell_bootstrap_script_idempotent(tmp_path):
     script = os.path.join(os.path.dirname(__file__), "..", "deploy", "apps", "bootstrap-secrets.sh")
     if not sh or sys.platform.startswith("win"):
         pytest.skip("no sh")
-    env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"]}
+    env = {"HOME": str(tmp_path), **_bundle_env(tmp_path), "PATH": f"{tmp_path}/bin{os.pathsep}{os.environ['PATH']}", **no_keychain_env()}
     subprocess.run([sh, script], env=env, check=True, capture_output=True)
     f = tmp_path / ".config/redevops/secrets.env"
     first = f.read_text()
     out = subprocess.run([sh, script], env=env, check=True, capture_output=True, text=True).stdout
-    assert f.read_text() == first and out.count("already-set") == 3
+    bundle = Path(__file__).resolve().parents[1] / "deploy" / "apps" / "bundle-passwords.sh"
+    generated = len(re.findall(r"(?m)^password \w+", bundle.read_text()))
+    assert generated and f.read_text() == first and out.count("already-set") == 3 + generated    # platform secrets + the bundle's passwords
     vals = bs.parse_dotenv(first)
     assert all(MANAGED[n].validate(vals[n])[0] for n in NAMES)
     assert stat.S_IMODE(f.stat().st_mode) == 0o600
@@ -351,8 +439,10 @@ def _run_shell_bootstrap(env, check=True):
     sh = shutil.which("sh")
     if not sh or sys.platform.startswith("win"):
         pytest.skip("no sh")
-    full_env = {"PATH": os.environ["PATH"]}
+    full_env = {"PATH": os.environ["PATH"], **_bundle_env(Path(env["HOME"]))}
     full_env.update(env)
+    full_env.update(no_keychain_env())                # a temporary HOME must never reach the real OS keychain (tests/_keychain.py)
+    full_env["PATH"] = f"{full_env['HOME']}/bin{os.pathsep}{full_env['PATH']}"
     return subprocess.run([sh, _shell_script_path()], env=full_env, check=check,
                           capture_output=True, text=True)
 
@@ -576,7 +666,7 @@ def test_push_cli_without_vault_fails(tmp_path, monkeypatch, capsys):
 
 
 def test_operator_startup_warns_once_without_secret(monkeypatch, caplog, tmp_path):
-    pytest.importorskip("fastapi")
+    import fastapi  # noqa: F401  (required test dependency: absent must FAIL, never skip)
     monkeypatch.delenv(APPROVAL, raising=False)
     monkeypatch.setenv("REDEVOPS_SECRETS_FILE", str(tmp_path / "none.env"))
     caplog.set_level(logging.WARNING, logger="agentic_os.operator")
@@ -587,3 +677,99 @@ def test_operator_startup_warns_once_without_secret(monkeypatch, caplog, tmp_pat
     monkeypatch.setenv(APPROVAL, "b" * 40)
     operator_sdk.Operator("o", []).router()
     assert not caplog.records
+
+
+# ── a host whose secrets are rendered from Vault never gets a second store back ──
+def _authority(tmp_path, text="vault\nrendered_env=/srv/stack/.env\n"):
+    p = tmp_path / "secrets-authority"
+    p.write_text(text)
+    return {"REDEVOPS_SECRETS_AUTHORITY_FILE": str(p)}
+
+
+@pytest.mark.parametrize("backend", ["auto", "file"])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_init_creates_no_local_store_or_shell_block_where_vault_is_the_authority(tmp_path, backend, dry_run):
+    (tmp_path / ".bashrc").write_text("alias ll=ls\n")
+    b = mk(tmp_path, _authority(tmp_path))
+    with pytest.raises(bs.SecretsError, match="rendered from Vault"):
+        b.init(backend, dry_run=dry_run)
+    assert not b.file.exists() and (tmp_path / ".bashrc").read_text() == "alias ll=ls\n"
+
+
+def test_rotate_changes_no_local_store_where_vault_is_the_authority(tmp_path):
+    b = mk(tmp_path, _authority(tmp_path))
+    b.file.parent.mkdir(parents=True)
+    b.file.write_text(f"{APPROVAL}=" + "a" * 64 + "\n")
+    with pytest.raises(bs.SecretsError, match="rendered from Vault"):
+        b.rotate(APPROVAL)
+    assert b.file.read_text() == f"{APPROVAL}=" + "a" * 64 + "\n"
+
+
+def test_an_unreadable_record_counts_and_another_record_does_not(tmp_path):
+    record = tmp_path / "secrets-authority"
+    record.mkdir()                                                    # exists, cannot be read as a file
+    assert mk(tmp_path, {"REDEVOPS_SECRETS_AUTHORITY_FILE": str(record)}).vault_authority() == str(record)
+    assert mk(tmp_path, _authority(tmp_path / "..", "local\n")).vault_authority() is None
+    assert mk(tmp_path, {"REDEVOPS_SECRETS_AUTHORITY_FILE": str(tmp_path / "absent")}).vault_authority() is None
+
+
+def test_the_entrypoint_hook_stays_non_fatal_and_creates_nothing_there(tmp_path, monkeypatch):
+    monkeypatch.delenv("REDEVOPS_SECRETS_AUTO", raising=False)
+    env = {"HOME": str(tmp_path), **_authority(tmp_path)}
+    assert bs.ensure_secrets(environ=env, platform="linux", home=tmp_path, keyring=None) is None
+    assert not (tmp_path / ".config").exists() and not (tmp_path / ".bashrc").exists()
+
+
+def test_the_command_says_why_and_exits_nonzero(tmp_path, capsys):
+    import argparse
+    args = argparse.Namespace(scmd="init", backend="auto", dry_run=False, no_shell_profile=False)
+    assert cli._secrets_cmd(args, b=mk(tmp_path, _authority(tmp_path))) != 0
+    assert "rendered from Vault" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("backend", ["auto", "", "vault"])
+def test_without_a_python_that_can_reach_vault_a_configured_vault_never_becomes_a_local_file(tmp_path, backend):
+    (tmp_path / "bin").mkdir()
+    for name in ("python3", "python"):                      # an interpreter that cannot import agentic_os
+        fake = tmp_path / "bin" / name
+        fake.write_text("#!/bin/sh\nexit 1\n")
+        fake.chmod(0o755)
+    env = {"HOME": str(tmp_path), "REDEVOPS_SECRETS_BACKEND": backend, "REDEVOPS_SECRETS_NO_SHELL_PROFILE": "1",
+           "VAULT_ADDR": "http://127.0.0.1:1", "VAULT_TOKEN": "test-token"}
+    r = _run_shell_bootstrap(env, check=False)
+    assert r.returncode != 0 and "needs a Python environment with agentic_os" in r.stderr, (r.stdout, r.stderr)
+    assert not (tmp_path / ".config/redevops/secrets.env").exists()
+    assert "test-token" not in r.stdout + r.stderr
+
+
+def test_asking_for_the_local_file_still_works_without_python_even_with_vault_set(tmp_path):
+    (tmp_path / "bin").mkdir()
+    for name in ("python3", "python"):
+        fake = tmp_path / "bin" / name
+        fake.write_text("#!/bin/sh\nexit 1\n")
+        fake.chmod(0o755)
+    r = _run_shell_bootstrap({"HOME": str(tmp_path), "REDEVOPS_SECRETS_BACKEND": "file", "VAULT_ADDR": "http://127.0.0.1:1",
+                              "VAULT_TOKEN": "test-token"}, check=False)
+    assert "local-file-only generator" in r.stdout and (tmp_path / ".config/redevops/secrets.env").exists(), (r.stdout, r.stderr)
+
+
+
+def test_no_test_reaches_the_real_os_keychain_without_the_explicit_opt_in(monkeypatch, tmp_path):
+    """0.8.0rc1: the shell bootstrap tests started the broker with a temporary HOME and macOS asked the person for a missing Keychain."""
+    from tests import _keychain
+    monkeypatch.delenv(_keychain.OPT_IN, raising=False)
+    assert _keychain.no_keychain_env() == {"REDEVOPS_SECRETS_NO_KEYRING": "1", "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring"}
+    assert os.environ["REDEVOPS_SECRETS_NO_KEYRING"] == "1" and bs._default_keyring() is None
+    assert os.environ["PYTHON_KEYRING_BACKEND"] == "keyring.backends.null.Keyring"
+    seen = {}
+
+    def capture(argv, env=None, **kw):
+        seen.update(env or {})
+        raise RuntimeError("stop")
+    import subprocess
+    monkeypatch.setattr(subprocess, "run", capture)
+    with pytest.raises(RuntimeError):
+        _run_shell_bootstrap({"HOME": str(tmp_path)})
+    assert seen["REDEVOPS_SECRETS_NO_KEYRING"] == "1" and seen["PYTHON_KEYRING_BACKEND"].endswith("null.Keyring")
+    monkeypatch.setenv(_keychain.OPT_IN, "1")
+    assert _keychain.no_keychain_env() == {}

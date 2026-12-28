@@ -11,7 +11,7 @@ from agentic_os.mission.event_backends import (
     DuckDBEventStore, PostgresEventStore, build_durable_event_store, build_event_store, open_event_store,
 )
 
-duckdb = pytest.importorskip("duckdb")
+import duckdb
 
 
 def _conformance(store):
@@ -105,7 +105,7 @@ def test_assemblers_honour_duckdb_backend(monkeypatch, tmp_path):
 
 # ── production selection fails closed: no opportunistic default (reproducible deployments) ──
 
-@pytest.mark.parametrize("bad", [None, "memory", "jsonl", "mystery"])
+@pytest.mark.parametrize("bad", [None, "memory", "mystery"])
 def test_build_durable_fails_closed(monkeypatch, bad):
     if bad is None:
         monkeypatch.delenv("MISSION_EVENT_BACKEND", raising=False)

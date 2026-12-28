@@ -19,6 +19,7 @@ from agentic_os.mission.scheduler import SchedulePolicy
 from agentic_os.mission.types import (
     CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState, SimResult,
 )
+from tests._grants import registry_grants
 
 
 def _two_provider_fleet():
@@ -44,7 +45,7 @@ class _P:
 def test_active_selection_enumerates_candidates():
     reg, client = _two_provider_fleet()
     rt = MissionRuntime(reg, Executor(client), planner=_P())
-    m = rt.create_mission("act", policy_refs=["*"])
+    m = rt.create_mission("act", policy_refs=registry_grants(rt))
     sel = [e for e in rt.repo.timeline(m.id) if e["type"] == "PlanSelected"]
     assert sel, "expected a PlanSelected event when >1 candidate exists"
     labels = {c["label"] for c in sel[0]["payload"]["candidates"]}
@@ -59,7 +60,7 @@ def test_candidate_exploration_is_bounded():
         f"op.v{i}", "op", provides=["done"], permissions=[]) for i in range(10)]))
     planner = ActivePlanner(reg, SchedulePolicy(), max_candidates=3)
     from agentic_os.mission.types import Mission
-    m = Mission(goal="g", policy_refs=["*"])
+    m = Mission(goal="g", policy_refs=[f"capability:op.v{i}" for i in range(10)])
     _, cands = planner.select(m, _P().plan(m.id, "g", {}))
     assert len(cands) <= 3            # 9 alternatives available, capped at 3
 
@@ -122,7 +123,7 @@ def test_model_selection_learner_is_independent():
 def test_runtime_surfaces_recommendations_in_explain():
     reg, client = _two_provider_fleet()
     rt = MissionRuntime(reg, Executor(client), planner=_P())
-    m = rt.create_mission("act", policy_refs=["*"])
+    m = rt.create_mission("act", policy_refs=registry_grants(rt))
     rt.run(m.id)
     assert m.state == MissionState.SUCCEEDED
     assert "recommendations" in rt.explain(m.id)           # the shadow layer is visible to governance

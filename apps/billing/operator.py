@@ -73,7 +73,7 @@ def build_billing_operator(on_dunning=None) -> Operator:
             lambda inp: core.fetch_activity(),
             provides=["billing_activity"],
             outputs={"billing_activity": "KPIs + overdue invoices from the live Lago core"},
-            estimated_value="low", deterministic=False, latency_ms=300,
+            permissions=["billing:read"], estimated_value="low", deterministic=False, latency_ms=300,
             concurrency_mode="read_only",
         ),
         capability(

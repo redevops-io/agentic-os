@@ -21,15 +21,30 @@ class _Mission:
     def __init__(self, mid, state): self.id = mid; self.state = _St(state)
 
 
+def _billing_registry():
+    from agentic_os.mission.registry import CapabilityRegistry
+    from agentic_os.mission.types import CapabilityManifest, CapabilitySpec
+    reg = CapabilityRegistry()
+    reg.register(CapabilityManifest("billing", [
+        CapabilitySpec("billing.summary", "billing", provides=["receivables"], permissions=["billing:read"]),
+        CapabilitySpec("billing.send_reminder", "billing", provides=["reminder_sent"], permissions=["billing:write"],
+                       side_effecting=True),
+    ]))
+    return reg
+
+
 class _FakeRuntime:
     def __init__(self, plan_state="PLANNING", run_state="WAITING_HUMAN"):
         self.plan_state, self.run_state = plan_state, run_state
-        self.created, self.ran, self.from_intent = [], [], []
-    def create_mission(self, goal, *, constraints=None):
+        self.created, self.ran, self.from_intent, self.grants = [], [], [], []
+        self.registry = _billing_registry()
+    def create_mission(self, goal, *, constraints=None, policy_refs=None, allowed_capabilities=None):
+        self.grants.append((list(policy_refs or []), allowed_capabilities))
         self.created.append((goal, tuple(constraints or ()))); return _Mission("mission:1", self.plan_state)
     def run(self, mid):
         self.ran.append(mid); return _Mission(mid, self.run_state)
     def create_mission_from_intent(self, intent, *, policy_refs=None):
+        self.grants.append((list(policy_refs or []), None))
         self.from_intent.append(intent); return _Mission("mission:2", "PLANNING")
 
 
@@ -57,6 +72,8 @@ def test_compile_creates_a_mission_with_governance_constraints():
     goal, cons = rt.created[0]
     assert "consequential sends require approval" in cons and "project:acme" in cons
     assert m.needs_approval is False                     # a plan, not parked at a gate yet
+    # no setting: the read default of the recognised kind, bound to read-only capabilities only
+    assert rt.grants == [(["billing:read"], ["billing.summary"])]
 
 
 def test_compile_with_run_parks_at_the_human_gate():
@@ -65,12 +82,14 @@ def test_compile_with_run_parks_at_the_human_gate():
     assert rt.ran == ["mission:1"] and m.state == "WAITING_HUMAN" and m.needs_approval is True
 
 
-def test_compile_confirmed_uses_the_sealed_intent_path():
+def test_compile_confirmed_uses_the_sealed_intent_path(monkeypatch):
+    monkeypatch.setenv("AGENTIC_OS_MISSION_GRANTS_SIDEKICK_CONFIRMED", "billing:read,billing:write")
     rt = _FakeRuntime()
     class _Intent:
         objective = "collections"
     m = SidekickMissionBridge(rt).compile_confirmed(_Intent())
     assert rt.from_intent and m.mission_id == "mission:2" and m.kind == "confirmed"
+    assert rt.grants == [(["billing:read", "billing:write"], None)]      # the configured grants; writes stay gated
 
 
 def test_bridge_reaches_a_real_mission_runtime():
@@ -86,7 +105,13 @@ def test_bridge_reaches_a_real_mission_runtime():
         rt = build_runtime(reg, operator_client=LocalOperatorClient({"demo": op}))
     except Exception as e:
         pytest.skip(f"could not build a real runtime: {e}")
-    m = SidekickMissionBridge(rt).compile("find overdue accounts and draft follow-ups")
+    from tests._grants import registry_grants
+    import os
+    os.environ["AGENTIC_OS_MISSION_GRANTS_SIDEKICK"] = ",".join(registry_grants(rt))
+    try:
+        m = SidekickMissionBridge(rt).compile("find overdue accounts and draft follow-ups")
+    finally:
+        os.environ.pop("AGENTIC_OS_MISSION_GRANTS_SIDEKICK", None)
     assert m.mission_id and isinstance(m.mission_id, str)
 
 

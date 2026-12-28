@@ -1,27 +1,32 @@
-# Egress boundary for the apps stack (optional overlay).
+# Egress boundary for the community suite (optional overlay).
 #
-#   docker compose -f compose.yml -f compose.egress.yml up -d
+#   docker compose -f compose.yml -f compose.egress.yml --env-file <keys.env> --profile <p> up -d
 #
 # What it does: the `apps` network becomes INTERNAL (no route to the internet or the host), and the only way out is the
 # `egress` proxy, which denies by default and logs every decision (deploy/egress/allowlist.txt). A process that opens its
 # own socket, runs `curl`, or ignores HTTP(S)_PROXY simply has nowhere to go. Token checks cannot do that.
 #
-# Before you enable it: put the destinations your agents really use in deploy/egress/allowlist.txt (a hosted model, Apollo,
-# Gmail, GitHub, the social networks Postiz posts to). Anything missing fails visibly in `docker compose logs egress`.
+# Before you enable it: put the destinations your suites really use in deploy/egress/allowlist.txt (a hosted model, the
+# social networks Postiz posts to, ...). Anything missing fails visibly in `docker compose logs egress`.
 #
-# Needs Docker Compose >= 2.24 (the `!reset` tag removes the cores' directly published ports).
+# Docker does not publish ports for a container on an internal network, and putting a service on a normal network would give it
+# open internet access. So every published service keeps its port only through a forwarder (forward-<service>): attached to both
+# networks, it publishes ONE port (on AOS_BIND_ADDR, loopback by default) and relays it to ONE fixed target. The service's own
+# `ports` are reset. Each forwarder carries its target's profiles.
+#
+# Needs Docker Compose >= 2.24 (the `!reset` tag). GENERATED from compose.yml (tests/test_apps_compose_profiles.py checks it matches).
 #
 # Not covered: the allowlist is global to the proxy (every service can reach every listed destination); payloads are not
 # inspected; this is the stack's boundary, not a substitute for per-route authorization.
 
 x-egress-env: &egress_env
-  - HTTP_PROXY=http://egress:3128
-  - HTTPS_PROXY=http://egress:3128
-  - http_proxy=http://egress:3128
-  - https_proxy=http://egress:3128
+  HTTP_PROXY: http://egress:3128
+  HTTPS_PROXY: http://egress:3128
+  http_proxy: http://egress:3128
+  https_proxy: http://egress:3128
   # in-stack names and loopback never go through the proxy
-  - NO_PROXY=localhost,127.0.0.1,egress,caddy,projects-console,revenue-agent,intelligence-agent,content-agent,security-compliance,finance-agent,customer-success,twenty,twenty-db,twenty-redis,metabase,metabase-db,postiz,postiz-db,postiz-redis
-  - no_proxy=localhost,127.0.0.1,egress,caddy,projects-console,revenue-agent,intelligence-agent,content-agent,security-compliance,finance-agent,customer-success,twenty,twenty-db,twenty-redis,metabase,metabase-db,postiz,postiz-db,postiz-redis
+  NO_PROXY: localhost,127.0.0.1,egress,changedetection,chatwoot,chatwoot-db,chatwoot-prepare,chatwoot-redis,chatwoot-sidekiq,erpnext-backend,erpnext-configurator,erpnext-create-site,erpnext-db,erpnext-frontend,erpnext-redis-cache,erpnext-redis-queue,erpnext-scheduler,erpnext-websocket,erpnext-worker,lago-api,lago-db,lago-front,lago-keys,lago-migrate,lago-redis,lago-worker,listmonk,listmonk-db,metabase,metabase-db,postiz,postiz-db,postiz-redis,projects,suite-content,suite-customer-success,suite-finance,suite-intelligence,suite-revenue,suite-security-compliance,twenty,twenty-db,twenty-redis,twenty-worker,umami,umami-db,forward-changedetection,forward-chatwoot,forward-erpnext-frontend,forward-lago-api,forward-lago-front,forward-listmonk,forward-metabase,forward-postiz,forward-projects,forward-suite-content,forward-suite-customer-success,forward-suite-finance,forward-suite-intelligence,forward-suite-revenue,forward-suite-security-compliance,forward-twenty,forward-umami
+  no_proxy: localhost,127.0.0.1,egress,changedetection,chatwoot,chatwoot-db,chatwoot-prepare,chatwoot-redis,chatwoot-sidekiq,erpnext-backend,erpnext-configurator,erpnext-create-site,erpnext-db,erpnext-frontend,erpnext-redis-cache,erpnext-redis-queue,erpnext-scheduler,erpnext-websocket,erpnext-worker,lago-api,lago-db,lago-front,lago-keys,lago-migrate,lago-redis,lago-worker,listmonk,listmonk-db,metabase,metabase-db,postiz,postiz-db,postiz-redis,projects,suite-content,suite-customer-success,suite-finance,suite-intelligence,suite-revenue,suite-security-compliance,twenty,twenty-db,twenty-redis,twenty-worker,umami,umami-db,forward-changedetection,forward-chatwoot,forward-erpnext-frontend,forward-lago-api,forward-lago-front,forward-listmonk,forward-metabase,forward-postiz,forward-projects,forward-suite-content,forward-suite-customer-success,forward-suite-finance,forward-suite-intelligence,forward-suite-revenue,forward-suite-security-compliance,forward-twenty,forward-umami
 
 services:
   egress:
@@ -39,37 +44,129 @@ services:
       driver: json-file
       options: {max-size: "10m", max-file: "5"}
 
-  # The published port needs a non-internal network; everything else stays internal.
-  caddy:
-    networks: [apps, edge]
-
-  # The cores' own UIs are published on host ports. Docker does not publish ports for a container on an internal network, and
-  # putting the core on a normal network would give it open internet access. So each core stays internal (its `ports` are
-  # reset below) and a forwarder, attached to both networks, publishes ONE port and relays it to ONE fixed target.
-  forward-twenty:
+  forward-changedetection:
     build: ../egress
     restart: unless-stopped
     entrypoint: ["python", "/usr/local/bin/egress-forward"]
-    command: ["--listen", "0.0.0.0:3000", "--to", "twenty:3000"]
-    ports: ["${TWENTY_PORT:-3010}:3000"]
-    # Stated front (docs/SECURITY_MODEL.md). This is a TCP relay, not an ASGI app: it hosts no route policies
-    # of its own, and the declaration records its topology — it binds 0.0.0.0, publishes one port, and
-    # nothing forwards to it. What it relays to (Twenty) is where route policy would apply.
+    command: ["--listen", "0.0.0.0:5000", "--to", "changedetection:5000"]
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${CHANGEDETECTION_PORT:-5001}:5000"]
+    profiles: [revenue, intelligence]
+    # Stated front (docs/SECURITY_MODEL.md). A TCP relay, not an ASGI app: it hosts no route policies of its own; it binds 0.0.0.0 in its
+    # container, publishes one port, and nothing forwards to it. What it relays to (changedetection) is where route policy applies.
     environment:
       - AGENTIC_OS_BIND_HOST=0.0.0.0
       - AGENTIC_OS_BEHIND_PROXY=0
     networks: [apps, edge]
-    depends_on: [twenty]
+    depends_on: [changedetection]
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+  changedetection:
+    ports: !reset []
+  forward-chatwoot:
+    build: ../egress
+    restart: unless-stopped
+    entrypoint: ["python", "/usr/local/bin/egress-forward"]
+    command: ["--listen", "0.0.0.0:3000", "--to", "chatwoot:3000"]
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${CHATWOOT_PORT:-3003}:3000"]
+    profiles: [customer-success, workflows]
+    # Stated front (docs/SECURITY_MODEL.md). A TCP relay, not an ASGI app: it hosts no route policies of its own; it binds 0.0.0.0 in its
+    # container, publishes one port, and nothing forwards to it. What it relays to (chatwoot) is where route policy applies.
+    environment:
+      - AGENTIC_OS_BIND_HOST=0.0.0.0
+      - AGENTIC_OS_BEHIND_PROXY=0
+    networks: [apps, edge]
+    depends_on: [chatwoot]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  chatwoot:
+    ports: !reset []
+  forward-erpnext-frontend:
+    build: ../egress
+    restart: unless-stopped
+    entrypoint: ["python", "/usr/local/bin/egress-forward"]
+    command: ["--listen", "0.0.0.0:8080", "--to", "erpnext-frontend:8080"]
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${ERPNEXT_PORT:-8092}:8080"]
+    profiles: [revenue, finance, content, workflows]
+    # Stated front (docs/SECURITY_MODEL.md). A TCP relay, not an ASGI app: it hosts no route policies of its own; it binds 0.0.0.0 in its
+    # container, publishes one port, and nothing forwards to it. What it relays to (erpnext-frontend) is where route policy applies.
+    environment:
+      - AGENTIC_OS_BIND_HOST=0.0.0.0
+      - AGENTIC_OS_BEHIND_PROXY=0
+    networks: [apps, edge]
+    depends_on: [erpnext-frontend]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  erpnext-frontend:
+    ports: !reset []
+  forward-lago-api:
+    build: ../egress
+    restart: unless-stopped
+    entrypoint: ["python", "/usr/local/bin/egress-forward"]
+    command: ["--listen", "0.0.0.0:3000", "--to", "lago-api:3000"]
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${LAGO_API_PORT:-3020}:3000"]
+    profiles: [finance, workflows]
+    # Stated front (docs/SECURITY_MODEL.md). A TCP relay, not an ASGI app: it hosts no route policies of its own; it binds 0.0.0.0 in its
+    # container, publishes one port, and nothing forwards to it. What it relays to (lago-api) is where route policy applies.
+    environment:
+      - AGENTIC_OS_BIND_HOST=0.0.0.0
+      - AGENTIC_OS_BEHIND_PROXY=0
+    networks: [apps, edge]
+    depends_on: [lago-api]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  lago-api:
+    ports: !reset []
+  forward-lago-front:
+    build: ../egress
+    restart: unless-stopped
+    entrypoint: ["python", "/usr/local/bin/egress-forward"]
+    command: ["--listen", "0.0.0.0:80", "--to", "lago-front:80"]
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${LAGO_FRONT_PORT:-8095}:80"]
+    profiles: [finance, workflows]
+    # Stated front (docs/SECURITY_MODEL.md). A TCP relay, not an ASGI app: it hosts no route policies of its own; it binds 0.0.0.0 in its
+    # container, publishes one port, and nothing forwards to it. What it relays to (lago-front) is where route policy applies.
+    environment:
+      - AGENTIC_OS_BIND_HOST=0.0.0.0
+      - AGENTIC_OS_BEHIND_PROXY=0
+    networks: [apps, edge]
+    depends_on: [lago-front]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  lago-front:
+    ports: !reset []
+  forward-listmonk:
+    build: ../egress
+    restart: unless-stopped
+    entrypoint: ["python", "/usr/local/bin/egress-forward"]
+    command: ["--listen", "0.0.0.0:9000", "--to", "listmonk:9000"]
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${LISTMONK_PORT:-9000}:9000"]
+    profiles: [revenue, customer-success, content, workflows]
+    # Stated front (docs/SECURITY_MODEL.md). A TCP relay, not an ASGI app: it hosts no route policies of its own; it binds 0.0.0.0 in its
+    # container, publishes one port, and nothing forwards to it. What it relays to (listmonk) is where route policy applies.
+    environment:
+      - AGENTIC_OS_BIND_HOST=0.0.0.0
+      - AGENTIC_OS_BEHIND_PROXY=0
+    networks: [apps, edge]
+    depends_on: [listmonk]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  listmonk:
+    ports: !reset []
   forward-metabase:
     build: ../egress
     restart: unless-stopped
     entrypoint: ["python", "/usr/local/bin/egress-forward"]
     command: ["--listen", "0.0.0.0:3000", "--to", "metabase:3000"]
-    ports: ["${METABASE_PORT:-3001}:3000"]
-    # Stated front (docs/SECURITY_MODEL.md). TCP relay, not an ASGI app: no route policies of its own.
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${METABASE_PORT:-3001}:3000"]
+    profiles: [intelligence]
+    # Stated front (docs/SECURITY_MODEL.md). A TCP relay, not an ASGI app: it hosts no route policies of its own; it binds 0.0.0.0 in its
+    # container, publishes one port, and nothing forwards to it. What it relays to (metabase) is where route policy applies.
     environment:
       - AGENTIC_OS_BIND_HOST=0.0.0.0
       - AGENTIC_OS_BEHIND_PROXY=0
@@ -78,13 +175,17 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+  metabase:
+    ports: !reset []
   forward-postiz:
     build: ../egress
     restart: unless-stopped
     entrypoint: ["python", "/usr/local/bin/egress-forward"]
     command: ["--listen", "0.0.0.0:5000", "--to", "postiz:5000"]
-    ports: ["${POSTIZ_PORT:-4200}:5000"]
-    # Stated front (docs/SECURITY_MODEL.md). TCP relay, not an ASGI app: no route policies of its own.
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${POSTIZ_PORT:-4200}:5000"]
+    profiles: [revenue, content]
+    # Stated front (docs/SECURITY_MODEL.md). A TCP relay, not an ASGI app: it hosts no route policies of its own; it binds 0.0.0.0 in its
+    # container, publishes one port, and nothing forwards to it. What it relays to (postiz) is where route policy applies.
     environment:
       - AGENTIC_OS_BIND_HOST=0.0.0.0
       - AGENTIC_OS_BEHIND_PROXY=0
@@ -93,19 +194,184 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-
-  twenty:   {ports: !reset []}
-  metabase: {ports: !reset []}
-
-  projects-console:        {environment: *egress_env}
-  revenue-agent:           {environment: *egress_env}
-  intelligence-agent:      {environment: *egress_env}
-  content-agent:           {environment: *egress_env}
-  security-compliance:     {environment: *egress_env}
-  finance-agent:           {environment: *egress_env}
-  customer-success:        {environment: *egress_env}
   postiz:
+    ports: !reset []
+  forward-projects:
+    build: ../egress
+    restart: unless-stopped
+    entrypoint: ["python", "/usr/local/bin/egress-forward"]
+    command: ["--listen", "0.0.0.0:8787", "--to", "projects:8787"]
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${PROJECTS_HTTP_PORT:-8090}:8787"]
+    # Stated front (docs/SECURITY_MODEL.md). A TCP relay, not an ASGI app: it hosts no route policies of its own; it binds 0.0.0.0 in its
+    # container, publishes one port, and nothing forwards to it. What it relays to (projects) is where route policy applies.
+    environment:
+      - AGENTIC_OS_BIND_HOST=0.0.0.0
+      - AGENTIC_OS_BEHIND_PROXY=0
+    networks: [apps, edge]
+    depends_on: [projects]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  projects:
+    ports: !reset []
     environment: *egress_env
+  forward-suite-content:
+    build: ../egress
+    restart: unless-stopped
+    entrypoint: ["python", "/usr/local/bin/egress-forward"]
+    command: ["--listen", "0.0.0.0:8300", "--to", "suite-content:8300"]
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${SUITE_CONTENT_PORT:-8305}:8300"]
+    profiles: [content]
+    # Stated front (docs/SECURITY_MODEL.md). A TCP relay, not an ASGI app: it hosts no route policies of its own; it binds 0.0.0.0 in its
+    # container, publishes one port, and nothing forwards to it. What it relays to (suite-content) is where route policy applies.
+    environment:
+      - AGENTIC_OS_BIND_HOST=0.0.0.0
+      - AGENTIC_OS_BEHIND_PROXY=0
+    networks: [apps, edge]
+    depends_on: [suite-content]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  suite-content:
+    ports: !reset []
+    environment: *egress_env
+  forward-suite-customer-success:
+    build: ../egress
+    restart: unless-stopped
+    entrypoint: ["python", "/usr/local/bin/egress-forward"]
+    command: ["--listen", "0.0.0.0:8300", "--to", "suite-customer-success:8300"]
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${SUITE_CUSTOMER_SUCCESS_PORT:-8304}:8300"]
+    profiles: [customer-success, workflows]
+    # Stated front (docs/SECURITY_MODEL.md). A TCP relay, not an ASGI app: it hosts no route policies of its own; it binds 0.0.0.0 in its
+    # container, publishes one port, and nothing forwards to it. What it relays to (suite-customer-success) is where route policy applies.
+    environment:
+      - AGENTIC_OS_BIND_HOST=0.0.0.0
+      - AGENTIC_OS_BEHIND_PROXY=0
+    networks: [apps, edge]
+    depends_on: [suite-customer-success]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  suite-customer-success:
+    ports: !reset []
+    environment: *egress_env
+  forward-suite-finance:
+    build: ../egress
+    restart: unless-stopped
+    entrypoint: ["python", "/usr/local/bin/egress-forward"]
+    command: ["--listen", "0.0.0.0:8300", "--to", "suite-finance:8300"]
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${SUITE_FINANCE_PORT:-8303}:8300"]
+    profiles: [finance, workflows]
+    # Stated front (docs/SECURITY_MODEL.md). A TCP relay, not an ASGI app: it hosts no route policies of its own; it binds 0.0.0.0 in its
+    # container, publishes one port, and nothing forwards to it. What it relays to (suite-finance) is where route policy applies.
+    environment:
+      - AGENTIC_OS_BIND_HOST=0.0.0.0
+      - AGENTIC_OS_BEHIND_PROXY=0
+    networks: [apps, edge]
+    depends_on: [suite-finance]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  suite-finance:
+    ports: !reset []
+    environment: *egress_env
+  forward-suite-intelligence:
+    build: ../egress
+    restart: unless-stopped
+    entrypoint: ["python", "/usr/local/bin/egress-forward"]
+    command: ["--listen", "0.0.0.0:8300", "--to", "suite-intelligence:8300"]
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${SUITE_INTELLIGENCE_PORT:-8302}:8300"]
+    profiles: [intelligence]
+    # Stated front (docs/SECURITY_MODEL.md). A TCP relay, not an ASGI app: it hosts no route policies of its own; it binds 0.0.0.0 in its
+    # container, publishes one port, and nothing forwards to it. What it relays to (suite-intelligence) is where route policy applies.
+    environment:
+      - AGENTIC_OS_BIND_HOST=0.0.0.0
+      - AGENTIC_OS_BEHIND_PROXY=0
+    networks: [apps, edge]
+    depends_on: [suite-intelligence]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  suite-intelligence:
+    ports: !reset []
+    environment: *egress_env
+  forward-suite-revenue:
+    build: ../egress
+    restart: unless-stopped
+    entrypoint: ["python", "/usr/local/bin/egress-forward"]
+    command: ["--listen", "0.0.0.0:8300", "--to", "suite-revenue:8300"]
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${SUITE_REVENUE_PORT:-8301}:8300"]
+    profiles: [revenue, workflows]
+    # Stated front (docs/SECURITY_MODEL.md). A TCP relay, not an ASGI app: it hosts no route policies of its own; it binds 0.0.0.0 in its
+    # container, publishes one port, and nothing forwards to it. What it relays to (suite-revenue) is where route policy applies.
+    environment:
+      - AGENTIC_OS_BIND_HOST=0.0.0.0
+      - AGENTIC_OS_BEHIND_PROXY=0
+    networks: [apps, edge]
+    depends_on: [suite-revenue]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  suite-revenue:
+    ports: !reset []
+    environment: *egress_env
+  forward-suite-security-compliance:
+    build: ../egress
+    restart: unless-stopped
+    entrypoint: ["python", "/usr/local/bin/egress-forward"]
+    command: ["--listen", "0.0.0.0:8300", "--to", "suite-security-compliance:8300"]
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${SUITE_SECURITY_COMPLIANCE_PORT:-8306}:8300"]
+    profiles: [security-compliance]
+    # Stated front (docs/SECURITY_MODEL.md). A TCP relay, not an ASGI app: it hosts no route policies of its own; it binds 0.0.0.0 in its
+    # container, publishes one port, and nothing forwards to it. What it relays to (suite-security-compliance) is where route policy applies.
+    environment:
+      - AGENTIC_OS_BIND_HOST=0.0.0.0
+      - AGENTIC_OS_BEHIND_PROXY=0
+    networks: [apps, edge]
+    depends_on: [suite-security-compliance]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  suite-security-compliance:
+    ports: !reset []
+    environment: *egress_env
+  forward-twenty:
+    build: ../egress
+    restart: unless-stopped
+    entrypoint: ["python", "/usr/local/bin/egress-forward"]
+    command: ["--listen", "0.0.0.0:3000", "--to", "twenty:3000"]
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${TWENTY_PORT:-3010}:3000"]
+    profiles: [revenue, workflows]
+    # Stated front (docs/SECURITY_MODEL.md). A TCP relay, not an ASGI app: it hosts no route policies of its own; it binds 0.0.0.0 in its
+    # container, publishes one port, and nothing forwards to it. What it relays to (twenty) is where route policy applies.
+    environment:
+      - AGENTIC_OS_BIND_HOST=0.0.0.0
+      - AGENTIC_OS_BEHIND_PROXY=0
+    networks: [apps, edge]
+    depends_on: [twenty]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  twenty:
+    ports: !reset []
+  forward-umami:
+    build: ../egress
+    restart: unless-stopped
+    entrypoint: ["python", "/usr/local/bin/egress-forward"]
+    command: ["--listen", "0.0.0.0:3000", "--to", "umami:3000"]
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:${UMAMI_PORT:-3002}:3000"]
+    profiles: [intelligence]
+    # Stated front (docs/SECURITY_MODEL.md). A TCP relay, not an ASGI app: it hosts no route policies of its own; it binds 0.0.0.0 in its
+    # container, publishes one port, and nothing forwards to it. What it relays to (umami) is where route policy applies.
+    environment:
+      - AGENTIC_OS_BIND_HOST=0.0.0.0
+      - AGENTIC_OS_BEHIND_PROXY=0
+    networks: [apps, edge]
+    depends_on: [umami]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  umami:
     ports: !reset []
 
 networks:
@@ -114,4 +380,4 @@ networks:
   outbound:
     driver: bridge          # the proxy's route to the outside
   edge:
-    driver: bridge          # caddy's published port
+    driver: bridge          # the forwarders' published ports

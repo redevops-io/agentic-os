@@ -27,12 +27,18 @@ from .library import builtin_names, get_methodology, meddicc, spiced
 from .blockers import Blocker, BlockerType, InterventionKind, infer_blockers
 from .hypotheses import ClosingHypothesis, hypothesis_for, plan_hypotheses
 from .autonomy import ActionDisposition, AutonomyLevel, disposition, risk_tier_for
+from .authority import (
+    CLASS_PERMISSIONS, CLASS_POLICY, ActionClass, ApprovalScope, AuthorityError, ClassPolicy, UnknownActionClass,
+    capability_problems, classify, permissions_for, validate_grants,
+)
 from .candidates import (
     CandidateAction, ScoredAction, best_action, candidates_from_hypothesis, no_action, score_actions,
     to_priority_candidate,
 )
 from .close_plan import (
-    ClosePlanMissionSpec, DealClosePlan, PlannedStep, compile_close_plan, handoff, to_mission_spec,
+    PREVIOUS_SECRET_ENV, ClosePlanMissionSpec, DealClosePlan, PlannedStep, SubmissionLedger, advance_spec,
+    compile_close_plan, decompose_step, delegate_spec, handoff, ledger_for, register_original,
+    resolve_unknown_mission, retry_spec, submit_spec, to_mission_spec, validate_spec,
 )
 from .learn import (
     AttributionRung, ClosingInterventionOutcome, ClosingPriors, InterventionLedger, apply_priors,
@@ -59,6 +65,10 @@ __all__ = [
     "to_priority_candidate", "score_actions", "best_action",
     "DealClosePlan", "PlannedStep", "compile_close_plan",
     "ClosePlanMissionSpec", "to_mission_spec", "handoff",
+    "validate_spec", "retry_spec", "delegate_spec", "decompose_step", "submit_spec", "advance_spec",
+    "SubmissionLedger", "ledger_for", "register_original", "resolve_unknown_mission", "PREVIOUS_SECRET_ENV",
+    "ActionClass", "ApprovalScope", "ClassPolicy", "CLASS_POLICY", "AuthorityError", "UnknownActionClass",
+    "classify", "validate_grants", "CLASS_PERMISSIONS", "permissions_for", "capability_problems",
     "AttributionRung", "ClosingInterventionOutcome", "classify_rung", "attribution_strength",
     "ClosingPriors", "calibrate", "apply_priors", "InterventionLedger",
     "LabeledDeal", "DealEvaluation", "PilotScorecard", "evaluate_deal", "run_pilot", "render_scorecard",

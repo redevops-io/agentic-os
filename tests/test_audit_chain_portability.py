@@ -131,6 +131,7 @@ def test_a_log_whose_lines_were_rewritten_to_crlf_still_loads_and_the_next_appen
     raw = (GOLDEN / "event_log.jsonl").read_bytes()
     p = tmp_path / "crlf.jsonl"
     p.write_bytes(raw.replace(b"\n", b"\r\n"))
+    EventStore(str(p), strict=False).reanchor()               # a golden log has no anchor of its own: it is accepted on purpose
     store = EventStore(str(p))
     assert verify_chain(store.all()).ok
     assert {m: store.head(m) for m in ("m-1", "m-2")} == _canon()["heads"]

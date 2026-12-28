@@ -9,6 +9,7 @@ from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.types import (
     CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState,
 )
+from tests._grants import registry_grants
 
 
 def _spec(name, op, provides):
@@ -48,7 +49,7 @@ def test_conflicting_belief_gates_then_resolves():
         IntentStep(outcome="offer", need="make a tailored offer", inputs_from=["signal_a", "signal_b", "tier"]),
     ]
     rt = MissionRuntime(reg, Executor(client), planner=_Planner(steps))
-    m = rt.create_mission("make a tailored offer", policy_refs=["*"])
+    m = rt.create_mission("make a tailored offer", policy_refs=registry_grants(rt))
     rt.run(m.id)
 
     assert m.state == MissionState.WAITING_HUMAN
@@ -78,7 +79,7 @@ def test_low_confidence_single_source_gates():
         IntentStep(outcome="offer", need="make an offer", inputs_from=["signal_a", "tier"]),
     ]
     rt = MissionRuntime(reg, Executor(client), planner=_Planner(steps))
-    m = rt.create_mission("offer", policy_refs=["*"])
+    m = rt.create_mission("offer", policy_refs=registry_grants(rt))
     rt.run(m.id)
     assert m.state == MissionState.WAITING_HUMAN and rt.repo.pending_human(m.id)["key"] == "tier"
     rt.approve(m.id, rt.repo.pending_human(m.id)["node_id"], "resolve", edit={"value": "platinum"})

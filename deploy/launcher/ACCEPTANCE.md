@@ -25,13 +25,13 @@ Fresh Windows 11 VM
   → user approves in the UI
   → Mission executes → verified outcome
   → RESTART the VM
-  → mission state / ledger / telemetry SURVIVES (durable fold; DuckDB/Postgres backend)
+  → mission state / ledger / telemetry SURVIVES (durable fold; JSONL event log with its anchor)
 ```
 
 Maps to the tested Python brain: `device_posture` → `default_llm.resolve_llm` → Sidekick outcome
 → `provisioning.resolve` → `governed_install` (park/approve/execute + saga) →
 `onboarding`/`TwentyKeyProvisioner` (on-device key + notice) → `bootstrap.bootstrap` →
-`event_backends` (durable ledger) → `security_monitor.durable_sink` (durable telemetry).
+`store.EventStore` (durable, hash-chained ledger) → `security_monitor.durable_sink` (durable telemetry).
 
 ## Snapshot matrix (regression-testable — snapshot back to pristine and re-run)
 

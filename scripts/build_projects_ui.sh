@@ -19,4 +19,6 @@ mkdir -p "$ROOT/agentic_os/projects_ui"
 cp -r "$UI_REPO/dist/"* "$ROOT/agentic_os/projects_ui/"
 # mark it as a deliberate local build so scripts/fetch_projects_ui.py (wheel-build hook) does not replace it
 echo "local-build" > "$ROOT/agentic_os/projects_ui/.pinned-sha256"
+# the UI repository's own dist/hero.jpg (an image with third-party generator metadata) is NOT part of the product (D-LIC-8 option c)
+rm -f "$ROOT/agentic_os/projects_ui/hero.jpg"
 echo "vendored $UI_REPO/dist (base=$BASE, api=$API_BASE) -> agentic_os/projects_ui/"
