@@ -44,11 +44,44 @@ def environment(home: str, port: int) -> dict:
     return env
 
 
-def request(url: str, *, method: str = "GET", body: object = None, headers: "dict | None" = None, token: str = ""):
+def run_bounded(cmd: list, timeout: float, env: "dict | None" = None, cwd: "str | None" = None) -> "subprocess.CompletedProcess[str]":
+    """Run a tool with its output in files (never pipes) and a wait that ends. ``subprocess.run(capture_output=True, timeout=...)`` is not
+    bounded on Windows: when the time runs out, CPython kills the process and then calls ``communicate()`` with NO timeout, which waits for
+    every process that inherited the pipes (for example a one-file program's child) to close them. Out of time here, the whole process tree
+    is ended and ``returncode`` is None; the output so far is returned either way."""
+    d = tempfile.mkdtemp(prefix="bounded-")
+    so_p, se_p = os.path.join(d, "out"), os.path.join(d, "err")
+    with open(so_p, "wb") as so, open(se_p, "wb") as se, open(os.devnull, "rb") as nul:
+        p = subprocess.Popen(list(cmd), stdin=nul, stdout=so, stderr=se, env=env, cwd=cwd, start_new_session=(sys.platform != "win32"))
+    try:
+        code = p.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        code = None
+        if sys.platform == "win32":
+            with open(os.devnull, "wb") as dn:
+                k = subprocess.Popen(["taskkill", "/PID", str(p.pid), "/T", "/F"], stdin=subprocess.DEVNULL, stdout=dn, stderr=dn)
+            try:
+                k.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                k.kill()
+        else:
+            try:
+                os.killpg(p.pid, 9)
+            except OSError:
+                pass
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+    out, err = (open(x, encoding="utf-8", errors="replace").read() for x in (so_p, se_p))
+    return subprocess.CompletedProcess(list(cmd), code, out, err)
+
+
+def request(url: str, *, method: str = "GET", body: object = None, headers: "dict | None" = None, token: str = "", timeout: float = 60):
     h = {"content-type": "application/json", **(headers or {}), **({"authorization": "Bearer " + token} if token else {})}
     req = urllib.request.Request(url, method=method, data=None if body is None else json.dumps(body).encode(), headers=h)
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read()
             return r.status, json.loads(raw or b"{}")
     except urllib.error.HTTPError as e:
@@ -58,23 +91,48 @@ def request(url: str, *, method: str = "GET", body: object = None, headers: "dic
             return e.code, {}
 
 
+#: how long App.start waits, in all, for the session route once the app has printed its one-time code
+SESSION_WAIT_S = 30.0
+
+
 class App:
     """The installed sidecar in one per-user home, started and stopped."""
 
-    def __init__(self, sidecar: str, home: str):
+    def __init__(self, sidecar: str, home: str, extra_env: "dict | None" = None, credentials_key: str = ""):
+        """``extra_env``: more variables for the app (for example the variable a model key is named by). ``credentials_key``: the credential
+        store's master key, sent on the tether as a desktop launcher sends it (``serve --credentials-key-on-stdin``), when this build's ``serve``
+        takes that flag; a build before the credential store gets none (``self.key_sent`` says which)."""
         self.sidecar, self.home, self.runs = sidecar, os.path.abspath(home), 0
         os.makedirs(self.home, exist_ok=True)
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
         self.env, self.url, self.session, self.proc = environment(self.home, self.port), f"http://127.0.0.1:{self.port}", {}, None
+        self.env.update(extra_env or {})
+        self.credentials_key, self.key_sent, self._flags = credentials_key, False, {}
+
+    def takes(self, flag: str) -> bool:
+        """Whether this build's ``serve`` names `flag` in its usage text (bounded; asked once per App)."""
+        if flag not in self._flags:
+            try:
+                r = run_bounded([self.sidecar, "serve", "--help"], timeout=120, env=self.env)
+                self._flags[flag] = r.returncode is not None and flag in (r.stdout + r.stderr)
+            except OSError:
+                self._flags[flag] = False
+        return self._flags[flag]
 
     def start(self) -> None:
         self.runs += 1
         path = os.path.join(tempfile.mkdtemp(prefix="probe-log-"), "serve.log")
+        self.log_path = path
+        with_key = bool(self.credentials_key) and self.takes("--credentials-key-on-stdin")
         with open(path, "wb") as log:
-            self.proc = subprocess.Popen([self.sidecar, "serve", "--exit-on-stdin-eof"], stdin=subprocess.PIPE, stdout=log,
-                                         stderr=subprocess.STDOUT, env=self.env)
+            self.proc = subprocess.Popen([self.sidecar, "serve", "--exit-on-stdin-eof"] + (["--credentials-key-on-stdin"] if with_key else []),
+                                         stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, env=self.env)
+        if with_key:                                       # the launcher's first line on the tether: the store's key (only the key field)
+            self.proc.stdin.write(json.dumps({"credentials_key": self.credentials_key}).encode() + b"\n")
+            self.proc.stdin.flush()
+        self.key_sent = with_key
         code = None
         for _ in range(240):
             with open(path, encoding="utf-8", errors="replace") as fh:
@@ -89,9 +147,10 @@ class App:
             with open(path, encoding="utf-8", errors="replace") as fh:
                 raise SystemExit("the app did not start:\n" + fh.read()[-2000:])
         status, made = 0, "no answer within 30 s of waiting for the session route"
-        for _ in range(60):
+        end = time.monotonic() + SESSION_WAIT_S             # 30 s in all: each try's own timeout is what is left of them (it was 60 tries of 60 s)
+        while time.monotonic() < end:
             try:
-                status, made = request(self.url + "/api/local/session", method="POST", body={"code": code})
+                status, made = request(self.url + "/api/local/session", method="POST", body={"code": code}, timeout=max(1.0, min(10.0, end - time.monotonic())))
                 break
             except OSError as e:
                 made = f"timed out after 30 s waiting for the session route: {e}"
@@ -114,7 +173,7 @@ class App:
         return request(self.url + f"/api/agent-gateway/capabilities/{tool}/invoke", method="POST", body=args, token=token)
 
     def command(self, *args: str) -> dict:
-        r = subprocess.run([self.sidecar, "agent", *args], env=self.env, capture_output=True, text=True, timeout=120)
+        r = run_bounded([self.sidecar, "agent", *args], timeout=120, env=self.env)
         try:
             return json.loads(r.stdout[r.stdout.index("{"):])
         except ValueError:

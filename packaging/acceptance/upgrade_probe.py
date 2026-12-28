@@ -13,18 +13,33 @@ Downgrade is NOT a documented feature of the desktop app, so what the previous v
 OBSERVATION, never as a pass. What IS checked: after going back to the previous version and forward again, nothing the candidate had was lost.
 
 Nothing here signs or publishes. The app runs in a throwaway profile under --work. Installers are installed system-wide on Windows and for
-.deb (needs msiexec rights / sudo), which is why those kinds belong on a throwaway runner."""
+.deb (needs msiexec rights / sudo), which is why those kinds belong on a throwaway runner.
+
+No wait is unbounded and no hang is silent (rehearsal 52288729574 and Q1b 52195177194: three MSI upgrade jobs sat in this step until the job
+timeout and left no log). Every installer and tool runs with its output in a file (never a pipe a left-over child could hold open) and a
+bounded wait; msiexec writes a verbose log (/l*v). A wait that runs out records, prints and fails with the evidence (the msiexec log's tail
+and the processes of the installer and the app, with their parents and command lines) and then ends what it started. Before every Windows
+install and uninstall the app's processes still running are recorded as an observation: an app that keeps its files open across a stop is a
+product finding, not something to clean up quietly. A watchdog (--deadline-minutes, inside the step's own timeout) ends the whole run the
+same way, with every thread's stack, if anything else never returns."""
 from __future__ import annotations
 
 import argparse
+import base64
+import faulthandler
 import glob
+import hashlib
+import http.server
+import io
 import json
 import os
 import platform
 import re
+import secrets
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -46,18 +61,128 @@ def observe(name: str, value: object) -> None:
     print("OBSERVED " + name + ": " + json.dumps(value)[:400], flush=True)
 
 
+#: what the person had, phase by phase: {item: {phase: "kept" | "LOST" | "observed: ..." | "n/a: ..."}} (the before/after matrix of the result)
+MATRIX: dict = {}
+PHASES = ("previous", "after the upgrade", "after a restart", "after the downgrade (previous version)", "after going forward again")
+
+
+def mark(item: str, phase: str, ok, note: str = "") -> None:
+    """One cell of the matrix: True kept (a passing check), False LOST (a failing check), None observed only (with `note`)."""
+    cell = ("present" if phase == "previous" else "kept") if ok else "LOST"
+    MATRIX.setdefault(item, {})[phase] = cell if ok is not None else "observed: " + note[:160]
+
+
 # ── installing, per kind ────────────────────────────────────────────────────────────────────────────────────────────
+#: the processes that can hold the installer or the installed app: what a hang's evidence lists
+EVIDENCE_PROCESSES = r"^(msiexec|agentic|redevops|rails-mcp|msedgewebview2|uninstall|python)"
+#: how long one msiexec or NSIS run may take (they take seconds on a hosted runner; the job's own timeout is far away)
+INSTALLER_TIMEOUT_S = 240
+#: the msiexec verbose logs written so far (the newest is the one a hang is about)
+MSI_LOGS: list = []
+
+
+def _bounded(cmd: list, timeout: int = 60) -> str:
+    """A tool's output for the evidence; never raises and never waits longer than `timeout`."""
+    try:
+        r = dp.run_bounded(cmd, timeout=timeout)                     # files, not pipes: see data_probe.run_bounded
+        return (r.stdout + r.stderr).strip() + ("" if r.returncode is not None else f"\n(ended after {timeout} s)")
+    except Exception as e:  # noqa: BLE001
+        return f"(could not run {os.path.basename(cmd[0])}: {type(e).__name__}: {e})"
+
+
+def processes(pattern: str = EVIDENCE_PROCESSES) -> str:
+    """The running processes whose name matches `pattern`, with their parent and command line (Windows: CIM; elsewhere: ps)."""
+    if sys.platform == "win32":
+        return _bounded(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                         f"Get-CimInstance Win32_Process | Where-Object {{ $_.Name -match '{pattern}' }} | "
+                         "Select-Object ProcessId, ParentProcessId, Name, CreationDate, ExecutablePath, CommandLine | Format-List | Out-String -Width 400"])
+    out = _bounded(["ps", "-axo", "pid,ppid,etime,command"])
+    return "\n".join(l for l in out.splitlines() if re.search(r"msiexec|agentic|redevops|rails-mcp|python", l) or l.lstrip().startswith("PID"))
+
+
+def app_processes(install_dir: str) -> list:
+    """Windows: the processes running from the installed app's folder (path and pid)."""
+    if sys.platform != "win32" or not install_dir:
+        return []
+    folder = install_dir.replace("'", "''")
+    out = _bounded(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                    f"Get-CimInstance Win32_Process | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith('{folder}', "
+                    "[System.StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $($_.ExecutablePath)\" }"])
+    return [l.strip() for l in out.splitlines() if l.strip()]
+
+
+def log_tail(path: str, lines: int = 80) -> str:
+    """The end of a log file; msiexec writes UTF-16 with a byte-order mark."""
+    try:
+        raw = open(path, "rb").read()
+    except OSError as e:
+        return f"(no log {os.path.basename(path)}: {e.__class__.__name__})"
+    text = raw.decode("utf-16", errors="replace") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else raw.decode("utf-8", errors="replace")
+    return "\n".join(text.splitlines()[-lines:])
+
+
+class Hung(RuntimeError):
+    """A tool did not end within its bound: always a failure, never an observation (a downgrade that hangs is not "refused")."""
+
+
+def kill_tree(pid: int) -> str:
+    if sys.platform == "win32":
+        return _bounded(["taskkill", "/PID", str(pid), "/T", "/F"])
+    try:
+        os.kill(pid, 9)
+        return "killed"
+    except OSError as e:
+        return f"{e.__class__.__name__}"
+
+
+def hang_evidence(what: str) -> str:
+    parts = [f"=== {what}", "--- processes:", processes()]
+    if MSI_LOGS:
+        parts += [f"--- the end of {os.path.basename(MSI_LOGS[-1])}:", log_tail(MSI_LOGS[-1])]
+    return "\n".join(parts)
+
+
 class Installer:
     """Install an installer file over whatever is there; ``sidecar()`` is the installed service program."""
 
     def __init__(self, kind: str, work: str):
-        self.kind, self.work, self.side = kind, work, ""
+        self.kind, self.work, self.side, self.n = kind, work, "", 0
 
-    def run(self, *cmd: str, timeout: int = 900, ok_codes=(0,)) -> "subprocess.CompletedProcess[str]":
-        r = subprocess.run(list(cmd), capture_output=True, text=True, timeout=timeout)
-        if r.returncode not in ok_codes:
-            raise RuntimeError(f"{os.path.basename(cmd[0])} exited {r.returncode}: {(r.stdout + r.stderr)[-500:]}")
-        return r
+    def run(self, *cmd: str, timeout: int = 900, ok_codes=(0,), log: str = "") -> "subprocess.CompletedProcess[str]":
+        """Run a tool with its output in files and a bounded wait. Out of time: the evidence is printed and raised, and the tool's process
+        tree is ended (so that nothing it left holds the step open)."""
+        self.n += 1
+        base = os.path.join(self.work, f"run-{self.n}-{os.path.basename(cmd[0])}")
+        with open(base + ".out", "wb") as so, open(base + ".err", "wb") as se, io.open(os.devnull, "rb") as nul:
+            p = subprocess.Popen(list(cmd), stdin=nul, stdout=so, stderr=se)
+        try:
+            code = p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            evidence = hang_evidence(f"{os.path.basename(cmd[0])} did not end within {timeout} s: {' '.join(cmd)}")
+            print(evidence, flush=True)
+            killed = kill_tree(p.pid)
+            try:
+                p.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                pass
+            raise Hung(f"{os.path.basename(cmd[0])} did not end within {timeout} s and was ended ({killed}); the evidence is in the step log. "
+                               + evidence[:2000])
+        out, err = (open(base + s, encoding="utf-8", errors="replace").read() for s in (".out", ".err"))
+        if code not in ok_codes:
+            extra = ("\n--- the end of the msiexec log:\n" + log_tail(log, 40)) if log else ""
+            raise RuntimeError(f"{os.path.basename(cmd[0])} exited {code}: {(out + err)[-500:]}{extra}"[-2500:])
+        return subprocess.CompletedProcess(list(cmd), code, out, err)
+
+    def msiexec(self, *args: str) -> None:
+        log = os.path.join(self.work, f"msiexec-{self.n + 1}.log")
+        MSI_LOGS.append(log)
+        self.run("msiexec", *args, "/qn", "/norestart", "/l*v", log, timeout=INSTALLER_TIMEOUT_S, log=log)
+
+    def still_running(self, before: str) -> None:
+        """Windows: the app's own processes still running before an install or uninstall (they hold its files) are recorded, not ended."""
+        if self.kind in ("msi", "nsis") and self.side:
+            left = app_processes(os.path.dirname(self.side))
+            observe(f"processes of the installed app still running before {before}", left or "none")
 
     def install(self, path: str, downgrade: bool = False) -> str:
         path = os.path.abspath(path)
@@ -75,10 +200,11 @@ class Installer:
                 self.run("hdiutil", "detach", mnt, "-quiet")
             self.side = os.path.join(target, "Contents", "MacOS", "redevops-sidecar")
         elif self.kind in ("msi", "nsis"):
+            self.still_running("installing " + os.path.basename(path))
             if self.kind == "msi":
-                self.run("msiexec", "/i", path, "/qn", "/norestart")
+                self.msiexec("/i", path)
             else:
-                self.run(path, "/S")
+                self.run(path, "/S", timeout=INSTALLER_TIMEOUT_S)
             self.side = self._windows_sidecar()
         elif self.kind == "deb":
             self.run("sudo", "apt-get", "install", "-y", *(["--allow-downgrades"] if downgrade else []), path)
@@ -90,7 +216,9 @@ class Installer:
             image = os.path.join(into, "app.AppImage")
             shutil.copy(path, image)
             os.chmod(image, 0o755)
-            subprocess.run([image, "--appimage-extract"], cwd=into, capture_output=True, timeout=300, check=True)
+            r = dp.run_bounded([image, "--appimage-extract"], timeout=300, cwd=into)
+            if r.returncode != 0:
+                raise RuntimeError(f"--appimage-extract {'did not end within 300 s' if r.returncode is None else f'exited {r.returncode}'}: {(r.stdout + r.stderr)[-500:]}")
             found = [p for p in glob.glob(os.path.join(into, "squashfs-root", "**", "redevops-sidecar"), recursive=True) if os.path.isfile(p)]
             self.side = found[0] if found else ""
         else:
@@ -111,10 +239,11 @@ class Installer:
         return found[0]
 
     def uninstall(self, path: str) -> None:
+        self.still_running("uninstalling")
         if self.kind == "msi":
-            self.run("msiexec", "/x", os.path.abspath(path), "/qn", "/norestart")
+            self.msiexec("/x", os.path.abspath(path))
         elif self.kind == "nsis":
-            self.run(os.path.join(os.path.dirname(self.side), "uninstall.exe"), "/S")
+            self.run(os.path.join(os.path.dirname(self.side), "uninstall.exe"), "/S", timeout=INSTALLER_TIMEOUT_S)
             end = time.monotonic() + 120
             while os.path.exists(self.side):                     # the NSIS uninstaller returns before it has finished
                 if time.monotonic() >= end:
@@ -395,27 +524,40 @@ def seed(app: "dp.App") -> dict:
     s, r = decide(app, ids["rejected"], "reject")
     check("previous: the person rejects one", s == 200 and r.get("state") == "rejected", [s, r])
     seen = snapshot(app, ids)
-    check("previous: one approval still waits, one application is installed", seen["waiting"] and len(seen["waiting"]) == 1 and seen["apps"] == ["upgrade-approved"], seen)
+    ok = check("previous: one approval still waits, one application is installed", seen["waiting"] and len(seen["waiting"]) == 1 and seen["apps"] == ["upgrade-approved"], seen)
+    for item in DATA_ITEMS:
+        mark(item, "previous", ok)
     return {"project": project, "note": note, "agent": made.get("agent", {}).get("id"), "token": token, "ids": ids, "before": seen, "files": app.files()}
+
+
+#: the person's workspace data, settings and credentials the upgrade checks follow (the rows of the matrix besides the model endpoint's)
+DATA_ITEMS = ("data: every file the previous version saved", "data: a note", "data: decided approvals (approved, rejected)",
+              "data: the application installed by approval", "data: an approval left waiting", "setting: a connected agent and its permissions",
+              "credential: the agent's token")
 
 
 def verify_upgraded(app: "dp.App", old: dict) -> None:
     ids, before = old["ids"], old["before"]
     lost = [f for f in old["files"] if f not in app.files() and not f.endswith(("-wal", "-shm", ".log")) and "/launch/" not in f and not f.endswith("gateway.json")]
-    check("upgrade: no file the previous version saved is gone", not lost, lost)
+    mark(DATA_ITEMS[0], "after the upgrade", check("upgrade: no file the previous version saved is gone", not lost, lost))
     _, kept = app.person(f"/api/projects/{old['project']}/capture")
-    check("upgrade: the note is there", isinstance(kept, list) and any(old["note"] in json.dumps(c) for c in kept), kept)
+    mark(DATA_ITEMS[1], "after the upgrade", check("upgrade: the note is there", isinstance(kept, list) and any(old["note"] in json.dumps(c) for c in kept), kept))
     _, agents = app.person("/api/local-agents")
     mine = [a for a in agents.get("agents", []) if a.get("id") == old["agent"]]
-    check("upgrade: the agent is listed, active, with the same permissions", len(mine) == 1 and mine[0].get("active") and sorted(mine[0].get("grants", [])) == ["apps.install", "apps.use", "projects.read"], mine)
+    agent_ok = check("upgrade: the agent is listed, active, with the same permissions", len(mine) == 1 and mine[0].get("active") and sorted(mine[0].get("grants", [])) == ["apps.install", "apps.use", "projects.read"], mine)
+    mark(DATA_ITEMS[5], "after the upgrade", agent_ok)
     now = snapshot(app, ids)
+    decided = True
     for key in ("approved", "rejected"):
-        check(f"upgrade: the '{key}' decision is recorded as it was", now["cards"][key]["http"] == 200 and now["cards"][key]["state"] == before["cards"][key]["state"]
+        decided &= check(f"upgrade: the '{key}' decision is recorded as it was", now["cards"][key]["http"] == 200 and now["cards"][key]["state"] == before["cards"][key]["state"]
               and not now["cards"][key]["waiting"], [before["cards"][key], now["cards"][key]])
-    check("upgrade: the approved application is installed and the rejected one is not", now["apps"] == before["apps"] == ["upgrade-approved"], now["apps"])
+    mark(DATA_ITEMS[2], "after the upgrade", decided)
+    mark(DATA_ITEMS[3], "after the upgrade", check("upgrade: the approved application is installed and the rejected one is not",
+                                                   now["apps"] == before["apps"] == ["upgrade-approved"], now["apps"]))
     w0, w1 = before["cards"]["waiting"], now["cards"]["waiting"]
-    check("upgrade: the waiting approval still waits, with the same title and digest, and only it waits",
+    waits = check("upgrade: the waiting approval still waits, with the same title and digest, and only it waits",
           w1["http"] == 200 and w1["waiting"] is True and w1["title"] == w0["title"] and w1["digest"] == w0["digest"] and now["waiting"] == before["waiting"], [w0, w1, now["waiting"]])
+    mark(DATA_ITEMS[4], "after the upgrade", waits)
     _, today = app.person(f"/api/projects/{old['project']}/today")
     _, attention = app.person(f"/api/projects/{old['project']}/attention")
     _, said = app.person("/api/sidekick", "POST", {"ctx": {"project": old["project"]}, "text": "what needs me today?"})
@@ -424,7 +566,7 @@ def verify_upgraded(app: "dp.App", old: dict) -> None:
           and "waiting for you" in str(said.get("text", "")) and "Nothing needs you" not in str(said.get("text", "")),
           [today.get("headline"), len(attention) if isinstance(attention, list) else attention, str(said.get("text", ""))[:200]])
     status, again = app.agent(old["token"], "projects.list")
-    check("upgrade: the agent's token still works", status == 200 and again.get("status") == "ok", [status, again])
+    mark(DATA_ITEMS[6], "after the upgrade", check("upgrade: the agent's token still works", status == 200 and again.get("status") == "ok", [status, again]))
     s, done = decide(app, ids["waiting"], "approve")
     asked = s == 200 and done.get("waiting") is True and done.get("title") == w0["title"] and any(
         c.get("label") == "Note" and str(c.get("value", "")).startswith("approve it again") for c in done.get("changes") or [])
@@ -444,7 +586,212 @@ def verify_upgraded(app: "dp.App", old: dict) -> None:
     app.stop()
     app.start()
     kept_after = snapshot(app, ids)
-    check("upgrade: after a restart every decision and application is kept", kept_after == after, [after, kept_after])
+    restarted = check("upgrade: after a restart every decision and application is kept", kept_after == after, [after, kept_after])
+    for item in DATA_ITEMS[2:5]:
+        mark(item, "after a restart", restarted)
+
+
+# ── settings and credentials: a model endpoint the person authorized, and the keys it is used with ───────────────────────────────────
+PROBE_MODEL = "probe-model"
+KEPT_MODEL = "probe-model-kept"
+KEY_ENV = "PROBE_MODEL_KEY"
+
+
+def _fingerprint(value: str) -> str:
+    """What the evidence says about a key or an Authorization header: a short digest, never the value."""
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
+
+
+class KeyedModel:
+    """A loopback model server that records, for each request, the digest of the Authorization header it got (never the header)."""
+
+    def __init__(self):
+        self.calls: list = []
+        outer = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def _send(self, raw: bytes):
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _record(self, method: str):
+                outer.calls.append({"method": method, "path": self.path, "auth": _fingerprint(self.headers.get("Authorization", ""))})
+
+            def do_GET(self):
+                self._record("GET")
+                self._send(json.dumps({"data": [{"id": PROBE_MODEL}, {"id": KEPT_MODEL}]}).encode())
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("content-length", 0) or 0))
+                self._record("POST")
+                self._send(json.dumps({"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+                                       "usage": {"prompt_tokens": 5, "completion_tokens": 1}}).encode())
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def used_with(self, key: str, since: int) -> bool:
+        """A chat request since call `since` carried exactly ``Bearer <key>``."""
+        want = _fingerprint("Bearer " + key)
+        return any(c["method"] == "POST" and c["auth"] == want for c in self.calls[since:])
+
+
+def endpoints(app: "dp.App") -> dict:
+    """{id: (url, model, categories, key_env, key_stored)} of the model endpoints the person authorized; {} where the build has none."""
+    s, view = app.person("/api/model-egress")
+    if s != 200 or not isinstance(view, dict):
+        return {}
+    return {e["id"]: (e.get("url"), e.get("model"), tuple(e.get("categories") or ()), e.get("key_env"), bool(e.get("key_stored")))
+            for e in view.get("endpoints") or [] if isinstance(e, dict) and e.get("id")}
+
+
+def endpoint_works(app: "dp.App", model: KeyedModel, auth_id: str, key: str) -> tuple:
+    """(ok, evidence): the app's own test of an authorized endpoint answered AND the model server received exactly that key."""
+    n0 = len(model.calls)
+    s, out = app.person(f"/api/model-egress/{auth_id}/test", "POST", {})
+    test = (out or {}).get("test") if isinstance(out, dict) else None
+    ok = s == 200 and isinstance(test, dict) and test.get("ok") is True and model.used_with(key, n0)
+    return ok, {"http": s, "test_ok": (test or {}).get("ok") if isinstance(test, dict) else None, "words": str((test or {}).get("words", ""))[:160],
+                "right_key_received": model.used_with(key, n0), "requests": len(model.calls) - n0}
+
+
+def not_in_this_build(status: int, body: object) -> bool:
+    """A route the build does not have: 404 or 405, or (app 0.1.7) the deny-by-default 403 of its authorization middleware, which names a
+    route it has no policy for ("POST /api/model-egress has no authorization policy")."""
+    return status in (404, 405) or (status == 403 and "has no authorization policy" in json.dumps(body))
+
+
+def seed_settings(app: "dp.App", model: KeyedModel, project: str) -> dict:
+    """The previous version: a model endpoint authorized for questions, its key named by a variable (the only way a key reached an app
+    before the credential store). A build without model endpoints (app 0.1.7) has nothing of this to keep: that is said, not passed."""
+    seen, view = app.person("/api/model-egress")
+    s, made = (seen, view) if seen != 200 else app.person("/api/model-egress", "POST", {"url": model.url, "categories": ["question"], "model": PROBE_MODEL,
+                                                                                     "key_env": KEY_ENV, "note": "upgrade probe", "save_anyway": True})
+    if not_in_this_build(seen, view) or not_in_this_build(s, made):
+        observe("previous: this version has no model endpoints (nothing of that kind to keep)", [seen, view if seen != 200 else "", s])
+        for item in ("setting: the model endpoint the person authorized", "credential: the key it is used with (named variable)"):
+            mark(item, "previous", None, "not in this version")
+        return {}
+    auth = ((made or {}).get("authorization") or {}).get("id") if isinstance(made, dict) else None
+    check("previous: the person authorizes a model endpoint for questions, its key named by a variable", s == 200 and bool(auth), [s, made])
+    mark("setting: the model endpoint the person authorized", "previous", s == 200 and bool(auth))
+    mark("credential: the key it is used with (named variable)", "previous", None, "named; the previous version has no test of it")
+    return {"endpoint": auth, "endpoints": endpoints(app)} if auth else {}
+
+
+def verify_settings(app: "dp.App", model: KeyedModel, old: dict, env_key: str, phase: str) -> None:
+    """The candidate after the upgrade: the endpoint and its key are kept and work."""
+    if not old.get("endpoint"):
+        return
+    now = endpoints(app)
+    same = {k: v for k, v in now.items() if k == old["endpoint"]} == {k: v for k, v in old["endpoints"].items() if k == old["endpoint"]}
+    check(f"{phase}: the model endpoint the person authorized is kept as it was (address, model, what it may receive, its key's variable)", same,
+          [old["endpoints"], now])
+    mark("setting: the model endpoint the person authorized", phase, same)
+    ok, ev = endpoint_works(app, model, old["endpoint"], env_key)
+    check(f"{phase}: that endpoint still works with its key: the app's test answers and the model server received exactly that key", ok, ev)
+    mark("credential: the key it is used with (named variable)", phase, ok)
+
+
+def keep_credential(app: "dp.App", model: KeyedModel, kept_key: str) -> dict:
+    """The candidate: a key typed into the app is kept in its encrypted credential store (the launcher's key opens it) and used."""
+    check("candidate: the credential store is opened with the launcher's key (serve --credentials-key-on-stdin)", app.key_sent,
+          "this build's serve does not take --credentials-key-on-stdin")
+    s, made = app.person("/api/model-egress", "POST", {"url": model.url, "categories": ["question"], "model": KEPT_MODEL, "key": kept_key,
+                                                        "note": "upgrade probe: a kept key"})
+    auth = ((made or {}).get("authorization") or {}) if isinstance(made, dict) else {}
+    kept = s == 200 and auth.get("key_stored") is True and kept_key not in json.dumps(made)
+    check("candidate: a model key typed into the app is kept, encrypted (key_stored), never shown back", kept,
+          [s, {k: auth.get(k) for k in ("id", "key_stored")}] if kept else [s, credential_evidence(app, made, kept_key)])
+    ok, ev = endpoint_works(app, model, auth.get("id", ""), kept_key) if auth.get("id") else (False, "not kept")
+    check("candidate: the kept key is used: the model server received exactly it", ok, ev)
+    mark("credential: a key kept in the candidate's encrypted store", "after the upgrade", ok)
+    return {"endpoint": auth.get("id", ""), "key": kept_key}
+
+
+def person_home(work: str) -> str:
+    """Where the person's per-user folders are (HOME, APPDATA, LOCALAPPDATA of the app). On Windows that is under the user's profile
+    directory, as a person's AppData is: the app keeps keys only in a store under the profile (a key-check file outside it is not shown to
+    be private, so the store stays closed). A runner's work folder (D:\\a\\_temp) is outside the profile."""
+    if sys.platform == "win32":
+        profile = os.environ.get("USERPROFILE", "")
+        if profile and not os.path.normcase(os.path.abspath(work)).startswith(os.path.normcase(os.path.abspath(profile)) + os.sep):
+            return os.path.join(profile, "AppData", "Local", "Temp", "upgrade-probe-home")
+    return os.path.join(work, "home")
+
+
+def credential_evidence(app: "dp.App", made: object, secret: str) -> dict:
+    """Why a key was not kept, in the app's own words: the refusal, the credential store's state as the Model view reads it, and the app's log
+    lines about the store. The key itself is never part of it (removed wherever it would appear)."""
+    s, got = app.person("/api/model-egress")
+    lines = []
+    try:
+        with open(getattr(app, "log_path", "") or os.devnull, encoding="utf-8", errors="replace") as fh:
+            lines = [ln.strip()[:300] for ln in fh if "credential" in ln.lower() or "traceback" in ln.lower() or "error" in ln.lower()][-12:]
+    except OSError:
+        pass
+    ev = {"refusal": (made or {}).get("detail", made) if isinstance(made, dict) else made,
+          "credentials": (got or {}).get("credentials") if s == 200 and isinstance(got, dict) else [s, got],
+          "key_sent_on_the_tether": app.key_sent, "log": lines}
+    return json.loads(json.dumps(ev).replace(secret, "<the key>")) if secret else ev
+
+
+def prefs_of(app: "dp.App", project: str):
+    s, got = app.person(f"/api/projects/{project}/today/notifications")
+    return (got or {}).get("prefs") if s == 200 and isinstance(got, dict) else None
+
+
+def set_prefs(app: "dp.App", project: str) -> dict:
+    """The candidate: the person's notification settings (kept by the installed app from 0.1.12)."""
+    want = {"enabled": False, "quiet_start": 22, "quiet_end": 7, "tz_offset_minutes": 330}
+    s, got = app.person(f"/api/projects/{project}/today/notification-prefs", "PUT", want)
+    ok = s == 200 and all((got or {}).get(k) == v for k, v in want.items())
+    check("candidate: the person changes their notification settings (off, quiet 22-7, UTC+05:30)", ok, [s, got])
+    mark("setting: notification settings (kept by the app from 0.1.12)", "after the upgrade", ok)
+    return prefs_of(app, project) or {}
+
+
+def settings_state(app: "dp.App", project: str) -> dict:
+    return {"endpoints": endpoints(app), "prefs": prefs_of(app, project)}
+
+
+def write_result(a, kind: str) -> int:
+    failed = sum(r["status"] == "fail" for r in RESULTS)
+    with open(a.out, "w", encoding="utf-8") as fh:
+        json.dump({"platform": platform.platform(), "machine": platform.machine(), "kind": kind, "previous": os.path.basename(a.previous),
+                   "candidate": os.path.basename(a.candidate), "results": RESULTS, "observations": OBSERVATIONS, "matrix": MATRIX,
+                   "summary": {"pass": len(RESULTS) - failed, "fail": failed}}, fh, indent=1)
+    print(f"{len(RESULTS) - failed} passed, {failed} failed", flush=True)
+    return failed
+
+
+def watchdog(seconds: float, a) -> None:
+    """If the run has not ended after `seconds`: print every thread's stack and the evidence, record a failed check, write the result, end
+    the processes the run started (msiexec, the app) and exit. Never a silent wait for the job's timeout."""
+    def fire():
+        print(f"WATCHDOG: the run did not end within {seconds / 60:.0f} minutes; every thread's stack:", flush=True)
+        faulthandler.dump_traceback(file=sys.stdout, all_threads=True)
+        evidence = hang_evidence("the run's deadline")
+        print(evidence, flush=True)
+        check("the run ended within its deadline", False, evidence[-1500:])
+        try:
+            write_result(a, a.kind)
+        finally:
+            if sys.platform == "win32":
+                for image in ("msiexec.exe", "agentic-r0prime.exe", "redevops-sidecar.exe", "rails-mcp.exe"):
+                    print(_bounded(["taskkill", "/IM", image, "/T", "/F"]), flush=True)
+            os._exit(1)
+    t = threading.Timer(seconds, fire)
+    t.daemon = True
+    t.start()
 
 
 def main(argv=None) -> int:
@@ -455,52 +802,113 @@ def main(argv=None) -> int:
     ap.add_argument("--work", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--no-downgrade", action="store_true", help="skip the downgrade observation (it is then recorded as not run)")
+    ap.add_argument("--deadline-minutes", type=float, default=16.0,
+                    help="the whole run's limit, inside the step's own timeout: past it the run ends with the evidence and a failed check")
     a = ap.parse_args(argv)
+    watchdog(a.deadline_minutes * 60, a)
     work = os.path.abspath(a.work)
     os.makedirs(work, exist_ok=True)
-    home = os.path.join(work, "home")
+    home = person_home(work)
     shutil.rmtree(home, ignore_errors=True)
     inst = Installer(a.kind, work)
     app = None
+    model = KeyedModel()
+    env_key, kept_key = "probe-" + secrets.token_urlsafe(24), "kept-" + secrets.token_urlsafe(24)    # dummy keys: never printed, only digests
+    store_key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")               # the launcher's key, the same every start
+    extra = {KEY_ENV: env_key}
+
+    def App(side: str) -> "dp.App":
+        return dp.App(side, home, extra_env=extra, credentials_key=store_key)
     try:
         reg = Registry(a.kind)
-        app = dp.App(inst.install(a.previous), home)
+        app = App(inst.install(a.previous))
         reg.installed("previous install", os.path.dirname(inst.side), previous=True, installer=a.previous)
         app.start()
         old = seed(app)
+        old["settings"] = seed_settings(app, model, old["project"])
         app.stop()
-        app = dp.App(inst.install(a.candidate), home)
+        app = App(inst.install(a.candidate))
         reg.installed("after the upgrade to the candidate", os.path.dirname(inst.side), installer=a.candidate)
         app.start()
         verify_upgraded(app, old)
+        verify_settings(app, model, old["settings"], env_key, "after the upgrade")
+        kept = keep_credential(app, model, kept_key)
+        prefs = set_prefs(app, old["project"])
+        state = settings_state(app, old["project"])
+        app.stop()
+        app.start()
+        again = settings_state(app, old["project"])
+        same = check("after a restart: the model endpoints and notification settings are as they were", again == state, [state, again])
+        mark("setting: notification settings (kept by the app from 0.1.12)", "after a restart", same and again["prefs"] == prefs)
+        if old["settings"]:
+            mark("setting: the model endpoint the person authorized", "after a restart", same)
+            ok, ev = endpoint_works(app, model, old["settings"]["endpoint"], env_key)
+            mark("credential: the key it is used with (named variable)", "after a restart",
+                 check("after a restart: the endpoint authorized before the upgrade still works with its key", ok, ev))
+        ok, ev = endpoint_works(app, model, kept["endpoint"], kept_key) if kept["endpoint"] else (False, "no kept key")
+        mark("credential: a key kept in the candidate's encrypted store", "after a restart",
+             check("after a restart: the key kept in the encrypted store still works (the store reopened with the launcher's key)", ok, ev))
         final = snapshot(app, old["ids"])
+        final_files = app.files()
         app.stop()
         if a.no_downgrade:
             observe("downgrade", "not run (--no-downgrade)")
         else:
             went_back = False
             try:
-                back = dp.App(inst.install(a.previous, downgrade=True), home)
+                back = App(inst.install(a.previous, downgrade=True))
                 went_back = True
                 observe("downgrade: the installer accepts installing the previous version over the candidate", True)
+            except Hung:
+                raise                                              # a hang is a failure of the run, not the installer's answer
             except Exception as e:  # noqa: BLE001
                 observe("downgrade: the installer accepts installing the previous version over the candidate", f"no: {e}"[:400])
+            down = "after the downgrade (previous version)"
             if went_back:
+                lost = [f for f in final_files if f not in dp.App.files(back) and not f.endswith(("-wal", "-shm", ".log")) and "/launch/" not in f
+                        and not f.endswith("gateway.json")]
+                ok = check("downgrade: installing the previous version deletes nothing the person saved", not lost, lost)
+                for item in DATA_ITEMS[:5]:
+                    mark(item, down, ok)
                 try:
                     back.start()
                     app = back
                     observe("downgrade: the previous version starts on the candidate's data", True)
                     got = snapshot(back, old["ids"])
                     observe("downgrade: the previous version shows the same approvals, decisions and applications", True if got == final else {"candidate": final, "previous": got})
+                    seen = settings_state(back, old["project"])
+                    observe("downgrade: what the previous version shows of the settings (it has no credential store: a key kept there is not usable by it)",
+                            {"endpoints": len(seen["endpoints"]), "same_endpoints": seen["endpoints"] == state["endpoints"],
+                             "notification_settings_same": seen["prefs"] == state["prefs"]})
+                    for item in ("setting: the model endpoint the person authorized", "setting: notification settings (kept by the app from 0.1.12)",
+                                 "credential: a key kept in the candidate's encrypted store"):
+                        mark(item, down, None, "the previous version's view is recorded, not required (downgrade is not a documented feature)")
                     back.stop()
                 except (Exception, SystemExit) as e:  # noqa: BLE001 - data_probe.App.start exits when the app does not start
                     observe("downgrade: the previous version starts on the candidate's data", f"no: {e}"[:600])
                     if back.proc is not None:
                         back.stop()
-            app = dp.App(inst.install(a.candidate), home)
+            app = App(inst.install(a.candidate))
             app.start()
+            fwd = "after going forward again"
             got = snapshot(app, old["ids"])
-            check("after going back and forward again, every decision and application the candidate had is still there", got == final, [final, got])
+            ok = check("after going back and forward again, every decision and application the candidate had is still there", got == final, [final, got])
+            for item in DATA_ITEMS[2:5]:
+                mark(item, fwd, ok)
+            now = settings_state(app, old["project"])
+            ok = check("after going back and forward again, the model endpoints are as they were", now["endpoints"] == state["endpoints"], [state, now])
+            if old["settings"]:
+                mark("setting: the model endpoint the person authorized", fwd, ok)
+                ok2, ev = endpoint_works(app, model, old["settings"]["endpoint"], env_key)
+                mark("credential: the key it is used with (named variable)", fwd,
+                     check("after going back and forward again, the endpoint authorized before the upgrade works with its key", ok2, ev))
+            mark("setting: notification settings (kept by the app from 0.1.12)", fwd,
+                 check("after going back and forward again, the notification settings are as they were", now["prefs"] == state["prefs"], [state["prefs"], now["prefs"]]))
+            ok, ev = endpoint_works(app, model, kept["endpoint"], kept_key) if kept["endpoint"] else (False, "no kept key")
+            mark("credential: a key kept in the candidate's encrypted store", fwd,
+                 check("after going back and forward again, the key kept in the encrypted store works", ok, ev))
+            status, again_ = app.agent(old["token"], "projects.list")
+            mark(DATA_ITEMS[6], fwd, check("after going back and forward again, the agent's token works", status == 200 and again_.get("status") == "ok", [status, again_]))
             app.stop()
         folder = os.path.dirname(inst.side)
         inst.uninstall(a.candidate)
@@ -518,11 +926,7 @@ def main(argv=None) -> int:
     finally:
         if app is not None and app.proc is not None and app.proc.poll() is None:
             app.stop()
-        failed = sum(r["status"] == "fail" for r in RESULTS)
-        with open(a.out, "w", encoding="utf-8") as fh:
-            json.dump({"platform": platform.platform(), "machine": platform.machine(), "kind": a.kind, "previous": os.path.basename(a.previous), "candidate": os.path.basename(a.candidate),
-                       "results": RESULTS, "observations": OBSERVATIONS, "summary": {"pass": len(RESULTS) - failed, "fail": failed}}, fh, indent=1)
-        print(f"{len(RESULTS) - failed} passed, {failed} failed")
+        failed = write_result(a, a.kind)
     return 1 if failed else 0
 
 

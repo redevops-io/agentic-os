@@ -541,6 +541,45 @@ def test_release_manifest_lists_the_signed_files_and_the_linux_packages(repo, tm
         vs.release_manifest(ev, c, repo)
 
 
+def test_release_manifest_names_the_arm64_installers_apart_from_the_release_page_and_is_unchanged_without_them(repo, tmp_path):
+    # the Windows arm64 installers are the GHCR OCI artifact (oci-desktop-release.yml): named under ghcr_artifacts, never under platforms
+    c = commit(repo, "r", rc=0)
+    ev = tmp_path / "evidence"
+    (ev / "signed/macos").mkdir(parents=True)
+    (ev / "signed/macos/App.dmg").write_bytes(b"signed dmg")
+    wc = ev / "signed/windows-container"
+    wc.mkdir(parents=True)
+    (wc / "App.msi").write_bytes(b"signed msi")
+    (wc / "SHA256SUMS").write_text(f"{hashlib.sha256(b'signed msi').hexdigest()}  App.msi\n")
+    shutil.copytree(art(tmp_path, c), ev / "artifacts")
+    (ev / "sbom").mkdir()
+    for n in ("sbom-linux-amd64.cdx.json", "sbom-macos-arm64.cdx.json", "sbom-windows-x64.cdx.json"):
+        (ev / "sbom" / n).write_text(json.dumps({"bomFormat": "CycloneDX", "components": [{"name": "x"}],
+                                                  "metadata": {"component": {"properties": [{"name": "redevops:source-commit", "value": c}]}}}))
+    before = vs.release_manifest(ev, c, repo)
+    assert "ghcr_artifacts" not in json.loads(before)
+    arm = ev / "signed/windows-arm64-container"
+    arm.mkdir()
+    files = {"App_arm64_en-US.msi": b"signed arm64 msi", "App_arm64-setup.exe": b"signed arm64 setup"}
+    for n, body in files.items():
+        (arm / n).write_bytes(body)
+    (arm / "EVIDENCE.txt").write_text("evidence\n")
+    (arm / "SHA256SUMS").write_text("".join(f"{hashlib.sha256(b).hexdigest()}  {n}\n" for n, b in files.items()))
+    doc = json.loads(vs.release_manifest(ev, c, repo))
+    assert doc["ghcr_artifacts"] == {"windows-arm64": [{"name": n, "size": len(files[n]), "sha256": hashlib.sha256(files[n]).hexdigest()} for n in sorted(files)]}
+    assert {k: v for k, v in doc.items() if k != "ghcr_artifacts"} == json.loads(before)          # the rest is exactly the manifest without them
+    assert not any(f["name"] in files for fs in doc["platforms"].values() for f in fs)
+    (arm / "App_arm64-setup.exe").write_bytes(b"altered")
+    with pytest.raises(sp.Refused, match="windows-arm64-container does not match its SHA256SUMS"):
+        vs.release_manifest(ev, c, repo)
+    (arm / "App_arm64-setup.exe").write_bytes(files["App_arm64-setup.exe"])
+    (arm / "notes.txt").write_text("x")
+    with open(arm / "SHA256SUMS", "a") as f:
+        f.write(f"{hashlib.sha256(b'x').hexdigest()}  notes.txt\n")
+    with pytest.raises(sp.Refused, match="not an installer"):
+        vs.release_manifest(ev, c, repo)
+
+
 # ---------------------------------------------------------------------------------------------------------------- macOS output verification (ad-hoc fixtures, a Mac only)
 def make_app_dmg(tmp_path, name, sidecar: str = "/usr/bin/false", *, adhoc_flags="runtime"):
     root = tmp_path / f"root-{name}"

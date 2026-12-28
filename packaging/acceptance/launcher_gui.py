@@ -129,12 +129,126 @@ def t_window():
     return f'release line "{line}"; buttons: ' + ", ".join(b.text for b in driver.find_elements(By.CSS_SELECTOR, "#view-main button") if b.is_displayed())
 
 
+def _ps(script, timeout=60):
+    """A PowerShell answer for the evidence (bounded; never raises: what could not be read is said)."""
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True, timeout=timeout)
+        return (r.stdout + r.stderr).strip()
+    except Exception as e:  # noqa: BLE001
+        return f"(could not run: {type(e).__name__}: {e})"
+
+
+def _pe_machine(path):
+    try:
+        with open(path, "rb") as f:
+            f.seek(0x3C); f.seek(int.from_bytes(f.read(4), "little"))
+            if f.read(4) != b"PE\0\0":
+                return "not PE"
+            return {0x8664: "x64", 0xAA64: "arm64", 0x14C: "x86"}.get(int.from_bytes(f.read(2), "little"), "other")
+    except OSError as e:
+        return f"unreadable ({e.__class__.__name__})"
+
+
+PROCS = ("Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(agentic-r0prime|redevops-sidecar|msedgewebview2|msedgedriver|tauri-driver)' } | "
+         "Select-Object ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine | Format-List | Out-String -Width 400")
+
+
+def windows_session_diagnosis():
+    """Why no WebDriver session could be made on Windows: evidence only, the check stays FAIL. (Rehearsal 52288729574, windows-11-arm:
+    "session not created: DevToolsActivePort file doesn't exist", which says only that no web view with remote debugging appeared.)"""
+    d = {"launcher": app, "launcher_pe": _pe_machine(app), "python": platform.machine(), "native_driver": os.environ.get("NATIVE_DRIVER", ""),
+         "native_driver_pe": _pe_machine(os.environ.get("NATIVE_DRIVER", "")) if os.environ.get("NATIVE_DRIVER") else "",
+         "processes_after_the_failed_session": _ps(PROCS)[-3000:]}
+    # a launcher that finds another copy running asks it to show its window and exits at once (credentials_key::instance_lock): the
+    # driver then never sees a web view. Its lock is launcher.lock in the app's data folder.
+    d["launcher_locks"] = _ps("Get-ChildItem -Path $env:APPDATA, $env:LOCALAPPDATA -Filter launcher.lock -Recurse -ErrorAction SilentlyContinue -Depth 3 | "
+                              "ForEach-Object { $_.FullName + ' ' + $_.LastWriteTime.ToString('o') }")
+    d["webview2_runtime"] = _ps("Get-ItemProperty 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', "
+                                "'HKLM:\\SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue | "
+                                "Select-Object pv, location | Format-List | Out-String")
+    # 1. the native driver alone, verbose, with the capabilities tauri-driver gives it (browserName webview2, ms:edgeOptions binary)
+    nd = os.environ.get("NATIVE_DRIVER")
+    if nd:
+        log = os.path.join(home, "msedgedriver-verbose.log")
+        port = 4446
+        p = subprocess.Popen([nd, f"--port={port}", "--verbose", f"--log-path={log}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            end = time.monotonic() + 30
+            while time.monotonic() < end and not listening(port):
+                time.sleep(0.3)
+            body = json.dumps({"capabilities": {"alwaysMatch": {"browserName": "webview2", "ms:edgeOptions": {"binary": app, "args": [], "webviewOptions": {}}}}}).encode()
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/session", data=body, headers={"content-type": "application/json"}, method="POST")
+            try:
+                with urllib.request.urlopen(req, timeout=120) as r:
+                    made = json.loads(r.read() or b"{}")
+                d["native_driver_alone"] = "a session WAS made: " + json.dumps(made)[:300]
+                sid = (made.get("value") or {}).get("sessionId")
+                if sid:
+                    try:
+                        urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/session/{sid}", method="DELETE"), timeout=30).read()
+                    except Exception:  # noqa: BLE001
+                        pass
+            except urllib.error.HTTPError as e:
+                d["native_driver_alone"] = f"HTTP {e.code}: " + (e.read() or b"").decode(errors="replace")[:600]
+            except Exception as e:  # noqa: BLE001
+                d["native_driver_alone"] = f"{type(e).__name__}: {e}"
+        finally:
+            p.kill()
+            try:
+                p.wait(timeout=10)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            text_ = open(log, errors="replace").read()
+            keep = [l for l in text_.splitlines() if re.search(r"(?i)launch|command line|binary|webview|devtools|user-data|exit|error|crash|WEBVIEW2", l)]
+            d["msedgedriver_verbose"] = "\n".join(keep[-60:])[-5000:]
+        except OSError as e:
+            d["msedgedriver_verbose"] = f"(no log: {e.__class__.__name__})"
+        d["processes_after_the_native_driver"] = _ps(PROCS)[-3000:]
+    # 2. the launcher alone, asked for remote debugging the way the driver asks the web view, with its stdout and stderr kept
+    dbg, udf = 9333, os.path.join(home, "webview2-data")
+    os.makedirs(udf, exist_ok=True)
+    env2 = dict(env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={dbg}", WEBVIEW2_USER_DATA_FOLDER=udf)
+    out_path = os.path.join(home, "launcher-alone.log")
+    with open(out_path, "wb") as lo:
+        lp = subprocess.Popen([app], env=env2, stdout=lo, stderr=subprocess.STDOUT)
+    seen, end = None, time.monotonic() + 60
+    while time.monotonic() < end:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{dbg}/json/version", timeout=3) as r:
+                seen = r.read().decode(errors="replace")[:300]
+                break
+        except Exception:  # noqa: BLE001
+            if lp.poll() is not None:
+                break
+            time.sleep(1)
+    d["launcher_alone"] = {"exit_code_within_60s": lp.poll(), "devtools_answered": seen,
+                           "output": open(out_path, errors="replace").read()[-1500:],
+                           "processes": _ps(PROCS)[-3000:],
+                           "devtools_files": sorted(str(q) for q in __import__("pathlib").Path(udf).rglob("DevToolsActivePort"))}
+    if lp.poll() is None:
+        subprocess.run(["taskkill", "/PID", str(lp.pid), "/T", "/F"], capture_output=True, timeout=60)
+    d["application_event_log"] = _ps("Get-WinEvent -FilterHashtable @{LogName='Application'; Level=1,2,3; StartTime=(Get-Date).AddMinutes(-15)} -MaxEvents 20 "
+                                     "-ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'agentic|webview|edge|r0prime' } | "
+                                     "Format-List TimeCreated, ProviderName, Id, Message | Out-String -Width 400")[-4000:]
+    return d
+
+
 check("the launcher window opens with its controls", t_window)
 if driver is None:
     try:
         drv_log.flush(); print(open(drv_log.name, errors="replace").read()[-1500:])
     except Exception:  # noqa: BLE001
         pass
+    if sys.platform == "win32":                           # evidence of why, kept in the result; the check stays FAIL
+        try:
+            diagnosis = windows_session_diagnosis()
+        except Exception as e:  # noqa: BLE001
+            diagnosis = {"error": f"{type(e).__name__}: {e}"}
+        print("DIAGNOSIS (why no WebDriver session):\n" + json.dumps(diagnosis, indent=1), flush=True)
+        for r_ in results:
+            if r_["name"] == "the launcher window opens with its controls" and r_["status"] == "FAIL":
+                r_["diagnosis"] = diagnosis
     td.kill(); finish()
 state = {}
 

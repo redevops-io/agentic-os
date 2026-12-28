@@ -649,7 +649,8 @@ def test_a_pull_request_never_gets_the_denylist():
 def test_every_publishing_workflow_requires_the_denylist_before_it_publishes():
     publishes = {"release-publish.yml": "gh release create", "snap-railsapps.yml": 'snapcraft upload "snaps/$name"',
                  "snap-railsapps-metadata.yml": "snapcraft upload-metadata metadata-carrier.snap",
-                 "oci-redevops-ts.yml": "compose.bundle.yml publish --app", "native-packaging.yml": None}
+                 "oci-redevops-ts.yml": "compose.bundle.yml publish --app", "oci-desktop-release.yml": "oras push",
+                 "native-packaging.yml": None}
     checked = set()
     for wf, command in publishes.items():
         if command is None or not (ROOT / ".github/workflows" / wf).is_file():
@@ -666,6 +667,7 @@ def test_every_publishing_workflow_requires_the_denylist_before_it_publishes():
             assert gate["env"]["PRIVACY_DENYLIST"] == "${{ secrets.PRIVACY_DENYLIST }}", wf
             checked.add(wf)
     assert "oci-redevops-ts.yml" in checked, "the bundle publisher's publish step was not found, so its gate was not checked"
+    assert "oci-desktop-release.yml" in checked, "the arm64 GHCR publisher's push step was not found, so its gate was not checked"
 
 
 def test_release_publish_proves_that_what_became_public_is_what_was_scanned():
