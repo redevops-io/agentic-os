@@ -400,7 +400,7 @@ class TestQuickstartWalkthrough:
 
 
 class TestScannerClassification:
-    LAUNCHERS = ("supply_chain_scan", "list_vulnerabilities", "scan_app", "scan_apps", "sbom", "malware_scan", "scan_deployment")
+    LAUNCHERS = ("supply_chain_scan", "list_vulnerabilities", "scan_app", "scan_apps", "sbom", "malware_scan", "scan_deployment", "scan_static")
 
     def test_the_launchers_that_start_processes_or_write_are_not_read(self):
         es = TOOL_ACTIONS["edge-sentinel"]
@@ -408,7 +408,8 @@ class TestScannerClassification:
 
     def test_the_query_only_scanner_tools_stay_read(self):
         es = TOOL_ACTIONS["edge-sentinel"]
-        assert {es[t] for t in ("scanner_status", "explain_vulnerability", "scan_status", "scan_results", "list_scannable_apps")} == {"read"}
+        assert {es[t] for t in ("scanner_status", "explain_vulnerability", "scan_status", "scan_results", "list_scannable_apps",
+                                "static_engine_status", "static_coverage_board", "static_scan_status", "static_scan_results")} == {"read"}
 
     def test_there_is_no_execute_action(self):
         assert perm.ACTIONS == ("read", "write", "delete")
