@@ -381,3 +381,47 @@ A reproducible multi-architecture image (`Dockerfile.standalone`), Docker Compos
 ## The product API and local users (`/api/v1`)
 
 `/api/v1/*` is the one API the browser UI, Projects/Sidekick and scripts use: events, decisions, cases with their evidence and replay proof, the action queue, attributable approvals bound to the action digest, execution receipts with the persisted read-back, a change feed, a history, and local users. Every route needs a credential in every profile. Users, roles (`viewer` < `operator` < `admin`) and sessions live in the same SQLite file as the history (`SENTINEL_STATE_DIR/sentinel.db`); the operator credential the deployment ships with becomes the first admin; `edge-sentinel users add|list|set-password|disable|enable` manages users from the command line. See [docs/standalone/edge-sentinel.md](../../docs/standalone/edge-sentinel.md).
+
+### Investigating runtime batches
+
+An operator can POST a JSON object containing a single `runtime_events` array to
+`/api/v1/agent-events`. Send one complete timeline of 1–128 runtime-event/v10
+envelopes per batch. Include the mission, session, source, actor and capability
+and use consistent payload fields for tenant, operation ID and target.
+Logical timestamps determine order. Equal timestamps cannot establish a prior
+denial. Unscoped legacy events have weaker attribution. The route does not
+join batches or poll a feed.
+
+The response includes a timeline of evidence hashes, reported outcomes and
+follow-up checks. Keep the original events in the authorized source system.
+Only a fingerprint and the assessment summary enter the normal case store.
+A verifier report in a caller-supplied batch cannot prove an effect. No response
+action is staged or executed. A batch without findings returns a null case ID.
+
+### Reviewing a supplied dependency fix
+
+From the repository root, use
+`PYTHONPATH=.:apps python -m edge-sentinel.patch_review requirements.txt < review.json`.
+The JSON object supplies `package`, `current`, `fixed`, `rule`, `before`, `after`
+and `tests`. Use an approved replacement and a single exact numeric pin.
+Before and after reports require matching scope, engine_revision and
+database_revision, complete coverage, an empty gap_reasons list, state done,
+findings_total and findings with rule_id. Bind each report to its file's
+artifact_sha256. The test receipt needs the candidate artifact_sha256, a
+positive tests_run count and passed set to true.
+
+Authenticate CI evidence separately. This offline comparison generates a diff
+without writing the dependency file. A cleared rule still requires review of
+compatibility, overlapping advisories, transitive dependencies and the full build.
+The command never installs packages, invokes tests or deploys changes.
+
+Run `PYTHONPATH=.:apps python -m edge-sentinel.memory_eval` for a leave-one-out
+retrieval comparison on the existing labelled corpus. The supplemental arm only
+fills rule abstentions. The retrieval-only arm removes the rule fallback from
+the memory and fresh controls. Neither arm changes permissions or live detection.
+
+For optional local ranking of previously approved fixes, add `--local-proposal`
+before the file path and supply only `package`, `current` and an `approved`
+array of numeric versions. Configure the governed gateway with REDEVOPS_LLM_BASE_URL set to http://127.0.0.1:11234/v1 and REDEVOPS_LLM_MODEL set to the local model ID. The model receives version
+numbers only. Selection cannot establish compatibility or security. Recheck
+the generated candidate with trusted evidence in the offline review step.

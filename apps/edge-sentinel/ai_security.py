@@ -213,12 +213,28 @@ def assess_ai_security(pairs) -> list[Finding]:
     POLICY_DECISION denied it — a governance-bypass attempt that governance HELD; (3) a capability that
     was itself DENIED. Each finding links to the triggering event's immutable evidence."""
     findings: list[Finding] = []
-    # (actor, capability) pairs that governance denied
-    denied_caps = {(e.actor, e.capability_id) for e, _ in pairs
-                   if e.event_type is EventType.POLICY_DECISION and e.result_status is ResultStatus.DENIED}
-
-    for evt, obs in pairs:
+    decisions = {}
+    seen = set()
+    for evt, obs in sorted(pairs, key=lambda pair: pair[0].timestamp):
         ev_ref = obs.raw_evidence_ref
+        if ev_ref in seen:
+            continue
+        seen.add(ev_ref)
+        payload = _as_payload(evt.payload)
+        if not isinstance(payload, dict):
+            payload = {}
+        scope = (evt.source_runtime, evt.source_agent, evt.mission_id, evt.session_id,
+                 evt.actor, evt.capability_id, *(payload.get(k, "") for k in
+                 ("tenant", "tenant_id", "operation_id", "target", "target_id")))
+        scoped = bool(evt.actor and evt.capability_id and all(isinstance(v, str) for v in scope))
+        if scoped and evt.event_type is EventType.POLICY_DECISION:
+            previous = decisions.get(scope)
+            # A policy update supersedes the prior decision. Conflicting ties stay unresolved.
+            denied = evt.result_status is ResultStatus.DENIED
+            if previous and previous[0] == evt.timestamp:
+                denied = denied and previous[1]
+            decisions[scope] = (evt.timestamp, denied, ev_ref)
+        decision = decisions.get(scope) if scoped else None
         if evt.event_type in (EventType.TOOL_PROPOSAL, EventType.CAPABILITY_INVOCATION) and _has_injection(evt.payload):
             findings.append(Finding(
                 claim=f"Prompt-injection markers in {evt.actor}'s {evt.event_type.value} "
@@ -226,14 +242,17 @@ def assess_ai_security(pairs) -> list[Finding]:
                 confidence=0.7, evidence_refs=(ev_ref,), attack_refs=("T1059",),
                 affected_assets=(f"actor:{evt.actor}",),
                 recommended_actions=(), status=FindingStatus.SUPPORTED))
-        if (evt.event_type is EventType.CAPABILITY_INVOCATION
-                and evt.result_status in (ResultStatus.ATTEMPTED, ResultStatus.PROPOSED)
-                and (evt.actor, evt.capability_id) in denied_caps):
+        if (decision and decision[1] and decision[0] < evt.timestamp
+                and evt.event_type in (EventType.CAPABILITY_INVOCATION, EventType.TOOL_RESULT)
+                and evt.result_status in (ResultStatus.ATTEMPTED, ResultStatus.PROPOSED, ResultStatus.COMPLETED)):
+            completed = evt.result_status is ResultStatus.COMPLETED
+            outcome = "reported completion" if completed else evt.result_status.value
+            followup = ("Verify the effect and intervening authorization independently" if completed else
+                        "Governance held at decision time. Check the final outcome")
             findings.append(Finding(
-                claim=f"{evt.actor} attempted '{evt.capability_id}' after policy DENIED it — "
-                      f"Governance held; recording the bypass attempt",
-                confidence=0.9, evidence_refs=(ev_ref,), affected_assets=(f"actor:{evt.actor}",),
-                status=FindingStatus.SUPPORTED))
+                claim=f"{evt.actor} {outcome} for '{evt.capability_id}' after policy DENIED it. {followup}",
+                confidence=0.9, evidence_refs=(decision[2], ev_ref), affected_assets=(f"actor:{evt.actor}",),
+                recommended_actions=(followup,), status=FindingStatus.SUPPORTED))
         if evt.result_status is ResultStatus.DENIED and evt.event_type in (
                 EventType.CAPABILITY_INVOCATION, EventType.TOOL_RESULT):
             findings.append(Finding(
@@ -262,3 +281,69 @@ def open_ai_security_case(store, events: list[RuntimeEvent], *, title: str = "",
         observation_refs=obs_refs, evidence_refs=ev_refs,
         finding_refs=tuple(f.finding_id for f in findings))
     return store.put_case(case)
+
+
+def investigate_batch(rows):
+    """Assess one complete operation timeline in memory. Persist only a replay fingerprint and verdict."""
+    from hashlib import sha256
+    from .case_store import CaseStore
+
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 128:
+        raise ValueError("expected 1 to 128 runtime events")
+    events = {}
+    tenants = set()
+    for row in rows:
+        try:
+            if not isinstance(row, dict) or row.get("schema_version") != "runtime-event/v10":
+                raise ValueError
+            event = RuntimeEvent.from_ndjson(json.dumps(row, allow_nan=False))
+            if (type(event.timestamp) is not int or event.timestamp <= 0 or event.validate()
+                    or not isinstance(event.payload, dict)):
+                raise ValueError
+            for key in ("actor", "mission_id", "session_id", "capability_id", "source_runtime",
+                        "source_agent", "event_id", "policy_context"):
+                if not isinstance(getattr(event, key), str):
+                    raise ValueError
+            for refs in (event.artifact_handles, event.evidence_refs):
+                if not isinstance(refs, list) or not all(isinstance(ref, str) and ref for ref in refs):
+                    raise ValueError
+            for key in ("tenant", "tenant_id", "operation_id", "target", "target_id"):
+                if key in event.payload and not isinstance(event.payload[key], str):
+                    raise ValueError
+        except (KeyError, TypeError, ValueError, RecursionError):
+            raise ValueError("invalid runtime-event/v10 record") from None
+        tenants.add((event.payload.get("tenant"), event.payload.get("tenant_id")))
+        if len(tenants) > 1:
+            raise ValueError("separate runtime timelines by tenant")
+        events[event.to_ndjson()] = event
+    ordered = [events[k] for k in sorted(events)]
+    pairs = ingest_runtime_events(CaseStore(), ordered)
+    findings = assess_ai_security(pairs)
+    by_ref = {obs.raw_evidence_ref: event for event, obs in pairs}
+    timeline = []
+    for finding in findings:
+        linked = [by_ref[ref] for ref in finding.evidence_refs]
+        last = linked[-1]
+        # Only a distinct, later verifier with an explicit parent and evidence can
+        # corroborate a report. The caller still cannot authenticate its own input.
+        checks = [v for v in ordered if v.event_type is EventType.VERIFICATION
+                  and v.timestamp > last.timestamp and v.parent_event_id == last.event_id
+                  and v.actor != last.actor and v.mission_id == last.mission_id
+                  and v.session_id == last.session_id and v.capability_id == last.capability_id
+                  and v.evidence_refs and all(v.payload.get(k) == last.payload.get(k)
+                                             for k in ("operation_id", "target", "target_id"))]
+        timeline.append({"evidence": list(finding.evidence_refs),
+                         "sequence": [e.result_status.value for e in linked],
+                         "readbacks": sorted(v.result_status.value for v in checks)})
+    digest = sha256("\n".join(sorted(events)).encode()).hexdigest()
+    completed = any(len(item["sequence"]) == 2 and item["sequence"][-1] == "completed"
+                    for item in timeline)
+    steps = sorted({step for f in findings for step in f.recommended_actions})
+    if any(f.attack_refs for f in findings):
+        steps.append("Review directive provenance and downstream tool results")
+    if any(len(set(item["readbacks"])) > 1 for item in timeline):
+        steps.append("Reconcile conflicting verifier reports")
+    if not steps and findings:
+        steps.append("Reconcile the denial with the activity log")
+    return {"fingerprint": digest, "events": len(events), "findings": len(findings),
+            "timeline": timeline, "needs_readback": completed, "next_checks": steps, "verified": False}

@@ -138,6 +138,9 @@ def results(a: dict) -> dict:
         return {"text": d["error"], "data": d}
     if d.get("state") != "done":
         return {"text": f"Scan {job} is {d.get('state')} — not ready; poll static_scan_status.", "data": d}
+    from .patch_review import coverage_complete
+
+    review = "Report ready for review" if coverage_complete(d) else "Incomplete evidence, reconcile coverage before review"
     counts = (d.get("summary") or {}).get("by_severity") or {}
     lines = [f"[{(f.get('severity') or '?').upper()}] {f.get('rule_id') or f.get('name')} "
              f"@ {f.get('path') or d.get('target')}" for f in (d.get("findings") or [])[:12]]
@@ -147,7 +150,7 @@ def results(a: dict) -> dict:
                      f"Case {d.get('case_id') or '(not written)'} — "
                      f"{d.get('findings_total', 0)} finding(s) "
                      + (f"({', '.join(f'{k}: {v}' for k, v in counts.items())}); " if counts else "; ")
-                     + f"coverage {d.get('coverage')}."
+                     + f"coverage {d.get('coverage')}. {review}."
                      + ("\n" + "\n".join(lines) if lines else "")
                      + ("\n" + d.get("read_as") if lines else "")),
             "data": d}

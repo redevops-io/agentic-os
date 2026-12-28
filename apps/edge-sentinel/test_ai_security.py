@@ -157,3 +157,24 @@ def test_a_downgraded_mention_still_lands_in_the_immutable_timeline():
     proj = ai_security.security_projection(evt)
     assert set(proj) == {"actor", "event_type", "capability_id", "result_status",
                          "mission_id", "source_runtime", "policy_context"}
+
+
+def test_decision_order_scope_ties_and_replay():
+    from dataclasses import replace
+
+    denial = policy_decision_event("agent", 2, "rule", ResultStatus.DENIED, capability_id="read",
+                                   mission_id="m", payload={"tenant": "a", "operation_id": "op", "target": "asset"})
+    done = replace(denial, timestamp=4, event_type=EventType.CAPABILITY_INVOCATION, result_status=ResultStatus.COMPLETED)
+
+    def evaluate(*events):
+        return assess_ai_security(ingest_runtime_events(CaseStore(), events))
+
+    finding, = evaluate(done, denial, done)
+    assert len(finding.evidence_refs) == 2 and finding.status is FindingStatus.SUPPORTED
+    for key in ("mission_id", "session_id", "actor", "capability_id", "source_runtime", "source_agent"):
+        assert not evaluate(denial, replace(done, **{key: "other"}))
+    for key in done.payload:
+        assert not evaluate(denial, replace(done, payload={**done.payload, key: "other"}))
+    assert not evaluate(denial, replace(done, timestamp=1))
+    assert not evaluate(denial, replace(done, timestamp=2))
+    assert not evaluate(denial, replace(denial, timestamp=3, result_status=ResultStatus.COMPLETED), done)
