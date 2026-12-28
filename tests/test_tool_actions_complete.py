@@ -130,5 +130,5 @@ def test_every_public_candidate_is_a_registered_tool_listed_as_read():
 def test_the_registrations_are_all_covered_so_the_gate_denies_none_of_them_for_want_of_a_listing():
     """Every one of the registered tools is in TOOL_ACTIONS (so `make_authorizer(tool_actions=tool_actions(app))` knows it)."""
     reg = _registered()
-    assert sum(len(v) for v in reg.values()) == 46
+    assert sum(len(v) for v in reg.values()) == 51  # includes the five static scanner operations
     assert all(set(tools) <= set(TOOL_ACTIONS[app]) for app, tools in reg.items())
