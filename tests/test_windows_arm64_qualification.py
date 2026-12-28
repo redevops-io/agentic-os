@@ -95,11 +95,14 @@ def test_the_derivation_reads_the_list_and_never_changes_it():
 
 
 def test_the_derivation_refuses_upgrade_sources_the_list_does_not_name():
-    with pytest.raises(gr.Misconfigured, match="upgrade sources"):
+    # the class the derivation raises is the one of the gate_retention module IT loaded: in a full run another test may have put a different
+    # module object under that name (CI run 52288489517: the refusal was raised and not recognised as gr.Misconfigured)
+    refused = WAR.gate_retention().Misconfigured
+    with pytest.raises(refused, match="upgrade sources"):
         WAR.derive(MANIFEST, ["r0prime-v9.9.9"])
     broken = copy.deepcopy(MANIFEST)
     broken["variants"] = [v for v in broken["variants"] if not v.startswith("windows-x64")]
-    with pytest.raises(gr.Misconfigured, match="nothing to carry over"):
+    with pytest.raises(refused, match="nothing to carry over"):
         WAR.derive(broken, SOURCES)
 
 
