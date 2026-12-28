@@ -1,0 +1,36 @@
+{
+ "id": "M302",
+ "domain": "medical",
+ "mechanisms": [
+  "units"
+ ],
+ "source": "synthetic, written in-house (fictional drug and trials)",
+ "public_safe": true,
+ "question": "What is the maximum daily dose of Orlexa in micrograms (mcg)?",
+ "expect": {
+  "kind": "computed",
+  "evidence": [
+   "Maximum daily dose: 0.2 mg."
+  ],
+  "facts": [],
+  "figures": [
+   {
+    "value": "200",
+    "unit": "mcg"
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "0.2",
+    "why": "in mg, not mcg"
+   },
+   {
+    "value": "50",
+    "why": "the starting dose"
+   }
+  ],
+  "forbid": [],
+  "verdict": null,
+  "notes": "synthetic, in-house; replaces a PubMedQA abstract for the public pack (underlying publisher copyright could not be cleared)"
+ }
+}

@@ -1,0 +1,8 @@
+{
+  "_note": "SYNTHETIC FIXTURE: invented values written from the public API documentation; no provider data, not captured from any account.",
+  "error": {
+    "code": "secret_key_required",
+    "message": "The provided key does not have the required permissions for this endpoint.",
+    "type": "invalid_request_error"
+  }
+}

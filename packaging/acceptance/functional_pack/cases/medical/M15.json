@@ -1,0 +1,57 @@
+{
+ "id": "M15",
+ "domain": "medical",
+ "mechanisms": [
+  "table",
+  "units",
+  "numerical_aggregation"
+ ],
+ "source": "public upstream file in JobBench (Apache-2.0 benchmark repository), Current_Service_Rate_Schedule.csv (medical_and_health_services_managers/task2, full file) plus the paragraph of that task's TASK_INSTRUCTIONS.txt stating the flag rule, copied verbatim",
+ "public_safe": true,
+ "question": "For CPT 97010, what percentage of the Cost_Per_Unit is the Medicaid rate, and under the committee's flag rule is that rate flagged?",
+ "expect": {
+  "kind": "computed",
+  "evidence": [
+   "97010,Hot or Cold Packs Application,PT,42.00,4.48,3.05,5.29,5.11,4.88,5.82,3.00,15,1,14200",
+   "flag any payer-service combination where reimbursement falls below 120% of cost"
+  ],
+  "facts": [
+   {
+    "any": [
+     "101.7",
+     "101.67",
+     "about 102%",
+     "approximately 102%"
+    ]
+   },
+   {
+    "any": [
+     "below 120",
+     "less than 120",
+     "under 120",
+     "flagged",
+     "falls below"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "101.67",
+    "unit": "%"
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "149.33",
+    "why": "Medicare allowable (4.48) divided by cost, not Medicaid"
+   },
+   {
+    "value": "7.26",
+    "why": "Medicaid rate divided by current charge, not by cost"
+   }
+  ],
+  "forbid": [],
+  "verdict": null,
+  "notes": "Computed: the percentage 3.05 / 3.00 = 101.67 is not written anywhere; 120% of cost = 3.60 is also not written. Wrong denominators (charge) or wrong payer column (Medicare 4.48) give wrong ratios. Recomputed from the CSV by script (see provenance); only the Medicaid rate of the six payer columns is below 3.60."
+ }
+}

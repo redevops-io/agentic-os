@@ -1,0 +1,126 @@
+{
+  "schema": "edition-boundary/1",
+  "document": "docs/EDITION_BOUNDARY.md",
+  "enterprise_packages": [
+    "context_runtime_enterprise",
+    "runtime_security_enterprise",
+    "credentials_enterprise",
+    "agentic_os_enterprise"
+  ],
+  "import_allowlist": [
+    "agentic_os/app_gate.py",
+    "agentic_os/tool_actions.py",
+    "agentic_os/trusted_import.py",
+    "agentic_os/mission/factory.py"
+  ],
+  "enterprise_vocabulary": [
+    "sso",
+    "oidc",
+    "saml",
+    "scim",
+    "jwks",
+    "abac",
+    "break_glass",
+    "tenant_provision"
+  ],
+  "vocabulary_exceptions": [],
+  "community": [
+    {
+      "capability": "governance: approval gates, policy rules, authority envelopes, audit and event chains",
+      "test": "tests/test_authority_enforcement.py"
+    },
+    {
+      "capability": "tool execution controls: operator /invoke authority, execution authorization",
+      "test": "tests/test_invoke_authority.py"
+    },
+    {
+      "capability": "route authorization",
+      "test": "tests/test_route_authz.py"
+    },
+    {
+      "capability": "basic grants and resource permissions, basic row and column restrictions",
+      "test": "apps/test_basic_permissions_apps.py"
+    },
+    {
+      "capability": "single-host capability revocation epochs",
+      "test": "tests/test_authority_store_integrity.py"
+    },
+    {
+      "capability": "local single-user identity, no header identity, no admin bypass",
+      "test": "tests/test_local_capability.py"
+    },
+    {
+      "capability": "extension seams with standalone defaults",
+      "test": "tests/test_execution_context.py"
+    },
+    {
+      "capability": "enterprise capability requested without the package fails closed",
+      "test": "apps/test_app_gate_startup.py"
+    },
+    {
+      "capability": "the enterprise package is imported only when it is an installed distribution",
+      "test": "tests/test_dr02_enterprise_import_trust.py"
+    },
+    {
+      "capability": "tenant-scoped grants and revocation epochs on the permissions plane, enforced fail-closed",
+      "test": "tests/test_permissions_agpl_regression.py::test_a_tenant_scoped_grant_never_matches_a_missing_tenant_context"
+    }
+  ],
+  "enterprise_only": [
+    {
+      "capability": "revocation across conversations and caches",
+      "test": "tests/test_permissions_agpl_regression.py::test_ENTERPRISE_revocation_invalidates_held_context",
+      "pin": "strict xfail"
+    },
+    {
+      "capability": "graph and document-level authorization",
+      "test": "tests/test_permissions_agpl_regression.py::test_ENTERPRISE_graph_traversal_is_authorised_per_node",
+      "pin": "strict xfail"
+    },
+    {
+      "capability": "SSO and RBAC/ABAC identity integration",
+      "test": "tests/test_permissions_agpl_regression.py::test_ENTERPRISE_identities_come_from_an_identity_provider",
+      "pin": "strict xfail"
+    },
+    {
+      "capability": "a tenant argument on authorize, by which a caller would choose its own tenant (B3: the grant fields are enforced here)",
+      "test": "tests/test_edition_boundary.py::test_a_tenant_or_epoch_on_a_grant_is_enforced_and_never_a_caller_argument_b3",
+      "pin": "assertion"
+    },
+    {
+      "capability": "no plug-in entry points or enterprise dependency declared",
+      "test": "tests/test_edition_boundary.py::test_no_entry_point_group_and_no_enterprise_dependency",
+      "pin": "assertion"
+    }
+  ],
+  "decisions": {
+    "B1": "community for isolation: tenant labelling, tenant-scoped tokens and visibility are preserved and enforced (owner decision 2026-11-27); tenant provisioning, membership resolution and cross-tenant delegation stay enterprise",
+    "B2": "community",
+    "B3": "enforced: a permissions Grant carries a tenant and a revocation epoch and authorize() denies on a missing or mismatched tenant or a stale epoch; the tenant comes from the authenticated identity, never from an argument (owner decision 2026-11-27)"
+  },
+  "legacy_tenant_surface": {
+    "note": "pre-existing since v0.3.43; pinned so it cannot grow without a change to this file and to docs/EDITION_BOUNDARY.md",
+    "env_variables": [
+      "AGENTIC_OS_FORK_TENANT_LIMITS",
+      "AGENTIC_OS_TENANT",
+      "AGENTIC_OS_TENANT_LIMITS",
+      "AGENTIC_OS_TENANT_TOKENS"
+    ],
+    "modules": [
+      "agentic_os/agent_gateway/agent_tokens.py",
+      "agentic_os/agent_gateway/app_record_capabilities.py",
+      "agentic_os/agent_gateway/scope.py",
+      "agentic_os/app_kit/route_authz.py",
+      "agentic_os/desktop_sources.py",
+      "agentic_os/fleet.py",
+      "agentic_os/governed_writes/authorization.py",
+      "agentic_os/governed_writes/service.py",
+      "agentic_os/mission/control_auth.py",
+      "agentic_os/mission/fork_join.py",
+      "agentic_os/mission/profile.py",
+      "agentic_os/projects/approver_auth.py",
+      "agentic_os/projects/operator_gate.py",
+      "agentic_os/projects_api.py"
+    ]
+  }
+}

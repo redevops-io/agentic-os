@@ -14,8 +14,10 @@ import threading
 import time
 
 import pytest
+from tests._mission_readback import VerifiedProvider
 
 from agentic_os.mission import fork_join
+from tests._principals import authn  # noqa: E402
 from agentic_os.mission.authority import (
     AuthorityEnvelope, AuthorityGuard, AutonomyBudget, Grant, SqliteEnvelopeStore, SqliteLedger)
 from agentic_os.mission.executor import Executor
@@ -28,6 +30,7 @@ from agentic_os.mission.store import EventStore
 from agentic_os.mission.types import Budget, MissionState
 from agentic_os.mission.waitstate import Wait, classify
 from tests._fork_support import CountingOperator, CrashingStore, GRANTS, build_registry
+from tests._service_resume import authorize_service, rehydrate_authorized  # noqa: E402
 
 NOW = time.time()
 EVIDENCE = {"kind": "provider_record", "reference": "provider dashboard, charge ch_b, 2026-10-24 09:14"}
@@ -75,6 +78,11 @@ class World:
         rt = MissionRuntime(build_registry(), Executor(self.op), store=store, max_concurrency=4,
                             authority=AuthorityGuard(SqliteEnvelopeStore(self.db), SqliteLedger(self.db + ".usage")),
                             authority_key=lambda m: "env")
+        def read_back(reference, tenant, capability, digest, lid):
+            provider_key = rt.authority.lease(lid)["meta"]["idempotency_key"]
+            return "applied" if provider_key in self.op.effects else "not_applied"
+
+        rt._evidence_verifier = VerifiedProvider(read_back, {"charge": "ch_b"})
         rt.forks.poll_s = 0.002
         return rt
 
@@ -88,7 +96,7 @@ class World:
         fork_join._LIVE_OWNERS.clear()            # the old process is gone: its driver claims and its in-process lock are not
         fork_join._DRIVER_LOCKS.clear()           # visible to the new one (the old driver thread here is only a zombie)
         rt = self.boot()
-        rt.rehydrate(mid, policy_refs=GRANTS)
+        rehydrate_authorized(rt, mid, policy_refs=GRANTS)
         return rt
 
 
@@ -203,7 +211,7 @@ def test_evidence_that_it_executed_completes_the_branch_and_the_same_fork_finish
     assert rt2.forks.run_fork(m.id, three()).status == "awaiting_reconciliation"
     nb = branch_node_id(m.id, FID, "B")
     ka, kb = key(m.id, "A"), key(m.id, "B")
-    rt2.reconcile_node(m.id, nb, executed=True, evidence=EVIDENCE, actor="ops@acme", reason="charge ch_b is in the dashboard")
+    rt2.reconcile_node(m.id, nb, executed=True, evidence=EVIDENCE, principal=authn("ops@acme"), reason="charge ch_b is in the dashboard")
     st = fold_fork(rt2.store.for_mission(m.id), FID)
     assert st.closed == "satisfied" and [b.status for b in st.ordered()] == ["succeeded"] * 3
     assert st.branches["B"].result["reconciled"] is True and st.branches["B"].result["reconciled_by"] == "ops@acme"
@@ -224,7 +232,7 @@ def test_authoritative_negative_retries_the_branch_as_a_new_attempt_under_a_fres
     nb = branch_node_id(m.id, FID, "B")
     k1, k2 = key(m.id, "B", 1), key(m.id, "B", 2)
     assert w.op.sent(k1) == 1 and w.op.sent(k2) == 0
-    rt1.reconcile_node(m.id, nb, executed=False, evidence=EVIDENCE, actor="ops@acme", reason="provider shows no charge for this key")
+    rt1.reconcile_node(m.id, nb, executed=False, evidence=EVIDENCE, principal=authn("ops@acme"), reason="provider shows no charge for this key")
     st = fold_fork(rt1.store.for_mission(m.id), FID)
     assert st.closed == "satisfied" and st.branches["B"].attempt == 2
     assert w.op.sent(k1) == 1 and w.op.sent(k2) == 1 and w.op.effects.get(k1) is None and w.op.effects[k2] == 1
@@ -238,7 +246,7 @@ def test_authoritative_negative_with_no_attempts_left_fails_the_branch_cleanly(t
     m = w.mission(rt)
     w.op.timeout_keys = {key(m.id, "B")}
     assert rt.forks.run_fork(m.id, three(max_b=1)).status == "awaiting_reconciliation"
-    rt.reconcile_node(m.id, branch_node_id(m.id, FID, "B"), executed=False, evidence=EVIDENCE, actor="ops@acme",
+    rt.reconcile_node(m.id, branch_node_id(m.id, FID, "B"), executed=False, evidence=EVIDENCE, principal=authn("ops@acme"),
                       reason="provider shows no charge for this key")
     st = fold_fork(rt.store.for_mission(m.id), FID)
     assert st.closed == "failed" and st.branches["B"].status == "failed" and st.branches["B"].reason == "reconciled_not_executed"
@@ -311,7 +319,7 @@ def test_a_failed_join_waits_for_the_unknown_branch_instead_of_compensating_arou
     assert not any(e.type == "JoinFailed" for e in rt.store.for_mission(m.id))
     assert rt._missions[m.id].state == MissionState.WAITING_RECONCILIATION
     rt.forks.register_spec(m.id, three())
-    rt.reconcile_node(m.id, branch_node_id(m.id, FID, "B"), executed=True, evidence=EVIDENCE, actor="ops@acme",
+    rt.reconcile_node(m.id, branch_node_id(m.id, FID, "B"), executed=True, evidence=EVIDENCE, principal=authn("ops@acme"),
                       reason="charge ch_b is in the dashboard")
     st = fold_fork(rt.store.for_mission(m.id), FID)
     assert st.closed == "failed" and st.branches["B"].status == "succeeded"
@@ -330,7 +338,7 @@ def test_cancelling_leaves_the_unknown_effect_reported_and_the_reconciliation_op
     assert [p["node_id"] for p in rt.repo.pending_reconciliation(m.id)] == [branch_node_id(m.id, FID, "B")]
     assert lease(rt.authority, m.id, "B") == "unknown"
     # a later confirmation is kept as a LATE receipt: it never changes a branch the fork gave up on
-    rt.reconcile_node(m.id, branch_node_id(m.id, FID, "B"), executed=True, evidence=EVIDENCE, actor="ops@acme",
+    rt.reconcile_node(m.id, branch_node_id(m.id, FID, "B"), executed=True, evidence=EVIDENCE, principal=authn("ops@acme"),
                       reason="charge ch_b is in the dashboard", result={"charge": "ch_b"})
     st = fold_fork(rt.store.for_mission(m.id), FID)
     assert st.branches["B"].status == "cancelled" and len(st.late_results) == 1 and rt.repo.pending_reconciliation(m.id) == []
@@ -383,20 +391,17 @@ def test_a_reservation_settled_elsewhere_while_the_driver_was_down_waits_for_the
     w.op.gates["b"].set()
 
 
-@pytest.mark.parametrize("max_b,final", [(2, "satisfied"), (1, "failed")])
-def test_a_reservation_released_elsewhere_while_the_driver_was_down_is_a_clean_retry_or_a_clean_failure(tmp_path, monkeypatch, max_b, final):
+@pytest.mark.parametrize("max_b", [2, 1])
+def test_ledger_release_alone_never_retries_a_branch(tmp_path, monkeypatch, max_b):
     w = World(tmp_path, monkeypatch)
     rt1, m, t1 = _b_in_flight_then_crash(w, max_b)
-    rt1.authority.reconcile(_b_lease(rt1, m), executed=False)            # provably did not execute
+    rt1.authority.reconcile(_b_lease(rt1, m), executed=False)            # no independent decision in the mission log
     w.op.gates["b"].set()
     rt2 = w.restart(m.id)
     res = rt2.forks.run_fork(m.id, three(max_b=max_b))
-    assert res.status == final
-    if final == "satisfied":
-        assert w.op.sent(key(m.id, "B", 2)) == 1 and w.op.effects[key(m.id, "B", 2)] == 1
-    else:
-        assert w.op.sent(key(m.id, "B", 2)) == 0
-    assert not any(e.type == "ReconciliationRequired" for e in rt2.store.for_mission(m.id))
+    assert res.status == "awaiting_reconciliation"
+    assert w.op.sent(key(m.id, "B", 2)) == 0
+    assert rt2.repo.pending_reconciliation(m.id)[0]["lease_id"] == _b_lease(rt1, m)
 
 
 def test_the_dispatch_backstop_parks_a_branch_whose_reservation_was_already_dispatched(tmp_path, monkeypatch):
@@ -467,12 +472,12 @@ def test_a_second_resolution_the_other_way_is_a_conflict_and_the_same_one_is_ide
     w.op.timeout_keys = {key(m.id, "B")}
     rt.forks.run_fork(m.id, three())
     nb = branch_node_id(m.id, FID, "B")
-    rt.reconcile_node(m.id, nb, executed=True, evidence=EVIDENCE, actor="ops@acme", reason="charge ch_b is in the dashboard",
+    rt.reconcile_node(m.id, nb, executed=True, evidence=EVIDENCE, principal=authn("ops@acme"), reason="charge ch_b is in the dashboard",
                       result={"charge": "ch_b"})
     n = len(rt.store.for_mission(m.id))
     with pytest.raises(ReconciliationConflict):
-        rt.reconcile_node(m.id, nb, executed=False, evidence=EVIDENCE, actor="ops2@acme", reason="no, it is not in the dashboard")
-    rt.reconcile_node(m.id, nb, executed=True, evidence=EVIDENCE, actor="ops@acme", reason="charge ch_b is in the dashboard",
+        rt.reconcile_node(m.id, nb, executed=False, evidence=EVIDENCE, principal=authn("ops2@acme"), reason="no, it is not in the dashboard")
+    rt.reconcile_node(m.id, nb, executed=True, evidence=EVIDENCE, principal=authn("ops@acme"), reason="charge ch_b is in the dashboard",
                       result={"charge": "ch_b"})
     assert len(rt.store.for_mission(m.id)) == n                          # repeating the decision changes nothing
     assert w.op.sent(key(m.id, "B")) == 1
@@ -485,9 +490,8 @@ def test_reconciling_a_branch_requires_the_same_evidence_as_a_plan_node(tmp_path
     w.op.timeout_keys = {key(m.id, "B")}
     rt.forks.run_fork(m.id, three())
     nb = branch_node_id(m.id, FID, "B")
-    for kw in (dict(evidence={}, actor="a", reason="a good reason here"),
-               dict(evidence=EVIDENCE, actor=" ", reason="a good reason here"),
-               dict(evidence=EVIDENCE, actor="a", reason="x")):
+    for kw in (dict(evidence={}, principal=authn("a"), reason="a good reason here"),      # who is acting is an authenticated principal (test_operator_principal.py)
+               dict(evidence=EVIDENCE, principal=authn("a"), reason="x")):
         with pytest.raises(ReconciliationError):
             rt.reconcile_node(m.id, nb, executed=True, **kw)
     assert [p["node_id"] for p in rt.repo.pending_reconciliation(m.id)] == [nb]          # nothing changed
@@ -503,7 +507,7 @@ def test_a_branch_that_produces_a_fact_needs_the_real_result(tmp_path, monkeypat
     assert rt.forks.run_fork(m.id, s()).status == "awaiting_reconciliation"
     nb = branch_node_id(m.id, FID, "B")
     with pytest.raises(ReconciliationError, match="real result"):
-        rt.reconcile_node(m.id, nb, executed=True, evidence=EVIDENCE, actor="ops@acme", reason="charge ch_b is in the dashboard")
+        rt.reconcile_node(m.id, nb, executed=True, evidence=EVIDENCE, principal=authn("ops@acme"), reason="charge ch_b is in the dashboard")
     assert lease(rt.authority, m.id, "B") == "unknown"
 
 

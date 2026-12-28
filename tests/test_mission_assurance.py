@@ -5,6 +5,7 @@ import pytest
 
 from agentic_os.mission.assurance import assurance_findings
 from agentic_os.mission.store import MemoryEventStore
+from tests._grants import registry_grants
 
 
 def _log(*items, t0=1000.0):
@@ -82,7 +83,7 @@ def test_gate_expiry_is_enforced_when_a_ttl_is_configured(monkeypatch):
     from agentic_os.mission.runtime import ApprovalError
     from agentic_os.mission.types import MissionState
     rt = _rt(_op())
-    mid = MissionRuntimeLauncher(rt).launch(_req())
+    mid = MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt)).launch(_req())
     rt.run(mid)
     node = rt.repo.pending_human(mid)["node_id"]
     monkeypatch.setenv("AGENTIC_OS_APPROVAL_TTL_S", "60")
@@ -102,7 +103,7 @@ def test_without_a_ttl_an_old_gate_can_still_be_approved(monkeypatch):
     from agentic_os.mission.types import MissionState
     monkeypatch.delenv("AGENTIC_OS_APPROVAL_TTL_S", raising=False)
     rt = _rt(_op())
-    mid = MissionRuntimeLauncher(rt).launch(_req())
+    mid = MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt)).launch(_req())
     rt.run(mid)
     real = time.time
     monkeypatch.setattr("agentic_os.mission.runtime.time.time", lambda: real() + 10_000_000)

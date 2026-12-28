@@ -128,6 +128,18 @@ def test_open_mission_for_conversation_end_to_end():
     assert getattr(mission, "id", getattr(mission, "mission_id", None))
 
 
+def test_open_mission_for_conversation_without_grants_is_refused_and_records_nothing():
+    from agentic_os.mission.grants import InvalidGrants
+    svc = _service()
+    tr = svc.transcribe(_AUDIO, conversation_id="c1")
+    runtime = MissionRuntime(_registry_for_onboarding(), Executor(InMemoryOperatorClient({})), store=EventStore())
+    for refs in (None, []):
+        with pytest.raises(InvalidGrants, match="policy_refs"):
+            open_mission_for_conversation(runtime, tr, objective="onboard_customer", fields={"customer": "acme"},
+                                          policy_refs=refs)
+    assert runtime.store.mission_ids() == []
+
+
 def test_unsealed_intent_path_is_not_used_by_the_bridge():
     # the bridge always seals; feeding the runtime a sealed intent is the whole point
     svc = _service()

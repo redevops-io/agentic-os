@@ -15,6 +15,7 @@ from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.types import (
     CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState,
 )
+from tests._grants import registry_grants
 
 
 def _req(mid, *, owner="default", priority=0, deadline=None, slots=1):
@@ -108,7 +109,7 @@ class _P:
 def test_estimate_demand_from_plan():
     reg, client = _single_fleet()
     rt = MissionRuntime(reg, Executor(client), planner=_P())
-    m = rt.create_mission("job", policy_refs=["*"])
+    m = rt.create_mission("job", policy_refs=registry_grants(rt))
     d = estimate_demand(rt._plans[m.id])
     assert d["slots"] == 1 and d["operator:op"] == 1
 
@@ -117,8 +118,8 @@ def test_estimate_demand_from_plan():
 def test_run_batch_orders_by_priority_under_scarcity():
     reg, client = _single_fleet()
     rt = MissionRuntime(reg, Executor(client), planner=_P())
-    a = rt.create_mission("job", policy_refs=["*"])
-    b = rt.create_mission("job", policy_refs=["*"])
+    a = rt.create_mission("job", policy_refs=registry_grants(rt))
+    b = rt.create_mission("job", policy_refs=registry_grants(rt))
     # only one op-slot at a time → the arbiter serialises; b outranks a by priority
     out = rt.run_batch([a.id, b.id], pools={"operator:op": 1}, priorities={b.id: 5})
     assert out["order"] == [b.id, a.id]

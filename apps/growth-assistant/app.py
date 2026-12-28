@@ -46,6 +46,9 @@ import threading
 import time
 import uuid
 
+from agentic_os.app_kit.app_env import app_settings as _app_settings
+_SETTINGS = _app_settings(os.path.dirname(os.path.abspath(__file__)))   # this app's .env, credentials kept out of os.environ
+
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -68,7 +71,7 @@ PORT = int(os.environ.get("PORT", "8213"))
 # its NodePort) when it's up, fall back to the always-on DeepSeek-V4-Flash
 # (REDEVOPS_LLM_*), then Claude. qwen-reasoning is GPU/CPU and often scaled to 0,
 # so a fast connect-timeout makes the fallback instant.
-CHAT_LLM_BASE_URL = os.environ.get("CHAT_LLM_BASE_URL", "").rstrip("/")
+CHAT_LLM_BASE_URL = _SETTINGS.get("CHAT_LLM_BASE_URL", "").rstrip("/")
 CHAT_LLM_MODEL = os.environ.get("CHAT_LLM_MODEL", "qwen-reasoning")
 CHAT_RATE_PER_MIN = int(os.environ.get("CHAT_RATE_PER_MIN", "8"))
 

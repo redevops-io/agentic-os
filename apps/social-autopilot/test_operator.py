@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from tests._grants import registry_grants
 
 core = importlib.import_module("social-autopilot.core")
 build_social_operator = importlib.import_module("social-autopilot.operator").build_social_operator
@@ -273,7 +274,7 @@ def _run_one_step_mission(capability, outcome, inputs=None):
     reg = CapabilityRegistry()
     reg.register(op.manifest)
     rt = MissionRuntime(reg, Executor(LocalOperatorClient({"social-autopilot": op})), planner=Planner())
-    m = rt.create_mission("draft a post", policy_refs=["*"], inputs=inputs or {})
+    m = rt.create_mission("draft a post", policy_refs=registry_grants(rt), inputs=inputs or {})
     rt.run(m.id)
     return rt._missions[m.id]
 

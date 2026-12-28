@@ -28,19 +28,18 @@ from pathlib import Path
 from typing import Callable
 
 import httpx
+from agentic_os.app_kit.app_env import app_settings
+
+from agentic_os._platform.child_env import child_environment
 
 # ── config (env; seed.py writes agents/social-autopilot/.env) ────────────────
-# Idempotent .env load so this module is self-sufficient when imported by the operator
-# (i.e. without the FastAPI app having run its own loader first).
+# The app's own settings file (seed.py writes it), read without exporting its credentials: they stay in this
+# process's memory for this app's code (SETTINGS.get); other settings are set in os.environ when it lacks them
+# (agentic_os.app_kit.app_env).
 _ENV_FILE = Path(__file__).resolve().parent / ".env"
-if _ENV_FILE.exists():
-    for _line in _ENV_FILE.read_text().splitlines():
-        _line = _line.strip()
-        if _line and not _line.startswith("#") and "=" in _line:
-            _k, _v = _line.split("=", 1)
-            os.environ.setdefault(_k.strip(), _v.strip())
+SETTINGS = app_settings(_ENV_FILE.parent)
 
-POSTIZ_FRONT_URL = os.environ.get("POSTIZ_FRONT_URL", "http://localhost:4200").rstrip("/")
+POSTIZ_FRONT_URL = SETTINGS.get("POSTIZ_FRONT_URL", "http://localhost:4200").rstrip("/")
 PG_USER = os.environ.get("POSTIZ_PG_USER", "postiz")
 PG_DB = os.environ.get("POSTIZ_PG_DB", "postiz")
 ORG_ID = os.environ.get("POSTIZ_ORG_ID", "meridian-wealth-org")
@@ -49,7 +48,7 @@ ORG_ID = os.environ.get("POSTIZ_ORG_ID", "meridian-wealth-org")
 # Postiz docker network, so the postgres container hostname resolves (default host below).
 PG_HOST = os.environ.get("POSTIZ_PG_HOST", "agentic-postiz-postiz-postgres-1")
 PG_PORT = os.environ.get("POSTIZ_PG_PORT", "5432")
-PG_PASSWORD = os.environ.get("POSTIZ_PG_PASSWORD", "postiz")
+PG_PASSWORD = SETTINGS.get("POSTIZ_PG_PASSWORD", "postiz")
 _DEFAULT_PG_PASSWORD = "postiz"
 _log = logging.getLogger("social-autopilot")
 
@@ -70,7 +69,16 @@ def credentials_error() -> str | None:
                 "(or APP_DEMO_MODE=true for a demo deployment)")
     return None
 # Optional REST base — used only for the connectivity probe / future API reads.
-POSTIZ_API_URL = os.environ.get("POSTIZ_API_URL", "http://localhost:4200").rstrip("/")
+POSTIZ_API_URL = SETTINGS.get("POSTIZ_API_URL", "http://localhost:4200").rstrip("/")
+
+# Postiz's public API (`<POSTIZ_API_URL>/api/public/v1`, the organization's API key). When a key is set, a draft is
+# created THROUGH Postiz -- plain-text caption, media uploaded to Postiz's own library -- instead of by an INSERT
+# into its database. The API only answers when Postiz's backend is up, which needs its Temporal server.
+POSTIZ_API_KEY = SETTINGS.get("POSTIZ_API_KEY", "")
+# Where an attached Vibexgen export is fetched from (`GET <url>/api/assets/<id>/download`), and an optional bearer.
+VIBEXGEN_API_URL = SETTINGS.get("VIBEXGEN_API_URL", "").rstrip("/")
+VIBEXGEN_API_TOKEN = SETTINGS.get("VIBEXGEN_API_TOKEN", "")
+MAX_MEDIA_BYTES = int(os.environ.get("SOCIAL_MAX_MEDIA_BYTES", str(512 * 1024 * 1024)))
 
 TENANT = "Meridian Wealth Management"
 SUBTITLE = ("Create, schedule, and engage across social on a real Postiz core — "
@@ -78,6 +86,11 @@ SUBTITLE = ("Create, schedule, and engage across social on a real Postiz core �
 
 
 # ── Postiz postgres client ───────────────────────────────────────────────────
+#: libpq settings psql may need from this process (TLS mode and certificates, timeouts); none holds a credential
+_PG_SETTINGS = ("PGSSLMODE", "PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY", "PGSSLCRL", "PGCONNECT_TIMEOUT", "PGAPPNAME",
+                "PGTZ", "PGCLIENTENCODING")
+
+
 def _psql(sql: str, timeout: float = 10.0) -> list[list[str]]:
     """Query the Postiz postgres over TCP; return rows as lists of strings.
     Uses tuples-only, field-separated output so we don't need a postgres driver.
@@ -87,8 +100,8 @@ def _psql(sql: str, timeout: float = 10.0) -> list[list[str]]:
     if err:
         _log.error("refusing to connect to Postiz postgres: %s", err)
         raise ConfigError(err)
-    env = dict(os.environ)
-    env["PGPASSWORD"] = PG_PASSWORD
+    # the one credential psql needs, and libpq's TLS and connection settings by name; nothing else
+    env = child_environment(passthrough=_PG_SETTINGS, extra={"PGPASSWORD": PG_PASSWORD})
     res = subprocess.run(
         ["psql", "-h", PG_HOST, "-p", str(PG_PORT), "-U", PG_USER, "-d", PG_DB,
          "-t", "-A", "-F", "\x1f", "-c", sql],
@@ -305,6 +318,22 @@ def draft(body: dict, copy: Callable[[str], str | None] | None = None, media: li
     llm = copy(topic) if copy else None
     text = llm or _template_copy(topic)
 
+    if POSTIZ_API_KEY:
+        # Through Postiz itself: the caption is plain text and the media is in Postiz's library, so the draft a
+        # reviewer opens in Postiz is the post that would go out.
+        try:
+            post_id, prov, attached = _draft_via_api(text, media)
+        except DraftError as e:
+            return {"status": "error", "action": "draft", "error": f"failed to stage draft: {e}"}
+        _remember_binding(post_id, _content_hash(text))
+        network = _net_label(prov)
+        return {"status": "done", "action": "draft", "topic": topic, "copy": text, "copy_source": "llm" if llm else "template",
+                "staged_as_draft": True, "draft_staged": True, "post_id": post_id, "network": network, "media": media or [],
+                "staged_via": "postiz_api", "postiz_media": attached,
+                "summary": (f"Drafted a {network} post on “{topic}” and staged it as a DRAFT in Postiz (id {post_id})"
+                            + (f" with {len(attached)} media file(s)" if attached else "")
+                            + ". It will not publish until a human approves it.")}
+
     fetch_activity(force=True)
     channels = _psql(
         'SELECT id, "providerIdentifier" FROM "Integration" WHERE "organizationId" = '
@@ -348,6 +377,76 @@ def draft(body: dict, copy: Callable[[str], str | None] | None = None, media: li
         "summary": (f"Drafted a {network} post on “{topic}” and staged it as a DRAFT in Postiz "
                     f"(id {post_id}). It will not publish until a human approves it."),
     }
+
+
+class DraftError(RuntimeError):
+    """A draft could not be staged through Postiz's API. The message is safe to show: it never holds a key."""
+
+
+def _api(method: str, path: str, **kw) -> "httpx.Response":
+    try:
+        r = httpx.request(method, f"{POSTIZ_API_URL}/api/public/v1{path}", headers={"Authorization": POSTIZ_API_KEY},
+                          timeout=kw.pop("timeout", 60.0), **kw)
+    except httpx.HTTPError as e:
+        raise DraftError(f"Postiz API unreachable ({type(e).__name__})") from None
+    if r.status_code >= 400:
+        raise DraftError(f"Postiz API answered HTTP {r.status_code} on {method} {path}")
+    return r
+
+
+def _fetch_export(ref: dict) -> bytes:
+    """The exported file a media reference points at, fetched from Vibexgen and checked against the size and
+    sha256 the reference carries: what is uploaded is exactly what the export step validated."""
+    import hashlib
+    import re
+    aid = str(ref.get("asset_id") or "")
+    if not re.fullmatch(r"[0-9a-f]{32}", aid):
+        raise DraftError("the media reference has no valid asset id")
+    if not VIBEXGEN_API_URL:
+        raise DraftError("the draft has media but VIBEXGEN_API_URL is not set, so the file cannot be fetched")
+    want = int(ref.get("bytes") or 0)
+    if not 0 < want <= MAX_MEDIA_BYTES:
+        raise DraftError("the media reference has no size, or is larger than SOCIAL_MAX_MEDIA_BYTES")
+    headers = {"Authorization": f"Bearer {VIBEXGEN_API_TOKEN}"} if VIBEXGEN_API_TOKEN else {}
+    try:
+        r = httpx.get(f"{VIBEXGEN_API_URL}/api/assets/{aid}/download", headers=headers, timeout=120.0)
+    except httpx.HTTPError as e:
+        raise DraftError(f"Vibexgen unreachable ({type(e).__name__})") from None
+    if r.status_code != 200:
+        raise DraftError(f"Vibexgen answered HTTP {r.status_code} for the exported file")
+    data = r.content
+    if len(data) != want or hashlib.sha256(data).hexdigest() != ref.get("sha256"):
+        raise DraftError("the fetched file does not match the export's size and sha256")
+    return data
+
+
+def _draft_via_api(text: str, media: list[dict] | None) -> tuple[str, str, list[dict]]:
+    """Stage a draft through Postiz's public API. Returns (post id, channel provider, attached media).
+
+    Order matters: the channel is resolved and every file is fetched and verified BEFORE anything is sent to
+    Postiz, so a bad reference leaves nothing behind. Only then are the files uploaded and the draft created."""
+    channels = [c for c in _api("GET", "/integrations").json() if not c.get("disabled")]
+    if not channels:
+        raise DraftError("Postiz has no connected channel to draft for")
+    ch = channels[0]
+    files = [(m, _fetch_export(m)) for m in (media or [])]
+    attached = []
+    for m, data in files:
+        ext = {"video/mp4": "mp4", "image/png": "png", "image/jpeg": "jpg"}.get(str(m.get("media_type")), "bin")
+        up = _api("POST", "/upload", files={"file": (f"{m['asset_id']}.{ext}", data, m.get("media_type") or "application/octet-stream")},
+                  timeout=300.0).json()
+        if not up.get("id") or not up.get("path"):
+            raise DraftError("Postiz accepted the upload but returned no media id")
+        attached.append({"id": up["id"], "path": up["path"], "sha256": m.get("sha256"), "asset_id": m.get("asset_id")})
+    body = {"type": "draft", "date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"), "shortLink": False, "tags": [],
+            "posts": [{"integration": {"id": ch["id"]},
+                       "value": [{"content": text, "image": [{"id": a["id"], "path": a["path"]} for a in attached]}],
+                       "settings": {"__type": ch.get("identifier") or "", **({"post_type": "post"} if ch.get("identifier") == "instagram" else {})}}]}
+    made = _api("POST", "/posts", json=body).json()
+    pid = (made[0] if isinstance(made, list) and made else {}).get("postId")
+    if not pid:
+        raise DraftError("Postiz created no draft")
+    return pid, ch.get("identifier") or "", attached
 
 
 def _visual_media(export: object) -> tuple[list[dict] | None, str]:

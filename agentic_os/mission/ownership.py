@@ -23,6 +23,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Optional
 
+from .. import sqlite_open
+
 
 class FencingError(RuntimeError):
     """The writer does not hold the current lease for this mission. Nothing was written."""
@@ -68,14 +70,15 @@ class MissionLeases:
         self.path, self.clock, self.ttl_s, self.heartbeat = path, clock, ttl_s, heartbeat
         self.held: "dict[str, MissionLease]" = {}          # this process's leases (shared by all its threads)
         self._lock = threading.Lock()
+        sqlite_open.retry_busy(self._create, 30)     # several processes may create the same fresh lease table at once
+
+    def _create(self) -> None:
         with self._conn() as c:
             c.execute("CREATE TABLE IF NOT EXISTS mission_leases (mission_id TEXT PRIMARY KEY, owner TEXT, token INTEGER NOT NULL, "
                       "expires_at REAL NOT NULL)")
 
     def _conn(self) -> sqlite3.Connection:
-        c = sqlite3.connect(self.path, timeout=30, isolation_level=None)
-        c.execute("PRAGMA journal_mode=WAL")
-        return c
+        return sqlite_open.connect(self.path, timeout=30, isolation_level=None)
 
     def acquire(self, mission_id: str, owner: "str | None" = None, ttl_s: "float | None" = None) -> "MissionLease | None":
         """The lease with a NEW fencing token if the mission is free or its lease expired, else None. Idempotent for the same owner

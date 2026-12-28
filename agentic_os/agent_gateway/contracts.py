@@ -106,10 +106,21 @@ class CapabilityManifest:
     idempotent: bool = False
     provider: str = ""                          # app/provider a DIRECT write maps to (for the envelope)
     compensation: str = ""                      # capability that reverses this one (Phase 5 undo window)
+    #: "provider-enforced" (mission/types.py): what the handler calls enforces the idempotency key durably itself, so a repeat returns the
+    #: existing outcome. The gateway then lets a repeat through; for any other write it refuses one that has executed.
+    idempotency: str = ""
+    #: the argument names that identify the BUSINESS action (e.g. ("order_id", "claim_type", "line_ids")): the same values from any caller,
+    #: channel or mission are one action, sent once (business_keys.py). Only on a side-effecting DIRECT capability.
+    business_key: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.name or " " in self.name:
             raise ValueError(f"capability name must be a non-empty token: {self.name!r}")
+        if self.business_key:
+            if not (self.side_effecting and self.kind is CapabilityKind.DIRECT):
+                raise ValueError(f"{self.name}: a business key is declared only on a side-effecting DIRECT capability")
+            if len(set(self.business_key)) != len(self.business_key) or not all(isinstance(n, str) and n for n in self.business_key):
+                raise ValueError(f"{self.name}: business_key names must be distinct, non-empty strings")
         if self.side_effecting and self.risk_tier == RiskTier.READ:
             raise ValueError(f"{self.name}: side-effecting capability cannot be RiskTier.READ")
         if not self.side_effecting and self.risk_tier != RiskTier.READ:
@@ -137,6 +148,12 @@ class GatewayPrincipal:
     client_id: str = "unknown-client"           # the external agent app (from OAuth client registration)
     workspace: str = ""                         # workspace scope; defaults to the tenant
     scopes: Tuple[str, ...] = ()                # granted OAuth scopes (audience-restricted)
+    #: tenant_agent | customer_agent | rails_agent (principals.py); "" = classified by the id, as before these fields existed
+    actor_kind: str = ""
+    #: set only for a customer's agent (``agent:dlg:<grant_id>``): the delegation it acts under, and the customer it acts for (the
+    #: tenant's stable customer id). Set by the verifier from the live grant, never from anything the caller sends.
+    delegation_id: str = ""
+    acting_for: str = ""
 
     @property
     def tenant(self) -> str:
@@ -195,6 +212,17 @@ class GatewayStatus(enum.Enum):
     ERROR = "error"
 
 
+#: denial rule -> what the caller is told. Only for rules decided AFTER the capability is visible and permitted, about
+#: the caller's own call; every other denial stays unexplained.
+DENIAL_ADVICE = {
+    "authority:outcome_unknown": "an earlier call of yours with this idempotency_key (or of this same action) did not finish "
+                                 "cleanly, so it is not sent again; this is not a person's decision. First check whether that "
+                                 "call changed anything; if it did not, call again with a NEW idempotency_key",
+    "authority:already_executed": "this call already ran under this idempotency_key and is not sent again; its result is no longer "
+                                  "held here. Read what it changed instead; for a new action use a NEW idempotency_key",
+}
+
+
 @dataclass(frozen=True)
 class GatewayResult:
     """The protocol-agnostic result. Adapters (MCP/REST) serialize this; the internal metadata
@@ -210,6 +238,7 @@ class GatewayResult:
     data_classes: Tuple[DataClass, ...] = ()
     audit_ref: str = ""
     error: str = ""
+    note: str = ""                      # why an empty result is empty (a fixed sentence, never data); shown to the client
 
     @property
     def ok(self) -> bool:
@@ -217,9 +246,12 @@ class GatewayResult:
 
     def client_view(self) -> dict:
         """What the external agent receives — deliberately minimal. Denials never say *why* at the
-        capability level and never reveal a hidden capability's existence (plan §18)."""
+        capability level and never reveal a hidden capability's existence (plan §18). The only reasons given
+        (``DENIAL_ADVICE``) are about the caller's own earlier call of a tool it may see and use: without it the
+        refusal cannot be told from a person's "no", and the caller cannot recover."""
         if self.status is GatewayStatus.DENIED:
-            return {"status": "denied", "request_id": self.request_id}
+            advice = DENIAL_ADVICE.get(self.decision.reason)
+            return {"status": "denied", "request_id": self.request_id, **({"reason": advice} if advice else {})}
         if self.status is GatewayStatus.PENDING_APPROVAL:
             return {"status": "pending_approval", "request_id": self.request_id,
                     "mission_id": self.mission_id or None}
@@ -228,6 +260,8 @@ class GatewayResult:
         out = {"status": "ok", "request_id": self.request_id, "output": self.output}
         if self.mission_id:
             out["mission_id"] = self.mission_id
+        if self.note:
+            out["note"] = self.note
         return out
 
 
@@ -249,9 +283,12 @@ class AuditEvent:
     idempotency_key: Optional[str] = None
     evidence_refs: Tuple[str, ...] = ()
     ts: float = field(default_factory=time.time)
+    delegation_id: str = ""             # a customer's agent: the delegation it acted under
+    acting_for: str = ""                # ... and the customer it acted for
 
     def as_record(self) -> dict:
-        return {"request_id": self.request_id, "ts": self.ts, "capability": self.capability,
+        extra = {k: v for k, v in (("delegation_id", self.delegation_id), ("acting_for", self.acting_for)) if v}
+        return {**extra,"request_id": self.request_id, "ts": self.ts, "capability": self.capability,
                 "client_id": self.client_id, "subject": self.subject, "tenant": self.tenant,
                 "workspace": self.workspace, "status": self.status.value,
                 "allowed": self.decision.allowed, "risk_tier": int(self.decision.risk_tier),

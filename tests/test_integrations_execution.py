@@ -11,6 +11,7 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 
 import pytest
 
+from tests._fake_hardened_refund import HardenedRefundDouble, ledger_financial
 from agentic_os.integrations import (
     AdapterRegistry,
     CapabilityDimension,
@@ -100,11 +101,23 @@ def _registry() -> AdapterRegistry:
     return (AdapterRegistry()
             .register(PaperAdapter("whatsapp_business", (_Cap("chat.message.send", 3, True),)))
             .register(PaperAdapter("hubspot", (_Cap("crm.contact.upsert", 2, True),)))
-            .register(PaperAdapter("stripe", (_Cap("billing.refund.execute", 4, True),)))
+            .register(HardenedRefundDouble("stripe"))
             .register(PaperAdapter("slack", (_Cap("approval.request", 3, True),))))
 
 
 _REQUEST = "answer whatsapp support, update the crm, refund via stripe, approve in slack"
+#: the refund's business inputs (the kernel supplies mission/action identity and the plan digest)
+_REFUND = {"charge": "ch_TEST123", "amount": 400, "currency": "usd", "approval_ref": "approval-0001"}
+MID = "mission-exec-1"
+
+
+def _fin(tmp_path, plan):
+    """The financial path with an approval record for ``_REFUND`` in mission ``MID`` under the plan's digest."""
+    return ledger_financial(tmp_path, approve_for=MID, inputs=_REFUND, plan_digest=plan.intent_hash)
+
+
+#: the double's scripted mode that yields each kernel outcome
+_MODE = {"pending": "pending", "unknown": "drop_after", "not_applied": "reject"}
 _ANSWERS = {
     "Who is allowed to approve refunds?": "Finance team",
     "Which account or number should send replies?": "+123",
@@ -132,27 +145,54 @@ def test_already_connected_is_a_noop_and_missing_adapter_is_reported():
 
 
 # ── run the governed test mission ────────────────────────────────────────────────
-def test_run_test_mission_executes_and_reconciles_under_envelopes():
+def test_run_test_mission_executes_and_reconciles_under_envelopes(tmp_path):
     plan = _plan()
     run = run_test_mission(plan, _registry(), requests={
         "chat.message.send": {"channel": "C1", "text": "hi"},
         "crm.contact.upsert": {"email": "a@b.com"},
-        "billing.refund.execute": {"charge": "ch_1"},
+        "billing.refund.execute": _REFUND,
         "approval.request": {"channel": "#ops"},
-    })
+    }, mission_id=MID, financial=_fin(tmp_path, plan))
     assert run.ok
     assert run.reconciled  # every step's created object re-observed
     # every write step actually ran under an envelope (else the paper adapter would refuse)
     assert all(s.provider_object_id for s in run.steps)
 
 
-def test_writes_refuse_without_the_runner_supplying_an_envelope():
+def test_writes_refuse_without_the_runner_supplying_an_envelope(tmp_path):
     # a paper adapter that is NOT marked write would get envelope=None; prove the runner
     # supplies an envelope for a write capability so it proceeds.
     plan = _plan()
-    run = run_test_mission(plan, _registry())
+    reg = _registry()
+    run = run_test_mission(plan, reg, requests={"billing.refund.execute": _REFUND}, mission_id=MID, financial=_fin(tmp_path, plan))
     refund = next(s for s in run.steps if s.capability == "billing.refund.execute")
     assert refund.ok and refund.tier == 4  # tier-4 write succeeded under a supplied envelope
+    sent = [c for c in reg.get("stripe").calls if c[0] == "billing.refund.execute"]
+    assert len(sent) == 1 and sent[0][2] is True
+    assert sent[0][1]["idempotency_key"].startswith("refund-")      # the kernel's derived key, not the caller's
+
+
+def test_a_refund_without_explicit_fields_is_refused_with_no_adapter_call(tmp_path):
+    plan = _plan()
+    reg = _registry()
+    run = run_test_mission(plan, reg, requests={"billing.refund.execute": {"charge": "ch_1"}}, mission_id=MID, financial=_fin(tmp_path, plan))
+    refund = next(s for s in run.steps if s.capability == "billing.refund.execute")
+    assert not refund.ok and refund.outcome == "not_applied" and "amount_required" in refund.error
+    assert reg.get("stripe").calls == []
+
+
+@pytest.mark.parametrize("outcome, terminal", [("pending", False), ("unknown", False), ("not_applied", True)])
+def test_a_refund_that_is_not_applied_is_never_reported_ok(tmp_path, outcome, terminal):
+    plan = _plan()
+    reg = _registry()
+    reg.get("stripe")._inner.default = _MODE[outcome]          # a test double is not the connectors class: the registry wraps it
+    run = run_test_mission(plan, reg, requests={"billing.refund.execute": _REFUND}, mission_id=MID, financial=_fin(tmp_path, plan))
+    refund = next(s for s in run.steps if s.capability == "billing.refund.execute")
+    assert not refund.ok and refund.outcome == outcome and refund.terminal is terminal
+    assert (refund in run.awaiting_reconciliation) is (not terminal)
+    if not terminal:
+        status = next(s for s in explain(plan, run).steps if s["capability"] == "billing.refund.execute")["status"]
+        assert status == f"held: {outcome}"
 
 
 def test_unobservable_step_leaves_reconciliation_unknown():
@@ -188,12 +228,12 @@ def test_non_connectable_plan_refuses_to_run():
 
 
 # ── EXPLAIN ───────────────────────────────────────────────────────────────────────
-def test_explain_surfaces_provenance_status_and_reconciliation():
+def test_explain_surfaces_provenance_status_and_reconciliation(tmp_path):
     plan = _plan()
     run = run_test_mission(plan, _registry(), requests={
         "chat.message.send": {"channel": "C1", "text": "hi"},
-        "crm.contact.upsert": {}, "billing.refund.execute": {}, "approval.request": {},
-    })
+        "crm.contact.upsert": {}, "billing.refund.execute": _REFUND, "approval.request": {},
+    }, mission_id=MID, financial=_fin(tmp_path, plan))
     ex = explain(plan, run)
     assert ex.connectable and len(ex.steps) == 4
     refund = next(s for s in ex.steps if s["capability"] == "billing.refund.execute")

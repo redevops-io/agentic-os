@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 import pytest
+from tests._grants import registry_grants
 
 sys.path.insert(0, str(Path(__file__).parent))
 from _fork_support import CountingOperator, build, spec                      # noqa: E402
@@ -50,11 +51,11 @@ def test_a_token_cap_stops_the_loop_before_the_call_that_would_pass_it():
     reg = CapabilityRegistry()
     reg.register(CapabilityManifest("op", [CapabilitySpec("op.gen", "op", provides=["done"], cost=NodeCost(tokens=500))]))
     rt = MissionRuntime(reg, Executor(InMemoryOperatorClient({"op.gen": lambda i: (calls.append(i), {"ok": True})[1]})), planner=_P())
-    m = rt.create_mission("gen", policy_refs=["*"], budget=Budget(usd=100.0, tokens=100))      # the plan-time check ignores tokens
+    m = rt.create_mission("gen", policy_refs=registry_grants(rt), budget=Budget(usd=100.0, tokens=100))      # the plan-time check ignores tokens
     out = rt.run(m.id)
     assert out.state == MissionState.FAILED and out.outcome["limit"] == "tokens" and out.outcome["used"] == 500
     assert calls == []                                                                            # never dispatched
-    m2 = rt.create_mission("gen", policy_refs=["*"], budget=Budget(usd=100.0, tokens=1000))
+    m2 = rt.create_mission("gen", policy_refs=registry_grants(rt), budget=Budget(usd=100.0, tokens=1000))
     assert rt.run(m2.id).state == MissionState.SUCCEEDED and len(calls) == 1                       # under the cap it runs
 
 
@@ -292,7 +293,7 @@ def standing_runtime(handler, ledger=None):
                                 grants=(Grant("op.act"),), budget=AutonomyBudget(usd=100, max_actions=100)))
     guard = AuthorityGuard(store, ledger or MemoryLedger(), clock=lambda: NOW)
     rt = MissionRuntime(reg, Executor(client), planner=_P(), authority=guard, authority_key=lambda m: "env")
-    m = rt.create_mission("act", policy_refs=["*"], tenant="acme", principal="o",
+    m = rt.create_mission("act", policy_refs=registry_grants(rt), tenant="acme", principal="o",
                           policy=MissionPolicy(id="p", version="1", rules=(
                               PolicyRule("w", Effect.REQUIRE_APPROVAL, "side_effecting", approval_mode=STANDING),)))
     return rt, m, guard, client
@@ -317,7 +318,7 @@ def test_a_retry_after_a_timeout_does_not_send_the_effect_again(profile, monkeyp
         reg.register(CapabilityManifest("op", [CapabilitySpec("op.act", "op", provides=["done"], side_effecting=True, undo="op.undo")]))
         rt = MissionRuntime(reg, Executor(InMemoryOperatorClient({"op.act": handler})), planner=_P(), authority=g,
                             authority_key=lambda m: "env")
-        m = rt.create_mission("act", policy_refs=["*"], tenant="acme", principal="o",
+        m = rt.create_mission("act", policy_refs=registry_grants(rt), tenant="acme", principal="o",
                               policy=MissionPolicy(id="p", version="1", rules=(
                                   PolicyRule("w", Effect.REQUIRE_APPROVAL, "side_effecting", approval_mode=STANDING),)))
         guard = g

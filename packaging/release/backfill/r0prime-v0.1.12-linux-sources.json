@@ -1,0 +1,30 @@
+{
+  "_comment": "The published 0.1.11 Linux bundles of release r0prime-v0.1.12, exactly as they were distributed, whose bundled Ubuntu packages' exact sources .github/workflows/backfill-linux-sources.yml mirrors onto that release (owner ruling 2026-12-25). Nothing is rebuilt: each file is downloaded from where it was published and checked against the digest recorded here (the AppImages and the .debs: the sha256 of the signed release-manifest.json of that release; the snaps: the Snap Store's sha3-384 of revisions 9 and 10, still the stable channel's on 2026-12-25). built_before: when the file was published (the release asset's or the store revision's creation time); the package versions are searched among those the Ubuntu archive had published by then.",
+  "schema": "redevops.linux-sources-backfill/1",
+  "repository": "redevops-io/agentic-os",
+  "release_tag": "r0prime-v0.1.12",
+  "version": "0.1.11",
+  "index_asset": "linux-sources-index-0.1.11.json",
+  "debs": {
+    "amd64": {"asset": "Agentic.Apps.R0-prime_0.1.11_amd64.deb", "sha256": "c40db66e10ea9cdbf5a2d6f587c2961dd6abc2687db65b4dc43e09f612fc6e02", "size": 60170380},
+    "arm64": {"asset": "Agentic.Apps.R0-prime_0.1.11_arm64.deb", "sha256": "4a92db8d4a24597e9e1894e32efb4ee659d265703f3ea6f0d21d6a34ed09d218", "size": 54673608}
+  },
+  "artifacts": [
+    {"name": "Agentic.Apps.R0-prime_0.1.11_amd64.AppImage", "kind": "appimage", "arch": "amd64", "from": "release-asset",
+     "sha256": "83fe1bdf87747494e13e6bc07d7ea65af3fefd0937dffa1247d3ba80b80ada42", "size": 135801336, "built_before": "2026-12-16T18:45:23+00:00",
+     "inventory_asset": "linux-appimage-inventory-0.1.11-amd64.json"},
+    {"name": "Agentic.Apps.R0-prime_0.1.11_aarch64.AppImage", "kind": "appimage", "arch": "arm64", "from": "release-asset",
+     "sha256": "9c4c9a849c2a65338959ba01d484e088490dc317149ddaa0b9d14328060c6eb6", "size": 128621064, "built_before": "2026-12-16T18:45:23+00:00",
+     "inventory_asset": "linux-appimage-inventory-0.1.11-arm64.json"},
+    {"name": "railsapps_0.1.11_amd64.snap", "kind": "snap", "arch": "amd64", "from": "snap-store", "revision": 9,
+     "url": "https://api.snapcraft.io/api/v1/snaps/download/c1mJIMkVp3HXLufGpZTwQ8apuzI2lYfo_9.snap",
+     "sha3_384": "14084f5401480b08600728fdde0ac2b43b798a34b25146c7a4583736de55c54dcbf4489b15add155dac4d0e9b002e55e",
+     "sha256": "4e79af9801f8176457b68b6d4e04372d8b656f3a4aa61ead348bade03d787213", "size": 194875392, "built_before": "2026-12-16T20:08:01+00:00",
+     "first_party_by_path": true, "inventory_asset": "snap-inventory-0.1.11-amd64.json"},
+    {"name": "railsapps_0.1.11_arm64.snap", "kind": "snap", "arch": "arm64", "from": "snap-store", "revision": 10,
+     "url": "https://api.snapcraft.io/api/v1/snaps/download/c1mJIMkVp3HXLufGpZTwQ8apuzI2lYfo_10.snap",
+     "sha3_384": "74770078cdded3e589514279e7681e3b28618a04ec0a7262dd8be47feedc12aaf5929d574a6a842b10d5479a37cde60a",
+     "sha256": "00134280fc6f7fd2d54fdaadc47b184916e0de396c0ead65b33f17b471a93db4", "size": 176668672, "built_before": "2026-12-16T20:12:26+00:00",
+     "first_party_by_path": true, "inventory_asset": "snap-inventory-0.1.11-arm64.json"}
+  ]
+}

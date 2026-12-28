@@ -1,0 +1,249 @@
+{
+ "id": "B13",
+ "domain": "business",
+ "type": "workflow",
+ "title": "a finance rule over the seeded ERP truth: only the customer with negative profit is proposed, with the figures from its record",
+ "mechanisms": [
+  "numbers",
+  "workflow_customization"
+ ],
+ "public_safe": true,
+ "source": "agentic_os follow-up tests (deals/onboarding/invoices) and the seeded ERP truth",
+ "apps": [
+  {
+   "schema": "aos.app-definition/v1",
+   "id": "profit",
+   "name": "Customer profit",
+   "version": 1,
+   "summary": "Customer profit for the functional gate.",
+   "capabilities": [],
+   "state": {
+    "collections": [
+     {
+      "name": "customers",
+      "max_records": 200,
+      "fields": [
+       {
+        "name": "customer",
+        "type": "text",
+        "required": true
+       },
+       {
+        "name": "list_price",
+        "type": "number",
+        "required": false
+       },
+       {
+        "name": "discount",
+        "type": "number",
+        "required": false
+       },
+       {
+        "name": "net",
+        "type": "number",
+        "required": false
+       },
+       {
+        "name": "profit",
+        "type": "number",
+        "required": false
+       },
+       {
+        "name": "profit_state",
+        "type": "choice",
+        "required": true,
+        "choices": [
+         "profit",
+         "loss"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "views": [
+    {
+     "id": "main",
+     "title": "Customer profit",
+     "blocks": [
+      {
+       "type": "records",
+       "collection": "customers",
+       "columns": [
+        "customer",
+        "list_price",
+        "discount"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "schema": "aos.app-definition/v1",
+   "id": "controller",
+   "name": "Controller tasks",
+   "version": 1,
+   "summary": "Controller tasks for the functional gate.",
+   "capabilities": [],
+   "state": {
+    "collections": [
+     {
+      "name": "reviews",
+      "max_records": 200,
+      "fields": [
+       {
+        "name": "title",
+        "type": "text",
+        "required": true
+       },
+       {
+        "name": "owner",
+        "type": "text",
+        "required": false
+       },
+       {
+        "name": "reason",
+        "type": "text",
+        "required": false
+       }
+      ]
+     }
+    ]
+   },
+   "views": [
+    {
+     "id": "main",
+     "title": "Controller tasks",
+     "blocks": [
+      {
+       "type": "records",
+       "collection": "reviews",
+       "columns": [
+        "title",
+        "owner",
+        "reason"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "records": {
+  "profit.customers": [
+   {
+    "customer": "Alpha Retail",
+    "list_price": 4000.0,
+    "discount": 200.0,
+    "net": 3800.0,
+    "profit": 1700.0,
+    "profit_state": "profit"
+   },
+   {
+    "customer": "Birch Logistics",
+    "list_price": 4600.0,
+    "discount": 910.0,
+    "net": 3690.0,
+    "profit": 630.0,
+    "profit_state": "profit"
+   },
+   {
+    "customer": "Cedar Foods",
+    "list_price": 6000.0,
+    "discount": 600.0,
+    "net": 5400.0,
+    "profit": 2450.0,
+    "profit_state": "profit"
+   },
+   {
+    "customer": "Delta Health",
+    "list_price": 2400.0,
+    "discount": 0.0,
+    "net": 2400.0,
+    "profit": 460.0,
+    "profit_state": "profit"
+   },
+   {
+    "customer": "Ember Studios",
+    "list_price": 2500.0,
+    "discount": 1000.0,
+    "net": 1500.0,
+    "profit": -550.0,
+    "profit_state": "loss"
+   },
+   {
+    "customer": "Fjord Marine",
+    "list_price": 4000.0,
+    "discount": 0.0,
+    "net": 4000.0,
+    "profit": 1600.0,
+    "profit_state": "profit"
+   }
+  ]
+ },
+ "actions": [
+  {
+   "do": "entry",
+   "body": {
+    "kind": "convention",
+    "level": "global",
+    "key": "followup.rules",
+    "value": {
+     "id": "loss-review",
+     "title": "Review a customer that loses money",
+     "when": {
+      "app": "profit",
+      "collection": "customers",
+      "field": "profit_state",
+      "equals": "loss"
+     },
+     "then": [
+      {
+       "app": "controller",
+       "collection": "reviews",
+       "values": {
+        "title": "Review {customer}",
+        "owner": "{owner}",
+        "reason": "profit {profit}, discount {discount} on list {list_price}"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "do": "entry",
+   "body": {
+    "kind": "preference",
+    "level": "global",
+    "ref": "",
+    "key": "followup.owner",
+    "value": "Controller"
+   }
+  },
+  {
+   "do": "propose",
+   "expect": {
+    "live": [
+     "Ember Studios"
+    ],
+    "total": 1,
+    "values": {
+     "Ember Studios": {
+      "s1": {
+       "title": "Review Ember Studios",
+       "owner": "Controller",
+       "reason": "profit -550, discount 1000 on list 2500"
+      }
+     }
+    }
+   }
+  }
+ ],
+ "label_field": "customer",
+ "question": "",
+ "expect": {
+  "kind": "workflow"
+ }
+}

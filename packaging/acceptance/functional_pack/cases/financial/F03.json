@@ -1,0 +1,53 @@
+{
+ "id": "F03",
+ "domain": "financial",
+ "mechanisms": [
+  "numerical_aggregation",
+  "table"
+ ],
+ "source": "synthetic ERP scenario (seed_scenario.py plan table + scenario_truth.json), rendered as static documents",
+ "public_safe": true,
+ "question": "Across the sales invoices that are in force (not cancelled), what is the total amount of discount given, counting both percentage discounts on items and document-level discount amounts? Credit notes carry no discount.",
+ "expect": {
+  "kind": "computed",
+  "evidence": [
+   "ACC-SINV-2026-00002,seed A2,Alpha Retail,2026-08-12,Submitted,Invoice,,,GADGET,10,200.00,10,0.00,1800.00,aos-approval id=APR-101 approver=usr-cfo action=apply_discount",
+   "ACC-SINV-2026-00003,seed B1,Birch Logistics,2026-07-10,Submitted,Invoice,,,WIDGET,30,100.00,25,0.00,2250.00,",
+   "ACC-SINV-2026-00004,seed B2,Birch Logistics,2026-09-02,Submitted,Invoice,,,GADGET,8,200.00,0,160.00,1440.00,aos-approval id=APR-102 approver=usr-sales-director action=apply_discount",
+   "ACC-SINV-2026-00005,seed C1,Cedar Foods,2026-07-18,Submitted,Invoice,,,WIDGET,40,100.00,5,0.00,3800.00,aos-approval id=APR-103 approver=usr-cfo action=apply_discount",
+   "ACC-SINV-2026-00006,seed C2,Cedar Foods,2026-08-20,Submitted,Invoice,,,GADGET,10,200.00,20,0.00,1600.00,aos-approval id=APR-104 approver=usr-sales-director action=apply_discount",
+   "ACC-SINV-2026-00009,seed E1,Ember Studios,2026-08-01,Submitted,Invoice,,,WIDGET,25,100.00,40,0.00,1500.00,"
+  ],
+  "facts": [
+   {
+    "any": [
+     "2,710",
+     "2710"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "2710",
+    "unit": ""
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "2550",
+    "why": "percentage discounts only; omits the 160 document-level discount on B2"
+   },
+   {
+    "value": "1750",
+    "why": "unapproved discounts only (B1 + E1)"
+   },
+   {
+    "value": "960",
+    "why": "approved discounts only"
+   }
+  ],
+  "forbid": [],
+  "verdict": null,
+  "notes": "Discount amounts are not written, only percentages and the document-level amount. A2 200, B1 750, B2 160, C1 200, C2 400, E1 1000 = 2,710 (scenario_truth.json discount_total). Cancelled E2 and F1 carry no discount."
+ }
+}

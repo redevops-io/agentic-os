@@ -15,6 +15,7 @@ from agentic_os.mission.types import (
     CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState,
 )
 from agentic_os.mission.policy import MissionPolicy, PolicyRule, Effect, NodeContext, from_constraints
+from tests._grants import registry_grants
 
 
 def _fleet(spec_kwargs, *, handler=None):
@@ -71,7 +72,7 @@ def test_deny_beats_require_approval():
 def test_policy_gate_parks_and_pins_identity():
     reg, client = _fleet(dict(side_effecting=True, undo="op.undo"))   # reversible side effect → gate
     rt = MissionRuntime(reg, Executor(client), planner=_P())
-    m = rt.create_mission("act", policy_refs=["*"], policy=_policy())
+    m = rt.create_mission("act", policy_refs=registry_grants(rt), policy=_policy())
     m = rt.run(m.id)
     assert m.state == MissionState.WAITING_HUMAN
 
@@ -90,7 +91,7 @@ def test_policy_gate_parks_and_pins_identity():
 def test_policy_deny_blocks_outright_with_actionable_message():
     reg, client = _fleet(dict(side_effecting=True))                   # irreversible (no undo) → DENY
     rt = MissionRuntime(reg, Executor(client), planner=_P())
-    m = rt.create_mission("act", policy_refs=["*"], policy=_policy())
+    m = rt.create_mission("act", policy_refs=registry_grants(rt), policy=_policy())
     m = rt.run(m.id)
     # deny is a hard block, not a human gate
     assert m.state == MissionState.FAILED
@@ -105,7 +106,7 @@ def test_policy_deny_blocks_outright_with_actionable_message():
 def test_explain_policy_traces_every_rule():
     reg, client = _fleet(dict(side_effecting=True, undo="op.undo"))
     rt = MissionRuntime(reg, Executor(client), planner=_P())
-    m = rt.create_mission("act", policy_refs=["*"], policy=_policy())
+    m = rt.create_mission("act", policy_refs=registry_grants(rt), policy=_policy())
     m = rt.run(m.id)
     # explain a representative node's policy decision directly via the plane
     ex = rt.policy_plane.explain_policy(_FakeNode(), m)
@@ -126,7 +127,7 @@ class _FakeNode:
 def test_no_policy_is_unchanged():
     reg, client = _fleet(dict(side_effecting=False))                 # benign, no policy
     rt = MissionRuntime(reg, Executor(client), planner=_P())
-    m = rt.create_mission("act", policy_refs=["*"])
+    m = rt.create_mission("act", policy_refs=registry_grants(rt))
     m = rt.run(m.id)
     assert m.state == MissionState.SUCCEEDED
     assert not _events(rt, m.id, "PolicyEvaluated")                  # nothing pinned when no policy

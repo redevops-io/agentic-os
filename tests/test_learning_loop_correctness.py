@@ -28,6 +28,7 @@ from agentic_os.priority_engine import (
 from agentic_os.shadow_evaluation import evaluate_shadow, run_shadow_step
 from agentic_os.wealth_drift import wealth_outcome
 from agentic_os.analytics_anomaly import analytics_outcome
+from tests._grants import registry_grants
 
 HOUR = 3600.0
 
@@ -250,16 +251,16 @@ def test_promoted_routing_choice_steers_plan_selection_but_recommendation_alone_
     from agentic_os.mission.runtime import MissionRuntime
     reg, client = _two_provider_fleet()
     rt = MissionRuntime(reg, Executor(client), planner=_P())
-    m0 = rt.create_mission("act", policy_refs=["*"])
+    m0 = rt.create_mission("act", policy_refs=registry_grants(rt))
     default_sig = rt._signature(rt._plans[m0.id])
     other = "provB.do" if "provA.do" in default_sig else "provA.do"
     for _ in range(6):
         rt.learners.routing.observe("done", other, True)
         rt.learners.routing.observe("done", default_sig, False)
-    m1 = rt.create_mission("act", policy_refs=["*"])
+    m1 = rt.create_mission("act", policy_refs=registry_grants(rt))
     assert rt._signature(rt._plans[m1.id]) == default_sig                   # recommended != promoted: shadow only
     rt.learners.promote(type("R", (), {"kind": "routing", "subject": "done", "recommended": other, "status": ""})())
-    m2 = rt.create_mission("act", policy_refs=["*"])
+    m2 = rt.create_mission("act", policy_refs=registry_grants(rt))
     assert rt._signature(rt._plans[m2.id]) == other
     ev = [e for e in rt.repo.timeline(m2.id) if e["type"] == "PlanSelected"][0]
     assert ev["payload"]["promoted_choice"] == f"routing/done={other}"

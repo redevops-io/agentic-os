@@ -1,0 +1,3 @@
+payment_type,posting_date,party_type,party,paid_to,paid_amount,received_amount,reference_no,reference_date,allocated_sales_invoice,allocated_amount
+Receive,2026-10-05,Customer,Alpha Retail,Operating Bank - MSC,2000.00,2000.00,WIRE-A1,2026-10-05,ACC-SINV-2026-00001,2000.00
+Receive,2026-10-05,Customer,Cedar Foods,Operating Bank - MSC,3800.00,3800.00,WIRE-C1,2026-10-05,ACC-SINV-2026-00005,3800.00

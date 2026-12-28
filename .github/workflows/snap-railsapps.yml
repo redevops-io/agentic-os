@@ -1,0 +1,358 @@
+# Builds, locally review-tools-checks and (on explicit confirmation) publishes the Ubuntu Snap Store package
+# `railsapps` (registered by the owner under their Snap Store account, 2026-11-19; see docs/release/SNAP_STORE.md).
+# Manual dispatch only, from the protected branch release/0.6.0, same shape as oci-redevops-projects.yml.
+#
+# Known, unresolved defect (SNAP-D1, docs/release/SNAP_STORE.md section 6): the launcher window has been observed
+# blank under strict confinement in local VM testing - the control plane and the store's own review-tools pass, but
+# the GUI itself may not render for an end user. This workflow verifies buildability, local review-tools acceptance
+# and installability; it does NOT verify the GUI renders (no GPU/Xvfb desktop session on a GitHub-hosted runner
+# reproduces that check meaningfully). The required confirmation phrase names this explicitly so a dispatch cannot
+# happen by accident without that context.
+#
+# Channel progression (owner decision 2026-12-25): candidate -> stable. --release is always candidate here, a literal, with no
+# channel input: no run of this workflow can choose edge, beta or stable, and none can skip a gate by choosing a channel.
+# snap/snapcraft.yaml has `grade: stable` (owner decision 2026-12-06), which the Store requires on candidate. Promoting a candidate
+# revision to stable is the owner's own `snapcraft release railsapps <revision> stable` per architecture, after the real-build audit
+# of that revision, never this workflow.
+# Owner decision S1 (2026-12-26): candidate may carry a Release-labelled revision (release_state: release) awaiting its real-build audit; only that
+# exact revision is promoted to stable, never a rebuild (stable takes only a Release: packaging/release_state.py CHANNELS).
+# This publish job is the ONLY way a railsapps revision reaches the Store: an upload by hand, from any other workflow or script,
+# or to any other channel is not allowed, and so is `snapcraft release` of a revision no gated run uploaded (revisions 1-12 predate the
+# gate) (docs/release/SNAP_STORE.md, "Source availability before every upload";
+# tests/test_snap_upload_paths_gated.py fails if another upload path appears in this repository).
+#
+# Credentials: SNAPCRAFT_STORE_CREDENTIALS (an exported `snapcraft export-login` token) must exist as a GitHub
+# Actions secret on this repository, created by the owner from their own already-authenticated Snap Store session.
+# This workflow never logs it, never derives it, and the publish job is skipped entirely if it is not set.
+#
+# Order of a snap release (owner ruling 2026-12-25: no snap reaches the Store before its exact sources and inventories are on the GitHub Release):
+#   1. snap-railsapps with build_only=true: builds and checks both snaps, inventories them and mirrors their sources (snap-sources); the publish job is
+#      skipped, so the run ends in success and release-publish can take its files (it takes files only from a successful run).
+#   2. qualify the snap group in packaging/release/manifests/<release_tag>.json, naming that run (snap-amd64, snap-arm64, snap-sources).
+#   3. release-publish with groups=snap: the inventories, the source index and every source file go to the GitHub Release <release_tag>.
+#   4. snap-railsapps with from_run=<the run of step 1> and release_tag=<release_tag>: the source gate refuses the upload unless that release carries
+#      each snap's inventory and every source file (source_gate.py snap-sources-published), and unless every first-party source address the snaps'
+#      own SOURCE-OFFER.md gives works without credentials (an anonymous clone holds that commit); then exactly the bytes it passed are uploaded
+#      to candidate.
+# A run that builds and publishes at once fails its source gate until step 3 has happened for exactly those bytes; use the order above.
+name: snap-railsapps
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version to publish, must equal packaging/identity.json's version on this branch, for example 0.1.1"
+        required: true
+      confirm:
+        description: 'Type exactly: PUBLISH <tag> TO CANDIDATE DESPITE SNAP-D1 (with build_only: BUILD <tag> ONLY)'
+        required: true
+      release_tag:
+        description: "The GitHub Release (for example r0prime-v0.1.13) that already carries these snaps' inventories and exact sources (release-publish, group snap): the upload is refused without them. With build_only: the release the build is for (not read)"
+        required: true
+      build_only:
+        description: "Build, check, inventory and mirror the sources only; no publish job (the run ends in success, so release-publish can take its snap-sources). Step 1 of the order in the header."
+        type: boolean
+        required: false
+        default: false
+      from_run:
+        description: "Optional: the id of an earlier snap-railsapps run on release/0.6.0 whose two build jobs passed; its snaps are published instead of rebuilding (the privacy gate scans them here). Empty: build now."
+        required: false
+        default: ""
+      release_state:
+        description: "The state the snaps are built as (packaging/release_state.py): release-candidate, or release (owner decision S1: a Release goes to candidate for its real-build audit, then that exact revision to stable). Ignored with from_run: those snaps keep the state they were built as."
+        type: choice
+        options: [release-candidate, release]
+        required: false
+        default: release-candidate
+permissions:
+  contents: read
+concurrency:
+  group: snap-railsapps
+  cancel-in-progress: false
+jobs:
+  build:
+    if: inputs.from_run == ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      TAG: ${{ inputs.tag }}
+      CONFIRM: ${{ inputs.confirm }}
+      # This workflow uploads to candidate only, which takes a release candidate or a release (packaging/release_state.py, owner decision S1).
+      # A snap for the stable channel is a release, built and qualified as one, audited on candidate; promoting it is the owner's snapcraft release.
+      # check-build refuses anything else, and a release built outside a release/* branch.
+      REDEVOPS_RELEASE_STATE: ${{ inputs.release_state || 'release-candidate' }}
+      BUILD_ONLY: ${{ inputs.build_only }}
+    steps:
+      - name: Check the confirmation, the tag, and the branch
+        run: |
+          if [ "$BUILD_ONLY" = true ]; then WANT="BUILD $TAG ONLY"; else WANT="PUBLISH $TAG TO CANDIDATE DESPITE SNAP-D1"; fi
+          [ "$CONFIRM" = "$WANT" ] || { echo "the confirmation does not match: type $WANT"; exit 1; }
+          [ "$GITHUB_REF" = "refs/heads/release/0.6.0" ] || { echo "dispatch from the protected branch release/0.6.0 only (got $GITHUB_REF)"; exit 1; }
+
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Version and distribution-gate check
+        run: |
+          IDENTITY_VERSION="$(python3 -I packaging/tools/identity.py get version)"
+          [ "$IDENTITY_VERSION" = "$TAG" ] || { echo "tag $TAG does not match packaging/identity.json's version $IDENTITY_VERSION"; exit 1; }
+          python3 -I packaging/check-distribution-gate.py --platform linux --distribution
+          python3 -I packaging/release_state.py check-build
+
+      - name: "Install snapcraft and build (destructive mode: this runner IS the build VM)"
+        run: |
+          sudo snap install snapcraft --classic
+          # the release state and the CI context it is checked against reach the build (snap/local/build-payload.sh passes them on)
+          sudo --preserve-env=REDEVOPS_RELEASE_STATE,GITHUB_ACTIONS,GITHUB_REPOSITORY,GITHUB_EVENT_NAME,GITHUB_REF snapcraft pack --destructive-mode
+          ls -la *.snap
+      - name: The snap says it is a release candidate or a release (the states the candidate channel takes)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq squashfs-tools
+          python3 -I packaging/release_state.py check --channel snap-candidate ./*.snap
+          # a release must also be what stable takes, so the revision audited on candidate is the one the owner can promote
+          if [ "$REDEVOPS_RELEASE_STATE" = release ]; then python3 -I packaging/release_state.py check --channel snap-stable ./*.snap; fi
+
+      - name: Local review-tools check (not a Store decision; informational, same discipline as the Lima VM run)
+        run: |
+          sudo snap install review-tools
+          review-tools.snap-review --json *.snap | tee review.json
+          python3 -I -c '
+          import json
+          d = json.load(open("review.json"))
+          errors = d.get("errors") or {}
+          assert not errors, f"review-tools reported errors: {errors}"
+          print("review-tools: 0 errors")
+          '
+
+      - name: Installability smoke test (install/remove only; the GUI itself is not exercised here - see SNAP-D1)
+        run: |
+          sudo snap install --dangerous ./*.snap
+          snap list railsapps
+          sudo snap remove --purge railsapps
+
+      # Every file of the snap attributed from the snap itself: the staged Ubuntu packages by the very .deb files snapcraft staged
+      # (parts/app/stage_packages: exact package, version, source package and source version), the application's payload by its own .deb.
+      # A file nothing accounts for, or a package without its licence notice, fails here (packaging/sbom/linux_bundle_inventory.py).
+      - name: Inventory of the built snap (packages, exact versions, sources and notices, read from the snap)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq squashfs-tools zstd
+          app_deb="$(sudo find parts/app -path '*/target/release/bundle/deb/*.deb' -type f)"
+          [ "$(printf '%s\n' "$app_deb" | grep -c .)" = 1 ] || { echo "expected the one application .deb the snap payload was unpacked from"; exit 1; }
+          ls parts/app/stage_packages/*.deb >/dev/null || { echo "no staged .deb files in parts/app/stage_packages"; exit 1; }
+          snap_file=(*.snap)
+          python3 -I packaging/sbom/linux_bundle_inventory.py scan --artifact "${snap_file[0]}" --kind snap --arch "${{ matrix.arch }}" \
+            --first-party-deb "$app_deb" --resolver debs --debs parts/app/stage_packages --notice-debs parts/app/notice_debs \
+            --out "snap-inventory-${{ matrix.arch }}.json"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: snap-${{ matrix.arch }}
+          path: "*.snap"
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: snap-inventory-${{ matrix.arch }}
+          path: "snap-inventory-*.json"
+          if-no-files-found: error
+
+  # The exact Ubuntu source packages of everything the two snaps stage, mirrored from the archive and checked against its publishing record.
+  # A workflow artifact only: release-publish puts it on the GitHub Release next to the other installers.
+  snap-sources:
+    needs: build
+    if: inputs.from_run == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          pattern: snap-inventory-*
+          path: out
+          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with: { name: snap-amd64, path: out/snaps }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with: { name: snap-arm64, path: out/snaps }
+      # Owner ruling 2026-12-26 (host exact copies): the exact source of every copyleft component the snaps' SOURCE-OFFER.md name (section 2,
+      # "Exact source copies hosted with this version") is downloaded from upstream, checked against the digest the offer gives, and added to
+      # the same index, so it goes on the GitHub Release with the Ubuntu sources (scripts/release/third_party_copies.py).
+      - name: Mirror the exact source packages from the Ubuntu archive, and the hosted copies of the copyleft components' exact sources
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq squashfs-tools
+          python3 -I packaging/sbom/ubuntu_sources.py fetch --inventory out/snap-inventory-amd64.json --inventory out/snap-inventory-arm64.json \
+            --out out/sources --index out/snap-sources-index.json
+          snaps=(out/snaps/*.snap); [ "${#snaps[@]}" = 2 ] || { echo "expected the two snaps of this run"; exit 1; }
+          python3 -I scripts/release/third_party_copies.py stage --installer "${snaps[0]}" --installer "${snaps[1]}" \
+            --out out/sources --index out/snap-sources-index.json --merge
+          python3 -I packaging/sbom/ubuntu_sources.py verify --index out/snap-sources-index.json --dir out/sources --online \
+            --inventory out/snap-inventory-amd64.json --inventory out/snap-inventory-arm64.json
+          mv out/snap-sources-index.json out/sources/
+          du -sh out/sources
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: snap-sources
+          path: |
+            out/sources/*
+            out/snap-inventory-*.json
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: build
+    # build_only: no publish job at all (step 1 of the order in the header). build is skipped only when from_run names earlier snaps; any other skip,
+    # failure or cancellation stops here
+    if: ${{ !cancelled() && !inputs.build_only && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.from_run != '')) }}
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    # Publishing credentials are reachable only through the protected `release` environment: its deployment policy admits
+    # main, release/* and v* tags, so a run dispatched from any other branch stops before this job starts.
+    environment: release
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.tag }}
+      CONFIRM: ${{ inputs.confirm }}
+      FROM_RUN: ${{ inputs.from_run }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - name: Check the confirmation, the branch and, when given, the earlier run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ "$CONFIRM" = "PUBLISH $TAG TO CANDIDATE DESPITE SNAP-D1" ] || { echo "the confirmation does not match: type PUBLISH $TAG TO CANDIDATE DESPITE SNAP-D1"; exit 1; }
+          [ "$GITHUB_REF" = "refs/heads/release/0.6.0" ] || { echo "dispatch from the protected branch release/0.6.0 only (got $GITHUB_REF)"; exit 1; }
+          [ -z "$FROM_RUN" ] && exit 0
+          [[ "$FROM_RUN" =~ ^[0-9]+$ ]] || { echo "from_run must be a run id"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FROM_RUN" \
+            -q '[.path, .head_branch, .event, .repository.full_name] | @tsv' > run.tsv
+          [ "$(cat run.tsv)" = "$(printf '.github/workflows/snap-railsapps.yml\trelease/0.6.0\tworkflow_dispatch\t%s' "$GITHUB_REPOSITORY")" ] \
+            || { echo "run $FROM_RUN is not a snap-railsapps dispatch on release/0.6.0 of this repository"; cat run.tsv; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FROM_RUN/jobs?filter=latest" \
+            -q '[.jobs[] | select(.name | startswith("build (")) | .conclusion] | (length == 2 and all(. == "success"))' > builds.txt
+          [ "$(cat builds.txt)" = "true" ] || { echo "run $FROM_RUN does not have two passed build jobs"; exit 1; }
+          echo "publishing the snaps built by run $FROM_RUN"
+
+      - name: Refuse without store credentials
+        run: |
+          if [ -z "${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}" ]; then
+            echo "SNAPCRAFT_STORE_CREDENTIALS is not set on this repository; nothing to publish. Build-only run stops here."
+            echo "publish_skipped=1" >> "$GITHUB_ENV"
+          fi
+
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        if: env.publish_skipped != '1'
+        with:
+          persist-credentials: false
+
+      # exactly the two snaps: snap-inventory-* and snap-sources (upstream source tarballs) are not snaps and are not scanned or uploaded here; the
+      # source gate below reads the inventories from the GitHub Release
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        if: env.publish_skipped != '1'
+        with:
+          name: snap-amd64
+          path: snaps
+          run-id: ${{ inputs.from_run || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        if: env.publish_skipped != '1'
+        with:
+          name: snap-arm64
+          path: snaps
+          run-id: ${{ inputs.from_run || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Privacy gate - no personal or secret data in any snap about to be published
+        if: env.publish_skipped != '1'
+        env:
+          PRIVACY_DENYLIST: ${{ secrets.PRIVACY_DENYLIST }}
+          PRIVACY_PUBLIC_EMAILS: ${{ vars.PRIVACY_PUBLIC_EMAILS }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools squashfs-tools
+          python3 -I scripts/release/privacy_scan.py scan --require-open --require-denylist snaps
+          (cd snaps && sha256sum -- *.snap) > "$RUNNER_TEMP/scanned.sha256"
+          [ "$(cd snaps && ls -- *.snap | sort | tr '\n' ' ')" = "railsapps_${TAG}_amd64.snap railsapps_${TAG}_arm64.snap " ] \
+            || { echo "expected exactly the amd64 and arm64 snaps of $TAG"; ls snaps; exit 1; }
+          cat "$RUNNER_TEMP/scanned.sha256"
+
+      - name: Release state - every snap about to go to candidate is a release candidate or a release (a private candidate goes to no public channel)
+        if: env.publish_skipped != '1'
+        run: python3 -I packaging/release_state.py check --channel snap-candidate snaps
+
+      # Owner ruling 2026-12-25: no snap is distributed without the exact corresponding source and the licence notices of everything it stages.
+      # The release-publish run of group snap put them on the GitHub Release first; this refuses the upload unless that release carries, as assets with
+      # these sha256, the inventory of each snap below, the source index and every source file it lists, and each snap's own Licenses folder passes
+      # (SOURCE-OFFER.md naming the commit it was built from, THIRD_PARTY_NOTICES.txt, nothing in NOTICES_MISSING.json). It also refuses unless that release is
+      # published (not a draft) on this public repository and every first-party `git clone <url> && git checkout <commit>` the snaps' offers give works as
+      # written without credentials (an anonymous clone of every branch and tag holds the commit; the build commit among them). Every third-party component the offers name
+      # must have its source at the exact version where the offer says (scripts/release/third_party_sources.py: anonymous registry checks; the JSON report is
+      # kept as the artifact third-party-sources-report, refusal or not). Only on success it writes source-gated.sha256, the one list the upload step uploads.
+      # scripts/release/source_gate.py
+      - name: Source gate - the snaps' inventories and exact sources are on the GitHub Release, and their notices are complete
+        if: env.publish_skipped != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "release_tag: letters, digits, dot, dash and underscore only"; exit 1; }
+          sudo apt-get install -y -qq zstd
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > "$RUNNER_TEMP/release.json"
+          mkdir -p "$RUNNER_TEMP/release-assets"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/release-assets" -p 'snap-inventory-*.json' -p 'snap-sources-index.json'
+          if [ -n "$FROM_RUN" ]; then COMMIT="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FROM_RUN" -q .head_sha)"; else COMMIT="$GITHUB_SHA"; fi
+          rm -f "$RUNNER_TEMP/source-gated.sha256"
+          python3 -I scripts/release/source_gate.py snap-sources-published --release-json "$RUNNER_TEMP/release.json" --snaps snaps \
+            --assets-dir "$RUNNER_TEMP/release-assets" --commit "$COMMIT" --repository "$GITHUB_REPOSITORY" --release-tag "$RELEASE_TAG" \
+            --third-party-report "$RUNNER_TEMP/third-party-sources.json" --gated-out "$RUNNER_TEMP/source-gated.sha256"
+
+      - name: Install snapcraft
+        if: env.publish_skipped != '1'
+        run: sudo snap install snapcraft --classic
+
+      - name: "Upload each architecture's snap to the candidate channel ONLY (stable promotion is the owner's snapcraft release)"
+        if: env.publish_skipped != '1'
+        env:
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+        run: |
+          set -euo pipefail
+          # the bytes uploaded are the bytes the privacy gate scanned AND the source gate passed: the same two files, nothing else in snaps/
+          [ -s "$RUNNER_TEMP/source-gated.sha256" ] || { echo "the source gate did not pass these snaps; nothing is uploaded"; exit 1; }
+          cmp "$RUNNER_TEMP/scanned.sha256" "$RUNNER_TEMP/source-gated.sha256" || { echo "the source-gated snaps are not the scanned snaps"; exit 1; }
+          (cd snaps && sha256sum --check --strict "$RUNNER_TEMP/source-gated.sha256")
+          [ "$(cd snaps && ls -- *.snap | sort)" = "$(awk '{print $2}' "$RUNNER_TEMP/source-gated.sha256" | sort)" ] \
+            || { echo "snaps/ holds a snap the source gate did not pass"; exit 1; }
+          while read -r _sha name; do
+            echo "uploading snaps/$name to channel candidate"
+            snapcraft upload "snaps/$name" --release=candidate </dev/null
+          done < "$RUNNER_TEMP/source-gated.sha256"
+
+      - name: Keep the third-party source report (written on refusal too)
+        if: ${{ always() && env.publish_skipped != '1' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: third-party-sources-report
+          path: ${{ runner.temp }}/third-party-sources.json
+          if-no-files-found: warn
+
+      - name: Release record
+        if: env.publish_skipped != '1'
+        run: |
+          {
+            echo "### railsapps $TAG"
+            echo "- channel: candidate (grade: stable; promotion to stable is the owner's own, after the real-build audit, never this workflow)"
+            echo "- known defect at upload time: SNAP-D1, launcher window blank under strict confinement (docs/release/SNAP_STORE.md section 6) - not re-verified by this workflow"
+          } >> "$GITHUB_STEP_SUMMARY"

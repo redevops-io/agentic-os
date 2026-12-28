@@ -30,30 +30,29 @@ import ipaddress
 
 import httpx
 
+from agentic_os._platform.child_env import child_environment
+
 from . import ipguard
 from . import secret_files as _secret_files
+from agentic_os.app_kit.app_env import app_settings
 
 # ── config (env; seed.py writes agents/edge-sentinel/.env) ───────────────────
-# Idempotent .env load so this module is self-sufficient when imported by the operator
-# (i.e. without the FastAPI app having run its own loader first).
+# The app's own settings file (seed.py writes it), read without exporting its credentials: they stay in this
+# process's memory for this app's code (SETTINGS.get); other settings are set in os.environ when it lacks them
+# (agentic_os.app_kit.app_env).
 _ENV_FILE = Path(__file__).resolve().parent / ".env"
-if _ENV_FILE.exists():
-    for _line in _ENV_FILE.read_text().splitlines():
-        _line = _line.strip()
-        if _line and not _line.startswith("#") and "=" in _line:
-            _k, _v = _line.split("=", 1)
-            os.environ.setdefault(_k.strip(), _v.strip())
+SETTINGS = app_settings(_ENV_FILE.parent)
 
 _secret_files.load_file_secrets()        # NAME_FILE -> NAME (Docker/Kubernetes secrets)
 
-CROWDSEC_LAPI_URL = os.environ.get("CROWDSEC_LAPI_URL", "http://localhost:8086").rstrip("/")
-CROWDSEC_BOUNCER_KEY = os.environ.get("CROWDSEC_BOUNCER_KEY", "")
+CROWDSEC_LAPI_URL = SETTINGS.get("CROWDSEC_LAPI_URL", "http://localhost:8086").rstrip("/")
+CROWDSEC_BOUNCER_KEY = SETTINGS.get("CROWDSEC_BOUNCER_KEY", "")
 # Optional WATCHER (machine) login on the LAPI. With it the alert feed is read and bans are written over the LAPI
 # (no docker); without it the alert feed uses `cscli` through docker exec and bans use the bouncer key as before.
 CROWDSEC_MACHINE_ID = os.environ.get("CROWDSEC_MACHINE_ID", "")
-CROWDSEC_MACHINE_PASSWORD = os.environ.get("CROWDSEC_MACHINE_PASSWORD", "")
+CROWDSEC_MACHINE_PASSWORD = SETTINGS.get("CROWDSEC_MACHINE_PASSWORD", "")
 CROWDSEC_CONTAINER = os.environ.get("CROWDSEC_CONTAINER", "agentic-cores-crowdsec-1")
-CROWDSEC_FRONT_URL = os.environ.get("CROWDSEC_FRONT_URL", "http://localhost:8086").rstrip("/")
+CROWDSEC_FRONT_URL = SETTINGS.get("CROWDSEC_FRONT_URL", "http://localhost:8086").rstrip("/")
 # How to invoke docker for `cscli` (alerts). P9: the request path never calls sudo — an interactive
 # `Password:` prompt inside an HTTP handler hangs the worker and turns a page view into a privileged
 # action. The default is plain `docker`: on a host, give the service user docker access; inside a
@@ -83,12 +82,54 @@ def _docker_cmd() -> list[str]:
     return cmd
 
 
+#: what the docker CLI needs from this process to reach the daemon (which daemon, and the TLS material for a remote
+#: one), passed by name; nothing else of the environment reaches it
+_DOCKER_NAMES = ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY")
+
+
+_SSH_ENDPOINT_CACHE: dict = {}
+
+
+def _docker_endpoint_is_ssh(extra: dict) -> bool:
+    """Whether the docker CLI reaches its daemon over ssh: DOCKER_HOST=ssh://..., or a context (DOCKER_CONTEXT, else the
+    one selected with `docker context use`) whose docker endpoint is an ssh:// address. Asked once per setting."""
+    host = os.environ.get("DOCKER_HOST", "")
+    if host:
+        return host.startswith("ssh://")
+    key = (os.environ.get("DOCKER_CONTEXT", ""), os.environ.get("DOCKER_CONFIG", ""))
+    if key in _SSH_ENDPOINT_CACHE:
+        return _SSH_ENDPOINT_CACHE[key]
+    env = child_environment(extra=extra)
+    docker = _docker_cmd()
+    result = False
+    try:
+        context = key[0] or subprocess.run([*docker, "context", "show"], text=True, capture_output=True, timeout=5,
+                                           env=env).stdout.strip()
+        if context and context != "default":
+            out = subprocess.run([*docker, "context", "inspect", context, "--format", "{{.Endpoints.docker.Host}}"],
+                                 text=True, capture_output=True, timeout=5, env=env)
+            result = out.returncode == 0 and out.stdout.strip().startswith("ssh://")
+    except (OSError, subprocess.SubprocessError):
+        result = False
+    _SSH_ENDPOINT_CACHE[key] = result
+    return result
+
+
+def _docker_environment() -> dict:
+    extra = {n: os.environ[n] for n in _DOCKER_NAMES if os.environ.get(n)}
+    # docker over ssh (DOCKER_HOST=ssh://..., or a context whose endpoint is ssh://) authenticates with the user's ssh
+    # agent: its socket is passed to this one launch by name, and only then
+    if os.environ.get("SSH_AUTH_SOCK") and _docker_endpoint_is_ssh(extra):
+        extra["SSH_AUTH_SOCK"] = os.environ["SSH_AUTH_SOCK"]
+    return child_environment(extra=extra)
+
+
 def _cscli(args: list[str]) -> tuple[int, str, str]:
     """Run `cscli <args>` inside the CrowdSec container. Plain `docker` by default (P9): the request
     path never invokes sudo, and an operator-supplied escalation is enforced non-interactive."""
     cmd = [*_docker_cmd(), "exec", CROWDSEC_CONTAINER, "cscli", *args]
     try:
-        p = subprocess.run(cmd, text=True, capture_output=True, timeout=20)
+        p = subprocess.run(cmd, text=True, capture_output=True, timeout=20, env=_docker_environment())
         return p.returncode, p.stdout, p.stderr
     except Exception as e:  # noqa: BLE001
         return 1, "", str(e)

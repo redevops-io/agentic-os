@@ -92,7 +92,12 @@ class SidekickMissionBridge:
         constraints = list(extra_constraints) + (list(rec[1]) if rec else [])
         if project_id:
             constraints.append(f"project:{project_id}")
-        mission = self.runtime.create_mission(goal, constraints=constraints)
+        # A goal inferred from prose plans read-only capabilities only. Its grants come from AGENTIC_OS_MISSION_GRANTS_SIDEKICK,
+        # or else the read default of its recognised kind; they are never taken from the sentence. Nothing usable:
+        # MissionGrantsNotConfigured, and no mission is recorded.
+        from .path_grants import grants_for   # noqa: PLC0415
+        grants, allowed = grants_for("sidekick", getattr(self.runtime, "registry", None), kind=kind)
+        mission = self.runtime.create_mission(goal, constraints=constraints, policy_refs=grants, allowed_capabilities=allowed)
         state = _state_name(mission)
         if run:                                   # optionally drive planning; side-effecting steps still gate
             mission = self.runtime.run(mission.id)
@@ -102,7 +107,11 @@ class SidekickMissionBridge:
                                needs_approval=(state == "WAITING_HUMAN"))
 
     def compile_confirmed(self, intent: Any, *, policy_refs: Optional[list] = None) -> SidekickMission:
-        """The stronger path: a Discovery-sealed VerifiedIntent → mission (meaning confirmed, not inferred)."""
+        """The stronger path: a Discovery-sealed VerifiedIntent → mission (meaning confirmed, not inferred). Its grants are the
+        ones the server-side caller passes, or else AGENTIC_OS_MISSION_GRANTS_SIDEKICK_CONFIRMED; with neither, it is refused."""
+        if policy_refs is None:
+            from .path_grants import grants_for   # noqa: PLC0415
+            policy_refs, _ = grants_for("sidekick_confirmed", getattr(self.runtime, "registry", None))
         mission = self.runtime.create_mission_from_intent(intent, policy_refs=policy_refs)
         state = _state_name(mission)
         return SidekickMission(mission_id=mission.id, goal=getattr(intent, "objective", ""),

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	  Mac App Store build: entitlements of the NESTED HELPER Contents/MacOS/rails-mcp (deploy/mcp-helper), the stdio MCP server an
+	  MCP client such as Claude Desktop starts by its path inside the app. Used by packaging/macos/sign-mas.sh.
+
+	  Its OWN sandbox, not com.apple.security.inherit: the helper is started by another application (the MCP client), which is not
+	  sandboxed by this app, so there is no parent sandbox to inherit, and an executable that claims inherit without a sandboxed
+	  parent is stopped by the system. With these two keys it runs in a sandbox of its own (container named after its signing
+	  identifier, <bundle id>.rails-mcp) that allows outgoing connections and nothing else: it reads and writes no file outside
+	  that container, and it connects only to 127.0.0.1 (the app's stable agent port, deploy/mcp-helper/src/main.rs).
+	  Neither key is restricted, so the helper needs no provisioning profile of its own.
+	-->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.network.client</key>
+	<true/>
+</dict>
+</plist>

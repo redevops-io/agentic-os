@@ -14,6 +14,7 @@ from agentic_os.mission.types import CapabilityManifest, CapabilitySpec, Mission
 from tests._fork_support import build, types
 from tests.test_compensation_per_action import Fx
 from tests.test_compensation_contracts import _spec, _types
+from tests._grants import registry_grants
 
 
 # ── K1: a hand-built INSTANCE is validated like a dict ────────────────────────────────────────────────────────
@@ -44,7 +45,7 @@ def _k2_specs(order):
     fwd = _spec("a.do", "d", side_effecting=True, compensation={
         "supported": True, "capability": "a.undo", "authorization_policy": "EVIDENCE_BOUND"})
     undo = CapabilitySpec("a.undo", "a", side_effecting=True, approval_required=True, irreversible=True,
-                          irreversible_note="n", permissions=["*"])
+                          irreversible_note="n")
     return [fwd, undo] if order == "fwd_first" else [undo, fwd]
 
 
@@ -128,7 +129,7 @@ def test_k5_eligible_but_never_compensated_node_is_not_rolled_back_on_replay():
         st2.append(e.type, mid, e.payload)
     from agentic_os.mission.runtime import MissionRuntime
     rt2 = MissionRuntime(rt.registry, rt.executor, store=st2, planner=rt.planner)
-    rt2.rehydrate(mid, policy_refs=["*"])
+    rt2.rehydrate(mid, policy_refs=registry_grants(rt2))
     out = outcome_from_log(rt2, mid)
     assert out["rolled_back"] is False
     assert any(r["reason"] == "not_yet_compensated" for r in out["retained_effects"])
@@ -139,10 +140,15 @@ def test_k5_cancelling_a_mission_that_holds_an_effect_records_it():
     fx = Fx(holds=True)
     # take a second mission to the point where the lock is held, then cancel it
     from agentic_os.mission.types import MissionState as MS
-    m2 = fx.rt.create_mission("again", policy_refs=["*"])
+    m2 = fx.rt.create_mission("again", policy_refs=registry_grants(fx.rt))
     fx.rt.run(m2.id)
+
+    # The second mission parks at the same gate the first one did (port.close): executor-reported success in the
+    # first mission no longer lifts the dynamic-risk gate (tests/test_mission_learning_default_off.py), so the steps
+    # after the parked one have no status yet.
+    st = fx.rt.repo.node_status(m2.id)
     nodes_done = [n for n in fx.rt._plans[m2.id].graph.nodes
-                  if fx.rt.repo.node_status(m2.id).get(n.id).value == "done" and n.side_effecting]
+                  if n.side_effecting and getattr(st.get(n.id), "value", None) == "done"]
     assert nodes_done                                               # lock acquired, parked on the next step
     fx.rt.cancel_mission(m2.id, reason="operator cancelled")
     assert "EffectsRetained" in _types(fx.rt, m2)

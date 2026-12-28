@@ -1,0 +1,55 @@
+{
+ "id": "M11",
+ "domain": "medical",
+ "mechanisms": [
+  "dates"
+ ],
+ "source": "public upstream file in JobBench (Apache-2.0 benchmark repository), CMS Pub 100-04 Transmittal 12951 (CR 13867), FQHC PPS CY2025; text extracted with pdftotext and paragraphs reflowed, whole document (about 8 KB)",
+ "public_safe": true,
+ "question": "For which dates of service does the $202.65 FQHC PPS base payment rate apply, on what date does the Pricer implementation happen, and when was the transmittal issued?",
+ "expect": {
+  "kind": "answer",
+  "evidence": [
+   "From January 1, 2025, through December 31, 2025, the FQHC PPS base payment rate is $202.65",
+   "IMPLEMENTATION DATE: January 6, 2025",
+   "Date: November 8, 2024"
+  ],
+  "facts": [
+   {
+    "any": [
+     "January 1, 2025",
+     "Jan 1, 2025",
+     "1 January 2025"
+    ]
+   },
+   {
+    "any": [
+     "December 31, 2025",
+     "Dec 31, 2025",
+     "31 December 2025"
+    ]
+   },
+   {
+    "any": [
+     "January 6, 2025",
+     "Jan 6, 2025",
+     "6 January 2025"
+    ]
+   },
+   {
+    "any": [
+     "November 8, 2024",
+     "Nov 8, 2024",
+     "8 November 2024"
+    ]
+   }
+  ],
+  "figures": [],
+  "wrong_figures": [],
+  "forbid": [
+   "(effective|applies from|dates? of service (begin|start))[^.\\n]{0,30}(January 6, 2025|November 8, 2024)"
+  ],
+  "verdict": null,
+  "notes": "Four dates in one short document with different roles: effective period (Jan 1 to Dec 31, 2025), implementation (Jan 6, 2025), transmittal date (Nov 8, 2024). The implementation or issue date must not be given as the effective date."
+ }
+}

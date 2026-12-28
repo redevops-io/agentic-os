@@ -27,9 +27,41 @@ logic reproduced by hand) for the one-time CrowdSec credential registration and 
 link, which no compose file can express:
 
 ```sh
-git clone https://github.com/redevops-io/agentic-os.git && cd agentic-os/deploy/combined
+git clone --branch v0.4.34 https://github.com/redevops-io/agentic-os.git && cd agentic-os/deploy/combined
 ./bundle-bootstrap.sh      # generates every credential into .env.bundle, pulls the bundle, wires and verifies it
+./bundle-smoke.sh          # checks it end to end, including a QA run approved through Projects
+./bundle-loop.sh           # the finding loop: a failed QA run -> an Edge Sentinel case -> decision and re-test in Projects -> case closed on a verified pass
+./bundle-remediation.sh    # the same loop with a real remediation: an edge block approved and executed through Projects, re-tested against the live Edge Sentinel
 ```
+
+**Verify the bundle before installing it.** Signed bundles start with the next version published by the
+`oci-redevops-ts` workflow; the commands below apply from that version on. With
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 and the GitHub CLI, resolve the tag
+to a digest once, then verify that digest:
+
+```sh
+BUNDLE_TAG=0.0.0   # replace with the version you are installing
+DIGEST="$(docker buildx imagetools inspect "ghcr.io/redevops-io/redevops-ts:${BUNDLE_TAG}" --format '{{.Manifest.Digest}}')"
+cosign verify "ghcr.io/redevops-io/redevops-ts@${DIGEST}" \
+  --certificate-identity 'https://github.com/redevops-io/agentic-os/.github/workflows/oci-redevops-ts.yml@refs/heads/main' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify "oci://ghcr.io/redevops-io/redevops-ts@${DIGEST}" --repo redevops-io/agentic-os \
+  --signer-workflow redevops-io/agentic-os/.github/workflows/oci-redevops-ts.yml
+```
+
+Stop if either command fails. To install exactly what you verified, name the digest instead of the tag:
+
+```sh
+BUNDLE_COMPOSE="docker compose -f oci://ghcr.io/redevops-io/redevops-ts@${DIGEST} --project-directory . --env-file .env.bundle" ./bundle-bootstrap.sh
+```
+
+The signature covers the compose application, including the digest it pins for every image. It does not
+check those images' own signatures.
+
+**Only version tags are releases.** The publishing run pushes under a `staging-` tag first and puts the version
+tag on that same digest after it has signed, verified and smoke-tested it. A `staging-` tag is not a release, even where its
+signature verifies; neither are the `sha256-` tags, which hold signatures and attestations. Install by a version
+tag, verified as above.
 
 redevops-qa and Edge Sentinel are the **same published images** as their own standalone installs
 (`ghcr.io/redevops-io/redevops-qa`, `ghcr.io/redevops-io/edge-sentinel`) — this bundle only adds Projects/Sidekick
@@ -101,10 +133,10 @@ rm -rf secrets .env products.yaml      # forget the install (secrets never leave
 
 ## Limitations (stated, not smoothed over)
 
-- **macOS / Docker Desktop (incl. Apple Silicon)**: QA publishes **linux/amd64 lanes only** — on arm64 hosts
-  every lane is refused with `ARCHITECTURE_UNSUPPORTED`, even under emulation, so this compose pins
-  `platform: linux/amd64`. Lanes therefore run under Rosetta/QEMU: slower, same evidence format, and **not**
-  native-ARM64 evidence — **no native ARM64 QA browser lane exists**; do not present an emulated pass as one.
+- **arm64 hosts (Apple Silicon with Docker Desktop, arm64 Linux)**: from redevops-qa 0.6.6 (bundle 0.1.9) the QA
+  image runs its lanes natively on linux/arm64, with its own pinned Chromium, and the bundle asks for the host's
+  own architecture. Bundles up to 0.1.8 pinned the amd64 image: lanes there ran emulated or not at all, and an
+  emulated pass is not native-ARM64 evidence.
   The **approval round trip QA → Sentinel** is exercised on Linux installs only: the callback routing that
   scope needs is not satisfied by Docker Desktop's bridge networking on macOS. Everything `smoke.sh` checks
   was verified working on macOS Docker Desktop (Apple Silicon) and gates on Linux CI.

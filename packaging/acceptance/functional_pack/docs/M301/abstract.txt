@@ -1,0 +1,4 @@
+OBJECTIVE: To compare Zorvanil 20 mg with placebo for systolic blood pressure (SBP) in adults with mild hypertension (fictional trial ZV-1).
+METHODS: 240 adults were randomised 1:1 and followed for 12 weeks.
+RESULTS: Mean SBP fell by 6.1 mmHg with Zorvanil and by 5.8 mmHg with placebo at week 12 (difference 0.3 mmHg, 95% CI -2.4 to 3.0, p=0.83). There was no significant difference between the groups. Dizziness was reported by 9% on Zorvanil and 4% on placebo.
+CONCLUSIONS: Zorvanil did not lower SBP more than placebo at 12 weeks.

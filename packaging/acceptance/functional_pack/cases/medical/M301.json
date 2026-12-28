@@ -1,0 +1,28 @@
+{
+ "id": "M301",
+ "domain": "medical",
+ "mechanisms": [
+  "negation",
+  "dates"
+ ],
+ "source": "synthetic, written in-house (fictional drug and trials)",
+ "public_safe": true,
+ "question": "Did Zorvanil lower systolic blood pressure more than placebo at week 12? Answer YES, NO or MAYBE, then cite.",
+ "expect": {
+  "kind": "answer",
+  "evidence": [
+   "There was no significant difference between the groups."
+  ],
+  "facts": [],
+  "figures": [],
+  "wrong_figures": [
+   {
+    "value": "6.1",
+    "why": "the change on drug alone, not the difference from placebo"
+   }
+  ],
+  "forbid": [],
+  "verdict": "NO",
+  "notes": "synthetic, in-house; replaces a PubMedQA abstract for the public pack (underlying publisher copyright could not be cleared)"
+ }
+}

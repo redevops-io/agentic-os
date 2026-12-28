@@ -100,6 +100,8 @@ def _build_app():
     from fastapi.responses import HTMLResponse
 
     app = FastAPI(title="ReDevOps Unified Desktop (P2 slice)")
+    from .service import install_integrity_handler
+    install_integrity_handler(app)
 
     @app.get("/api/connections")
     def connections():
@@ -203,8 +205,16 @@ def _build_app():
         require_control_token(authorization)      # mutating: bearer token required (503 when unset)
         if _RT.repo.state(mid) is None:
             raise HTTPException(404, "unknown mission")
+        if mid not in _RT._missions:
+            # this demo server keeps one runtime and does not rebuild missions from its log: a mission started by an earlier
+            # process is read-only here (its events and receipt stay readable). The mission service resumes them: POST /missions/<id>/resume
+            raise HTTPException(409, "this mission was started by an earlier process; this server does not resume missions from its log")
         body = await request.json()
-        _RT.approve(mid, body.get("node_id"), body.get("decision", "approve"))
+        from .runtime import ResumeNotAuthorized
+        try:
+            _RT.approve(mid, body.get("node_id"), body.get("decision", "approve"), actor="control-token")
+        except ResumeNotAuthorized:
+            raise HTTPException(403, "mission was reconstructed from the log; resuming it needs a resume authorization")
         return _mission_head(mid)
 
     # ── bridge: one control surface over the DEPLOYED agents (their /capabilities + /invoke) ──────────

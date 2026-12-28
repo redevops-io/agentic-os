@@ -6,10 +6,10 @@ name: desktop-shell
 
 on:
   pull_request:
-    paths: ["deploy/launcher/**", ".github/workflows/desktop-shell.yml"]
+    paths: ["deploy/desktop-shell-main/**", ".github/workflows/desktop-shell.yml"]
   push:
     branches: ["main"]
-    paths: ["deploy/launcher/**", ".github/workflows/desktop-shell.yml"]
+    paths: ["deploy/desktop-shell-main/**", ".github/workflows/desktop-shell.yml"]
   workflow_dispatch:
 
 permissions:
@@ -20,14 +20,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-14]
+        os: [ubuntu-latest, windows-latest, macos-15]  # macos-14 was retired on 2026-11-02 (runner-images#13518)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
       run:
-        working-directory: deploy/launcher/src-tauri
+        working-directory: deploy/desktop-shell-main/src-tauri
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -38,9 +38,9 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev \
             libdbus-1-dev pkg-config patchelf
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: deploy/launcher/src-tauri
+          workspaces: deploy/desktop-shell-main/src-tauri
 
       # tauri-build insists the externalBin exists for the target triple; a stub is enough to compile and test.
       - name: Stub the sidecar for the host triple
@@ -50,6 +50,7 @@ jobs:
           mkdir -p binaries
           ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
           printf 'stub' > "binaries/redevops-sidecar-${triple}${ext}"
+          printf 'stub' > "binaries/rails-mcp-${triple}${ext}"
 
       - name: "Unit and local-socket tests"
         run: cargo test --locked

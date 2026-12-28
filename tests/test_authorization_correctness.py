@@ -25,6 +25,7 @@ from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.types import (
     CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState,
 )
+from tests._grants import registry_grants
 
 
 def _spec(name, op, provides, **kw):
@@ -47,7 +48,7 @@ def _gated_mission(capability="pay.invoice", operator="pay"):
     client = InMemoryOperatorClient({capability: lambda i: {"paid": True}})
     steps = lambda: [IntentStep(outcome="paid", need="pay the invoice")]
     runtime = MissionRuntime(registry, Executor(client), planner=_Planner(steps))
-    mission = runtime.create_mission("pay it", policy_refs=["*"])
+    mission = runtime.create_mission("pay it", policy_refs=registry_grants(runtime))
     runtime.run(mission.id)
     return runtime, mission, registry, client
 

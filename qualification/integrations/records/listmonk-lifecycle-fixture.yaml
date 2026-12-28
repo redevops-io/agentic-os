@@ -1,0 +1,40 @@
+schema: redevops.integration-qualification/v1
+id: listmonk-lifecycle-fixture
+connector: listmonk
+component:
+  name: Lifecycle app (e-mail campaigns over Listmonk)
+  kind: app
+  paths:
+  - apps/lifecycle/core.py
+  - apps/lifecycle/operator.py
+operations:
+- name: compose a campaign draft
+  access: write
+  result: A draft campaign was created and read back by id; an empty body was an error, and a status that was not draft was reported as an error, never
+    as verified.
+- name: segment and flow suggestions
+  access: read
+  result: They were advisory and read-only with a model, and reported that no model was available without one.
+implementation:
+  commit: 78c54dc24e2019002dc32e8789b02bc093f575fe
+  ref: main
+  product: agentic-os-apps
+service: null
+subject: repository-code
+class: fixture-tested
+run: null
+data: synthetic
+evidence:
+- kind: test-code
+  path: apps/lifecycle/test_operator.py
+  commit: 78c54dc24e2019002dc32e8789b02bc093f575fe
+simulated:
+- Listmonk (a fake core inside the test with one list and one draft campaign)
+- the Mission Runtime's operator client, driving the operator over a test HTTP client
+limitations:
+- 'Fixture-tested only: no Listmonk was contacted by this test file.'
+- Only drafts are created; sending is left to a person.
+public_text:
+  title: 'Listmonk: the Lifecycle app, tested with a fake Listmonk'
+  verified: 'The Lifecycle app''s own tests pass against a fake Listmonk: it creates a draft campaign and reads it back, and never reports a draft as verified
+    when the read-back disagrees. No real Listmonk was contacted in these tests.'

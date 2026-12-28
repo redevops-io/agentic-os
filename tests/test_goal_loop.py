@@ -9,7 +9,9 @@ import threading
 import time
 
 import pytest
+from tests._mission_readback import VerifiedProvider
 
+from tests._principals import authn  # noqa: E402
 from agentic_os.mission.authority import (
     AuthorityEnvelope, AuthorityGuard, AutonomyBudget, Grant, SqliteEnvelopeStore, SqliteLedger)
 from agentic_os.mission.executor import Executor, InMemoryOperatorClient
@@ -23,6 +25,7 @@ from agentic_os.mission.store import EventStore
 from agentic_os.mission.types import (
     Budget, CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState, NodeCost)
 from agentic_os.mission.waitstate import Wait
+from tests._grants import registry_grants
 
 NOW = time.time()
 EVIDENCE = {"kind": "provider_record", "reference": "provider dashboard, record ch_b, 2026-10-24 09:14"}
@@ -99,7 +102,7 @@ class Driver:
     def start(self, ctx: IterationContext) -> str:
         steps = self.steps_for(ctx)
         self.started.append((ctx.n, tuple(steps)))
-        m = self.rt.create_mission(f"{ctx.goal}|{self.sep.join(steps)}", policy_refs=["*"], **self.kw)
+        m = self.rt.create_mission(f"{ctx.goal}|{self.sep.join(steps)}", policy_refs=registry_grants(self.rt), **self.kw)
         return m.id
 
     def replan(self, ctx: IterationContext):
@@ -496,9 +499,10 @@ def test_an_unknown_outcome_holds_the_loop_and_the_same_mission_finishes_after_r
     assert len(loop.state(lid).iterations) == 1 and L.provider.effects["b"] == 1 and d.replans == []
     assert L.provider.calls.count("b") == 1
     # evidence arrives: the SAME mission resumes (it does not resend b), and the loop finishes on it
+    rt._evidence_verifier = VerifiedProvider(lambda *args: "applied" if L.provider.effects.get("b") else "unknown", {"charge": "ch_b"})
     nb = rt.repo.pending_reconciliation(mid)[0]["node_id"]
     with L.leases.acquire(mid, owner="ops-console"):                        # a managed mission is only written by its lease holder
-        rt.reconcile_node(mid, nb, executed=True, evidence=EVIDENCE, actor="ops@acme", reason="charge is in the dashboard", result={"charge": "ch_b"})
+        rt.reconcile_node(mid, nb, executed=True, evidence=EVIDENCE, principal=authn("ops@acme"), reason="charge is in the dashboard", result={"charge": "ch_b"})
     st = loop.run(lid)
     assert st.status == "completed" and len(st.iterations) == 1
     assert L.provider.effects == {"a": 1, "b": 1, "c": 1} and L.provider.calls.count("b") == 1
@@ -714,7 +718,7 @@ def test_a_stale_mission_driver_cannot_append_to_the_mission(tmp_path, monkeypat
     clock = [NOW]
     L = lab(tmp_path, monkeypatch, fenced=True, clock=lambda: clock[0])
     rt = L.runtime()
-    m = rt.create_mission("g|a", policy_refs=["*"])
+    m = rt.create_mission("g|a", policy_refs=registry_grants(rt))
     stale = L.leases.acquire(m.id, owner="ctl-1")
     clock[0] += 120
     assert L.leases.acquire(m.id, owner="ctl-2") is not None

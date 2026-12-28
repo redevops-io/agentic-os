@@ -24,17 +24,34 @@ from typing import Callable, Dict, Optional, Sequence, Tuple
 from runtime_contracts.protocol.secrets import SecretDescriptor, SecretRef
 from runtime_contracts.secrets_local.store import SecretAccessError
 
+from agentic_os._platform.child_env import child_environment, configured_passthrough
+
 Runner = Callable[[Sequence[str], str], Tuple[int, str, str]]
 
 
 def _subprocess_runner(args: Sequence[str], stdin: str) -> Tuple[int, str, str]:
-    p = subprocess.run(list(args), input=stdin, capture_output=True, text=True, timeout=30)
+    # the CLI gets an allowlisted environment: not the master-password variable (it goes on stdin) nor any other secret
+    # (plus the names an operator allowed with AGENTIC_OS_CHILD_ENV_KEEPASSXC)
+    try:
+        env = child_environment(passthrough=configured_passthrough("KEEPASSXC"))
+    except ValueError as e:
+        raise SecretAccessError(str(e)) from None
+    p = subprocess.run(list(args), input=stdin, capture_output=True, text=True, timeout=30, env=env)
     return p.returncode, p.stdout, p.stderr
 
 
 class KeePassXCSecretStore:
+    """A KeePassXC database as a SecretStore.
+
+    ``keepassxc-cli`` reports every failure (a missing entry, a missing key file, a wrong password, an unreadable
+    database) with the same exit status and no structured signal, and this store never decides by error text. So it
+    has **no reliable absence signal**: every read failure is a plain ``SecretAccessError``, never "not found"
+    (``reliable_absence = False``). Callers that must tell "absent" from "unreadable" (the sealing keyring's bootstrap)
+    refuse this store."""
+
     provider = "keepassxc"
     is_production_grade = True          # an encrypted KDBX held by the user, unlocked outside our process
+    reliable_absence = False            # see the class docstring
 
     def __init__(self, database: str, *, key_file: Optional[str] = None, password_env: Optional[str] = None,
                  cli: Optional[str] = None, runner: Optional[Runner] = None) -> None:
@@ -79,13 +96,12 @@ class KeePassXCSecretStore:
         args = [self._cli, command, *flags, *extra, self.database, entry]
         rc, out, err = self._run(args, stdin + stdin_tail)
         if rc != 0:
-            # never echo CLI output that could contain material: classify only
+            # never echo CLI output that could contain material. The text only picks the message; it never decides a
+            # type: every failure is a plain SecretAccessError (the CLI gives no reliable "absent" signal)
             low = (err or "").lower()
-            if "could not find entry" in low or "not found" in low:
-                raise SecretAccessError("KeePassXC entry not found")
             if "invalid credentials" in low or "failed to open" in low or "wrong" in low:
                 raise SecretAccessError("KeePassXC database could not be unlocked")
-            raise SecretAccessError(f"keepassxc-cli {command} failed (exit {rc})")
+            raise SecretAccessError(f"KeePassXC entry not found or not readable (keepassxc-cli {command}, exit {rc})")
         return out
 
     # ── SecretStore protocol ──────────────────────────────────────────────────────────────────
@@ -108,12 +124,12 @@ class KeePassXCSecretStore:
         secret = value.decode("utf-8")
         if "\n" in secret or "\r" in secret:
             raise SecretAccessError("a KeePassXC secret passed through the CLI cannot contain a newline")
+        # an entry the CLI can show is updated in place; otherwise it is added, and ``add`` itself refuses an entry that
+        # already exists, so a read that failed for any other reason never overwrites anything
         exists = True
         try:
             self._cli_run("show", ["-a", "Title"], entry)
-        except SecretAccessError as e:
-            if "not found" not in str(e):
-                raise
+        except SecretAccessError:
             exists = False
         if exists:
             self._cli_run("edit", ["-p"], entry, stdin_tail=secret + "\n")

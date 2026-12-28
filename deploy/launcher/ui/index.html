@@ -3,56 +3,236 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>ReDevOps — connection</title>
-    <link rel="stylesheet" href="shell.css" />
+    <title>Agentic Apps R0-prime</title>
+    <!-- No inline script, no inline style, no event-handler attributes: the launcher webview CSP
+         (tauri.conf.json app.security.csp) allows only 'self' for scripts and styles. -->
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="app.css" />
+    <script src="app.js" defer></script>
   </head>
   <body>
-    <main>
-      <h1>ReDevOps</h1>
-      <p class="sub">Your work, in one place. This window shows your deployment — the same screen the browser shows.</p>
+    <header>
+      <h1>Agentic Apps R0-prime</h1>
+    </header>
 
-      <div id="status" class="status" role="status" aria-live="polite" hidden></div>
+    <main id="main">
+      <div id="view-main">
+        <p class="sub" id="tagline">Your apps as one governed system — runs natively, no Docker required.</p>
+        <p class="sub" id="release-line">Private candidate, release line r0-prime.</p>
 
-      <form id="connect" autocomplete="off" novalidate>
-        <label for="url">Deployment address</label>
-        <input id="url" name="url" type="text" inputmode="url" placeholder="https://your-company.example" spellcheck="false" />
-        <div class="hint">Use <b>https://</b>. Plain <b>http://</b> is only allowed for this computer.</div>
+        <button id="check" type="button">Check this device</button>
+        <button id="start" type="button" class="primary">Start &amp; open</button>
+        <button id="stop" type="button">Stop</button>
 
-        <label for="token">Access token <span class="opt">(optional)</span></label>
-        <input id="token" name="token" type="password" autocomplete="off" spellcheck="false" />
-        <div class="hint" id="token-hint">Stored in your computer's secure credential store — never in a file, and never shown again.</div>
-
-        <label for="label">Name <span class="opt">(optional)</span></label>
-        <input id="label" name="label" type="text" maxlength="60" />
-
-        <div class="row">
-          <button id="go" class="primary" type="submit">Connect</button>
-          <button id="local" type="button">Use this computer</button>
-          <button id="forget" type="button" class="danger" hidden>Forget this connection</button>
+        <div class="adv" id="advanced" hidden>
+          <h2>Advanced · local containers (optional)</h2>
+          <p class="sub">Adds the observability stack + the rootless sandbox for untrusted agent code. Not needed for normal use.</p>
+          <button id="docker-up" type="button">Enable local containers</button>
+          <button id="docker-down" type="button">Disable</button>
+          <button id="docker-purge" type="button" class="danger">Remove container data</button>
+          <p class="note" id="purge-msg" role="status" aria-live="polite"></p>
         </div>
-      </form>
 
-      <section class="adv">
-        <details>
-          <summary>Advanced</summary>
-          <p class="hint">The local runtime and optional containers. Not needed when you connect to a deployment.</p>
-          <div class="row">
-            <button id="check" type="button">Check this device</button>
-            <button id="stop" type="button">Stop the local runtime</button>
-            <button id="browser" type="button" hidden>Open in my browser</button>
+        <pre id="out" role="status" aria-live="polite" aria-label="Result">Click “Check this device” to begin.</pre>
+
+        <!-- After a start: the app's plain address on request (the browser may fail to show what it was handed). It carries no secret:
+             a browser that opens it asks to be signed in and shows a code, which the person types below. -->
+        <button id="signin-link-get" type="button" class="link" hidden>Didn't see the app? Show its address</button>
+        <div class="signin-link" id="signin-link" hidden>
+          <label for="signin-link-url">The app's address. Open it in your browser; the page shows a code: type it below under Sign-in requests.</label>
+          <div class="signin-link-row">
+            <input id="signin-link-url" class="mono" type="text" readonly spellcheck="false" autocomplete="off" />
+            <button id="signin-link-copy" type="button">Copy address</button>
           </div>
-          <div id="docker" hidden>
-            <p class="hint">Local containers (optional)</p>
-            <div class="row">
-              <button id="docker-up" type="button">Enable</button>
-              <button id="docker-down" type="button">Disable</button>
-              <button id="docker-purge" type="button" class="danger">Remove container data</button>
+          <p class="note" id="signin-link-msg" role="status" aria-live="polite"></p>
+        </div>
+
+        <!-- Sign-in requests (docs/LOCAL_API_SECURITY.md 4.3): how many browser pages wait to be signed in (never their codes);
+             the person types the code their own page shows. -->
+        <section class="signin-requests" id="signin-requests" aria-labelledby="signin-requests-title" hidden>
+          <h2 id="signin-requests-title">Sign-in requests</h2>
+          <p class="note" id="signin-requests-count"></p>
+          <p class="note signin-warning" id="signin-requests-contested" hidden>More than one page used the link this window opened: one of them is not yours. Type only the code your own browser page shows.</p>
+          <div class="signin-form" id="signin-form">
+            <label for="signin-code">Code shown on your browser page at <span class="signin-origin" id="signin-code-origin">this app's address</span> (type only a code from a page at exactly this address)</label>
+            <input id="signin-code" name="code" type="text" maxlength="12" spellcheck="false" autocapitalize="characters" autocomplete="off" placeholder="ABC-DEF" aria-describedby="signin-requests-msg">
+            <button type="button" class="primary" id="signin-approve">Sign in</button>
+            <button type="button" id="signin-deny-all">Deny all waiting</button>
+          </div>
+          <p class="note" id="signin-requests-msg" role="status" aria-live="polite"></p>
+        </section>
+
+        <footer class="foot">
+          <button id="open-apps" type="button" class="link" aria-controls="view-apps" hidden>Apps</button>
+          <button id="open-folders" type="button" class="link" aria-controls="view-folders" hidden>Folders</button>
+          <button id="open-model" type="button" class="link" aria-controls="view-model">Model</button>
+          <button id="open-agents" type="button" class="link" aria-controls="view-agents">AI agents</button>
+          <button id="open-about" type="button" class="link" aria-controls="view-about">About / Legal</button>
+        </footer>
+      </div>
+
+      <section id="view-apps" aria-labelledby="apps-title" hidden>
+        <button id="apps-back" type="button" class="link">← Back</button>
+        <h2 id="apps-title" tabindex="-1">Apps</h2>
+        <!-- Every build: the same view. The suite's services come from its imported connection manifest (or links you add); this
+             app shows their status and opens them, and shows the command that starts the suite. Neither build runs that command. -->
+        <!-- Only when Docker is present on this computer: the business apps as local containers. -->
+        <div id="apps-docker" hidden>
+          <p class="note" id="apps-private-note">Checked apps run alongside the control plane via Docker. Unchecking stops that app's own container; shared systems another checked app still needs (for example Metabase) are left running.</p>
+          <p class="note" id="apps-unavailable" hidden></p>
+          <div id="apps-status" role="status" aria-live="polite"></div>
+          <div id="apps-error" role="alert" hidden></div>
+          <div id="apps-list" role="group" aria-label="Apps"></div>
+          <button id="apps-apply" type="button" class="primary" aria-describedby="apps-unavailable" disabled>Apply</button>
+        </div>
+
+        <!-- Every build: connections, through the sidecar's `config` command. A key typed here is sent once and the field is emptied. -->
+        <section id="conn" aria-labelledby="conn-title">
+          <h3 id="conn-title">Connections</h3>
+          <p class="note" id="conn-note">Connect the business apps this app reads, and the suite services it links to. A key you enter is checked with the app first and kept only if the app accepts it, encrypted on this computer. It is never shown again.</p>
+          <p class="note" id="conn-store" hidden></p>
+          <p class="note" id="conn-unsupported" hidden></p>
+          <div id="conn-status" role="status" aria-live="polite"></div>
+          <div id="conn-error" role="alert" hidden></div>
+          <div id="conn-body">
+            <h4 id="conn-apps-title">Business apps</h4>
+            <div id="conn-list" role="group" aria-labelledby="conn-apps-title"></div>
+            <h4 id="conn-services-title">Suite services</h4>
+            <p id="suite-how" class="note"></p>
+            <details id="suite-cmd-box"><summary>Show the commands</summary>
+              <pre id="suite-cmd" class="mono" aria-label="The commands that start the suite and show its state"></pre>
+            </details>
+            <div id="conn-services" role="group" aria-labelledby="conn-services-title"></div>
+            <button id="suite-recheck" type="button">Check again</button>
+            <div id="suite-env" role="group" aria-labelledby="suite-env-title" hidden>
+              <h4 id="suite-env-title">The suite's model.env</h4>
+              <p id="suite-env-text" class="note"></p>
+              <ul id="suite-env-list"></ul>
+              <button id="suite-env-forget" type="button" class="danger" hidden>Forget the suite's model.env</button>
+              <button id="suite-env-drop" type="button" class="danger" hidden>Stop tracking the copies not removed</button>
+            </div>
+            <p id="suite-env-msg" class="note" role="status" aria-live="polite"></p>
+            <div class="conn-form" role="group" aria-label="Link a suite service">
+              <label for="conn-link-id">Service id</label>
+              <input id="conn-link-id" type="text" maxlength="63" autocomplete="off" spellcheck="false" placeholder="for example crm">
+              <label for="conn-link-label">Name</label>
+              <input id="conn-link-label" type="text" maxlength="120" autocomplete="off" spellcheck="false">
+              <label for="conn-link-url">Address</label>
+              <input id="conn-link-url" type="url" maxlength="300" autocomplete="off" spellcheck="false" placeholder="https://crm.example.com">
+              <button id="conn-link" type="button">Link</button>
+            </div>
+            <div class="conn-form" role="group" aria-label="Import suite connections">
+              <p id="conn-manifest-note" class="note">Choose the suite's connection-manifest.json and its keys.env together. Both are in the folder that <code>./suite.sh up</code> printed<span id="conn-manifest-default">, by default deploy/apps/.suite/&lt;compose project&gt;/ in the suite's folder</span>. The keys go only to this app's credential store.</p>
+              <input id="conn-import-files" type="file" multiple accept=".json,.env,application/json,text/plain" hidden aria-hidden="true" tabindex="-1">
+              <button id="conn-import" type="button" aria-describedby="conn-manifest-note">Import suite connections…</button>
+              <pre id="conn-suite-env" class="note" hidden aria-label="Lines for the suite's model.env"></pre>
             </div>
           </div>
-          <pre id="out" tabindex="0" aria-label="Output"></pre>
-        </details>
+        </section>
+      </section>
+
+      <!-- Mac App Store build and strict snap only: the folders this confined app may read. The Store launcher shows the system's folder
+           panel, keeps a bookmark of each folder and holds the access; the snap launcher shows the desktop's file chooser (XDG Desktop
+           Portal), which gives the access. The page sees only an id, a path and a state word per folder. -->
+      <section id="view-folders" aria-labelledby="folders-title" hidden>
+        <button id="folders-back" type="button" class="link">← Back</button>
+        <h2 id="folders-title" tabindex="-1">Folders</h2>
+        <p class="note" id="folders-note">This app can read only the folders you choose here. To use one in Projects: Data sources, Add source, Local files, enter the folder's path as shown here (or the path of a folder inside it), then Connect &amp; scan. Removing a folder takes the access away and ends the sources made from it.</p>
+        <div id="folders-status" role="status" aria-live="polite"></div>
+        <div id="folders-error" role="alert" hidden></div>
+        <button id="folders-choose" type="button" class="primary">Choose folder…</button>
+        <div id="folders-list" role="group" aria-label="Folders this app can read"></div>
+      </section>
+
+      <!-- Every build: the model that answers Sidekick. Every action runs the sidecar's `model` command; a key typed here goes to the
+           app's encrypted credential store and is never shown again (the page only learns whether one is kept). -->
+      <section id="view-model" aria-labelledby="model-title" hidden>
+        <button id="model-back" type="button" class="link">← Back</button>
+        <h2 id="model-title" tabindex="-1">Model</h2>
+        <p class="note" id="model-note">Sidekick answers with a model you choose: one running on this computer (for example Ollama, LM Studio, llama.cpp or vLLM) or an OpenAI-compatible server at an address you give. Nothing is sent to a model until you choose it here, and only the kinds of content you tick. A key you enter is kept encrypted on this computer and is never shown again.</p>
+        <p class="note" id="model-store" hidden></p>
+        <div id="model-status" role="status" aria-live="polite"></div>
+        <div id="model-error" role="alert" hidden></div>
+        <div id="model-list" role="group" aria-label="Models Sidekick may use"></div>
+        <fieldset id="model-cats" class="model-cats">
+          <legend>What the model may receive</legend>
+          <label><input type="checkbox" id="model-cat-question" value="question" checked> the words you type to Sidekick</label>
+          <label><input type="checkbox" id="model-cat-knowledge" value="knowledge" checked> passages from documents you registered</label>
+          <label><input type="checkbox" id="model-cat-context" value="context"> entries from Your context</label>
+          <label><input type="checkbox" id="model-cat-app_state" value="app_state"> records and figures from your applications</label>
+        </fieldset>
+        <fieldset id="model-roles" class="model-cats">
+          <legend>Use it for (optional; none ticked: everything it may receive)</legend>
+          <label><input type="checkbox" id="model-role-sidekick" value="sidekick"> Sidekick's answers</label>
+          <label><input type="checkbox" id="model-role-apps" value="apps"> the business apps</label>
+          <label><input type="checkbox" id="model-role-planner" value="planner"> planning missions</label>
+        </fieldset>
+        <h3>On this computer</h3>
+        <p class="note" id="model-detect-note">Looks for a model server on the usual ports of this computer (Ollama, LM Studio, llama.cpp, LocalAI, vLLM, Jan and others). A server counts as found only when it lists at least one model.</p>
+        <button id="model-detect" type="button">Look for a model server on this computer</button>
+        <div id="model-local" role="group" aria-label="Model servers found on this computer"></div>
+        <h3>At an address</h3>
+        <div class="model-form">
+          <label for="model-url">Address</label>
+          <input id="model-url" type="url" maxlength="300" autocomplete="off" spellcheck="false" placeholder="https://models.example.com">
+          <label for="model-name">Model name</label>
+          <input id="model-name" type="text" maxlength="200" autocomplete="off" spellcheck="false">
+          <label for="model-key">API key</label>
+          <input id="model-key" type="password" maxlength="4096" autocomplete="off" spellcheck="false" aria-describedby="model-key-note">
+          <p class="note" id="model-key-note">Leave it empty to keep the key already saved for this address and model.</p>
+          <button id="model-list-names" type="button">List models</button>
+          <label for="model-pick" id="model-pick-label" hidden>Models at this address</label>
+          <select id="model-pick" hidden></select>
+          <label class="model-outside" id="model-outside-row" hidden><input type="checkbox" id="model-outside"> This address is outside this computer's network. I understand that what I allow is sent there.</label>
+          <button id="model-save" type="button" class="primary">Save</button>
+          <button id="model-save-anyway" type="button" hidden>Save anyway</button>
+        </div>
+      </section>
+
+      <section id="view-agents" aria-labelledby="agents-title" hidden>
+        <button id="agents-back" type="button" class="link">← Back</button>
+        <h2 id="agents-title" tabindex="-1">AI agents</h2>
+        <p class="note" id="agents-note">Connect an AI agent (for example Claude Desktop, Claude Code, Cursor, Gemini CLI or a local model) to this installation. An agent connected here gets its own credential, can only read projects, missions and sources, and stops working after 30 days. It cannot approve anything. To let an agent do more, for example add records to an application, connect it on the Agents page in the browser instead: that page lists each permission and what it allows, and you choose them one by one. Disconnect any agent here or on that page at any time.</p>
+        <div id="agents-status" role="status" aria-live="polite"></div>
+        <div id="agents-error" role="alert" hidden></div>
+        <div class="agents-form">
+          <label for="agent-name">Name</label>
+          <input id="agent-name" type="text" maxlength="64" autocomplete="off" placeholder="for example Gemini CLI">
+          <label for="agent-client">Client</label>
+          <select id="agent-client">
+            <option value="generic">Other MCP client</option>
+            <option value="claude-desktop">Claude Desktop</option>
+            <option value="claude-code">Claude Code</option>
+            <option value="cursor">Cursor</option>
+            <option value="gemini-cli">Gemini CLI</option>
+            <option value="local-model">Local model</option>
+          </select>
+          <button id="agent-connect" type="button" class="primary">Connect</button>
+        </div>
+        <div id="agent-result" hidden>
+          <h3 id="agent-result-title"></h3>
+          <p class="note" id="agent-result-note"></p>
+          <pre id="agent-result-config" tabindex="0" aria-label="MCP server entry for the agent"></pre>
+          <div id="agent-result-setups" role="group" aria-label="Settings for each MCP client"></div>
+        </div>
+        <div id="agents-list" role="group" aria-label="Connected agents"></div>
+      </section>
+
+      <section id="view-about" aria-labelledby="about-title" hidden>
+        <button id="about-back" type="button" class="link">← Back</button>
+        <h2 id="about-title" tabindex="-1">About / Legal</h2>
+        <p class="note" id="about-private-note">Private candidate. This view shows the build's licence information and the state of each legal slot. Nothing in it is a legal statement or clearance.</p>
+        <div id="about-status" role="status" aria-live="polite"></div>
+        <div id="about-error" role="alert" hidden></div>
+        <div id="about-body"></div>
+
+        <section id="viewer" role="region" aria-labelledby="viewer-title" tabindex="-1" hidden>
+          <h3 id="viewer-title"></h3>
+          <p class="note" id="viewer-note"></p>
+          <pre id="viewer-text" tabindex="0" aria-label="Text"></pre>
+          <button id="viewer-close" type="button">Close text</button>
+        </section>
       </section>
     </main>
-    <script src="shell.js"></script>
   </body>
 </html>

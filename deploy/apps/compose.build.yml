@@ -1,0 +1,16 @@
+# Build the six suite images from this checkout (Dockerfile.suite) instead of pulling the published ones:
+#     ./suite.sh --build up            (suite.sh names them local/rails-suite-<suite>:dev, never the published names)
+# or  docker compose -f compose.yml -f compose.build.yml --env-file <keys.env> --profile <p> build
+services:
+  suite-revenue:
+    build: {context: ../.., dockerfile: Dockerfile.suite, args: {SUITE: revenue}}
+  suite-intelligence:
+    build: {context: ../.., dockerfile: Dockerfile.suite, args: {SUITE: intelligence}}
+  suite-finance:
+    build: {context: ../.., dockerfile: Dockerfile.suite, args: {SUITE: finance}}
+  suite-customer-success:
+    build: {context: ../.., dockerfile: Dockerfile.suite, args: {SUITE: customer-success}}
+  suite-content:
+    build: {context: ../.., dockerfile: Dockerfile.suite, args: {SUITE: content}}
+  suite-security-compliance:
+    build: {context: ../.., dockerfile: Dockerfile.suite, args: {SUITE: security-compliance}}

@@ -9,6 +9,7 @@ Capabilities (syscalls):
   books.reconcile      — stage a deposit↔invoice match (bank reconciliation)
   books.close          — stage the month-end close (Period Closing Voucher)  [approval gate: close]
   books.record_revenue — record onboarding subscription revenue (real Journal Entry)  [undo: reverse_entry]
+  books.post_payment_entry — post a payout's balanced clearing Journal Entry (approval-gated, idempotent, read back)
   books.reverse_entry  — compensating action: cancel the revenue Journal Entry (saga undo)
 
 Closing the books (Period Closing Voucher) carries approval_required=True (matches
@@ -65,6 +66,18 @@ def build_books_operator() -> Operator:
             compensation={"supported": True, "capability": "books.reverse_entry", "requires_approval": True,
                           "reversibility": "REVERSIBLE_EXPLICIT", "notes": "cancel the posted Journal Entry (reversal is itself approval-gated)"}, approval_required=True,
             permissions=["books:write"], estimated_value="medium", latency_ms=900,
+            concurrency_mode="exclusive", resource_keys=[LEDGER],
+        ),
+        capability(
+            "books.post_payment_entry",
+            lambda inp: core.post_payment_entry(inp or {}),    # approval gate lives in core (_approval)
+            provides=["payment_entry_posted"],
+            outputs={"payment_entry_posted": "the payout's balanced clearing Journal Entry posted to ERPNext and read back "
+                                             "from the stored document with exactly the requested lines"},
+            side_effecting=True,
+            compensation={"supported": True, "capability": "books.reverse_entry", "requires_approval": True,
+                          "reversibility": "REVERSIBLE_EXPLICIT", "notes": "cancel the posted Journal Entry (reversal is itself approval-gated)"}, approval_required=True,
+            permissions=["books:write"], estimated_value="high", latency_ms=1500,
             concurrency_mode="exclusive", resource_keys=[LEDGER],
         ),
         capability(

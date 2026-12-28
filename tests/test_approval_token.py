@@ -13,6 +13,7 @@ from agentic_os.mission.operator_sdk import Operator, capability
 from agentic_os.mission.operators import HTTPOperatorClient
 from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.types import MissionState
+from tests._grants import registry_grants
 
 S = "s3cret"
 KW = dict(operator="op", capability="refund", mission_id="m1", node_id="n1")
@@ -319,10 +320,10 @@ def _saga_http(monkeypatch, secret):
     operators = {
         "billing": Operator("billing", [
             capability("charge", lambda i: {"charge_id": "ch_1"}, provides=["charged"],
-                       side_effecting=True, undo="refund", permissions=["*"]),
-            capability("refund", refund, side_effecting=True, approval_required=True, permissions=["*"])]),
+                       side_effecting=True, undo="refund"),
+            capability("refund", refund, side_effecting=True, approval_required=True)]),
         "email": Operator("email", [
-            capability("notify", notify, provides=["notified"], side_effecting=True, permissions=["*"])]),
+            capability("notify", notify, provides=["notified"], side_effecting=True)]),
     }
     clients = {}
     for name, op in operators.items():
@@ -337,7 +338,7 @@ def _saga_http(monkeypatch, secret):
         return r.json()
     client = HTTPOperatorClient({n: f"http://{n}" for n in operators}, transport=transport)
     rt = MissionRuntime(pilots.build_pilot_registry(operators), Executor(client), planner=_SagaPlanner())
-    m = rt.create_mission("charge and notify", policy_refs=["*"], failure_policy="COMPENSATE_DECLARED")
+    m = rt.create_mission("charge and notify", policy_refs=registry_grants(rt), failure_policy="COMPENSATE_DECLARED")
     rt.run(m.id)
     return rt, m, seen
 
@@ -370,7 +371,7 @@ def test_node_inputs_cannot_override_reserved_keys_end_to_end(monkeypatch, overr
     from types import SimpleNamespace
     monkeypatch.setenv("AGENTIC_OS_APPROVAL_SECRET", S)
     rt = MissionRuntime(pilots.build_pilot_registry(pilots.build_pilot_operators()), Executor(HTTPOperatorClient({})))
-    m = rt.create_mission("g", policy_refs=["*"])
+    m = rt.create_mission("g", policy_refs=registry_grants(rt))
     node = SimpleNamespace(id="n1", capability="refund", inputs={**INS, "_mission": override, "_node": override, "_goal": override},
                            operator="op")
     resolved = rt._resolve_inputs(m, rt._world(m.id), node)
