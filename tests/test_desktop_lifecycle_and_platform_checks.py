@@ -169,8 +169,8 @@ def _run_timezone_step(tmp_path, spec: str, variant: str, runner_os: str = "Linu
     for tool in ("sudo", "tzutil"):              # a zone that would really be set is recorded, never applied, here
         (shim / tool).write_text("#!/bin/sh\necho \"$0 $*\" >> \"$CALLS\"\n")
         (shim / tool).chmod(0o755)
-    env = {"PATH": f"{shim}:/usr/bin:/bin", "VERIFY_TZ": spec, "VARIANT": variant, "RUNNER_OS": runner_os,
-           "GITHUB_ENV": str(tmp_path / "github_env"), "CALLS": str(tmp_path / "calls")}
+    env = {"PATH": f"{shim}:/usr/bin:/bin", "VERIFY_TZ": spec, "VARIANT": variant, "RUNNER_OS": runner_os, "RUNNER_TEMP": str(tmp_path),
+           "GITHUB_ENV": str(tmp_path / "github_env"), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"), "CALLS": str(tmp_path / "calls")}
     r = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
     calls = (tmp_path / "calls").read_text() if (tmp_path / "calls").exists() else ""
     return r, calls
@@ -182,6 +182,7 @@ def test_a_verification_zone_is_set_per_platform_and_the_default_changes_nothing
     assert r.returncode == 0, r.stderr and calls == ""
     rec = json.loads((tmp_path / "zone.json").read_text())
     assert rec["requested"].startswith("(none") and "utc_offset_minutes" in rec
+    assert "time zone of linux-amd64 (deb)" in (tmp_path / "summary").read_text()
     r, calls = _run_timezone_step(tmp_path, "windows-x64=Asia/Kolkata, linux-arm64=Asia/Kathmandu", "linux-amd64 (deb)")
     assert r.returncode == 0 and calls == "", "a zone for another platform changes nothing here"
     r, calls = _run_timezone_step(tmp_path, "linux-amd64=Asia/Kathmandu", "linux-amd64 (deb)")
@@ -207,7 +208,9 @@ def test_the_workflow_sets_a_zone_only_when_asked_and_records_it():
     assert "inputs.verify_timezones" in tz["env"]["VERIFY_TZ"] and ids.index("timezone") < ids.index("download")
     assert "packaging/acceptance/" not in tz["run"], "setting the zone is machine set-up, not an acceptance script"
     upload = next(s for s in steps if "upload-artifact" in str(s.get("uses")))
-    assert "zone.json" in upload["with"]["path"]
+    # never a file of the evidence: retention refuses a file no gate declares (run 52310185305: "declared evidence: zone.json")
+    assert "zone.json" not in upload["with"]["path"] and 'os.environ["RUNNER_TEMP"], "zone.json"' in tz["run"]
+    assert "time_zone:" in (ACC / "model_claims_ui.mjs").read_text(encoding="utf-8")
 
 
 # ── 2. the native start, without WebDriver ─────────────────────────────────────────────────────────────────────────────────────────

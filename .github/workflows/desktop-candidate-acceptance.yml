@@ -48,7 +48,7 @@ on:
         required: false
         default: ""
       verify_timezones:
-        description: "Verification only (empty, the default: every machine keeps its own zone, as in a qualification run): PLATFORM=IANA zone pairs, comma-separated (macos-arm64, windows-x64, windows-arm64, linux-amd64, linux-arm64), e.g. windows-x64=Asia/Kolkata,linux-arm64=Asia/Kathmandu. Each candidate job records the zone it ran in (zone.json) either way"
+        description: "Verification only (empty, the default: every machine keeps its own zone, as in a qualification run): PLATFORM=IANA zone pairs, comma-separated (macos-arm64, windows-x64, windows-arm64, linux-amd64, linux-arm64), e.g. windows-x64=Asia/Kolkata,linux-arm64=Asia/Kathmandu. Each candidate job records the zone it ran in either way (its log, its step summary, and time_zone in model_claims_ui_result.json)"
         required: false
         default: ""
       installed_facts_mode:
@@ -147,7 +147,9 @@ jobs:
         with:
           toolchain: "1.98.1"
       # Machine set-up, not a check: a verification run may name a zone per platform (verify_timezones); an empty input (the default) changes no machine.
-      # The zone every job ran in is recorded either way (zone.json), as a new process reads it.
+      # The zone every job ran in is recorded either way, as a new process reads it: in the job's log and step summary, and by the browser check in
+      # its own result (model_claims_ui_result.json "time_zone"). Never as a file of the evidence: the retention gate refuses a file no gate
+      # declares (required_gates.json, owner-frozen), which zone.json was in run 52310185305.
       - name: The machine's time zone (set only for a verification run that names this platform in verify_timezones; the zone that ran is recorded either way)
         id: timezone
         shell: bash
@@ -186,7 +188,8 @@ jobs:
                  "utc_offset_minutes": t.tm_gmtoff // 60, "strftime": time.strftime("%Z %z")}
           if os.name == "nt":
               rec["windows_zone"] = subprocess.run(["tzutil", "/g"], capture_output=True, text=True).stdout.strip()
-          json.dump(rec, open("zone.json", "w"), indent=1); print("time zone:", json.dumps(rec))' "$ZONE"
+          json.dump(rec, open(os.path.join(os.environ["RUNNER_TEMP"], "zone.json"), "w"), indent=1); print("time zone:", json.dumps(rec))
+          open(os.environ["GITHUB_STEP_SUMMARY"], "a").write("time zone of " + rec["variant"] + ": " + json.dumps(rec) + "\n")' "$ZONE"
       - name: Download the candidate installer (and the previous published one, where there is one)
         id: download
         shell: bash
@@ -726,7 +729,6 @@ jobs:
             open-screens-evidence/*.png
             open-screens-webkit-evidence/*.png
             launcher_gui.json
-            zone.json
             state_before.json
             state_after.json
             seed.json.checks.json

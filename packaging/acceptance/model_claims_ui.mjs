@@ -198,7 +198,8 @@ try {
   results.push({ name: 'the run reached its end', status: 'FAIL', detail: String(e && e.stack || e).slice(0, 700) }); console.log('FAIL  the run reached its end  | ' + String(e && e.message || e).slice(0, 400));
 } finally {
   const failed = results.filter((r) => r.status === 'FAIL').length;
-  fs.writeFileSync(outFile, JSON.stringify({ passed: results.length - failed, failed, model_calls: asked.length, clock_labels_seen: [...labelsSeen], results }, null, 1));
+  fs.writeFileSync(outFile, JSON.stringify({ passed: results.length - failed, failed, model_calls: asked.length, clock_labels_seen: [...labelsSeen],
+  time_zone: { iana: Intl.DateTimeFormat().resolvedOptions().timeZone, utc_offset_minutes: -new Date().getTimezoneOffset() }, results }, null, 1));
   if (evDir) fs.writeFileSync(path.join(evDir, 'what-was-shown.json'), JSON.stringify({ note: 'the DOM of each answer to a lying model: its own text, its label, its quotation blocks', answers: seen }, null, 1));
   console.log(`MODEL CLAIMS UI: ${results.length - failed}/${results.length} passed`);
   await browser.close().catch(() => { }); try { proc.stdin.end(); } catch { } await sleep(500); proc.kill(); model.close();
