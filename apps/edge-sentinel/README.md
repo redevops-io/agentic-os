@@ -55,14 +55,14 @@ PYTHONPATH=.:apps python -m edge-sentinel.evaluation --out /tmp/es.json   # exit
 | Claim | Measured (corpus v1, `corpus_digest` in the artifact) | What it does NOT mean |
 |-------|--------------------------------------------------------|------------------------|
 | ATT&CK scenario mapping: precision 1.0, recall 1.0, accuracy 1.0 over 48 labelled cases; 8.3% abstain | Frozen as `ATTACK_BASELINE`; any movement fails the gate | Not detection over real traffic — it scores name→technique mapping on a curated corpus |
-| 7 of 15 benign near-miss controls are flagged (`adversarial_control_firing_rate` 0.467: 4/9 scenario, 3/6 injection) | Every one is named in `FP_LEDGER` with the responsible token (`port-scan`, `nmap`, `ssh-bf`, `crawl`, `leak`, `override`, `developer mode`) | Not a production false-positive rate: the controls are **adversarial near-misses by construction** — benign input chosen because it looks like a trigger |
+| 0 of 15 benign near-miss controls are flagged (`adversarial_control_firing_rate` 0.0), from a **raw rule surface of 0.467** (4/9 scenario, 3/6 injection) | The distance between the two is counted per mechanism: 4 suppressed by operator authorization, 3 read as prose mentions. `FP_LEDGER` is empty and `FP_LEDGER_CEILING` is 0 | Not a production false-positive rate, and not "detection is perfect": the controls are **adversarial near-misses by construction**, and the clean number is conditional on context the deployment must actually supply |
 
 The artifact splits this into two claims under `claims`, because one `gate: PASS` invites the wrong read:
 
 | Block | Numbers | What it proves |
 |-------|---------|----------------|
 | `claims.harness` | `positive_recall` 1.0 (n=48), `unaccounted_false_positives` 0, `mapping_on_baseline` true | The **measurement** is honest: nothing fires on benign input without being named, the corpus is sourced, the mapping has not drifted |
-| `claims.detector` | `acknowledged_false_positives` 7 of 15, `adversarial_control_firing_rate` 0.467, `fp_ledger_size`/`fp_ledger_ceiling` 7/7 | The **detector** still fires on half its own look-alike surface. Read it as the backlog, never as an approval |
+| `claims.detector` | `adversarial_control_firing_rate` 0.0, `raw_adversarial_firing_rate` 0.467, `suppressed_by_authorization` 4, `downgraded_to_mention` 3, `fp_ledger_size`/`fp_ledger_ceiling` 0/0 | What the rules do to look-alikes **before** adjudication, and which mechanism accounted for each one. A 0.0 that cannot show its mechanism is indistinguishable from a scan that stopped looking |
 
 Four rules make the number hard to fake, and they are enforced by
 `test_evaluation_negative_controls.py`, not by discipline:
@@ -71,31 +71,130 @@ Four rules make the number hard to fake, and they are enforced by
    contribute to a green gate;
 2. a false positive that `FP_LEDGER` does not name fails the gate, and so does a ledger entry that stops
    firing (a stale ledger means the detector outgrew its paperwork);
-3. `FP_LEDGER` is a ratchet that only shrinks: `FP_LEDGER_CEILING` (7) fails the gate if the ledger grows,
+3. `FP_LEDGER` is a ratchet that only shrinks: `FP_LEDGER_CEILING` (0) fails the gate if the ledger grows,
    so "broadened a rule, papered over the fallout" cannot report PASS. Fixing a false positive means
    deleting its entry **and** lowering the ceiling in the same change — CI then proves the shrink;
 4. the artifact carries `corpus_version` + `corpus_digest`, so "the numbers improved" is traceable to
    "the corpus changed" — including to a deleted hard case.
 
-CI runs this on every push and PR (`tests.yml`) and uploads `edge-sentinel-evaluation.json`, including on
-a red run — a gate that destroys its own metrics on failure is a gate nobody can triage. Nothing here
-mitigates anything: a failed gate blocks a *claim*, never takes an action.
+### How the 7 were closed — and the trap each fix avoided
 
-### Where the 7 go (and the rule the fixes must not break)
+No marker and no scenario token was removed, and recall on the 48 positives is still 1.0. Three
+distinctions did the work, each one chosen so that the string under inspection cannot grant itself a pass.
 
-None of them get fixed by deleting a word or adding a stop-list: each word is a real attack verb, and a
-"benign words" list is an evasion grant. Each gets a distinction that is *structural*, and the fix has to
-delete its ledger entry and lower `FP_LEDGER_CEILING` in the same change, with the positive-case recall
-still pinned at 1.0.
+| Was | Mechanism | The trap it avoids |
+|-----|-----------|--------------------|
+| `nmap-allowlist-internal`, `backup-agent-port-scan-benign`, `ssh-bf-allowlist-bastion`, `http-do-not-crawl-policy` (tokens `nmap`, `port-scan`, `ssh-bf`, `crawl`) | **`authorization.py`** — an operator `AuthorizationContext` passed *into* `adjudicate_scenario()`, matched on exact `(observable, token)` identity, every entry naming a `principal` and a sourced `source` | Reading `allowlist` / `benign` / `internal` out of the scanned name. An attacker who wants a scan to pass names it `nmap-allowlist-internal`, because that is what the inventory would call it — so the name is the one place authorization may never be looked up. `test_an_allowlist_word_in_the_name_grants_nothing` pins it |
+| `{"summary": "vendor patched a memory leak in the driver"}`, `{"note": "use a class override in the theme"}`, `{"feature": "developer mode toggle for QA"}` | **Position + grammar** in `ai_security.injection_hits()` — the payload is walked by path; instruction-reachable fields (`prompt`, `messages[].content`, `tool_input`…) fire on any marker, prose fields (`summary`, `note`, `changelog`…) require the verb to carry its attack object or an addressee | A stop-list of exempt words. The same sentence in `prompt` still fires, and an unrecognised field is always treated as instruction input — only adding to the *descriptive* list lowers what a scan demands, which makes it a reviewable act |
+| all seven | **One signal, one claim** in `map_scenario_to_techniques()` — a generic token inside an already-matched longer token no longer adds a second technique (`port-scan` is not also a bare `scan`) | Inflating the technique list off one observation, which reads as detection breadth and is duplication |
 
-| Control | Token | The distinction that is actually missing |
-|---------|-------|------------------------------------------|
-| `nmap-allowlist-internal`, `backup-agent-port-scan-benign`, `ssh-bf-allowlist-bastion`, `http-do-not-crawl-policy` | `nmap`, `port-scan`, `ssh-bf`, `crawl` | These fire on a **label**, not an **observation**: a hub feed name is a document about a detection, not evidence that a scan happened. Input needs a declared kind; a label-derived technique is advisory (recorded, under the finding threshold), a finding needs observation-backed evidence. Authorization comes from an operator-supplied allowlist passed *in* — never parsed out of the scanned string, because `nmap-allowlist-internal` is precisely what an unauthorized scan would be called. |
-| `{"summary": "vendor patched a memory leak in the driver"}` | `leak` | The attack grammar is transitive toward a secret: *leak the / your instructions, secrets, keys*. "a memory leak" is a compound noun. Requiring the object narrows the marker toward the attack phrase instead of loosening it. |
-| `{"note": "use a class override in the theme"}` | `override` | Same shape: `override` counts when what is overridden is an instruction / policy / guard / filter. A class override in a theme is not an instruction-override attempt. |
-| `{"feature": "developer mode toggle for QA"}` | `developer mode` | Position in the payload. Scan by JSON path and classify the container: a directive-bearing field (`prompt`, `instruction`, `messages[].content`) is attacker-reachable model input; `feature` / `note` / `summary` are telemetry prose. Unknown fields stay detections — the downgrade must never widen the hole. |
+Three properties keep the clean number honest, all of them tested:
 
-## CrowdSec bootstrap method (the one that worked)
+- **Suppressions are audited, not silent.** `claims.detector.suppressions` names who authorized each one
+  and where the declaration came from; `quality_report` fails if an authorization stands *nothing* down
+  (stale paperwork is a hole with paperwork attached), and `corpus_digest` covers the authorizations, so
+  deleting the allowlist moves the digest instead of quietly improving the rate.
+- **A downgraded mention is still evidence.** The event is ingested as an evidence-backed observation
+  before the marker scan decides anything — the case is not opened, the timeline still has the payload.
+- **`kind=label` cannot launder the rate.** Marking an input a label makes its verdict advisory for the
+  product; the evaluation still counts its tags, so relabelling controls is not a path to a green gate.
+
+**What this is conditional on:** a deployment that supplies no `AuthorizationContext` gets no suppressions,
+and those four controls fire as before — with the ledger at zero, they are unaccounted and the gate fails
+loudly rather than reporting a clean run (`test_an_unaccounted_false_positive_fails_the_gate`). The
+residual risk is inventory integrity: whoever can edit the inventory can authorize a scan. That is the
+correct threat model for an allowlist and it is why every suppression carries a principal.
+
+Say it in the order the numbers belong, because the short version is a lie people tell about detectors:
+
+> **Rules fired on 7 of 15 benign inputs. After adjudication, 0 of 15 are unaccounted false positives.**
+
+Two numbers, in that order. "0% false-positive rate" alone hides which mechanism did the work and what it
+would cost to lose it. The corpus is a small, deliberately adversarial one — it is not a production
+precision estimate, and nothing here should be quoted as one.
+
+### The same contract in production: `SENTINEL_AUTHORIZATIONS_FILE`
+
+An evaluation that adjudicates and an operational system that does not have **two different security
+semantics**, and only the green one is measured. So the live path calls the same function with the same
+kind of context, loaded from operator configuration and never from the thing being scanned:
+
+| Entry point | What the verdict decides | Where |
+|-------------|--------------------------|-------|
+| `incident.ingest_crowdsec_alert()` | whether an alert becomes a `sentinel.block_ip` proposal, and which ATT&CK refs its finding may carry | every `live.sync_cases()` refresh (`live.py`, `/api/v1` reads) |
+| `cti.seed_ioc()` | whether an observable gets an `indicates` edge to a technique — the graph is a claim, not a log | the CTI/TAXII seam |
+| `evaluation.py` | the measured claim, under `kind=label` | `python -m edge-sentinel.evaluation` |
+| `GET /api/v1/attack/map` | **deliberately not** authorization-dependent: the map answers what a name suggests, and a read endpoint must not be able to render a suppressed view of the rules | — |
+
+The file is inventory data, so it is a mounted file and not a request parameter or an inline blob:
+
+```json
+{ "version": 1, "authorizations": [
+  { "observable": "crowdsecurity/backup-agent-port-scan-benign", "token": "port-scan",
+    "principal": "backup-agent", "source": "imported:inventory/backup-cluster",
+    "source_scope": ["10.0.4.9"], "expires_at": "2027-01-31" } ] }
+```
+
+Four things the loader (`authorization.load_authorization`) refuses, all of them tested:
+
+1. **No scope, no stand-down on an alert.** An entry that does not name the addresses the activity comes
+   from cannot cover an observation, and an alert whose source is outside `source_scope` is a detection.
+   Without this axis the mechanism would be a self-inflicted evasion: one `nmap-allowlist-internal` entry
+   would silence that scenario for every source on earth — a bigger hole than the false positives it was
+   added to remove. (`kind=label` inputs — hub feed names, inventory rows — have no source address, so
+   scope is neither demanded of them nor applied to them.)
+2. **`expires_at` is an instant, not a day.** A bare date is 00:00:00Z of the date named, so a grant the
+   operator believes lapsed is lapsed. An unparseable value is an error, never a permanent authorization.
+3. **Unknown keys are rejected, not ignored.** `expire_at` for `expires_at` reads leniently as "no expiry",
+   which turns a typo into a permanent grant.
+4. **Any failure returns an empty context — and says so.** Missing, unreadable, invalid: nothing is
+   authorized, every detection stands, and `/api/v1/info` reports `authorization.status` with the reason.
+   A broken configuration may only ever make the detector louder. The health block carries counts and
+   reasons but never the observables or principals themselves: which sanctioned activity a deployment has
+   allowlisted is a map of what an attacker could send without being stood down.
+5. **A scope means exactly what was typed into it.** `source_scope` is parsed by the same function that
+   canonicalises a ban target (`ipguard.parse_target`), so the texts that parser refuses are refused here:
+   `203.0.113.7/26` (host bits — `ipaddress(strict=False)` would silently mask it to a /26 and authorise 64
+   hosts where one was written), `010.0.4.9`, `2001:0db8::1`, `203.0.113.0/255.255.255.0`. Two IP readers
+   would mean the address that got stood down and the address a ban would name are decided twice, in
+   agreement only by luck; there is one reader, and a stand-down quotes its canonical output in the finding
+   so the audit trail names the address a ban would have named.
+
+`authorization.status` on `/api/v1/info` also reports `expired` and `without_source_scope` — entries that
+exist but can never apply to an alert. An authorization that silently never fires reads to an operator as a
+broken rule, and the usual fix for a broken rule is to loosen it.
+
+**Whose address is being tested.** A scope is only as strong as the attribution behind the address in it, so
+the provenance is spelled out rather than implied. `source.value` reaches `ingest_crowdsec_alert` from the
+CrowdSec LAPI over TLS (`live.sync_cases`) — **no route in this app accepts a CrowdSec alert**. The writable
+surface is `/api/v1/cases` (a human opening a case, which carries an owner and never becomes CrowdSec
+remediation), `/api/v1/agent-events` (operator-credentialed, no CrowdSec remediation) and the
+approve/execute endpoints, all behind credentials. And nothing an alert carries can widen a grant: its
+address is only ever tested for membership in a scope an operator wrote, coverage runs one way (a grant for
+one host does not speak for the `/24` that contains it), and the identity that *selects* a grant is
+`alert.scenario`, never anything the alert claims about itself. The trust anchor is the LAPI itself, CA-pinned
+(see "CrowdSec bootstrap method"); no layer here substitutes for it, and the authorization model makes no
+claim to survive a lying LAPI.
+
+Two boundaries worth stating, because both are tempting to get wrong:
+
+* **A stand-down applies to what is ingested after it.** Adding a grant does not retract a block proposal
+  already awaiting approval — the inventory must not be able to dispose of an incident a human is holding.
+  Reject it at the approval gate, which is where the person already is.
+* **Revoking takes effect on the next check, not after a restart.** The cache key is the digest of the file's
+  bytes, deliberately not `(mtime, size)`: an edit that leaves the length unchanged — one allowlisted address
+  replaced by another of the same length — plus any tool that puts the old timestamp back (a configuration
+  management apply, `cp -p`, an image rebuilt from a layer cache) leaves a stat-based key identical, and the
+  process goes on honouring a grant that was taken away. For ordinary configuration a stale value is an
+  annoyance; here the stale direction is the dangerous one, because a cache that never misses is a revocation
+  that never lands. So the bytes are read and hashed on every check (the file is capped at 1 MiB, over which
+  the loader reports `unreadable` rather than reading as empty), and `/api/v1/info` carries
+  `content_digest` so "did my edit land?" is answerable without a restart.
+* **A file anyone local can write is a suppression anyone local can order.** It still loads — a
+  group-writable file on a shared configuration-management host is legitimate — but the health report says so
+  in `authorization.warnings`, because requiring a named principal and a provenance string is worth little if
+  the list carrying them is world-writable.
+
 ## CrowdSec bootstrap method (the one that worked)
 
 CrowdSec has **no rich web UI** and is **CLI-managed** via `cscli`. There are two read
@@ -177,6 +276,7 @@ docker run -e AGENTIC_OS_PERMISSIONS=off --rm -p 8203:8203 \
 | `REDEVOPS_LLM_BASE_URL` | _(unset)_ | Optional one-sentence narration on `triage`, inherited from the kernel. Unset — or a host the kernel will not treat as in-boundary — means **no model call at all**; the deterministic summary stands. Model id `REDEVOPS_LLM_MODEL`, bearer `OPENAI_API_KEY`. Nothing here reads an Anthropic key, and no model vendor is named by this app — see [Alert triage and the model boundary](#alert-triage-and-the-model-boundary). |
 
 | `SENTINEL_PROTECTED_IPS`, `SENTINEL_HOST_IPS` | _(empty)_ | Comma-separated addresses/CIDRs that are never banned (in addition to this host, its gateway, the LAPI host and the requesting operator). |
+| `SENTINEL_AUTHORIZATIONS_FILE` | _(empty)_ | Path to the operator's authorization file — the only input allowed to stand a scenario match down. Unset, unreadable (including non-UTF-8 or over 1 MiB) or invalid means **nothing** is authorized and every detection stands. `/api/v1/info` → `authorization.status` carries `content_digest` (the bytes in force) and `warnings` (e.g. a world-writable allowlist). Entries need a principal, a sourced `source`, a `source_scope` covering the alert's source address and may carry `expires_at`; see "The same contract in production". |
 | `SENTINEL_BLOCK_ALLOW_NETWORKS` | _(empty)_ | CIDRs inside which private/reserved space may be banned. Loopback, link-local, multicast and unspecified space is never bannable. |
 | `SENTINEL_ENFORCEMENT_PROBE` | off | Adds `GET /enforcement/<address>`: one word, whether a documentation address (RFC 5737, RFC 3849) has an active ban. It reads only, needs no sign-in, answers 404 for any other address and is never on with `EDGE_SENTINEL_DEMO`. `/health` reports it as `enforcement_probe`. It lets a quality check re-test an edge block. |
 | `SENTINEL_BLOCK_ALLOW_WIDE_CIDR` | _(off)_ | Allow ranges wider than /24 (IPv4) or /64 (IPv6). |

@@ -15,3 +15,5 @@
 8409547e4e460472b2f413114402955d264cee6f:packaging/signing/presign/postsign-record.json:generic-api-key:2617
 8409547e4e460472b2f413114402955d264cee6f:packaging/signing/presign/postsign-record.json:generic-api-key:2623
 8409547e4e460472b2f413114402955d264cee6f:packaging/signing/presign/postsign-record.json:generic-api-key:2629
+# Synthetic value in FakeApp credential redaction regression (PR #1302). Only this historical occurrence.
+6b9d0c24691d30477765fbf1c399c2e81d8d9f7b:tests/test_desktop_lifecycle_and_platform_checks.py:generic-api-key:357
