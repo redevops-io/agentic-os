@@ -54,9 +54,24 @@ def assess_patch(content, package, current, fixed, rule, before, after, tests):
                 and tests.get("artifact_sha256") == sha and tests.get("passed") is True
                 and type(tests.get("tests_run")) is int and tests["tests_run"] > 0)
     if complete:
-        old, new = ({f["rule_id"] for f in r["findings"]} for r in (before, after))
-        if rule in old and rule not in new and not new - old:
-            candidate["status"] = "reported_rule_cleared_pending_review"
+        rows = before["findings"] + after["findings"]
+        if isinstance(rule, dict) or any("finding_id" in f for f in rows):
+            # Comparing rule counts loses replacements under the same rule. Require
+            # stable backend identities on BOTH sides for finding-level review.
+            if not isinstance(rule, dict) or not all(
+                    isinstance(f.get("finding_id"), str) and f["finding_id"].strip() for f in rows):
+                return candidate
+            target = (rule.get("rule_id"), rule.get("finding_id"))
+            old, new = ({(f["rule_id"], f["finding_id"]) for f in r["findings"]} for r in (before, after))
+            if (len(old) == len(before["findings"]) and len(new) == len(after["findings"])
+                    and all(isinstance(k, str) and k.strip() for k in target)
+                    and target in old and target not in new and not new - old):
+                candidate["status"] = "reported_finding_cleared_pending_review"
+        elif all(set(f) == {"rule_id"} for f in rows):
+            # Legacy reports carry only categories. Preserve their advisory status.
+            old, new = ({f["rule_id"] for f in r["findings"]} for r in (before, after))
+            if rule in old and rule not in new and not new - old:
+                candidate["status"] = "reported_rule_cleared_pending_review"
     return candidate
 
 
