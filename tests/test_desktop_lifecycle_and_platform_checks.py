@@ -256,6 +256,25 @@ def test_the_window_closed_is_the_apps_own_never_a_helper_or_ime_window(monkeypa
     assert wn.main_window(7)["hwnd"] == 4
 
 
+def test_the_server_answers_when_its_own_gate_refuses_and_the_agents_port_is_not_it():
+    assert wn.server_answers(401) and wn.server_answers(200)
+    for other in (404, 500, None, "URLError", "ConnectionRefusedError: x"):
+        assert not wn.server_answers(other), other
+    assert wn.AGENT_PORTS == (47615, 47616, 47617)
+    src = (ROOT / "agentic_os" / "local_agents.py").read_text(encoding="utf-8")
+    assert "AGENT_PORTS = (47615, 47616, 47617)" in src
+
+
+def test_the_probes_person_lives_under_the_profile_on_windows(monkeypatch, tmp_path):
+    monkeypatch.setattr(up.sys, "platform", "win32")
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "profile"))
+    assert up.person_home(str(tmp_path / "work")) == os.path.join(str(tmp_path / "profile"), "AppData", "Local", "Temp", "upgrade-probe-home")
+    inside = tmp_path / "profile" / "w"
+    assert up.person_home(str(inside)) == os.path.join(str(inside), "home")
+    monkeypatch.setattr(up.sys, "platform", "linux")
+    assert up.person_home(str(tmp_path / "work")) == os.path.join(str(tmp_path / "work"), "home")
+
+
 def test_the_sidecar_port_is_read_from_its_one_file_child_too(monkeypatch):
     table = [{"pid": 10, "ppid": 1}, {"pid": 11, "ppid": 10}]
     monkeypatch.setattr(wn, "listening_ports", lambda pid: {10: [], 11: [53111]}.get(pid, []))

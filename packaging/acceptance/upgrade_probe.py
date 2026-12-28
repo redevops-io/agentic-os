@@ -709,6 +709,17 @@ def keep_credential(app: "dp.App", model: KeyedModel, kept_key: str) -> dict:
     return {"endpoint": auth.get("id", ""), "key": kept_key}
 
 
+def person_home(work: str) -> str:
+    """Where the person's per-user folders are (HOME, APPDATA, LOCALAPPDATA of the app). On Windows that is under the user's profile
+    directory, as a person's AppData is: the app keeps keys only in a store under the profile (a key-check file outside it is not shown to
+    be private, so the store stays closed). A runner's work folder (D:\\a\\_temp) is outside the profile."""
+    if sys.platform == "win32":
+        profile = os.environ.get("USERPROFILE", "")
+        if profile and not os.path.normcase(os.path.abspath(work)).startswith(os.path.normcase(os.path.abspath(profile)) + os.sep):
+            return os.path.join(profile, "AppData", "Local", "Temp", "upgrade-probe-home")
+    return os.path.join(work, "home")
+
+
 def credential_evidence(app: "dp.App", made: object, secret: str) -> dict:
     """Why a key was not kept, in the app's own words: the refusal, the credential store's state as the Model view reads it, and the app's log
     lines about the store. The key itself is never part of it (removed wherever it would appear)."""
@@ -789,7 +800,7 @@ def main(argv=None) -> int:
     watchdog(a.deadline_minutes * 60, a)
     work = os.path.abspath(a.work)
     os.makedirs(work, exist_ok=True)
-    home = os.path.join(work, "home")
+    home = person_home(work)
     shutil.rmtree(home, ignore_errors=True)
     inst = Installer(a.kind, work)
     app = None

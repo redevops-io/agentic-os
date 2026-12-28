@@ -10,8 +10,10 @@ session, this says whether the app itself starts. Every check is a PASS or a FAI
   2. it runs as the machine's own processor type, not emulated: GetProcessInformation(ProcessMachineTypeInfo) is the --arch (ARM64 0xAA64 on
      windows-11-arm, x64 0x8664 on windows-x64), and so is the machine (IsWow64Process2)
   3. its window exists and is visible, with a title (EnumWindows), and the web view that draws it runs (msedgewebview2 below the launcher)
-  4. "Start & open" pressed through UI Automation (no WebDriver) starts the sidecar BELOW the launcher, of the same processor type, and it answers
-     its health endpoint (/healthz 200) and refuses the API without a session (401) on the port it listens on
+  4. "Start & open" pressed through UI Automation (no WebDriver) starts the sidecar BELOW the launcher, of the same processor type, and its
+     server answers on the loopback port it (or its one-file child) listens on: /healthz answers from the app's own server (behind the desktop
+     session gate that is 401; 200 where a build exempts it) and the API refuses without the person's session (401). The agents' port
+     (47615-47617) is recorded, not counted.
   5. the window closed as its close button does (WM_CLOSE) ends the launcher AND its sidecar, and frees the port, within 30 s
 
 Exit 1 when any check fails."""
@@ -115,12 +117,15 @@ def main(argv=None) -> int:
             check(f"4. the sidecar runs as {want}, not emulated", sm["process"] == want, sm)
             ports = wait(lambda: wn.tree_ports(side["pid"]), 90, 1.0) or []     # the one-file sidecar's Python CHILD is what listens
             EVIDENCE["sidecar_ports"] = ports
+            EVIDENCE["agent_ports"] = [p for p in ports if p in wn.AGENT_PORTS]
+            ports = [p for p in ports if p not in wn.AGENT_PORTS]
             health = {p: http_status(f"http://127.0.0.1:{p}/healthz") for p in ports}
             api = {p: http_status(f"http://127.0.0.1:{p}/api/projects") for p in ports}
             EVIDENCE["health"], EVIDENCE["api_without_session"] = health, api
-            check("4. the sidecar answers its health endpoint on loopback (/healthz 200)", any(v == 200 for v in health.values()), health)
-            check("4. the sidecar refuses its API without the session (401)", any(api[p] == 401 for p in ports if health.get(p) == 200), api)
-            EVIDENCE["port"] = next((p for p in ports if health.get(p) == 200), None)
+            check("4. the sidecar's server answers on loopback (/healthz from the app's own server: 401 behind the session gate, or 200)",
+                  any(wn.server_answers(v) for v in health.values()), {"health": health, "agent_ports": EVIDENCE["agent_ports"]})
+            check("4. the sidecar refuses its API without the session (401)", any(api[p] == 401 for p in ports if wn.server_answers(health.get(p))), api)
+            EVIDENCE["port"] = next((p for p in ports if wn.server_answers(health.get(p))), None)
         # As a person closes it: WM_CLOSE to the app's own window only (not to the launcher's untitled helper windows or the IME's)
         win = wn.main_window(proc.pid)
         EVIDENCE["closed_window"] = win

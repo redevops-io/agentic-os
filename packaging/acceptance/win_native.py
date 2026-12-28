@@ -130,6 +130,16 @@ def listening_ports(pid: int) -> list:
     return sorted({int(x) for x in out.split() if x.isdigit()})
 
 
+#: the loopback ports the app listens on for connected agents (agentic_os/local_agents.py AGENT_PORTS): not the app's own server
+AGENT_PORTS = (47615, 47616, 47617)
+
+
+def server_answers(status: object) -> bool:
+    """The desktop sidecar's /healthz sits behind its session gate: 401 is the app's own server answering (up, and refusing without the
+    person's session); 200 is a build that exempts it. Anything else (no answer, 404 of another listener, 5xx) is not the app answering."""
+    return status in (200, 401)
+
+
 def tree_ports(pid: int, table: "list | None" = None) -> list:
     """The loopback ports `pid` OR a process below it listens on. A PyInstaller one-file program (the sidecar) is two processes: the
     bootloader that was started and the Python child it unpacks and runs, and the CHILD is the one that listens."""

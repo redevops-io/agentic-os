@@ -76,7 +76,7 @@ def start_like_a_person(folder: str) -> dict:
     got["start_button"] = wn.invoke_button(launcher.pid, "Start & open", timeout=60) if got["window"] else "no window"
     side = wait(lambda: [p for p in wn.descendants(launcher.pid, wn.processes()) if str(p.get("name", "")).lower() == "redevops-sidecar.exe"], 120)
     got["sidecar_pid"] = int(side[0]["pid"]) if side else None
-    got["ports"] = (wait(lambda: wn.tree_ports(got["sidecar_pid"]), 90) or []) if side else []
+    got["ports"] = [p for p in ((wait(lambda: wn.tree_ports(got["sidecar_pid"]), 90) or []) if side else []) if p not in wn.AGENT_PORTS]
     got["health"] = {p: health(p) for p in got["ports"]}
     return got
 
@@ -181,8 +181,8 @@ def scenario(a, inst: "up.Installer", direction: str, app_mode: str, n: int) -> 
         run = start_like_a_person(folder)
         launcher = run.pop("launcher")
         rec["running"] = {"launcher_pid": launcher.pid, **{k: v for k, v in run.items() if k != "window"}}
-        up.check(f"{name}: before the installer runs, the launcher's window is up and the sidecar it started answers (/healthz 200)",
-                 bool(run["window"]) and any(v == 200 for v in run["health"].values()), rec["running"])
+        up.check(f"{name}: before the installer runs, the launcher's window is up and the sidecar it started answers on its port",
+                 bool(run["window"]) and any(wn.server_answers(v) for v in run["health"].values()), rec["running"])
     rec["before"] = app_state(folder)
     try:
         rec["installer"] = run_installer(inst, a.kind, to)
@@ -206,12 +206,13 @@ def scenario(a, inst: "up.Installer", direction: str, app_mode: str, n: int) -> 
         mine = [p for p in rec["after"]["processes"] if str(p.get("name", "")).lower() in ("agentic-r0prime.exe", "redevops-sidecar.exe")]
         alive = {"launcher": launcher.poll() is None, "launcher_window": bool(wn.main_window(launcher.pid)) if launcher.poll() is None else False,
                  "app_processes": mine}
-        ports = sorted({q for p in mine if str(p.get("name", "")).lower() == "redevops-sidecar.exe" for q in wn.listening_ports(int(p["pid"]))})
+        ports = sorted({q for p in mine if str(p.get("name", "")).lower() == "redevops-sidecar.exe" for q in wn.listening_ports(int(p["pid"]))}
+                       - set(wn.AGENT_PORTS))
         alive["sidecar_ports"] = {q: health(q) for q in ports}
         rec["running_after"] = alive
         running_after = sorted({str(p.get("name")) for p in mine})
         sidecars = [p for p in mine if str(p.get("name", "")).lower() == "redevops-sidecar.exe"]
-        hanging = (alive["launcher"] and not alive["launcher_window"]) or (bool(sidecars) and not any(v == 200 for v in alive["sidecar_ports"].values()))
+        hanging = (alive["launcher"] and not alive["launcher_window"]) or (bool(sidecars) and not any(wn.server_answers(v) for v in alive["sidecar_ports"].values()))
         up.check(f"{name}: no process of the app is left hanging (each one still running answers: the launcher with its window, a sidecar on "
                  "its port)", not hanging, alive)
         win = wn.main_window(launcher.pid) if launcher.poll() is None else None
