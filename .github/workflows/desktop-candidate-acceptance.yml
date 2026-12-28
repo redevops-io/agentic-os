@@ -374,7 +374,10 @@ jobs:
       - name: Hostile documents against the installed extraction path (memory and time limits, kill budgets, orphans, concurrency; about 2 minutes, any OS)
         id: hostile
         shell: bash
-        timeout-minutes: 6
+        # Calibration of the step's limit, not of the suite (owner-approved): windows-arm64 runs the same 72 cases slower and more unevenly than
+        # x64. Diag 52335451456 ran it 3 times on windows-11-arm, bounded at 12 minutes: 72/72 each time, in 195 s, 443 s and 183 s, with no
+        # hang (XP-1.6 25-32 s); x64 took 150 s. Run 52318985037 hit the 6-minute limit on both arm64 variants. x64 and the other variants keep 6.
+        timeout-minutes: ${{ matrix.arch == 'arm64' && 12 || 6 }}
         run: python packaging/acceptance/hostile_extraction.py --sidecar "$SIDECAR" --out hx-evidence
       # demo_isolation.py takes part of its sentinels from the sample provider's own functions, imported by the Python that runs it. With the
       # runner's bare Python that import failed without a word and 33 of 421 sentinels (and half of the curated-help words) were not watched.

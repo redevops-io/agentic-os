@@ -231,6 +231,21 @@ def test_the_native_start_is_evidence_the_webdriver_gate_is_not_softened_and_eve
     assert "UNSUPPORTED" not in src.split('"""', 2)[2]
 
 
+def test_the_hostile_step_limit_is_12_minutes_on_windows_arm64_only_and_the_suite_is_unchanged():
+    wf_text = (WF / "desktop-candidate-acceptance.yml").read_text(encoding="utf-8")
+    steps = yaml.safe_load(wf_text)["jobs"]["candidate"]["steps"]
+    hx = next(s for s in steps if s.get("id") == "hostile")
+    # owner-approved calibration of the step's limit (diag 52335451456: 72/72 three times on windows-11-arm in 183-443 s, no hang)
+    assert hx["timeout-minutes"] == "${{ matrix.arch == 'arm64' && 12 || 6 }}"
+    assert hx["run"] == 'python packaging/acceptance/hostile_extraction.py --sidecar "$SIDECAR" --out hx-evidence'
+    assert "continue-on-error" not in hx and "if" not in hx
+    assert "52335451456" in wf_text
+    # matrix.arch is set only on the two windows-arm64 variants: every other variant keeps 6 minutes
+    wf = yaml.safe_load(wf_text)
+    assert all("arch" not in v for v in wf["jobs"]["candidate"]["strategy"]["matrix"]["include"])
+    assert {v["arch"] for v in wf["jobs"]["arm64-candidate"]["strategy"]["matrix"]["include"]} == {"arm64"}
+
+
 def test_the_native_start_off_windows_is_a_failure_not_a_skip(tmp_path):
     if sys.platform == "win32":
         pytest.skip("Windows runs it for real")
