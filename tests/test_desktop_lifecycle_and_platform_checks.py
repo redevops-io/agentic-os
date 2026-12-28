@@ -330,6 +330,27 @@ def test_the_installer_exit_code_is_the_answer_and_a_hang_still_fails(tmp_path, 
         lc.run_installer(inst, "msi", str(exe))
 
 
+def test_no_tool_of_the_upgrade_step_is_waited_for_through_a_pipe():
+    # subprocess.run(capture_output=True, timeout=...) is not bounded on Windows: after the timeout CPython kills the process and then
+    # calls communicate() with no timeout, which waits for every process that inherited the pipes. The probe of the MSI upgrade jobs
+    # that sat until the job timeout (Q1b 52195177194, rehearsal 52288729574) ran msiexec that way; nothing in the step does now.
+    for name in ("upgrade_probe.py", "data_probe.py", "installer_lifecycle.py"):
+        src = (ACC / name).read_text(encoding="utf-8")
+        assert "capture_output=True" not in src.replace("subprocess.run(capture_output=True, timeout=...)", ""), name
+        assert ".communicate(" not in src, name
+
+
+def test_a_bounded_run_ends_on_time_when_a_child_it_left_holds_the_output(tmp_path):
+    import data_probe as dp
+    leaves_a_child = [sys.executable, "-c", "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+                      "print('started', flush=True); time.sleep(60)"]
+    t = time.monotonic()
+    r = dp.run_bounded(leaves_a_child, timeout=2)
+    assert time.monotonic() - t < 20 and r.returncode is None and "started" in r.stdout
+    ok = dp.run_bounded([sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"], timeout=30)
+    assert (ok.returncode, ok.stdout.strip(), ok.stderr.strip()) == (3, "out", "err")
+
+
 def test_an_exit_0_with_a_mix_of_versions_fails():
     old, new = {"launcher": "a1", "sidecar": "b1"}, {"launcher": "a2", "sidecar": "b2"}
     assert lc.files_replaced(old, new, new) == (True, {"launcher": True, "sidecar": True})

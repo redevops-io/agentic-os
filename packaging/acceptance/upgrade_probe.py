@@ -84,9 +84,8 @@ MSI_LOGS: list = []
 def _bounded(cmd: list, timeout: int = 60) -> str:
     """A tool's output for the evidence; never raises and never waits longer than `timeout`."""
     try:
-        with io.open(os.devnull, "rb") as nul:
-            r = subprocess.run(cmd, stdin=nul, capture_output=True, text=True, timeout=timeout)
-        return (r.stdout + r.stderr).strip()
+        r = dp.run_bounded(cmd, timeout=timeout)                     # files, not pipes: see data_probe.run_bounded
+        return (r.stdout + r.stderr).strip() + ("" if r.returncode is not None else f"\n(ended after {timeout} s)")
     except Exception as e:  # noqa: BLE001
         return f"(could not run {os.path.basename(cmd[0])}: {type(e).__name__}: {e})"
 
@@ -217,7 +216,9 @@ class Installer:
             image = os.path.join(into, "app.AppImage")
             shutil.copy(path, image)
             os.chmod(image, 0o755)
-            subprocess.run([image, "--appimage-extract"], cwd=into, capture_output=True, timeout=300, check=True)
+            r = dp.run_bounded([image, "--appimage-extract"], timeout=300, cwd=into)
+            if r.returncode != 0:
+                raise RuntimeError(f"--appimage-extract {'did not end within 300 s' if r.returncode is None else f'exited {r.returncode}'}: {(r.stdout + r.stderr)[-500:]}")
             found = [p for p in glob.glob(os.path.join(into, "squashfs-root", "**", "redevops-sidecar"), recursive=True) if os.path.isfile(p)]
             self.side = found[0] if found else ""
         else:

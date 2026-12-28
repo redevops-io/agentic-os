@@ -44,6 +44,39 @@ def environment(home: str, port: int) -> dict:
     return env
 
 
+def run_bounded(cmd: list, timeout: float, env: "dict | None" = None, cwd: "str | None" = None) -> "subprocess.CompletedProcess[str]":
+    """Run a tool with its output in files (never pipes) and a wait that ends. ``subprocess.run(capture_output=True, timeout=...)`` is not
+    bounded on Windows: when the time runs out, CPython kills the process and then calls ``communicate()`` with NO timeout, which waits for
+    every process that inherited the pipes (for example a one-file program's child) to close them. Out of time here, the whole process tree
+    is ended and ``returncode`` is None; the output so far is returned either way."""
+    d = tempfile.mkdtemp(prefix="bounded-")
+    so_p, se_p = os.path.join(d, "out"), os.path.join(d, "err")
+    with open(so_p, "wb") as so, open(se_p, "wb") as se, open(os.devnull, "rb") as nul:
+        p = subprocess.Popen(list(cmd), stdin=nul, stdout=so, stderr=se, env=env, cwd=cwd, start_new_session=(sys.platform != "win32"))
+    try:
+        code = p.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        code = None
+        if sys.platform == "win32":
+            with open(os.devnull, "wb") as dn:
+                k = subprocess.Popen(["taskkill", "/PID", str(p.pid), "/T", "/F"], stdin=subprocess.DEVNULL, stdout=dn, stderr=dn)
+            try:
+                k.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                k.kill()
+        else:
+            try:
+                os.killpg(p.pid, 9)
+            except OSError:
+                pass
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+    out, err = (open(x, encoding="utf-8", errors="replace").read() for x in (so_p, se_p))
+    return subprocess.CompletedProcess(list(cmd), code, out, err)
+
+
 def request(url: str, *, method: str = "GET", body: object = None, headers: "dict | None" = None, token: str = "", timeout: float = 60):
     h = {"content-type": "application/json", **(headers or {}), **({"authorization": "Bearer " + token} if token else {})}
     req = urllib.request.Request(url, method=method, data=None if body is None else json.dumps(body).encode(), headers=h)
@@ -82,9 +115,9 @@ class App:
         """Whether this build's ``serve`` names `flag` in its usage text (bounded; asked once per App)."""
         if flag not in self._flags:
             try:
-                r = subprocess.run([self.sidecar, "serve", "--help"], env=self.env, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
-                self._flags[flag] = flag in (r.stdout + r.stderr).decode("utf-8", "replace")
-            except (OSError, subprocess.TimeoutExpired):
+                r = run_bounded([self.sidecar, "serve", "--help"], timeout=120, env=self.env)
+                self._flags[flag] = r.returncode is not None and flag in (r.stdout + r.stderr)
+            except OSError:
                 self._flags[flag] = False
         return self._flags[flag]
 
@@ -140,7 +173,7 @@ class App:
         return request(self.url + f"/api/agent-gateway/capabilities/{tool}/invoke", method="POST", body=args, token=token)
 
     def command(self, *args: str) -> dict:
-        r = subprocess.run([self.sidecar, "agent", *args], env=self.env, capture_output=True, text=True, timeout=120)
+        r = run_bounded([self.sidecar, "agent", *args], timeout=120, env=self.env)
         try:
             return json.loads(r.stdout[r.stdout.index("{"):])
         except ValueError:
