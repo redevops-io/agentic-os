@@ -283,17 +283,28 @@ def sync():
         return []
     settings = app_settings(Path(__file__).resolve().parent)
     url = settings.get("SENTINEL_MISSION_URL", "")
-    if not url:
-        return []
     tenant = settings.get("SENTINEL_MISSION_TENANT", "")
     token = settings.get("SENTINEL_MISSION_TOKEN", "")
     ids = list(dict.fromkeys(x.strip() for x in settings.get("SENTINEL_MISSION_IDS", "").split(",") if x.strip()))
     hs = history_store.get()
-    if not hs.persistent or not ids or len(ids) > 32 or not token or not tenant:
-        return [{"status": "configuration_unavailable"}]
+    if not hs.persistent:
+        return [] if not url else [{"status": "configuration_unavailable"}]
+    configured = bool(url and ids and len(ids) <= 32 and token and tenant)
     if not _PULL.acquire(blocking=False):
         return [{"status": "already_syncing"}]
     try:
+        source = "mission-" + sha256_hex(url)[:16]
+        with hs.transaction():
+            for old in hs.rows("SELECT * FROM runtime_sources WHERE status='available'"):
+                if (configured and old["source"] == source and old["tenant"] == tenant
+                        and old["mission_id"] in ids):
+                    continue
+                hs.run("UPDATE runtime_sources SET status='missing_source' WHERE stream=?", (old["stream"],))
+                _reconcile(hs, old["stream"], "source removed")
+        if not url:
+            return []
+        if not configured:
+            return [{"status": "configuration_unavailable"}]
         with httpx.Client(trust_env=False) as client:
             results = []
             for mid in ids:

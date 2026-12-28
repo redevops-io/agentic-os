@@ -190,3 +190,28 @@ def test_read_scope_and_no_write(monkeypatch):
         with pytest.raises(module.ApiError):
             module.evidence(cid, eid, unrelated)
     assert hs.db.total_changes == count
+
+
+def test_envelope_retry_across_ledger_positions(tmp_path, monkeypatch):
+    runtime, mid, client, token = mission(tmp_path, monkeypatch)
+    envelope = dict(schema_version="runtime-event/v10", mission_id=mid, payload={"operation_id": "op"},
+                    timestamp=1, event_type="tool_result", event_id="repeat", result_status="completed",
+                    capability_id="inventory.read")
+    hs = HistoryStore()
+    for payload in [envelope, envelope, dict(envelope, result_status="failed")]:
+        runtime.store.append("RuntimeEvent", mid, payload)
+    assert consumer.pull(hs, client, "http://127.0.0.1", token, "alpha", mid)["head"] == 2
+    assert [r["decision"] for r in hs.rows("SELECT * FROM runtime_events")] == ["conflict"] * 2
+    runtime.store.close()
+
+
+def test_removed_source_downgrades_prior_assessment(tmp_path, monkeypatch):
+    hs = HistoryStore(str(tmp_path / "history.db"))
+    save(hs, [row(1), row(2), row(3)])
+    cid = hs.list_cases()["items"][0]["case_id"]
+    monkeypatch.setattr(consumer.history_store, "get", lambda: hs)
+    monkeypatch.setattr(consumer, "app_settings", lambda path: {})
+    monkeypatch.setattr(consumer.fixture_mode, "enabled", lambda: False)
+    monkeypatch.setattr(consumer.fixture_mode, "read_refusal", lambda _: None)
+    assert consumer.sync() == []
+    assert "missing_source" in consumer.timeline(hs, cid)["issues"]

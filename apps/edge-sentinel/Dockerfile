@@ -52,6 +52,10 @@ RUN pip install --no-cache-dir "agentic-os @ https://github.com/redevops-io/agen
 # so a flat `app:app` cannot resolve them; and the source dir name (apps/edge-sentinel) has a
 # hyphen, which is not a valid module name. Re-home the modules under a valid package name.
 COPY *.py ./edge_sentinel/
+COPY config_contract.json ./edge_sentinel/
+COPY ui/ ./edge_sentinel/ui/
+COPY soc2/*.py ./edge_sentinel/soc2/
+COPY soc2/sources/*.py ./edge_sentinel/soc2/sources/
 RUN touch edge_sentinel/__init__.py
 
 # Live data config is injected at runtime (compose env or --env-file the seed .env):

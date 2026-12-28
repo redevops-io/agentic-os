@@ -35,6 +35,7 @@ def security_page(runtime, mid, tenant, after, limit):
     # A legacy log can contain an arbitrary principal name. Only use an issuer-verified binding.
     actor = created.get("authenticated_actor", "")
     records, capabilities, parents = [], {}, {}
+    seen_envelopes = set()
     for e in entries:
         p = e.payload
         if e.type not in KINDS and e.type != "RuntimeEvent":
@@ -42,6 +43,12 @@ def security_page(runtime, mid, tenant, after, limit):
         if e.type == "RuntimeEvent":
             if p.get("schema_version") != SCHEMA_VERSION or p.get("mission_id") != mid:
                 raise ValueError("incompatible envelope")
+            # Ledger append retries have new entry hashes. Preserve distinct bodies under
+            # the same event id for integrity reconciliation, even if redaction hides the diff.
+            fingerprint = _digest(p)
+            if fingerprint in seen_envelopes:
+                continue
+            seen_envelopes.add(fingerprint)
             data = p.get("payload") or {}
             node = data.get("operation_id", "")
             kind, status = p["event_type"], p["result_status"]
