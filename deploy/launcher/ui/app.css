@@ -125,7 +125,7 @@ button.danger.armed[aria-disabled="true"] { cursor: progress; }
 .folder-row button { margin: 0; }
 .folder-row .folder-state { flex: 1 1 100%; font-size: 13px; color: var(--muted); }
 .folder-row .folder-state.state-ok { color: var(--ok); }
-.folder-row .folder-state.state-unavailable { color: var(--danger); }
+.folder-row .folder-state.state-unavailable, .folder-row .folder-state.state-unreadable { color: var(--danger); }
 #folders-error { border: 2px solid var(--danger); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
 #folders-list { margin-top: 8px; }
 

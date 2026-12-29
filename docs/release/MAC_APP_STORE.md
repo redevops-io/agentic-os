@@ -352,6 +352,16 @@ identity the bookmark scope may also depend on the application-identifier entitl
     32 folders) in the app's config directory, which is in the container.
   - At every start it resolves each bookmark and starts accessing it. A stale bookmark is made again; a bookmark that no longer
     resolves is listed as "Not available".
+  - Each time the view lists the folders, the launcher tries to open each held folder for listing, at the place its bookmark
+    resolved to. The checks run side by side and the list waits at most 1.5 seconds for them. The states:
+    - "Readable." (`ok`): the access is held and the folder could be opened just now.
+    - "Not readable" (`unreadable`): the access is held but the system refused to open the folder, for example after its
+      permissions were removed with `chmod 000`. Holding a bookmark is not reported as readable (OS-store check 11.1, Store build 6).
+    - "Not available" (`unavailable`): the bookmark no longer resolves, the folder is no longer at that place (moved to the
+      Trash, deleted, renamed while the app runs), or its disk is not connected or did not answer in time. The page shows any
+      state word it does not know the same way.
+  - The sidecar's record still lists a held folder that cannot be read now: the record says what was granted. The sidecar checks
+    that it can read a folder before it registers it and again at every read, so the record gives no access that the system refuses.
   - Remove stops accessing and deletes the bookmark.
   - Commands `folders_list`, `folders_choose` and `folders_remove`: in `MAS_ONLY_COMMANDS`, in `capabilities-mas/mas.json` and
     `#[cfg(feature = "mas")]` in the handler. The page sends only ids; paths are shown as text in read-only fields.
