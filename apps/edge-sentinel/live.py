@@ -104,6 +104,11 @@ def start_sync_loop(interval: float | None = None) -> bool:
         while not stop.is_set():
             try:
                 sync_cases()
+            except Exception:
+                pass
+            try:
+                from . import runtime_consumer
+                runtime_consumer.sync()
             except Exception:  # noqa: BLE001 — a failed tick is retried on the next one
                 pass
             stop.wait(every)

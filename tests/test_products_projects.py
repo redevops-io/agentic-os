@@ -293,3 +293,96 @@ def test_ui_config_extra_names_the_products_that_feed_the_views(stack):
     class P: products_hub = prov
     x = ui_config_extra(P())
     assert x["products"]["configured"] == ["edge-sentinel"] and x["products"]["basis"] == "product_records" and x["products"]["sample_rows_kept"] is False
+
+
+def test_interactive_questions_use_one_scoped_read_only_source(stack):
+    import uuid
+
+    fake, client, *_ = stack
+    context = {"objectRef": f"case:{CASE}", "projectId": PID}
+
+    def ask(text, **kwargs):
+        return client.post("/api/sidekick", json={"ctx": {**context, **kwargs}, "text": text}).json()
+
+    ref = ask("show this case")["interactive_view"]
+    path = "/api/products/interactive/" + ref["view_id"]
+    params = {"thread": ref["thread_id"], "project": PID}
+    assert client.get(path, params={**params, "project": "other"}).status_code == 404
+    assert client.get(path, params={**params, "thread": "0"*32}).status_code == 404
+    response = client.get(path, params=params)
+    assert response.headers["cache-control"] == "no-store"
+    v = response.json()
+    assert v["origin"]["ref"] == CASE
+    event = {**ref, "kind": "ask_sidekick", "step_id": "investigate", "event_id": str(uuid.uuid4()),
+             "expected_revision": v["revision"], "selection": {"binding": "investigate.0", "index": 0}}
+    reply = ask("approve this action", interactive=event)
+    assert "ev-1" in reply["text"] and reply["event_id"] == event["event_id"] and not reply["actions"]
+    for bad in (None, {}, {**event, "step_id": "dispatch"}, {**event, "expected_revision": "wrong"},
+                {**event, "selection": {"binding": "investigate.0", "index": -1}}):
+        assert "unavailable" in ask("approve this action", interactive=bad)["text"]
+    fake.cases[CASE]["evidence"].clear()
+    assert "unavailable" in ask("what changed?", interactive=event)["text"]
+    assert not any(call["method"] == "POST" for call in fake.calls)
+
+
+def test_workflow_restart_revocation_and_readback_are_distinct(stack):
+    import uuid
+    from agentic_os.products import interactive
+
+    fake, _, _, directory, env = stack
+    env.setenv("AGENTIC_OS_WRITES_DIR", str(directory))
+    ctx = {"projectId": PID}
+    client = TestClient(create_app(SampleProjectionProvider()))
+    reply = client.post("/api/sidekick", json={"ctx": ctx, "text": f"show case {CASE}"}).json()
+    ref = reply["interactive_view"]
+    path = "/api/products/interactive/" + ref["view_id"]
+    params = {"thread": ref["thread_id"], "project": PID}
+    restarted = TestClient(create_app(SampleProjectionProvider()))
+    v = restarted.get(path, params=params).json()
+    assert v["native_url"].endswith("/ui/cases/" + CASE)
+    event = {**ref, "kind": "ask_sidekick", "expected_revision": v["revision"], "step_id": "verify"}
+
+    def ask(question):
+        ctx["interactive"] = {**event, "event_id": str(uuid.uuid4())}
+        return restarted.post("/api/sidekick", json={"ctx": ctx, "text": question}).json()["text"]
+
+    assert "Effect: unavailable" in ask("Is it verified?")
+    assert "Unavailable here: Independent effect" in ask("What is missing?")
+    env.setattr(interactive, "current_principal", lambda *_: None)
+    reads = len(fake.calls)
+    assert restarted.get(path, params=params).status_code == 404
+    assert "unavailable" in ask("why failed?")
+    assert len(fake.calls) == reads
+
+
+def test_workflow_qa_projection_distinguishes_failed_assertion_and_bundle(stack):
+    import uuid
+    from agentic_os.products.qa import QaAdapter
+    from tests._products_fakes import FakeQa, RUN
+
+    _, _, _, directory, env = stack
+    qa = FakeQa()
+    qa.runs[RUN].update(state="finished", bundle=True, outcome="FAILED", level_ceiling="CORROBORATED")
+    env.setenv("AGENTIC_OS_PRODUCTS", write_registry(directory, qa.serve(), pid="redevops-qa", kind="quality"))
+    env.setattr(QaAdapter, "evidence", lambda *_args, **_kw: {
+        "run_id": RUN, "assertions": [{"assertion_id": "settings", "lane_id": "browser", "native_status": "NATIVE_FAILED",
+                                       "verdict": {"state": "FAILED", "reason_code": "PREDICATE_FALSE"}}],
+        "verification": {"accepted": True}})
+    try:
+        client = TestClient(create_app(SampleProjectionProvider()))
+        ctx = {"projectId": PID}
+        ref = client.post("/api/sidekick", json={"ctx": ctx, "text": f"show QA run {RUN}"}).json()["interactive_view"]
+        v = client.get("/api/products/interactive/" + ref["view_id"], params={"thread": ref["thread_id"], "project": PID}).json()
+        event = {**ref, "kind": "ask_sidekick", "step_id": "diagnose", "expected_revision": v["revision"],
+                 "selection": {"binding": "diagnose.0", "index": 0}}
+
+        def ask(question):
+            ctx["interactive"] = {**event, "event_id": str(uuid.uuid4())}
+            return client.post("/api/sidekick", json={"ctx": ctx, "text": question}).json()["text"]
+
+        assert "independent verdict is FAILED (PREDICATE_FALSE)" in ask("Why did it fail?")
+        assert "accepted. Outcome is FAILED with ceiling CORROBORATED" in ask("Is it verified?")
+        assert "skipped checks" in ask("What's missing?")
+        assert not any(call["method"] == "POST" for call in qa.calls)
+    finally:
+        qa.close()

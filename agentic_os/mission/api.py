@@ -358,8 +358,17 @@ def build_router(runtime: MissionRuntime):
         return _mission_view(mid)
 
     @router.get("/{mid}/events")
-    def events(mid: str, request: Request):
+    def events(mid: str, request: Request, sentinel_after: int | None = None, sentinel_limit: int = 128):
         _authorize_mission(mid, request)
+        if sentinel_after is not None:
+            from .security_timeline import security_page
+            caller = caller_of(request)
+            if not caller or caller.anonymous or not caller.tenant or caller.role != "requester":
+                raise HTTPException(403, "scoped mission credential required")
+            try:
+                return security_page(runtime, mid, caller.tenant, sentinel_after, sentinel_limit)
+            except ValueError:
+                raise HTTPException(409, "mission security projection unavailable") from None
         return {"timeline": runtime.repo.timeline(mid)}
 
     @router.get("/{mid}/explain")

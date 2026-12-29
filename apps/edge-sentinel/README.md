@@ -425,3 +425,59 @@ before the file path and supply only `package`, `current` and an `approved`
 array of numeric versions. Configure the governed gateway with REDEVOPS_LLM_BASE_URL set to http://127.0.0.1:11234/v1 and REDEVOPS_LLM_MODEL set to the local model ID. The model receives version
 numbers only. Selection cannot establish compatibility or security. Recheck
 the generated candidate with trusted evidence in the offline review step.
+
+### Inspecting a Mission timeline across restarts
+
+The existing sync loop can read a configured Mission service with the tenant-scoped
+events projection. This requires persistent Sentinel history and a matching
+Mission release. The operator-supplied batch route remains a separate, unverified
+assessment. It cannot supply readback proof.
+
+| Var | Meaning |
+|-----|---------|
+| `SENTINEL_MISSION_URL` | Trusted Mission service base. Use HTTPS or explicit loopback HTTP. No redirects. |
+| `SENTINEL_MISSION_IDS` | Comma-separated mission IDs already authorized for this installation, up to 32. |
+| `SENTINEL_MISSION_TENANT` | Expected tenant returned by the service. |
+| `SENTINEL_MISSION_TOKEN` | Private tenant credential from the existing control plane. Use app settings. Never use a global admin credential. |
+
+Enable only in an approved tenant deployment. Check the stored `runtime_sources`
+in the info response after the background tick or explicit operator sync.
+An empty list means no recorded source. Each tick reads at most 128 records per
+mission. Compare cursor, head and last_success. An older producer, expired
+credential or unreachable feed leaves coverage unresolved. GET requests do not
+trigger synchronization. When changing installations retain a backup of the
+history database and associated WAL using a consistent SQLite backup.
+
+Case detail includes `runtime_timeline`. Pass its `next_cursor` as
+`timeline_cursor` to continue, or return to page one after a revision change.
+Pointers retain private provenance without command arguments, result bodies or
+credentials. Revisions are available through case history. A supported finding
+describes a sequence. A verified effect additionally requires the independent
+operator receipt from an invocation bound to the same tenant, mission, node and
+capability. Legacy unbound records stay inconclusive. No response action is
+created. To roll back polling, remove its URL and restart. Keep the ledger and
+the previous image available for replay.
+
+### Next-release qualification
+
+Use matching kernel and app revisions. The legacy stack image needs an explicit
+`KERNEL_REF` for the synchronized commit with Mission receipt binding. The
+standalone build uses the checkout. Preserve the running registry digest and
+check a consistent state backup before changing the deployed image. Confirm
+the credential mappings, declared exposure, auth failures for anonymous reads,
+state volume ownership and startup health on a separate staging instance.
+Retain existing deployment gates and rollback to the recorded image if checks fail.
+
+Use the QA standalone Sentinel fixture profile with its approved loopback
+target and frozen plan. Expect at most CORROBORATED. An absent enforcement
+source must stay unavailable. Do not activate a provider or dispatch an
+action for qualification. For the Projects interaction drill, build Projects
+as described in `scripts/check_projects_sentinel_views.py` and run the script
+from the kernel repository. It opens an isolated case, asks about selected
+evidence, resumes the workspace and signs in separately to the native console.
+Persist bookmarks with the existing writable Projects state directory
+(`AGENTIC_OS_WRITES_DIR`). Without it, restart loses the bookmark. Keep browser
+artifacts private. Check actual operation receipts separately from UI evidence.
+
+For offline remediation and research see [repair review](REPAIR_REVIEW.md)
+and [memory trials](MEMORY_TRIALS.md). These offline exercises leave policy unchanged.

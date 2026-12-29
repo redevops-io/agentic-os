@@ -64,3 +64,25 @@ def test_model_can_only_select_a_supplied_forward_pin(monkeypatch):
     monkeypatch.setattr(fixture, "_INSTALLED", True)
     with pytest.raises(ValueError):
         review.local_proposal(*args)
+
+
+def test_pin_review_distinguishes_other_occurrences_of_a_rule():
+    content = b"demo==1.0\n"
+    plan = review.propose(content, "demo", "1.0", "1.1")
+    target = {"rule_id": "R", "finding_id": "pkg:a"}
+    other = {"rule_id": "R", "finding_id": "pkg:b"}
+    before = dict(state="done", coverage="complete", gap_reasons=[], findings_total=2,
+                  findings=[target, other], artifact_sha256=plan["base_sha256"],
+                  engine_revision="a", database_revision="d", scope="test")
+    sha = plan["candidate_sha256"]
+    tests = dict(artifact_sha256=sha, passed=True, tests_run=3)
+
+    def assess(rows):
+        after = dict(before, artifact_sha256=sha, findings_total=len(rows), findings=rows)
+        return review.assess_patch(content, "demo", "1.0", "1.1", target, before, after, tests)["status"]
+
+    assert assess([other]) == "reported_finding_cleared_pending_review"
+    assert assess([target]) == "review_required"
+    assert assess([other, dict(other, finding_id="pkg:c")]) == "review_required"
+    assert assess([other, other]) == "review_required"
+    assert assess([{"rule_id": "R"}]) == "review_required"
