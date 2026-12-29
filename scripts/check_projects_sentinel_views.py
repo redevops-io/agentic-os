@@ -149,12 +149,16 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
                 "async()=> (await axe.run(document.querySelector('.iv-pane'), {runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21aa']}})).violations.map(x=>[x.id,x.nodes.map(n=>n.target)])"
             )
             pg.get_by_role("button", name="Ask Sidekick", exact=True).click()
-            pg.get_by_role("button", name="Return to step").wait_for()
+            pg.locator(".iv-body p").filter(has_text="Sidekick ·").wait_for()
+            pg.locator(".iv-select[aria-pressed=true]").wait_for()
+            pg.locator(".iv-back").click()
             assert cid in pg.locator("aside.sk.open .msg.sk").last.inner_text()
             pg.get_by_role("button", name="Return to step").click()
             pg.locator("[data-step=investigate][aria-current=step]").wait_for()
             pg.reload()
             pg.locator("[data-step=investigate][aria-current=step]").wait_for()
+            pg.locator(".iv-select[aria-pressed=true]").wait_for()
+            pg.locator(".iv-body p").filter(has_text="Sidekick ·").wait_for()
             with pg.context.expect_page() as popup:
                 pg.get_by_role("button", name="Open in source console").click()
             local = popup.value
@@ -165,6 +169,11 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
             local.get_by_role("button", name="Investigate case").click()
             assert local.locator(".iv-head code").text_content() == cid
             assert local.url.startswith(base + "/ui/cases/" + cid + "?")
+            local.locator("[data-step=investigate]").click()
+            local.locator(".iv-select").first.click()
+            preview = local.locator(".iv-detail pre")
+            preview.wait_for()
+            assert "unavailable" not in preview.inner_text().lower()
             local.screenshot(path=str(out / f"projects-source-{w}.png"))
             local.close()
             result = {
