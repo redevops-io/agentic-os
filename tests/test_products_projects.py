@@ -316,6 +316,9 @@ def test_interactive_questions_use_one_scoped_read_only_source(stack):
     event = {**ref, "kind": "ask_sidekick", "step_id": "investigate", "event_id": str(uuid.uuid4()),
              "expected_revision": v["revision"], "selection": {"binding": "investigate.0", "index": 0}}
     reply = ask("approve this action", interactive=event)
+    history = client.get(path, params=params).json()["conversation"]
+    assert history == [{"question": "approve this action", "answer": reply["text"], "step_id": "investigate"}]
+    assert client.get(path, params={**params, "project": "other"}).status_code == 404
     assert "ev-1" in reply["text"] and reply["event_id"] == event["event_id"] and not reply["actions"]
     for bad in (None, {}, {**event, "step_id": "dispatch"}, {**event, "expected_revision": "wrong"},
                 {**event, "selection": {"binding": "investigate.0", "index": -1}}):

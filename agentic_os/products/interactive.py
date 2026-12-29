@@ -1,6 +1,8 @@
-"""Read-only Sidekick views. Keep only an opaque origin bookmark, never a payload or a grant."""
+"""Read-only Sidekick views. Only opaque origin bookmarks persist on disk."""
 
 from __future__ import annotations
+
+from collections import deque
 
 import hashlib
 import json
@@ -336,6 +338,8 @@ class Bookmarks:
         self.hub = hub
         directory = os.environ.get("AGENTIC_OS_WRITES_DIR", "").strip()
         self.lock = threading.Lock()
+        # Bound process-local history across all reviews. Never serialize chat to the bookmark database.
+        self.turns = deque(maxlen=256)
         self.db = sqlite3.connect(
             os.path.join(directory, "views.sqlite")
             if directory and os.path.isdir(directory)
@@ -400,7 +404,14 @@ class Bookmarks:
             ).fetchone()
         if not row or _principal(self.hub, row[1]) != row[0]:
             return None
-        return _project(ProductTools(self.hub), *row[1:], vid, thread)
+        view = _project(ProductTools(self.hub), *row[1:], vid, thread)
+        if view and view.get("availability") == "available":
+            with self.lock:
+                view["conversation"] = [
+                    turn for key, expiry, turn in self.turns
+                    if key == (vid, thread, view["revision"]) and expiry > time.monotonic()
+                ][-12:]
+        return view
 
     def answer(self, ctx, text):
         # This branch never passes question text to the general tool router.
@@ -445,7 +456,7 @@ class Bookmarks:
                 for key in keys
             )
         caution = _explain(text, v, step, row)
-        return {
+        reply = {
             "text": f"{v['title']} · {step['label']} · {v['origin']['ref']} — {details[:1200]}. {caution}",
             "actions": [],
             "event_id": ev["event_id"],
@@ -459,3 +470,9 @@ class Bookmarks:
                 "step_id": step["id"],
             },
         }
+
+        key = (v["view_id"], v["origin"]["thread_id"], v["revision"])
+        turn = {"question": text.strip(), "answer": reply["text"], "step_id": step["id"]}
+        with self.lock:
+            self.turns.append((key, time.monotonic() + 3600, turn))
+        return reply
