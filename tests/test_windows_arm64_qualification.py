@@ -207,7 +207,10 @@ def test_the_arm64_only_steps_say_so_and_check_the_architecture():
     assert ids.index("arch-windows-arm64") < ids.index("registry-installed-windows")
     assert "arch-windows-arm64" not in {s["id"] for s in MANIFEST["candidate_steps"]}           # the seven-variant list does not name it
     launcher = next(s for s in steps if "edgedriver" in str(s.get("run")))
-    assert "edgedriver_$driverArch.zip" in launcher["run"] and "'arm64' } else { 'win64' }" in launcher["run"]
+    # arm64: the pinned arm64 msedgedriver of the Fixed Version runtime (tests/test_webview2_fixed_runtime.py); x64: the evergreen runtime's win64 one
+    arm, x64 = launcher["run"].split("} else {")
+    assert "$env:WV2_FIXED_OUT" in arm and launcher["env"]["WV2_DRIVER_URL"].endswith("/edgedriver_arm64.zip")
+    assert "edgedriver_win64.zip" in x64 and "arm64" not in x64
     for s in arm_only:
         if "uses" in s:
             assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", s["uses"]), s["uses"]

@@ -13,6 +13,8 @@ import json, os, platform, re, socket, subprocess, sys, tempfile, time, urllib.e
 
 app, out = sys.argv[1], sys.argv[2]
 results = []; T0 = time.time()
+#: the WebView2 runtime the launcher's web view loaded (Windows), read from its browser process while the window is open
+webview2_runtime = {}
 
 
 def record(name, status, detail=""):
@@ -36,7 +38,8 @@ def check(name, fn):
 def finish():
     s = {"pass": sum(r["status"] == "PASS" for r in results), "fail": sum(r["status"] == "FAIL" for r in results),
          "unsupported": sum(r["status"] == "UNSUPPORTED" for r in results), "seconds": round(time.time() - T0, 1)}
-    json.dump({"platform": platform.platform(), "machine": platform.machine(), "launcher": app, "summary": s, "results": results}, open(out, "w"), indent=1)
+    json.dump({"platform": platform.platform(), "machine": platform.machine(), "launcher": app, "summary": s, "results": results,
+               **({"webview2_runtime": webview2_runtime} if webview2_runtime else {})}, open(out, "w"), indent=1)
     print(json.dumps(s)); sys.exit(1 if s["fail"] else 0)
 
 
@@ -63,6 +66,23 @@ if sys.platform.startswith("linux"):                     # the hand-off to the b
         f.write(f'#!/bin/sh\necho "$1" >> "{opened}"\n')
     os.chmod(os.path.join(stub, "xdg-open"), 0o755)
     env["PATH"] = stub + os.pathsep + env["PATH"]
+if sys.platform == "win32" and os.environ.get("WV2_FIXED_OUT"):   # asked for by the windows-arm64 variants only (owner decision 2026-12-29)
+    import webview2_fixed_runtime as wfr                  # Microsoft's Fixed Version runtime and its driver, pinned by sha256 and signature
+    try:
+        fixed = wfr.prepare_from_env(os.environ["WV2_FIXED_OUT"])
+    except (wfr.Refused, OSError) as e:                    # fail closed: no window is driven on a runtime that is not the pinned one
+        print(f"REFUSED: the Fixed Version WebView2 runtime or its driver: {e}", file=sys.stderr, flush=True)
+        sys.exit(2)
+    # this process and its children only (tauri-driver, msedgedriver, the launcher): never the job's environment
+    os.environ["WEBVIEW2_BROWSER_EXECUTABLE_FOLDER"] = env["WEBVIEW2_BROWSER_EXECUTABLE_FOLDER"] = fixed["folder"]
+    os.environ["NATIVE_DRIVER"] = env["NATIVE_DRIVER"] = fixed["driver"]
+    webview2_runtime["fixed_version_runtime"] = fixed
+    note = (f"WebView2 Fixed Version runtime {fixed['version']} (sha256 {fixed['runtime_sha256']}, signed by {fixed['runtime_signer']}) "
+            f"in {fixed['folder']}; msedgedriver {fixed['version']} (sha256 {fixed['driver_sha256']})")
+    print(note, flush=True)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+            f.write(note + "\n")
 cmd = ["tauri-driver", "--port", "4444"]
 if os.environ.get("NATIVE_DRIVER"):
     cmd += ["--native-driver", os.environ["NATIVE_DRIVER"]]
@@ -126,7 +146,20 @@ def t_window():
     WebDriverWait(driver, 30).until(lambda d: d.find_element(By.ID, "start"))
     line = text("release-line")
     assert driver.find_element(By.ID, "view-main").is_displayed()
-    return f'release line "{line}"; buttons: ' + ", ".join(b.text for b in driver.find_elements(By.CSS_SELECTOR, "#view-main button") if b.is_displayed())
+    runtime = ""
+    if sys.platform == "win32":                           # the runtime the web view really loaded, from its browser process's image
+        import webview2_fixed_runtime as wfr  # noqa: F811
+        asked = os.environ.get("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "")
+        webview2_runtime.update(wfr.loaded_runtime(os.path.basename(app)), asked_folder=asked or "(evergreen)")
+        runtime = f"; WebView2 runtime {webview2_runtime.get('version')} from {webview2_runtime.get('path')}"
+        print("WebView2 runtime loaded by the launcher window: " + json.dumps(webview2_runtime), flush=True)
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+                f.write(f"WebView2 runtime loaded by the launcher window: {webview2_runtime.get('version')} from {webview2_runtime.get('path')} "
+                        f"(asked for: {asked or 'the evergreen runtime'})\n")
+        # a gate that asked for the Fixed Version runtime and got another one has not tested what it says
+        assert wfr.runs_on_the_asked_runtime(webview2_runtime, asked), f"the web view did not load the runtime asked for in {asked}: {webview2_runtime}"
+    return f'release line "{line}"; buttons: ' + ", ".join(b.text for b in driver.find_elements(By.CSS_SELECTOR, "#view-main button") if b.is_displayed()) + runtime
 
 
 def _ps(script, timeout=60):
