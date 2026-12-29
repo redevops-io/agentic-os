@@ -333,7 +333,8 @@ def test_workflow_restart_revocation_and_readback_are_distinct(stack):
     from agentic_os.products import interactive
 
     fake, _, _, directory, env = stack
-    env.setenv("AGENTIC_OS_WRITES_DIR", str(directory))
+    env.delenv("AGENTIC_OS_WRITES_DIR", raising=False)
+    env.setenv("AGENTIC_OS_VIEWS_DIR", str(directory))
     ctx = {"projectId": PID}
     client = TestClient(create_app(SampleProjectionProvider()))
     reply = client.post("/api/sidekick", json={"ctx": ctx, "text": f"show case {CASE}"}).json()

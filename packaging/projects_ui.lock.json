@@ -1,13 +1,13 @@
 {
- "_comment": "Projects v0.5.20 from the signed tag. Offline root bundle for interactive review. D-LIC-12 remains OPEN for the source offer.",
+ "_comment": "Projects v0.5.21 from the signed tag. Offline root bundle for interactive review. D-LIC-12 remains OPEN for the source offer.",
  "repo": "redevops-io/redevops-projects",
- "version": "v0.5.20+0795bfd0",
+ "version": "v0.5.21+136ca358",
  "asset": "projects-ui-root.tgz",
- "sha256": "3dfd398cba91bec068c6962873cc1968b61ea2001cd3e92df3f3b0e28eb5c463",
+ "sha256": "ede07fe7612927f6aeeadb5f83560ca6d49940c70e7de34606952f6e31e3a0c6",
  "url": "",
- "local_path": "packaging/ui-artifacts/projects-ui-root-0795bfd0.tgz",
- "source_commit": "0795bfd06869fc61d4fcf3344f47c06b63a5a52f",
- "source_tree": "711f0f4918a7bf8bbd80f925d39e92402c39006f",
+ "local_path": "packaging/ui-artifacts/projects-ui-root-136ca358.tgz",
+ "source_commit": "136ca358646a3854ad76f6d57990b6e6d7ca689e",
+ "source_tree": "f2f503050b164f0bb98fafe6a40bac57e1f0697a",
  "source_commit_published": true,
  "base_commit": "84f17fceddb84d1af909a5919b5efbb2956b2b22",
  "base_commit_public": true,
@@ -17,10 +17,10 @@
   "note": "v0.2.0 is an ancestor of source_commit on the public repository's own main branch (PRs #24, #25, #26 are the commits between them); nothing is merged in from a lost local branch anymore, source_commit IS the public history."
  },
  "bundle_files": {
-  "assets/index-BNTRGcGz.js": "65f9797a96fb2a64ccd8f10d43ccab29d30adabe968c66a15e58b24d490cddc7",
+  "assets/index-CIc4SrCP.js": "ce22da18d845ac65bf6b7833fd8e0f5d79f8c28413cad9db12c64e0288a7d63a",
   "assets/index-COFW0FN6.css": "4d682649523c69cb7b806622f3c00be0cc9f3dd69ff39a8cea2ad0c14f78bb72",
   "assets/mockDashboards-Lw4QGbeP.js": "6959df5eb1bdc38bbd3eb77e354093ab5c9e11ae514ad1298d96f21215245e08",
-  "index.html": "745f4761c2cf35704b8709c0a8cc800b0a8c0b440baca9217a7e968e660a0062"
+  "index.html": "f37f69bff204c4eef01d24dc30144cf62e2b9298a9645c77d0b3907818e68c41"
  },
  "pin_33c1a3e0": {
   "version": "v0.3.2+33c1a3e0",
@@ -430,6 +430,19 @@
    "assets/index-Bap9RvsG.js": "9c8506edd73cb504338c7778c7629a587c314bae841d5c0822a56636ce6f8016",
    "assets/index-BVCrljRm.css": "cea64c2c54ae2e922a3c5e38470cbd6487c088d42338b925dc2d650e8b2dd815",
    "assets/mockDashboards-Lw4QGbeP.js": "6959df5eb1bdc38bbd3eb77e354093ab5c9e11ae514ad1298d96f21215245e08"
+  }
+ },
+ "pin_0795bfd0": {
+  "version": "v0.5.20+0795bfd0",
+  "sha256": "3dfd398cba91bec068c6962873cc1968b61ea2001cd3e92df3f3b0e28eb5c463",
+  "local_path": "packaging/ui-artifacts/projects-ui-root-0795bfd0.tgz",
+  "source_commit": "0795bfd06869fc61d4fcf3344f47c06b63a5a52f",
+  "source_tree": "711f0f4918a7bf8bbd80f925d39e92402c39006f",
+  "bundle_files": {
+   "assets/index-BNTRGcGz.js": "65f9797a96fb2a64ccd8f10d43ccab29d30adabe968c66a15e58b24d490cddc7",
+   "assets/index-COFW0FN6.css": "4d682649523c69cb7b806622f3c00be0cc9f3dd69ff39a8cea2ad0c14f78bb72",
+   "assets/mockDashboards-Lw4QGbeP.js": "6959df5eb1bdc38bbd3eb77e354093ab5c9e11ae514ad1298d96f21215245e08",
+   "index.html": "745f4761c2cf35704b8709c0a8cc800b0a8c0b440baca9217a7e968e660a0062"
   }
  }
 }
