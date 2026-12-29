@@ -489,6 +489,116 @@ def test_probe_p4_the_os_store_record_is_structured_bound_and_hashed(tmp_path):
     assert len(j.doc["os_store_record"]["record_sha256"]) == 64
 
 
+_ADHOC = ("Executable=/x/Contents/MacOS/app\nIdentifier=app-1\nCodeDirectory v=20400 flags=0x20002(adhoc,linker-signed)\n"
+          "CDHash=3ff30cf494d8c598415229da64d75172cd88eca6\nSignature=adhoc\nInfo.plist=not bound\nTeamIdentifier=not set\n")
+_DEVID = ("Executable=/x/Contents/MacOS/app\nIdentifier=io.redevops.app\nCodeDirectory v=20500 flags=0x10000(runtime)\n"
+          "CDHash=0123456789abcdef0123456789abcdef01234567\nSignature size=9058\n"
+          "Authority=Developer ID Application: Example Org (Q8A92DM4T7)\nAuthority=Developer ID Certification Authority\n"
+          "Authority=Apple Root CA\nTimestamp=29 Dec 2026 at 10:00:00\nTeamIdentifier=Q8A92DM4T7\n")
+
+
+def _dmg_record(tmp_path, name, display, checks, monkeypatch):
+    """A macos-dmg journey whose installed app codesign -dvvv shows ``display`` (an (exit, text) pair, or an exception)."""
+    j = _store_record(tmp_path, name, checks=checks)
+    app = tmp_path / name / "Applications" / "x.app"
+    app.mkdir(parents=True)
+    j.ctx["inst"] = argparse.Namespace(installer_sha256="ab" * 32, app_dir=app)
+
+    def show(_app):
+        if isinstance(display, Exception):
+            raise display
+        return display
+    monkeypatch.setattr(j, "_codesign_display", show)
+    return j
+
+
+def _checks(passed, failed=()):
+    return {**{c: {"pass": True, "evidence": ["shot.png"]} for c in passed}, **{c: {"pass": False, "evidence": ["shot.png"]} for c in failed}}
+
+
+def test_os_store_1_4_on_an_ad_hoc_dmg_is_recorded_not_required_and_a_recorded_fail_does_not_fail_the_step(tmp_path, monkeypatch):
+    j = _dmg_record(tmp_path, "adhoc", (0, _ADHOC), _checks(["1.1", "1.2", "1.3", "10.1"], failed=["1.4"]), monkeypatch)
+    assert j.run_step("os-store", j.s_os_store), j.steps["os-store"]["detail"]
+    rec = j.doc["os_store_record"]
+    assert rec["needed"] == ["1.1", "1.2", "1.3", "10.1"]
+    sig = rec["required_because"]["signature"]
+    assert (sig["kind"], sig["team_id"], sig["cdhash"]) == ("adhoc", "not set", "3ff30cf494d8c598415229da64d75172cd88eca6")
+    assert rec["recorded_not_required"]["1.4"]["status"] == "recorded, not required"
+    assert rec["recorded_not_required"]["1.4"]["pass"] is False
+    assert "1.4 recorded, not required" in j.steps["os-store"]["detail"]
+    # ad hoc still requires the other four: a failed 1.2 fails the step
+    j = _dmg_record(tmp_path, "adhoc-1.2", (0, _ADHOC), _checks(["1.1", "1.3", "10.1"], failed=["1.2", "1.4"]), monkeypatch)
+    assert not j.run_step("os-store", j.s_os_store)
+    assert "failed: 1.2" in j.steps["os-store"]["detail"] and "1.4" not in j.steps["os-store"]["detail"]
+
+
+def test_os_store_1_4_is_required_on_a_developer_id_signed_dmg(tmp_path, monkeypatch):
+    j = _dmg_record(tmp_path, "devid-fail", (0, _DEVID), _checks(["1.1", "1.2", "1.3", "10.1"], failed=["1.4"]), monkeypatch)
+    assert not j.run_step("os-store", j.s_os_store)
+    assert "failed: 1.4" in j.steps["os-store"]["detail"]
+    rec = j.doc["os_store_record"]
+    assert rec["needed"] == ["1.1", "1.2", "1.3", "1.4", "10.1"] and rec["recorded_not_required"] == {}
+    sig = rec["required_because"]["signature"]
+    assert (sig["kind"], sig["team_id"], sig["cdhash"]) == ("developer-id", "Q8A92DM4T7", "0123456789abcdef0123456789abcdef01234567")
+    j = _dmg_record(tmp_path, "devid-missing", (0, _DEVID), _checks(["1.1", "1.2", "1.3", "10.1"]), monkeypatch)
+    assert not j.run_step("os-store", j.s_os_store)
+    assert "not recorded: 1.4" in j.steps["os-store"]["detail"]
+    j = _dmg_record(tmp_path, "devid-pass", (0, _DEVID), _checks(["1.1", "1.2", "1.3", "1.4", "10.1"]), monkeypatch)
+    assert j.run_step("os-store", j.s_os_store), j.steps["os-store"]["detail"]
+
+
+@pytest.mark.parametrize("display", [
+    (1, "x.app: code object is not signed at all\n"),                                   # unsigned / unreadable
+    OSError("codesign not found"),                                                       # codesign could not run
+    (0, _DEVID.replace("TeamIdentifier=Q8A92DM4T7", "TeamIdentifier=ZZZZZZZZZZ")),      # Developer ID, another team
+    (0, _DEVID.replace("(Q8A92DM4T7)", "(ZZZZZZZZZZ)")),                                # another team's leaf
+    (0, _DEVID.replace("Authority=Developer ID Certification Authority\n", "")),        # an incomplete chain
+    (0, _DEVID.replace("Developer ID Application", "Apple Development")),               # a development certificate
+    (0, _ADHOC.replace("TeamIdentifier=not set", "TeamIdentifier=Q8A92DM4T7")),         # ad hoc with a team id: not plain ad hoc
+    (0, _ADHOC.replace("CDHash=3ff30cf494d8c598415229da64d75172cd88eca6\n", "")),      # no cdhash
+    (0, ""),                                                                           # nothing printed
+], ids=["unsigned", "no-codesign", "other-team-id", "other-team-leaf", "short-chain", "apple-development", "adhoc-with-team", "no-cdhash", "empty"])
+def test_os_store_1_4_is_required_when_the_signature_is_unreadable_or_anything_else(tmp_path, monkeypatch, display):
+    j = _dmg_record(tmp_path, "other", display, _checks(["1.1", "1.2", "1.3", "10.1"], failed=["1.4"]), monkeypatch)
+    assert not j.run_step("os-store", j.s_os_store)
+    assert "failed: 1.4" in j.steps["os-store"]["detail"]
+    assert j.doc["os_store_record"]["required_because"]["signature"]["kind"] == "unknown"
+    assert "fail closed" in j.doc["os_store_record"]["required_because"]["basis"]
+
+
+def test_os_store_1_4_is_required_when_the_installed_app_is_not_known(tmp_path):
+    j = _store_record(tmp_path, "no-app", checks=_checks(["1.1", "1.2", "1.3", "10.1"], failed=["1.4"]))
+    assert not j.run_step("os-store", j.s_os_store)                                     # ctx["inst"] has no app_dir
+    assert "failed: 1.4" in j.steps["os-store"]["detail"]
+
+
+def test_os_store_lists_of_the_other_platforms_are_unchanged_and_1_4_names_the_signed_build():
+    assert journey.Journey.OS_STORE_CHECKS == {
+        "macos-dmg": ["1.1", "1.2", "1.3", "1.4", "10.1"], "macos-store": ["2.1", "10.1"],
+        "linux-deb": ["4.1", "4.2", "4.3", "4.4", "7.1", "7.2", "9.1", "9.2", "10.1"], "linux-snap": ["8.1", "8.2", "8.3", "9.1", "9.2", "10.1"],
+        "windows-msi": ["3.1", "3.2", "3.3", "3.4", "10.1"], "windows-nsis": ["3.1", "3.2", "3.3", "3.4", "10.1"]}
+    assert journey.Journey.OS_STORE_CHECK_TEXT["1.4"] == \
+        "DMG (Developer ID-signed): a copy re-signed with the same Developer ID reads the key back with no access prompt"
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or not Path("/usr/bin/codesign").exists(), reason="needs macOS codesign")
+def test_os_store_reads_a_real_ad_hoc_signature(tmp_path):
+    import subprocess
+    app = tmp_path / "x.app"
+    (app / "Contents" / "MacOS").mkdir(parents=True)
+    exe = app / "Contents" / "MacOS" / "x"
+    shutil.copyfile("/usr/bin/true", exe)
+    exe.chmod(0o755)
+    plistlib.dump({"CFBundleIdentifier": "io.example.x", "CFBundleExecutable": "x", "CFBundlePackageType": "APPL"},
+                  (app / "Contents" / "Info.plist").open("wb"))
+    subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(app)], check=True, capture_output=True)
+    j = _journey(tmp_path / "j")
+    j.ctx["inst"] = argparse.Namespace(installer_sha256="ab" * 32, app_dir=app)
+    need, why = j._os_store_need()
+    assert why["signature"]["kind"] == "adhoc" and len(why["signature"]["cdhash"]) == 40
+    assert need == ["1.1", "1.2", "1.3", "10.1"]
+
+
 class _TeamCalls(team_journey.TeamJourney):
     """The team gate against scripted server answers: the decision route's answer, each credential's view of the request."""
     view_status = {"operator": 200, "admin": 200, "approver": 200}

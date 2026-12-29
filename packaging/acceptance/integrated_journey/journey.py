@@ -910,6 +910,10 @@ class Journey:
 
     #: The launcher's half of the credential store, checked by hand with the real launcher and the OS store (each check is described in
     #: OS_STORE_CHECK_TEXT and in README.md). The KDE and KeePassXC checks (5.x, 6.x) are recommended on Linux, not required.
+    #: macos-dmg: this full list is required unless the installed app's own signature reads as ad hoc (see _os_store_need): 1.4 is
+    #: proved on the Developer ID-signed DMG, where a re-sign with the same Developer ID keeps the Keychain item's designated
+    #: requirement and teamid partition. An ad-hoc build binds the item to its cdhash, so any re-signed copy (a new cdhash) is
+    #: asked about twice (the ACL, then the partition) and 1.4 cannot hold there; it is recorded, not required.
     OS_STORE_CHECKS = {"macos-dmg": ["1.1", "1.2", "1.3", "1.4", "10.1"], "macos-store": ["2.1", "10.1"],
                        "linux-deb": ["4.1", "4.2", "4.3", "4.4", "7.1", "7.2", "9.1", "9.2", "10.1"],
                        "linux-snap": ["8.1", "8.2", "8.3", "9.1", "9.2", "10.1"],
@@ -918,7 +922,7 @@ class Journey:
         "1.1": "DMG, fresh user: Start, save a key, quit: exactly one login-Keychain item for the credential store; the marker says macos-keychain",
         "1.2": "DMG: started again, the key reads back with no prompt (or one answered Always Allow) and no second item appears",
         "1.3": "DMG: five more starts: still one item, and the key still reads back",
-        "1.4": "DMG: a re-signed build of the same version reads the key back after at most one access prompt",
+        "1.4": "DMG (Developer ID-signed): a copy re-signed with the same Developer ID reads the key back with no access prompt",
         "2.1": "Store build on an install with keys from a previous build: the existing Keychain item is used, the marker says macos-keychain, no new item",
         "3.1": "Windows: after the first save, one generic credential for the store in Credential Manager; the marker says windows-credential-manager",
         "3.2": "Windows: started again, the key reads back",
@@ -950,6 +954,69 @@ class Journey:
                 "file byte-identical, no new record; with the original item back the saved keys work",
     }
     OS_STORE_SCHEMA = "redevops.os-store-record/1"
+    #: the DMG's checks when the installed app is ad-hoc signed (an unsigned candidate): 1.4 waits for the Developer ID-signed DMG
+    OS_STORE_DMG_ADHOC_CHECKS = ["1.1", "1.2", "1.3", "10.1"]
+    DEVELOPER_ID_TEAM = "Q8A92DM4T7"
+    _DEVELOPER_ID_CHAIN = (re.compile(r"Developer ID Application: .+ \(" + DEVELOPER_ID_TEAM + r"\)"),
+                           re.compile(r"Developer ID Certification Authority"), re.compile(r"Apple Root CA"))
+
+    def _codesign_display(self, app: Path) -> tuple:
+        """``codesign -dvvv`` of the installed app: (exit code, what it printed). codesign prints the signature to stderr."""
+        import subprocess  # noqa: PLC0415
+        r = subprocess.run(["/usr/bin/codesign", "-dvvv", str(app)], capture_output=True, text=True, timeout=60)
+        return r.returncode, (r.stderr or "") + (r.stdout or "")
+
+    def _dmg_signature(self) -> Dict[str, Any]:
+        """What signed the INSTALLED app (the one this journey copied out of the DMG it installed): kind developer-id (the
+        Developer ID Application ... (Q8A92DM4T7) chain to Apple Root CA and TeamIdentifier=Q8A92DM4T7), adhoc (Signature=adhoc,
+        no authority, no team id), or unknown (anything else, or it could not be read), with its team id and cdhash."""
+        inst = self.ctx.get("inst")
+        app = getattr(inst, "app_dir", None) if inst is not None else None
+        sig: Dict[str, Any] = {"kind": "unknown", "team_id": None, "cdhash": None, "authority": [], "app": None, "why": ""}
+        if not app or not Path(app).is_dir():
+            sig["why"] = "the installed app is not known or not on disk: its signature could not be read"
+            return sig
+        sig["app"] = Path(app).name
+        try:
+            code, out = self._codesign_display(Path(app))
+        except Exception as e:  # noqa: BLE001 - an unreadable signature requires 1.4
+            sig["why"] = f"codesign -dvvv could not run: {type(e).__name__}: {e}"[:200]
+            return sig
+        lines = [ln.strip() for ln in str(out).splitlines()]
+        field = lambda k: next((ln.split("=", 1)[1] for ln in lines if ln.startswith(k + "=")), None)  # noqa: E731
+        sig["authority"] = [ln.split("=", 1)[1] for ln in lines if ln.startswith("Authority=")]
+        sig["team_id"], sig["cdhash"] = field("TeamIdentifier"), field("CDHash")
+        if code != 0:
+            sig["why"] = f"codesign -dvvv exited {code}: the signature could not be read"
+        elif not sig["cdhash"]:
+            sig["why"] = "codesign -dvvv shows no CDHash"
+        elif field("Signature") == "adhoc" and not sig["authority"] and sig["team_id"] == "not set":
+            sig.update(kind="adhoc", why="Signature=adhoc, no authority, TeamIdentifier not set")
+        elif (field("Signature") is None and sig["team_id"] == self.DEVELOPER_ID_TEAM and len(sig["authority"]) == len(self._DEVELOPER_ID_CHAIN)
+              and all(rx.fullmatch(a) for rx, a in zip(self._DEVELOPER_ID_CHAIN, sig["authority"]))):
+            sig.update(kind="developer-id", why=f"Authority=Developer ID Application ({self.DEVELOPER_ID_TEAM}) chain to Apple Root CA, "
+                                                f"TeamIdentifier={self.DEVELOPER_ID_TEAM}")
+        else:
+            sig["why"] = (f"neither ad hoc nor the Developer ID ({self.DEVELOPER_ID_TEAM}) chain: Signature={field('Signature')}, "
+                          f"TeamIdentifier={sig['team_id']}, Authority={sig['authority']}")[:300]
+        return sig
+
+    def _os_store_need(self) -> tuple:
+        """The checks this platform's step requires, and why. On macos-dmg it is decided from the installed app's own signature:
+        ad hoc requires OS_STORE_DMG_ADHOC_CHECKS; the Developer ID chain, or anything else, or an unreadable signature, requires the
+        full list (1.4 included): it fails closed."""
+        need = list(self.OS_STORE_CHECKS.get(self.a.platform, ["10.1"]))
+        if self.a.platform != "macos-dmg":
+            return need, {"basis": f"the {self.a.platform} list"}
+        sig = self._dmg_signature()
+        if sig["kind"] == "adhoc":
+            need = list(self.OS_STORE_DMG_ADHOC_CHECKS)
+            basis = "the installed app is ad-hoc signed: 1.4 is proved on the Developer ID-signed DMG, not on this build"
+        elif sig["kind"] == "developer-id":
+            basis = "the installed app is Developer ID-signed: 1.4 is required"
+        else:
+            basis = "the installed app's signature is neither ad hoc nor the Developer ID chain, or could not be read: 1.4 is required (fail closed)"
+        return need, {"basis": basis, "signature": sig}
 
     def s_os_store(self):
         """The launcher's own half: the key in the OS store. It drives the real launcher window and the OS store (Keychain Access,
@@ -958,7 +1025,7 @@ class Journey:
         "platform": "<this platform>", "installer_sha256": "<the sha256 of the installer this journey installed>", "checks": {"1.1":
         {"pass": true, "evidence": ["<file beside the record>", ...]}, ...}}. Every evidence file must exist beside the record; the
         record and each file are hashed into journey.json. It never opens an OS store itself, and never on a person's own account."""
-        need = self.OS_STORE_CHECKS.get(self.a.platform, ["10.1"])
+        need, why = self._os_store_need()
         if not self.a.os_store_record:
             where = ("this is marked a scratch system (JOURNEY_OS_STORE_SCRATCH=1): do the OS store checks here and pass the record "
                      "with --os-store-record" if os.environ.get("JOURNEY_OS_STORE_SCRATCH") == "1"
@@ -973,7 +1040,19 @@ class Journey:
         checks = rec.get("checks") if isinstance(rec.get("checks"), dict) else {}
         want_sha = (self.ctx.get("inst").installer_sha256 if self.ctx.get("inst") else "") or ""
         ev: Dict[str, Any] = {"record_sha256": hashlib.sha256(raw).hexdigest(), "system": rec.get("system"), "needed": need,
-                              "checks": {c: checks.get(c) for c in need}, "evidence_sha256": {}}
+                              "required_because": why, "checks": {c: checks.get(c) for c in need}, "evidence_sha256": {}}
+        # a check the record holds that this step does not require: kept with its own status, never part of the verdict
+        extra: Dict[str, Any] = {}
+        for c in sorted(k for k in checks if k not in need):
+            v = checks.get(c)
+            files = v.get("evidence") if isinstance(v, dict) and isinstance(v.get("evidence"), list) else []
+            hashed = {}
+            for f in files:
+                fp = (base / str(f)).resolve()
+                hashed[str(f)[:120]] = (platforms.sha256_file(fp) if str(fp).startswith(str(base) + os.sep) and fp.is_file() else None)
+            extra[str(c)] = {"status": "recorded, not required", "pass": v.get("pass") if isinstance(v, dict) else None,
+                             "evidence_sha256": hashed}
+        ev["recorded_not_required"] = extra
         bad = []
         if rec.get("schema") != self.OS_STORE_SCHEMA:
             bad.append(f"its schema is {rec.get('schema')!r}, not {self.OS_STORE_SCHEMA}")
@@ -1002,10 +1081,12 @@ class Journey:
                 ev["evidence_sha256"][os.path.relpath(fp, base)] = platforms.sha256_file(fp)
         bad += ([f"not recorded: {', '.join(missing)}"] if missing else []) + ([f"failed: {', '.join(failed)}"] if failed else []) + \
                ([f"without evidence: {', '.join(no_ev)}"] if no_ev else [])
-        self.doc["os_store_record"] = {k: ev[k] for k in ("record_sha256", "evidence_sha256")}
+        self.doc["os_store_record"] = {k: ev[k] for k in ("record_sha256", "evidence_sha256", "needed", "required_because",
+                                                          "recorded_not_required")}
         if bad:
             raise StepFailed("the OS store record: " + "; ".join(bad), ev)
-        return f"OS store checks {', '.join(need)} passed on {rec.get('system')} for this installer ({want_sha[:12]})", ev
+        also = (f" ({', '.join(extra)} recorded, not required)" if extra else "")
+        return f"OS store checks {', '.join(need)} passed on {rec.get('system')} for this installer ({want_sha[:12]}){also}", ev
 
     def s_uninstall(self):
         run = self.ctx.get("run")

@@ -253,13 +253,21 @@ The record and every evidence file are hashed into `journey.json` (`os_store_rec
 
 | platform | checks |
 |---|---|
-| macos-dmg | 1.1-1.4, 10.1 |
+| macos-dmg | Developer ID-signed: 1.1-1.4, 10.1; ad-hoc signed (a candidate): 1.1-1.3, 10.1 |
 | macos-store | 2.1, 10.1 |
 | linux-deb | 4.1-4.4, 7.1, 7.2, 9.1, 9.2, 10.1 (5 and 6, KDE and KeePassXC, are recommended) |
 | linux-snap | 8.1-8.3, 9.1, 9.2, 10.1 |
 | windows | 3.1-3.4, 10.1 |
 
 Without a record, the step fails as "not run here".
+
+On macos-dmg the step reads the installed app's own signature (`codesign -dvvv`). With the `Developer ID Application: ... (Q8A92DM4T7)`
+chain and `TeamIdentifier=Q8A92DM4T7`, 1.4 is required: a copy re-signed with the same Developer ID reads the key back with no
+access prompt. With `Signature=adhoc`, 1.4 is not required: an ad-hoc build's Keychain item is bound to its cdhash, so a re-signed
+copy is always asked about twice (the item's ACL, then its partition). Anything else, or a signature that cannot be read, requires
+1.4. `journey.json` (`os_store_record`) names the checks required, the signature kind, team id and cdhash it was decided from, and
+any check the record holds that was not required, with its own status, as "recorded, not required"; such a check does not decide
+the step.
 
 ### Template 4 on a team deployment
 
