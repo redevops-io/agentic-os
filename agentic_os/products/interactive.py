@@ -330,11 +330,13 @@ def _explain(question, view, step, selected):
 
 
 class Bookmarks:
-    """Same state directory as Projects proposals. With no directory, process lifetime only."""
+    """Dedicated review storage, falling back to the existing writes directory or memory."""
 
     def __init__(self, hub):
         self.hub = hub
-        directory = os.environ.get("AGENTIC_OS_WRITES_DIR", "").strip()
+        directory = os.environ.get("AGENTIC_OS_VIEWS_DIR", "").strip() or os.environ.get(
+            "AGENTIC_OS_WRITES_DIR", ""
+        ).strip()
         self.lock = threading.Lock()
         self.db = sqlite3.connect(
             os.path.join(directory, "views.sqlite")

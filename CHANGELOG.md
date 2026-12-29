@@ -160,6 +160,12 @@ The release notes for the permissions and authorization work are in [RELEASE_NOT
 
 - Making the strict permission setting the default (an unset `AGENTIC_OS_PERMISSIONS` refuses to start, `=off` for development) is planned for the next compatibility-breaking release. Until then: the permissions plane and the app execution paths were reviewed in a multi-stage, AI-assisted security review with separate reviewer agents working from the code diff; this is not an external audit or third-party certification. Deployment configuration may still run unenforced when the setting is absent. The app reports `authorization: unenforced` on `/health`; see `docs/PERMISSIONS_MIGRATION.md` section 28 for the exact configuration of an externally reachable deployment.
 
+## v0.8.8
+
+- Sentinel 0.6.9 can discover tenant Missions on each poll. Set SENTINEL_MISSION_IDS to a literal asterisk with a compatible scoped source. Fixed ID lists still work.
+- Projects UI 0.5.21 resumes a selected record after a browser session closes. With a writes directory, Projects keeps up to twelve review turns per bookmark in views.sqlite. The current principal, project and source revision must still match.
+- Shared QA and case views open evidence directly on selection.
+
 ## v0.8.7
 
 - Reconcile Mission events and evidence after restarts. Open evidence directly from a Sentinel review.
