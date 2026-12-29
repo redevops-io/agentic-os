@@ -159,3 +159,16 @@ def test_the_runtime_is_not_bundled_or_redistributed():
     for p in (ROOT / "packaging").rglob("*"):
         if p.is_file() and p.suffix.lower() in (".cab", ".zip"):
             assert "WebView2" not in p.name and "edgedriver" not in p.name, p
+
+
+def test_windows_powershell_is_not_pointed_at_powershell_7s_modules_and_an_unreadable_signature_is_refused(monkeypatch):
+    # run 52487096330: started from a pwsh step, Windows PowerShell inherited PowerShell 7's PSModulePath and Get-AuthenticodeSignature
+    # answered nothing; the gate refused (fail closed), and the call no longer inherits that path
+    env = wfr._ps_env({"PSModulePath": r"C:\pwsh7\Modules", "Path": r"C:\Windows", "OTHER": "1"})
+    assert "PSModulePath" not in env and env["OTHER"] == "1" and env["Path"]
+    for out in ("", '{"status":"","subject":"","version":"131.0.2903.86"}\nGet-AuthenticodeSignature: module could not be loaded', "not json"):
+        monkeypatch.setattr(wfr, "_ps", lambda script, timeout=120, o=out: o)
+        with pytest.raises(wfr.Refused, match="could not be read"):
+            wfr.signature("m.exe")
+    monkeypatch.setattr(wfr, "_ps", lambda script, timeout=120: '{"status":"Valid","subject":"O=Microsoft Corporation","version":"131.0.2903.86"}')
+    assert wfr.signature("m.exe")["status"] == "Valid"

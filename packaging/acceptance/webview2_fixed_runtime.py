@@ -81,10 +81,23 @@ def download(url: str, dest: str, timeout: float = 600) -> str:
     return dest
 
 
+def _ps_env(environ=None) -> dict:
+    """The environment for Windows PowerShell 5.1 started from a PowerShell 7 step: without PSModulePath. Inherited, it points 5.1 at
+    PowerShell 7's own Microsoft.PowerShell.Security, which 5.1 cannot load, and Get-AuthenticodeSignature then answers nothing at all
+    (seen on the windows-11-arm runner, run 52487096330). Without it, 5.1 uses its own default module path."""
+    env = dict(os.environ if environ is None else environ)
+    for k in [k for k in env if k.upper() == "PSMODULEPATH"]:
+        env.pop(k)
+    return env
+
+
 def _ps(script: str, timeout: float = 120) -> str:
-    r = dp.run_bounded(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], timeout=timeout)
+    """stdout of a bounded Windows PowerShell call; stderr is kept with it when it says something, so a refusal can say why."""
+    r = dp.run_bounded(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], timeout=timeout, env=_ps_env())
     if r.returncode is None:
         raise Refused(f"PowerShell did not answer within {timeout} s: {script[:120]}")
+    if r.returncode != 0 or (r.stderr or "").strip():
+        return (r.stdout.strip() + "\n" + (r.stderr or "").strip()).strip()
     return r.stdout.strip()
 
 
@@ -94,9 +107,12 @@ def signature(path: str) -> dict:
     out = _ps(f"$s = Get-AuthenticodeSignature -LiteralPath '{p}'; [pscustomobject]@{{status = [string]$s.Status; "
               f"subject = [string]$s.SignerCertificate.Subject; version = [string](Get-Item -LiteralPath '{p}').VersionInfo.FileVersion}} | ConvertTo-Json -Compress")
     try:
-        return json.loads(out)
-    except ValueError:
-        raise Refused(f"the signature of {path} could not be read: {out[:300]}")
+        got = json.loads(out.splitlines()[0]) if out else {}
+    except (ValueError, IndexError):
+        raise Refused(f"the signature of {path} could not be read: {out[:600]}")
+    if not got.get("status"):
+        raise Refused(f"the signature of {path} could not be read: {out[:600]}")
+    return got
 
 
 def require_microsoft_signed(path: str, version: str, read=signature) -> dict:
@@ -162,10 +178,12 @@ def pick_browser(rows: list, exe_name: str = "agentic-r0prime.exe") -> dict:
 
 
 def loaded_runtime(exe_name: str = "agentic-r0prime.exe") -> dict:
+    out = ""
     try:
-        rows = json.loads(_ps(LOADED, timeout=60) or "[]")
+        out = _ps(LOADED, timeout=60)
+        rows = json.loads(out.splitlines()[0] if out else "[]")
     except (ValueError, Refused) as e:
-        return {"path": "", "version": "", "seen": 0, "detail": f"could not be read: {e}"}
+        return {"path": "", "version": "", "seen": 0, "detail": f"could not be read: {e}: {out[:400]}"}
     return pick_browser(rows if isinstance(rows, list) else [rows], exe_name)
 
 
