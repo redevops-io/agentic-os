@@ -203,7 +203,7 @@ def main():
                       AGENTIC_OS_REPLAY_DB=str(root / "replay.db"),
                       AGENTIC_OS_APPROVAL_SECRET=(root / "approval.secret").read_text().strip(),
                       SENTINEL_STATE_DIR="/history")
-    with (root / "worker.lock").open("a") as lock:
+    with os.fdopen(os.open(root / "worker.lock", os.O_RDWR | os.O_CREAT, 0o600), "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if sys.argv[1:] == ["provision"]:
             from agentic_os.mission import authority_cli
