@@ -50,7 +50,13 @@ const NETWORK_NAMES: &[&str] = &[
 ];
 
 /// Every variable the runtime's code reads, generated from the source (see the header).
+#[cfg(not(feature = "mas"))]
 pub const RUNTIME_NAMES: &str = include_str!("runtime_env_names.txt");
+/// The Mac App Store build's list: the same, without the names the generator's NOT_IN_THE_STORE leaves out for a stated reason
+/// (the container-engine socket setting, which the sandboxed Store sidecar cannot use). The Store bundle check launcher.no_docker
+/// (packaging/macos/mas_bundle.py) refuses such bytes anywhere in this executable, and this list is compiled in.
+#[cfg(feature = "mas")]
+pub const RUNTIME_NAMES: &str = include_str!("runtime_env_names_mas.txt");
 
 const KEEPASSXC_PASSWORD_ENV: &str = "REDEVOPS_KEEPASSXC_PASSWORD_ENV";
 const CHILD_ENV_PREFIX: &str = "AGENTIC_OS_CHILD_ENV_";
@@ -347,6 +353,22 @@ mod tests {
             assert!(!injects_code(n), "{n}");
         }
         assert!(runtime_names().count() > 100);
+    }
+
+    /// The container-engine setting is in every build's list but the Store build's: the Store bundle check launcher.no_docker
+    /// refuses those bytes anywhere in the Store launcher, and the sandboxed Store sidecar cannot reach an engine socket. A person
+    /// can still name it in AGENTIC_OS_SIDECAR_ENV there.
+    #[test]
+    fn the_container_engine_setting_is_left_out_of_the_store_list_only() {
+        let name = "DOCKER_HOST";
+        let session = [(name, "unix:///var/run/docker.sock")];
+        assert_eq!(runtime_names().any(|n| n == name), !cfg!(feature = "mas"));
+        assert_eq!(as_map(sidecar_environment(parent(&session))).contains_key(name), !cfg!(feature = "mas"));
+        let named = [(SETTING, name), session[0]];
+        assert!(as_map(sidecar_environment(parent(&named))).contains_key(name), "named in {SETTING}");
+        if cfg!(feature = "mas") {
+            assert!(!RUNTIME_NAMES.to_ascii_lowercase().contains("docker"), "the Store list must not hold the bytes launcher.no_docker refuses");
+        }
     }
 
     /// A real child started the way the launcher starts the sidecar reports what it received.

@@ -106,7 +106,10 @@ launcher's environment and passes, by name:
   (`OPENAI_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`, ...), channel and gateway tokens, the permissions key, the keys
   and URLs of the integrations (HubSpot, ERPNext, Twenty, Chatwoot, ...), Vault and secret-store settings, and the
   platform's own settings. The list is generated from the source by `scripts/generate_sidecar_env_names.py`;
-  `tests/test_sidecar_env_names.py` fails when the code starts reading a name the list lacks;
+  `tests/test_sidecar_env_names.py` fails when the code starts reading a name the list lacks. The Mac App Store build
+  (feature `mas`) compiles in `src-tauri/src/runtime_env_names_mas.txt` instead: the same list without the names the
+  generator's `NOT_IN_THE_STORE` leaves out, each for a stated reason (today `DOCKER_HOST`, which only the container-engine
+  check reads and which the sandboxed Store sidecar cannot use);
 - the variables the runtime reads indirectly: the one `REDEVOPS_KEEPASSXC_PASSWORD_ENV` names, each
   `AGENTIC_OS_CHILD_ENV_<TOOL>` setting and the names it lists, and each `AGENTIC_OS_<TOOL>_CREDENTIALS` setting and the
   variables its `env:` references name;
