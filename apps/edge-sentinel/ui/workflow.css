@@ -1,0 +1,34 @@
+/* aos.interactive-view/v1 uses the host application's surface and contrast tokens. */
+.iv-card,.iv-pane button,.iv-pane input,.iv-pane textarea{font:inherit;color:inherit;background:var(--card,var(--surface-2,var(--panel-2)));border:1px solid var(--line);border-radius:8px;min-height:42px;max-width:100%;padding:8px 12px;overflow-wrap:anywhere}
+.iv-card,.iv-pane button{cursor:pointer}
+button.iv-card{font-weight:650;display:inline-flex;align-items:center;gap:10px;margin:8px 8px 8px 0;color:var(--accent);background:var(--surface,var(--panel,var(--card)))}
+button.iv-card::after{content:"↗";font-size:18px}
+.iv-pane{position:fixed;inset:0 0 0 auto;margin:0;border:0;border-left:1px solid var(--line);width:min(48vw,720px);height:100dvh;max-height:100dvh;max-width:100vw;padding:0;overflow:auto;resize:horizontal;direction:rtl;background:var(--bg);color:var(--text,var(--fg));box-shadow:-12px 0 64px #0002;box-sizing:border-box;min-width:370px}
+.iv-pane.iv-wide{width:72vw}
+.iv-pane::backdrop{background:#101b3033}
+.iv-pane *{box-sizing:border-box}
+.iv-pane .iv-wrap{direction:ltr;padding:20px;overflow-wrap:anywhere;font:15px/1.5 system-ui,sans-serif}
+.iv-tools,.iv-actions,.iv-pane .iv-rail,.iv-ask{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.iv-back{margin-right:auto}
+.iv-head{margin:24px 0 16px}
+.iv-status{display:block;color:var(--accent);font-weight:700;letter-spacing:.06em;text-transform:uppercase}
+.iv-head h2{font:650 24px/1.3 system-ui,sans-serif;letter-spacing:-.025em;margin:6px 0}
+.iv-pane code,.iv-pane small,.iv-pane dt{font-size:13px;color:var(--muted)}
+.iv-pane .iv-rail{border-bottom:1px solid var(--line);padding-bottom:14px}
+.iv-pane .iv-tab{border-color:transparent;background:transparent;font-size:14px}
+.iv-pane button[aria-current=step],.iv-pane button[aria-pressed=true]{background:var(--surface,var(--panel,var(--card)));color:var(--accent);border-color:currentColor;font-weight:700}
+.iv-body h3{font-size:19px;margin:20px 0 10px}
+.iv-pane input,.iv-pane textarea{width:100%;background:var(--bg);min-width:0}
+.iv-section,.iv-detail:not(:empty){padding:14px;margin:14px 0;border-radius:10px;border:1px solid var(--line);background:var(--surface,var(--panel,var(--card)))}
+.iv-section h4{font-size:15px;margin:0 0 8px}
+.iv-record{display:grid;gap:4px}
+.iv-record+.iv-record{border-top:1px solid var(--line);padding-top:8px;margin-top:8px}
+.iv-record .iv-select{min-width:0;text-align:left;background:transparent;border:0;color:var(--accent);padding:6px}
+.iv-facts{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:8px 12px;margin:8px 0}
+.iv-facts dd,.iv-facts dt{margin:0;min-width:0;white-space:pre-wrap}
+.iv-detail pre{white-space:pre-wrap;max-height:45vh;overflow:auto}
+.iv-pane img{max-width:100%}
+.iv-ask{margin-top:18px;border-top:1px solid var(--line);padding-top:14px}
+.iv-ask textarea{min-height:84px;resize:vertical}
+.iv-pane :focus-visible,.iv-card:focus-visible{outline:3px solid var(--focus,var(--accent));outline-offset:2px}
+@media(max-width:760px){.iv-pane,.iv-pane.iv-wide{width:100vw;min-width:0;resize:none}.iv-pane .iv-wrap{padding:14px}.iv-width{display:none}}

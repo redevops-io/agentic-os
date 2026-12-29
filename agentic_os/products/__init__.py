@@ -44,7 +44,13 @@ def mount_products(app: Any, provider: Any) -> Tuple[Any, Dict[str, Any]]:
     from .projections import mixin_over
     from .routes import PRODUCT_ROUTE_POLICIES, make_router
     from .tools import build_registry
+    from .interactive import Bookmarks
+    import sqlite3
     hub = ProductHub(reg)
+    try:
+        hub.views = Bookmarks(hub)
+    except sqlite3.Error:
+        _log.warning("Interactive bookmarks unavailable")
     provider = mixin_over(provider, hub)
     provider.products_tools = build_registry(hub)
     app.add_middleware(PrincipalMiddleware)
@@ -58,7 +64,14 @@ def sidekick_hook(provider: Any, ctx: Dict[str, Any], text: str) -> Optional[Dic
     if hub is None:
         return None
     from .chat import try_handle
-    return try_handle(hub, getattr(provider, "products_tools"), ctx or {}, text or "")
+    reply = try_handle(hub, getattr(provider, "products_tools"), ctx or {}, text or "")
+    if reply and getattr(hub, "views", None):
+        import sqlite3
+        try:
+            hub.views.attach(ctx or {}, reply)
+        except sqlite3.Error:
+            _log.warning("Unable to bookmark product reply")
+    return reply
 
 
 def ui_config_extra(provider: Any) -> Dict[str, Any]:

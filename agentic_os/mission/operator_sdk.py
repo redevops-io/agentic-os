@@ -19,6 +19,7 @@ are not failure-shaped (``mission.verify.result_failed``) are cached — a faile
 on retry (a side-effect-free staged ``pending_approval`` result is cached; the approved retry has its own key). With multiple replicas the cache is not shared (see ``approval.SharedStore``).
 """
 
+from contextvars import ContextVar
 import hashlib
 import logging
 import os
@@ -30,6 +31,9 @@ from typing import Callable
 from .authority_policy import AuthorityTestPolicy
 from .compensation import CompensationSpec, coerce as coerce_compensation
 from .types import CapabilityManifest, CapabilitySpec, NodeCost, to_jsonable
+
+# Readback provenance only. This context is never consulted to grant authority.
+verified_invocation = ContextVar("verified_invocation", default=None)
 
 Handler = Callable[[dict], dict]
 
@@ -451,6 +455,12 @@ class Operator:
                                              "or the operator has no authority ledger)")
             if caller.tenant is not None:
                 inputs["_tenant"] = caller.tenant
+            binding = None
+            if marker is not None and approved_for.get("tenant") and approval_mission:
+                node = approval_token_binding(body.approval_token).get("node_id")
+                if node:
+                    binding = (approved_for["tenant"], approval_mission, node, body.capability)
+            context = verified_invocation.set(binding)
             try:
                 result = self.invoke(body.capability, inputs, key)
             except KeyError as e:
@@ -458,6 +468,8 @@ class Operator:
             except BaseException:
                 self._lease_outcome(claims, spec, executed=None)      # may have executed: UNKNOWN, never retried by token
                 raise
+            finally:
+                verified_invocation.reset(context)
             from .verify import is_staged  # noqa: PLC0415
             self._lease_outcome(claims, spec, executed=not is_staged(result))
             return {"result": result}

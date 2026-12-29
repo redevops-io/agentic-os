@@ -77,3 +77,12 @@ def build_edge_sentinel_operator() -> Operator:
             concurrency_mode="exclusive", concurrency_key="sentinel:ip:{ip}",
         ),
     ])
+
+
+def directory_operator(cap, target, correct):
+    """Private worker capability. Never mounted on the public operator router."""
+    return Operator("edge-sentinel", [capability(
+        cap, correct, provides=["target"], permissions=[cap], side_effecting=True,
+        outputs={"target": "string", "request_id": "string", "receipt_id": "string"},
+        resource_keys=[target], idempotency="none",
+    )])

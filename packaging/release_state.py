@@ -26,7 +26,7 @@ Rules at publication (`check`): every installer about to go to a public channel 
 channel takes. A private candidate goes to no public channel, and a release candidate or a release goes to no channel but its own:
 
   github-prerelease, snap-edge, snap-beta                   release-candidate
-  github-release, snap-stable, microsoft-store              release
+  github-release, snap-stable, microsoft-store, ghcr        release
   snap-candidate                                            release-candidate or release
 
 snap-candidate is the one channel that takes either (owner decision S1, 2026-12-26): a Release-labelled snap revision is uploaded to
@@ -97,6 +97,8 @@ CHANNELS = {
     "github-release": frozenset({"release"}),
     "snap-stable": frozenset({"release"}),
     "microsoft-store": frozenset({"release"}),
+    # the GHCR OCI artifact of the Windows arm64 installers (.github/workflows/oci-desktop-release.yml): a published tag, never a prerelease
+    "ghcr": frozenset({"release"}),
 }
 
 

@@ -34,7 +34,7 @@ CATEGORIES = ("read-only-state", "writes-local-or-persistent-artifacts", "launch
 
 # launches an external process, or reads/writes another system over the network (a scan, a deploy, a CRM/e-mail/payment API, an editor service)
 EXTERNAL = {
-    "supply_chain_scan", "list_vulnerabilities", "scan_app", "scan_apps", "sbom", "malware_scan", "scan_deployment", "ban_ip", "sentinel.block_ip", "sentinel.unblock_ip",
+    "supply_chain_scan", "list_vulnerabilities", "scan_app", "scan_apps", "sbom", "malware_scan", "scan_deployment", "scan_static", "ban_ip", "sentinel.block_ip", "sentinel.unblock_ip",
     "propose_network_policy", "compliance.scan", "compliance.remediate", "compliance.file_consent", "billing.dunning", "billing.refund", "billing.create_subscription",
     "billing.cancel_subscription", "chase_overdue", "refund", "books.categorize", "books.close", "books.record_revenue", "books.post_payment_entry", "books.reverse_entry", "infra.provision",
     "infra.destroy_delta", "outreach.approve", "outreach.send_all", "outreach.discover", "social.publish", "social.record_reel", "social.vibex_generate", "assistant.push_assets",
@@ -51,7 +51,7 @@ EXTERNAL = {
 }
 # the behaviour is chosen by the caller's input (a mode flag, a playbook/target/vars argument, a free-form query): classified at the strictest action it can perform
 DYNAMIC = {"infra.plan", "infra.drift", "infra.configure", "infra.rollback_release", "infra.provision", "infra.destroy_delta", "compliance.scan", "scan_app", "scan_apps",
-           "scan_deployment", "malware_scan", "sbom", "supply_chain_scan", "list_vulnerabilities", "document.convert", "document.export", "outreach.discover"}
+           "scan_deployment", "scan_static", "malware_scan", "sbom", "supply_chain_scan", "list_vulnerabilities", "document.convert", "document.export", "outreach.discover"}
 LOCAL = {"assistant.playbook", "assistant.subreddit_plan", "assistant.founder_content", "assistant.community_blueprint", "assistant.cold_outreach", "assistant.hire_brief",
          "document.convert", "document.export"}
 
@@ -93,6 +93,8 @@ def evidence(app: str, tool: str) -> str:
 
 
 def approval(app: str, tool: str) -> str:
+    if app == "edge-sentinel" and tool == "scan_static":
+        return "yes (staged by the console)"
     if app in KERNEL_PLANES:
         return "yes (a person approves each change in the Mission Runtime gate)" if TOOL_ACTIONS[app][tool] != "read" else "no"
     f = ROOT / "apps" / app / "operator.py"
@@ -122,7 +124,10 @@ def main() -> None:
     print("|---|---|---|---|---|---|---|")
     for app in sorted(TOOL_ACTIONS):
         for tool, action in sorted(TOOL_ACTIONS[app].items()):
-            print(f"| `{tool}` | {app} | {action} | {category(tool, action, app)} | {evidence(app, tool)} | {approval(app, tool)} | {KERNEL_PLANES.get(app, (None, CLASSIFICATION_BASIS))[1]} |")
+            basis = KERNEL_PLANES.get(app, (None, CLASSIFICATION_BASIS))[1]
+            if app == "edge-sentinel" and (tool.startswith("static_") or tool == "scan_static"):
+                basis = "AI-assisted source review, 2026-12"
+            print(f"| `{tool}` | {app} | {action} | {category(tool, action, app)} | {evidence(app, tool)} | {approval(app, tool)} | {basis} |")
 
 
 if __name__ == "__main__":

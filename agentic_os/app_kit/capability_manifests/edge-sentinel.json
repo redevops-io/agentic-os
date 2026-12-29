@@ -1,6 +1,6 @@
 {
  "app": "edge-sentinel",
- "digest": "sha256:1db64b9881010266c206c5d92acd5c9e12effcf23f2c35099c54676ce23dd08e",
+ "digest": "sha256:a7fa3f534424f51a0e7e0ae988854ae53fd2819aac2e8e2f71d44c2bc9c29b95",
  "operations": [
   {
    "action": "read",
@@ -336,6 +336,21 @@
    "typed": false
   },
   {
+   "action": "write",
+   "action_source": "gate",
+   "declared_by": [
+    "gate"
+   ],
+   "external_access": {
+    "gateway": false,
+    "reason": "not registered in the Governed Agent Gateway"
+   },
+   "gateway_candidate": false,
+   "http": [],
+   "id": "scan_static",
+   "typed": false
+  },
+  {
    "action": "read",
    "action_source": "gate",
    "declared_by": [
@@ -465,6 +480,86 @@
    },
    "side_effecting": true,
    "typed": true
+  },
+  {
+   "action": "read",
+   "action_source": "gate",
+   "declared_by": [
+    "gate"
+   ],
+   "external_access": {
+    "gateway": false,
+    "reason": "not registered in the Governed Agent Gateway"
+   },
+   "gateway_blockers": [
+    "no typed inputs and outputs",
+    "no GET route",
+    "no data classification"
+   ],
+   "gateway_candidate": false,
+   "http": [],
+   "id": "static_coverage_board",
+   "typed": false
+  },
+  {
+   "action": "read",
+   "action_source": "gate",
+   "declared_by": [
+    "gate"
+   ],
+   "external_access": {
+    "gateway": false,
+    "reason": "not registered in the Governed Agent Gateway"
+   },
+   "gateway_blockers": [
+    "no typed inputs and outputs",
+    "no GET route",
+    "no data classification"
+   ],
+   "gateway_candidate": false,
+   "http": [],
+   "id": "static_engine_status",
+   "typed": false
+  },
+  {
+   "action": "read",
+   "action_source": "gate",
+   "declared_by": [
+    "gate"
+   ],
+   "external_access": {
+    "gateway": false,
+    "reason": "not registered in the Governed Agent Gateway"
+   },
+   "gateway_blockers": [
+    "no typed inputs and outputs",
+    "no GET route",
+    "no data classification"
+   ],
+   "gateway_candidate": false,
+   "http": [],
+   "id": "static_scan_results",
+   "typed": false
+  },
+  {
+   "action": "read",
+   "action_source": "gate",
+   "declared_by": [
+    "gate"
+   ],
+   "external_access": {
+    "gateway": false,
+    "reason": "not registered in the Governed Agent Gateway"
+   },
+   "gateway_blockers": [
+    "no typed inputs and outputs",
+    "no GET route",
+    "no data classification"
+   ],
+   "gateway_candidate": false,
+   "http": [],
+   "id": "static_scan_status",
+   "typed": false
   },
   {
    "action": "write",
@@ -1116,14 +1211,14 @@
  "status": "complete",
  "summary": {
   "gateway_candidates": 0,
-  "operations": 26,
+  "operations": 31,
   "reachable_by_external_agents": 0,
   "routes": 60,
   "routes_without_a_gate_decision": 0,
   "typed": 3,
   "ui_calls": 16,
   "ui_calls_not_matched": 2,
-  "writes_or_deletes": 11
+  "writes_or_deletes": 12
  },
  "ui_calls": [
   {

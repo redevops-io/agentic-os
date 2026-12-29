@@ -1,3 +1,4 @@
+import { caseView, viewCard, closeWorkspace } from "/ui/workflow.js";
 import { h, clear, pill, sev, state, when, short, table } from "/ui/dom.js";
 import { get, post, patch, del, q, setCsrf, ApiError } from "/ui/api.js";
 
@@ -170,12 +171,29 @@ function kv(pairs) {
 function actionCard(c, a) {
   const info = ctx.info, dry = info.mode.dry_run;
   const d = a.decision, r = a.receipt, v = a.verification;
+  let readback = v?.detail;
+  if (v && d?.via === "runtime" && a.params?.target && r?.external_ref) {
+    try {
+      const proof = JSON.parse(v.detail);
+      if (proof.case === ctxCaseId && proof.execution.request === a.request_id &&
+          proof.execution.receipt === r.receipt_id && proof.execution.mission === r.external_ref) {
+        readback = h("div", null, kv([
+          ["Mission", proof.execution.mission], ["Target", proof.retest.target],
+          ["Directory mode", proof.finding.mode + " → " + proof.retest.mode],
+          ["Host reads denied", String(proof.retest.host_denied)],
+          ["Service mounts readable", String(proof.retest.binds)],
+          ["QA run", proof.retest.run], ["Deployment", proof.retest.deployment],
+          ["Receipt ID", proof.execution.receipt]
+        ]));
+      }
+    } catch { /* Other operators return ordinary text. */ }
+  }
   const card = h("section", { class: "card", "aria-label": `Action ${a.request_id}` },
-    h("div", { class: "row" }, h("strong", null, `${a.capability.replace("sentinel.", "")} ${a.params.ip}`), state(a.state)),
+    h("div", { class: "row" }, h("strong", null, `${a.capability.replace("sentinel.", "")} ${a.params.ip || a.params.target || ""}`), state(a.state)),
     kv([["Action", h("code", null, a.request_id)], ["Digest", h("code", null, short(a.digest, 20))], ["Parameters", h("code", null, JSON.stringify(a.params))],
         ["Decision", d ? `${d.approved ? "approved" : "rejected"} by ${d.actor} (${d.role || "n/a"}) via ${d.via} at ${when(d.at)}` : "none yet"],
         ["Rationale", d && d.rationale], ["Receipt", r ? `${r.status}${r.dry_run ? " (dry run)" : ""} at ${when(r.at)}${r.error ? `: ${r.error}` : ""}` : ""],
-        ["Read-back", v ? h("span", null, state(v.state), " ", v.detail) : ""]]));
+        ["Read-back", v ? h("span", null, state(v.state), " ", readback) : ""]]));
   const row = h("div", { class: "actions-row" });
   if (c.active && can("operator")) {
     if (a.state === "AWAITING_APPROVAL") {
@@ -221,6 +239,31 @@ function confirmDialog({ title, a, approved, dry, kind }) {
 
 let ctxCaseId = "";
 
+function investigation(caseId) {
+  const path = "/api/v1/cases/" + encodeURIComponent(caseId);
+  let cursor = null, next = null;
+  return viewCard("Investigate case", async () => {
+    const data = await get(path + (cursor == null ? "" : q({timeline_cursor: cursor, timeline_limit: 50})));
+    const mode = ctx.info?.mode;
+    const view = caseView(caseId, data, mode?.demo ? "Fixture · synthetic data" : mode?.dry_run ? "Dry run" : "Live");
+    const step = view.steps.find(s => s.id === "timeline");
+    if (cursor != null) step.intents.push("first");
+    next = data.runtime_timeline?.next_cursor;
+    return view;
+  }, {
+    route: "case",
+    evidence: async item => {
+      const body = await get(path + "/evidence/" + encodeURIComponent(item.artifact_id));
+      return JSON.stringify(body, null, 2).slice(0, 32000);
+    },
+    actions: {
+      decide: {label: "Open case decisions", run: () => document.getElementById("case-decisions")?.focus()},
+      more: {label: "Next events", read: true, run: () => { cursor = next; }},
+      first: {label: "First events", read: true, run: () => { cursor = null; }}
+    }
+  });
+}
+
 async function viewCase(caseId) {
   ctxCaseId = caseId;
   const wrap = h("div");
@@ -229,7 +272,8 @@ async function viewCase(caseId) {
   wrap.append(h("p", null, link("/ui/cases", "← All cases")), h("h2", { tabindex: "-1" }, s.title), h("div", { class: "row" }, sev(s.severity), state(s.status), h("span", { class: "muted" }, `${c.case.case_type} · first seen ${when(s.first_seen)}`)));
   if (!c.active) wrap.append(h("div", { class: "banner warn" }, "CrowdSec no longer holds the alert behind this case. The stored evidence and history stay readable; the case cannot be decided or executed."));
   wrap.append(...modeBanners().filter((b) => /DRY RUN|DEMO|dry/i.test(b.textContent)));
-  wrap.append(h("h3", null, "Proposed actions"), c.actions_detail.length ? h("div", { class: "grid" }, c.actions_detail.map((a) => actionCard({ active: c.active }, a))) : empty("This case proposes no action: it is a signal to investigate."));
+  wrap.append(investigation(caseId));
+  wrap.append(h("h3", {id: "case-decisions", tabindex: "-1"}, "Proposed actions"), c.actions_detail.length ? h("div", { class: "grid" }, c.actions_detail.map((a) => actionCard({ active: c.active }, a))) : empty("This case proposes no action: it is a signal to investigate."));
   wrap.append(h("h3", null, "Findings"), c.findings.length ? h("ul", { class: "plain" }, c.findings.map((f) => h("li", null, f.claim, " ", h("span", { class: "muted" }, `(${f.status.toLowerCase()}, confidence ${f.confidence})`)))) : empty("No findings."));
   const proof = c.replay && c.replay.deterministic;
   wrap.append(h("h3", null, "Evidence"), h("p", { class: "muted" }, proof === true ? "Replay proof: the case id re-derives from the stored evidence." : proof === false ? "Replay proof: not reproducible from the stored evidence." : (c.replay && c.replay.detail) || ""));
@@ -321,6 +365,7 @@ async function viewAbout() {
 
 // ── login, session, routing ──────────────────────────────────────────────────────────────────────────────
 async function showLogin(message) {
+  closeWorkspace();
   clearTimeout(ctx.timer); ctx.user = null; setCsrf("");
   clear(root);
   const u = h("input", { id: "login-user", autocomplete: "username", required: true }), p = h("input", { id: "login-pass", type: "password", autocomplete: "current-password", required: true });
@@ -352,6 +397,7 @@ const ROUTES = [[/^\/ui\/?$/, viewOverview], [/^\/ui\/events\/?$/, viewEvents], 
 let renderToken = 0;
 
 async function route() {
+  closeWorkspace();
   if (!ctx.user) return;
   const path = location.pathname, token = ++renderToken;
   renderNav(path);

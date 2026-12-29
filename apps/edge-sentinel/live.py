@@ -32,6 +32,7 @@ from .case_store import CaseStore
 from .evidence import ActionReceipt, ActionRequest, ActionState, CaseStatus, SecurityDecision
 from . import agent_events as _agent_events
 from . import manual_cases
+from .authorization import AuthorizationContext, deployment_authorization
 from .incident import ingest_crowdsec_alert, replay_case
 
 
@@ -103,6 +104,11 @@ def start_sync_loop(interval: float | None = None) -> bool:
         while not stop.is_set():
             try:
                 sync_cases()
+            except Exception:
+                pass
+            try:
+                from . import runtime_consumer
+                runtime_consumer.sync()
             except Exception:  # noqa: BLE001 — a failed tick is retried on the next one
                 pass
             stop.wait(every)
@@ -122,10 +128,15 @@ def stop_sync_loop() -> None:
     _LOOP["thread"] = _LOOP["stop"] = None
 
 
-def sync_cases(st: CaseStore | None = None, *, alerts_fn: Callable[[], list[dict]] | None = None) -> list[str]:
-    """Ingest the current live CrowdSec alerts into cases. Idempotent: returns the case ids touched. This WRITES (cases, evidence, the read
-    model): it is called by the background loop, by the explicit sync route and by the paths that decide or execute, never by a read.
-    Degrades to [] (never raises, never fabricates) when the core is unreachable."""
+def sync_cases(st: CaseStore | None = None, *, alerts_fn: Callable[[], list[dict]] | None = None,
+               authorization: AuthorizationContext | None = None) -> list[str]:
+    """Ingest the current live CrowdSec alerts into cases. Idempotent: returns the case ids touched.
+    Degrades to [] (never raises, never fabricates) when the core is unreachable.
+
+    The operator's authorization context is resolved ONCE per sync and passed to every alert, so one refresh
+    cannot adjudicate half its alerts under one inventory and half under another (an edit landing mid-sync
+    would produce exactly that, and the ids it wrote would not replay). An empty context — unset, unreadable
+    or invalid configuration — is the same thing a deployment had before this existed: nothing stood down."""
     st = st or store()
     _rehydrate_manual(st)
     fn = alerts_fn or core.fetch_alerts
@@ -133,10 +144,11 @@ def sync_cases(st: CaseStore | None = None, *, alerts_fn: Callable[[], list[dict
         alerts = fn() or []
     except Exception:  # noqa: BLE001 — offline core → no cases, not a crash
         alerts = []
+    ctx = authorization if authorization is not None else deployment_authorization()
     ids: list[str] = []
     for alert in alerts:
         try:
-            case = ingest_crowdsec_alert(st, alert)
+            case = ingest_crowdsec_alert(st, alert, authorization=ctx)
             ids.append(case.case_id)
         except Exception:  # noqa: BLE001 — one malformed alert never sinks the sync
             continue
@@ -156,19 +168,19 @@ def _rehydrate_manual(st: CaseStore) -> None:
     """Manual and agent-event cases have no CrowdSec alert to be derived from: rebuild them from their stored evidence (idempotent)."""
     try:
         hs = history_store.get()
-        for row in hs.rows("SELECT content FROM evidence WHERE kind = 'manual_request'"):
+        for row in hs.rows("SELECT content, source FROM evidence WHERE kind = 'manual_request'"):
             manual_cases.ingest(st, json.loads(row["content"]))
         for row in hs.rows("SELECT content, acquired_at FROM evidence WHERE kind = 'agent_event'"):
             _agent_events.ingest_agent_event(st, json.loads(row["content"]), min_severity="info", acquired_at=row["acquired_at"])
         # A finding case that a person closed on a passed re-test stays closed: the resolution record is evidence too, and it is applied
         # again on top of the rebuilt case (without it a restart would put the case back under investigation).
         from .evidence import CaseStatus, EvidenceArtifact
-        for row in hs.rows("SELECT content FROM evidence WHERE kind = 'case_resolution'"):
+        for row in hs.rows("SELECT content, source FROM evidence WHERE kind = 'case_resolution'"):
             doc = json.loads(row["content"])
             case = st.cases.get(str(doc.get("case_id", "")))
             if case is None:
                 continue
-            ev = st.put_evidence(EvidenceArtifact.of_raw("case_resolution", "redevops-qa", row["content"]), row["content"])
+            ev = st.put_evidence(EvidenceArtifact.of_raw("case_resolution", row["source"], row["content"]), row["content"])
             if ev.artifact_id not in case.evidence_refs:
                 case.evidence_refs = tuple(case.evidence_refs) + (ev.artifact_id,)
             case.status = CaseStatus.RESOLVED
@@ -292,7 +304,8 @@ def resolve_finding_case(case_id: str, evidence: dict, *, actor: str, via: str, 
         from .evidence import _now
         resolved_at = _now()                                  # part of the record, so the closing time survives a restart with the case
         raw = canonical_json({"case_id": case_id, "evidence": clean, "resolved_by": actor, "via": via, "resolved_at": resolved_at})
-        ev = st.put_evidence(EvidenceArtifact.of_raw("case_resolution", "redevops-qa", raw), raw)
+        source = "directory-qa" if via == "corrective" else "redevops-qa"
+        ev = st.put_evidence(EvidenceArtifact.of_raw("case_resolution", source, raw), raw)
         before_refs, before_status, before_closure = case.evidence_refs, case.status, case.closure
         case.evidence_refs = tuple(case.evidence_refs) + (ev.artifact_id,)
         case.status = CaseStatus.RESOLVED

@@ -217,6 +217,8 @@ def test_entry_point_inventory_is_pinned():
                     found.add(str(p.relative_to(root)))
     # evaluation.py: EvaluationRuntime.run/replay is a separate class (deterministic scoring executor, no operator tools).
     assert found == {
+        # Sentinel runs only the Mission it just created. Recovery inspects events without resuming.
+        "apps/edge-sentinel/corrective.py",
         # Fork decisions enter rt.approve, including the reconstructed-mission authorization guard.
         "agentic_os/mission/fork_join.py",
         "agentic_os/agent_gateway/capabilities.py", "agentic_os/agent_gateway/mission_adapter.py",

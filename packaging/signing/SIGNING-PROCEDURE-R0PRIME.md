@@ -458,6 +458,15 @@ machine of the launchers and the sidecar), made by `windows_arm64_store_track.py
 on the prebuild run's artifacts, then `presign_record.py make-arm64 --manifest ... --presign-checks checks.json --repo . --commit C --tree T --out presign-record-arm64.json`, which the owner signs like the
 x64 record. The other Store-track rows (Authenticode, the signed content of each installer, the MSI and NSIS install smoke on a `windows-11-arm` runner) need the signed files: the signing run makes them
 in its `install-smoke` job and fails if any row is not passed. A Store upload takes the signed installers only from a run whose `arm64-store-track` results have all six rows passed.
+
+The signed arm64 installers are also published as an OCI artifact on the public GHCR package `ghcr.io/redevops-io/agentic-apps-desktop`, tag `<app version>-windows-arm64`, as part of the whole desktop set
+(owner decision 2026-12-28): one tag per platform and `<app version>-manifest`, the other platforms a byte-identical mirror of the published GitHub Release. They are still never files of the GitHub Release. The release manifest the owner signs (`verify_signed.py release-manifest`, with the arm64 signing run's
+`signed-containers-final` under `<evidence>/signed/windows-arm64-container`) names them under `ghcr_artifacts.windows-arm64`, never under `platforms`, so `presign_record.py manifest-check`
+and the published-release check read exactly what they read before. `.github/workflows/oci-desktop-release.yml` pushes them only from the named `windows-signing-r0prime-arm64.yml` run on
+`release/0.6.0`. It runs only after that run's six Store-track rows have passed, the owner's signature over the release manifest has verified, and that manifest names exactly these files. Every other
+file it pushes must be on the published release with the sha256 and size that manifest gives it.
+Before the push, the arm64 installers are qualified like the other installers: `desktop-candidate-acceptance.yml` with `windows_arm64_source_run_id` and `windows_arm64_source_artifact`
+(group `windows-arm64` of the per-artifact release manifest, `scripts/release/release_manifest.py`). None of the files bound by the owner's pre-sign records changes for this.
 (Before schema `/2` the pre-sign record had to carry all six rows, which only the signing run itself could produce: no arm64 signing run could pass its guard.)
 
 ### What names the candidate, and where it is set (the freeze checklist)

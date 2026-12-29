@@ -14,12 +14,15 @@ ARG SYFT_VERSION=1.54.1
 ARG SYFT_SHA256=c069905b391cc4c20a5ba65ad5c10be2a7ba074f8ea6ad203e24d14e303dad47
 ARG COSIGN_VERSION=3.1.3
 ARG COSIGN_SHA256=4629c757b7618056f8ddd7e2625ae9fdd94c0372a65049520bc7d9df9efc7f71
+ARG INSTALL_DOCKER_CLI=0
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl ca-certificates git \
-    && curl -fsSL "https://download.docker.com/linux/static/stable/x86_64/docker-${DOCKER_CLI_VERSION}.tgz" \
-       | tar -xz -C /tmp \
-    && mv /tmp/docker/docker /usr/local/bin/docker \
-    && rm -rf /tmp/docker \
+    && if [ "$INSTALL_DOCKER_CLI" = "1" ]; then \
+         curl -fsSL "https://download.docker.com/linux/static/stable/x86_64/docker-${DOCKER_CLI_VERSION}.tgz" -o /tmp/docker.tgz \
+         && tar -xzf /tmp/docker.tgz -C /tmp \
+         && mv /tmp/docker/docker /usr/local/bin/docker \
+         && rm -rf /tmp/docker /tmp/docker.tgz; \
+       fi \
     # Supply-chain inspection (Phase 2): Trivy (CVEs/secrets/IaC/SBOM) + Syft (SBOM) + Cosign. The
     # SupplyChainScanner shells out to these; Trivy's vuln DB downloads on first scan (cached in-container).
     # PINNED release artifacts, each verified against a sha256 recorded HERE (no `curl | sh` from a moving
@@ -44,7 +47,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # The agentic-os KERNEL is pinned HERE (single source, overridable) rather than in requirements.txt, so
 # the image tracks a known kernel tag instead of a stale commit. Override at build time, e.g.
 #   docker build --build-arg KERNEL_REF=main .   (or a newer release tag)
-ARG KERNEL_REF=v0.8.6
+ARG KERNEL_REF=v0.8.8
 RUN pip install --no-cache-dir "agentic-os @ https://github.com/redevops-io/agentic-os/archive/${KERNEL_REF}.tar.gz"
 
 # Copy ALL python modules into an importable PACKAGE. app.py uses package-relative imports
@@ -52,6 +55,10 @@ RUN pip install --no-cache-dir "agentic-os @ https://github.com/redevops-io/agen
 # so a flat `app:app` cannot resolve them; and the source dir name (apps/edge-sentinel) has a
 # hyphen, which is not a valid module name. Re-home the modules under a valid package name.
 COPY *.py ./edge_sentinel/
+COPY config_contract.json ./edge_sentinel/
+COPY ui/ ./edge_sentinel/ui/
+COPY soc2/*.py ./edge_sentinel/soc2/
+COPY soc2/sources/*.py ./edge_sentinel/soc2/sources/
 RUN touch edge_sentinel/__init__.py
 
 # Live data config is injected at runtime (compose env or --env-file the seed .env):
@@ -64,14 +71,15 @@ RUN touch edge_sentinel/__init__.py
 #     the LAPI bouncer key and need none.
 # Run as an unprivileged user; /app and /data are writable by it (state lives under $HOME or /data).
 RUN useradd --system --uid 10001 --create-home --home-dir /home/app app \
- && mkdir -p /data && chown -R app:app /app /data
+ && mkdir -p /cache /data/sentinel-state && chown -R app:app /app /data \
+ && chown -R 10001:10001 /cache /data/sentinel-state
 RUN printf '#!/bin/sh\n[ -w /data ] || { echo "/data is not writable by uid 10001; see apps/README.md (Upgrading images)" >&2; exit 1; }\nexec "$@"\n' > /usr/local/bin/aos-entrypoint \
  && chmod 755 /usr/local/bin/aos-entrypoint
 # A container is reachable by design: it refuses to start on an UNSET permissions setting. Run it with -e AGENTIC_OS_PERMISSIONS=1 (after `agentic-os permissions init`) to enforce
 # grants, or -e AGENTIC_OS_PERMISSIONS=off to run deliberately without authorization (standalone). See docs/PERMISSIONS_MIGRATION.md section 19.
 ENV AGENTIC_OS_REQUIRE_PERMISSIONS_SETTING=1
 ENTRYPOINT ["aos-entrypoint"]
-USER app
+USER 10001:10001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD python -c "import os,urllib.request as u; u.urlopen('http://127.0.0.1:%s/health' % os.environ['PORT'], timeout=3)"
 ENV PORT=8203 PYTHONPATH=/app

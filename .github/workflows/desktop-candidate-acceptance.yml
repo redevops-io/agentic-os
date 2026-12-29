@@ -8,6 +8,18 @@
 # and from the newest published prerelease, with approvals decided and waiting, and what a downgrade does) and "retention", which fails the
 # run unless every gate listed in packaging/acceptance/required_gates.json ran on every variant it must run on: a missing, skipped or
 # unlisted-unsupported gate means the candidate is not qualified, whatever the other jobs say.
+#
+# Windows on Arm (windows_arm64_source_run_id / windows_arm64_source_artifact, both empty by default: nothing below runs without them). Two more variants,
+# "windows-arm64 (msi)" and "windows-arm64 (nsis exe)", run EXACTLY the candidate and upgrade jobs' steps (YAML aliases: the same step list, not a copy) on a
+# windows-11-arm runner, with the installers of that run (a windows-prebuild-r0prime-arm64.yml prebuild, or a windows-signing-r0prime-arm64.yml run's
+# signed-containers-final). The previous arm64 installers were never on a GitHub release: they are on the public R2 host, pinned below by sha256
+# (ARM64_PREVIOUS: the release tag whose version they are, as upgrade_from names it, the kind, the URL, the sha256), and a download that is not those
+# bytes is refused. The arm64 jobs are "arm64-candidate" and "arm64-upgrade": their evidence is uploaded as arm64-candidate-N / arm64-upgrade-N, which
+# the retention job's pattern {candidate,upgrade}-* does not download, so required_gates.json (frozen: bound by the owner's signed pre-sign records) is
+# still judged on exactly its seven variants. "arm64-retention" judges the arm64 evidence (scripts/release/windows_arm64_retention.py): every gate,
+# step and upgrade gate that runs on windows-x64 must have run and passed on each arm64 variant, from every pinned upgrade source that the list names,
+# and the arm64-only step arch-windows-arm64 (an ARM64 machine, ARM64 executables installed) must have passed. The harness's Python and Node run as x64
+# under Windows' emulation on that runner (some harness packages publish no win_arm64 wheel); what is tested (installer, launcher, sidecar, WebView2) is native.
 name: desktop-candidate-acceptance
 on:
   workflow_dispatch:
@@ -25,6 +37,18 @@ on:
         default: ""
       windows_source_artifact:
         description: "The artifact of that run: unsigned-installers (a prebuild) or signed-containers-final (a signing run)"
+        required: false
+        default: ""
+      windows_arm64_source_run_id:
+        description: "Windows arm64 only (adds the variants windows-arm64 (msi) and (nsis exe), on windows-11-arm): the windows-prebuild-r0prime-arm64 run (unsigned installers) or windows-signing-r0prime-arm64 run (signed) whose installers are tested; empty: no arm64 job runs"
+        required: false
+        default: ""
+      windows_arm64_source_artifact:
+        description: "The artifact of that arm64 run: unsigned-installers (a prebuild) or signed-containers-final (a signing run)"
+        required: false
+        default: ""
+      verify_timezones:
+        description: "Verification only (empty, the default: every machine keeps its own zone, as in a qualification run): PLATFORM=IANA zone pairs, comma-separated (macos-arm64, windows-x64, windows-arm64, linux-amd64, linux-arm64), e.g. windows-x64=Asia/Kolkata,linux-arm64=Asia/Kathmandu. Each candidate job records the zone it ran in either way (its log, its step summary, and time_zone in model_claims_ui_result.json)"
         required: false
         default: ""
       installed_facts_mode:
@@ -94,7 +118,8 @@ jobs:
       WIN_SRC_ARTIFACT: ${{ inputs.windows_source_artifact }}
       FIND: ${{ matrix.find }}
       PREVIOUS: ${{ matrix.previous }}
-    steps:
+    # the same list runs in arm64-candidate (*candidate_steps): a step that is for arm64 only says so in its condition (matrix.arch is unset on the seven variants)
+    steps: &candidate_steps
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -104,13 +129,74 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
+      - name: Windows arm64 only - the harness's Python as x64, under Windows' emulation (the sentinel environment installs packages that publish no win_arm64 wheel); the product under test stays native
+        if: matrix.arch == 'arm64'
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Windows arm64 only - the harness's Node as x64 too (the browsers Playwright installs for it are its x64 builds)
+        if: matrix.arch == 'arm64'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          architecture: x64
+      - name: Windows arm64 only - Rust 1.98.1 for tauri-driver (packaging/toolchain.env RUST_VERSION; the arm64 image is not relied on to carry cargo)
+        if: matrix.arch == 'arm64'
+        uses: dtolnay/rust-toolchain@18f0487477426dce244608110aa2660c2893deb7  # branch 1.98.1
+        with:
+          toolchain: "1.98.1"
+      # Machine set-up, not a check: a verification run may name a zone per platform (verify_timezones); an empty input (the default) changes no machine.
+      # The zone every job ran in is recorded either way, as a new process reads it: in the job's log and step summary, and by the browser check in
+      # its own result (model_claims_ui_result.json "time_zone"). Never as a file of the evidence: the retention gate refuses a file no gate
+      # declares (required_gates.json, owner-frozen), which zone.json was in run 52310185305.
+      - name: The machine's time zone (set only for a verification run that names this platform in verify_timezones; the zone that ran is recorded either way)
+        id: timezone
+        shell: bash
+        env:
+          VERIFY_TZ: ${{ inputs.verify_timezones }}
+          VARIANT: ${{ matrix.name }}
+        run: |
+          PLATFORM="${VARIANT%% (*}"
+          ZONE=""
+          IFS=',' read -ra PAIRS <<< "$VERIFY_TZ"
+          for pair in "${PAIRS[@]}"; do
+            pair="$(echo "$pair" | tr -d ' ')"; [ -n "$pair" ] || continue
+            p="${pair%%=*}"; z="${pair#*=}"
+            case "$p" in macos-arm64|windows-x64|windows-arm64|linux-amd64|linux-arm64) ;; *) echo "verify_timezones: $p is not a platform"; exit 1 ;; esac
+            [[ "$z" =~ ^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$ ]] || { echo "verify_timezones: $z is not an IANA zone name"; exit 1; }
+            [ "$p" = "$PLATFORM" ] && ZONE="$z"
+          done
+          if [ -n "$ZONE" ]; then
+            case "$RUNNER_OS" in
+              Windows)
+                case "$ZONE" in
+                  UTC|Etc/UTC) W="UTC" ;; Asia/Kolkata) W="India Standard Time" ;; Asia/Kathmandu) W="Nepal Standard Time" ;;
+                  America/Los_Angeles) W="Pacific Standard Time" ;; America/Sao_Paulo) W="E. South America Standard Time" ;;
+                  Europe/Berlin) W="W. Europe Standard Time" ;; Asia/Tokyo) W="Tokyo Standard Time" ;;
+                  *) echo "verify_timezones: no Windows zone is mapped for $ZONE"; exit 1 ;;
+                esac
+                MSYS_NO_PATHCONV=1 tzutil /s "$W" ;;     # Git Bash would turn "/s" into the path "S:/" (TZUTIL: Invalid command line parameter)
+              macOS) sudo systemsetup -settimezone "$ZONE" >/dev/null; echo "TZ=$ZONE" >> "$GITHUB_ENV" ;;
+              *) sudo timedatectl set-timezone "$ZONE"; echo "TZ=$ZONE" >> "$GITHUB_ENV" ;;
+            esac
+          fi
+          if [ -n "$ZONE" ] && [ "$RUNNER_OS" != Windows ]; then export TZ="$ZONE"; fi     # the later steps read it from GITHUB_ENV
+          python -I -c 'import json, os, sys, time, subprocess
+          t = time.localtime()
+          rec = {"variant": os.environ["VARIANT"], "requested": sys.argv[1] or "(none: the runner own zone)", "tm_zone": t.tm_zone,
+                 "utc_offset_minutes": t.tm_gmtoff // 60, "strftime": time.strftime("%Z %z")}
+          if os.name == "nt":
+              rec["windows_zone"] = subprocess.run(["tzutil", "/g"], capture_output=True, text=True).stdout.strip()
+          json.dump(rec, open(os.path.join(os.environ["RUNNER_TEMP"], "zone.json"), "w"), indent=1); print("time zone:", json.dumps(rec))
+          open(os.environ["GITHUB_STEP_SUMMARY"], "a").write("time zone of " + rec["variant"] + ": " + json.dumps(rec) + "\n")' "$ZONE"
       - name: Download the candidate installer (and the previous published one, where there is one)
         id: download
         shell: bash
         run: |
           SRC_RUN="$RUN_ID"; SRC_ART="${{ matrix.artifact }}"
           if [ "${{ runner.os }}" = Windows ] && [ -n "$WIN_SRC_RUN" ]; then
-            [ -n "$WIN_SRC_ARTIFACT" ] || { echo "windows_source_run_id needs windows_source_artifact"; exit 1; }
+            [ -n "$WIN_SRC_ARTIFACT" ] || { echo "a Windows source run needs its artifact (windows_source_artifact, or windows_arm64_source_artifact for the arm64 run)"; exit 1; }
             SRC_RUN="$WIN_SRC_RUN"; SRC_ART="$WIN_SRC_ARTIFACT"
           fi
           echo "installer source: run $SRC_RUN, artifact $SRC_ART"; echo "SRC_RUN=$SRC_RUN" >> "$GITHUB_ENV"; echo "SRC_ART=$SRC_ART" >> "$GITHUB_ENV"
@@ -122,7 +208,18 @@ jobs:
           echo "NEW_SHA256=$( (sha256sum "$NEW" 2>/dev/null || shasum -a 256 "$NEW") | cut -d' ' -f1)" >> "$GITHUB_ENV"
           OLD=""
           if [ -n "$PREVIOUS" ] && [ -n "$FROM" ]; then
-            mkdir -p prev; bash packaging/acceptance/gh_release_download.sh "$FROM" -R "$GITHUB_REPOSITORY" -p "$PREVIOUS" -D prev
+            mkdir -p prev
+            if [ -n "${ARM64_PREVIOUS:-}" ]; then
+              # arm64-previous: begin - the previous Windows arm64 installer is on the public R2 host (never on a GitHub release), pinned by sha256 in ARM64_PREVIOUS
+              read -r P_URL P_SHA <<< "$(awk -v f="$FROM" -v k="$KIND" '$1 == f && $2 == k { print $3, $4 }' <<< "$ARM64_PREVIOUS")"
+              [ -n "$P_URL" ] && [ -n "$P_SHA" ] || { echo "no published Windows arm64 $KIND installer is pinned for $FROM: the upgrade that was asked for cannot run"; exit 1; }
+              curl -fsSL --retry 3 --proto '=https' -o "prev/${P_URL##*/}" "$P_URL"
+              P_GOT="$( (sha256sum "prev/${P_URL##*/}" 2>/dev/null || shasum -a 256 "prev/${P_URL##*/}") | cut -d' ' -f1)"
+              [ "$P_GOT" = "$P_SHA" ] || { echo "prev/${P_URL##*/} has sha256 $P_GOT, not the pinned $P_SHA: refused"; rm -f "prev/${P_URL##*/}"; exit 1; }
+              # arm64-previous: end
+            else
+              bash packaging/acceptance/gh_release_download.sh "$FROM" -R "$GITHUB_REPOSITORY" -p "$PREVIOUS" -D prev
+            fi
             OLD="$(find prev -type f | head -1)"
             # without this a failed download made every upgrade step skip and the run stay green as a clean install
             [ -n "$OLD" ] || { echo "$FROM has no asset matching $PREVIOUS: the upgrade that was asked for cannot run"; exit 1; }
@@ -202,6 +299,32 @@ jobs:
           if ($sides.Count -ne 1) { throw "expected one installed sidecar after the upgrade, found $($sides.Count): $($sides.FullName -join ', ')" }
           "SIDECAR=$($sides[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'Agentic Apps*' } | ForEach-Object { "installed: $($_.DisplayName) $($_.DisplayVersion)" }
+      - name: Windows arm64 only - an ARM64 machine, and the installed launcher, sidecar and agent helper are ARM64 executables (PE machine 0xAA64), not x64 ones under emulation
+        id: arch-windows-arm64
+        if: runner.os == 'Windows' && matrix.arch == 'arm64'
+        shell: pwsh
+        run: |
+          # the machine's own architecture, from the registry: a process's environment says what it is emulated as
+          $native = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE
+          "machine: $native"
+          if ($native -ne 'ARM64') { throw "the runner is not an ARM64 machine ($native)" }
+          function Get-PeMachine([string]$Path) {
+            $fs = [System.IO.File]::OpenRead($Path)
+            try {
+              $br = New-Object System.IO.BinaryReader($fs)
+              $fs.Position = 0x3C; $fs.Position = $br.ReadInt32()
+              if ($br.ReadUInt32() -ne 0x00004550) { throw "$Path is not a PE file" }
+              return [int]$br.ReadUInt16()
+            } finally { $fs.Dispose() }
+          }
+          $dir = Split-Path $env:SIDECAR
+          foreach ($name in 'redevops-sidecar.exe', 'agentic-r0prime.exe', 'rails-mcp.exe') {
+            $path = Join-Path $dir $name
+            if (-not (Test-Path -LiteralPath $path)) { throw "$name is not installed next to the sidecar ($dir)" }
+            $m = Get-PeMachine $path
+            '{0}: PE machine 0x{1:X4}' -f $name, $m
+            if ($m -ne 0xAA64) { throw ('{0} is not an ARM64 executable (PE machine 0x{1:X4})' -f $name, $m) }
+          }
       - name: Windows - the candidate installer wrote its install-location key, and it names the install folder (after an upgrade too)
         id: registry-installed-windows
         if: runner.os == 'Windows'
@@ -251,7 +374,10 @@ jobs:
       - name: Hostile documents against the installed extraction path (memory and time limits, kill budgets, orphans, concurrency; about 2 minutes, any OS)
         id: hostile
         shell: bash
-        timeout-minutes: 6
+        # Calibration of the step's limit, not of the suite (owner-approved): windows-arm64 runs the same 72 cases slower and more unevenly than
+        # x64. Diag 52335451456 ran it 3 times on windows-11-arm, bounded at 12 minutes: 72/72 each time, in 195 s, 443 s and 183 s, with no
+        # hang (XP-1.6 25-32 s); x64 took 150 s. Run 52318985037 hit the 6-minute limit on both arm64 variants. x64 and the other variants keep 6.
+        timeout-minutes: ${{ matrix.arch == 'arm64' && 12 || 6 }}
         run: python packaging/acceptance/hostile_extraction.py --sidecar "$SIDECAR" --out hx-evidence
       # demo_isolation.py takes part of its sentinels from the sample provider's own functions, imported by the Python that runs it. With the
       # runner's bare Python that import failed without a word and 33 of 421 sentinels (and half of the curated-help words) were not watched.
@@ -469,17 +595,36 @@ jobs:
         id: launcher-windows
         if: always() && runner.os == 'Windows'
         shell: pwsh
+        # windows-arm64 only (owner decision 2026-12-29): the web view runs on Microsoft's Fixed Version WebView2 runtime 131.0.2903.86 for arm64,
+        # the version the x64 gate qualified on, because runtime 159 drops the remote-debugging switch msedgedriver passes (diag 52317319847,
+        # 52343356081). Pinned by sha256, Microsoft's Authenticode signature checked, fail closed (packaging/acceptance/webview2_fixed_runtime.py, called by launcher_gui.py).
+        # Only this step's launcher_gui.py process tree gets WEBVIEW2_BROWSER_EXECUTABLE_FOLDER; every other step and every x64 variant keep the evergreen runtime.
+        # The runtime exists only on the runner: it is neither bundled nor redistributed. The launcher is the installed one, unchanged.
+        env:
+          WV2_FIXED_VERSION: "131.0.2903.86"
+          WV2_FIXED_URL: https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/50ce5dbb-3300-42d7-a077-0b739e3349dc/Microsoft.WebView2.FixedVersionRuntime.131.0.2903.86.arm64.cab
+          WV2_FIXED_SHA256: fd18276adbbf9391299f2cecdd2f15b65a293aa94a52146cddf6d0ed9fd0bce6
+          WV2_DRIVER_URL: https://msedgedriver.microsoft.com/131.0.2903.86/edgedriver_arm64.zip
+          WV2_DRIVER_SHA256: d1da469f8d2af308eae6f82c775f668fe45c9864bbab39ffd01c94e55fdb6bb7
         run: |
           cargo install tauri-driver --locked --quiet
           pip install --quiet selenium
           $app = Join-Path (Split-Path $env:SIDECAR) 'agentic-r0prime.exe'
           if (-not (Test-Path $app)) { throw "launcher not found next to the sidecar: $app" }
-          # the WebDriver must match the WebView2 runtime that renders the window, not the Edge browser
-          $wv = (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue).pv
-          "WebView2 runtime $wv"
-          Invoke-WebRequest "https://msedgedriver.microsoft.com/$wv/edgedriver_win64.zip" -OutFile edgedriver.zip
-          Expand-Archive edgedriver.zip -DestinationPath edgedriver -Force
-          $env:NATIVE_DRIVER = (Resolve-Path edgedriver\msedgedriver.exe).Path
+          if ('${{ matrix.arch }}' -eq 'arm64') {
+            # launcher_gui.py fetches the pinned runtime and driver, refuses them unless sha256 and Microsoft's signature match, and sets
+            # WEBVIEW2_BROWSER_EXECUTABLE_FOLDER and NATIVE_DRIVER for its own process tree only
+            $env:WV2_FIXED_OUT = Join-Path $env:RUNNER_TEMP 'webview2-fixed'
+          } else {
+            # the WebDriver must match the WebView2 runtime that renders the window, not the Edge browser
+            $wv = (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue).pv
+            if (-not $wv) { $wv = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue).pv }
+            if (-not $wv) { throw 'no WebView2 runtime version in the registry' }
+            "WebView2 runtime $wv (win64)"
+            Invoke-WebRequest "https://msedgedriver.microsoft.com/$wv/edgedriver_win64.zip" -OutFile edgedriver.zip
+            Expand-Archive edgedriver.zip -DestinationPath edgedriver -Force
+            $env:NATIVE_DRIVER = (Resolve-Path edgedriver\msedgedriver.exe).Path
+          }
           python packaging/acceptance/launcher_gui.py $app launcher_gui.json
 
       - name: Linux - the launcher window of the AppImage itself (the .AppImage file is what is started; it unpacks and runs itself, so no FUSE is needed), under a virtual display
@@ -554,10 +699,11 @@ jobs:
                      "upgrade_from": os.environ.get("FROM", ""), "harness_commit": os.environ.get("GITHUB_SHA", ""), "steps": json.loads(os.environ["STEPS_JSON"])},
                     open("variant.json", "w"), indent=1)
           PY
+      # candidate-N for the seven variants (the job id): the retention job downloads {candidate,upgrade}-*; arm64-candidate-N is judged by arm64-retention only
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: candidate-${{ strategy.job-index }}
+          name: ${{ github.job }}-${{ strategy.job-index }}
           overwrite: true
           path: |
             variant.json
@@ -653,7 +799,8 @@ jobs:
       VARIANT: ${{ matrix.variant.name }}
       WIN_SRC_RUN: ${{ inputs.windows_source_run_id }}
       WIN_SRC_ARTIFACT: ${{ inputs.windows_source_artifact }}
-    steps:
+    # the same list runs in arm64-upgrade (*upgrade_steps)
+    steps: &upgrade_steps
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
         with:
           persist-credentials: false
@@ -665,14 +812,24 @@ jobs:
         run: |
           SRC_RUN="$RUN_ID"; SRC_ART="${{ matrix.variant.artifact }}"
           if [ "${{ runner.os }}" = Windows ] && [ -n "$WIN_SRC_RUN" ]; then      # the Windows installers of a prebuild or of a signing run, as in the candidate job
-            [ -n "$WIN_SRC_ARTIFACT" ] || { echo "windows_source_run_id needs windows_source_artifact"; exit 1; }
+            [ -n "$WIN_SRC_ARTIFACT" ] || { echo "a Windows source run needs its artifact (windows_source_artifact, or windows_arm64_source_artifact for the arm64 run)"; exit 1; }
             SRC_RUN="$WIN_SRC_RUN"; SRC_ART="$WIN_SRC_ARTIFACT"
           fi
           echo "installer source: run $SRC_RUN, artifact $SRC_ART"
           gh run download "$SRC_RUN" -R "$GITHUB_REPOSITORY" -n "$SRC_ART" -D cand
           NEW="$(find cand -name "$FIND" -type f | head -1)"; [ -n "$NEW" ] || { echo "no $FIND in the candidate artifact"; exit 1; }
           mkdir -p new prev && cp "$NEW" "new/$(basename "$NEW" | tr ' ' '.')"
-          bash packaging/acceptance/gh_release_download.sh "$FROM" -R "$GITHUB_REPOSITORY" -p "$PREVIOUS" -D prev
+          if [ -n "${ARM64_PREVIOUS:-}" ]; then
+            # arm64-previous: begin - the previous Windows arm64 installer is on the public R2 host (never on a GitHub release), pinned by sha256 in ARM64_PREVIOUS
+            read -r P_URL P_SHA <<< "$(awk -v f="$FROM" -v k="$KIND" '$1 == f && $2 == k { print $3, $4 }' <<< "$ARM64_PREVIOUS")"
+            [ -n "$P_URL" ] && [ -n "$P_SHA" ] || { echo "no published Windows arm64 $KIND installer is pinned for $FROM: the upgrade that was asked for cannot run"; exit 1; }
+            curl -fsSL --retry 3 --proto '=https' -o "prev/${P_URL##*/}" "$P_URL"
+            P_GOT="$( (sha256sum "prev/${P_URL##*/}" 2>/dev/null || shasum -a 256 "prev/${P_URL##*/}") | cut -d' ' -f1)"
+            [ "$P_GOT" = "$P_SHA" ] || { echo "prev/${P_URL##*/} has sha256 $P_GOT, not the pinned $P_SHA: refused"; rm -f "prev/${P_URL##*/}"; exit 1; }
+            # arm64-previous: end
+          else
+            bash packaging/acceptance/gh_release_download.sh "$FROM" -R "$GITHUB_REPOSITORY" -p "$PREVIOUS" -D prev
+          fi
           [ -n "$(find prev -type f | head -1)" ] || { echo "$FROM has no asset matching $PREVIOUS"; exit 1; }
           echo "NEW=$(find new -type f | head -1)" >> "$GITHUB_ENV"; echo "OLD=$(find prev -type f | head -1)" >> "$GITHUB_ENV"
       - name: Record which variant and which previous release this is
@@ -686,14 +843,104 @@ jobs:
       - name: Upgrade with approvals decided and waiting, then what a downgrade does
         shell: bash
         timeout-minutes: 20
-        run: python packaging/acceptance/upgrade_probe.py --kind "$KIND" --previous "$OLD" --candidate "$NEW" --work "$RUNNER_TEMP/upgrade-work" --out upgrade/result.json
+        # every installer run is bounded and the whole run ends itself, with its evidence, 4 minutes before the step's timeout: a step that is cancelled
+        # on Windows can wait for its processes until the job's timeout and lose its log (rehearsal 52288729574)
+        run: python packaging/acceptance/upgrade_probe.py --kind "$KIND" --previous "$OLD" --candidate "$NEW" --work "$RUNNER_TEMP/upgrade-work" --out upgrade/result.json --deadline-minutes 16
+      # upgrade-N for the seven variants (the job id); arm64-upgrade-N for arm64, which the retention job's pattern does not download
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: always()
         with:
-          name: upgrade-${{ strategy.job-index }}
+          name: ${{ github.job }}-${{ strategy.job-index }}
           overwrite: true
           path: upgrade
           if-no-files-found: warn
+
+  # ── Windows on Arm: the same steps on windows-11-arm, only when windows_arm64_source_run_id is given ─────────────────────────────────
+  arm64-candidate:
+    name: ${{ matrix.name }}
+    if: inputs.windows_arm64_source_run_id != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: arm64, name: windows-arm64 (msi), kind: msi, runner: windows-11-arm, find: "*.msi", previous: "*_arm64_en-US.msi"}
+          - {arch: arm64, name: windows-arm64 (nsis exe), kind: nsis, runner: windows-11-arm, find: "*-setup.exe", previous: "*_arm64-setup.exe"}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ inputs.run_id }}
+      # the release upgraded from before the candidate is installed: upgrade_from when a Windows arm64 installer is pinned for it (ARM64_PREVIOUS), else the
+      # newest one that is (the default upgrade_from, r0prime-v0.1.8, published none); arm64-upgrade upgrades from every pinned one
+      FROM: ${{ contains(fromJSON('["r0prime-v0.1.11", "r0prime-v0.1.12"]'), inputs.upgrade_from) && inputs.upgrade_from || 'r0prime-v0.1.12' }}
+      WIN_SRC_RUN: ${{ inputs.windows_arm64_source_run_id }}
+      WIN_SRC_ARTIFACT: ${{ inputs.windows_arm64_source_artifact }}
+      FIND: ${{ matrix.find }}
+      PREVIOUS: ${{ matrix.previous }}
+      KIND: ${{ matrix.kind }}
+      # <release tag as upgrade_from names it> <kind> <URL on the public R2 host> <sha256>: the published Windows arm64 (Store-track) installers, never on a
+      # GitHub release. The sha256 are the ones re-downloaded through the public URL at upload (and the hosted SHA256SUMS); a download that differs is refused.
+      ARM64_PREVIOUS: &arm64_previous |
+        r0prime-v0.1.11 msi https://pub-076acd67e3f640a68d13f0b1b3029486.r2.dev/0.1.10/windows-arm64-store-track-separate/Agentic.Apps.R0-prime_0.1.10_arm64_en-US.msi 15202b79e2fc569b12554d4f01920d1ae3bea69a3628f210afd1378815936c2f
+        r0prime-v0.1.11 nsis https://pub-076acd67e3f640a68d13f0b1b3029486.r2.dev/0.1.10/windows-arm64-store-track-separate/Agentic.Apps.R0-prime_0.1.10_arm64-setup.exe 1b72b6c480222bdec5bff9276d7310713ac6b710f5f6b226d5694758152e5d5c
+        r0prime-v0.1.12 msi https://pub-076acd67e3f640a68d13f0b1b3029486.r2.dev/0.1.11/windows-arm64-store-track-separate/Agentic.Apps.R0-prime_0.1.11_arm64_en-US.msi e7e8495e06e8d16e9d91bcfde9a53e9eff1e3a8afd623fc7632ba20fedc538dc
+        r0prime-v0.1.12 nsis https://pub-076acd67e3f640a68d13f0b1b3029486.r2.dev/0.1.11/windows-arm64-store-track-separate/Agentic.Apps.R0-prime_0.1.11_arm64-setup.exe 6839c99ad94e1971303a3e9d41b28f9fbe04b1e502f169f5fabe90eab3b371dd
+    steps: *candidate_steps
+
+  arm64-upgrade:
+    name: upgrade ${{ matrix.variant.name }} from ${{ matrix.from }}
+    if: inputs.windows_arm64_source_run_id != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        from: [r0prime-v0.1.11, r0prime-v0.1.12]       # every release whose version has a published Windows arm64 installer (ARM64_PREVIOUS): app 0.1.10 and app 0.1.11
+        variant:
+          - {name: windows-arm64 (msi), kind: msi, runner: windows-11-arm, find: "*.msi", previous: "*_arm64_en-US.msi"}
+          - {name: windows-arm64 (nsis exe), kind: nsis, runner: windows-11-arm, find: "*-setup.exe", previous: "*_arm64-setup.exe"}
+    runs-on: ${{ matrix.variant.runner }}
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ inputs.run_id }}
+      FROM: ${{ matrix.from }}
+      FIND: ${{ matrix.variant.find }}
+      PREVIOUS: ${{ matrix.variant.previous }}
+      KIND: ${{ matrix.variant.kind }}
+      VARIANT: ${{ matrix.variant.name }}
+      WIN_SRC_RUN: ${{ inputs.windows_arm64_source_run_id }}
+      WIN_SRC_ARTIFACT: ${{ inputs.windows_arm64_source_artifact }}
+      ARM64_PREVIOUS: *arm64_previous
+    steps: *upgrade_steps
+
+  arm64-retention:
+    name: Windows arm64 - every gate that runs on windows-x64 ran and passed on each arm64 variant
+    needs: [arm64-candidate, arm64-upgrade]
+    if: always() && inputs.windows_arm64_source_run_id != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      ARM64_PREVIOUS: *arm64_previous
+      ARM64_RUN: ${{ inputs.windows_arm64_source_run_id }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          pattern: "arm64-{candidate,upgrade}-*"
+          path: evidence-arm64
+      - name: Every gate, step and upgrade gate of windows-x64 (required_gates.json, read only) ran and passed on both arm64 variants, from every pinned upgrade source
+        run: |
+          ARGS=()
+          for tag in $(awk 'NF { print $1 }' <<< "$ARM64_PREVIOUS" | sort -u); do ARGS+=(--upgrade-from "$tag"); done
+          python3 -I scripts/release/windows_arm64_retention.py --evidence evidence-arm64 "${ARGS[@]}" --source-run "$ARM64_RUN" --out arm64-gate-retention.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        if: always()
+        with:
+          name: arm64-gate-retention
+          overwrite: true
+          path: arm64-gate-retention.json
+          if-no-files-found: error
 
   # ── may this candidate be called qualified as far as this workflow can tell? ─────────────────────────────────────────────────────
   retention:

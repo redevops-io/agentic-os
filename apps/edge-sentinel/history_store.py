@@ -28,6 +28,21 @@ SCHEMA_VERSION = 1
 _SEV_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS runtime_sources(
+  stream TEXT PRIMARY KEY, tenant TEXT NOT NULL, source TEXT NOT NULL, mission_id TEXT NOT NULL, cursor INTEGER NOT NULL,
+  head INTEGER NOT NULL, status TEXT NOT NULL, last_success TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS runtime_events(
+  stream TEXT NOT NULL, sequence INTEGER NOT NULL, event_id TEXT NOT NULL, digest TEXT NOT NULL, case_id TEXT NOT NULL,
+  event_time REAL NOT NULL, received_at TEXT NOT NULL, decision TEXT NOT NULL, projection TEXT NOT NULL,
+  artifact_id TEXT NOT NULL, PRIMARY KEY(stream,event_id,digest,sequence));
+CREATE INDEX IF NOT EXISTS runtime_seq ON runtime_events(stream,sequence);
+CREATE INDEX IF NOT EXISTS runtime_case ON runtime_events(case_id,event_time,sequence);
+CREATE TABLE IF NOT EXISTS runtime_revisions(
+  case_id TEXT NOT NULL, revision INTEGER NOT NULL, tenant TEXT NOT NULL, at TEXT NOT NULL, reason TEXT NOT NULL,
+  assessment TEXT NOT NULL, PRIMARY KEY(case_id,revision));
+CREATE TABLE IF NOT EXISTS runtime_receipts(
+  receipt_id TEXT PRIMARY KEY, tenant TEXT NOT NULL, mission_id TEXT NOT NULL, operation_id TEXT NOT NULL,
+  capability TEXT NOT NULL, request_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS cases(
   case_id TEXT PRIMARY KEY, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, severity TEXT NOT NULL, status TEXT NOT NULL,
@@ -147,13 +162,20 @@ class HistoryStore:
                        (now_iso(), type_, case_id, request_id, actor_user, via, canonical_json(detail or {})))
         return int(cur.lastrowid)
 
-    def changes(self, after: int = 0, limit: int = 100) -> dict:
+    @staticmethod
+    def _visible(tenant):
+        if tenant is None:
+            return "", ()
+        return (" AND NOT EXISTS(SELECT 1 FROM runtime_revisions rr WHERE rr.case_id=outerrow.case_id AND rr.tenant<>?)", (tenant,))
+
+    def changes(self, after: int = 0, limit: int = 100, *, tenant=None) -> dict:
         limit = max(1, min(int(limit), 200))
-        items = self.rows("SELECT seq, at, type, case_id, request_id, actor_user AS actor FROM history WHERE seq > ? ORDER BY seq LIMIT ?", (int(after), limit))
+        scope, params = self._visible(tenant)
+        items = self.rows("SELECT seq, at, type, case_id, request_id, actor_user AS actor FROM history outerrow WHERE seq > ?" + scope + " ORDER BY seq LIMIT ?", (int(after), *params, limit))
         head = self.one("SELECT COALESCE(MAX(seq), 0) AS head FROM history")["head"]
         return {"items": items, "head": head}
 
-    def history(self, *, type_: str = "", actor: str = "", limit: int = 50, cursor: "str | None" = None) -> dict:
+    def history(self, *, type_: str = "", actor: str = "", limit: int = 50, cursor: "str | None" = None, tenant=None) -> dict:
         limit = max(1, min(int(limit), 200))
         off = decode_cursor(cursor)
         where, args = [], []
@@ -164,7 +186,9 @@ class HistoryStore:
         sql = "SELECT seq, at, type, case_id, request_id, actor_user AS actor, via, detail_json FROM history"
         if where:
             sql += " WHERE " + " AND ".join(where)
-        rows = self.rows(sql + " ORDER BY seq DESC LIMIT ? OFFSET ?", (*args, limit + 1, off))
+        scope, params = self._visible(tenant)
+        sql = sql.replace("FROM history", "FROM history outerrow")
+        rows = self.rows(sql + ("" if where else " WHERE 1") + scope + " ORDER BY seq DESC LIMIT ? OFFSET ?", (*args, *params, limit + 1, off))
         more = len(rows) > limit
         items = [{**{k: v for k, v in r.items() if k != "detail_json"}, "detail": json.loads(r["detail_json"] or "{}")} for r in rows[:limit]]
         return {"items": items, "next_cursor": encode_cursor(off + limit) if more else None}
@@ -234,6 +258,12 @@ class HistoryStore:
         self.run("INSERT OR REPLACE INTO receipts(receipt_id, request_id, decision_id, status, external_ref, error, at, dry_run, verification_state, verification_detail, verified_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                  (r["receipt_id"], r["request_id"], r["decision_id"], r["status"], r.get("external_ref", ""), r.get("error", ""), r["at"], 1 if dry_run else 0,
                   v.get("state", ""), v.get("detail", ""), v.get("at", "")))
+        if via == "runtime" and not dry_run:
+            from agentic_os.mission.operator_sdk import verified_invocation
+            binding = verified_invocation.get()
+            if binding:
+                self.run("INSERT OR IGNORE INTO runtime_receipts VALUES(?,?,?,?,?,?)",
+                         (r["receipt_id"], *binding, r["request_id"]))
         etype = "action.executed" if r["status"] in ("SUCCEEDED", "DRY_RUN") else "action.failed"
         self.append(etype, case_id=case_id, request_id=r["request_id"], actor_user=actor_user, via=via, detail={"status": r["status"], "dry_run": dry_run})
         if v.get("state"):
@@ -243,7 +273,7 @@ class HistoryStore:
     def _case_row(self, r: dict) -> dict:
         bundle = json.loads(r["bundle_json"])
         c = bundle["case"]
-        acts = self.rows("SELECT request_id, capability, params_json, state FROM actions WHERE case_id=?", (r["case_id"],))
+        acts = self.rows("SELECT request_id, capability, params_json, state, EXISTS(SELECT 1 FROM decisions d WHERE d.request_id=actions.request_id) AS decided FROM actions WHERE case_id=?", (r["case_id"],))
         open_a = next(({"request_id": a["request_id"], "capability": a["capability"], "parameters": json.loads(a["params_json"]), "state": a["state"]}
                        for a in acts if a["state"] in ("AWAITING_APPROVAL", "APPROVED", "FAILED")), None)
         return {"case_id": r["case_id"], "case_type": r["case_type"], "severity": r["severity"], "status": r["status"], "title": r["title"],
@@ -251,10 +281,11 @@ class HistoryStore:
                 # when a person closed the case on a verified re-test; None while it is open, and for a case closed before the time was kept
                 "resolved_at": (c.get("closure") or None) if r["status"] == "RESOLVED" else None,
                 "counts": {"evidence": len(c.get("evidence_refs", [])), "findings": len(c.get("finding_refs", [])),
-                           "actions": len(c.get("action_refs", [])), "decisions": len(c.get("decision_refs", []))},
+                           "actions": max(len(acts), len(c.get("action_refs", []))),
+                           "decisions": max(sum(a["decided"] for a in acts), len(c.get("decision_refs", [])))},
                 "open_action": open_a}
 
-    def list_cases(self, *, status: str = "", severity: str = "", q: str = "", limit: int = 50, cursor: "str | None" = None) -> dict:
+    def list_cases(self, *, status: str = "", severity: str = "", q: str = "", limit: int = 50, cursor: "str | None" = None, tenant=None) -> dict:
         limit = max(1, min(int(limit), 200))
         off = decode_cursor(cursor)
         where, args = [], []
@@ -266,8 +297,9 @@ class HistoryStore:
             where.append("(title LIKE ? ESCAPE '\\' OR case_id LIKE ? ESCAPE '\\')")
             like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
             args += [like, like]
-        sql = "SELECT * FROM cases" + (" WHERE " + " AND ".join(where) if where else "")
-        rows = self.rows(sql, tuple(args))
+        scope, params = self._visible(tenant)
+        sql = "SELECT * FROM cases outerrow WHERE " + (" AND ".join(where) if where else "1")
+        rows = self.rows(sql + scope, (*args, *params))
         rows.sort(key=lambda r: (_SEV_RANK.get(r["severity"], 9), r["created_at"]), reverse=False)
         page = rows[off: off + limit]
         return {"items": [self._case_row(r) for r in page], "next_cursor": encode_cursor(off + limit) if len(rows) > off + limit else None}

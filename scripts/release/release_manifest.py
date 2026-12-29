@@ -3,32 +3,53 @@
 
     release_manifest.py validate --manifest M --repo DIR --freeze FILE [--groups G,..] [--tag T] [--evidence DIR ...] [--files DIR] [--draft]
     release_manifest.py sources  --manifest M --groups G,..                   one line per build run artifact to fetch: group, workflow, run id, artifact
-    release_manifest.py stage    --manifest M --groups G,.. --from DIR --into NEWDIR --channel CH   CH: github-prerelease (what release-publish makes) or github-release
+    release_manifest.py stage    --manifest M --groups G,.. --from DIR --into NEWDIR --channel CH   CH: github-prerelease (what release-publish makes) or github-release;
+                                                                          ghcr for an OCI group (windows-arm64, oci-desktop-release.yml) and only for it
     release_manifest.py verify-records --manifest M --groups G,.. --staged DIR --repo DIR [--pubkey K]
     release_manifest.py source-check --manifest M --groups G,.. --files DIR    source offer, exact versions and notices of the staged files (source_gate.py)
     release_manifest.py verbatim-sources --manifest M --groups G,.. --files DIR [--set-aside DIR]   the staged source files verified as upstream's bytes (not privacy-scanned)
     release_manifest.py installers --manifest M --groups G,.. --files DIR   Gate 6: the staged role-installer files (another installer staged: refused)
     release_manifest.py notes    --manifest M --groups G,.. [--published-assets FILE]
-    release_manifest.py check-run --group G --workflow W --run-id N --run-json FILE --pin COMMIT [--signing-run-id N] --repo DIR
+    release_manifest.py check-run --group G --workflow W --run-id N --run-json FILE --pin COMMIT [--signing-run-id N] [--arm64-signing-run-id N] --repo DIR
+    release_manifest.py oci-check --manifest M --group G --staged DIR --signed-manifest FILE --store-track FILE   an OCI group's staged files against the
+                                                                          owner-signed release-manifest.json and the arm64 signing run's Store-track rows
+    release_manifest.py oci-tag  --manifest M --group G                  the GHCR tags: <product version>-<group> and <product version>-manifest
+    release_manifest.py oci-tags --manifest M                            every GHCR tag of the desktop set, one a line (OCI_PLATFORM_TAGS, then -manifest)
     release_manifest.py existing --before RELEASE.json --publish DIR          before the upload: still a prerelease, nothing replaced
         [--manifest M --groups G --set-aside DIR]                             (source files already on it, same sha256: set aside, not uploaded)
     release_manifest.py published-check --scanned F --before F --published F --notes F   after it: what is public is what was scanned
     release_manifest.py harness-digest --repo DIR --commit C SCRIPT...         the sha256 a hand-run harness names
 
-A release is made of PLATFORM GROUPS (macos-dmg, mas, windows, linux-deb, linux-appimage, snap). Each group is built, frozen, qualified, signed by the owner and published
-on its own, so a defect in one group neither holds back nor rebuilds another, and the groups of one release may come from different source commits. That is allowed
+A release is made of PLATFORM GROUPS (macos-dmg, mas, windows, linux-deb, linux-appimage, snap, windows-arm64). Each group is built, frozen, qualified, signed by the owner and
+published on its own, so a defect in one group neither holds back nor rebuilds another, and the groups of one release may come from different source commits. That is allowed
 only with complete provenance, and the release notes say so. For each group the manifest names:
 
   status       pending (nothing of it is published) | qualified (ready to publish) | published (on its channel, not yet verified there) |
                released (published AND verified after publication: each artifact's post_publication names the channel, the downloaded sha256,
                equal to the manifest's, and a passing operational journey on an install of that download)
-  channel      github-release | app-store-connect | snap-store
+  channel      github-release | app-store-connect | snap-store | ghcr
   source       {commit, tree}: the commit the group's files were built from
   build        [{workflow, run_id, artifacts: [CI artifact names]}] or [{local_build: {builder, record, record_sha256}}] (the Store build is made on the owner's machine)
   records      github-release groups: {postsign: {path, sha256}, release_gate_report: {path, sha256}}, the owner-signed chain of THIS group
                (packaging/signing/presign_record.py verifies it at publication)
   artifacts    [{file, asset, role (installer|sbom|evidence|checksums|source-inventory|source-index|source), variant (installers), sha256, size, build_artifact,
                 qualification: [{kind, path, sha256, harness}], post_publication (released only)}]
+
+WINDOWS ARM64 (group windows-arm64, channel ghcr). The Windows on Arm installers (MSI and NSIS setup) are an OCI artifact on GHCR, the public package
+ghcr.io/redevops-io/agentic-apps-desktop, tag <product version>-windows-arm64 (.github/workflows/oci-desktop-release.yml), never files of the GitHub Release: they are
+not in the seven-variant list of required_gates.json, the pre-sign record machinery treats them as the separate Store-track set (presign_record.py make-arm64,
+windows_arm64_store_track.py), and the release-manifest.json of the GitHub Release names them only under ghcr_artifacts, never under platforms (presign_record.py
+manifest-check refuses an arm64 file there). The group is built at the windows group's freeze pin (the four Windows workflows carry one BUILD_COMMIT); its files come
+from the named windows-signing-r0prime-arm64.yml run on release/0.6.0 (check-run --arm64-signing-run-id); its installers are the variants windows-arm64 (msi) and
+windows-arm64 (nsis exe), each with the same qualification records an installer of any group needs (the real-build audit included), and before the push `oci-check`
+requires the owner-signed release-manifest.json to name exactly these files and the signing run's six Store-track rows to have passed. They are qualified by
+desktop-candidate-acceptance.yml (inputs windows_arm64_source_run_id / windows_arm64_source_artifact) like the other installers, with their own retention check
+(scripts/release/windows_arm64_retention.py): every gate that runs on windows-x64 must also have run and passed on each arm64 variant.
+
+THE DESKTOP SET ON GHCR (owner decision 2026-12-28). oci-desktop-release.yml pushes the whole set: windows-arm64 as above, and a byte-identical mirror of the
+published GitHub Release's installers and SBOMs (macos-arm64, windows-x64, linux-amd64, linux-arm64), one tag per platform (OCI_PLATFORM_TAGS, `oci-tags`).
+That mirror is not a channel of those groups: their channel, their records and this file's checks of them are unchanged. Their bytes are taken from the release
+and must be the files of the owner-signed release-manifest.json (scripts/release/oci_desktop_artifact.py plan).
 
 `validate` refuses: a group or file without provenance; an installer without a qualification record; a record whose sha256 is not the one named; a record that does not
 bind THIS installer's sha256 and THIS group's commit (presign-record, postsign-record, release-gate-report, integrated-journey and real-build-audit bind both;
@@ -71,10 +92,23 @@ SCHEMA = "redevops.release-manifest/2"
 AUDIT_SCHEMA = "redevops.real-build-audit/1"
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
-GROUPS = ("macos-dmg", "mas", "windows", "linux-deb", "linux-appimage", "snap")
+GROUPS = ("macos-dmg", "mas", "windows", "linux-deb", "linux-appimage", "snap", "windows-arm64")
 GITHUB_GROUPS = ("macos-dmg", "windows", "linux-deb", "linux-appimage")
 CHANNELS = {"macos-dmg": "github-release", "windows": "github-release", "linux-deb": "github-release", "linux-appimage": "github-release",
-            "mas": "app-store-connect", "snap": "snap-store"}
+            "mas": "app-store-connect", "snap": "snap-store", "windows-arm64": "ghcr"}
+#: groups published as an OCI artifact on GHCR (oci-desktop-release.yml): every file of the group is a layer of that artifact, none is a file of the GitHub Release
+OCI_GROUPS = ("windows-arm64",)
+#: the installer variants of an OCI group. They are not platform groups of required_gates.json (the seven-variant list is not changed by them)
+OCI_VARIANTS = {"windows-arm64": ("windows-arm64 (msi)", "windows-arm64 (nsis exe)")}
+#: the freeze pin an OCI group is built at: the arm64 prebuild and signing workflows carry the windows group's BUILD_COMMIT
+OCI_FREEZE_GROUP = {"windows-arm64": "windows"}
+#: where an OCI group is published, and the key of the owner-signed release-manifest.json (schema /1) that names its files (scripts/release/verify_signed.py)
+OCI_REPOSITORY = "ghcr.io/redevops-io/agentic-apps-desktop"
+SIGNED_MANIFEST_OCI_KEY = "ghcr_artifacts"
+#: the platform tags of the whole desktop set on GHCR (owner decision 2026-12-28), each <product version>-<platform>, beside <product version>-manifest.
+#: windows-arm64 is the OCI group above; the others mirror the published GitHub Release byte for byte (scripts/release/oci_desktop_artifact.py plan): GHCR is an
+#: additional mirror of those groups, their channel stays github-release. A snap is never mirrored (the Snap Store distributes it).
+OCI_PLATFORM_TAGS = ("macos-arm64", "windows-x64", "windows-arm64", "linux-amd64", "linux-arm64")
 #: what release-publish fetches from a workflow run by itself; the notarized dmg is made on the owner's machine and is staged by hand (SIGNING-PROCEDURE-R0PRIME.md).
 #: snap: only its source files (inventories, source index, mirrored sources) go to the GitHub Release; the .snap itself goes to the Snap Store (snap-railsapps.yml)
 WORKFLOW_PUBLISHABLE = ("windows", "linux-deb", "linux-appimage", "snap")
@@ -98,9 +132,10 @@ SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+ ()-]*$")
 #: a release asset name: what publish/* globs and GitHub keeps as given (no space, no slash, no leading dot); release-manifest.* is the slices' own
 SAFE_ASSET = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+()-]*$")
 WINDOWS_SIGNING_WORKFLOW = "windows-signing-r0prime.yml"
+WINDOWS_ARM64_SIGNING_WORKFLOW = "windows-signing-r0prime-arm64.yml"
 #: the workflows a group's files may come from (a build entry naming any other workflow is refused)
 BUILD_WORKFLOWS = {"linux-deb": ("native-packaging.yml",), "linux-appimage": ("native-packaging.yml",), "windows": (WINDOWS_SIGNING_WORKFLOW,),
-                   "macos-dmg": ("native-packaging.yml",), "snap": ("snap-railsapps.yml",), "mas": ()}
+                   "macos-dmg": ("native-packaging.yml",), "snap": ("snap-railsapps.yml",), "mas": (), "windows-arm64": (WINDOWS_ARM64_SIGNING_WORKFLOW,)}
 #: the one CI artifact a group may also take from another workflow: the hosted exact-source copies of its copyleft components (owner ruling 2026-12-26;
 #: native-packaging.yml job third-party-copies), which the Windows signing run does not make. Nothing else of the group may come from there.
 COPIES_WORKFLOWS = {"windows": {"native-packaging.yml": ("third-party-sources",)}}
@@ -554,9 +589,12 @@ def group_problems(name: str, g: dict, repo, roots: list, draft: bool, freeze: d
             bad(f"{name}: the source commit {commit[:12]} is not reachable from {(git or Git(repo)).names()}: only a reviewed commit is released")
     else:
         bad(f"{name}: the source commit is checked against the repository: give --repo")
-    pin = freeze_pins(freeze, variants_of).get(name)
+    pinned_as = OCI_FREEZE_GROUP.get(name, name)                  # an OCI group is built at the pin of the group whose workflows build it
+    pin = freeze_pins(freeze, variants_of).get(pinned_as)
     if name in variants_of and not pin:
         bad(f"{name}: freeze.json pins no commit for this platform group (give --freeze; a group is published from the commit it was frozen at)")
+    elif name in OCI_GROUPS and not pin:
+        bad(f"{name}: freeze.json pins no commit for the {pinned_as} group, which {name} is built at (give --freeze)")
     elif pin and (pin.get("commit"), pin.get("tree")) != (commit, tree):
         bad(f"{name}: freeze.json pins {str(pin.get('commit'))[:12]}, the manifest names {commit[:12]}: a group is published from the commit it was frozen at")
     build = g.get("build")
@@ -591,6 +629,8 @@ def group_problems(name: str, g: dict, repo, roots: list, draft: bool, freeze: d
     want_variants = sorted(variants_of.get(name) or []) if gh else []
     if gh and sorted(str(a.get("variant")) for a in installers) != want_variants:
         bad(f"{name}: the installers are of {sorted(str(a.get('variant')) for a in installers)}; the group is {want_variants}")
+    if name in OCI_GROUPS and sorted(str(a.get("variant")) for a in installers) != sorted(OCI_VARIANTS[name]):
+        bad(f"{name}: the installers are of {sorted(str(a.get('variant')) for a in installers)}; the group is {sorted(OCI_VARIANTS[name])}")
     records = g.get("records") or {}
     if gh and not draft:
         for key in ("postsign", "release_gate_report"):
@@ -606,7 +646,7 @@ def group_problems(name: str, g: dict, repo, roots: list, draft: bool, freeze: d
         label = f"{name}/{a.get('file')}"
         if not (a.get("file") and SAFE_NAME.match(str(a["file"]))):
             bad(f"{label}: no plain file name")
-        elif on_release(name, g, a) and asset_problem(a):
+        elif in_channel(name, g, a) and asset_problem(a):
             bad(f"{label}: {asset_problem(a)}")
         if a.get("role") not in ROLES:
             bad(f"{label}: role {a.get('role')!r} is not one of {ROLES}")
@@ -628,6 +668,12 @@ def group_problems(name: str, g: dict, repo, roots: list, draft: bool, freeze: d
 def on_release(name: str, g: dict, a: dict) -> bool:
     """Is this file one of the GitHub Release? Every file of a github-release group; of a snap group, all but the .snap installers."""
     return g.get("channel") == "github-release" or (name in INSTALLERS_ELSEWHERE and a.get("role") != "installer")
+
+
+def in_channel(name: str, g: dict, a: dict) -> bool:
+    """Is this file one the group's publication stages and publishes? The GitHub Release's files (on_release) or, for an OCI group, every file of the group:
+    each is a layer of its GHCR artifact."""
+    return on_release(name, g, a) or (name in OCI_GROUPS and g.get("channel") == CHANNELS[name])
 
 
 def post_publication_problems(label: str, a: dict, channel: str) -> list:
@@ -762,7 +808,7 @@ def staged_installers(doc: dict, groups: list, directory: Path) -> tuple:
     inventories and sources), signing evidence is a problem too: Gate 6 checks evidence only next to the installers it belongs to."""
     rs, privacy = _release_state(), _gate().PRIVACY
     listed = {asset_name(a) for n in groups for a in (doc["groups"].get(n) or {}).get("artifacts") or []
-              if isinstance(a, dict) and a.get("role") == "installer" and on_release(n, doc["groups"][n], a)}
+              if isinstance(a, dict) and a.get("role") == "installer" and in_channel(n, doc["groups"][n], a)}
     paths, out = [], []
     for p in sorted(directory.iterdir()) if directory.is_dir() else []:
         if not p.is_file() or p.is_symlink():
@@ -779,7 +825,7 @@ def staged_installers(doc: dict, groups: list, directory: Path) -> tuple:
 def file_problems(doc: dict, groups: list, directory: Path) -> list:
     """The directory holds exactly the files of these groups, under their release names, with the manifest's sha256 and size (and the groups' manifest slices).
     A snap group's .snap installers are not among them: they go to the Snap Store."""
-    want = {asset_name(a): a for n in groups for a in (doc["groups"].get(n) or {}).get("artifacts") or [] if on_release(n, doc["groups"][n], a)}
+    want = {asset_name(a): a for n in groups for a in (doc["groups"].get(n) or {}).get("artifacts") or [] if in_channel(n, doc["groups"][n], a)}
     slices = {f"release-manifest.{n}.json" for n in groups}
     have = {p.name: p for p in directory.iterdir()} if directory.is_dir() else {}
     out = [f"{n}: not among the files to be published" for n in sorted(set(want) - set(have))]
@@ -798,16 +844,22 @@ def file_problems(doc: dict, groups: list, directory: Path) -> list:
 def sources(doc: dict, groups: list) -> list:
     """(group, workflow, run id, CI artifact) of every file to fetch; a group release-publish cannot fetch is refused here."""
     out = []
+    if any(n in OCI_GROUPS for n in groups) and not all(n in OCI_GROUPS for n in groups):
+        raise Refused(f"{', '.join(groups)}: an OCI group ({', '.join(OCI_GROUPS)}) is fetched for its own publication, never with a GitHub Release group")
     for n in groups:
-        if n not in WORKFLOW_PUBLISHABLE:
+        if n not in WORKFLOW_PUBLISHABLE and n not in OCI_GROUPS:
             raise Refused(f"{n}: not published by the workflow ({'the notarized dmg is staged by hand' if n == 'macos-dmg' else 'distributed through ' + CHANNELS[n]})")
         g = doc["groups"][n]
         runs = {art: (b["workflow"], str(b["run_id"])) for b in g["build"] if "workflow" in b for art in b["artifacts"]}
-        mine = [(n, *runs[art], art) for art in sorted({a["build_artifact"] for a in g["artifacts"] if on_release(n, g, a)})]
+        mine = [(n, *runs[art], art) for art in sorted({a["build_artifact"] for a in g["artifacts"] if in_channel(n, g, a)})]
         if n == "windows" and not any(wf == WINDOWS_SIGNING_WORKFLOW for _, wf, _, _ in mine):
             raise Refused("windows: the signed installers come from a windows-signing-r0prime.yml run")
         if n != "windows" and any(wf == WINDOWS_SIGNING_WORKFLOW for _, wf, _, _ in mine):
             raise Refused(f"{n}: takes files from a Windows signing run")
+        if n == "windows-arm64" and not any(wf == WINDOWS_ARM64_SIGNING_WORKFLOW for _, wf, _, _ in mine):
+            raise Refused("windows-arm64: the signed installers come from a windows-signing-r0prime-arm64.yml run")
+        if n != "windows-arm64" and any(wf == WINDOWS_ARM64_SIGNING_WORKFLOW for _, wf, _, _ in mine):
+            raise Refused(f"{n}: takes files from a Windows arm64 signing run")
         out += mine
     seen: dict = {}
     for _, _, run, art in out:
@@ -866,6 +918,10 @@ def stage(doc: dict, groups: list, src: Path, into: Path, channel: str | None = 
     differs from the manifest, and an SBOM of another commit; add each group's slice of the manifest (release-manifest.<group>.json). With `channel` (the command
     always gives one), an installer whose release state is not the one that channel takes is refused too, and so is signing evidence that
     records private-candidate signing."""
+    oci = [n for n in groups if n in OCI_GROUPS]
+    if (channel == "ghcr") != bool(oci) or (oci and len(oci) != len(groups)):
+        raise Refused(f"channel {channel} and groups {', '.join(groups)}: an OCI group ({', '.join(OCI_GROUPS)}) is staged only for channel ghcr, alone, and channel ghcr "
+                      f"stages only an OCI group")
     if into.exists() and any(into.iterdir()):
         raise Refused(f"{into.name} is not empty")
     into.mkdir(parents=True, exist_ok=True)
@@ -874,7 +930,7 @@ def stage(doc: dict, groups: list, src: Path, into: Path, channel: str | None = 
     for n in groups:
         g = doc["groups"][n]
         for a in g["artifacts"]:
-            if not on_release(n, g, a):
+            if not in_channel(n, g, a):
                 continue                                         # a .snap goes to the Snap Store, not to the GitHub Release
             if asset_problem(a):
                 raise Refused(f"{n}/{a['file']}: {asset_problem(a)}")
@@ -949,6 +1005,76 @@ def verify_records(doc: dict, groups: list, staged: Path, repo: Path, pubkey: Pa
     return failures
 
 
+# ── an OCI group (windows-arm64 on GHCR, oci-desktop-release.yml) ──────────────────────────────────────────────────────────────────────
+
+def _presign_record():
+    """packaging/signing/presign_record.py, for the names of the arm64 Store-track rows (read only: the module is bound by the owner's records)."""
+    if "_rm_presign_record" not in sys.modules:
+        sys.path.insert(0, str(REPO_ROOT / "packaging" / "signing"))
+        spec = importlib.util.spec_from_file_location("_rm_presign_record", REPO_ROOT / "packaging" / "signing" / "presign_record.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["_rm_presign_record"] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules["_rm_presign_record"]
+
+
+def _oci_version(doc: dict) -> str:
+    version = str((doc.get("product") or {}).get("version") or "")
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise Refused(f"product.version {version!r} is not a plain version (MAJOR.MINOR.PATCH): it names the GHCR tags")
+    return version
+
+
+def oci_tags(doc: dict, group: str) -> tuple:
+    """(<product version>-<group>, <product version>-manifest): the GHCR tags of an OCI group and of the release's signed manifest."""
+    if group not in OCI_GROUPS or group not in (doc.get("groups") or {}):
+        raise Refused(f"{group}: not an OCI group of this manifest ({', '.join(OCI_GROUPS)})")
+    version = _oci_version(doc)
+    return f"{version}-{group}", f"{version}-manifest"
+
+
+def oci_all_tags(doc: dict) -> list:
+    """Every GHCR tag of the desktop set: <product version>-<platform> for each of OCI_PLATFORM_TAGS, then <product version>-manifest."""
+    version = _oci_version(doc)
+    return [f"{version}-{p}" for p in OCI_PLATFORM_TAGS] + [f"{version}-manifest"]
+
+
+def oci_problems(doc: dict, group: str, staged: Path, signed_manifest, store_track) -> list:
+    """Before an OCI group is pushed: it is qualified and of channel ghcr; the staged files are exactly the manifest's (file_problems); the owner-signed release-manifest.json
+    (schema /1, its signature verified before this by verify_signed.py sshsig) names this group's commit and, under ghcr_artifacts, exactly these installers with
+    their sha256 and size; and, for windows-arm64, the signing run's Store-track results have every row of presign_record.ARM64_STORE_TRACK passed, each once."""
+    out = []
+    g = (doc.get("groups") or {}).get(group)
+    if group not in OCI_GROUPS or not isinstance(g, dict):
+        return [f"{group}: not an OCI group of this manifest ({', '.join(OCI_GROUPS)})"]
+    if g.get("status") != "qualified" or g.get("channel") != CHANNELS[group]:
+        out.append(f"{group}: status {g.get('status')!r}, channel {g.get('channel')!r}: only a qualified group of channel {CHANNELS[group]} is pushed")
+    out += file_problems(doc, [group], staged)
+    installers = {str(a.get("file")): (a.get("sha256"), a.get("size")) for a in g.get("artifacts") or [] if isinstance(a, dict) and a.get("role") == "installer"}
+    if not isinstance(signed_manifest, dict) or signed_manifest.get("schema") != "redevops.release-manifest/1":
+        out.append("the signed release-manifest.json is not schema redevops.release-manifest/1")
+        signed_manifest = {}
+    if signed_manifest.get("release_commit") != (g.get("source") or {}).get("commit"):
+        out.append(f"the signed release-manifest.json is of {str(signed_manifest.get('release_commit'))[:12]}, the {group} group of {str((g.get('source') or {}).get('commit'))[:12]}")
+    listed = (signed_manifest.get(SIGNED_MANIFEST_OCI_KEY) or {}).get(group)
+    named = {str(f.get("name")): (f.get("sha256"), f.get("size")) for f in listed or [] if isinstance(f, dict)}
+    if not listed or len(named) != len(listed) or named != installers:
+        out.append(f"the signed release-manifest.json names under {SIGNED_MANIFEST_OCI_KEY}.{group} {sorted(named) or 'nothing'}; the {group} group's installers are "
+                   f"{sorted(installers)} (each with the manifest's sha256 and size)")
+    for p in (signed_manifest.get("platforms") or {}).values():
+        clash = sorted(str(f.get("name")) for f in p if isinstance(f, dict) and (f.get("sha256"), f.get("size")) in set(installers.values()))
+        if clash:
+            out.append(f"the signed release-manifest.json lists {clash} under platforms: a file of an OCI group is never one of the GitHub Release")
+    if group == "windows-arm64":
+        rows = (store_track or {}).get("results") if isinstance(store_track, dict) else None
+        names = [str(r.get("check")) for r in rows or [] if isinstance(r, dict)]
+        want = list(_presign_record().ARM64_STORE_TRACK)
+        if (store_track or {}).get("arch") != "arm64" or sorted(names) != sorted(want) or any(r.get("status") != "pass" for r in rows or []):
+            out.append(f"the signing run's Store-track results are not exactly the {len(want)} rows of presign_record.ARM64_STORE_TRACK, each passed (a Store upload, and this "
+                       f"publication, take the signed installers only from such a run)")
+    return out
+
+
 def copies_only(group: str, workflow: str, artifacts) -> bool:
     """Does this build entry take only the hosted-copies artifact the group may take from that workflow (COPIES_WORKFLOWS)?"""
     allowed = (COPIES_WORKFLOWS.get(group) or {}).get(workflow) or ()
@@ -956,10 +1082,11 @@ def copies_only(group: str, workflow: str, artifacts) -> bool:
     return bool(arts) and all(x in allowed for x in arts)
 
 
-def run_problems(group: str, workflow: str, run_id: str, run: dict, pin: str, signing_run_id: str, git: Git, artifact: str = "") -> list:
+def run_problems(group: str, workflow: str, run_id: str, run: dict, pin: str, signing_run_id: str, git: Git, artifact: str = "", arm64_signing_run_id: str = "") -> list:
     """Is this GitHub Actions run (gh api repos/R/actions/runs/ID) the build the manifest names? A completed, successful push or workflow_dispatch run of an allowed
-    workflow. The Windows signing run is the one the person named, on release/0.6.0. Any other run ran on main or release/0.6.0 (the Actions cache is scoped to the branch,
-    so a run on an unprotected branch can restore what that branch saved), built the group's frozen commit, and that commit is reachable from a reviewed branch."""
+    workflow. The Windows signing run is the one the person named, on release/0.6.0, and so is the Windows arm64 signing run (arm64_signing_run_id, group windows-arm64 only).
+    Any other run ran on main or release/0.6.0 (the Actions cache is scoped to the branch, so a run on an unprotected branch can restore what that branch saved), built the
+    group's frozen commit, and that commit is reachable from a reviewed branch."""
     out = []
     if not isinstance(run, dict):
         return ["the run could not be read"]
@@ -974,6 +1101,10 @@ def run_problems(group: str, workflow: str, run_id: str, run: dict, pin: str, si
     if workflow == WINDOWS_SIGNING_WORKFLOW:
         if not (group == "windows" and str(run_id) == str(signing_run_id) and run.get("head_branch") == "release/0.6.0"):
             out.append(f"the signed Windows installers come from the named signing run on release/0.6.0 ({signing_run_id or 'none named'}), not run {run_id} on {run.get('head_branch')}")
+    elif workflow == WINDOWS_ARM64_SIGNING_WORKFLOW:
+        if not (group == "windows-arm64" and str(run_id) == str(arm64_signing_run_id) and run.get("head_branch") == "release/0.6.0"):
+            out.append(f"the signed Windows arm64 installers come from the named arm64 signing run on release/0.6.0 ({arm64_signing_run_id or 'none named'}), "
+                       f"not run {run_id} on {run.get('head_branch')}")
     else:
         if not RUN_BRANCH.match(str(run.get("head_branch"))):
             out.append(f"run {run_id} ran on {run.get('head_branch')}: a build counts only from main or release/0.6.0 (the Actions cache is per branch: an unprotected branch can "
@@ -1075,7 +1206,7 @@ def published_groups(assets_json) -> list:
 def small_command(a) -> int:
     if a.cmd == "check-run":
         found = run_problems(a.group, a.workflow, a.run_id, json.loads(Path(a.run_json).read_text(encoding="utf-8")), a.pin, a.signing_run_id, Git(a.repo),
-                             a.artifact)
+                             a.artifact, a.arm64_signing_run_id)
     elif a.cmd == "existing":
         before, publish = release_doc(Path(a.before).read_text(encoding="utf-8")), Path(a.publish)
         already = []
@@ -1131,6 +1262,7 @@ def main(argv=None) -> int:
         c.add_argument(k, required=True)
     c.add_argument("--pin", default="")
     c.add_argument("--signing-run-id", default="")
+    c.add_argument("--arm64-signing-run-id", default="", help="group windows-arm64: the windows-signing-r0prime-arm64.yml run the person named")
     c.add_argument("--artifact", default="", help="the CI artifact taken from this run (COPIES_WORKFLOWS: the one artifact a group may take from another workflow)")
     e = sub.add_parser("existing", help="before the upload: the existing release (or an empty file) against the staged files")
     e.add_argument("--before", required=True)
@@ -1141,6 +1273,14 @@ def main(argv=None) -> int:
     q = sub.add_parser("published-check", help="after the upload: what became public is what was scanned")
     for k in ("--scanned", "--before", "--published", "--notes"):
         q.add_argument(k, required=True)
+    o = sub.add_parser("oci-check", help="an OCI group's staged files against the owner-signed release-manifest.json and the signing run's Store-track results")
+    for k in ("--manifest", "--group", "--staged", "--signed-manifest", "--store-track"):
+        o.add_argument(k, required=True)
+    ot = sub.add_parser("oci-tag", help="the GHCR tags of an OCI group: <product version>-<group> and <product version>-manifest, on one line")
+    for k in ("--manifest", "--group"):
+        ot.add_argument(k, required=True)
+    ots = sub.add_parser("oci-tags", help="every GHCR tag of the desktop set, one a line")
+    ots.add_argument("--manifest", required=True)
     d = sub.add_parser("harness-digest", help="the sha256 a hand-run harness names: of its scripts as committed at --commit")
     d.add_argument("--repo", required=True)
     d.add_argument("--commit", required=True)
@@ -1172,6 +1312,25 @@ def main(argv=None) -> int:
         if a.cmd in ("check-run", "existing", "published-check", "harness-digest"):
             return small_command(a)
         doc = load(a.manifest)
+        if a.cmd == "oci-tag":
+            print(" ".join(oci_tags(doc, a.group)))
+            return 0
+        if a.cmd == "oci-tags":
+            print("\n".join(oci_all_tags(doc)))
+            return 0
+        if a.cmd == "oci-check":
+            def read(path):
+                try:
+                    return json.loads(Path(path).read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    return None
+            found = oci_problems(doc, a.group, Path(a.staged), read(a.signed_manifest), read(a.store_track))
+            for f in found:
+                print("OCI PUBLICATION REFUSED: " + f, file=sys.stderr)
+            if found:
+                return 1
+            print(f"{a.group}: the staged files are the manifest's, the owner-signed release manifest names exactly its installers, and the Store-track rows passed")
+            return 0
         if a.cmd == "validate":
             freeze = json.loads(Path(a.freeze).read_text(encoding="utf-8"))
             res = validate(doc, parse_groups(a.groups) if a.groups else None, Path(a.repo) if a.repo else None, a.evidence, a.draft, freeze, a.files, a.tag,

@@ -13,6 +13,8 @@ import json, os, platform, re, socket, subprocess, sys, tempfile, time, urllib.e
 
 app, out = sys.argv[1], sys.argv[2]
 results = []; T0 = time.time()
+#: the WebView2 runtime the launcher's web view loaded (Windows), read from its browser process while the window is open
+webview2_runtime = {}
 
 
 def record(name, status, detail=""):
@@ -36,7 +38,8 @@ def check(name, fn):
 def finish():
     s = {"pass": sum(r["status"] == "PASS" for r in results), "fail": sum(r["status"] == "FAIL" for r in results),
          "unsupported": sum(r["status"] == "UNSUPPORTED" for r in results), "seconds": round(time.time() - T0, 1)}
-    json.dump({"platform": platform.platform(), "machine": platform.machine(), "launcher": app, "summary": s, "results": results}, open(out, "w"), indent=1)
+    json.dump({"platform": platform.platform(), "machine": platform.machine(), "launcher": app, "summary": s, "results": results,
+               **({"webview2_runtime": webview2_runtime} if webview2_runtime else {})}, open(out, "w"), indent=1)
     print(json.dumps(s)); sys.exit(1 if s["fail"] else 0)
 
 
@@ -63,6 +66,23 @@ if sys.platform.startswith("linux"):                     # the hand-off to the b
         f.write(f'#!/bin/sh\necho "$1" >> "{opened}"\n')
     os.chmod(os.path.join(stub, "xdg-open"), 0o755)
     env["PATH"] = stub + os.pathsep + env["PATH"]
+if sys.platform == "win32" and os.environ.get("WV2_FIXED_OUT"):   # asked for by the windows-arm64 variants only (owner decision 2026-12-29)
+    import webview2_fixed_runtime as wfr                  # Microsoft's Fixed Version runtime and its driver, pinned by sha256 and signature
+    try:
+        fixed = wfr.prepare_from_env(os.environ["WV2_FIXED_OUT"])
+    except (wfr.Refused, OSError) as e:                    # fail closed: no window is driven on a runtime that is not the pinned one
+        print(f"REFUSED: the Fixed Version WebView2 runtime or its driver: {e}", file=sys.stderr, flush=True)
+        sys.exit(2)
+    # this process and its children only (tauri-driver, msedgedriver, the launcher): never the job's environment
+    os.environ["WEBVIEW2_BROWSER_EXECUTABLE_FOLDER"] = env["WEBVIEW2_BROWSER_EXECUTABLE_FOLDER"] = fixed["folder"]
+    os.environ["NATIVE_DRIVER"] = env["NATIVE_DRIVER"] = fixed["driver"]
+    webview2_runtime["fixed_version_runtime"] = fixed
+    note = (f"WebView2 Fixed Version runtime {fixed['version']} (sha256 {fixed['runtime_sha256']}, signed by {fixed['runtime_signer']}) "
+            f"in {fixed['folder']}; msedgedriver {fixed['version']} (sha256 {fixed['driver_sha256']})")
+    print(note, flush=True)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+            f.write(note + "\n")
 cmd = ["tauri-driver", "--port", "4444"]
 if os.environ.get("NATIVE_DRIVER"):
     cmd += ["--native-driver", os.environ["NATIVE_DRIVER"]]
@@ -126,7 +146,125 @@ def t_window():
     WebDriverWait(driver, 30).until(lambda d: d.find_element(By.ID, "start"))
     line = text("release-line")
     assert driver.find_element(By.ID, "view-main").is_displayed()
-    return f'release line "{line}"; buttons: ' + ", ".join(b.text for b in driver.find_elements(By.CSS_SELECTOR, "#view-main button") if b.is_displayed())
+    runtime = ""
+    if sys.platform == "win32":                           # the runtime the web view really loaded, from its browser process's image
+        import webview2_fixed_runtime as wfr  # noqa: F811
+        asked = os.environ.get("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "")
+        webview2_runtime.update(wfr.loaded_runtime(os.path.basename(app)), asked_folder=asked or "(evergreen)")
+        runtime = f"; WebView2 runtime {webview2_runtime.get('version')} from {webview2_runtime.get('path')}"
+        print("WebView2 runtime loaded by the launcher window: " + json.dumps(webview2_runtime), flush=True)
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+                f.write(f"WebView2 runtime loaded by the launcher window: {webview2_runtime.get('version')} from {webview2_runtime.get('path')} "
+                        f"(asked for: {asked or 'the evergreen runtime'})\n")
+        # a gate that asked for the Fixed Version runtime and got another one has not tested what it says
+        assert wfr.runs_on_the_asked_runtime(webview2_runtime, asked), f"the web view did not load the runtime asked for in {asked}: {webview2_runtime}"
+    return f'release line "{line}"; buttons: ' + ", ".join(b.text for b in driver.find_elements(By.CSS_SELECTOR, "#view-main button") if b.is_displayed()) + runtime
+
+
+def _ps(script, timeout=60):
+    """A PowerShell answer for the evidence (bounded; never raises: what could not be read is said)."""
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True, timeout=timeout)
+        return (r.stdout + r.stderr).strip()
+    except Exception as e:  # noqa: BLE001
+        return f"(could not run: {type(e).__name__}: {e})"
+
+
+def _pe_machine(path):
+    try:
+        with open(path, "rb") as f:
+            f.seek(0x3C); f.seek(int.from_bytes(f.read(4), "little"))
+            if f.read(4) != b"PE\0\0":
+                return "not PE"
+            return {0x8664: "x64", 0xAA64: "arm64", 0x14C: "x86"}.get(int.from_bytes(f.read(2), "little"), "other")
+    except OSError as e:
+        return f"unreadable ({e.__class__.__name__})"
+
+
+PROCS = ("Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(agentic-r0prime|redevops-sidecar|msedgewebview2|msedgedriver|tauri-driver)' } | "
+         "Select-Object ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine | Format-List | Out-String -Width 400")
+
+
+def windows_session_diagnosis():
+    """Why no WebDriver session could be made on Windows: evidence only, the check stays FAIL. (Rehearsal 52288729574, windows-11-arm:
+    "session not created: DevToolsActivePort file doesn't exist", which says only that no web view with remote debugging appeared.)"""
+    d = {"launcher": app, "launcher_pe": _pe_machine(app), "python": platform.machine(), "native_driver": os.environ.get("NATIVE_DRIVER", ""),
+         "native_driver_pe": _pe_machine(os.environ.get("NATIVE_DRIVER", "")) if os.environ.get("NATIVE_DRIVER") else "",
+         "processes_after_the_failed_session": _ps(PROCS)[-3000:]}
+    # a launcher that finds another copy running asks it to show its window and exits at once (credentials_key::instance_lock): the
+    # driver then never sees a web view. Its lock is launcher.lock in the app's data folder.
+    d["launcher_locks"] = _ps("Get-ChildItem -Path $env:APPDATA, $env:LOCALAPPDATA -Filter launcher.lock -Recurse -ErrorAction SilentlyContinue -Depth 3 | "
+                              "ForEach-Object { $_.FullName + ' ' + $_.LastWriteTime.ToString('o') }")
+    d["webview2_runtime"] = _ps("Get-ItemProperty 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', "
+                                "'HKLM:\\SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue | "
+                                "Select-Object pv, location | Format-List | Out-String")
+    # 1. the native driver alone, verbose, with the capabilities tauri-driver gives it (browserName webview2, ms:edgeOptions binary)
+    nd = os.environ.get("NATIVE_DRIVER")
+    if nd:
+        log = os.path.join(home, "msedgedriver-verbose.log")
+        port = 4446
+        p = subprocess.Popen([nd, f"--port={port}", "--verbose", f"--log-path={log}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            end = time.monotonic() + 30
+            while time.monotonic() < end and not listening(port):
+                time.sleep(0.3)
+            body = json.dumps({"capabilities": {"alwaysMatch": {"browserName": "webview2", "ms:edgeOptions": {"binary": app, "args": [], "webviewOptions": {}}}}}).encode()
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/session", data=body, headers={"content-type": "application/json"}, method="POST")
+            try:
+                with urllib.request.urlopen(req, timeout=120) as r:
+                    made = json.loads(r.read() or b"{}")
+                d["native_driver_alone"] = "a session WAS made: " + json.dumps(made)[:300]
+                sid = (made.get("value") or {}).get("sessionId")
+                if sid:
+                    try:
+                        urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/session/{sid}", method="DELETE"), timeout=30).read()
+                    except Exception:  # noqa: BLE001
+                        pass
+            except urllib.error.HTTPError as e:
+                d["native_driver_alone"] = f"HTTP {e.code}: " + (e.read() or b"").decode(errors="replace")[:600]
+            except Exception as e:  # noqa: BLE001
+                d["native_driver_alone"] = f"{type(e).__name__}: {e}"
+        finally:
+            p.kill()
+            try:
+                p.wait(timeout=10)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            text_ = open(log, errors="replace").read()
+            keep = [l for l in text_.splitlines() if re.search(r"(?i)launch|command line|binary|webview|devtools|user-data|exit|error|crash|WEBVIEW2", l)]
+            d["msedgedriver_verbose"] = "\n".join(keep[-60:])[-5000:]
+        except OSError as e:
+            d["msedgedriver_verbose"] = f"(no log: {e.__class__.__name__})"
+        d["processes_after_the_native_driver"] = _ps(PROCS)[-3000:]
+    # 2. the launcher alone, asked for remote debugging the way the driver asks the web view, with its stdout and stderr kept
+    dbg, udf = 9333, os.path.join(home, "webview2-data")
+    os.makedirs(udf, exist_ok=True)
+    env2 = dict(env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={dbg}", WEBVIEW2_USER_DATA_FOLDER=udf)
+    out_path = os.path.join(home, "launcher-alone.log")
+    with open(out_path, "wb") as lo:
+        lp = subprocess.Popen([app], env=env2, stdout=lo, stderr=subprocess.STDOUT)
+    seen, end = None, time.monotonic() + 60
+    while time.monotonic() < end:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{dbg}/json/version", timeout=3) as r:
+                seen = r.read().decode(errors="replace")[:300]
+                break
+        except Exception:  # noqa: BLE001
+            if lp.poll() is not None:
+                break
+            time.sleep(1)
+    d["launcher_alone"] = {"exit_code_within_60s": lp.poll(), "devtools_answered": seen,
+                           "output": open(out_path, errors="replace").read()[-1500:],
+                           "processes": _ps(PROCS)[-3000:],
+                           "devtools_files": sorted(str(q) for q in __import__("pathlib").Path(udf).rglob("DevToolsActivePort"))}
+    if lp.poll() is None:
+        subprocess.run(["taskkill", "/PID", str(lp.pid), "/T", "/F"], capture_output=True, timeout=60)
+    d["application_event_log"] = _ps("Get-WinEvent -FilterHashtable @{LogName='Application'; Level=1,2,3; StartTime=(Get-Date).AddMinutes(-15)} -MaxEvents 20 "
+                                     "-ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'agentic|webview|edge|r0prime' } | "
+                                     "Format-List TimeCreated, ProviderName, Id, Message | Out-String -Width 400")[-4000:]
+    return d
 
 
 check("the launcher window opens with its controls", t_window)
@@ -135,6 +273,15 @@ if driver is None:
         drv_log.flush(); print(open(drv_log.name, errors="replace").read()[-1500:])
     except Exception:  # noqa: BLE001
         pass
+    if sys.platform == "win32":                           # evidence of why, kept in the result; the check stays FAIL
+        try:
+            diagnosis = windows_session_diagnosis()
+        except Exception as e:  # noqa: BLE001
+            diagnosis = {"error": f"{type(e).__name__}: {e}"}
+        print("DIAGNOSIS (why no WebDriver session):\n" + json.dumps(diagnosis, indent=1), flush=True)
+        for r_ in results:
+            if r_["name"] == "the launcher window opens with its controls" and r_["status"] == "FAIL":
+                r_["diagnosis"] = diagnosis
     td.kill(); finish()
 state = {}
 

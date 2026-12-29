@@ -20,7 +20,8 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
-from . import auth, core, fixture_mode, history_store, identity, ipguard, live, ratelimit
+from . import auth, authorization as _authorization, core, fixture_mode, history_store, identity, ipguard, live, ratelimit
+from . import runtime_consumer
 from .evidence import canonical_json
 from .identity import IdentityError, Principal
 from .incident import stable_alert
@@ -189,7 +190,6 @@ _NOT_WIRED = [
     ("enrichment", "enrichment providers (DNS, RDAP, certificates, threat intel) are contracts without a live provider; none is configured"),
     ("evaluation", "the evaluation and learning harness runs in the test suite; it has no runtime input"),
     ("risk_bridge", "the risk handoff has no receiving service in this deployment (Agentic Compliance owns that side)"),
-    ("ai_security", "AI-security assessment consumes runtime-event/v10 objects from the Mission Runtime; use agent-events for plain event ingestion"),
     ("cti_graph", "the CTI graph needs a TAXII or OpenCTI source; none is configured (IOC normalisation and ATT&CK mapping are available)"),
     ("detection_publish", "detection publishing has no consumer here; Sigma/YARA validation is available"),
 ]
@@ -219,8 +219,13 @@ def info(request: Request, p: Principal = Depends(viewer)):
                      "require_two_person": live.two_person_required()},
             "core": {"name": "crowdsec", "connected": bool(activity.get("connected")), "watcher": core.watcher_configured()},
             "store": hs.health(),
+            "runtime_sources": runtime_consumer.coverage(hs, p.extra.get("tenant")),
+            # What the deployment's authorization configuration currently contributes. Counts and failure
+            # reasons only: which sanctioned activity has been allowlisted is a map of what an attacker
+            # could send without being stood down, and a read role is not the audience for that.
+            "authorization": _authorization.authorization_config().health(),
             "features": {"cases": True, "actions": True, "events": True, "hunt": True, "attack": True, "ioc": True, "detections": True,
-                         "agent_events": True, "soc2": True, "users": True},
+                         "agent_events": True, "ai_security": True, "soc2": True, "users": True},
             "unavailable": unavailable,
             "auth": {"methods": ["session", "basic", "service", "approval"], "roles": list(identity.ROLES)},
             "you": p.public()}
@@ -298,22 +303,41 @@ def decisions(limit: int = 100, cursor: str = "", p: Principal = Depends(viewer)
 def sync(p: Principal = Depends(operator), _rl=Depends(ratelimit.rate_limit)):
     """Ingest the core's current alerts into cases NOW. The only request that does; every GET reads what is stored."""
     ids = live.sync_cases()
-    return {"synced": len(ids), "case_ids": ids, "synced_at": live.last_sync_at()}
+    try:
+        runtime = runtime_consumer.sync() if p.extra.get("tenant") is None else []
+    except (ValueError, history_store.StoreUnavailable):
+        runtime = [{"status": "unavailable"}]
+    return {"runtime": runtime, "synced": len(ids), "case_ids": ids, "synced_at": live.last_sync_at()}
 
 
 @router.get("/cases")
 def cases(status: str = "", severity: str = "", q: str = "", limit: int = 50, cursor: str = "", p: Principal = Depends(viewer)):
     try:
-        return _hs().list_cases(status=status, severity=severity, q=q[:80], limit=limit, cursor=cursor or None)
+        return _hs().list_cases(tenant=p.extra.get("tenant"), status=status, severity=severity, q=q[:80], limit=limit, cursor=cursor or None)
     except ValueError:
         raise _err(400, "invalid_cursor", "invalid cursor") from None
 
 
+def _check_runtime_scope(hs, case_id, p):
+    tenant = p.extra.get("tenant")
+    if tenant is not None and hs.one("SELECT 1 FROM runtime_revisions WHERE case_id=? AND tenant<>?", (case_id, tenant)):
+        raise _err(404, "not_found", "unknown case")
+
+
 @router.get("/cases/{case_id}")
-def case(case_id: str, p: Principal = Depends(viewer)):
-    c = _hs().get_case(case_id)
+def case(case_id: str, timeline_cursor: str = "", timeline_limit: int = 50, p: Principal = Depends(viewer)):
+    hs = _hs()
+    _check_runtime_scope(hs, case_id, p)
+    c = hs.get_case(case_id)
     if c is None:
         raise _err(404, "not_found", f"unknown case '{case_id}'")
+    try:
+        timeline = runtime_consumer.timeline(hs, case_id, timeline_cursor, timeline_limit)
+    except ValueError:
+        raise _err(400, "invalid_cursor", "invalid or stale timeline cursor") from None
+    if timeline:
+        return {**c, "runtime_timeline": timeline, "active": False,
+                "replay": {"deterministic": None, "detail": "Mission history, revision " + str(timeline["revision"])}}
     detail = live.case_detail(case_id)
     c["replay"] = detail["replay"] if detail else {"deterministic": None, "detail": "the alert is no longer held by CrowdSec; the stored evidence remains"}
     c["active"] = detail is not None
@@ -323,6 +347,7 @@ def case(case_id: str, p: Principal = Depends(viewer)):
 @router.get("/cases/{case_id}/evidence/{artifact_id}")
 def evidence(case_id: str, artifact_id: str, p: Principal = Depends(viewer)):
     hs = _hs()
+    _check_runtime_scope(hs, case_id, p)
     if not hs.case_has_evidence(case_id, artifact_id):
         raise _err(404, "not_found", "no such evidence on this case")
     row = hs.get_evidence(artifact_id)
@@ -473,13 +498,13 @@ async def execute(case_id: str, request_id: str, request: Request, _rl=Depends(r
 
 @router.get("/changes")
 def changes(after: int = 0, limit: int = 100, p: Principal = Depends(viewer)):
-    return _hs().changes(after, limit)
+    return _hs().changes(after, limit, tenant=p.extra.get("tenant"))
 
 
 @router.get("/history")
 def history(type: str = "", actor: str = "", limit: int = 50, cursor: str = "", p: Principal = Depends(viewer)):
     try:
-        return _hs().history(type_=type, actor=actor, limit=limit, cursor=cursor or None)
+        return _hs().history(tenant=p.extra.get("tenant"), type_=type, actor=actor, limit=limit, cursor=cursor or None)
     except ValueError:
         raise _err(400, "invalid_cursor", "invalid cursor") from None
 

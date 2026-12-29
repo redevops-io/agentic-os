@@ -679,6 +679,13 @@ def test_attack_map_is_deterministic_and_explains_its_basis(env):
     assert r["techniques"] and all({"technique_id", "name", "tactic", "basis", "url"} <= set(t) for t in r["techniques"])
     assert r == s.get("/api/v1/attack/map", params={"scenario": "crowdsecurity/ssh-bf"}).json()
     assert s.get("/api/v1/attack/map").status_code == 422
+    # a name is a label about a detection, not an observation of one — the endpoint says so, and applies no
+    # operator authorization context to an anonymous map request.
+    assert r["kind"] == "observation" and r["advisory"] is False
+    labelled = s.get("/api/v1/attack/map", params={"scenario": "crowdsecurity/ssh-bf", "kind": "label"}).json()
+    assert labelled["advisory"] is True and labelled["techniques"] == r["techniques"]
+    assert labelled["claimable_techniques"] == [t["technique_id"] for t in r["techniques"]]
+    assert s.get("/api/v1/attack/map", params={"scenario": "x", "kind": "whatever"}).status_code == 422
 
 
 def test_ioc_normalize_canonicalises_and_refangs(env):
@@ -854,3 +861,27 @@ def test_the_demo_fixture_is_the_same_bytes_every_time_it_is_read_and_can_be_pin
     monkeypatch.setenv(fm.NOW_ENV, "2026-11-26T12:00:00Z")
     pinned = fm.fixture_alerts()
     assert pinned[0]["created_at"] == "2026-11-26T11:53:00Z" and _j.dumps(fm.fixture_alerts(), sort_keys=True) == _j.dumps(pinned, sort_keys=True)
+
+
+def test_runtime_review_is_replayable_and_private(env):
+    s = session(ADMIN)
+    route = "/api/v1/agent-events"
+    denial = dict(schema_version="runtime-event/v10", event_type="policy_decision", actor="test",
+                  capability_id="read", timestamp=1, result_status="denied", policy_context="rule",
+                  payload={"tenant": "test", "private": "never-persist-this"})
+    done = dict(denial, event_type="capability_invocation", timestamp=2, result_status="completed")
+    assert s.post(route, json={"runtime_events": [denial]}).json()["case_id"] is None
+    assert s.post(route, json={"runtime_events": [{}]}).status_code == 422
+    result = s.post(route, json={"runtime_events": [done, denial]}).json()
+    assert result["review"]["needs_readback"] and not result["review"]["verified"]
+    cid = result["case_id"]
+    assert cid == s.post(route, json={"runtime_events": [denial, done, done]}).json()["case_id"]
+    detail = s.get(f"/api/v1/cases/{cid}")
+    assert "never-persist-this" not in detail.text and detail.json()["actions_detail"] == []
+    assert s.post(route, json={"runtime_events": [denial, dict(done, payload={"tenant": "other"})]}).status_code == 422
+    check = dict(done, event_type="verification", timestamp=3, parent_event_id="op-result",
+                 actor="checker", evidence_refs=["receipt"])
+    rows = [denial, dict(done, event_id="op-result"), check, dict(check, result_status="failed")]
+    review = s.post(route, json={"runtime_events": rows}).json()["review"]
+    assert review["timeline"][0]["readbacks"] == ["completed", "failed"]
+    assert not review["verified"] and "Reconcile conflicting verifier reports" in review["next_checks"]

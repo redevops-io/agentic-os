@@ -39,15 +39,31 @@ async def hunt_validate(request: Request, p: Principal = Depends(api_v1.viewer),
 
 
 @router.get("/attack/map")
-def attack_map(scenario: str = "", p: Principal = Depends(api_v1.viewer)):
+def attack_map(scenario: str = "", kind: str = attack.KIND_OBSERVATION,
+               p: Principal = Depends(api_v1.viewer)):
+    """Which ATT&CK techniques a scenario NAME suggests, and what that claim is worth.
+
+    `kind=label` says the input is a document about a detection (a hub feed name, an allowlist entry) rather
+    than an observation of one, which makes the mapping advisory. No operator authorization context is applied
+    here: this endpoint maps, it does not adjudicate against a deployment's inventory — an anonymous caller
+    must not be able to produce a suppressed view of the rules by asking for one."""
     if not scenario or len(scenario) > 200:
         raise api_v1._err(422, "invalid_query", "scenario is required (at most 200 characters)")
+    if kind not in attack.KINDS:
+        raise api_v1._err(422, "invalid_query", f"kind must be one of {list(attack.KINDS)}")
     items = []
     for tid, token in attack.map_scenario_to_techniques(scenario):
         obj = attack.attack_pattern(tid)
         items.append({"technique_id": tid, "name": obj.props["name"], "tactic": obj.props["kill_chain_phases"][0]["phase_name"], "basis": token,
                       "url": obj.props["external_references"][0]["url"]})
-    return {"scenario": scenario, "techniques": items, "attack_version": attack.ATTACK_VERSION, "method": "deterministic scenario-name table, not a model"}
+    verdict = attack.adjudicate_scenario(scenario, kind=kind)
+    return {"scenario": scenario, "techniques": items, "attack_version": attack.ATTACK_VERSION,
+            "method": "deterministic scenario-name table, not a model",
+            "kind": verdict.kind, "advisory": verdict.advisory,
+            # What survives adjudication — identical to `techniques` here, because no operator context is
+            # supplied to this endpoint. Present so a client can never silently read a label-derived
+            # hypothesis as an evidenced finding.
+            "claimable_techniques": list(verdict.tags)}
 
 
 @router.post("/ioc/normalize")
@@ -80,6 +96,19 @@ async def agent_events(request: Request, p: Principal = Depends(api_v1.operator)
     if minimum not in ("info", "low", "medium", "high", "critical"):
         raise api_v1._err(422, "invalid_body", "min_severity must be info, low, medium, high or critical")
     try:
+        if "runtime_events" in b:
+            from .ai_security import investigate_batch
+
+            if set(b) != {"runtime_events"}:
+                raise ValueError("runtime_events requires a separate batch")
+            review = investigate_batch(b["runtime_events"])
+            if not review["findings"]:
+                return {"case_id": None, "review": review}
+            signal = {"kind": "runtime_assessment", "subject": review["fingerprint"],
+                      "source": "runtime-event/v10", "severity": "high" if review["needs_readback"] else "medium",
+                      "detail": " / ".join(review["next_checks"])}
+            result = live.ingest_agent_event(signal, actor=p.actor if p.kind == "user" else "service", via=p.via)
+            return {**result, "review": review}
         return live.ingest_agent_event(b, actor=p.actor if p.kind == "user" else "service", via=p.via, min_severity=minimum)
     except ValueError as e:
         raise api_v1._err(422, "invalid_event", str(e)) from None

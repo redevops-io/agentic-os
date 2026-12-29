@@ -1028,3 +1028,222 @@ def test_the_windows_group_takes_only_its_hosted_copies_from_native_packaging(tm
     bad = copy.deepcopy(doc)
     first_installer(bad, "windows")["build_artifact"] = "third-party-sources"
     assert any("only role source or source-index may come from it" in p for p in problems(w, bad, groups=["windows"], draft=True))
+
+
+# ── owner decision 2026-12-28: the Windows on Arm installers are an OCI artifact on GHCR (group windows-arm64, channel ghcr) ────────────
+
+ARM64_FILES = {"windows-arm64 (msi)": "Agentic.Apps.R0-prime_0.1.12_arm64_en-US.msi", "windows-arm64 (nsis exe)": "Agentic.Apps.R0-prime_0.1.12_arm64-setup.exe"}
+
+
+@pytest.fixture()
+def arm64(tmp_path, monkeypatch):
+    """A manifest with a qualified windows-arm64 group built at the windows group's pin (B) by the named arm64 signing run 888, and real files for it."""
+    monkeypatch.setitem(GROUP_VARIANTS, "windows-arm64", list(RM.OCI_VARIANTS["windows-arm64"]))      # only for World.group; required_gates.json is not changed
+    w = World(tmp_path / "evidence")
+    g = w.group("windows-arm64", B, TB, RM.WINDOWS_ARM64_SIGNING_WORKFLOW, "888")
+    g["channel"] = "ghcr"
+    g["build"][0]["artifacts"] = ["signed-containers-final"]
+    g["artifacts"].append({"file": "EVIDENCE.txt", "asset": "EVIDENCE-windows-arm64.txt", "role": "evidence", "sha256": "", "size": 0})
+    src = tmp_path / "dl" / "signed-containers-final"
+    src.mkdir(parents=True)
+    for a in g["artifacts"]:
+        a["build_artifact"] = "signed-containers-final"
+        if a["role"] == "installer":
+            a["file"] = ARM64_FILES[a["variant"]]
+            body = ("installer " + a["variant"]).encode()
+        elif a["role"] == "evidence":                                  # the signing run's evidence: distribution-mode signing, as stage requires of a signed group
+            body = f"build commit {B}\ndistribution:    gate enforced (--distribution) and passed\nRESULT: signify verification PASS\n".encode()
+        else:
+            body = json.dumps({"bomFormat": "CycloneDX", "components": [{"name": "x"}], "metadata": {"component": {"properties": [{"name": "redevops:source-commit", "value": B}]}}}).encode()
+        a["sha256"], a["size"] = hashlib.sha256(body).hexdigest(), len(body)
+        (src / a["file"]).write_bytes(body)
+    for a in g["artifacts"]:                                           # records bound to the files' real digests, as the owner's would be
+        if a["role"] == "installer":
+            a["qualification"] = [q for q in a["qualification"] if q["kind"] != "real-build-audit"] + [w.audit_ref(a["sha256"], B)]
+    post = json.loads((w.root / g["records"]["postsign"]["path"]).read_text())
+    post["signed_links"] = {a["variant"]: {"unsigned_sha256": a["sha256"], "signed_sha256": a["sha256"]} for a in g["artifacts"] if a["role"] == "installer"}
+    report = json.loads((w.root / g["records"]["release_gate_report"]["path"]).read_text())
+    report["evidence_record"]["signed_artifacts"] = {v: s["signed_sha256"] for v, s in post["signed_links"].items()}
+    p = w.ref("postsign-record", g["records"]["postsign"]["path"], post, TOOL)
+    r = w.ref("release-gate-report", g["records"]["release_gate_report"]["path"], report, TOOL)
+    g["records"] = {"postsign": {k: p[k] for k in ("path", "sha256")}, "release_gate_report": {k: r[k] for k in ("path", "sha256")}}
+    for a in g["artifacts"]:
+        if a["role"] == "installer":
+            a["qualification"] = [p, r] + [q for q in a["qualification"] if q["kind"] == "real-build-audit"]
+    w.doc = {"schema": RM.SCHEMA, "release_tag": "r0prime-v0.1.13", "product": {"name": "Agentic Apps R0-prime", "version": "0.1.12"},
+             "groups": {"windows": {"status": "pending", "channel": "github-release"}, "windows-arm64": g}}
+    w.freeze = {"groups": {"windows": {"commit": B, "tree": TB}}}
+    w.dl = tmp_path / "dl"
+    w.tmp = tmp_path
+    monkeypatch.setattr(RM, "release_state_problem", lambda path, channel: None if channel == "ghcr" else "not a release of channel ghcr")
+    return w
+
+
+def arm64_problems(w, doc=None, **kw):
+    kw.setdefault("freeze", w.freeze)
+    return RM.validate(doc or w.doc, ["windows-arm64"], REPO, [str(w.root)], **kw)["problems"]
+
+
+def signed_v1(w, **over):
+    """The owner-signed release-manifest.json (schema /1, scripts/release/verify_signed.py) of the seven-variant release, naming the arm64 files under ghcr_artifacts."""
+    inst = [a for a in w.doc["groups"]["windows-arm64"]["artifacts"] if a["role"] == "installer"]
+    doc = {"schema": "redevops.release-manifest/1", "release_commit": B,
+           "platforms": {"windows": [{"name": "App_x64_en-US.msi", "sha256": "1" * 64, "size": 3}]},
+           "ghcr_artifacts": {"windows-arm64": [{"name": a["file"], "sha256": a["sha256"], "size": a["size"]} for a in inst]}}
+    doc.update(over)
+    return doc
+
+
+def store_track(**over):
+    doc = {"arch": "arm64", "results": [{"check": c, "status": "pass"} for c in RM._presign_record().ARM64_STORE_TRACK]}
+    doc.update(over)
+    return doc
+
+
+def test_the_windows_arm64_group_is_qualified_like_any_group_and_built_at_the_windows_pin(arm64):
+    assert "windows-arm64" in RM.GROUPS and RM.CHANNELS["windows-arm64"] == "ghcr" and RM.BUILD_WORKFLOWS["windows-arm64"] == ("windows-signing-r0prime-arm64.yml",)
+    assert "windows-arm64" not in GROUP_VARIANTS or GROUP_VARIANTS["windows-arm64"] == list(RM.OCI_VARIANTS["windows-arm64"])
+    assert "windows-arm64" not in json.loads((ROOT / "packaging" / "acceptance" / "required_gates.json").read_text())["platform_groups"]["groups"]
+    assert arm64_problems(arm64) == []
+    assert any("freeze.json pins no commit for the windows group" in p for p in arm64_problems(arm64, freeze={"groups": {}}))
+    assert any("a group is published from the commit it was frozen at" in p for p in arm64_problems(arm64, freeze={"groups": {"windows": {"commit": A, "tree": TA}}}))
+    doc = copy.deepcopy(arm64.doc)
+    doc["groups"]["windows-arm64"]["artifacts"] = [a for a in doc["groups"]["windows-arm64"]["artifacts"] if a.get("variant") != "windows-arm64 (nsis exe)"]
+    assert any("the group is ['windows-arm64 (msi)', 'windows-arm64 (nsis exe)']" in p for p in arm64_problems(arm64, doc))
+    doc = copy.deepcopy(arm64.doc)
+    doc["groups"]["windows-arm64"]["build"][0]["workflow"] = RM.WINDOWS_SIGNING_WORKFLOW
+    assert any("built by windows-signing-r0prime.yml; the windows-arm64 group's files come from" in p for p in arm64_problems(arm64, doc))
+    doc = copy.deepcopy(arm64.doc)
+    first_installer(doc, "windows-arm64")["qualification"] = [q for q in first_installer(doc, "windows-arm64")["qualification"] if q["kind"] != "real-build-audit"]
+    assert arm64_problems(arm64, doc)                                  # no real-build audit, no publication
+
+
+def test_the_windows_arm64_files_come_only_from_the_arm64_signing_run_and_never_with_a_github_release_group(arm64):
+    assert RM.sources(arm64.doc, ["windows-arm64"]) == [("windows-arm64", RM.WINDOWS_ARM64_SIGNING_WORKFLOW, "888", "signed-containers-final")]
+    doc = copy.deepcopy(arm64.doc)
+    doc["groups"]["windows"] = manifest(windows=True, root=arm64.tmp / "w")["groups"]["windows"]
+    with pytest.raises(RM.Refused, match="never with a GitHub Release group"):
+        RM.sources(doc, ["windows", "windows-arm64"])
+    doc["groups"]["windows-arm64"]["build"][0]["workflow"] = RM.WINDOWS_SIGNING_WORKFLOW
+    with pytest.raises(RM.Refused, match="takes files from a Windows signing run"):          # the x64 signing run never stands for it
+        RM.sources(doc, ["windows-arm64"])
+    doc["groups"]["windows-arm64"]["build"][0]["workflow"] = "native-packaging.yml"
+    with pytest.raises(RM.Refused, match="come from a windows-signing-r0prime-arm64.yml run"):
+        RM.sources(doc, ["windows-arm64"])
+    doc["groups"]["linux-deb"] = manifest(root=arm64.tmp / "l")["groups"]["linux-deb"]
+    doc["groups"]["linux-deb"]["build"][0]["workflow"] = RM.WINDOWS_ARM64_SIGNING_WORKFLOW
+    with pytest.raises(RM.Refused, match="linux-deb: takes files from a Windows arm64 signing run"):
+        RM.sources(doc, ["linux-deb"])
+
+
+@pytest.mark.parametrize("group,workflow,over,signing,arm64_signing,text", [
+    ("windows-arm64", RM.WINDOWS_ARM64_SIGNING_WORKFLOW, {}, "", "888", None),
+    ("windows-arm64", RM.WINDOWS_ARM64_SIGNING_WORKFLOW, {}, "888", "", "named arm64 signing run"),            # the x64 signing run id does not stand for it
+    ("windows-arm64", RM.WINDOWS_ARM64_SIGNING_WORKFLOW, {}, "", "889", "named arm64 signing run"),
+    ("windows-arm64", RM.WINDOWS_ARM64_SIGNING_WORKFLOW, {"head_branch": "main"}, "", "888", "named arm64 signing run"),
+    ("windows-arm64", RM.WINDOWS_ARM64_SIGNING_WORKFLOW, {"head_branch": "feat/x"}, "", "888", "named arm64 signing run"),
+    ("windows-arm64", RM.WINDOWS_ARM64_SIGNING_WORKFLOW, {"conclusion": "failure"}, "", "888", "not completed/success"),
+    ("windows", RM.WINDOWS_ARM64_SIGNING_WORKFLOW, {}, "", "888", "named arm64 signing run"),                  # another group never takes the arm64 run
+    ("windows-arm64", RM.WINDOWS_SIGNING_WORKFLOW, {"path": ".github/workflows/windows-signing-r0prime.yml"}, "888", "888", "files come from"),
+])
+def test_the_arm64_signing_run_is_the_one_the_person_named_on_release_0_6_0(group, workflow, over, signing, arm64_signing, text):
+    run = run_doc(**{"id": 888, "path": f".github/workflows/{workflow}", "head_branch": "release/0.6.0", "head_sha": B, **over})
+    found = RM.run_problems(group, workflow, "888", run, "", signing, RM.Git(REPO), "signed-containers-final", arm64_signing)
+    assert (found == []) if text is None else any(text in p for p in found), found
+
+
+def test_the_check_run_command_takes_the_arm64_signing_run(tmp_path):
+    f = tmp_path / "run.json"
+    f.write_text(json.dumps(run_doc(id=888, path=".github/workflows/windows-signing-r0prime-arm64.yml", head_branch="release/0.6.0", head_sha=B)))
+    base = ["check-run", "--group", "windows-arm64", "--workflow", RM.WINDOWS_ARM64_SIGNING_WORKFLOW, "--run-id", "888", "--run-json", str(f), "--pin", B, "--repo", str(REPO)]
+    assert RM.main(base + ["--arm64-signing-run-id", "888"]) == 0
+    assert RM.main(base + ["--arm64-signing-run-id", "887"]) == 1
+    assert RM.main(base) == 1
+
+
+def test_stage_takes_the_arm64_group_only_for_channel_ghcr_and_alone(arm64):
+    names = RM.stage(arm64.doc, ["windows-arm64"], arm64.dl, arm64.tmp / "oci", "ghcr")
+    assert sorted(names) == sorted([RM.asset_name(a) for a in arm64.doc["groups"]["windows-arm64"]["artifacts"]] + ["release-manifest.windows-arm64.json"])
+    assert RM.file_problems(arm64.doc, ["windows-arm64"], arm64.tmp / "oci") == []
+    paths, extra = RM.staged_installers(arm64.doc, ["windows-arm64"], arm64.tmp / "oci")
+    assert sorted(Path(p).name for p in paths) == sorted(ARM64_FILES.values()) and extra == []
+    for channel in ("github-release", "github-prerelease", None):
+        with pytest.raises(RM.Refused, match="staged only for channel ghcr"):
+            RM.stage(arm64.doc, ["windows-arm64"], arm64.dl, arm64.tmp / f"x-{channel}", channel)
+    with pytest.raises(RM.Refused, match="channel ghcr stages only an OCI group"):
+        RM.stage(arm64.doc, ["windows"], arm64.dl, arm64.tmp / "y", "ghcr")
+    with pytest.raises(RM.Refused, match="alone"):
+        RM.stage(arm64.doc, ["windows", "windows-arm64"], arm64.dl, arm64.tmp / "z", "ghcr")
+
+
+def test_the_oci_tags_are_the_product_version(arm64):
+    assert RM.oci_tags(arm64.doc, "windows-arm64") == ("0.1.12-windows-arm64", "0.1.12-manifest")
+    doc = copy.deepcopy(arm64.doc)
+    doc["product"]["version"] = "0.1.12-rc1;x"
+    with pytest.raises(RM.Refused, match="not a plain version"):
+        RM.oci_tags(doc, "windows-arm64")
+    with pytest.raises(RM.Refused, match="not an OCI group"):
+        RM.oci_tags(arm64.doc, "windows")
+
+
+def test_the_oci_push_needs_the_owner_signed_manifest_to_name_exactly_these_installers_and_every_store_track_row_passed(arm64):
+    staged = arm64.tmp / "oci"
+    RM.stage(arm64.doc, ["windows-arm64"], arm64.dl, staged, "ghcr")
+    assert RM.oci_problems(arm64.doc, "windows-arm64", staged, signed_v1(arm64), store_track()) == []
+    inst = signed_v1(arm64)["ghcr_artifacts"]["windows-arm64"]
+    for change, text in (
+            (dict(schema="redevops.release-manifest/2"), "not schema redevops.release-manifest/1"),
+            (dict(release_commit=A), "the signed release-manifest.json is of"),
+            (dict(ghcr_artifacts={}), "names under ghcr_artifacts.windows-arm64 nothing"),
+            (dict(ghcr_artifacts={"windows-arm64": inst[:1]}), "names under ghcr_artifacts.windows-arm64"),
+            (dict(ghcr_artifacts={"windows-arm64": inst + inst[:1]}), "names under ghcr_artifacts.windows-arm64"),
+            (dict(ghcr_artifacts={"windows-arm64": [{**inst[0], "sha256": "0" * 64}, inst[1]]}), "names under ghcr_artifacts.windows-arm64"),
+            (dict(ghcr_artifacts={"windows-arm64": [{**inst[0], "size": 1}, inst[1]]}), "names under ghcr_artifacts.windows-arm64"),
+            (dict(platforms={"windows": [inst[0]]}), "under platforms")):
+        found = RM.oci_problems(arm64.doc, "windows-arm64", staged, signed_v1(arm64, **change), store_track())
+        assert any(text in p for p in found), (change, found)
+    rows = store_track()["results"]
+    for st in (store_track(arch="x64"), store_track(results=rows[:-1]), store_track(results=rows + rows[:1]),
+               store_track(results=[{**rows[0], "status": "fail"}] + rows[1:]), None, {"arch": "arm64"}):
+        assert any("Store-track results" in p for p in RM.oci_problems(arm64.doc, "windows-arm64", staged, signed_v1(arm64), st)), st
+    assert any("only a qualified group" in p for p in RM.oci_problems({**arm64.doc, "groups": {**arm64.doc["groups"], "windows-arm64": {
+        **arm64.doc["groups"]["windows-arm64"], "status": "pending"}}}, "windows-arm64", staged, signed_v1(arm64), store_track()))
+    (staged / "extra.txt").write_text("x")
+    assert any("does not name" in p for p in RM.oci_problems(arm64.doc, "windows-arm64", staged, signed_v1(arm64), store_track()))
+
+
+def test_the_oci_commands(arm64, capsys):
+    staged = arm64.tmp / "oci"
+    RM.stage(arm64.doc, ["windows-arm64"], arm64.dl, staged, "ghcr")
+    m, s, t = arm64.tmp / "m.json", arm64.tmp / "signed.json", arm64.tmp / "st.json"
+    m.write_text(json.dumps(arm64.doc))
+    s.write_text(json.dumps(signed_v1(arm64)))
+    t.write_text(json.dumps(store_track()))
+    assert RM.main(["oci-tag", "--manifest", str(m), "--group", "windows-arm64"]) == 0
+    assert capsys.readouterr().out.strip() == "0.1.12-windows-arm64 0.1.12-manifest"
+    base = ["oci-check", "--manifest", str(m), "--group", "windows-arm64", "--staged", str(staged), "--signed-manifest", str(s)]
+    assert RM.main(base + ["--store-track", str(t)]) == 0
+    assert RM.main(base + ["--store-track", str(arm64.tmp / "missing.json")]) == 1
+    assert "OCI PUBLICATION REFUSED" in capsys.readouterr().err
+
+
+def test_release_publish_cannot_name_the_arm64_group():
+    assert "windows-arm64" not in RM.WORKFLOW_PUBLISHABLE
+    t = (ROOT / ".github" / "workflows" / "release-publish.yml").read_text()
+    assert "windows-arm64" not in t and "ghcr" not in t
+
+
+def test_the_desktop_set_on_ghcr_is_one_tag_per_platform_and_the_manifest_and_the_release_groups_keep_their_channel(arm64, capsys):
+    assert RM.oci_all_tags(arm64.doc) == ["0.1.12-macos-arm64", "0.1.12-windows-x64", "0.1.12-windows-arm64", "0.1.12-linux-amd64", "0.1.12-linux-arm64",
+                                          "0.1.12-manifest"]
+    assert set(RM.oci_tags(arm64.doc, "windows-arm64")) <= set(RM.oci_all_tags(arm64.doc))
+    assert not any("snap" in t for t in RM.oci_all_tags(arm64.doc))                   # the Snap Store distributes snaps
+    assert {g: RM.CHANNELS[g] for g in ("windows", "linux-deb", "linux-appimage", "macos-dmg")} == {
+        "windows": "github-release", "linux-deb": "github-release", "linux-appimage": "github-release", "macos-dmg": "github-release"}
+    assert RM.OCI_GROUPS == ("windows-arm64",)                                         # the mirror of the release groups is not a channel of theirs
+    m = arm64.tmp / "m.json"
+    m.write_text(json.dumps(arm64.doc))
+    assert RM.main(["oci-tags", "--manifest", str(m)]) == 0
+    assert capsys.readouterr().out.split() == RM.oci_all_tags(arm64.doc)
+    m.write_text(json.dumps({**arm64.doc, "product": {"version": "0.1"}}))
+    assert RM.main(["oci-tags", "--manifest", str(m)]) != 0

@@ -5,6 +5,8 @@
   verify_signed.py windows --out DIR --stage inner|container --commit R [--expect-cn CN] [--package DIR] [--verifier-python PY --verifier FILE]
   verify_signed.py sshsig  --manifest FILE --sig FILE --pubkey FILE --commit R [--artifacts DIR]
   verify_signed.py release-manifest --evidence DIR --commit R --repo DIR --out FILE   (DIR/sbom/sbom-<os>-<arch>.cdx.json required)
+      (with DIR/signed/windows-arm64-container: the signed Windows arm64 installers, named under ghcr_artifacts.windows-arm64, never under platforms:
+       they are published as the GHCR OCI artifact, not on the GitHub Release - scripts/release/release_manifest.py, group windows-arm64)
 
 The macOS verifier replaces the c317 post-run script: no commit, tree or hash constants (every expectation comes from the run's input dmg, the release
 commit and the repository's own entitlements file) and a distribution run is expected (the PRIVATE-CANDIDATE statement is a failure). Check 4 of the c317
@@ -471,9 +473,21 @@ def release_manifest(evidence: Path, commit: str, repo: Path) -> bytes:
     doc = {"schema": "redevops.release-manifest/1", "release": "0.6.0", "release_commit": c, "release_tree": tree, "approval_sha256": approval,
            "evidence_manifest_sha256": sp.sha_f(evid) if evid.is_file() else None, "platforms": plats, "sbom": sbom_entries(evidence, plats, c),
            "linux_signing_policy": "P-LIN a: SHA256 of each package in this manifest; one detached SSHSIG over this manifest; the packages themselves are not individually signed"}
+    # The Windows arm64 installers are published as the GHCR OCI artifact (oci-desktop-release.yml), not on the GitHub Release: they are named apart from
+    # `platforms`, which lists exactly the release page's installers (release_assets_check.py) and never an arm64 file (presign_record.py manifest-check).
+    arm = evidence / "signed" / "windows-arm64-container"
+    arm_files: list = []
+    if arm.is_dir():
+        asums = sp.parse_sums(arm)
+        arm_files = [{"name": n, "size": (arm / n).stat().st_size, "sha256": h} for n, h in sorted(asums.items())
+                     if sp.regular_inside(arm, n) and sp.sha_f(arm / n) == h and n.lower().endswith((".msi", ".exe"))]
+        if len(arm_files) != len(asums) or not arm_files:
+            raise sp.Refused("a file of signed/windows-arm64-container does not match its SHA256SUMS, or it lists a file that is not an installer")
+        doc["ghcr_artifacts"] = {"windows-arm64": arm_files}
     text = (json.dumps(doc, indent=1, sort_keys=True) + "\n").encode()
-    signed_records = [p for d in (evidence / "signed" / "macos", win) for p in sorted(d.glob("*")) if p.name.startswith("EVIDENCE") or p.name == "SHA256SUMS"]
-    privacy_gate([mac[0], *(win / f["name"] for f in plats["windows"]), *(lin / f["name"] for f in plats["linux"]),
+    signed_records = [p for d in (evidence / "signed" / "macos", win, *((arm,) if arm_files else ())) for p in sorted(d.glob("*"))
+                      if p.name.startswith("EVIDENCE") or p.name == "SHA256SUMS"]
+    privacy_gate([mac[0], *(win / f["name"] for f in plats["windows"]), *(lin / f["name"] for f in plats["linux"]), *(arm / f["name"] for f in arm_files),
                   *(evidence / "sbom" / f["name"] for f in doc["sbom"]), *signed_records])
     return text
 

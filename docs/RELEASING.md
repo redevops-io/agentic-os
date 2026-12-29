@@ -125,6 +125,67 @@ A desktop release page must carry, besides the installers:
   release-manifest` (on the release branch) refuses a platform without its SBOM and lists each SBOM's sha256 in the
   manifest, so the one signature covers them.
 
+**The desktop set on GHCR.** The whole signed set is also an OCI artifact on `ghcr.io/redevops-io/agentic-apps-desktop`, one tag per
+platform, in the layout of the `0.6.1-*` tags:
+
+| Tag | Files |
+|---|---|
+| `<app version>-macos-arm64` | the notarized DMG and `sbom-macos-arm64.cdx.json` |
+| `<app version>-windows-x64` | the signed MSI and setup.exe and `sbom-windows-x64.cdx.json` |
+| `<app version>-windows-arm64` | the signed arm64 MSI and setup.exe (no SBOM yet) |
+| `<app version>-linux-amd64` | the deb, the AppImage and `sbom-linux-amd64.cdx.json` |
+| `<app version>-linux-arm64` | the deb, the AppImage and `sbom-linux-arm64.cdx.json` |
+| `<app version>-manifest` | `release-manifest.json`, `.sig` and `release-signing-key.pub` |
+
+Every platform tag also carries those three manifest files. Snaps are not pushed: the Snap Store distributes them. The tags are
+public and add-only, and none is ever overwritten.
+
+The macOS, Windows x64 and Linux tags mirror the published GitHub Release byte for byte. The workflow downloads each file that
+the owner-signed `release-manifest.json` names under `platforms` and `sbom` from the release, and refuses if one is missing or
+differs. The Windows on Arm installers are never files of the release page. They come from the arm64 signing run.
+
+1. Qualify the arm64 installers. Dispatch `desktop-candidate-acceptance.yml` with `windows_arm64_source_run_id` (the arm64
+   prebuild or signing run) and `windows_arm64_source_artifact`. Its `arm64-retention` job fails unless every gate that runs on
+   windows-x64 ran and passed on both arm64 variants. The seven-variant `retention` job and `required_gates.json` do not change.
+2. Before signing the release manifest, put the arm64 signing run's `signed-containers-final` under
+   `<evidence>/signed/windows-arm64-container`. `verify_signed.py release-manifest` then names the arm64 installers under
+   `ghcr_artifacts.windows-arm64`, outside `platforms`.
+3. Give the per-artifact manifest `packaging/release/manifests/<tag>.json` a `windows-arm64` group. Its channel is `ghcr` and
+   its build is the arm64 signing run. Each installer needs the same qualification records as any installer, the real-build
+   audit included. The other groups keep their channel: GHCR is only a mirror of them.
+4. Publish the GitHub Release as usual (`release-publish`). Then dispatch `oci-desktop-release.yml` from `release/0.6.0` with
+   `release_tag`, `arm64_signing_run_id` and the confirmation `PUBLISH OCI <release_tag> desktop <arm64_signing_run_id>`.
+   It runs in the `release` environment and verifies every tag before it pushes any:
+   - the freeze, the distribution and UI gates, and the arm64 group's manifest and run;
+   - the owner's signature;
+   - every file of the release;
+   - the source gate and release state of every installer;
+   - the privacy scan;
+   - that no existing tag differs.
+   It then pushes the absent tags with a pinned `oras` and reads every tag back anonymously.
+
+**Platform and version, before the push and on the read-back.** Each platform tag names its platform, os and architecture in its
+manifest annotations (`io.redevops.desktop.platform`, `.os`, `.architecture`; OCI names `darwin`, `windows`, `linux`, `amd64`,
+`arm64`). Each installer layer carries its own os, architecture and the evidence they were read from. They are read from the
+installer's own bytes (`scripts/release/installer_arch.py`), never from its name:
+
+| Format | What is read |
+|---|---|
+| MSI | the Summary Information Template (`x64;...`, `Arm64;...`) and the PE machine of the launcher and the sidecar inside it |
+| NSIS setup.exe | the PE machine of the launcher and the sidecar inside it (the NSIS stub itself is x86 for every target) |
+| deb | the control file's `Architecture` and the ELF machine of the launcher and the sidecar |
+| AppImage | the ELF machine of the AppImage runtime and of the launcher and the sidecar in its squashfs |
+| DMG | the Mach-O CPU type of the app's launcher and sidecar |
+
+A tag whose installer is of another platform refuses the publication. `oci_desktop_artifact.py versions` refuses unless one
+version holds everywhere: the tag prefix, `product.version` of the release's group manifest, every installer file name, and the
+`app_version` that `deploy/compat/releases.json` pairs with the release tag. That entry's `manifest_sha256` must also be the
+signed `release-manifest.json`, and its `build_commit` that file's `release_commit`. After the push, the read-back checks
+the digest, the layout, the manifest and layer annotations, the architectures read again from the public bytes, and the
+versions again.
+
+The package must grant this repository's Actions write access.
+
 After publishing, run the check of the published release and wait for it:
 
 ```bash
