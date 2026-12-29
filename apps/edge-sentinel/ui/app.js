@@ -171,12 +171,29 @@ function kv(pairs) {
 function actionCard(c, a) {
   const info = ctx.info, dry = info.mode.dry_run;
   const d = a.decision, r = a.receipt, v = a.verification;
+  let readback = v?.detail;
+  if (v && d?.via === "runtime" && a.params?.target && r?.external_ref) {
+    try {
+      const proof = JSON.parse(v.detail);
+      if (proof.case === ctxCaseId && proof.execution.request === a.request_id &&
+          proof.execution.receipt === r.receipt_id && proof.execution.mission === r.external_ref) {
+        readback = h("div", null, kv([
+          ["Mission", proof.execution.mission], ["Target", proof.retest.target],
+          ["Directory mode", proof.finding.mode + " → " + proof.retest.mode],
+          ["Host reads denied", String(proof.retest.host_denied)],
+          ["Service mounts readable", String(proof.retest.binds)],
+          ["QA run", proof.retest.run], ["Deployment", proof.retest.deployment],
+          ["Receipt ID", proof.execution.receipt]
+        ]));
+      }
+    } catch { /* Other operators return ordinary text. */ }
+  }
   const card = h("section", { class: "card", "aria-label": `Action ${a.request_id}` },
-    h("div", { class: "row" }, h("strong", null, `${a.capability.replace("sentinel.", "")} ${a.params.ip}`), state(a.state)),
+    h("div", { class: "row" }, h("strong", null, `${a.capability.replace("sentinel.", "")} ${a.params.ip || a.params.target || ""}`), state(a.state)),
     kv([["Action", h("code", null, a.request_id)], ["Digest", h("code", null, short(a.digest, 20))], ["Parameters", h("code", null, JSON.stringify(a.params))],
         ["Decision", d ? `${d.approved ? "approved" : "rejected"} by ${d.actor} (${d.role || "n/a"}) via ${d.via} at ${when(d.at)}` : "none yet"],
         ["Rationale", d && d.rationale], ["Receipt", r ? `${r.status}${r.dry_run ? " (dry run)" : ""} at ${when(r.at)}${r.error ? `: ${r.error}` : ""}` : ""],
-        ["Read-back", v ? h("span", null, state(v.state), " ", v.detail) : ""]]));
+        ["Read-back", v ? h("span", null, state(v.state), " ", readback) : ""]]));
   const row = h("div", { class: "actions-row" });
   if (c.active && can("operator")) {
     if (a.state === "AWAITING_APPROVAL") {

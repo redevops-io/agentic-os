@@ -1,0 +1,10 @@
+[Unit]
+Description=Sentinel Projects directory investigation and authorized remediation
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -Es /etc/sentinel-mode/host.py
+TimeoutStartSec=270
+UMask=0077
