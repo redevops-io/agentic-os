@@ -351,6 +351,8 @@ def test_workflow_restart_revocation_and_readback_are_distinct(stack):
 
     assert "Effect: unavailable" in ask("Is it verified?")
     assert "Unavailable here: Independent effect" in ask("What is missing?")
+    restored = TestClient(create_app(SampleProjectionProvider())).get(path, params=params).json()
+    assert [t["question"] for t in restored["conversation"]] == ["Is it verified?", "What is missing?"]
     env.setattr(interactive, "current_principal", lambda *_: None)
     reads = len(fake.calls)
     assert restarted.get(path, params=params).status_code == 404

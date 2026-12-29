@@ -204,7 +204,12 @@ def build_router(runtime: MissionRuntime):
         return _mission_view(m.id)
 
     @router.get("")
-    def list_missions(request: Request):
+    def list_missions(request: Request, sentinel_ids: bool = False):
+        if sentinel_ids:
+            caller = caller_of(request)
+            if not caller or caller.anonymous or not caller.tenant or caller.role != "requester":
+                raise HTTPException(403, "scoped mission credential required")
+            return {"tenant": caller.tenant, "ids": [r["id"] for r in runtime.missions() if _visible(r["id"], request)]}
         return {"missions": [r for r in runtime.missions() if _visible(r["id"], request)]}
 
     @router.get("/{mid}")

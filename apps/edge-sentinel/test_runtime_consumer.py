@@ -215,3 +215,37 @@ def test_removed_source_downgrades_prior_assessment(tmp_path, monkeypatch):
     monkeypatch.setattr(consumer.fixture_mode, "read_refusal", lambda _: None)
     assert consumer.sync() == []
     assert "missing_source" in consumer.timeline(hs, cid)["issues"]
+
+
+def test_live_discovery_continues_across_new_missions(tmp_path, monkeypatch):
+    rt, first, client, token = mission(tmp_path, monkeypatch)
+    rt.run(first)
+    hs = HistoryStore(str(tmp_path / "live.db"))
+    settings = dict(SENTINEL_MISSION_URL="http://127.0.0.1", SENTINEL_MISSION_IDS="*",
+                    SENTINEL_MISSION_TENANT="alpha", SENTINEL_MISSION_TOKEN=token)
+    monkeypatch.setattr(consumer.history_store, "get", lambda: hs)
+    monkeypatch.setattr(consumer, "app_settings", lambda path: settings)
+    monkeypatch.setattr(consumer.fixture_mode, "enabled", lambda: False)
+    monkeypatch.setattr(consumer.fixture_mode, "read_refusal", lambda _: None)
+    monkeypatch.setattr(consumer.httpx, "Client", lambda **kw: TestClient(client.app))
+    assert consumer.sync()[0]["cursor"] == 2
+    second = rt.create_mission("inventory again", tenant="alpha",
+                               principal=principal_of_caller(control_auth.resolve_caller(None, token)),
+                               selected_capability="inventory.read", bind_selected=True, policy_refs=["inventory.read"])
+    rt.run(second.id)
+    assert len(consumer.sync()) == 2
+    consumer.sync()
+    assert len(hs.rows("SELECT * FROM runtime_events")) == 4
+    settings["SENTINEL_MISSION_TENANT"] = "other"
+    assert consumer.sync() == [{"status": "missing_source"}]
+    settings["SENTINEL_MISSION_TENANT"] = "alpha"
+    settings["SENTINEL_MISSION_TOKEN"] = "expired"
+    assert consumer.sync() == [{"status": "revoked_source"}]
+    rt.store.close()
+
+
+def test_discovery_rotates_even_if_entire_first_batch_fails():
+    ids = [f"mission_{i:03}" for i in range(65)]
+    batches = [consumer._next_batch("test", "alpha", ids) for _ in range(3)]
+    assert all(len(batch) == 32 for batch in batches)
+    assert set().union(*batches) == set(ids)
