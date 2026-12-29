@@ -22,6 +22,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 /// The file in the app's config directory (the container in the sandbox) that keeps the bookmarks.
 pub const STORE_FILE: &str = "folder-grants.json";
@@ -132,9 +134,73 @@ pub fn record_line<'a>(paths: impl IntoIterator<Item = &'a str>) -> String {
 pub struct Row<'a> {
     pub id: &'a str,
     pub path: &'a str,
-    /// `ok` (readable now) or `unavailable` (the bookmark no longer resolves: moved to the Trash, deleted, on a volume that is
-    /// not mounted).
+    /// `ok` (the access is held AND this process could open the folder for listing just now), `unreadable` (the access is held
+    /// but the system refused to open the folder: its permissions were changed, for example `chmod 000`), or `unavailable` (the
+    /// bookmark no longer resolves, or the folder is not there any more: moved to the Trash, deleted, renamed while the app
+    /// runs, on a volume that is not mounted or that did not answer in time).
     pub state: &'static str,
+}
+
+/// How long listing the folders waits for the read checks, which run side by side: a hung network or removable volume is
+/// listed as not available instead of holding up the window.
+pub const CHECK_WAIT: Duration = Duration::from_millis(1500);
+
+/// One check: can this process open `path` for listing now? Only the directory is opened (no entry is read).
+pub fn read_state(path: &str) -> &'static str {
+    match std::fs::read_dir(path) {
+        Ok(_) => "ok",
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => "unreadable",
+        Err(_) => "unavailable",
+    }
+}
+
+type Slot = Arc<(Mutex<Option<&'static str>>, Condvar)>;
+
+/// The checks still running, by path: one per folder however often the list is asked for (a check held up by a hung volume is
+/// waited for again, never repeated). At most one entry per kept folder.
+static RUNNING: Mutex<Vec<(String, Slot)>> = Mutex::new(Vec::new());
+
+fn start_check(path: &str) -> Slot {
+    let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, slot)) = running.iter().find(|(p, _)| p == path) {
+        return slot.clone();
+    }
+    let slot: Slot = Arc::new((Mutex::new(None), Condvar::new()));
+    let (p, mine) = (path.to_string(), slot.clone());
+    let spawned = std::thread::Builder::new().name("folder-read-check".to_string()).spawn(move || {
+        let state = read_state(&p);
+        *mine.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
+        mine.1.notify_all();
+        RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, s)| !Arc::ptr_eq(s, &mine));
+    });
+    if spawned.is_err() {
+        // no thread: nothing is claimed readable
+        *slot.0.lock().unwrap_or_else(|e| e.into_inner()) = Some("unavailable");
+        return slot;
+    }
+    running.push((path.to_string(), slot.clone()));
+    slot
+}
+
+/// [`read_state`] for each path, side by side; a check that has not answered within `wait` counts as `unavailable` (it goes on
+/// in the background and the next list waits for that same check).
+pub fn read_states(paths: &[String], wait: Duration) -> Vec<&'static str> {
+    let slots: Vec<Slot> = paths.iter().map(|p| start_check(p)).collect();
+    let deadline = Instant::now() + wait;
+    slots
+        .iter()
+        .map(|slot| {
+            let mut answer = slot.0.lock().unwrap_or_else(|e| e.into_inner());
+            while answer.is_none() {
+                let now = Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                answer = slot.1.wait_timeout(answer, deadline - now).unwrap_or_else(|e| e.into_inner()).0;
+            }
+            answer.unwrap_or("unavailable")
+        })
+        .collect()
 }
 
 pub fn list_json(rows: &[Row<'_>]) -> String {
@@ -148,7 +214,7 @@ pub use native::Grants;
 
 #[cfg(feature = "mas")]
 mod native {
-    use super::{load, record_line, save, upsert, Entry, Row};
+    use super::{load, read_states, record_line, save, upsert, Entry, Row, CHECK_WAIT};
     use objc2::rc::Retained;
     use objc2::runtime::Bool;
     use objc2::MainThreadMarker;
@@ -340,18 +406,40 @@ mod native {
             Ok(())
         }
 
-        /// The sidecar's record: the folders the launcher is accessing now.
+        /// The sidecar's record: the folders the launcher is accessing now (the grants the person made and has not removed).
+        /// A folder whose access is held but that cannot be read now (`unreadable` in the list) stays in it: the record says
+        /// what was granted, not what is readable. The sidecar checks, as itself, that a folder can be read before it registers
+        /// one and again at every read (agentic_os/desktop_sources.py: `grant_unreadable`, `access_lost`), so the grant gives
+        /// nothing the system refuses. Dropping it would end the sources made from it whenever the record happened to be sent
+        /// while the folder was unreadable, and nothing would bring them back once the permissions are restored, because the
+        /// record is sent only at start and after a change in this list.
         pub fn record(&self) -> String {
             let st = self.lock();
             record_line(st.entries.iter().filter(|e| st.held.contains_key(&e.id)).map(|e| e.path.as_str()))
         }
 
+        /// The list the page shows. A held folder is `ok` only when it can be opened for listing now, at the place its bookmark
+        /// resolved to (the held URL); the checks run outside the lock, side by side, at most [`CHECK_WAIT`].
         pub fn list_json(&self) -> String {
-            let st = self.lock();
-            let rows: Vec<Row<'_>> = st
-                .entries
+            let snapshot: Vec<(String, String, Option<String>)> = {
+                let st = self.lock();
+                st.entries
+                    .iter()
+                    .map(|e| {
+                        let at = st.held.get(&e.id).map(|h| path_of(&h.0).filter(|p| super::path_ok(p)).unwrap_or_else(|| e.path.clone()));
+                        (e.id.clone(), e.path.clone(), at)
+                    })
+                    .collect()
+            };
+            let held: Vec<String> = snapshot.iter().filter_map(|(_, _, at)| at.clone()).collect();
+            let mut states = read_states(&held, CHECK_WAIT).into_iter();
+            let rows: Vec<Row<'_>> = snapshot
                 .iter()
-                .map(|e| Row { id: &e.id, path: &e.path, state: if st.held.contains_key(&e.id) { "ok" } else { "unavailable" } })
+                .map(|(id, path, at)| Row {
+                    id,
+                    path,
+                    state: if at.is_some() { states.next().unwrap_or("unavailable") } else { "unavailable" },
+                })
                 .collect();
             super::list_json(&rows)
         }
@@ -395,6 +483,51 @@ mod native {
             let rows: serde_json::Value = serde_json::from_str(&g3.list_json()).unwrap();
             assert_eq!(rows[0]["state"], "unavailable");
             assert_eq!(g3.record(), record_line([]));
+            let _ = std::fs::remove_dir_all(&base);
+        }
+
+        /// Restores a folder's permissions when the test ends, also when it fails.
+        struct Restore(std::path::PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        // OS-store check 11.1 (chmod000): a folder whose access is held but whose permissions were taken away is not "ok".
+        #[test]
+        fn a_held_folder_that_cannot_be_read_is_listed_as_unreadable_never_as_ok() {
+            use std::os::unix::fs::PermissionsExt;
+            // SAFETY: geteuid has no preconditions.
+            if unsafe { libc::geteuid() } == 0 {
+                eprintln!("skipped: root reads a folder whatever its permissions");
+                return;
+            }
+            let base = std::env::temp_dir().join(format!("rdo-grants-{}", super::super::new_id()));
+            let docs = base.join("locked");
+            std::fs::create_dir_all(&docs).unwrap();
+            let docs = std::fs::canonicalize(&docs).unwrap();
+            let cfg = base.join("cfg");
+            let g = Grants::default();
+            g.init(&cfg);
+            assert_eq!(g.add_paths(&[docs.clone()]), (1, None));
+            let state = |g: &Grants| serde_json::from_str::<serde_json::Value>(&g.list_json()).unwrap()[0]["state"].clone();
+            assert_eq!(state(&g), "ok");
+            let restore = Restore(docs.clone());
+            std::fs::set_permissions(&docs, std::fs::Permissions::from_mode(0o000)).unwrap();
+            assert!(std::fs::read_dir(&docs).is_err(), "this process can still read a chmod 000 folder");
+            assert_eq!(state(&g), "unreadable");
+            // the grant stays in the sidecar's record (the sidecar checks the folder itself before and while it reads it)
+            assert_eq!(g.record(), record_line([docs.to_str().unwrap()]));
+            // after a restart it is the same: the bookmark resolves, the folder cannot be read
+            let g2 = Grants::default();
+            g2.init(&cfg);
+            assert_eq!(state(&g2), "unreadable");
+            // permissions given back: readable again, with nothing to do in the app
+            drop(restore);
+            assert_eq!(state(&g), "ok");
+            assert_eq!(state(&g2), "ok");
             let _ = std::fs::remove_dir_all(&base);
         }
     }
@@ -467,6 +600,35 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
         assert_eq!(v, serde_json::json!({ "folder_grants": ["/Users/example/Downloads/contracts", "/Volumes/Docs/2026 \"q\""] }));
         assert_eq!(record_line([]), "{\"folder_grants\":[]}\n");
+    }
+
+    #[test]
+    fn a_folder_is_readable_only_when_it_can_be_opened_now() {
+        let dir = tmp_dir("read");
+        let p = dir.to_str().unwrap().to_string();
+        let gone = dir.join("missing").to_str().unwrap().to_string();
+        let file = dir.join("file");
+        std::fs::write(&file, b"x").unwrap();
+        let file = file.to_str().unwrap().to_string();
+        assert_eq!(read_state(&p), "ok");
+        assert_eq!(read_state(&gone), "unavailable");
+        assert_eq!(read_state(&file), "unavailable");
+        // side by side, in order, the same path asked twice at once
+        assert_eq!(read_states(&[p.clone(), gone.clone(), p.clone()], CHECK_WAIT), ["ok", "unavailable", "ok"]);
+        assert!(read_states(&[], CHECK_WAIT).is_empty());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = dir.join("locked");
+            std::fs::create_dir(&locked).unwrap();
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            // root (or a file system that ignores modes) still opens it: nothing to check then
+            if std::fs::read_dir(&locked).is_err() {
+                assert_eq!(read_state(locked.to_str().unwrap()), "unreadable");
+            }
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

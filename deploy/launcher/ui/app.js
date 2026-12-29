@@ -351,6 +351,7 @@
   let portalFolders = false;
   const FOLDER_STATES = {
     ok: "Readable.",
+    unreadable: "Not readable: this app is not allowed to read this folder now (for example, its permissions were changed). Change them back, or remove it and choose another folder.",
     unavailable: "Not available: the folder was moved to the Trash, deleted, or is on a disk that is not connected. Remove it, then choose it again.",
   };
   // The strict snap: the access comes from the desktop's file chooser (XDG Desktop Portal) and stays in the desktop's own permission store.
