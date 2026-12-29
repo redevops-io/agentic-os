@@ -1,8 +1,6 @@
-"""Read-only Sidekick views. Only opaque origin bookmarks persist on disk."""
+"""Read-only Sidekick views. Conversation history follows the authenticated bookmark lifetime."""
 
 from __future__ import annotations
-
-from collections import deque
 
 import hashlib
 import json
@@ -338,8 +336,6 @@ class Bookmarks:
         self.hub = hub
         directory = os.environ.get("AGENTIC_OS_WRITES_DIR", "").strip()
         self.lock = threading.Lock()
-        # Bound process-local history across all reviews. Never serialize chat to the bookmark database.
-        self.turns = deque(maxlen=256)
         self.db = sqlite3.connect(
             os.path.join(directory, "views.sqlite")
             if directory and os.path.isdir(directory)
@@ -349,6 +345,13 @@ class Bookmarks:
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS origins(view_id TEXT PRIMARY KEY, owner TEXT, product TEXT,"
             "ref TEXT, kind TEXT, thread TEXT, project TEXT, created INTEGER)"
+        )
+
+        self.db.execute("PRAGMA foreign_keys=ON")
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS review_turns("
+            "seq INTEGER PRIMARY KEY, view_id TEXT REFERENCES origins(view_id) ON DELETE CASCADE,"
+            "revision TEXT, event_id TEXT, turn TEXT, UNIQUE(view_id,event_id))"
         )
 
     def attach(self, ctx, reply):
@@ -408,9 +411,12 @@ class Bookmarks:
         if view and view.get("availability") == "available":
             with self.lock:
                 view["conversation"] = [
-                    turn for key, expiry, turn in self.turns
-                    if key == (vid, thread, view["revision"]) and expiry > time.monotonic()
-                ][-12:]
+                    json.loads(row[0])
+                    for row in self.db.execute(
+                        "SELECT turn FROM review_turns WHERE view_id=? AND revision=? ORDER BY seq DESC LIMIT 12",
+                        (vid, view["revision"]),
+                    )
+                ][::-1]
         return view
 
     def answer(self, ctx, text):
@@ -471,8 +477,16 @@ class Bookmarks:
             },
         }
 
-        key = (v["view_id"], v["origin"]["thread_id"], v["revision"])
         turn = {"question": text.strip(), "answer": reply["text"], "step_id": step["id"]}
-        with self.lock:
-            self.turns.append((key, time.monotonic() + 3600, turn))
+        with self.lock, self.db:
+            self.db.execute(
+                "INSERT OR IGNORE INTO review_turns(view_id,revision,event_id,turn) "
+                "SELECT view_id,?,?,? FROM origins WHERE view_id=? AND thread=?",
+                (v["revision"], ev["event_id"], json.dumps(turn), v["view_id"], v["origin"]["thread_id"]),
+            )
+            self.db.execute(
+                "DELETE FROM review_turns WHERE view_id=? AND seq NOT IN "
+                "(SELECT seq FROM review_turns WHERE view_id=? ORDER BY seq DESC LIMIT 12)",
+                (v["view_id"], v["view_id"]),
+            )
         return reply

@@ -22,6 +22,21 @@ _STRINGS = ("event_id", "operation_id", "session_id", "capability_id", "target",
             "receipt_id", "request_id")
 _LIMIT = 128
 _PULL = threading.Lock()
+_rotation = None
+
+
+def _next_batch(source, tenant, ids):
+    """A failed or stalled producer must not monopolize the next timer tick."""
+    global _rotation
+    ordered = sorted(ids)
+    start = 0
+    if _rotation and _rotation[:2] == (source, tenant):
+        from bisect import bisect_right
+        start = bisect_right(ordered, _rotation[2])
+    batch = (ordered[start:] + ordered[:start])[:32]
+    if batch:
+        _rotation = (source, tenant, batch[-1])
+    return batch
 
 
 def _identifier(value):
@@ -244,13 +259,16 @@ def _save_page(hs, stream, source, tenant, mid, page):
     return {"cursor": cursor, "head": head}
 
 
-def pull(hs, client, url, token, tenant, mid):
-    """Read one page through the tenant-scoped Mission service. Trust only the configured service."""
+def _validate_source(url, token, tenant, mid):
     parts = urlsplit(url)
     if (not parts.hostname or parts.username or parts.query or parts.fragment or not token or
             not tenant or not _identifier(tenant) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,160}", mid)
             or not (parts.scheme == "https" or parts.scheme == "http" and parts.hostname in ("127.0.0.1", "::1"))):
         raise ValueError("invalid mission source configuration")
+
+
+def pull(hs, client, url, token, tenant, mid):
+    _validate_source(url, token, tenant, mid)
     source = "mission-" + sha256_hex(url)[:16]
     stream = sha256_hex([source, tenant, mid])
     state = hs.one("SELECT * FROM runtime_sources WHERE stream=?", (stream,))
@@ -295,13 +313,40 @@ def sync():
         return [{"status": "already_syncing"}]
     try:
         source = "mission-" + sha256_hex(url)[:16]
+        failure = None
+        discover = configured and ids == ["*"]
+        if discover:
+            ids = []
+            try:
+                _validate_source(url, token, tenant, "discovery")
+                with httpx.Client(trust_env=False) as client:
+                    response = client.get(url.rstrip("/") + "/missions", params={"sentinel_ids": "true"},
+                                          headers={"Authorization": "Bearer " + token}, follow_redirects=False, timeout=8)
+                    if response.status_code in (401, 403):
+                        failure = "revoked_source"
+                    if response.status_code != 200:
+                        raise ValueError("mission discovery unavailable")
+                    listing = response.json()
+                    if (not isinstance(listing, dict) or listing.get("tenant") != tenant
+                            or not isinstance(listing.get("ids"), list)):
+                        raise ValueError("wrong tenant or invalid discovery response")
+                    for mid in listing["ids"]:
+                        _validate_source(url, token, tenant, mid)
+                    ids = list(dict.fromkeys(listing["ids"]))
+            except (httpx.HTTPError, ValueError, TypeError):
+                failure = failure or "missing_source"
+        visible = set(ids)
+        if discover:
+            ids = _next_batch(source, tenant, ids)
         with hs.transaction():
             for old in hs.rows("SELECT * FROM runtime_sources WHERE status='available'"):
                 if (configured and old["source"] == source and old["tenant"] == tenant
-                        and old["mission_id"] in ids):
+                        and old["mission_id"] in visible):
                     continue
-                hs.run("UPDATE runtime_sources SET status='missing_source' WHERE stream=?", (old["stream"],))
-                _reconcile(hs, old["stream"], "source removed")
+                hs.run("UPDATE runtime_sources SET status=? WHERE stream=?", (failure or "missing_source", old["stream"]))
+                _reconcile(hs, old["stream"], failure or "source removed")
+        if failure:
+            return [{"status": failure}]
         if not url:
             return []
         if not configured:
