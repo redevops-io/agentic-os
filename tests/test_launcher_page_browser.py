@@ -328,11 +328,14 @@ STUB = """
 """
 
 
-# The folders the stub lists in the mas flavour: one readable, one whose bookmark no longer resolves, one with markup in its name.
+# The folders the stub lists in the mas flavour: one readable, one whose bookmark no longer resolves, one with markup in its name, one whose
+# access is held but whose permissions were taken away (chmod 000), and one whose state word the page does not know.
 FOLDERS = [
     {"id": "0123456789ab", "path": "/Users/example/Documents/Policies", "state": "ok"},
     {"id": "abcdef012345", "path": "/Volumes/Archive/2025", "state": "unavailable"},
     {"id": "fedcba987654", "path": "/Users/example/<img src=x onerror=window.__pwn=1>", "state": "ok"},
+    {"id": "0a1b2c3d4e5f", "path": "/Users/example/Documents/Locked", "state": "unreadable"},
+    {"id": "5f4e3d2c1b0a", "path": "/Users/example/Documents/Odd", "state": "<b>ok</b>"},
 ]
 # The Model view's starting state in the stub: one allowed address whose name carries markup (it must be shown as text), and one
 # model server found on this Mac.
@@ -1279,7 +1282,7 @@ def test_axe_has_no_violation_in_the_launcher_page(browser, viewport, scheme, st
             _wait(page, "() => !document.getElementById('model-pick').hidden")
         elif state == "mas-folders":
             page.click("#open-folders")
-            _wait(page, "() => document.querySelectorAll('#folders-list .folder-row').length === 3")
+            _wait(page, "() => document.querySelectorAll('#folders-list .folder-row').length === 5")
         elif state in ("main-armed", "main-armed-waiting"):
             page.click("#docker-purge")
             assert page.locator("#docker-purge").inner_text() == WAIT_LABEL
@@ -1796,7 +1799,7 @@ def test_the_mas_folders_view_lists_paths_as_text_adds_through_the_panel_and_rem
     _wait(page, "() => !document.getElementById('open-folders').hidden")
     page.evaluate("window.__calls.length = 0")
     page.click("#open-folders")
-    _wait(page, "() => document.querySelectorAll('#folders-list .folder-row').length === 3")
+    _wait(page, "() => document.querySelectorAll('#folders-list .folder-row').length === 5")
     assert _calls(page) == ["folders_list"]
     assert page.evaluate("document.activeElement.id") == "folders-title"
     assert page.input_value("#folder-path-0123456789ab") == "/Users/example/Documents/Policies"
@@ -1804,6 +1807,14 @@ def test_the_mas_folders_view_lists_paths_as_text_adds_through_the_panel_and_rem
     rows = page.locator("#folders-list .folder-row")
     assert rows.nth(0).locator(".folder-state").inner_text() == "Readable."
     assert rows.nth(1).locator(".folder-state").inner_text().startswith("Not available")
+    # OS-store check 11.1 (chmod000): a held folder that cannot be read is never said to be readable
+    locked = rows.nth(3).locator(".folder-state")
+    assert locked.inner_text() == ("Not readable: this app is not allowed to read this folder now (for example, its permissions were changed). "
+                                   "Change them back, or remove it and choose another folder.")
+    assert "state-unreadable" in locked.get_attribute("class")
+    # a state word the page does not know is shown as not available, never as readable
+    assert rows.nth(4).locator(".folder-state").inner_text().startswith("Not available")
+    assert [rows.nth(i).locator(".folder-state").inner_text() for i in range(5)].count("Readable.") == 2
     # a path is a value, never markup, and never a link
     assert page.input_value("#folder-path-fedcba987654") == "/Users/example/<img src=x onerror=window.__pwn=1>"
     assert page.locator("#view-folders img").count() == 0 and page.locator("#view-folders a").count() == 0
@@ -1836,11 +1847,11 @@ def test_a_refused_folder_is_said_in_an_alert_and_the_list_stays(browser, served
     ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas", choose_fails=True))
     _wait(page, "() => !document.getElementById('open-folders').hidden")
     page.click("#open-folders")
-    _wait(page, "() => document.querySelectorAll('#folders-list .folder-row').length === 3")
+    _wait(page, "() => document.querySelectorAll('#folders-list .folder-row').length === 5")
     page.click("#folders-choose")
     _wait(page, "() => !document.getElementById('folders-error').hidden")
     assert "did not give access" in page.inner_text("#folders-error")
-    assert page.locator("#folders-list .folder-row").count() == 3
+    assert page.locator("#folders-list .folder-row").count() == 5
     assert page.evaluate("document.getElementById('folders-choose').disabled") is False
     assert _viol(page) == [] and problems == []
     ctx.close()
