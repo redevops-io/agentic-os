@@ -166,8 +166,9 @@ def tick(root, target, invoke=exchange):
             if (probe["mode"] not in ("0711", "0750", "0755", "0770", "0775", "0777")
                     or probe["mode"] != finding["mode"] or not probe["healthy"] or probe["binds"] != 7):
                 return "investigate"
-            token = os.environ["AGENTIC_OS_TENANT_TOKENS"].split("=", 1)[1]
-            actor = principal_of_caller(control_auth.resolve_caller(None, token))
+            token = secrets.token_hex(32)
+            settings = {"AGENTIC_OS_TENANT_TOKENS": TENANT + "=" + token}
+            actor = principal_of_caller(control_auth.resolve_caller(None, token, environ=settings))
             cap = capability_id(target)
             m = rt.create_mission("Restrict " + target + " for " + case, tenant=TENANT, principal=actor,
                                   selected_capability=cap, bind_selected=True, policy_refs=[cap])
@@ -198,7 +199,6 @@ def main():
     if not target:
         raise SystemExit("missing target")
     os.environ.update(AGENTIC_OS_PROFILE="production", AGENTIC_OS_GATE_READS="1",
-                      AGENTIC_OS_TENANT_TOKENS=TENANT + "=" + secrets.token_hex(32),
                       AGENTIC_OS_AUTHORITY_DB=str(root / "authority.db"),
                       AGENTIC_OS_REPLAY_DB=str(root / "replay.db"),
                       AGENTIC_OS_APPROVAL_SECRET=(root / "approval.secret").read_text().strip(),

@@ -14,7 +14,7 @@ c = importlib.import_module("edge-sentinel.corrective")
 @pytest.fixture
 def replica(tmp_path, monkeypatch):
     for k, v in dict(SENTINEL_STATE_DIR=str(tmp_path), AGENTIC_OS_PROFILE="production",
-                     AGENTIC_OS_GATE_READS="1", AGENTIC_OS_TENANT_TOKENS="sentinel-ops=" + secrets.token_hex(32),
+                     AGENTIC_OS_GATE_READS="1",
                      AGENTIC_OS_APPROVAL_SECRET=secrets.token_hex(32),
                      AGENTIC_OS_AUTHORITY_DB=str(tmp_path / "authority.db"),
                      AGENTIC_OS_REPLAY_DB=str(tmp_path / "replay.db")).items():
