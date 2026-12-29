@@ -120,7 +120,8 @@
       "agentic_os/mission/profile.py",
       "agentic_os/projects/approver_auth.py",
       "agentic_os/projects/operator_gate.py",
-      "agentic_os/projects_api.py"
+      "agentic_os/projects_api.py",
+      "apps/edge-sentinel/corrective.py"
     ]
   }
 }

@@ -273,7 +273,7 @@ class HistoryStore:
     def _case_row(self, r: dict) -> dict:
         bundle = json.loads(r["bundle_json"])
         c = bundle["case"]
-        acts = self.rows("SELECT request_id, capability, params_json, state FROM actions WHERE case_id=?", (r["case_id"],))
+        acts = self.rows("SELECT request_id, capability, params_json, state, EXISTS(SELECT 1 FROM decisions d WHERE d.request_id=actions.request_id) AS decided FROM actions WHERE case_id=?", (r["case_id"],))
         open_a = next(({"request_id": a["request_id"], "capability": a["capability"], "parameters": json.loads(a["params_json"]), "state": a["state"]}
                        for a in acts if a["state"] in ("AWAITING_APPROVAL", "APPROVED", "FAILED")), None)
         return {"case_id": r["case_id"], "case_type": r["case_type"], "severity": r["severity"], "status": r["status"], "title": r["title"],
@@ -281,7 +281,8 @@ class HistoryStore:
                 # when a person closed the case on a verified re-test; None while it is open, and for a case closed before the time was kept
                 "resolved_at": (c.get("closure") or None) if r["status"] == "RESOLVED" else None,
                 "counts": {"evidence": len(c.get("evidence_refs", [])), "findings": len(c.get("finding_refs", [])),
-                           "actions": len(c.get("action_refs", [])), "decisions": len(c.get("decision_refs", []))},
+                           "actions": max(len(acts), len(c.get("action_refs", []))),
+                           "decisions": max(sum(a["decided"] for a in acts), len(c.get("decision_refs", [])))},
                 "open_action": open_a}
 
     def list_cases(self, *, status: str = "", severity: str = "", q: str = "", limit: int = 50, cursor: "str | None" = None, tenant=None) -> dict:
