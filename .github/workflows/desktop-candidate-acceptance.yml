@@ -595,20 +595,36 @@ jobs:
         id: launcher-windows
         if: always() && runner.os == 'Windows'
         shell: pwsh
+        # windows-arm64 only (owner decision 2026-12-29): the web view runs on Microsoft's Fixed Version WebView2 runtime 131.0.2903.86 for arm64,
+        # the version the x64 gate qualified on, because runtime 159 drops the remote-debugging switch msedgedriver passes (diag 52317319847,
+        # 52343356081). Pinned by sha256, Microsoft's Authenticode signature checked, fail closed (packaging/acceptance/webview2_fixed_runtime.py, called by launcher_gui.py).
+        # Only this step's launcher_gui.py process tree gets WEBVIEW2_BROWSER_EXECUTABLE_FOLDER; every other step and every x64 variant keep the evergreen runtime.
+        # The runtime exists only on the runner: it is neither bundled nor redistributed. The launcher is the installed one, unchanged.
+        env:
+          WV2_FIXED_VERSION: "131.0.2903.86"
+          WV2_FIXED_URL: https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/50ce5dbb-3300-42d7-a077-0b739e3349dc/Microsoft.WebView2.FixedVersionRuntime.131.0.2903.86.arm64.cab
+          WV2_FIXED_SHA256: fd18276adbbf9391299f2cecdd2f15b65a293aa94a52146cddf6d0ed9fd0bce6
+          WV2_DRIVER_URL: https://msedgedriver.microsoft.com/131.0.2903.86/edgedriver_arm64.zip
+          WV2_DRIVER_SHA256: d1da469f8d2af308eae6f82c775f668fe45c9864bbab39ffd01c94e55fdb6bb7
         run: |
           cargo install tauri-driver --locked --quiet
           pip install --quiet selenium
           $app = Join-Path (Split-Path $env:SIDECAR) 'agentic-r0prime.exe'
           if (-not (Test-Path $app)) { throw "launcher not found next to the sidecar: $app" }
-          # the WebDriver must match the WebView2 runtime that renders the window, not the Edge browser, and its architecture (arm64 on the arm64 variants)
-          $wv = (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue).pv
-          if (-not $wv) { $wv = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue).pv }
-          if (-not $wv) { throw 'no WebView2 runtime version in the registry' }
-          $driverArch = if ('${{ matrix.arch }}' -eq 'arm64') { 'arm64' } else { 'win64' }
-          "WebView2 runtime $wv ($driverArch)"
-          Invoke-WebRequest "https://msedgedriver.microsoft.com/$wv/edgedriver_$driverArch.zip" -OutFile edgedriver.zip
-          Expand-Archive edgedriver.zip -DestinationPath edgedriver -Force
-          $env:NATIVE_DRIVER = (Resolve-Path edgedriver\msedgedriver.exe).Path
+          if ('${{ matrix.arch }}' -eq 'arm64') {
+            # launcher_gui.py fetches the pinned runtime and driver, refuses them unless sha256 and Microsoft's signature match, and sets
+            # WEBVIEW2_BROWSER_EXECUTABLE_FOLDER and NATIVE_DRIVER for its own process tree only
+            $env:WV2_FIXED_OUT = Join-Path $env:RUNNER_TEMP 'webview2-fixed'
+          } else {
+            # the WebDriver must match the WebView2 runtime that renders the window, not the Edge browser
+            $wv = (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue).pv
+            if (-not $wv) { $wv = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue).pv }
+            if (-not $wv) { throw 'no WebView2 runtime version in the registry' }
+            "WebView2 runtime $wv (win64)"
+            Invoke-WebRequest "https://msedgedriver.microsoft.com/$wv/edgedriver_win64.zip" -OutFile edgedriver.zip
+            Expand-Archive edgedriver.zip -DestinationPath edgedriver -Force
+            $env:NATIVE_DRIVER = (Resolve-Path edgedriver\msedgedriver.exe).Path
+          }
           python packaging/acceptance/launcher_gui.py $app launcher_gui.json
 
       - name: Linux - the launcher window of the AppImage itself (the .AppImage file is what is started; it unpacks and runs itself, so no FUSE is needed), under a virtual display
