@@ -102,3 +102,13 @@ def test_stale_qa_and_limit(replica):
         assert poll() == status
     assert calls.count("restrict") == 3
     assert stat.S_IMODE(directory.stat().st_mode) == 0o755
+
+
+def test_directory_operator_requires_gate_when_permissions_enabled(monkeypatch):
+    from agentic_os import app_gate
+    monkeypatch.setenv("CR_PERMISSIONS", "1")
+    monkeypatch.setattr(app_gate, "_GATES", {})
+    monkeypatch.setattr(app_gate, "_PROCESS_AUTHORIZER", None)
+    op = c.directory_operator("projects.secrets.restrict_test", "fixture", lambda _: pytest.fail("ungated write"))
+    result = op.invoke("projects.secrets.restrict_test", {})
+    assert result["status"] == "denied" and result["executed"] is False

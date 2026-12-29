@@ -9,13 +9,14 @@ from pathlib import Path
 
 from agentic_os.mission import authority, control_auth
 from agentic_os.mission.executor import Executor
-from agentic_os.mission.operator_sdk import LocalOperatorClient, Operator, capability
+from agentic_os.mission.operator_sdk import LocalOperatorClient
 from agentic_os.mission.principal import principal_of_caller
 from agentic_os.mission.registry import CapabilityRegistry
 from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.store import EventStore
 from . import history_store, live
 from .case_store import CaseStore
+from .operator import directory_operator
 from .evidence import canonical_json, sha256_hex
 
 PROFILE = "projects.directory-access.v1"
@@ -45,11 +46,7 @@ def mission_runtime(root, target, request, receipt, invoke):
             raise RuntimeError("effect uncertain")
         return {"target": target, "request_id": request, "receipt_id": receipt}
 
-    op = Operator("projects", [capability(
-        cap, correct, provides=["target"], permissions=[cap], side_effecting=True,
-        outputs={"target": "string", "request_id": "string", "receipt_id": "string"},
-        resource_keys=[target], idempotency="none",
-    )])
+    op = directory_operator(cap, target, correct)
     registry = CapabilityRegistry()
     registry.register(op.manifest)
     log = root / "corrective.jsonl"

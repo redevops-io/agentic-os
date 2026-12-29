@@ -38,6 +38,7 @@ def main():
            "-v", "agentic-os-stack_sentinel_state:/history",
            "-v", f"{ROOT}/corrective.py:/app/edge_sentinel/corrective.py:ro",
            "-v", f"{ROOT}/live.py:/app/edge_sentinel/live.py:ro",
+           "-v", f"{ROOT}/sentinel_operator.py:/app/edge_sentinel/operator.py:ro",
            "--entrypoint", "python", IMAGE, "-m", "edge_sentinel.corrective", *sys.argv[1:]]
     before = None
     changed = False
