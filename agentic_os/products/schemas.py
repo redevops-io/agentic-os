@@ -16,6 +16,9 @@ from typing import Any, Dict, List, Mapping
 from agentic_os.schema_check import SchemaError, validate
 
 CASE_ID = r"^case-[0-9a-f]{16}$"
+# Runtime cases carry 24 hex digits. Only the read tool may accept them.
+REVIEW_CASE = r"case-[0-9a-f]{16}(?:[0-9a-f]{8})?"
+REVIEW_CASE_ID = "^" + REVIEW_CASE + "$"
 ACTION_ID = r"^act-[0-9a-f]{16}$"
 RUN_ID = r"^r[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$"
 TARGET_ID = r"^tgt-[0-9a-f]{12}$"
@@ -48,7 +51,7 @@ INPUT_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "status": {"type": "string", "enum": ["open", "investigating", "contained", "closed"]},
         "severity": {"type": "string", "enum": ["critical", "high", "medium", "low", "info"]},
         "q": _s(maxLength=80), "limit": _LIMIT, "cursor": _s(CURSOR)}),
-    "security.sentinel_get_case": _obj({"case_id": _s(CASE_ID)}, ("case_id",)),
+    "security.sentinel_get_case": _obj({"case_id": _s(REVIEW_CASE_ID)}, ("case_id",)),
     "security.sentinel_list_actions": _obj({
         "state": {"type": "string", "enum": ["AWAITING_APPROVAL", "APPROVED", "EXECUTED", "FAILED", "REJECTED"]},
         "limit": _LIMIT, "cursor": _s(CURSOR)}),

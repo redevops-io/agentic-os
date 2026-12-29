@@ -20,9 +20,9 @@ from agentic_os.sidekick.capability import CapabilityDomain as D, CapabilityRegi
 from agentic_os.sidekick.orchestrator import CapabilityResult, SidekickOrchestrator
 
 from .hub import ProductHub
-from .schemas import INPUT_SCHEMAS
+from .schemas import INPUT_SCHEMAS, REVIEW_CASE
 
-_CASE = re.compile(r"\bcase-[0-9a-f]{16}\b")
+_CASE = re.compile(r"\b" + REVIEW_CASE + r"\b")
 _ACT = re.compile(r"\bact-[0-9a-f]{16}\b")
 _RUN = re.compile(r"\br[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}\b")
 _TGT = re.compile(r"\btgt-[0-9a-f]{12}\b")

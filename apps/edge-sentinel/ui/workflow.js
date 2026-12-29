@@ -245,14 +245,16 @@ export function viewCard(label, load, handlers = {}) {
                       const view = button("View evidence", async () => {
                         view.disabled = true;
                         const preview = node("pre");
+                        view.textContent = "Loading evidence…";
                         try {
                           const content = await handlers.evidence(item);
                           if (content instanceof Node) preview.append(content);
                           else preview.textContent = content;
                         } catch { preview.textContent = "Evidence unavailable. Check access or refresh the source."; }
-                        if (view.isConnected) detail.append(preview);
+                        if (view.isConnected) view.replaceWith(preview);
                       });
                       detail.append(view);
+                      view.click(); // Selection opens the authenticated evidence preview immediately.
                     }
                     detail.scrollIntoView({block:"nearest"});
                   }, "iv-select");
