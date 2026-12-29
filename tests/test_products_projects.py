@@ -389,3 +389,17 @@ def test_workflow_qa_projection_distinguishes_failed_assertion_and_bundle(stack)
         assert not any(call["method"] == "POST" for call in qa.calls)
     finally:
         qa.close()
+
+
+def test_mission_case_identifiers_are_recognized_for_read_only_review():
+    import re
+    from agentic_os.products.chat import _CASE
+    from agentic_os.products.schemas import CASE_ID, INPUT_SCHEMAS, REVIEW_CASE_ID
+
+    read = INPUT_SCHEMAS["security.sentinel_get_case"]["properties"]["case_id"]["pattern"]
+    assert read == REVIEW_CASE_ID
+    for length in (15, 16, 17, 23, 24, 25):
+        ref = "case-" + "a" * length
+        assert bool(_CASE.search("show security case " + ref)) == (length in (16, 24))
+        assert bool(re.fullmatch(read, ref)) == (length in (16, 24))
+        assert bool(re.fullmatch(CASE_ID, ref)) == (length == 16)

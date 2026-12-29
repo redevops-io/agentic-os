@@ -14,7 +14,7 @@ import time
 import uuid
 
 from .principal import current_principal
-from .schemas import CASE_ID, RUN_ID
+from .schemas import REVIEW_CASE_ID, RUN_ID
 from .tools import ProductTools
 
 SCHEMA = "aos.interactive-view/v1"
@@ -357,7 +357,7 @@ class Bookmarks:
         if (
             cap not in (CASE, RUN)
             or not refs
-            or not re.fullmatch(CASE_ID if cap == CASE else RUN_ID, refs[0])
+            or not re.fullmatch(REVIEW_CASE_ID if cap == CASE else RUN_ID, refs[0])
         ):
             return
         product = reply["data"]["product"]
