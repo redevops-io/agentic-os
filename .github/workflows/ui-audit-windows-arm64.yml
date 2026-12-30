@@ -1,0 +1,110 @@
+name: ui-audit-windows-arm64
+# Evidence for a real-build UI audit of one Windows on Arm installer of r0prime-v0.1.13 (desktop 0.1.12): the exact signed bytes a
+# windows-signing-r0prime-arm64.yml run made (artifact signed-containers-final), checked against the release manifest's sha256, installed as an
+# ordinary install on a hosted windows-11-arm runner (real Windows 11 on Arm, its real Credential Manager, the evergreen WebView2 runtime the
+# image carries), started from its Start-menu shortcut and driven through its real UI: the launcher window by UI Automation, the app's pages in
+# Edge over the DevTools protocol on 127.0.0.1. The app writes, reads back after a restart and removes a model key through Credential Manager;
+# an MCP agent is connected; the app is uninstalled. packaging/acceptance/ui_audit/windows/audit_session.ps1 does it and keeps screenshots,
+# UI Automation dumps, page text and a JSON log, uploaded as one workflow artifact.
+#
+# This run is not the audit and qualifies nothing by itself: an auditor reviews every screenshot, explores further where needed, writes the
+# findings and the report, and records them with packaging/acceptance/ui_audit/write_record.py (packaging/acceptance/ui_audit/README.md).
+# Manual only; a read-only token (actions: read downloads the signing run's artifact); no other credential; nothing is published.
+on:
+  workflow_dispatch:
+    inputs:
+      signing_run_id:
+        description: "The windows-signing-r0prime-arm64.yml run whose signed-containers-final holds the installer (the manifest names run 52582286135)"
+        required: true
+      installer:
+        description: "Which installer: msi (windows-arm64 (msi)) or nsis (windows-arm64 (nsis exe))"
+        required: true
+        type: choice
+        options: [msi, nsis]
+      install_mode:
+        description: "wizard: the installer's own dialogs with every default, as a user who double-clicks it; silent: its defaults without dialogs"
+        required: false
+        default: wizard
+        type: choice
+        options: [wizard, silent]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    name: audit evidence, windows-arm64 (${{ inputs.installer }})
+    runs-on: windows-11-arm
+    timeout-minutes: 75
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ inputs.signing_run_id }}
+      KIND: ${{ inputs.installer }}
+      MODE: ${{ inputs.install_mode }}
+      MANIFEST: packaging/release/manifests/r0prime-v0.1.13.json
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: The run is a successful windows-signing-r0prime-arm64.yml run
+        shell: bash
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "signing_run_id must be a run number"; exit 1; }
+          gh run view "$RUN_ID" -R "$GITHUB_REPOSITORY" --json workflowName,path,headBranch,headSha,conclusion,event > signing-run.json
+          python -I - signing-run.json "$MANIFEST" "$RUN_ID" <<'PY'
+          import json, sys
+          run, manifest, rid = json.load(open(sys.argv[1])), json.load(open(sys.argv[2])), sys.argv[3]
+          print(json.dumps(run))
+          assert run.get("path", "").endswith("windows-signing-r0prime-arm64.yml"), "not a windows-signing-r0prime-arm64.yml run"
+          assert run.get("conclusion") == "success", f"the run's conclusion is {run.get('conclusion')}"
+          named = [str(b.get("run_id")) for b in manifest["groups"]["windows-arm64"]["build"]]
+          if rid not in named:
+              print(f"note: the manifest names the build run(s) {named}, not {rid}: only the sha256 check below decides which bytes are audited")
+          PY
+      - name: Download signed-containers-final and check the installer's sha256 and size against the release manifest
+        shell: bash
+        run: |
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n signed-containers-final -D dl
+          (cd dl && if [ -f SHA256SUMS ]; then sha256sum --check --strict SHA256SUMS; fi)
+          python -I - "$MANIFEST" "$KIND" dl <<'PY' >> "$GITHUB_ENV"
+          import hashlib, json, os, sys
+          manifest, kind, d = json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3]
+          variant = {"msi": "windows-arm64 (msi)", "nsis": "windows-arm64 (nsis exe)"}[kind]
+          group = manifest["groups"]["windows-arm64"]
+          art = [a for a in group["artifacts"] if a.get("role") == "installer" and a.get("variant") == variant]
+          assert len(art) == 1, f"the manifest names {len(art)} installers of {variant}"
+          art = art[0]
+          path = os.path.join(d, art["file"])
+          assert os.path.isfile(path), f"{art['file']} is not in signed-containers-final: {sorted(os.listdir(d))}"
+          h = hashlib.sha256()
+          with open(path, "rb") as f:
+              for block in iter(lambda: f.read(1 << 20), b""):
+                  h.update(block)
+          assert h.hexdigest() == art["sha256"], f"{art['file']}: sha256 {h.hexdigest()} is not the manifest's {art['sha256']}"
+          assert os.path.getsize(path) == art["size"], f"{art['file']}: size {os.path.getsize(path)} is not the manifest's {art['size']}"
+          print(f"INSTALLER={os.path.abspath(path)}")
+          print(f"INSTALLER_SHA256={art['sha256']}")
+          print(f"SOURCE_COMMIT={group['source']['commit']}")
+          sys.stderr.write(f"{variant}: {art['file']} sha256 {art['sha256']} = manifest; source commit {group['source']['commit']}\n")
+          PY
+      - name: Install it, drive the real launcher and the app's pages, write/read/remove a key through Credential Manager, connect an agent, uninstall
+        shell: powershell
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'ui-audit'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item signing-run.json $out
+          Set-Content -LiteralPath (Join-Path $out 'provenance.txt') -Encoding utf8 -Value @(
+            "installer $env:INSTALLER", "sha256 $env:INSTALLER_SHA256", "source commit $env:SOURCE_COMMIT", "signing run $env:RUN_ID",
+            "harness commit $env:GITHUB_SHA (this workflow's checkout)", "workflow run $env:GITHUB_RUN_ID attempt $env:GITHUB_RUN_ATTEMPT", "install mode $env:MODE")
+          & "$env:GITHUB_WORKSPACE\packaging\acceptance\ui_audit\windows\audit_session.ps1" -Installer $env:INSTALLER -Sha256 $env:INSTALLER_SHA256 -Out $out `
+            -InstallMode $env:MODE -Python (Get-Command python).Source -SecretDir (Join-Path $env:RUNNER_TEMP 'ui-audit-secret')
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: ui-audit-windows-arm64-${{ inputs.installer }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/ui-audit
+          if-no-files-found: error
+          retention-days: 30
