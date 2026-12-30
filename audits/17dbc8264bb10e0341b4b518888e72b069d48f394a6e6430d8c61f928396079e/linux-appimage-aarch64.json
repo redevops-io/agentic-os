@@ -1,0 +1,101 @@
+{
+ "artifact": {
+  "file": "Agentic Apps R0-prime_0.1.12_aarch64.AppImage",
+  "size": 129931784
+ },
+ "artifact_sha256": "17dbc8264bb10e0341b4b518888e72b069d48f394a6e6430d8c61f928396079e",
+ "audited_at": "2026-12-30T12:02:34Z",
+ "auditor": "independent agent (Claude)",
+ "findings": [
+  {
+   "evidence": "a-ai/rm-leftovers.txt sha256 69bf4587d01d2d43fa06c60534b067c98d8421825756339e2dc8c61381eba53b",
+   "id": "L-4",
+   "severity": "minor",
+   "status": "open",
+   "title": "Removing the app leaves all user data, agent token files and the keyring item, and nothing in the app says so (the Retention text says everything is deleted with the app's data)"
+  },
+  {
+   "evidence": "a-ai/shots/ai-r-agents.txt sha256 e017d75aaf852c89a617fe39e72d005b9eb8db26e57a249270a8cd02191672e3",
+   "id": "L-8",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Search box shows the macOS shortcut hint (⌘K) on Linux"
+  },
+  {
+   "evidence": "a-ai/shots/ai-r-today.txt sha256 f8ea2e6524257c3ba32965fd19cd29ec4ccde8885f2f1a51c0f9e82b59815a70",
+   "id": "L-9",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "'N of 4 left' above five numbered setup steps"
+  },
+  {
+   "evidence": "a-ai/shots/ai20-wx1-keyed.png sha256 ba962ac4819b013a7b2a8269bfe4ae4cd41b9c330504d5a02253d43d287afa6f",
+   "id": "L-10",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Launcher line 'Release, release line r0-prime.'"
+  },
+  {
+   "evidence": "a-ai/shots/ai20-wx1-keyed.png sha256 ba962ac4819b013a7b2a8269bfe4ae4cd41b9c330504d5a02253d43d287afa6f",
+   "id": "L-12",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Other product names: keyring item 'rAIls Apps credential store key', launcher check header 'ReDevOps — device readiness', sign-in tab title"
+  },
+  {
+   "evidence": "a-ai/shots/ai30-restart-start.png sha256 ac04ea24cb56ce07b947847845ec91e09d6c66718ea6f9b978531bf181c67e04",
+   "id": "L-13",
+   "severity": "minor",
+   "status": "open",
+   "title": "After the app quits, its open page shows contradictory banners: 'This page keeps trying and refreshes by itself when the app answers again' and 'this page cannot reconnect on its own' (as DMG MI-2)"
+  },
+  {
+   "evidence": "a-ai/shots/ai22-agents.png sha256 9c259c19043e4940ba35bd3f5ef38ece2aec91ded42394ce68b05add57fde0ad",
+   "id": "L-14",
+   "severity": "minor",
+   "status": "open",
+   "title": "Launcher AI agents list prefixes every agent's grants with 'May read:', also for write and install grants ('May read: apps.use, apps.install, apps.records.write'); the grant names are exact and the browser Agents page describes each truthfully"
+  }
+ ],
+ "findings_by_severity": {
+  "blocker": 0,
+  "cosmetic": 4,
+  "major": 0,
+  "minor": 3
+ },
+ "harness": {
+  "commit": "a50635ed0e6d5dc717b207a284678880ea6e613f",
+  "dirty": false
+ },
+ "harness_defects": [
+  {
+   "handling": "re-read the window position from a screenshot; clicks redone",
+   "id": "H-1",
+   "what": "auditor clicked the launcher at stale coordinates (window placed lower than expected, or still minimized), so two clicks missed"
+  },
+  {
+   "handling": "quoted; relaunched",
+   "id": "H-2",
+   "what": "auditor passed the AppImage path with spaces to launch.sh unquoted on one relaunch"
+  },
+  {
+   "handling": "deleted the app's item through the Secret Service D-Bus API (no secret read) and restarted the upgrade test from a clean state",
+   "id": "H-3",
+   "what": "secret-tool is not installed on the VM base, so the auditor's keyring clean-up before the upgrade test did nothing"
+  },
+  {
+   "handling": "opened a copy of the launch page to sign in to 0.1.11",
+   "id": "H-4",
+   "what": "the 0.1.11 GA launcher could not open its file:// launch page in snap Firefox (a property of the old version)"
+  }
+ ],
+ "os_version": "Ubuntu 24.04.5 LTS arm64 (clean Lima VM, Apple Virtualization; XFCE on Xvfb, gnome-keyring 46.1, snap Firefox 162)",
+ "real_build": true,
+ "real_credential_store": true,
+ "real_ui": true,
+ "report_path": "audit-reports/17dbc8264bb10e0341b4b518888e72b069d48f394a6e6430d8c61f928396079e/linux-appimage-aarch64.md",
+ "report_sha256": "beca1f5f049d62802ffa102749ff3b23eda17cf5a936a908f1d3f53d745f0ff7",
+ "schema": "redevops.real-build-audit/1",
+ "scratch_instance": false,
+ "source_commit": "20c9a0cf75ac8667a512cab0c01037344139a4ad"
+}
