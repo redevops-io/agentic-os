@@ -107,7 +107,8 @@ Each audit covers the common checklist, then its platform's list. For every item
 - **Download and install.**
   - Download the DMG with Safari in the audited account, so it gets the quarantine attribute. `macos/install_dmg.sh` checks the sha256 and adds the attribute if the file came another way.
   - The DMG window, then drag to Applications.
-  - The Gatekeeper dialogs on the signed and notarized app. Record codesign, `spctl` and stapler output.
+  - The Gatekeeper dialogs on the signed and notarized app. Record codesign and `spctl` output, and the DMG's stapled ticket (`codesign -dv` prints `Notarization Ticket=stapled`; `stapler` needs the developer tools, which a clean Mac does not have, and calling it there only opens their installer). After a real drag, `macos/install_dmg.sh DMG SHA OUT --verify-only` records these without copying the app again.
+  - In a clean VM driven over ssh: macOS keeps `~/Downloads`, `~/Documents` and `~/Desktop` from the ssh shell, so check the downloaded file from a Terminal window in the audited session; there is no `python3` until the developer tools are installed, so run `ax_text.py` and `common/mcp_call.py` on the controlling machine (`UI_AUDIT_REMOTE` runs the app's `rails-mcp` in the VM).
 - **Keychain.**
   - The login keychain item (`macos/keychain_check.sh io.redevops.agentic-apps.r0prime.credentials`), with no "Keychain Not Found" dialog.
   - Prompts, and what "Always Allow" and "Deny" do.
@@ -186,10 +187,10 @@ Each driver takes the installer path and sha256 (where it installs) and an outpu
 | Platform | Script | Does |
 |---|---|---|
 | all | `common/standin_model.py` | OpenAI-compatible stand-in, optional key, logs fingerprints only; `make-key`, `fingerprint` |
-| all | `common/mcp_call.py` | MCP stdio client for `rails-mcp`; the helper reads the token file itself |
+| all | `common/mcp_call.py` | MCP stdio client for `rails-mcp`; the helper reads the token file itself; with `UI_AUDIT_REMOTE` the helper runs in the VM |
 | all | `common/evidence_index.py` | `SHA256SUMS` of the evidence folder; refuses when a file holds the dummy key or a launch code |
 | macOS | `macos/install_dmg.sh` | sha256 check, quarantine as a download, Finder copy, codesign/spctl/stapler verdicts |
-| macOS | `macos/gui.js`, `macos/drive.sh` | input with CoreGraphics, accessibility tree from System Events, AXPress by name, screenshots; local or in a VM (`UI_AUDIT_REMOTE`) |
+| macOS | `macos/gui.js`, `macos/drive.sh` | input with CoreGraphics, accessibility tree from System Events, AXPress by name, the window's text through the pasteboard (`text`: fast on long pages), screenshots; local or in a VM (`UI_AUDIT_REMOTE`) |
 | macOS | `macos/ax_text.py` | an accessibility dump as visible text with click centres, and as a tree |
 | macOS | `macos/keychain_check.sh` | the login keychain item's attributes, never its secret |
 | Windows | `windows/install.ps1`, `windows/wizard.ps1`, `windows/uninstall.ps1` | sha256 check, the installer's own wizard with defaults (or silent), each page captured; what is left after uninstall |

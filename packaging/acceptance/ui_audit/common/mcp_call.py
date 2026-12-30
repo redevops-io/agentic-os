@@ -6,11 +6,16 @@
     mcp_call.py HELPER TOKEN_FILE call TOOL @ARGS.json
 
 The token is never read or printed here: the helper reads RAILS_TOKEN_FILE itself. Standard library only.
+
+To drive the helper of an app installed in a VM or on another machine (a clean macOS has no python3 until the developer tools are installed),
+set UI_AUDIT_REMOTE to the command that opens a shell there, as for macos/drive.sh, e.g. UI_AUDIT_REMOTE="ssh audit-vm". HELPER and TOKEN_FILE
+are then paths on that machine: the helper runs there and reads the token file there, so the token never leaves it.
 """
 from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 
@@ -21,8 +26,14 @@ def main(argv=None) -> int:
         print(__doc__, file=sys.stderr)
         return 2
     helper, token_file, op = argv[0], argv[1], argv[2]
-    env = dict(os.environ, RAILS_TOKEN_FILE=token_file)
-    p = subprocess.Popen([helper], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, text=True, encoding="utf-8")
+    remote = os.environ.get("UI_AUDIT_REMOTE", "").strip()
+    if remote:
+        cmd = shlex.split(remote) + [f"RAILS_TOKEN_FILE={shlex.quote(token_file)} {shlex.quote(helper)}"]
+        env = dict(os.environ)
+    else:
+        cmd = [helper]
+        env = dict(os.environ, RAILS_TOKEN_FILE=token_file)
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, text=True, encoding="utf-8")
     counter = [0]
 
     def rpc(method, params=None, notify=False):
