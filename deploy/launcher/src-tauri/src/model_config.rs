@@ -204,6 +204,21 @@ pub fn request_line(
     line
 }
 
+/// The one line `bootstrap --key-record-on-stdin` ("Check this device") reads: the credential store's key and where it is kept when
+/// the OS store gave it, else that store's problem in words (`keychain_problem`), so the report can say why a saved model key
+/// cannot be read. Never an argument; the report prints neither the line nor the key.
+pub fn report_line(
+    key: &Result<(crate::credentials_key::MasterKey, crate::credentials_key::StoreKind), String>,
+) -> crate::credentials_key::SecretString {
+    match key {
+        Ok((k, kind)) => k.record_line(*kind),
+        Err(problem) => {
+            let obj = json!({ "keychain_problem": problem });
+            crate::credentials_key::SecretString::new(format!("{obj}\n"))
+        }
+    }
+}
+
 fn zero_values(v: &mut Value) {
     match v {
         Value::String(s) => crate::credentials_key::zero_string(s),
@@ -322,6 +337,24 @@ mod tests {
         assert_eq!(v["op"], "test");
         assert_eq!(v["credentials_key"], &*k.encoded());
         assert_eq!(v["credentials_store"], "key-file");
+    }
+
+    #[test]
+    fn the_device_reports_line_carries_the_store_key_or_the_keychain_problem_never_both() {
+        let k = crate::credentials_key::obtain(&Fake::default(), &mut |b: &mut [u8]| {
+            b.fill(7);
+            Ok(())
+        })
+        .unwrap();
+        let line = report_line(&Ok((k.clone(), crate::credentials_key::StoreKind::KeyFile)));
+        assert!(line.ends_with('\n') && line.matches('\n').count() == 1);
+        let v: Value = serde_json::from_str(line.trim_end()).unwrap();
+        assert_eq!(v["credentials_key"], &*k.encoded());
+        assert_eq!(v["credentials_store"], "key-file");
+        assert!(v.get("keychain_problem").is_none());
+        let line = report_line(&Err("The computer's keychain is locked.".to_string()));
+        let v: Value = serde_json::from_str(line.trim_end()).unwrap();
+        assert_eq!(v, json!({"keychain_problem": "The computer's keychain is locked."}));
     }
 
     #[test]

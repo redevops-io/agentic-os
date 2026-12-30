@@ -200,6 +200,13 @@ STUB = """
           return Promise.resolve(JSON.stringify({agent: rec, token_file: "", token: tok, token_shown_once: true, expires_in_days: 30, mcp_server: stdio,
             mcp_http: web, setup, setup_notes: []}));
         }
+        if (fixture.agentFileSetup) {           // every other build with its bundled helper: the settings name the private token file, no token
+          const tf = "/Users/example/Library/Application Support/io.redevops.agentic-apps/agents/tokens/agent_9.token";
+          const stdio = {command: "/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp", args: [], env: {RAILS_TOKEN_FILE: tf}};
+          const setup = [{client: "claude-desktop", title: "Claude Desktop", kind: "json", advanced: false, where: "Claude Desktop: Settings, Developer, Edit Config.", text: JSON.stringify({mcpServers: {rails: stdio}}, null, 2)},
+                         {client: "claude-code", title: "Claude Code", kind: "command", advanced: false, where: "Run this once in a terminal.", text: "claude mcp add --transport stdio --env RAILS_TOKEN_FILE='" + tf + "' rails -- '/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp'"}];
+          return Promise.resolve(JSON.stringify({agent: rec, token_file: tf, expires_in_days: 30, mcp_server: stdio, setup, setup_notes: []}));
+        }
         return Promise.resolve(JSON.stringify({agent: rec, token_file: "/private/agent_9.token", expires_in_days: 30, mcp_server: {command: "node", args: ["bridge.js"], env: {RAILS_AGENT_TOKEN_FILE: "/private/agent_9.token"}}}));
       }
       case "agents_disconnect": {
@@ -371,7 +378,8 @@ STORE_IDENTITY = {"bundle_identifier": "io.redevops.agentic-apps.r0prime.mas", "
 
 def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choose_fails: bool = False, store_identity=None,
           agent_port_held: bool = True, config_mode: str = "ok", suite=None, suite_env=None, apps_unavailable: str = "",
-          apps_fail: str = "", apps_list_delay_ms: int = 0, open_ui=None, open_ui_delay_ms: int = 0, signin_requests=None) -> str:
+          apps_fail: str = "", apps_list_delay_ms: int = 0, open_ui=None, open_ui_delay_ms: int = 0, signin_requests=None,
+          agent_file_setup: bool = False) -> str:
     record = (FIXTURE / "about.json").read_text(encoding="utf-8")
     if record_override is not None:
         rec = json.loads(record)
@@ -390,7 +398,8 @@ def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choo
                                           "appsUnavailable": apps_unavailable, "appsFail": apps_fail,
                                           "appsListDelayMs": apps_list_delay_ms,
                                           "openUi": None if open_ui is None else json.dumps(open_ui),
-                                          "openUiDelayMs": open_ui_delay_ms, "signinRequests": signin_requests or {"codes": [], "contested": False}})}
+                                          "openUiDelayMs": open_ui_delay_ms, "signinRequests": signin_requests or {"codes": [], "contested": False},
+                                          "agentFileSetup": agent_file_setup})}
 
 
 @pytest.fixture(scope="module")
@@ -1392,6 +1401,26 @@ def test_the_agents_note_says_what_an_agent_connected_here_may_do_and_where_to_g
     assert "Agents page in the browser" in note and "lists each permission" in note
 
 
+def test_the_default_build_says_its_agent_settings_name_a_private_token_file_and_hold_no_credential(browser, served):
+    # WX-2: settings that name the token file (RAILS_TOKEN_FILE) are not described as carrying the credential, shown only this once
+    ctx, page, problems, _ = _open(browser, served, _stub(agent_file_setup=True))
+    page.click("#open-agents")
+    _wait(page, "() => document.getElementById('agents-list').textContent.includes('No agent is connected.')")
+    page.fill("#agent-name", "Claude Desktop")
+    page.select_option("#agent-client", "claude-desktop")
+    page.click("#agent-connect")
+    _wait(page, "() => document.querySelectorAll('#agent-result-setups pre').length === 2")
+    note = page.inner_text("#agent-result-note")
+    assert note == ("It may read: projects.read, missions.read, sources.read. It stops working in 30 days. Copy the settings for your client: "
+                    "they hold no credential, only where the agent's private token file is on this device and the helper that reads it. "
+                    "Anyone who can read that file can read what this agent may read, until you disconnect it."), note
+    assert "shown only this once" not in note and "contain the agent's credential" not in note
+    assert "RAILS_TOKEN_FILE" in page.inner_text("#agent-result-setups") and "RAILS_TOKEN=" not in page.inner_text("#agent-result-setups")
+    assert page.is_hidden("#agent-result-config")
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
 # ------------------------------------------------------------------------------- the Mac App Store flavour (cargo feature `mas`)
 def test_the_mas_flavour_connects_an_agent_with_settings_shown_once_and_gone_when_the_view_is_left(browser, served):
     ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas"))
@@ -1404,6 +1433,10 @@ def test_the_mas_flavour_connects_an_agent_with_settings_shown_once_and_gone_whe
     shown = page.inner_text("#agent-result")
     assert "Claude Desktop" in shown and "Claude Code" in shown and "rails-mcp" in shown and "node" not in shown
     assert "shown only this once" in shown and page.is_hidden("#agent-result-config")
+    assert page.inner_text("#agent-result-note") == (           # the Store build's sentence, unchanged by WX-2
+        "It may read: projects.read, missions.read, sources.read. It stops working in 30 days. Copy the settings for your client now: they "
+        "contain the agent's credential and are shown only this once. Anyone who has them can read what this agent may read, until you "
+        "disconnect it.")
     # review F1 of #1154: every client's settings start the helper; the bare web address is folded under Advanced, with its warning
     visible = [p.inner_text() for p in page.locator("#agent-result-setups pre").all() if p.is_visible()]
     assert len(visible) == 2 and not any("http://" in t or "Authorization" in t for t in visible)
