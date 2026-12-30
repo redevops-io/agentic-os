@@ -222,8 +222,8 @@ def plan_user_prompt(question: str, ctx: Optional[Dict[str, Any]] = None, *, win
 #: why a call gave no answer, in the words a reply can act on (from :attr:`OpenAICompatModel.last_call` ``reason``)
 def failure_reason(last_call: Dict[str, Any]) -> str:
     r = str((last_call or {}).get("reason") or "")
-    if r == "key_unavailable":
-        return "key_unavailable"
+    if r in ("key_unavailable", "https_required"):
+        return r
     if r == "context_overflow":
         return "context_too_small"
     if r == "key_rejected":
@@ -412,6 +412,12 @@ class OpenAICompatModel:
         with _urlopen(req, timeout=min(timeout, self.timeout)) as r:
             return json.loads(r.read(1_000_000).decode("utf-8"))
 
+    def _key_travels(self) -> bool:
+        """Whether the key may go with a read of the server's own endpoints (``/props``, ``/api/version``, ``/api/show``): the same rule as for
+        every key (agentic_os/model_egress.py ``key_may_travel``), so a server that asks for its key there answers too (B8-01 F8)."""
+        from agentic_os.model_egress import key_may_travel
+        return bool(self.api_key) and key_may_travel(self.base_url)
+
     def _window_from_models(self) -> int:
         try:
             data = self._get_json("/v1/models", auth=True)
@@ -430,7 +436,7 @@ class OpenAICompatModel:
 
     def _window_from_llamacpp(self) -> int:
         try:
-            p = self._get_json("/props", auth=False)
+            p = self._get_json("/props", auth=self._key_travels())
         except Exception:  # noqa: BLE001
             return 0
         if not isinstance(p, dict):
@@ -441,13 +447,13 @@ class OpenAICompatModel:
 
     def _window_from_ollama(self) -> int:
         try:
-            ver = self._get_json("/api/version", auth=False)
+            ver = self._get_json("/api/version", auth=self._key_travels())
         except Exception:  # noqa: BLE001
             return 0
         if not (isinstance(ver, dict) and ver.get("version")):
             return 0
         try:
-            show = self._get_json("/api/show", auth=False, body={"model": self._resolve_model()})
+            show = self._get_json("/api/show", auth=self._key_travels(), body={"model": self._resolve_model()})
             m = re.search(r"(?m)^\s*num_ctx\s+(\d+)", str((show or {}).get("parameters") or ""))
             if m:
                 return int(m.group(1))

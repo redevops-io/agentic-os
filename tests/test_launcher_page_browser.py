@@ -242,7 +242,8 @@ STUB = """
         if (args.model === "broken-model" && !args.saveAnyway) return Promise.resolve(JSON.stringify({ok: false, error: "test_failed",
           words: "The model list answered, but the model did not: <b>HTTP 404</b>.", check: {ok: false}}));
         window.__keysSent = (window.__keysSent || 0) + (args.key ? 1 : 0);
-        const ep = {id: "me_00000000bb", url: args.url, model: args.model, boundary: "outside", categories: args.categories, key_env: "", key_stored: !!args.key};
+        const ep = {id: "me_00000000bb", url: args.url, model: args.model, boundary: "outside", categories: args.categories, key_env: "",
+                    key_stored: !!args.key || !!fixture.modelKeptKey};
         fixture.modelEndpoints.push(ep);
         return Promise.resolve(JSON.stringify({...window.__modelView(), authorization: ep,
           check: args.saveAnyway ? {ok: false, words: "HTTP 404."} : {ok: true, words: "The model answered."}}));
@@ -379,7 +380,7 @@ STORE_IDENTITY = {"bundle_identifier": "io.redevops.agentic-apps.r0prime.mas", "
 def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choose_fails: bool = False, store_identity=None,
           agent_port_held: bool = True, config_mode: str = "ok", suite=None, suite_env=None, apps_unavailable: str = "",
           apps_fail: str = "", apps_list_delay_ms: int = 0, open_ui=None, open_ui_delay_ms: int = 0, signin_requests=None,
-          agent_file_setup: bool = False, model_endpoints=None, model_view=None) -> str:
+          agent_file_setup: bool = False, model_endpoints=None, model_view=None, model_kept_key: bool = False) -> str:
     record = (FIXTURE / "about.json").read_text(encoding="utf-8")
     if record_override is not None:
         rec = json.loads(record)
@@ -400,7 +401,7 @@ def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choo
                                           "appsListDelayMs": apps_list_delay_ms,
                                           "openUi": None if open_ui is None else json.dumps(open_ui),
                                           "openUiDelayMs": open_ui_delay_ms, "signinRequests": signin_requests or {"codes": [], "contested": False},
-                                          "agentFileSetup": agent_file_setup})}
+                                          "agentFileSetup": agent_file_setup, "modelKeptKey": model_kept_key})}
 
 
 @pytest.fixture(scope="module")
@@ -1998,6 +1999,47 @@ def test_the_model_view_says_an_address_that_needs_confirming_again(browser, ser
     row = page.locator("#model-list .model-row").first.inner_text()
     assert ("Not selected: it needs your confirmation again. " + NEEDS_CONSENT) in row and "Outside this computer's network." in row, row
     assert "Allowed, not selected" not in row and "On this computer or its network" not in row and key_line in row
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+@pytest.mark.parametrize("problem", ["The credential key could not be read (the Keychain prompt was cancelled or denied).", ""])
+def test_the_home_says_when_the_saved_keys_could_not_be_read_at_start(browser, served, problem):
+    """B8-01 N-L5: after a cancelled, denied or timed-out prompt the service runs without its saved keys; the home says so with the launcher's
+    reason (open_ui's key_problem) and what to do, not only the Model view. With the keys read, it says nothing about them."""
+    answer = {"opened": "confirmed", "detail": "", "link": "", "key_problem": problem}
+    ctx, page, problems, _ = _open(browser, served, _stub(open_ui=answer))
+    page.click("#start")
+    _wait(page, "() => document.getElementById('out').textContent.includes('opened in your browser')")
+    out = page.locator("#out").inner_text()
+    if problem:
+        assert ("Saved keys cannot be read now: " + problem + " Press “Start & open” again to read them once more") in out, out
+        assert "with no restart." in out
+    else:
+        assert "Saved keys cannot be read" not in out
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_a_save_while_the_store_is_closed_says_the_saved_key_is_kept_without_contradiction(browser, served):
+    """B8-01 W-C4 / N-L3: with the store closed only NEW keys wait; the key saved earlier stays. The two lines no longer contradict."""
+    problem = "The credential key could not be read (the Keychain prompt was cancelled or denied)."
+    view = {"credentials": {"available": False}, "keychain_problem": problem}
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="default", model_view=view, model_kept_key=True), viewport=(640, 1100))
+    _wait(page, "() => window.__calls.some((c) => c.name === 'flavour')")
+    page.click("#open-model")
+    _wait(page, "() => document.querySelectorAll('#model-list .model-row').length === 1")
+    page.fill("#model-url", "http://127.0.0.1:18443")
+    page.fill("#model-name", "broken-model")
+    page.click("#model-save")
+    _wait(page, "() => !document.getElementById('model-save-anyway').hidden")
+    page.click("#model-save-anyway")
+    _wait(page, "() => /Saved http/.test(document.getElementById('model-status').textContent)")
+    err, status = page.locator("#model-error").inner_text(), page.locator("#model-status").inner_text()
+    assert (problem + " A new key cannot be saved until this is solved; a key saved earlier is kept.") in err, err
+    assert "A key cannot be saved until this is solved" not in err
+    assert "Saved http://127.0.0.1:18443, with the key saved earlier kept." in status, status
+    assert "The address was kept although its test did not pass" in status and "with its key." not in status, status
     assert _viol(page) == [] and problems == []
     ctx.close()
 

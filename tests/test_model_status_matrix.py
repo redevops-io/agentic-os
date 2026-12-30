@@ -301,8 +301,13 @@ def test_every_surface_says_the_same_true_status(state, quiet, srv, monkeypatch)
         if problem == "key_inaccessible":
             assert reply["text"].startswith("The key kept for the model cannot be read now: the app's credential store is not open. ")
             assert st["remedy"] in reply["text"]
-        else:                                                         # N3: missing says missing, never "cannot be read"
+        elif state == "missing_item":                                 # N3: missing says missing, never "cannot be read"
             assert reply["text"].startswith("The key kept for the model is missing") and st["remedy"] in reply["text"]
+        else:                                                         # F1: the variable is named; never a refused key, never "kept"
+            assert reply["text"].startswith(f"The model's key is missing: the variable {ENV_NAME} is not set for this app, so nothing was "
+                                            "sent to it."), reply["text"]
+            assert "refused" not in reply["text"] and "kept" not in reply["text"], reply["text"]
+            assert "nter its key in Settings › Models instead, test it there, then ask again." in reply["text"], reply["text"]
     if state in ("none_needed", "missing_env"):
         # N4: a 401 to a request sent without any key: the server asks for one, the reply never says a key was refused
         reply = pa._model_failure_reply(SimpleNamespace(reason="credentials", detail={"http_status": 401}), desktop=True,
@@ -326,6 +331,11 @@ def test_every_surface_says_the_same_true_status(state, quiet, srv, monkeypatch)
                    or t.startswith("The model was not asked: The key kept for this address is missing.") for t in tested), tested
     if problem == "key_inaccessible":
         assert all("The key kept for this address cannot be read now: " in t for t in tested), tested
+    if state == "missing_env":                                        # W-3: the variable is named, and nothing is sent without its key
+        assert all(t.startswith(f"No key was sent: the variable {ENV_NAME} is not set for this app.") for t in tested), tested
+        assert all("nter its key in the API key field instead" in t and "Enter its key in the API key field, then try again." not in t
+                   for t in tested), tested
+        assert srv.auth == [], "Test sends nothing while the key is missing"
     if problem == "needs_consent":
         reply = pa._with_model_setup({"text": ""}, desktop=True, status=st)
         said.append(reply["text"])
@@ -513,3 +523,250 @@ def test_a_closed_store_is_not_probed_for_the_item(quiet, srv, monkeypatch):
     monkeypatch.setattr(creds, "get", lambda name: pytest.fail("the item was probed while the store is closed"))
     eg = ModelEgress(ctx, credentials=creds)
     assert eg.key_state(eg.list()[0]) == "inaccessible"
+
+
+# ── B8-01 final round: F1, F5, W-2/N5-L, W-3, W-C2, W-C3, F7, F8 ────────────────────────────────────────────────────────────────
+def _env_row(root: Path, url: str, environ=None) -> ModelEgress:
+    """An endpoint that reads its key from ENV_NAME (an installation upgraded from 0.1.11), saved while the variable was set, read without it."""
+    ctx, store = root / "context", root / "credentials"
+    ModelEgress(ctx, credentials=_open(store), environ={ENV_NAME: "set-when-saved"}).authorize(url, categories=CATS, model="m", roles=ROLES,
+                                                                                               key_env=ENV_NAME)
+    return ModelEgress(ctx, credentials=_open(store), environ={} if environ is None else environ)
+
+
+@pytest.mark.parametrize("value", [None, "", "   "])
+def test_f1_a_key_variable_that_is_not_set_sends_nothing_and_sidekick_says_the_key_is_missing(value, quiet, srv):
+    """F1: a row that names a key variable which is unset (or empty) has a MISSING key: nothing is sent to its server (as for a kept key
+    that cannot be read), and Sidekick says the key is missing and how to give it, never that the provider refused a key."""
+    eg = _env_row(quiet, srv.url, environ={} if value is None else {ENV_NAME: value})
+    a = eg.list()[0]
+    assert eg.key_state(a) == "missing" and eg.model_status()["problem"] == "key_missing"
+    chat = eg.chat_model(eg.decide({"question"}, role="sidekick"), parts={"questions": 1})
+    assert chat.complete("s", "u") == "" and chat.last_call["reason"] == "key_unavailable" and chat.context_window() == 0
+    assert srv.auth == [], "nothing is sent while the key is missing"
+    from agentic_os.sidekick_assistant import failure_reason
+    reason = failure_reason(chat.last_call)
+    reply = pa._model_failure_reply(SimpleNamespace(reason=reason, detail={}), desktop=True, context=SimpleNamespace(egress=eg))
+    assert reply["text"].startswith(f"The model's key is missing: the variable {ENV_NAME} is not set for this app, so nothing was sent to it.")
+    assert "refused" not in reply["text"] and "cannot be read" not in reply["text"], reply["text"]
+
+
+def test_f1_a_keyless_row_still_sends_with_no_key(quiet, srv):
+    """No key variable and no saved key: the question still goes to the server, with no key (a local or keyless server), as before."""
+    ctx, store = quiet / "context", quiet / "credentials"
+    ModelEgress(ctx, credentials=_open(store)).authorize(srv.url, categories=CATS, model="m", roles=ROLES)
+    eg = ModelEgress(ctx, credentials=_open(store), environ={})
+    eg.chat_model(eg.decide({"question"}, role="sidekick"), parts={}).complete("s", "u")
+    assert srv.auth and set(srv.auth) == {""}
+
+
+def test_f1_sidekick_through_the_desktop_routes_sends_nothing_for_an_unset_key_variable(quiet, srv, monkeypatch):
+    from tests._desktop_world import DesktopWorld
+    import shutil
+    monkeypatch.setattr(pa, "_SIDEKICK", None)
+    monkeypatch.setattr(pa, "_SIDEKICK_TRIED", False)
+    seed = _env_row(quiet / "seed", srv.url)
+    w = DesktopWorld(quiet / "w", monkeypatch, apps=True)
+    shutil.copytree(quiet / "seed" / "context", w.context_dir, dirs_exist_ok=True)
+    monkeypatch.setattr(dc, "CREDENTIALS", seed.credentials)
+    reply = w.post("/api/sidekick", {"ctx": {"section": "Applications"}, "text": "Please write a haiku about moss on old stones"}).json()
+    assert srv.auth == [], "the question was not sent without its key"
+    assert f"the variable {ENV_NAME} is not set for this app" in reply["text"] and "refused the key" not in reply["text"], reply["text"]
+    assert reply["model_error"]["reason"] == "key_unavailable"
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32", "linux"])
+@pytest.mark.parametrize("store_open", [True, False])
+def test_w3_test_of_an_unset_key_variable_names_it_and_offers_the_key_field(platform, store_open, quiet, srv, monkeypatch):
+    """W-3 / N-L6: Test of a row whose key comes from a variable that is not set says that variable is not set for this app (by name) and,
+    where this app can keep a key, offers the API key field instead; it never says only "enter its key in the API key field"."""
+    monkeypatch.setattr("sys.platform", platform)
+    eg = _env_row(quiet, srv.url)
+    if not store_open:
+        eg = ModelEgress(quiet / "context", credentials=_closed(quiet / "credentials"), environ={})
+    a = eg.list()[0]
+    words = eg.test(a.id)["words"]
+    assert words.startswith(f"No key was sent: the variable {ENV_NAME} is not set for this app. ") and srv.auth == []
+    assert "Enter its key in the API key field, then try again." not in words
+    if store_open:
+        lead = " Enter its key" if platform == "darwin" else " Or enter its key"           # a Mac app gets no shell variable at all
+        assert lead + " in the API key field instead, then save this address again." in words, words
+    else:
+        assert "API key field" not in words, words                                         # a closed store cannot keep a key either
+    if platform == "darwin":
+        assert "does not receive variables set in a shell" in words
+    else:
+        assert "AGENTIC_OS_SIDECAR_ENV" in words
+    # the same words follow "The server asks for a key" wherever a key variable is named (list models, the check before saving)
+    assert eg.key_help(ENV_NAME).startswith(f"No key was sent: the variable {ENV_NAME} is not set for this app.")
+
+
+def _http_outside(monkeypatch):
+    """Make the test server's loopback address count as a plain-http address outside this computer's network (as 0.0.0.0 did after TF-11),
+    so that the real rule can be exercised against a server this test runs."""
+    from agentic_os import model_egress as me
+    monkeypatch.setattr(me, "plain_http_allowed", lambda host: False)
+
+
+@pytest.mark.parametrize("store_open", [False, True])
+def test_f5_a_kept_key_is_never_kept_for_a_plain_http_outside_address_whatever_the_store_state(store_open, quiet, srv, monkeypatch):
+    """F5: Confirm again / Save anyway / re-authorize of a needs-consent plain-http row, confirmed as outside, used to keep the key while the
+    store was closed (and the key was then sent over plain http after unlock). The https rule now applies to a kept key as to a typed one,
+    open store or closed: the same refusal, nothing changed or deleted. The explicit removal still works (no new approval)."""
+    ctx, store = quiet / "context", quiet / "credentials"
+    a = ModelEgress(ctx, credentials=_open(store), in_boundary=lambda u: True).authorize(srv.url, categories=["question"], model="m", key=KEY)
+    _http_outside(monkeypatch)
+    creds = _open(store) if store_open else _closed(store)
+    eg = ModelEgress(ctx, credentials=creds, in_boundary=lambda u: False)
+    assert eg.list()[0].needs_consent
+    files_before = sorted((p.name, p.read_bytes()) for p in store.rglob("*") if p.is_file())
+    from agentic_os.model_egress import HTTPS_REQUIRED
+    for kw in ({}, {"keep_key": True}):
+        with pytest.raises(ContextError) as e:
+            eg.authorize(srv.url, categories=["question"], model="m", allow_external=True, **kw)
+        assert e.value.code == "https_required" and e.value.message == HTTPS_REQUIRED
+    with pytest.raises(ContextError) as e:                          # the check before saving refuses the same way, before asking anything
+        eg.check_before_save(srv.url, model="m", allow_external=True)
+    assert e.value.code == "https_required"
+    assert eg.list()[0].id == a.id and eg.list()[0].key_stored and eg.list()[0].needs_consent      # nothing changed
+    assert sorted((p.name, p.read_bytes()) for p in store.rglob("*") if p.is_file()) == files_before
+    assert srv.auth == []
+    b = eg.authorize(srv.url, categories=["question"], model="m", allow_external=True, forget_key=True)   # the explicit removal: allowed
+    assert not b.key_stored and b.boundary == "outside"
+    assert HTTPS_REQUIRED.startswith("A key is sent only over https:// to an address outside this computer and its private network.")
+
+
+def test_f5_a_key_is_never_sent_over_plain_http_to_an_outside_endpoint(quiet, srv, monkeypatch):
+    """F5, the send-time guard: an outside endpoint with a key reached over plain http (however it came to be saved) is sent nothing, by
+    Sidekick, the planner, Test, listing its models or the suite, and the words are the https rule's."""
+    ctx, store = quiet / "context", quiet / "credentials"
+    ModelEgress(ctx, credentials=_open(store), in_boundary=lambda u: False).authorize(srv.url, categories=CATS, model="m", roles=ROLES,
+                                                                                      allow_external=True, key=KEY)
+    _http_outside(monkeypatch)
+    eg = ModelEgress(ctx, credentials=_open(store), in_boundary=lambda u: False)
+    a = eg.list()[0]
+    from agentic_os.model_egress import HTTPS_REQUIRED
+    from agentic_os.sidekick_assistant import failure_reason
+    assert a.boundary == "outside" and a.key_stored and eg.key_blocked(a)
+    chat = eg.chat_model(eg.decide({"question"}, role="sidekick"), parts={})
+    assert chat.complete("s", "u") == "" and failure_reason(chat.last_call) == "https_required"
+    reply = pa._model_failure_reply(SimpleNamespace(reason="https_required", detail={}), desktop=True, context=SimpleNamespace(egress=eg))
+    assert reply["text"].startswith("A key is sent only over https:// to an address outside this computer and its private network, so nothing "
+                                    "was sent to the model."), reply["text"]
+    assert eg.test(a.id)["words"] == HTTPS_REQUIRED and eg.list_models(auth_id=a.id)["words"] == HTTPS_REQUIRED
+    cfg = ic.InstallationConfig(egress=eg, state_dir=str(quiet / "state"))
+    assert cfg.model_for("apps", named_only=True) is None and cfg.suite_environment() == {}
+    m, words = cfg.choice("sidekick")
+    assert m is None and HTTPS_REQUIRED in words, words
+    assert srv.auth == [], "no request, with or without the key"
+
+
+def test_f5_an_https_or_private_address_keeps_its_key_as_before(quiet, srv):
+    """The rule is the existing one only: a private plain-http address (the test server's loopback) keeps its key on Confirm again."""
+    ctx, store = quiet / "context", quiet / "credentials"
+    a = ModelEgress(ctx, credentials=_open(store), in_boundary=lambda u: False).authorize(srv.url, categories=["question"], model="m",
+                                                                                          allow_external=True, key=KEY)
+    eg = ModelEgress(ctx, credentials=_closed(store), in_boundary=lambda u: False)
+    b = eg.authorize(srv.url, categories=["question"], model="m", allow_external=True)
+    assert b.id == a.id and b.key_stored and not eg.key_blocked(b)
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32", "linux"])
+def test_w2_n5l_wc2_f7_the_closed_store_words_fit_the_platform_and_its_causes(platform, quiet, srv, monkeypatch):
+    """W-2: on Windows a closed store is the app's entry in Credential Manager missing, damaged or unreadable: the remedy says so and how to
+    restore it, not only "quit and reopen". N5-L: on Linux, no keyring service or an unreadable key file is not fixed by unlocking: said.
+    W-C2: never "keychain" on Windows or Linux. F7: the macOS remedy fits both prompts (Always Allow, or OK on the locked-keychain prompt)."""
+    monkeypatch.setattr("sys.platform", platform)
+    remedy = dc.unavailable_remedy(platform)
+    words = " ".join([remedy, dc.unavailable_words(platform), dc.key_mismatch_words(platform), dc.store_name(platform)])
+    if platform == "win32":
+        assert "Windows Credential Manager is missing, damaged or could not be read" in remedy and "restore it" in remedy
+        assert "quitting the app does not bring it back" in remedy and "Model view" in remedy
+        assert "keychain" not in words.lower() and "Windows Credential Manager" in dc.unavailable_words(platform)
+    elif platform == "linux":
+        assert "cancelled or timed out" in remedy and "If no keyring service is running, or the app's key file cannot be read" in remedy
+        assert "unlocking does not help" in remedy and "Model view" in remedy
+        assert "keychain" not in words.lower() and "keyring" in dc.unavailable_words(platform)
+    else:
+        assert "Always Allow" in remedy and "or OK, when that prompt offers only Cancel and OK" in remedy
+        assert "keychain" in dc.unavailable_words(platform)
+    # the status every screen shows carries this platform's remedy, worded for reading the saved key
+    ctx, store = quiet / "context", quiet / "credentials"
+    ModelEgress(ctx, credentials=_open(store)).authorize(srv.url, categories=["question"], model="m", key=KEY)
+    st = ModelEgress(ctx, credentials=_closed(store)).model_status()
+    from agentic_os.model_egress import reading_remedy
+    assert st["problem"] == "key_inaccessible" and st["remedy"] == reading_remedy(remedy) and st["words"].endswith(st["remedy"])
+
+
+def test_wc3_the_launcher_problem_is_shown_whole_in_the_device_check(quiet, srv):
+    """W-C3: the launcher's words for saved keys no key opens (they name a Windows folder twice) were cut off mid-word at 600 characters."""
+    folder = "C:\\Users\\tester\\AppData\\Local\\io.redevops.agentic-apps\\credentials"
+    problem = (f"Saved keys exist in {folder}, but the key that opens them is missing from Windows Credential Manager, so no new key was made "
+               "(it could not open them). Nothing was changed. If the app's entry in Windows Credential Manager can be restored (from a backup, "
+               "or the computer and user they were saved on), restore it and start the app again. To start again without them instead: quit "
+               f"the app, move the folder {folder} away, then start the app again. The model keys and app connection keys saved in it are then "
+               "lost to the app and must be entered again; the folder you moved stays as it was, so it can be put back if the key is found.")
+    assert len(problem) > 600
+    creds = dc.DesktopCredentials(str(quiet / "credentials"))
+    got = boot.open_launcher_key(json.dumps({"keychain_problem": problem}).encode(), credentials=creds)
+    assert got == problem
+    ctx = quiet / "context"
+    ModelEgress(ctx, credentials=_open(quiet / "seed-store")).authorize(srv.url, categories=["question"], model="m", key=KEY)
+    lines = boot.app_model_lines(egress=ModelEgress(ctx, credentials=creds), keychain_problem=got, key_offered=True)
+    assert problem in lines[1], lines[1]
+
+
+def test_f2_the_device_check_never_calls_a_row_that_needs_confirming_selected(quiet, srv):
+    """F2 (fixed by #1340; held here): the llm row of a needs-consent endpoint says it is allowed but not selected."""
+    eg, _ = make_state("needs_consent", quiet, srv.url)
+    lines = boot.app_model_lines(egress=eg, key_offered=True)
+    assert "is allowed in Settings › Models, but it is not selected and cannot answer now." in lines[0]
+    assert "is selected" not in lines[0] and "selected in Settings" not in lines[0].replace("not selected", "")
+
+
+def test_f8_the_window_reads_carry_the_key_only_where_a_key_may_travel():
+    """F8: llama.cpp's /props and Ollama's /api/version and /api/show (asked only of a server on this computer or its network) go with the
+    key the chat uses, under the same https rule; with no key, nothing is added."""
+    from agentic_os.sidekick_assistant import OpenAICompatModel
+    assert OpenAICompatModel("http://127.0.0.1:8080", "m", api_key="k")._key_travels() is True
+    assert OpenAICompatModel("http://192.168.1.5:8080", "m", api_key="k")._key_travels() is True
+    assert OpenAICompatModel("https://models.example.invalid", "m", api_key="k")._key_travels() is True
+    assert OpenAICompatModel("http://0.0.0.0:8080", "m", api_key="k")._key_travels() is False
+    assert OpenAICompatModel("http://gpu.lan:8080", "m", api_key="k")._key_travels() is False
+    assert OpenAICompatModel("http://127.0.0.1:8080", "m", api_key="")._key_travels() is False
+
+
+def test_f8_a_keyed_llamacpp_server_tells_its_window_on_the_first_question(quiet):
+    """A llama.cpp server started with --api-key answers /props only with the key: the window is read with it (401 before)."""
+    from agentic_os import sidekick_assistant as sa
+    seen = []
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("Authorization", "")))
+            ok = self.headers.get("Authorization") == "Bearer " + KEY
+            if self.path == "/props" and ok:
+                raw = json.dumps({"default_generation_settings": {"n_ctx": 12288}}).encode()
+                self.send_response(200)
+            elif self.path == "/v1/models" and ok:
+                raw = json.dumps({"object": "list", "data": [{"id": "m"}]}).encode()
+                self.send_response(200)
+            else:
+                raw = b"{}"
+                self.send_response(401 if not ok else 404)
+            self.send_header("content-length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+    s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{s.server_address[1]}"
+        sa._WINDOWS.pop((url, "m"), None)
+        assert sa.OpenAICompatModel(url, "m", api_key=KEY).context_window() == 12288
+        assert ("/props", "Bearer " + KEY) in seen
+    finally:
+        s.shutdown()
+        s.server_close()

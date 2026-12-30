@@ -138,9 +138,13 @@ async fn start_native(app: tauri::AppHandle, server: State<'_, Server>) -> Resul
         // prompt), this Start reads the key again and hands it over: unlocking and pressing Start & open is enough, no restart.
         // The read runs on its own task, so the window is opened at once and never waits for a keychain prompt.
         if app.state::<KeylessStart>().0.load(std::sync::atomic::Ordering::SeqCst) {
+            app.state::<KeylessStart>().set_why(""); // being read again: the home says nothing until that read fails too
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
                 let key = credentials_master_key_async(&app).await;
+                if let Err(why) = &key {
+                    app.state::<KeylessStart>().set_why(why);
+                }
                 if key.is_ok() {
                     let server = app.state::<Server>();
                     let mut guard = server.lock();
@@ -182,6 +186,7 @@ async fn start_native(app: tauri::AppHandle, server: State<'_, Server>) -> Resul
     // where a credential would be entered. Remembered, so that a key that can be read later is not used by actions whose
     // effect this running service could not see (model_config::keyless_refusal).
     app.state::<KeylessStart>().0.store(key.is_err(), std::sync::atomic::Ordering::SeqCst);
+    app.state::<KeylessStart>().set_why(key.as_ref().err().map(String::as_str).unwrap_or(""));
     if let Ok((key, kind)) = &key {
         let _ = running.child.send_line(&key.record_line(*kind));
     }
@@ -211,6 +216,7 @@ fn hand_key_to_keyless(
         return false;
     }
     flag.store(false, std::sync::atomic::Ordering::SeqCst);
+    app.state::<KeylessStart>().set_why("");
     true
 }
 
@@ -230,9 +236,23 @@ const SHOW_REQUEST_POLL: std::time::Duration = std::time::Duration::from_millis(
 /// Held for the life of the process: this is the one running copy of the app (credentials_key::instance_lock).
 struct InstanceLock(#[allow(dead_code)] std::fs::File);
 
-/// Whether the running control plane was started without the credential store's key.
+/// Whether the running control plane was started without the credential store's key, and why (the OS store's words), for the home.
 #[derive(Default)]
-struct KeylessStart(std::sync::atomic::AtomicBool);
+struct KeylessStart(std::sync::atomic::AtomicBool, std::sync::Mutex<String>);
+
+impl KeylessStart {
+    /// Why the running service has no saved keys ("" when it has them, or while they are being read again).
+    fn why(&self) -> String {
+        if !self.0.load(std::sync::atomic::Ordering::SeqCst) {
+            return String::new();
+        }
+        self.1.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn set_why(&self, words: &str) {
+        *self.1.lock().unwrap_or_else(|e| e.into_inner()) = words.to_string();
+    }
+}
 
 /// Stop the native control plane: the whole process tree, gracefully first (also called on quit).
 #[tauri::command]
@@ -271,6 +291,7 @@ async fn open_ui(app: tauri::AppHandle, server: State<'_, Server>, link_only: Op
     if link_only == Some(true) {
         return Ok(serde_json::json!({ "opened": "link", "detail": "", "link": page }).to_string());
     }
+    let key_problem = app.state::<KeylessStart>().why();
     let sec = secret.clone();
     let signin = match tauri::async_runtime::spawn_blocking(move || capability::open_signin(port, &sec))
         .await
@@ -310,18 +331,20 @@ async fn open_ui(app: tauri::AppHandle, server: State<'_, Server>, link_only: Op
         let r = tauri::async_runtime::spawn_blocking(move || capability::revoke_signin(port, &secret, &signin)).await;
         revoke_failed = !matches!(r, Ok(Ok(_)));
     }
-    Ok(open_answer(&opened, &page, revoke_failed))
+    Ok(open_answer(&opened, &page, revoke_failed, &key_problem))
 }
 
-/// The JSON answer of `open_ui` (see there).
-fn open_answer(opened: &opener::Opened, link: &str, revoke_failed: bool) -> String {
+/// The JSON answer of `open_ui` (see there). `key_problem`: why the running service started without its saved keys (a cancelled,
+/// denied or timed-out prompt, a locked keyring), so the home can say so (B8-01 N-L5); "" when it has them.
+fn open_answer(opened: &opener::Opened, link: &str, revoke_failed: bool, key_problem: &str) -> String {
     let (state, detail) = match opened {
         opener::Opened::Confirmed => ("confirmed", ""),
         opener::Opened::Started => ("started", ""),
         opener::Opened::Failed(why) => ("failed", why.as_str()),
     };
     let link = if matches!(opened, opener::Opened::Confirmed) { "" } else { link };
-    serde_json::json!({ "opened": state, "detail": detail, "link": link, "revoke_failed": revoke_failed }).to_string()
+    serde_json::json!({ "opened": state, "detail": detail, "link": link, "revoke_failed": revoke_failed, "key_problem": key_problem })
+        .to_string()
 }
 
 /// The port and secret of the control plane this launcher started, when it still runs.
@@ -1524,6 +1547,22 @@ fn main() {
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
+
+    /// B8-01 N-L5: the home learns from open_ui why the running service has no saved keys, and nothing when it has them.
+    #[test]
+    fn the_open_answer_carries_why_the_saved_keys_cannot_be_read() {
+        let v: serde_json::Value =
+            serde_json::from_str(&open_answer(&opener::Opened::Confirmed, "http://127.0.0.1:1/", false, "the prompt was cancelled")).unwrap();
+        assert_eq!(v["opened"], "confirmed");
+        assert_eq!(v["key_problem"], "the prompt was cancelled");
+        let v: serde_json::Value = serde_json::from_str(&open_answer(&opener::Opened::Started, "http://127.0.0.1:1/", false, "")).unwrap();
+        assert_eq!(v["key_problem"], "");
+        let k = KeylessStart::default();
+        k.set_why("locked");
+        assert_eq!(k.why(), "", "a service that has its keys says nothing");
+        k.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(k.why(), "locked");
+    }
 
     /// Linux audit M2 / B4-04: a packaged build (deb, AppImage, DMG, Windows: no developer override, no snap) never shows the
     /// developer message; it says in plain words what to do. The snap without its Docker permission says so too.

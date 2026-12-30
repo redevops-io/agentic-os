@@ -332,8 +332,31 @@ pub fn keychain_read_order<T>(dp: Result<Option<T>, i32>, login: impl FnOnce() -
     }
 }
 
+/// The secret store of this platform, as a sentence names it: never "keychain" on Windows or Linux (B8-01 W-C2; the sidecar's
+/// agentic_os/desktop_credentials.py STORE_NAME says the same).
+#[cfg(target_os = "macos")]
+pub const STORE_NAME: &str = "the computer's keychain";
+#[cfg(target_os = "windows")]
+pub const STORE_NAME: &str = "Windows Credential Manager";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub const STORE_NAME: &str = "your desktop's keyring";
+/// The app's own entry in that store.
+#[cfg(target_os = "macos")]
+pub const STORE_ITEM: &str = "the keychain item";
+#[cfg(target_os = "windows")]
+pub const STORE_ITEM: &str = "the app's entry in Windows Credential Manager";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub const STORE_ITEM: &str = "the app's item in your keyring";
+
 /// What a Start or an action says when the OS store did not answer in time.
+#[cfg(target_os = "macos")]
 pub const KEY_TIMEOUT: &str = "The computer's keychain did not answer in time (it may be waiting for you to unlock it), so saved keys \
+     cannot be used for now. Answer its prompt, then try again.";
+#[cfg(target_os = "windows")]
+pub const KEY_TIMEOUT: &str = "Windows Credential Manager did not answer in time, so saved keys cannot be used for now. Try again in a \
+     moment.";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub const KEY_TIMEOUT: &str = "Your desktop's keyring did not answer in time (it may be waiting for you to unlock it), so saved keys \
      cannot be used for now. Answer its prompt, then try again.";
 
 /// The lock file that makes this the one running copy of the app.
@@ -496,15 +519,15 @@ fn records_words(dir: &Path, state: Records) -> String {
     let d = dir.display();
     if state == Records::CheckOnly {
         return format!(
-            "The app's credentials folder {d} was set up with a key that is missing from this computer's keychain, so no new \
+            "The app's credentials folder {d} was set up with a key that is missing from {STORE_NAME}, so no new \
              key was made. Nothing was changed. That folder holds no saved keys, so nothing is lost by starting it again: quit \
              the app, move the folder {d} away (or delete the file {KEY_CHECK_FILE} in it), then start the app again. A new key \
              and a new credentials folder are then set up."
         );
     }
     format!(
-        "Saved keys exist in {d}, but the key that opens them is missing from this computer's keychain, so no new key was made \
-         (it could not open them). Nothing was changed. If the keychain item can be restored (from a backup, or the computer \
+        "Saved keys exist in {d}, but the key that opens them is missing from {STORE_NAME}, so no new key was made \
+         (it could not open them). Nothing was changed. If {STORE_ITEM} can be restored (from a backup, or the computer \
          and user they were saved on), restore it and start the app again. To start again without them instead: quit the app, \
          move the folder {d} away, then start the app again. The model keys and app connection keys saved in it are then lost \
          to the app and must be entered again; the folder you moved stays as it was, so it can be put back if the key is found."
@@ -891,7 +914,8 @@ mod keychain {
             ERR_INTERACTION_NOT_ALLOWED => "the Keychain is locked".to_string(),
             ERR_MISSING_ENTITLEMENT => "this copy of the app may not use the Keychain".to_string(),
             ERR_AUTH_FAILED => "the Keychain refused this copy of the app access to the item".to_string(),
-            ERR_USER_CANCELED => "the Keychain prompt was cancelled".to_string(),
+            // macOS answers a Deny with the same status as a Cancel, so both are named (B8-01 F6)
+            ERR_USER_CANCELED => "the Keychain prompt was cancelled or denied".to_string(),
             s => format!("Keychain error {s}"),
         }
     }

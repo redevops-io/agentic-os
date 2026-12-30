@@ -557,8 +557,9 @@ def _no_store_text() -> str:
     if is_mac_app_store():
         return (f"{_Product()} could not open its encrypted key store, so nothing was checked or saved. Quit {product()} and open it again; "
                 "if this stays, the Mac's Keychain did not give the app its key.")
+    from .desktop_credentials import store_name  # noqa: PLC0415
     return (f"{_Product()} could not open its encrypted key store, so nothing was checked or saved. Open {product()} from its launcher "
-            "window (Start & open): the launcher gives it the key from this computer's keychain. If this stays, the keychain did not give the app its key.")
+            f"window (Start & open): the launcher gives it the key from {store_name()}. If this stays, {store_name()} did not give the app its key.")
 
 
 def _secret_values(spec: "AppSpec", fields: Mapping[str, str]) -> List[str]:

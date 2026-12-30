@@ -53,6 +53,12 @@
     } catch (e) { if (gen === openGen) { hideLink(); say("Could not show the app's address:\n" + e); } }
     finally { if (linkGen === gen) linkGen = -1; }
   };
+  // The app's service started without its saved keys (a cancelled, denied or timed-out prompt, a locked keyring): said on the home too, with
+  // the launcher's own reason, not only in the Model view (B8-01 N-L5). `key_problem` comes from open_ui; nothing else is asked for it.
+  const keyNote = (r) => (str(obj(r).key_problem)
+    ? "\nSaved keys cannot be read now: " + str(obj(r).key_problem) + " Press “Start & open” again to read them once more (unlock the keyring or "
+      + "answer the prompt if one asks); the running app then gets them, with no restart."
+    : "");
   const openAnswer = (raw) => {
     try { const r = JSON.parse(raw); if (r && typeof r.opened === "string") return r; } catch (e) { /* below */ }
     return { opened: "failed", detail: "the launcher gave an unexpected answer", link: "" };
@@ -132,7 +138,7 @@
     let r;
     try { r = openAnswer(await invoke("open_ui")); }
     catch (e) { if (current()) say("Running at " + url + ", but the app was not opened.\nError:\n" + e); return; }
-    const note = await legacyNote();
+    const note = keyNote(r) + await legacyNote();
     if (!current()) return;
     if (r.opened === "confirmed") { say("Running at " + url + " — opened in your browser." + note); return; }
     const linked = showLink(r.link);
@@ -460,12 +466,13 @@
   // What Save's test found (`check` in the answer), in words.
   const checkWords = (res, anyway) => {
     const words = str(obj(res.check).words);
-    if (anyway) return " It was kept although its test did not pass" + (words ? ": " + words : ".");
+    if (anyway) return " The address was kept although its test did not pass" + (words ? ": " + words : ".");
     return words ? " Test: " + words : " Press Test to check that it answers.";
   };
   const parseModel = (raw) => {
     const res = obj(JSON.parse(raw));
-    if (str(res.keychain_problem)) modelShowError(str(res.keychain_problem) + " A key cannot be saved until this is solved.");
+    // only NEW keys wait for the store: a key saved earlier stays with its address (B8-01 W-C4, N-L3)
+    if (str(res.keychain_problem)) modelShowError(str(res.keychain_problem) + " A new key cannot be saved until this is solved; a key saved earlier is kept.");
     if (res.ok === false) {
       const err = new Error(str(res.words) || "That did not work.");
       err.code = str(res.error);                      // test_failed: Save's test did not pass; the person may choose "Save anyway"
@@ -621,7 +628,9 @@
       $("model-outside").checked = false;
       renderModels(res);
       const a = obj(res.authorization);
-      modelSetStatus("Saved " + str(a.url) + (a.key_stored === true ? " with its key." : " without a key.") + checkWords(res, anyway));
+      // with the store closed no new key was saved: a key it has is the one saved earlier, kept (B8-01 W-C4, N-L3)
+      const kept = a.key_stored === true && obj(res.credentials).available === false;
+      modelSetStatus("Saved " + str(a.url) + (kept ? ", with the key saved earlier kept." : a.key_stored === true ? " with its key." : " without a key.") + checkWords(res, anyway));
     } catch (e) {
       const msg = String(e.message || e);
       if (/outside your trust boundary/.test(msg)) { outsideRow.hidden = false; $("model-outside").focus(); }

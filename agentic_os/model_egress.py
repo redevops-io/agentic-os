@@ -123,6 +123,19 @@ def plain_http_allowed(host: str) -> bool:
     return ip.is_loopback or ip in ipaddress.ip_network("fe80::/10") or ip in ipaddress.ip_network("fc00::/7")
 
 
+#: The rule for a key (the launcher's too): it travels only over https://, unless the address is on this computer or its private network. Said
+#: wherever a key is refused for that reason: when it is typed, when a saved one would be kept for such an address, and when one would be sent.
+HTTPS_REQUIRED = ("A key is sent only over https:// to an address outside this computer and its private network. Use the https:// address of "
+                  "that server.")
+
+
+def key_may_travel(url: str) -> bool:
+    """Whether a key may be sent to ``url``: over https://, or over plain http:// only to this computer or its private network
+    (:func:`plain_http_allowed`)."""
+    p = urlparse(str(url or ""))
+    return p.scheme == "https" or (p.scheme == "http" and plain_http_allowed(p.hostname or ""))
+
+
 _log = logging.getLogger(__name__)
 
 
@@ -297,11 +310,12 @@ class ModelEgress:
         """Where the key of a server that asks for one can be given in this app now (it follows "The server asks for a key"): the API key field
         when the credential store is open; else a named variable, when one can reach this app; else what to do to open the store."""
         cs = self.credentials_state()
+        name = str(key_env or "")
+        if name and _KEY_ENV.match(name) and not (self._env().get(name) or "").strip():
+            # the key is to come from a variable: say that it is not set, never only "the API key field" (B8-01 W-3)
+            return "No key was sent: " + self.env_key_missing(name, then="then try again")
         if cs["available"]:
             return "Enter its key in the API key field, then try again."
-        name = str(key_env or "")
-        if name and _KEY_ENV.match(name) and not self._env().get(name):
-            return f"No key was sent: the variable {name} is not set for this app. {cs['env_words']}"
         if cs["env_keys"] and self.env_field:
             return f"Name the environment variable that holds its key (the name, not the key). {cs['env_words']}"
         return ("This app cannot keep a key right now, so a server that needs one cannot be used yet. "
@@ -389,8 +403,7 @@ class ModelEgress:
                 raise ContextError("credentials_unavailable", (cs.get("words") or KEY_MISMATCH) if cs.get("problem") == "key_mismatch" else UNAVAILABLE)
             p = urlparse(u)
             if p.scheme != "https" and not plain_http_allowed(p.hostname or ""):
-                raise ContextError("https_required", "A key is sent only over https:// to an address outside this computer and its private network. "
-                                                     "Use the https:// address of that server.")
+                raise ContextError("https_required", HTTPS_REQUIRED)
         inside = bool(self._in_boundary(u))
         if not inside and not allow_external:
             raise ContextError("external_not_allowed", "That address is outside your trust boundary: what you authorize would leave this computer's network. "
@@ -421,6 +434,10 @@ class ModelEgress:
             kept = None
             if not key and not key_env and not forget_key:
                 kept = next((r for r in replaced if r.key_stored), None)
+            if kept is not None and not key_may_travel(u):
+                # a kept key follows the same https rule as a typed one, whether the store is open or closed (B8-01 F5): never kept for an
+                # address it could only be sent to over plain http outside this computer's network. Nothing is changed or deleted.
+                raise ContextError("https_required", HTTPS_REQUIRED)
             a = Authorization(kept.id if kept is not None else "me_" + secrets.token_hex(5), u, model[:100], "inside" if inside else "outside", cats,
                               key_env, str(note)[:200], round(self._clock(), 3), actor, bool(key) or kept is not None, role_list)
             if key:
@@ -594,6 +611,30 @@ class ModelEgress:
         never shown, logged or returned by a route."""
         return self._key_for(a)
 
+    @staticmethod
+    def key_blocked(a: Authorization) -> bool:
+        """Whether a key of ``a`` (kept or named) must not be sent to it: an address outside the person's network reached over plain http://
+        (B8-01 F5). Then nothing is sent there (:data:`HTTPS_REQUIRED`). Decided from the saved row only; no key is read for it."""
+        return a.boundary == "outside" and (a.key_stored or bool(a.key_env)) and not key_may_travel(a.url)
+
+    def env_key_unset(self, a: Authorization) -> bool:
+        """Whether ``a`` reads its key from a variable that is not set (or empty) for this app: its key is missing (:meth:`key_state`), and
+        nothing is sent to it without one (B8-01 F1)."""
+        return bool(a.key_env) and not a.key_stored and not (self._env().get(a.key_env) or "").strip()
+
+    def env_key_missing(self, name: str, *, where: str = "the API key field", then: str = "then save this address again") -> str:
+        """What is said when a key is to be read from the variable ``name`` and it is not set for this app (B8-01 W-3): the variable, then
+        :meth:`env_key_remedy`."""
+        return f"the variable {name} is not set for this app. " + self.env_key_remedy(where=where, then=then)
+
+    def env_key_remedy(self, *, where: str = "the API key field", then: str = "then save this address again") -> str:
+        """How a key named by a variable that is not set can reach this app: how the variable can be set here and, when this app can keep a
+        key itself, to enter the key in ``where`` instead."""
+        words = self._env_words()
+        if self.credentials_state()["available"]:
+            words += (" Or enter" if self.env_keys_reach() else " Enter") + f" its key in {where} instead, {then}."
+        return words
+
     # ── one status for every screen (B8-01): what is selected, whether its key can be used, and that in words ─────────────
     def key_state(self, a: Authorization, *, cs: Optional[Dict[str, Any]] = None) -> str:
         """One of :data:`KEY_STATES` for ``a``. Reads a kept key only to know whether the open store holds it (a local read, no prompt); the
@@ -608,7 +649,7 @@ class ModelEgress:
                 held = False
             return "readable" if held else "missing"
         if a.key_env:
-            return "readable" if self._env().get(a.key_env) else "missing"
+            return "readable" if (self._env().get(a.key_env) or "").strip() else "missing"
         return "none_needed"
 
     @staticmethod
@@ -715,6 +756,8 @@ class ModelEgress:
                 return {"ok": False, "models": [], "words": "That model address is not authorized here (it may have been revoked)."}
             if a.needs_consent:
                 return {"ok": False, "models": [], "words": NEEDS_CONSENT}
+            if self.key_blocked(a):
+                return {"ok": False, "models": [], "words": HTTPS_REQUIRED}
             k = self._key_for(a)
             if k is None:
                 return {"ok": False, "models": [], "words": self._kept_key_unreadable(a)}
@@ -728,8 +771,7 @@ class ModelEgress:
         if k:
             p = urlparse(u)
             if p.scheme != "https" and not plain_http_allowed(p.hostname or ""):
-                raise ContextError("https_required", "A key is sent only over https:// to an address outside this computer and its private network. "
-                                                     "Use the https:// address of that server.")
+                raise ContextError("https_required", HTTPS_REQUIRED)
         if allow_external is not True and not self._in_boundary(u):
             raise ContextError("external_not_allowed", "That address is outside your trust boundary. Confirm that it may be asked (the same "
                                                        "confirmation as for authorizing it), then list its models.")
@@ -758,6 +800,9 @@ class ModelEgress:
         if not (isinstance(k, str) and k.strip()):
             k = ""
             old = None if (key_env or forget_key) else next((r for r in self.list() if r.url == u and r.model == str(model or "") and r.key_stored), None)
+            if old is not None and not key_may_travel(u):
+                # the same refusal whether or not the store is open now (B8-01 F5): the saved key would not be kept for this address
+                raise ContextError("https_required", HTTPS_REQUIRED)
             if old is not None:
                 k = self._key_for(old)
                 if not k:
@@ -838,13 +883,19 @@ class ModelEgress:
         from agentic_os.sidekick_assistant import OpenAICompatModel
         a = decision.authorization
         assert a is not None and decision.permitted
-        key = self._key_for(a)
         try:                                    # a person (or a test) may shorten or lengthen the wait; a bad value keeps the default
             timeout = min(max(float(os.environ.get("AGENTIC_OS_MODEL_TIMEOUT", "") or 60.0), 1.0), 600.0)
         except ValueError:
             timeout = 60.0
+        inner: Any = None
+        if self.key_blocked(a):                 # a key never goes over plain http:// to an address outside the network (F5)
+            key, inner = None, _NoKey("https_required")
+        elif self.env_key_unset(a):             # its variable is not set: the key is missing, and nothing is sent without it (F1)
+            key, inner = None, _NoKey()
+        else:
+            key = self._key_for(a)
         if key is None:                         # a kept key that cannot be read now: nothing is sent without it
-            inner: Any = _NoKey()
+            inner = inner or _NoKey()
         else:
             inner = OpenAICompatModel(a.url, a.model, api_key=key, timeout=timeout)
         egress = self
@@ -887,6 +938,10 @@ class ModelEgress:
             return {"ok": False, "words": "That model address is not authorized here (it may have been revoked).", "status": None, "ms": 0}
         if a.needs_consent:
             return {"ok": False, "words": NEEDS_CONSENT, "status": None, "ms": 0}
+        if self.key_blocked(a):
+            return {"ok": False, "words": HTTPS_REQUIRED, "status": None, "ms": 0}
+        if self.env_key_unset(a):               # nothing is sent without the key; the variable is named, never only the key field (W-3)
+            return {"ok": False, "words": "No key was sent: " + self.env_key_missing(a.key_env), "status": None, "ms": 0}
         key = self._key_for(a)
         if key is None:
             return {"ok": False, "words": self._kept_key_unreadable(a), "status": None, "ms": 0}
@@ -905,8 +960,11 @@ class ModelEgress:
 
 
 class _NoKey:
-    """Stands in for the model when the endpoint's kept key cannot be read: nothing is sent, the answer is empty and the reason is recorded."""
-    last_call: Dict[str, Any] = {"reason": "key_unavailable", "calls": 0}
+    """Stands in for the model when the endpoint's key cannot be sent (a kept key that cannot be read, a key variable that is not set:
+    ``key_unavailable``; plain http:// outside the network: ``https_required``): nothing is sent, the answer is empty, the reason is recorded."""
+
+    def __init__(self, reason: str = "key_unavailable"):
+        self.last_call: Dict[str, Any] = {"reason": reason, "calls": 0}
 
     def complete(self, system: str, user: str) -> str:
         return ""
