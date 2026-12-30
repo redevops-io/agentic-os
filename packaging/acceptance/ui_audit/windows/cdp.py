@@ -9,6 +9,8 @@
     text                       the tab's visible text -> stdout
     click TEXT [--nth N]       a trusted mouse click at the centre of the Nth visible button, link, tab or menu item whose text or label is TEXT
     fill LABEL (--value V | --value-file F)   focus the input labelled LABEL, select its content and type (a key: --value-file, never logged)
+    press KEY                  a trusted key press on the focused element: Enter, Escape, Tab, Backspace, ArrowDown, ArrowUp (a box with no
+                               button, such as the Sidekick box, is submitted with Enter)
     wait-text TEXT [--timeout S]
     sweep PREFIX               every sidebar section and every tab in it: shot each, list alerts -> DIR/shots/PREFIX-sweep.json
     eval JS                    Runtime.evaluate, the value printed
@@ -194,6 +196,21 @@ def fill(tab: Tab, label: str, value: str) -> None:
     tab.call("Input.insertText", text=value)
 
 
+KEYS = {"Enter": ("Enter", 13, "\r"), "Escape": ("Escape", 27, ""), "Tab": ("Tab", 9, ""), "Backspace": ("Backspace", 8, ""),
+        "ArrowDown": ("ArrowDown", 40, ""), "ArrowUp": ("ArrowUp", 38, "")}
+
+
+def press(tab: Tab, key: str) -> None:
+    if key not in KEYS:
+        raise SystemExit(f"press: one of {', '.join(KEYS)}")
+    code, vk, text = KEYS[key]
+    down = {"type": "keyDown", "key": key, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk}
+    if text:
+        down["text"] = text
+    tab.call("Input.dispatchKeyEvent", **down)
+    tab.call("Input.dispatchKeyEvent", type="keyUp", key=key, code=code, windowsVirtualKeyCode=vk, nativeVirtualKeyCode=vk)
+
+
 def sweep(tab: Tab, out: str, prefix: str) -> list:
     side = "[...document.querySelectorAll('nav button, aside button, nav a')].filter(b => (b.innerText||'').trim() && b.getBoundingClientRect().width > 0)"
     names = tab.eval(f"{side}.map(b => b.innerText.trim().split('\\n').pop())") or []
@@ -239,6 +256,10 @@ def main(argv=None) -> int:
     ap.add_argument("--value")
     ap.add_argument("--value-file")
     a = ap.parse_args(argv)
+    # page text and tool descriptions are Unicode; a Windows console or pipe is cp1252 by default (and -I ignores PYTHONIOENCODING)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     if a.command == "tabs":
         for t in tabs(a.port):
             print(redact(t.get("url")), "|", redact(t.get("title")))
@@ -258,6 +279,9 @@ def main(argv=None) -> int:
             raise SystemExit("fill needs --value or --value-file")
         fill(tab, " ".join(a.args), value)
         print("filled", " ".join(a.args), "(value not shown)" if a.value_file else "")
+    elif a.command == "press":
+        press(tab, a.args[0] if a.args else "")
+        print("pressed", a.args[0] if a.args else "")
     elif a.command == "wait-text":
         want, end = " ".join(a.args), time.time() + a.timeout
         while time.time() < end:
