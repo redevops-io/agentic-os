@@ -10,6 +10,10 @@
 #   * by hand (workflow_dispatch): the release named.
 # The releases published before the state existed are named in release_state.PRE_STATE_TAGS and reported, not refused; a release with
 # no installer (a kernel release) has nothing to check.
+# A DRAFT release (release-publish's github-release channel keeps the release a draft until the owner publishes it) is not public, so it is not
+# checked here: it is left out of the daily list, and its read-only token cannot read one by tag. release-publish checks the installers already on a
+# draft before it adds a group, the owner runs release_state.py on every asset of the draft before publishing it (SIGNING-PROCEDURE-R0PRIME.md 3.2),
+# and publishing it sends the `published` and `released` events that run this check on the page as it then is.
 name: release-state-check
 on:
   release:
@@ -45,7 +49,7 @@ jobs:
           if [ -n "$TAG" ]; then
             printf '%s\n' "$TAG" > tags.txt
           else
-            gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name' > tags.txt || { echo "::error::the release list could not be read"; exit 2; }
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft != true) | .tag_name' > tags.txt || { echo "::error::the release list could not be read"; exit 2; }
           fi
           rc=0
           while IFS= read -r tag; do
@@ -56,7 +60,7 @@ jobs:
               if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "check/$tag/release.json" </dev/null; then ok=1; break; fi
               sleep $((15 * try))
             done
-            [ "$ok" = 1 ] || { echo "::error::$tag: the release page could not be read"; rc=2; continue; }
+            [ "$ok" = 1 ] || { echo "::error::$tag: the release page could not be read (a draft is not readable here: it is checked before it is published)"; rc=2; continue; }
             python3 -I packaging/release_state.py installers --release-json "check/$tag/release.json" > "check/$tag/installers.txt" </dev/null || { rc=2; continue; }
             args=()
             while IFS= read -r name; do [ -n "$name" ] && args+=(-p "$name"); done < "check/$tag/installers.txt"

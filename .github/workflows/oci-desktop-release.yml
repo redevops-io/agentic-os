@@ -3,7 +3,11 @@
 #   macos-arm64, windows-x64, linux-amd64, linux-arm64   a byte-identical mirror of the PUBLISHED GitHub Release <release_tag>: each file the owner-signed
 #                                                        release-manifest.json names under platforms and sbom, downloaded from the release
 #   windows-arm64                                        the signed Windows on Arm installers, never files of the release: from the named
-#                                                        windows-signing-r0prime-arm64.yml run, named under ghcr_artifacts of the same signed manifest
+#                                                        windows-signing-r0prime-arm64.yml run, named under ghcr_artifacts of the same signed manifest;
+#                                                        with them every other file the group stages (release_manifest.py stage --channel ghcr): the
+#                                                        signing run's evidence, EVIDENCE-windows-arm64.txt (a file of the group, role evidence, so its
+#                                                        distribution-mode signing is public, as EVIDENCE-windows.txt is on the release), and the
+#                                                        group's slice of the per-artifact manifest, release-manifest.windows-arm64.json
 #   manifest                                             release-manifest.json, its .sig and release-signing-key.pub (also carried by every platform tag)
 # A snap is not pushed (the Snap Store distributes it). Manual dispatch only, from the protected branch release/0.6.0, with a typed confirmation; narrow,
 # owner-approved exception to decision pins-05 (tests/test_workflow_no_publish.py PUBLISH_ALLOWED_WORKFLOWS).
@@ -192,7 +196,9 @@ jobs:
         run: python3 -I scripts/release/oci_desktop_artifact.py arch-check --dir stage --out "$RUNNER_TEMP/arch.json"
 
       # A signed installer goes to a public channel only next to the evidence of its own platform's distribution-mode signing run (release_state.py): the
-      # release's EVIDENCE*.txt (Windows x64, macOS) and the arm64 signing run's are read for the check; they are not pushed (the 0.6.1-* tags carry none).
+      # release's EVIDENCE*.txt (Windows x64, macOS) and the arm64 signing run's are read for the check. The release's evidence files are not pushed (the
+      # mirror tags carry the installers and SBOMs only, as the 0.6.1-* tags do); the arm64 run's IS pushed, in the windows-arm64 tag, as
+      # EVIDENCE-windows-arm64.txt: it is a file of the group, staged, privacy-scanned and checked like every other file of that tag.
       - name: Gate 5 - every installer of every tag has its source offer naming the release commit and its notices, and is a release (channel ghcr)
         env:
           GH_TOKEN: ${{ github.token }}

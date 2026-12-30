@@ -278,7 +278,9 @@ def test_the_windows_group_takes_only_the_copies_artifact_from_native_packaging(
         def names(self):
             return ["origin/main"]
     assert RM.run_problems("windows", "native-packaging.yml", "1", run, "c" * 40, "", Git(), "third-party-sources") == []
-    assert any("come from" in p for p in RM.run_problems("windows", "native-packaging.yml", "1", run, "c" * 40, "", Git(), "redevops-windows-2022"))
+    # redevops-windows-2022 is not a hosted-copies artifact; it is the windows x64 SBOM's (SBOM_WORKFLOWS, tests/test_release_manifest.py), checked as a Linux run
+    assert RM.run_problems("windows", "native-packaging.yml", "1", run, "c" * 40, "", Git(), "redevops-windows-2022") == []
+    assert any("come from" in p for p in RM.run_problems("windows", "native-packaging.yml", "1", run, "c" * 40, "", Git(), "redevops-ubuntu-24.04"))
     wf = (ROOT / ".github" / "workflows" / "release-publish.yml").read_text(encoding="utf-8")
     assert '--artifact "$artifact"' in wf
 

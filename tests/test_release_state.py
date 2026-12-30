@@ -405,15 +405,18 @@ def test_the_snap_workflow_builds_a_release_candidate_or_a_release_and_checks_it
     assert "for v in REDEVOPS_RELEASE_STATE GITHUB_ACTIONS GITHUB_REPOSITORY GITHUB_EVENT_NAME GITHUB_REF; do" in payload
 
 
-def test_release_publish_refuses_anything_but_a_release_candidate_before_it_publishes():
+def test_release_publish_refuses_anything_but_the_state_of_its_channel_before_it_publishes():
     text = (WF / "release-publish.yml").read_text(encoding="utf-8")
     steps = text.split("\n      - name: ")[1:]                         # the steps of the job, not the header comment
-    gate = [s for s in steps if "packaging/release_state.py check --channel github-prerelease" in s]
+    gate = [s for s in steps if 'packaging/release_state.py check --channel "$CHANNEL"' in s]
     assert len(gate) == 1
     create = [i for i, s in enumerate(steps) if "gh release create" in s or "gh release upload" in s]
     assert create and steps.index(gate[0]) < min(create)
     assert steps.index(gate[0]) > [i for i, s in enumerate(steps) if "apt-get install" in s and "msitools" in s][0]   # the tools that open them
-    assert "--prerelease" in text                                       # the channel the gate names is the one the release is made as
+    # the channel the gate names is the one the release is made as: a prerelease for github-prerelease, a draft that is not a prerelease for github-release
+    create = steps[[i for i, s in enumerate(steps) if "gh release create" in s][0]]
+    assert "--prerelease" in create and "--draft" in create and 'elif [ "$CHANNEL" = github-release ]; then' in create
+    assert "CHANNEL: ${{ inputs.channel }}" in text and "options: [github-prerelease, github-release]" in text
 
 
 # ------------------------------------------------------------------------------------------------ what cannot be read is refused
@@ -462,6 +465,28 @@ def test_a_published_release_is_checked_against_what_its_page_states(tmp_path, p
     (assets / "SHA256SUMS").write_text("x\n")
     rel = _release(tmp_path, "r0prime-v0.1.13", prerelease)
     assert RS.main(["check-release", "--release-json", str(rel), str(assets)]) == code
+
+
+@pytest.mark.parametrize("prerelease,state,code", [
+    (False, "release", 0), (False, "release-candidate", 3), (False, "private-candidate", 3),     # a draft of a release (release-publish, github-release)
+    (True, "release-candidate", 0), (True, "release", 3),                                        # a draft prerelease becomes a prerelease
+])
+def test_a_draft_is_checked_as_the_page_it_becomes_when_published(tmp_path, prerelease, state, code):
+    """release-publish's github-release channel keeps the release a draft; Gate 6 (before) and the owner's check before publishing run check-release on the
+    draft's entry in the release list. A draft that is not a prerelease is github-release: only releases; a release candidate on it is refused."""
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    _deb(assets / "App_amd64.deb", _raw(_record(state)))
+    rel = tmp_path / "draft.json"
+    rel.write_text(json.dumps({"tag_name": "r0prime-v0.1.13", "draft": True, "prerelease": prerelease, "assets": [{"name": "App_amd64.deb"}]}))
+    assert RS.release_channel(json.loads(rel.read_text())) == ("github-prerelease" if prerelease else "github-release")
+    assert RS.main(["check-release", "--release-json", str(rel), str(assets)]) == code
+
+
+def test_the_daily_check_leaves_drafts_out_and_says_why_one_named_cannot_be_read():
+    text = (WF / "release-state-check.yml").read_text(encoding="utf-8")
+    assert """gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft != true) | .tag_name' > tags.txt""" in text
+    assert "a draft is not readable here" in text and "A DRAFT release" in text.split("\nname:")[0]
 
 
 def test_a_prerelease_promoted_without_a_rebuild_fails_the_check(tmp_path):

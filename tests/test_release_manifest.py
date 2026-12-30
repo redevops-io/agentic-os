@@ -232,14 +232,25 @@ def guard_step():
     ("linux-deb,linux-deb", "", False),                 # each group once
     ("windows,linux-deb,windows", "12345", False),
 ])
-def test_the_dispatch_guard_needs_a_signing_run_only_for_the_windows_group(groups, run_id, ok):
-    env = {"PATH": "/usr/bin:/bin", "TAG": "r0prime-v0.1.13", "GROUPS": groups, "RUN_ID": run_id, "GITHUB_REF": "refs/heads/release/0.6.0",
-           "CONFIRM": f"PUBLISH r0prime-v0.1.13 {groups}"}
+@pytest.mark.parametrize("channel", ["github-prerelease", "github-release"])
+def test_the_dispatch_guard_needs_a_signing_run_only_for_the_windows_group(groups, run_id, ok, channel):
+    env = {"PATH": "/usr/bin:/bin", "TAG": "r0prime-v0.1.13", "GROUPS": groups, "RUN_ID": run_id, "GITHUB_REF": "refs/heads/release/0.6.0", "CHANNEL": channel,
+           "CONFIRM": f"PUBLISH r0prime-v0.1.13 {groups} {channel}"}
     r = subprocess.run(["bash", "-e", "-c", guard_step()], env=env, capture_output=True, text=True)
     assert (r.returncode == 0) == ok, r.stdout + r.stderr
     if ok:
         bad = subprocess.run(["bash", "-e", "-c", guard_step()], env={**env, "CONFIRM": "PUBLISH r0prime-v0.1.13"}, capture_output=True, text=True)
         assert bad.returncode != 0                                                             # the typed confirmation names the groups
+        bad = subprocess.run(["bash", "-e", "-c", guard_step()], env={**env, "CONFIRM": f"PUBLISH r0prime-v0.1.13 {groups}"}, capture_output=True, text=True)
+        assert bad.returncode != 0                                                             # and the channel
+        other_channel = "github-release" if channel == "github-prerelease" else "github-prerelease"
+        bad = subprocess.run(["bash", "-e", "-c", guard_step()], env={**env, "CONFIRM": f"PUBLISH r0prime-v0.1.13 {groups} {other_channel}"}, capture_output=True,
+                             text=True)
+        assert bad.returncode != 0                                                             # the channel typed is the channel chosen
+        for wrong in ("ghcr", "github-release;x", ""):
+            bad = subprocess.run(["bash", "-e", "-c", guard_step()], env={**env, "CHANNEL": wrong, "CONFIRM": f"PUBLISH r0prime-v0.1.13 {groups} {wrong}"},
+                                 capture_output=True, text=True)
+            assert bad.returncode != 0, wrong                                                  # only the two GitHub Release channels
         other = subprocess.run(["bash", "-e", "-c", guard_step()], env={**env, "GITHUB_REF": "refs/heads/main"}, capture_output=True, text=True)
         assert other.returncode != 0                                                           # dispatch from release/0.6.0 only
 
@@ -719,11 +730,11 @@ def test_stage_refuses_a_signed_installer_with_evidence_of_another_platform_only
             RM.stage(doc, ["linux-deb"], tmp_path / "dl", out, "github-prerelease")
         assert not out.exists()
 
-def test_the_command_always_names_the_channel_and_release_publish_stages_for_a_prerelease():
+def test_the_command_always_names_the_channel_and_release_publish_stages_for_the_channel_it_was_dispatched_with():
     with pytest.raises(SystemExit):
         RM.main(["stage", "--manifest", "m.json", "--groups", "linux-deb", "--from", "dl", "--into", "publish"])
     t = (ROOT / ".github" / "workflows" / "release-publish.yml").read_text()
-    assert '--from dl --into publish --channel github-prerelease' in t
+    assert '--from dl --into publish --channel "$CHANNEL"' in t and "--channel github-prerelease" not in t.split("\n    steps:")[1]
     steps = t.split("\n      - name: ")[1:]
     tools = [i for i, s in enumerate(steps) if "apt-get install" in s and "msitools" in s]
     stage = [i for i, s in enumerate(steps) if "release_manifest.py stage" in s]
@@ -822,17 +833,20 @@ def test_after_the_upload_what_is_public_is_what_was_scanned_and_nothing_earlier
     files["before"].write_text(json.dumps(before))
     files["published"].write_text(json.dumps(after))
     files["notes"].write_text("notes\n")
-    args = ["published-check"] + [x for k, f in files.items() for x in (f"--{k}", str(f))]
+    args = ["published-check", "--channel", "github-prerelease"] + [x for k, f in files.items() for x in (f"--{k}", str(f))]
     assert RM.main(args) == 0
     files["published"].write_text(json.dumps(dict(after, prerelease=False)))
     assert RM.main(args) == 1
     pub = tmp_path / "publish"
     pub.mkdir()
     (pub / "App_amd64.deb").write_bytes(b"x")
-    assert RM.main(["existing", "--before", str(files["before"]), "--publish", str(pub)]) == 1
+    assert RM.main(["existing", "--before", str(files["before"]), "--publish", str(pub), "--channel", "github-prerelease"]) == 1
     empty = tmp_path / "none.json"
     empty.write_text("")
-    assert RM.main(["existing", "--before", str(empty), "--publish", str(pub)]) == 0
+    assert RM.main(["existing", "--before", str(empty), "--publish", str(pub), "--channel", "github-prerelease"]) == 0
+    assert RM.main(["existing", "--before", str(empty), "--publish", str(pub), "--channel", "github-release"]) == 0      # the first group creates the draft
+    with pytest.raises(SystemExit):
+        RM.main(["existing", "--before", str(empty), "--publish", str(pub)])                                           # the channel is always named
 
 
 def test_verify_records_refuses_a_record_that_is_not_the_named_one_or_not_signed(world, tmp_path):
@@ -1247,3 +1261,236 @@ def test_the_desktop_set_on_ghcr_is_one_tag_per_platform_and_the_manifest_and_th
     assert capsys.readouterr().out.split() == RM.oci_all_tags(arm64.doc)
     m.write_text(json.dumps({**arm64.doc, "product": {"version": "0.1"}}))
     assert RM.main(["oci-tags", "--manifest", str(m)]) != 0
+
+
+# ── the stage command takes channel ghcr for an OCI group (oci-desktop-release.yml calls it so), and only for one ─────────────────────────
+
+def test_the_stage_command_accepts_channel_ghcr_for_an_oci_group_and_still_refuses_it_for_any_other(arm64, capsys):
+    m = arm64.tmp / "m.json"
+    m.write_text(json.dumps(arm64.doc))
+    base = ["stage", "--manifest", str(m), "--from", str(arm64.dl), "--channel", "ghcr"]
+    assert RM.main(base + ["--groups", "windows-arm64", "--into", str(arm64.tmp / "oci")]) == 0                  # what oci-desktop-release.yml runs
+    assert sorted(capsys.readouterr().out.split("\n")[:-1]) == sorted(
+        [RM.asset_name(a) for a in arm64.doc["groups"]["windows-arm64"]["artifacts"]] + ["release-manifest.windows-arm64.json"])
+    assert RM.file_problems(arm64.doc, ["windows-arm64"], arm64.tmp / "oci") == []
+    assert RM.main(base + ["--groups", "windows", "--into", str(arm64.tmp / "x")]) == 1                          # a GitHub Release group: never ghcr
+    assert "channel ghcr stages only an OCI group" in capsys.readouterr().err and not (arm64.tmp / "x").exists()
+    assert RM.main(base + ["--groups", "windows,windows-arm64", "--into", str(arm64.tmp / "y")]) == 1            # an OCI group is staged alone
+    assert "alone" in capsys.readouterr().err
+    for channel in ("github-release", "github-prerelease"):                                                     # and an OCI group only for ghcr
+        assert RM.main(["stage", "--manifest", str(m), "--from", str(arm64.dl), "--channel", channel, "--groups", "windows-arm64",
+                        "--into", str(arm64.tmp / f"z-{channel}")]) == 1
+        assert "staged only for channel ghcr" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        RM.main(["stage", "--manifest", str(m), "--from", str(arm64.dl), "--channel", "snap-stable", "--groups", "windows-arm64", "--into", str(arm64.tmp / "w")])
+    wf = (ROOT / ".github" / "workflows" / "oci-desktop-release.yml").read_text()
+    assert 'release_manifest.py stage --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUP" --from dl --into "stage/$GROUP" --channel ghcr' in wf
+
+
+# ── the windows x64 SBOM comes from the native-packaging run (artifact redevops-windows-2022), role sbom only ─────────────────────────────
+
+def windows_with_native_sbom(tmp_path):
+    w = World(tmp_path / "evidence")
+    doc = manifest(windows=True, root=tmp_path / "evidence")
+    g = doc["groups"]["windows"]
+    g["build"].append({"workflow": "native-packaging.yml", "run_id": "52172526939", "artifacts": ["redevops-windows-2022"]})
+    sbom = next(a for a in g["artifacts"] if a["role"] == "sbom")
+    sbom.update({"file": "sbom.cdx.json", "asset": "sbom-windows-x64.cdx.json", "build_artifact": "redevops-windows-2022"})
+    return w, doc
+
+
+def test_the_windows_group_takes_its_sbom_and_only_its_sbom_from_the_native_packaging_windows_artifact(tmp_path):
+    w, doc = windows_with_native_sbom(tmp_path)
+    assert problems(w, doc, groups=["windows"]) == []
+    assert RM.sbom_only("windows", "native-packaging.yml", ["redevops-windows-2022"]) and RM.sbom_only("windows", "native-packaging.yml", "redevops-windows-2022")
+    assert not RM.sbom_only("windows", "native-packaging.yml", ["redevops-windows-2022", "redevops-ubuntu-24.04"])
+    assert not RM.sbom_only("linux-deb", "native-packaging.yml", ["redevops-windows-2022"])
+    assert not RM.sbom_only("windows", "snap-railsapps.yml", ["redevops-windows-2022"])
+    bad = copy.deepcopy(doc)                                                    # an installer from that artifact: the unsigned build, never published
+    first_installer(bad, "windows")["build_artifact"] = "redevops-windows-2022"
+    assert any("only role sbom may come from it" in p for p in problems(w, bad, groups=["windows"]))
+    bad = copy.deepcopy(doc)                                                    # any other artifact of that workflow: refused as before
+    bad["groups"]["windows"]["build"][-1]["artifacts"].append("redevops-ubuntu-24.04")
+    assert any("built by native-packaging.yml" in p for p in problems(w, bad, groups=["windows"]))
+    bad = copy.deepcopy(doc)                                                    # the SBOM artifact from another workflow: refused
+    bad["groups"]["windows"]["build"][-1]["workflow"] = "my-build.yml"
+    assert any("built by my-build.yml" in p for p in problems(w, bad, groups=["windows"]))
+    bad = copy.deepcopy(doc)                                                    # another group may not take it
+    bad["groups"]["linux-deb"]["build"].append({"workflow": "snap-railsapps.yml", "run_id": "1", "artifacts": ["redevops-windows-2022"]})
+    assert any("built by snap-railsapps.yml" in p for p in problems(w, bad, groups=["linux-deb"]))
+    # release-publish downloads it from that run: sources() names it beside the signing run's artifact, and the two artifacts never collide
+    rows = RM.sources(doc, ["windows"])
+    assert ("windows", "native-packaging.yml", "52172526939", "redevops-windows-2022") in rows
+    assert ("windows", RM.WINDOWS_SIGNING_WORKFLOW, "777", "signed-containers-final") in rows
+
+
+@pytest.mark.parametrize("over,pin,text", [
+    ({}, B, None),                                                                                    # a dispatch run of the windows group's commit on main
+    ({"head_branch": "release/0.6.0"}, B, None),
+    ({"head_branch": "qual/desktop-0.1.12-candidate"}, B, "a build counts only from main or release/0.6.0"),
+    ({"event": "push", "head_branch": "v0.8.6"}, B, "a build counts only from main or release/0.6.0"),   # native-packaging's push runs are tag builds
+    ({"event": "pull_request"}, B, "pull_request run builds a merge commit"),
+    ({"head_sha": A}, B, "is frozen at"),                                                             # another commit than the windows pin
+    ({"conclusion": "failure"}, B, "not completed/success"),
+    ({"path": ".github/workflows/other.yml"}, B, "files come from"),
+    ({"head_sha": UNPUBLISHED}, UNPUBLISHED, "never reviewed"),
+])
+def test_the_windows_sbom_run_is_checked_like_a_linux_build_run(over, pin, text):
+    run = run_doc(**{"id": 52172526939, "head_sha": B, **over})
+    found = RM.run_problems("windows", "native-packaging.yml", "52172526939", run, pin, "777", RM.Git(REPO), "redevops-windows-2022")
+    assert (found == []) if text is None else any(text in p for p in found), found
+    if text is None:      # only that artifact: any other of the same run is not the group's
+        assert any("files come from" in p for p in RM.run_problems("windows", "native-packaging.yml", "52172526939", run, pin, "777", RM.Git(REPO),
+                                                                    "redevops-ubuntu-24.04"))
+
+
+def test_the_check_run_command_takes_the_windows_sbom_run(tmp_path):
+    f = tmp_path / "run.json"
+    f.write_text(json.dumps(run_doc(id=52172526939, head_branch="release/0.6.0", head_sha=B)))
+    base = ["check-run", "--group", "windows", "--workflow", "native-packaging.yml", "--run-id", "52172526939", "--run-json", str(f), "--pin", B,
+            "--signing-run-id", "777", "--repo", str(REPO)]
+    assert RM.main(base + ["--artifact", "redevops-windows-2022"]) == 0
+    assert RM.main(base + ["--artifact", "redevops-macos-15"]) == 1
+    assert RM.main(base[:-6] + ["--pin", A, "--signing-run-id", "777", "--repo", str(REPO), "--artifact", "redevops-windows-2022"]) == 1
+
+
+# ── a GA release (channel github-release): a draft until the owner publishes it; one page never mixes release states ─────────────────────
+
+def test_a_github_release_publication_adds_only_to_a_draft_that_is_not_a_prerelease():
+    draft = {"draft": True, "prerelease": False, "assets": [asset("release-manifest.linux-deb.json", "1" * 64), asset("App_amd64.deb", "2" * 64)]}
+    assert RM.existing_problems(None, ["App_amd64.AppImage"], channel="github-release") == []                 # the first group creates the draft
+    assert RM.existing_problems(draft, ["App_amd64.AppImage", "release-manifest.linux-appimage.json"], channel="github-release") == []
+    assert any("already on the release: ['App_amd64.deb']" in p for p in RM.existing_problems(draft, ["App_amd64.deb"], channel="github-release"))
+    assert any("no longer a draft" in p for p in RM.existing_problems(dict(draft, draft=False), ["x.AppImage"], channel="github-release"))   # public
+    assert any("is a prerelease" in p for p in RM.existing_problems(dict(draft, draft=False, prerelease=True), ["x.AppImage"], channel="github-release"))
+    assert any("is a prerelease" in p for p in RM.existing_problems(dict(draft, prerelease=True), ["x.AppImage"], channel="github-release"))
+    # and the prerelease channel refuses a draft or a release exactly as before: the two never meet on one page
+    for page in (draft, dict(draft, draft=False)):
+        assert any("not a published prerelease" in p for p in RM.existing_problems(page, ["x.AppImage"], channel="github-prerelease"))
+    assert RM.existing_problems(dict(draft, draft=False, prerelease=True), ["x.AppImage"], channel="github-prerelease") == []
+    assert any("unknown channel" in p for p in RM.existing_problems(None, ["x"], channel="ghcr"))
+
+
+def test_after_a_github_release_upload_the_page_is_still_a_draft_with_exactly_the_scanned_files(tmp_path):
+    before = {"draft": True, "prerelease": False, "assets": [asset("App_amd64.deb", "2" * 64)]}
+    after = {"draft": True, "prerelease": False, "body": "notes", "assets": [asset("App_amd64.deb", "2" * 64), asset("App_amd64.AppImage", "3" * 64)]}
+    assert RM.published_problems(["3" * 64], before, after, "notes", "github-release") == []
+    assert RM.published_problems(["3" * 64], None, dict(after, assets=after["assets"][1:]), "notes", "github-release") == []     # it created the draft
+    assert any("not a draft" in p for p in RM.published_problems(["3" * 64], before, dict(after, draft=False), "notes", "github-release"))
+    assert any("not a draft" in p for p in RM.published_problems(["3" * 64], before, dict(after, prerelease=True), "notes", "github-release"))
+    assert any("not the scanned files" in p for p in RM.published_problems(["4" * 64], before, after, "notes", "github-release"))
+    assert any("earlier assets changed" in p for p in RM.published_problems(["3" * 64], before, dict(after, assets=after["assets"][1:]), "notes", "github-release"))
+    assert any("not marked prerelease" in p for p in RM.published_problems(["3" * 64], before, after, "notes", "github-prerelease"))
+    assert RM.published_problems(["3" * 64], before, None, "notes", "github-release") == ["the release does not exist after the upload"]
+    files = {n: tmp_path / n for n in ("scanned", "before", "published", "notes")}
+    files["scanned"].write_text("3" * 64 + "\n")
+    files["before"].write_text(json.dumps(before))
+    files["published"].write_text(json.dumps(after))
+    files["notes"].write_text("notes\n")
+    args = ["published-check"] + [x for k, f in files.items() for x in (f"--{k}", str(f))]
+    assert RM.main(args + ["--channel", "github-release"]) == 0
+    assert RM.main(args + ["--channel", "github-prerelease"]) == 1
+    files["published"].write_text("")                                         # release-json found no release of the tag after the upload
+    assert RM.main(args + ["--channel", "github-release"]) == 1
+    with pytest.raises(SystemExit):
+        RM.main(args)
+
+
+def test_the_release_page_is_read_from_the_release_list_drafts_included_and_two_of_one_tag_refuse(tmp_path, capsys):
+    rel = {"tag_name": "r0prime-v0.1.13", "draft": True, "prerelease": False, "assets": []}
+    other = {"tag_name": "r0prime-v0.1.12", "draft": False, "prerelease": False, "assets": []}
+    assert RM.release_of([[other], [rel]], "r0prime-v0.1.13") == rel                          # a draft is found (releases/tags/<tag> never returns one)
+    assert RM.release_of([[other]], "r0prime-v0.1.13") is None
+    assert RM.release_of([], "r0prime-v0.1.13") is None
+    with pytest.raises(RM.Refused, match="2 releases have the tag r0prime-v0.1.13"):
+        RM.release_of([[rel], [dict(rel, draft=False)]], "r0prime-v0.1.13")
+    with pytest.raises(RM.Refused, match="list of pages"):
+        RM.release_of([rel], "r0prime-v0.1.13")                                              # not gh api --paginate --slurp
+    pages = tmp_path / "releases.json"
+    pages.write_text(json.dumps([[other, rel]]))
+    assert RM.main(["release-json", "--releases", str(pages), "--tag", "r0prime-v0.1.13"]) == 0
+    assert json.loads(capsys.readouterr().out) == rel
+    assert RM.main(["release-json", "--releases", str(pages), "--tag", "r0prime-v0.1.14"]) == 0
+    assert capsys.readouterr().out == ""                                                     # no release yet: before.json stays empty
+    pages.write_text(json.dumps([[rel, rel]]))
+    assert RM.main(["release-json", "--releases", str(pages), "--tag", "r0prime-v0.1.13"]) == 1
+    pages.write_text("{")
+    assert RM.main(["release-json", "--releases", str(pages), "--tag", "r0prime-v0.1.13"]) == 1
+
+
+def test_the_owner_checks_that_every_github_group_is_on_the_draft_before_publishing_it(tmp_path):
+    doc = manifest(windows=True, root=tmp_path / "evidence")
+    doc["groups"]["macos-dmg"] = {"status": "qualified", "channel": "github-release", "source": {"commit": A, "tree": TA}, "build": [],
+                                  "artifacts": [{"file": "App_aarch64.dmg", "role": "installer", "variant": "macos-arm64 (dmg)", "sha256": "9" * 64, "size": 5}]}
+    on_page = [(RM.asset_name(a), a["sha256"]) for n in ("linux-deb", "linux-appimage", "windows", "macos-dmg") for a in doc["groups"][n]["artifacts"]]
+    draft = {"tag_name": "r0prime-v0.1.13", "draft": True, "prerelease": False, "assets": [asset(n, s) for n, s in on_page] + [asset("release-manifest.windows.json", "0" * 64)]}
+    assert RM.draft_problems(doc, draft) == []
+    assert any("App_aarch64.dmg: not on the draft" in p for p in RM.draft_problems(doc, dict(draft, assets=draft["assets"][:-2])))   # the hand-staged dmg missing
+    assert any("another sha256" in p for p in RM.draft_problems(doc, dict(draft, assets=[asset(n, "f" * 64) for n, _ in on_page])))
+    assert any("not a draft" in p for p in RM.draft_problems(doc, dict(draft, draft=False)))
+    assert any("not a draft" in p for p in RM.draft_problems(doc, dict(draft, prerelease=True)))
+    assert any("the manifest of" in p for p in RM.draft_problems(doc, dict(draft, tag_name="r0prime-v0.1.14")))
+    assert RM.draft_problems(doc, None) == ["there is no release of this tag (release-json printed nothing)"]
+    m, j = tmp_path / "m.json", tmp_path / "draft.json"
+    m.write_text(json.dumps(doc))
+    j.write_text(json.dumps(draft))
+    assert RM.main(["draft-check", "--manifest", str(m), "--release-json", str(j)]) == 0
+    j.write_text(json.dumps(dict(draft, assets=draft["assets"][1:])))
+    assert RM.main(["draft-check", "--manifest", str(m), "--release-json", str(j)]) == 1
+
+
+def test_the_notes_say_what_the_page_is():
+    doc = manifest(windows=True)
+    pre, rel = RM.notes(doc, ["linux-deb"], [], "github-prerelease"), RM.notes(doc, ["linux-deb"], [], "github-release")
+    assert "Release candidate, for public pre-release testing" in pre and RM.notes(doc, ["linux-deb"], []) == pre
+    assert "Release, for production use" in rel and "Release candidate" not in rel and "pre-release" not in rel
+    with pytest.raises(RM.Refused):
+        RM.notes(doc, ["linux-deb"], [], "ghcr")
+    t = (ROOT / ".github" / "workflows" / "release-publish.yml").read_text()
+    assert '--published-assets "$RUNNER_TEMP/before.json" --channel "$CHANNEL" > release-notes.md' in t
+
+
+def _publish_step(name_start):
+    steps = yaml.safe_load((ROOT / ".github" / "workflows" / "release-publish.yml").read_text())["jobs"]["publish"]["steps"]
+    return next(s for s in steps if s.get("name", "").startswith(name_start))
+
+
+@pytest.mark.parametrize("channel,existing,want", [
+    ("github-prerelease", False, ["release create r0prime-v0.1.13 --repo o/r --target release/0.6.0 --title Agentic Apps R0-prime (r0prime-v0.1.13) --prerelease "
+                                  "--notes-file release-notes.md publish/a.deb"]),
+    ("github-release", False, ["release create r0prime-v0.1.13 --repo o/r --target 0123abc --title Agentic Apps R0-prime (r0prime-v0.1.13) --draft "
+                               "--notes-file release-notes.md publish/a.deb"]),
+    ("github-prerelease", True, ["release upload r0prime-v0.1.13 --repo o/r publish/a.deb", "release edit r0prime-v0.1.13 --repo o/r --notes-file release-notes.md"]),
+    ("github-release", True, ["release upload r0prime-v0.1.13 --repo o/r publish/a.deb", "release edit r0prime-v0.1.13 --repo o/r --notes-file release-notes.md"]),
+])
+def test_the_publish_step_creates_a_prerelease_or_a_draft_and_never_publishes_a_draft(tmp_path, channel, existing, want):
+    """The publish step's own shell, with a stand-in for gh: github-release creates a DRAFT (never --prerelease, never public) at the run's commit; a later group
+    only uploads and sets the scanned notes (Gate 5 (before) has refused any page that is not a draft); nothing in it publishes, un-drafts or replaces."""
+    step = _publish_step("Create the GitHub Release")
+    run = step["run"]
+    assert "--draft=false" not in run and "--clobber" not in run and "--latest" not in run
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "gh").write_text('#!/bin/sh\nfor a in "$@"; do printf "%s " "$a"; done >> "$LOG"; echo >> "$LOG"\n')
+    (bin_ / "gh").chmod(0o755)
+    (tmp_path / "publish").mkdir()
+    (tmp_path / "publish" / "a.deb").write_bytes(b"x")
+    before = tmp_path / "before.json"
+    before.write_text('{"draft": true}' if existing else "")
+    env = {"PATH": f"{bin_}:/usr/bin:/bin", "LOG": str(tmp_path / "log"), "RUNNER_TEMP": str(tmp_path), "TAG": "r0prime-v0.1.13", "CHANNEL": channel,
+           "GITHUB_REPOSITORY": "o/r", "GITHUB_SHA": "0123abc"}
+    r = subprocess.run(["bash", "-e", "-c", run], env=env, cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert [line.strip() for line in (tmp_path / "log").read_text().splitlines()] == want
+
+
+def test_the_release_page_is_read_from_the_list_before_and_after_the_upload_never_by_tag():
+    runs = "\n".join(str(s.get("run", "")) for s in yaml.safe_load((ROOT / ".github" / "workflows" / "release-publish.yml").read_text())["jobs"]["publish"]["steps"])
+    assert "releases/tags/" not in runs and "gh release view" not in runs            # neither reads a draft the way it reads a release
+    before = _publish_step("Gate 5 (before)")["run"]
+    assert 'gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases-before.json"' in before
+    assert 'release-json --releases "$RUNNER_TEMP/releases-before.json" --tag "$TAG" > "$RUNNER_TEMP/before.json"' in before
+    assert 'existing --before "$RUNNER_TEMP/before.json" --publish publish --channel "$CHANNEL"' in before
+    after = _publish_step("Gate 5 - what was uploaded")["run"]
+    assert 'release-json --releases "$RUNNER_TEMP/releases-after.json" --tag "$TAG" > published.json' in after and '--channel "$CHANNEL"' in after
+    assert before.index("release-json") < before.index("existing")

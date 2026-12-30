@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -155,3 +156,46 @@ def test_the_acceptance_workflow_uses_the_verifying_downloader_at_all_four_sites
     assert text.count("gh_release_download.sh") == 4 and 'if [ "$rc" -eq 75 ]' in text
     for other in (ROOT / ".github" / "workflows").glob("*.yml"):
         assert "GH_DOWNLOAD_DIGEST_UNAVAILABLE_OK" not in other.read_text(encoding="utf-8"), other.name      # verification is mandatory at every call site: none declares the digest unavailable
+
+
+VERIFY = ROOT / "packaging" / "acceptance" / "gh_release_verify.py"
+FAKE_GH_DRAFT = """#!/usr/bin/env python3
+import json, os, sys
+st = json.load(open(os.environ["FAKE_STATE"]))
+args = sys.argv[1:]
+if args[:1] == ["api"] and args[-1].startswith("repos/o/r/releases/tags/"):
+    sys.stderr.write("gh: Not Found (HTTP 404)\\n"); sys.exit(1)
+if args[:3] == ["api", "--paginate", "--slurp"] and args[-1] == "repos/o/r/releases?per_page=100":
+    print(json.dumps(st["pages"])); sys.exit(0)
+sys.stderr.write("unexpected: " + " ".join(args) + "\\n"); sys.exit(2)
+"""
+
+
+def verify_draft(tmp_path, releases):
+    import hashlib
+    bin_dir, work = tmp_path / "bin", tmp_path / "dl"
+    bin_dir.mkdir(parents=True)
+    work.mkdir()
+    (work / "asset.bin").write_bytes(GOOD)
+    digest = "sha256:" + hashlib.sha256(GOOD).hexdigest()
+    pages = [[dict(r, assets=[{"name": "asset.bin", "size": len(GOOD), "digest": digest if r.get("good", True) else "sha256:" + "0" * 64}]) for r in releases]]
+    (tmp_path / "state.json").write_text(json.dumps({"pages": pages}))
+    gh = bin_dir / "gh"
+    gh.write_text(FAKE_GH_DRAFT)
+    gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "FAKE_STATE": str(tmp_path / "state.json")}
+    p = subprocess.run([sys.executable, "-I", str(VERIFY), "--repo", "o/r", "--tag", "tag", "--dir", str(work)], capture_output=True, text=True, env=env, timeout=60)
+    return p.returncode, (work / "asset.bin").exists(), p.stderr
+
+
+def test_a_draft_release_is_verified_against_its_entry_in_the_release_list(tmp_path):
+    """releases/tags/<tag> never returns a draft (release-publish's github-release channel keeps the release one until the owner publishes it), while gh release
+    download finds it by its pending tag: the one draft of the tag in the release list is what the files are checked against."""
+    draft = {"tag_name": "tag", "draft": True}
+    assert verify_draft(tmp_path / "a", [draft, {"tag_name": "other", "draft": True}])[:2] == (0, True)
+    rc, left, err = verify_draft(tmp_path / "b", [dict(draft, good=False)])
+    assert (rc, left) == (76, False) and "the sha256 is not the release's" in err                     # a wrong file is deleted, as for a published release
+    rc, left, err = verify_draft(tmp_path / "c", [draft, draft])
+    assert rc == 78 and "2 draft releases" in err                                                     # which draft is meant is not certain
+    rc, left, err = verify_draft(tmp_path / "d", [{"tag_name": "tag", "draft": False}])                # not a draft and not by tag: nothing to check against
+    assert rc == 78 and "cannot read the release" in err

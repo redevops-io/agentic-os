@@ -123,7 +123,24 @@ A desktop release page must carry, besides the installers:
   `sbom-linux-amd64.cdx.json`, `sbom-linux-arm64.cdx.json`. Each `native-packaging` leg uploads its SBOM as an artifact of
   that name. Put them under `<evidence>/sbom/` before building the manifest: `scripts/release/verify_signed.py
   release-manifest` (on the release branch) refuses a platform without its SBOM and lists each SBOM's sha256 in the
-  manifest, so the one signature covers them.
+  manifest, so the one signature covers them. In the per-artifact manifest (`packaging/release/manifests/<tag>.json`) the
+  windows group takes its SBOM from the `native-packaging` run's `redevops-windows-2022` artifact, because the Windows signing
+  run does not carry it. Only role `sbom` may come from that artifact (`release_manifest.SBOM_WORKFLOWS`), and the run is
+  checked like a Linux build run.
+
+**The GitHub Release: prerelease or release.** `release-publish` (from `release/0.6.0`) takes a required `channel` input, and the
+typed confirmation names it: `PUBLISH <release_tag> <groups> <channel>`.
+
+- `github-prerelease` publishes a prerelease. Every installer must be a release candidate.
+- `github-release` publishes a release. Every installer must carry the release state `release` (owner decision D1). The first
+  group creates the release as a draft at the run's commit, not as a prerelease. A later group is added only while the release
+  is still a draft. Nothing is public until the owner publishes the draft by hand, outside the workflow.
+
+One page never mixes the two: a `github-release` run refuses a prerelease page, and a `github-prerelease` run refuses a draft or
+a release. Every other gate is the same for both channels, and no existing asset is ever replaced. The notarized DMG is staged
+by hand with `privacy_scan.py stage --channel <channel>` and, for a release, uploaded to the draft. Before publishing the draft,
+the owner checks that every GitHub group is on it and runs `release_state.py check --channel github-release` on every asset. The
+exact commands are in `packaging/signing/SIGNING-PROCEDURE-R0PRIME.md` §3.2.
 
 **The desktop set on GHCR.** The whole signed set is also an OCI artifact on `ghcr.io/redevops-io/agentic-apps-desktop`, one tag per
 platform, in the layout of the `0.6.1-*` tags:
@@ -132,7 +149,7 @@ platform, in the layout of the `0.6.1-*` tags:
 |---|---|
 | `<app version>-macos-arm64` | the notarized DMG and `sbom-macos-arm64.cdx.json` |
 | `<app version>-windows-x64` | the signed MSI and setup.exe and `sbom-windows-x64.cdx.json` |
-| `<app version>-windows-arm64` | the signed arm64 MSI and setup.exe (no SBOM yet) |
+| `<app version>-windows-arm64` | the signed arm64 MSI and setup.exe, the arm64 signing run's `EVIDENCE-windows-arm64.txt` and `release-manifest.windows-arm64.json` (no SBOM yet) |
 | `<app version>-linux-amd64` | the deb, the AppImage and `sbom-linux-amd64.cdx.json` |
 | `<app version>-linux-arm64` | the deb, the AppImage and `sbom-linux-arm64.cdx.json` |
 | `<app version>-manifest` | `release-manifest.json`, `.sig` and `release-signing-key.pub` |
@@ -143,6 +160,10 @@ public and add-only, and none is ever overwritten.
 The macOS, Windows x64 and Linux tags mirror the published GitHub Release byte for byte. The workflow downloads each file that
 the owner-signed `release-manifest.json` names under `platforms` and `sbom` from the release, and refuses if one is missing or
 differs. The Windows on Arm installers are never files of the release page. They come from the arm64 signing run.
+The `windows-arm64` tag carries every file `release_manifest.py stage --channel ghcr` stages for that group: the two installers,
+the signing run's evidence (`EVIDENCE-windows-arm64.txt`, role `evidence` in the per-artifact manifest, the arm64 counterpart of
+`EVIDENCE-windows.txt` on the release page) and the group's slice of the per-artifact manifest. They are privacy-scanned with the
+rest of the tag before the push. The release page's own evidence files are read for the release-state check and are not pushed.
 
 1. Qualify the arm64 installers. Dispatch `desktop-candidate-acceptance.yml` with `windows_arm64_source_run_id` (the arm64
    prebuild or signing run) and `windows_arm64_source_artifact`. Its `arm64-retention` job fails unless every gate that runs on
@@ -153,7 +174,8 @@ differs. The Windows on Arm installers are never files of the release page. They
 3. Give the per-artifact manifest `packaging/release/manifests/<tag>.json` a `windows-arm64` group. Its channel is `ghcr` and
    its build is the arm64 signing run. Each installer needs the same qualification records as any installer, the real-build
    audit included. The other groups keep their channel: GHCR is only a mirror of them.
-4. Publish the GitHub Release as usual (`release-publish`). Then dispatch `oci-desktop-release.yml` from `release/0.6.0` with
+4. Publish the GitHub Release as usual (`release-publish`, above). The GHCR mirror reads the published release, so for a
+   `github-release` publication the owner must have published the draft first. Then dispatch `oci-desktop-release.yml` from `release/0.6.0` with
    `release_tag`, `arm64_signing_run_id` and the confirmation `PUBLISH OCI <release_tag> desktop <arm64_signing_run_id>`.
    It runs in the `release` environment and verifies every tag before it pushes any:
    - the freeze, the distribution and UI gates, and the arm64 group's manifest and run;
