@@ -1,8 +1,10 @@
 name: tests
 
-# Merge gate. The single required check is the `pytest` job: it runs the FULL kernel suite (tests/, which
-# includes the N-invariant conformance gate in tests/conformance/), then every app's own suite, then verifies the
-# run left the working tree untouched. See docs/CONFORMANCE.md (incl. the `gh api` commands that make `pytest`
+# Merge gate. The single required check is the `pytest` job. It runs nothing itself: it passes only when every part of the gate
+# succeeded -- the FULL kernel suite (tests/, which includes the N-invariant conformance gate in tests/conformance/), split by file
+# across parallel shards that each run their files serially exactly as the single job did; the check that those shards hold every
+# collected test file exactly once; and every app's own suite. Each part verifies its run left the working tree untouched. A part
+# that failed, was cancelled or was skipped fails `pytest`. See docs/CONFORMANCE.md (incl. the `gh api` commands that make `pytest`
 # a required status check on main -- that is a repo setting, not something this file can enforce).
 on:
   push:
@@ -26,13 +28,118 @@ env:
   GIT_CONFIG_VALUE_0: "true"
 
 jobs:
-  pytest:
+  pytest-kernel:
+    # The kernel suite, split by test file across parallel runners (scripts/ci/pytest_shards.py: deterministic, every file in exactly one shard,
+    # new files picked up on their own, packed by measured duration). Each shard runs its files SERIALLY with the same flags, environment and setup
+    # the single job used: no test runs in parallel with another inside a runner. Serially the kernel suite took 52-65 minutes by 2026-12; with
+    # SHARDS shards each takes about a quarter of that. The limit is roughly three times a shard's run, so a timeout here still means a hung test,
+    # not a long suite. SHARDS and the matrix list must agree (tests/test_pytest_shards.py checks it).
+    name: pytest kernel shard ${{ matrix.shard }}/4
     runs-on: ubuntu-latest
-    # the desktop line's full suite takes 16-22 minutes on a shared runner and the app suites follow it: 25 minutes cancelled a passing run. With the
-    # approval-store, capture, model-claims and gate tests it takes about 37 minutes (agentic-os #995: the full kernel suite passed in 37 min and the
-    # app-level suite step was cancelled by the 40 minute job limit), so the limit was 75. By 2026-12 the kernel suite alone took 52-65 minutes and three
-    # passing runs were cancelled in the per-app suites at 75 (#1167, #1169, #1175), so the limit is 105: a timeout here must mean a hung test, not a long suite
-    timeout-minutes: 105
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false   # every shard runs to the end, so a red run names every failing test, not only the first shard's
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      # the dashboard behaviour tests run the page scripts with node (preinstalled on ubuntu-latest): a missing node must FAIL here, not skip
+      AGENTIC_OS_REQUIRE_NODE_TESTS: "1"
+      SHARDS: "4"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0   # several tests resolve historical revisions (e.g. the commit before a legal waiver); a shallow clone breaks them
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install the kernel + dev + duckdb + mcp extras, and the projects extra the app ships
+        # duckdb: two durable-ledger tests need the optional DuckDB event store; without it they fail.
+        # mcp (fastmcp): the Agent Gateway's FastMCP transport tests, including the real HTTP server + client test, need it; without it they skip.
+        # projects: the connectors the packaged service ships (packaging/verify-pins.py BUILT_EXTRAS). Without them the demo-isolation tests
+        # ran against an app that offers no connector catalogue, which is not what ships.
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,duckdb,mcp,projects]"
+      - name: Fetch real connector fixtures (public repo) for the normalization tests
+        run: git clone --depth 1 https://github.com/redevops-io/redevops-connectors "$RUNNER_TEMP/redevops-connectors"
+      - name: Full kernel suite (tests/, incl. tests/conformance), this shard's files
+        env:
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/apps
+          REDEVOPS_CONNECTORS_FIXTURES: ${{ runner.temp }}/redevops-connectors/fixtures
+          SHARD: ${{ matrix.shard }}
+        run: |
+          mapfile -t files < <(python scripts/ci/pytest_shards.py list --shard "$SHARD" --of "$SHARDS")
+          [ "${#files[@]}" -gt 0 ] || { echo "::error::shard $SHARD/$SHARDS has no test files"; exit 1; }
+          echo "shard $SHARD/$SHARDS: ${#files[@]} test files"
+          pytest -q -p no:cacheprovider "${files[@]}" --junitxml="$RUNNER_TEMP/kernel-tests-shard-$SHARD.xml"
+      - name: Keep this shard's results for the `pytest` job
+        # the `pytest` job merges the shards' files into the one kernel-tests result the QA dashboard has always received
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: kernel-tests-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/kernel-tests-shard-${{ matrix.shard }}.xml
+          if-no-files-found: error
+          retention-days: 14
+      - name: Tests must not dirty the working tree
+        # Guards test hygiene: no test/fixture may rewrite tracked files (e.g. the vendored agentic_os/projects_ui)
+        # or leave stray untracked files behind.
+        run: |
+          git diff --exit-code
+          test -z "$(git status --porcelain --untracked-files=all)" || { git status --short; echo "untracked files left by tests"; exit 1; }
+
+  pytest-kernel-coverage:
+    # Proves the split on the real environment: pytest collects tests/ exactly as an unsplit run would, and every file it collects tests from
+    # must be in exactly one shard (a file the shard script did not find would otherwise run nowhere).
+    name: pytest kernel shards cover every test file
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      # the dashboard behaviour tests run the page scripts with node (preinstalled on ubuntu-latest): a missing node must FAIL here, not skip
+      AGENTIC_OS_REQUIRE_NODE_TESTS: "1"
+      SHARDS: "4"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0   # several tests resolve historical revisions (e.g. the commit before a legal waiver); a shallow clone breaks them
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install the kernel + dev + duckdb + mcp extras, and the projects extra the app ships
+        # duckdb: two durable-ledger tests need the optional DuckDB event store; without it they fail.
+        # mcp (fastmcp): the Agent Gateway's FastMCP transport tests, including the real HTTP server + client test, need it; without it they skip.
+        # projects: the connectors the packaged service ships (packaging/verify-pins.py BUILT_EXTRAS). Without them the demo-isolation tests
+        # ran against an app that offers no connector catalogue, which is not what ships.
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,duckdb,mcp,projects]"
+      - name: Fetch real connector fixtures (public repo) for the normalization tests
+        run: git clone --depth 1 https://github.com/redevops-io/redevops-connectors "$RUNNER_TEMP/redevops-connectors"
+      - name: Every collected test file is in exactly one shard
+        env:
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/apps
+          REDEVOPS_CONNECTORS_FIXTURES: ${{ runner.temp }}/redevops-connectors/fixtures
+        run: |
+          python scripts/ci/pytest_shards.py plan --of "$SHARDS"
+          python scripts/ci/pytest_shards.py check-collected --of "$SHARDS"
+      - name: Tests must not dirty the working tree
+        # Guards test hygiene: no test/fixture may rewrite tracked files (e.g. the vendored agentic_os/projects_ui)
+        # or leave stray untracked files behind.
+        run: |
+          git diff --exit-code
+          test -z "$(git status --porcelain --untracked-files=all)" || { git status --short; echo "untracked files left by tests"; exit 1; }
+
+  pytest-apps:
+    # Everything the single job ran after the kernel suite, unchanged, on its own runner in parallel with the kernel shards.
+    name: pytest app suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       # the dashboard behaviour tests run the page scripts with node (preinstalled on ubuntu-latest): a missing node must FAIL here, not skip
@@ -56,22 +163,6 @@ jobs:
           pip install -e ".[dev,duckdb,mcp,projects]"
       - name: Fetch real connector fixtures (public repo) for the normalization tests
         run: git clone --depth 1 https://github.com/redevops-io/redevops-connectors "$RUNNER_TEMP/redevops-connectors"
-      - name: Full kernel suite (tests/, incl. tests/conformance)
-        env:
-          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/apps
-          REDEVOPS_CONNECTORS_FIXTURES: ${{ runner.temp }}/redevops-connectors/fixtures
-        run: pytest -q -p no:cacheprovider tests --junitxml="$RUNNER_TEMP/kernel-tests.xml"
-      - name: Report the run to the QA portfolio dashboard
-        # main only: the dashboard shows the state of main, not of every pull request. Failures are reported too (always());
-        # a dashboard outage never fails the build, and with no token (a fork) nothing is reported.
-        if: ${{ always() && github.event_name == 'push' }}
-        uses: ./.github/actions/report-qa
-        with:
-          junit: ${{ runner.temp }}/kernel-tests.xml
-          project: agentic-os
-          suite: kernel-tests
-          url: ${{ vars.QA_DASHBOARD_URL }}
-          token: ${{ secrets.QA_DASHBOARD_TOKEN }}
       - name: The real FastMCP HTTP transport test must run, not skip
         # always() so that its result is visible even when an unrelated test in the full suite above fails
         if: ${{ !cancelled() }}
@@ -147,6 +238,52 @@ jobs:
           name: edge-sentinel-evaluation
           path: ${{ runner.temp }}/artifacts/edge-sentinel-evaluation.json
           if-no-files-found: error
+
+  pytest:
+    # THE required status check (branch protection matches this exact name: keep it). It passes only when every job above succeeded: a shard
+    # that failed, timed out, was cancelled or was skipped fails it (always(): it runs, and fails, even when a part did not). It also merges the
+    # shards' JUnit files into the kernel-tests result (a test id in two shards fails it) and, on main, reports it to the QA dashboard as before.
+    name: pytest
+    if: ${{ always() }}
+    needs: [pytest-kernel, pytest-kernel-coverage, pytest-apps]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Fetch the kernel shards' results
+        if: ${{ always() }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          pattern: kernel-tests-shard-*
+          path: ${{ runner.temp }}/shards
+          merge-multiple: true
+        continue-on-error: true   # a shard that produced no file already fails the verdict below; the merge reports what is there
+      - name: Merge the shards' results into one kernel-tests file
+        if: ${{ always() }}
+        run: |
+          set -o pipefail
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/shards/kernel-tests-shard-*.xml)
+          echo "${#files[@]} shard result files"
+          python3 scripts/ci/pytest_shards.py merge-junit "$RUNNER_TEMP/kernel-tests.xml" "${files[@]}" | tee "$RUNNER_TEMP/kernel-totals.json"
+          echo "kernel-tests: $(cat "$RUNNER_TEMP/kernel-totals.json")" >> "$GITHUB_STEP_SUMMARY"
+      - name: Report the run to the QA portfolio dashboard
+        # main only: the dashboard shows the state of main, not of every pull request. Failures are reported too (always());
+        # a dashboard outage never fails the build, and with no token (a fork) nothing is reported.
+        if: ${{ always() && github.event_name == 'push' }}
+        uses: ./.github/actions/report-qa
+        with:
+          junit: ${{ runner.temp }}/kernel-tests.xml
+          project: agentic-os
+          suite: kernel-tests
+          url: ${{ vars.QA_DASHBOARD_URL }}
+          token: ${{ secrets.QA_DASHBOARD_TOKEN }}
+      - name: Every part of the merge gate must have succeeded
+        if: ${{ always() }}
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          REQUIRED: pytest-kernel pytest-kernel-coverage pytest-apps
+        run: python3 scripts/ci/pytest_shards.py verdict
 
   postgres:
     # The tests that need a real Postgres: the mission event log (hash chain, anchor, concurrent writers, upgrade) and the observation stores.
