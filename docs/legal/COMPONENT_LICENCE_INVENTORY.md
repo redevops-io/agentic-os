@@ -17,7 +17,10 @@ The longest matching path prefix decides. The last row covers root files of the 
 | `LICENSE-COMMONS-CLAUSE` | 3 Third-party (own licence) | the verbatim text of the Commons Clause License Condition v1.0 plus its three fill-in lines (unchanged) | - |
 | `agentic_os/` | 1 Core (AGPL-3.0-or-later + Commons Clause) | the agentic-os control plane, Projects API and sidecar sources (Python package `agentic_os`) | F1, F2 |
 | `apps/` | 2 Apps (AGPL-3.0-only) | the 21 applications (`apps/<name>/`, each with its own `LICENSE`) and their shared test files | F1, F2, F5, F6, F9 |
+| `audit-reports/` | 1 Core (AGPL-3.0-or-later + Commons Clause) | the human-readable reports of those real-build audits (release evidence; not shipped) | - |
+| `audit-retests/` | 1 Core (AGPL-3.0-or-later + Commons Clause) | retests of real-build audit findings on the same installer (release evidence; not shipped) | - |
 | `audit/` | 1 Core (AGPL-3.0-or-later + Commons Clause) | audit records | - |
+| `audits/` | 1 Core (AGPL-3.0-or-later + Commons Clause) | real-build UI audit records of published installers, one folder per installer sha256 (release evidence written by packaging/acceptance/ui_audit/write_record.py; not copied into the wheel, the images or the installers) | - |
 | `brand/` | 1 Core (AGPL-3.0-or-later + Commons Clause) | the generator of the rAIls mark (Python standard library only; its outputs are the launcher icons) | F2 |
 | `conformance/` | 1 Core (AGPL-3.0-or-later + Commons Clause) | conformance material | - |
 | `deploy/` | 1 Core (AGPL-3.0-or-later + Commons Clause) | deployment files, demo services and reference system of the platform | F5 |
