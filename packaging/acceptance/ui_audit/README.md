@@ -194,7 +194,7 @@ Each driver takes the installer path and sha256 (where it installs) and an outpu
 | macOS | `macos/keychain_check.sh` | the login keychain item's attributes, never its secret |
 | Windows | `windows/install.ps1`, `windows/wizard.ps1`, `windows/uninstall.ps1` | sha256 check, the installer's own wizard with defaults (or silent), each page captured; what is left after uninstall |
 | Windows | `windows/uia.ps1` | UI Automation on the launcher window (WebView2), installer dialogs or Edge: dump, invoke, toggle, set (a key from a file, never logged), close |
-| Windows | `windows/screenshot.ps1` | the whole desktop of the session |
+| Windows | `windows/screenshot.ps1` | the whole desktop of the session, and one window by itself (PrintWindow: what is in front of it does not hide it) |
 | Windows | `windows/credman.ps1` | Credential Manager items: target, type, persistence, time, secret size; never the secret |
 | Windows | `windows/installed.ps1` | uninstall entries, shortcuts, signatures, data folders, `.enc` records, processes, ports, firewall rules, credential items |
 | Windows | `windows/edge_cdp.ps1`, `windows/cdp.py` | the user's Edge with DevTools on 127.0.0.1 (a separate profile, by policy); the app's tab captured, clicked and typed into as user input; a sweep of every page |

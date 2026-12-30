@@ -2,7 +2,7 @@
 # accepting the defaults does: Next, Install, Finish (and Uninstall, Close), leaving every option at its default except a "Launch/Run" box on the last
 # page, which is cleared so the app is first started the way a user starts it (from the Start menu), and an "I accept" licence box, which is ticked
 # (a user must tick it to go on; the licence page is captured first). Every new page is dumped (DIR\ax\PREFIX-NN.txt)
-# and captured (DIR\shots\PREFIX-NN.png) before anything is pressed, so the auditor sees what a user would have seen.
+# and captured (DIR\shots\PREFIX-NN.png, and the dialog by itself in PREFIX-NN-window.png) before anything is pressed, so the auditor sees what a user would have seen.
 #
 # MSI (WiX) and NSIS dialogs are plain Win32 controls. Through the .NET UI Automation client on Windows 11 on Arm they come back as [Pane]
 # with no Invoke or Toggle pattern, so a control is recognised by its Win32 class ("Button") and button style as well as by its control type,
@@ -77,7 +77,7 @@ function Invoke-UiAuditWizard {
         if ($kind[$_] -eq 'checkbox') { $s += " {checked=$(Get-UiAuditChecked $e)}" }
         if (-not $e.Current.IsEnabled) { $s += ' (disabled)' }; $s })
       Set-Content -LiteralPath (Join-Path $axDir "$page.txt") -Value $lines -Encoding utf8
-      & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here 'screenshot.ps1') -Out $Out -Name $page | Out-Null
+      & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here 'screenshot.ps1') -Out $Out -Name $page -Handle $w.Current.NativeWindowHandle | Out-Null
       [void]$steps.Add([pscustomobject]@{ page = $page; window = $w.Current.Name; dump = "ax/$page.txt"; shot = "shots/$page.png" })
     }
     $buttons = @($idx | Where-Object { $kind[$_] -eq 'button' -and $els[$_].Current.IsEnabled } | ForEach-Object { $els[$_] })

@@ -44,7 +44,7 @@ $script:n = 0
 function PS1 { $script_ = $args[0]; $rest = @($args | Select-Object -Skip 1 | ForEach-Object { "$_" })
   & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here $script_) @rest }
 function Py([string]$path) { & $Python -I $path @args }
-function Shot([string]$name) { PS1 'screenshot.ps1' -Out $Out -Name $name | Out-Null }
+function Shot([string]$name) { PS1 'screenshot.ps1' -Out $Out -Name $name -Title $Title | Out-Null }   # the desktop, and the launcher window by itself
 function Uia([string]$tag, [string]$do, [string]$name = '', [string]$value = '', [string]$valueFile = '', [int]$nth = 0, [int]$wait = 30, [string]$title = $Title) {
   # Windows PowerShell 5.1 drops an empty argument to a program: only the options that have a value are passed
   $a = @('-Out', $Out, '-Tag', $tag, '-Title', $title, '-Do', $do, '-Nth', $nth, '-Wait', $wait)
@@ -69,7 +69,8 @@ function Launch([string]$tag) {
   if (-not $lnk) { throw 'no shortcut of the app was installed' }
   "starting from the shortcut $lnk"
   Invoke-Item -LiteralPath $lnk
-  Uia "$tag-launcher" 'dump' -wait 90
+  Uia "$tag-launcher-ready" 'wait' 'Start & open' -wait 90                  # the window exists before its page has loaded
+  Uia "$tag-launcher" 'dump'
   Start-Sleep 3; Shot "$tag-launcher"
 }
 function StartOpen([string]$tag) {
@@ -136,6 +137,10 @@ Step 'desktop' {
   foreach ($x in $stray) {
     try { $x.el.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close(); "closed '$($x.name)' ($($x.process))" }
     catch { "could not close '$($x.name)' by its window pattern: $($_.Exception.Message)" }
+  }
+  # The first-run page itself is drawn above every ordinary window by its own host processes; closing its proxy window does not remove it.
+  foreach ($pr in @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^(WWAHost|CloudExperienceHostBroker|UserOOBEBroker)$' })) {
+    Stop-Process -Id $pr.Id -Force -ErrorAction SilentlyContinue; "stopped $($pr.ProcessName) (pid $($pr.Id)), a host of the Windows first-run page"
   }
   Start-Sleep 3
   foreach ($x in @(& $list | Where-Object { $stray.pid -contains $_.pid -and $_.process -notmatch '^(explorer|Runner\..*|hosted-compute-agent|powershell|pwsh|python)$' })) {
