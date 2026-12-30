@@ -146,6 +146,11 @@ Step 'desktop' {
   foreach ($x in @(& $list | Where-Object { $stray.pid -contains $_.pid -and $_.process -notmatch '^(explorer|Runner\..*|hosted-compute-agent|powershell|pwsh|python)$' })) {
     Stop-Process -Id $x.pid -Force -ErrorAction SilentlyContinue; "stopped $($x.process) (pid $($x.pid)) whose window '$($x.name)' stayed open"
   }
+  # The image's "press any key to install WSL" console comes back when its window alone is closed: its wsl.exe is stopped. Stopping the
+  # first-run page leaves the Start menu open in front of everything: Escape closes it, as it would for a user.
+  foreach ($pr in @(Get-Process -Name wsl -ErrorAction SilentlyContinue)) { Stop-Process -Id $pr.Id -Force -ErrorAction SilentlyContinue; "stopped wsl (pid $($pr.Id)), the WSL install prompt" }
+  Add-Type -Namespace UiAudit -Name Key -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte v, byte s, uint f, System.UIntPtr e);'
+  Start-Sleep 2; [UiAudit.Key]::keybd_event(0x1B, 0, 0, [UIntPtr]::Zero); [UiAudit.Key]::keybd_event(0x1B, 0, 2, [UIntPtr]::Zero); 'pressed Escape (the Start menu)'
   Start-Sleep 2
   'top-level windows after: ' + ((& $list | ForEach-Object { "'$($_.name)' [$($_.class)] $($_.process)" }) -join '; ')
   Shot 'desktop-after'
