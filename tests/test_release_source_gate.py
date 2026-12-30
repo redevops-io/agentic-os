@@ -586,7 +586,7 @@ def test_a_second_publication_does_not_reupload_a_source_file_already_on_the_rel
     assert RM.existing_problems(before, [p.name for p in publish.iterdir()], [shared]) == []
     bpath = tmp_path / "before.json"
     bpath.write_text(json.dumps(before))
-    base = ["existing", "--before", str(bpath), "--publish", str(publish)]
+    base = ["existing", "--before", str(bpath), "--publish", str(publish), "--channel", "github-prerelease"]
     assert RM.main(base) == 1, "without the manifest the name is a replacement"
     assert RM.main(base + ["--manifest", str(mpath), "--groups", "snap"]) == 1, "the file must be set aside, or the upload would fail on it"
     assert RM.main(base + ["--manifest", str(mpath), "--groups", "snap", "--set-aside", str(tmp_path / "aside")]) == 0
@@ -780,7 +780,8 @@ def test_the_real_two_run_sequence_appimage_then_snap_with_a_shared_source(snapc
     assert G.bundle_problems("snap", doc["groups"]["snap"], publish) == []
     aside = tmp_path / "already-published"
     capsys.readouterr()
-    assert RM.main(["existing", "--before", str(before), "--publish", str(publish), "--manifest", str(m), "--groups", "snap", "--set-aside", str(aside)]) == 0
+    assert RM.main(["existing", "--before", str(before), "--publish", str(publish), "--channel", "github-prerelease", "--manifest", str(m), "--groups", "snap",
+                    "--set-aside", str(aside)]) == 0
     assert not (publish / shared).exists()
     capsys.readouterr()
     assert RM.main(["verbatim-sources", "--manifest", str(m), "--groups", "snap", "--files", str(publish)]) == 1, "without --set-aside it is missing"
@@ -924,10 +925,10 @@ def test_gate6_signing_evidence_without_an_installer_is_refused(snapcase, tmp_pa
 
 
 def test_gate6_reads_the_state_of_every_staged_file_whenever_an_installer_is_staged(tmp_path):
-    run = next(str(s["run"]) for s in steps_of("release-publish.yml", "publish") if "packaging/release_state.py check --channel github-prerelease" in str(s.get("run", "")))
+    run = next(str(s["run"]) for s in steps_of("release-publish.yml", "publish") if 'packaging/release_state.py check --channel "$CHANNEL"' in str(s.get("run", "")))
     assert 'release_manifest.py installers --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --files publish' in run
     lines = [ln.strip() for ln in run.splitlines()]
-    assert lines[lines.index('if [ -s "$RUNNER_TEMP/installers.txt" ]; then') + 1] == "python3 -I packaging/release_state.py check --channel github-prerelease publish/*"
+    assert lines[lines.index('if [ -s "$RUNNER_TEMP/installers.txt" ]; then') + 1] == 'python3 -I packaging/release_state.py check --channel "$CHANNEL" publish/*'
     assert "||" not in run
     # the shell logic itself, with stand-ins for the two tools
     bin_ = tmp_path / "bin"

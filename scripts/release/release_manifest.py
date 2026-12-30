@@ -3,21 +3,28 @@
 
     release_manifest.py validate --manifest M --repo DIR --freeze FILE [--groups G,..] [--tag T] [--evidence DIR ...] [--files DIR] [--draft]
     release_manifest.py sources  --manifest M --groups G,..                   one line per build run artifact to fetch: group, workflow, run id, artifact
-    release_manifest.py stage    --manifest M --groups G,.. --from DIR --into NEWDIR --channel CH   CH: github-prerelease (what release-publish makes) or github-release;
-                                                                          ghcr for an OCI group (windows-arm64, oci-desktop-release.yml) and only for it
+    release_manifest.py stage    --manifest M --groups G,.. --from DIR --into NEWDIR --channel CH   CH: github-prerelease or github-release (release-publish
+                                                                          stages for the channel it was dispatched with); ghcr for an OCI group
+                                                                          (windows-arm64, oci-desktop-release.yml), alone, and only for it
     release_manifest.py verify-records --manifest M --groups G,.. --staged DIR --repo DIR [--pubkey K]
     release_manifest.py source-check --manifest M --groups G,.. --files DIR    source offer, exact versions and notices of the staged files (source_gate.py)
     release_manifest.py verbatim-sources --manifest M --groups G,.. --files DIR [--set-aside DIR]   the staged source files verified as upstream's bytes (not privacy-scanned)
     release_manifest.py installers --manifest M --groups G,.. --files DIR   Gate 6: the staged role-installer files (another installer staged: refused)
-    release_manifest.py notes    --manifest M --groups G,.. [--published-assets FILE]
+    release_manifest.py notes    --manifest M --groups G,.. --channel CH [--published-assets FILE]   CH: github-prerelease | github-release
     release_manifest.py check-run --group G --workflow W --run-id N --run-json FILE --pin COMMIT [--signing-run-id N] [--arm64-signing-run-id N] --repo DIR
     release_manifest.py oci-check --manifest M --group G --staged DIR --signed-manifest FILE --store-track FILE   an OCI group's staged files against the
                                                                           owner-signed release-manifest.json and the arm64 signing run's Store-track rows
     release_manifest.py oci-tag  --manifest M --group G                  the GHCR tags: <product version>-<group> and <product version>-manifest
     release_manifest.py oci-tags --manifest M                            every GHCR tag of the desktop set, one a line (OCI_PLATFORM_TAGS, then -manifest)
-    release_manifest.py existing --before RELEASE.json --publish DIR          before the upload: still a prerelease, nothing replaced
-        [--manifest M --groups G --set-aside DIR]                             (source files already on it, same sha256: set aside, not uploaded)
-    release_manifest.py published-check --scanned F --before F --published F --notes F   after it: what is public is what was scanned
+    release_manifest.py release-json --releases PAGES.json --tag T          the one release of tag T, draft or not, from gh api --paginate --slurp .../releases
+                                                                          (nothing when there is none; two of that tag: refused)
+    release_manifest.py draft-check --manifest M --release-json J          before the owner publishes a github-release draft: it is a draft, not a prerelease,
+                                                                          of the manifest's tag, holding every GitHub Release file of every group (sha256)
+    release_manifest.py existing --before RELEASE.json --publish DIR --channel CH   before the upload: github-prerelease - still a published prerelease;
+        [--manifest M --groups G --set-aside DIR]                             github-release - still a draft, not a prerelease; nothing replaced
+                                                                          (source files already on it, same sha256: set aside, not uploaded)
+    release_manifest.py published-check --scanned F --before F --published F --notes F --channel CH   after it: what was uploaded is what was scanned,
+                                                                          and the page is still a prerelease (github-prerelease) or a draft (github-release)
     release_manifest.py harness-digest --repo DIR --commit C SCRIPT...         the sha256 a hand-run harness names
 
 A release is made of PLATFORM GROUPS (macos-dmg, mas, windows, linux-deb, linux-appimage, snap, windows-arm64). Each group is built, frozen, qualified, signed by the owner and
@@ -139,6 +146,13 @@ BUILD_WORKFLOWS = {"linux-deb": ("native-packaging.yml",), "linux-appimage": ("n
 #: the one CI artifact a group may also take from another workflow: the hosted exact-source copies of its copyleft components (owner ruling 2026-12-26;
 #: native-packaging.yml job third-party-copies), which the Windows signing run does not make. Nothing else of the group may come from there.
 COPIES_WORKFLOWS = {"windows": {"native-packaging.yml": ("third-party-sources",)}}
+#: the one CI artifact a group may take its SBOM from in another workflow: the windows x64 SBOM (sbom-windows-x64.cdx.json) is made by the native-packaging
+#: windows-2022 leg and is in its artifact redevops-windows-2022, which the Windows signing run does not carry. Only files of role sbom may come from it (the
+#: unsigned installers in the same artifact never do), and the run is checked like a Linux build run: a completed, successful workflow_dispatch (or branch push)
+#: run of native-packaging.yml on main or release/0.6.0 that built the group's frozen commit (run_problems).
+SBOM_WORKFLOWS = {"windows": {"native-packaging.yml": ("redevops-windows-2022",)}}
+#: the GitHub Release channels release-publish publishes to (its `channel` input): a prerelease takes release candidates, a release (made as a draft first) releases
+RELEASE_CHANNELS = ("github-prerelease", "github-release")
 #: Owner ruling 2026-12-26: the exact third-party source check (scripts/release/third_party_sources.py, hosted copies included) is required for the
 #: snap now (source_gate.snap_sources_published) and for every other installer group FROM THE NEXT RELEASE. This is the single switch: set it to True
 #: for that release (docs/CHANGELOG.md, next release); until then `--third-party-check` turns the check on for a run.
@@ -598,7 +612,7 @@ def group_problems(name: str, g: dict, repo, roots: list, draft: bool, freeze: d
     elif pin and (pin.get("commit"), pin.get("tree")) != (commit, tree):
         bad(f"{name}: freeze.json pins {str(pin.get('commit'))[:12]}, the manifest names {commit[:12]}: a group is published from the commit it was frozen at")
     build = g.get("build")
-    ci_artifacts, copies_artifacts = set(), set()
+    ci_artifacts, copies_artifacts, sbom_artifacts = set(), set(), set()
     if not isinstance(build, list) or not build:
         bad(f"{name}: no build provenance (build: a workflow run or a local build record)")
     else:
@@ -614,6 +628,9 @@ def group_problems(name: str, g: dict, repo, roots: list, draft: bool, freeze: d
             elif b["workflow"] not in BUILD_WORKFLOWS.get(name, ()) and copies_only(name, b["workflow"], b["artifacts"]):
                 ci_artifacts |= set(b["artifacts"])
                 copies_artifacts |= set(b["artifacts"])
+            elif b["workflow"] not in BUILD_WORKFLOWS.get(name, ()) and sbom_only(name, b["workflow"], b["artifacts"]):
+                ci_artifacts |= set(b["artifacts"])
+                sbom_artifacts |= set(b["artifacts"])
             elif b["workflow"] not in BUILD_WORKFLOWS.get(name, ()):
                 bad(f"{name}: built by {b['workflow']}; the {name} group's files come from {BUILD_WORKFLOWS.get(name) or 'a local build only'}")
             else:
@@ -654,6 +671,8 @@ def group_problems(name: str, g: dict, repo, roots: list, draft: bool, freeze: d
             bad(f"{label}: no sha256 and size")
         if a.get("build_artifact") in copies_artifacts and a.get("role") not in ("source", "source-index"):
             bad(f"{label}: taken from {a.get('build_artifact')}, the hosted-copies artifact: only role source or source-index may come from it")
+        if a.get("build_artifact") in sbom_artifacts and a.get("role") != "sbom":
+            bad(f"{label}: taken from {a.get('build_artifact')}, an artifact of {', '.join(SBOM_WORKFLOWS.get(name) or {})}: only role sbom may come from it")
         if ci_artifacts and a.get("build_artifact") not in ci_artifacts:
             bad(f"{label}: build_artifact {a.get('build_artifact')!r} is not an artifact of the group's build runs")
         if a.get("role") == "installer":
@@ -1082,6 +1101,13 @@ def copies_only(group: str, workflow: str, artifacts) -> bool:
     return bool(arts) and all(x in allowed for x in arts)
 
 
+def sbom_only(group: str, workflow: str, artifacts) -> bool:
+    """Does this build entry take only the artifact the group may take its SBOM from in that workflow (SBOM_WORKFLOWS)?"""
+    allowed = (SBOM_WORKFLOWS.get(group) or {}).get(workflow) or ()
+    arts = [artifacts] if isinstance(artifacts, str) else list(artifacts or [])
+    return bool(arts) and all(x in allowed for x in arts)
+
+
 def run_problems(group: str, workflow: str, run_id: str, run: dict, pin: str, signing_run_id: str, git: Git, artifact: str = "", arm64_signing_run_id: str = "") -> list:
     """Is this GitHub Actions run (gh api repos/R/actions/runs/ID) the build the manifest names? A completed, successful push or workflow_dispatch run of an allowed
     workflow. The Windows signing run is the one the person named, on release/0.6.0, and so is the Windows arm64 signing run (arm64_signing_run_id, group windows-arm64 only).
@@ -1094,7 +1120,8 @@ def run_problems(group: str, workflow: str, run_id: str, run: dict, pin: str, si
         out.append(f"the run read is {run.get('id')}, not {run_id}")
     if (run.get("status"), run.get("conclusion")) != ("completed", "success"):
         out.append(f"run {run_id} is {run.get('status')}/{run.get('conclusion')}, not completed/success")
-    if (workflow not in BUILD_WORKFLOWS.get(group, ()) and not copies_only(group, workflow, artifact)) or run.get("path") != f".github/workflows/{workflow}":
+    side = copies_only(group, workflow, artifact) or sbom_only(group, workflow, artifact)
+    if (workflow not in BUILD_WORKFLOWS.get(group, ()) and not side) or run.get("path") != f".github/workflows/{workflow}":
         out.append(f"run {run_id} is of {run.get('path')}; the {group} group's files come from {BUILD_WORKFLOWS.get(group)}")
     if run.get("event") not in RUN_EVENTS:
         out.append(f"run {run_id} was triggered by {run.get('event')}: only {', '.join(RUN_EVENTS)} runs build a commit of a branch (a pull_request run builds a merge commit)")
@@ -1135,22 +1162,91 @@ def already_published(before, doc: dict, groups: list, publish: Path) -> list:
     return out
 
 
-def existing_problems(before, publish_names, already=()) -> list:
-    """Before anything is uploaded: a release that exists is still a prerelease, and none of its assets has a name of this publication (nothing is replaced),
-    except the source files already on it with the same bytes (already_published), which are not uploaded again."""
+def release_of(pages, tag: str):
+    """The one release of `tag` in the repository's release list (gh api --paginate --slurp repos/R/releases: a list of pages), draft or not; None when there is
+    none. The list is read, not releases/tags/TAG, because that endpoint never returns a draft (a github-release publication is a draft until the owner makes it
+    public). Two releases of the tag (a draft beside another release, which GitHub allows) are refused: which one a later command acts on is not certain."""
+    if not isinstance(pages, list) or not all(isinstance(p, list) for p in pages):
+        raise Refused("the release list is not a list of pages (gh api --paginate --slurp)")
+    found = [r for p in pages for r in p if isinstance(r, dict) and r.get("tag_name") == tag]
+    if len(found) > 1:
+        kinds = ", ".join("draft" if r.get("draft") else "prerelease" if r.get("prerelease") else "release" for r in found)
+        raise Refused(f"{len(found)} releases have the tag {tag} ({kinds}): which one is meant is not certain; removing the extra one is the owner's decision")
+    return found[0] if found else None
+
+
+def page_problem(release: dict, channel: str):
+    """Is this release page the kind the channel publishes to, and may a group still be added to it? github-prerelease: a published prerelease (unchanged);
+    github-release: a draft that is not a prerelease, so nothing is public until every group is on it and the owner publishes it. None: it is."""
+    if channel == "github-prerelease":
+        if release.get("prerelease") is not True or release.get("draft"):
+            return ("the existing release is not a published prerelease: groups are added only to the prerelease this workflow made; anything else is the "
+                    "owner's decision")
+        return None
+    if channel == "github-release":
+        if release.get("prerelease") is True:
+            return ("the existing release is a prerelease: a release (github-release) is never added to a prerelease page, one page carries one release state; "
+                    "anything else is the owner's decision")
+        if release.get("draft") is not True:
+            return ("the existing release is no longer a draft: a release is made public by the owner once every group is on it, and nothing is added to it "
+                    "afterwards by this workflow; anything else is the owner's decision")
+        return None
+    return f"unknown channel {channel!r} (known: {', '.join(RELEASE_CHANNELS)})"
+
+
+def draft_problems(doc: dict, release) -> list:
+    """Before the owner publishes a github-release draft (outside release-publish): the page is a draft that is not a prerelease, of the manifest's tag, and every
+    file of every group of the manifest that goes to the GitHub Release (on_release: each github-release group's files, the hand-staged dmg's included, and a snap
+    group's source files) is on it under its release name with the manifest's sha256, so the release is not made public before every GitHub group is on it.
+    It reads the release states of nothing: packaging/release_state.py check does (SIGNING-PROCEDURE-R0PRIME.md 3.2)."""
+    if not isinstance(release, dict):
+        return ["there is no release of this tag (release-json printed nothing)"]
+    out = []
+    if release.get("tag_name") != doc.get("release_tag"):
+        out.append(f"the release is of {release.get('tag_name')!r}, the manifest of {doc.get('release_tag')!r}")
+    if release.get("draft") is not True or release.get("prerelease") is True:
+        out.append("the release is not a draft that is not a prerelease: only a github-release draft is checked before the owner publishes it")
+    digest = {a.get("name"): str(a.get("digest") or "") for a in release.get("assets") or [] if isinstance(a, dict)}
+    for n in GROUPS:
+        g = doc["groups"].get(n)
+        if not isinstance(g, dict):
+            continue
+        for a in g.get("artifacts") or []:
+            if not isinstance(a, dict) or not on_release(n, g, a):
+                continue
+            name = asset_name(a)
+            if name not in digest:
+                out.append(f"{n}/{name}: not on the draft (every GitHub group is on the release before it is made public)")
+            elif digest[name] != f"sha256:{a.get('sha256')}":
+                out.append(f"{n}/{name}: on the draft with another sha256 than the manifest's (or with none)")
+    return out
+
+
+def existing_problems(before, publish_names, already=(), channel: str = "github-prerelease") -> list:
+    """Before anything is uploaded: a release that exists is still the kind of page the channel publishes to (page_problem: a published prerelease, or for
+    github-release a draft that is not a prerelease), and none of its assets has a name of this publication (nothing is replaced), except the source files
+    already on it with the same bytes (already_published), which are not uploaded again."""
+    if channel not in RELEASE_CHANNELS:
+        return [page_problem({}, channel)]
     if before is None:
         return []
     out = []
-    if before.get("prerelease") is not True or before.get("draft"):
-        out.append("the existing release is not a published prerelease: groups are added only to the prerelease this workflow made; anything else is the owner's decision")
+    problem = page_problem(before, channel)
+    if problem:
+        out.append(problem)
     clash = sorted(({a.get("name") for a in before.get("assets") or []} & set(publish_names)) - set(already))
     if clash:
         out.append(f"already on the release: {clash}. Nothing published is replaced by this workflow; a replacement is the owner's own decision")
     return out
 
 
-def published_problems(scanned: list, before, after: dict, notes_text: str) -> list:
-    """After the upload: the new assets are exactly the scanned bytes, every earlier asset is unchanged, the notes are the scanned notes, and it is still a prerelease."""
+def published_problems(scanned: list, before, after, notes_text: str, channel: str = "github-prerelease") -> list:
+    """After the upload: the new assets are exactly the scanned bytes, every earlier asset is unchanged, the notes are the scanned notes, and it is still a prerelease
+    (github-prerelease) or still a draft that is not a prerelease (github-release: nothing of it is public before the owner publishes it)."""
+    if channel not in RELEASE_CHANNELS:
+        return [page_problem({}, channel)]
+    if not isinstance(after, dict):
+        return ["the release does not exist after the upload"]
     was = {a["name"]: a.get("digest") for a in (before or {}).get("assets") or []}
     now = {a["name"]: a.get("digest") for a in after.get("assets") or []}
     out = []
@@ -1162,18 +1258,23 @@ def published_problems(scanned: list, before, after: dict, notes_text: str) -> l
         out.append("the new public assets are not the scanned files")
     if notes_text.strip() != (after.get("body") or "").replace("\r\n", "\n").strip():
         out.append("the release notes are not the scanned notes")
-    if after.get("prerelease") is not True:
+    if channel == "github-prerelease" and after.get("prerelease") is not True:
         out.append("the release is not marked prerelease")
+    if channel == "github-release" and (after.get("draft") is not True or after.get("prerelease") is True):
+        out.append("the release is not a draft that is not a prerelease: a github-release publication stays a draft until the owner publishes it")
     return out
 
 
-def notes(doc: dict, groups: list, published: list) -> str:
-    """The release text, from the manifest alone: every group published so far with its source commit and build, and, when they were built from more than one commit, a
-    sentence that says so."""
+def notes(doc: dict, groups: list, published: list, channel: str = "github-prerelease") -> str:
+    """The release text, from the manifest alone: what the page is (a release candidate on a prerelease, a release on a release), every group published so far with
+    its source commit and build, and, when they were built from more than one commit, a sentence that says so."""
+    if channel not in RELEASE_CHANNELS:
+        raise Refused(page_problem({}, channel))
     gs = doc["groups"]
     shown = [n for n in GROUPS if n in set(published) | set(groups)]
     product = doc.get("product") or {}
-    lines = [f"{product.get('name', 'Agentic Apps R0-prime')} {product.get('version', '')} ({doc['release_tag']}). Release candidate, for public pre-release testing: "
+    what = ("Release candidate, for public pre-release testing" if channel == "github-prerelease" else "Release, for production use")
+    lines = [f"{product.get('name', 'Agentic Apps R0-prime')} {product.get('version', '')} ({doc['release_tag']}). {what}: "
              f"every installer on this page says so on its first screen and in About. Each platform group below was built, qualified and signed "
              f"on its own; release-manifest.<group>.json names every file's sha256, source commit, build run and qualification records.", "",
              "| Group | Source commit | Built by |", "|---|---|---|"]
@@ -1213,7 +1314,7 @@ def small_command(a) -> int:
         if a.manifest:
             doc = load(a.manifest)
             already = already_published(before, doc, parse_groups(a.groups or ""), publish)
-        found = existing_problems(before, [p.name for p in publish.iterdir()], already)
+        found = existing_problems(before, [p.name for p in publish.iterdir()], already, a.channel)
         if not found and already:
             if not a.set_aside:
                 found = [f"{len(already)} source files are already on the release with the same bytes: name --set-aside so they are not uploaded again"]
@@ -1225,9 +1326,19 @@ def small_command(a) -> int:
                     print(f"already on the release with the same sha256, not uploaded again: {name}")
     elif a.cmd == "published-check":
         found = published_problems(Path(a.scanned).read_text(encoding="utf-8").split(), release_doc(Path(a.before).read_text(encoding="utf-8")),
-                                   json.loads(Path(a.published).read_text(encoding="utf-8")), Path(a.notes).read_text(encoding="utf-8"))
+                                   release_doc(Path(a.published).read_text(encoding="utf-8")), Path(a.notes).read_text(encoding="utf-8"), a.channel)
         if found:
             found.append("THE PUBLIC RELEASE IS NOT WHAT WAS SCANNED: tell the owner now; do not announce it")
+    elif a.cmd == "draft-check":
+        found = draft_problems(load(a.manifest), release_doc(Path(a.release_json).read_text(encoding="utf-8")))
+    elif a.cmd == "release-json":
+        try:
+            release = release_of(json.loads(Path(a.releases).read_text(encoding="utf-8")), a.tag)
+        except ValueError:
+            raise Refused("the release list cannot be read")
+        if release is not None:
+            print(json.dumps(release, sort_keys=True))
+        return 0
     else:
         git = Git(a.repo)
         blobs = {s: git.blob_sha256(a.commit, s) for s in a.scripts}
@@ -1263,14 +1374,23 @@ def main(argv=None) -> int:
     c.add_argument("--pin", default="")
     c.add_argument("--signing-run-id", default="")
     c.add_argument("--arm64-signing-run-id", default="", help="group windows-arm64: the windows-signing-r0prime-arm64.yml run the person named")
-    c.add_argument("--artifact", default="", help="the CI artifact taken from this run (COPIES_WORKFLOWS: the one artifact a group may take from another workflow)")
+    c.add_argument("--artifact", default="", help="the CI artifact taken from this run (COPIES_WORKFLOWS, SBOM_WORKFLOWS: the one artifact a group may take from "
+                                                     "another workflow)")
     e = sub.add_parser("existing", help="before the upload: the existing release (or an empty file) against the staged files")
     e.add_argument("--before", required=True)
     e.add_argument("--publish", required=True)
     e.add_argument("--manifest", help="with --groups: source files already on the release with the same sha256 are not a replacement")
     e.add_argument("--groups")
     e.add_argument("--set-aside", help="where those already-published source files are moved, so they are not uploaded again")
+    e.add_argument("--channel", required=True, choices=RELEASE_CHANNELS, help="github-prerelease: the page must be a published prerelease; github-release: a draft")
     q = sub.add_parser("published-check", help="after the upload: what became public is what was scanned")
+    q.add_argument("--channel", required=True, choices=RELEASE_CHANNELS, help="github-prerelease: still a prerelease; github-release: still a draft")
+    dc = sub.add_parser("draft-check", help="before the owner publishes a github-release draft: every GitHub Release file of every group is on it")
+    dc.add_argument("--manifest", required=True)
+    dc.add_argument("--release-json", required=True, help="the draft, as release-json prints it")
+    rj = sub.add_parser("release-json", help="the one release of a tag, draft or not, from the paginated release list (nothing when there is none)")
+    rj.add_argument("--releases", required=True, help="gh api --paginate --slurp repos/OWNER/REPO/releases")
+    rj.add_argument("--tag", required=True)
     for k in ("--scanned", "--before", "--published", "--notes"):
         q.add_argument(k, required=True)
     o = sub.add_parser("oci-check", help="an OCI group's staged files against the owner-signed release-manifest.json and the signing run's Store-track results")
@@ -1290,12 +1410,14 @@ def main(argv=None) -> int:
         p.add_argument("--manifest", required=True)
         p.add_argument("--groups", required=True)
         if name == "notes":
-            p.add_argument("--published-assets", help="the existing release (gh api .../releases/tags/TAG), if there is one: its groups are named too")
+            p.add_argument("--published-assets", help="the existing release (release-json), if there is one: its groups are named too")
+            p.add_argument("--channel", required=True, choices=RELEASE_CHANNELS, help="what the page is: a prerelease (release candidates) or a release")
         if name == "stage":
             p.add_argument("--from", dest="src", required=True)
             p.add_argument("--into", required=True)
-            p.add_argument("--channel", required=True, choices=("github-prerelease", "github-release"),
-                           help="where the staged files go: each installer must carry the release state that channel takes (packaging/release_state.py)")
+            p.add_argument("--channel", required=True, choices=(*RELEASE_CHANNELS, "ghcr"),
+                           help="where the staged files go: each installer must carry the release state that channel takes (packaging/release_state.py); "
+                                "ghcr only for an OCI group (windows-arm64), alone")
         if name in ("source-check", "verbatim-sources", "installers"):
             p.add_argument("--files", required=True, help="the files to be published, under their release names")
         if name == "source-check":
@@ -1309,7 +1431,7 @@ def main(argv=None) -> int:
             p.add_argument("--pubkey", default=str(REPO_ROOT / "packaging" / "signing" / "release-signing-key.pub"))
     a = ap.parse_args(argv)
     try:
-        if a.cmd in ("check-run", "existing", "published-check", "harness-digest"):
+        if a.cmd in ("check-run", "existing", "published-check", "release-json", "draft-check", "harness-digest"):
             return small_command(a)
         doc = load(a.manifest)
         if a.cmd == "oci-tag":
@@ -1357,7 +1479,7 @@ def main(argv=None) -> int:
                 print("GROUP RECORD REFUSED: " + f, file=sys.stderr)
             return 1 if failures else 0
         elif a.cmd == "notes":
-            sys.stdout.write(notes(doc, groups, published_groups(a.published_assets)))
+            sys.stdout.write(notes(doc, groups, published_groups(a.published_assets), a.channel))
         elif a.cmd == "source-check":
             found = [p for n in groups for p in _gate().installer_suffix_problems(n, doc["groups"][n])] + source_problems(doc, groups, Path(a.files),
                                                                                                                  a.third_party_report, third_party=a.third_party_check)

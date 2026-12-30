@@ -7,6 +7,10 @@ For every asset of the release whose file is in DIR: the size must equal the API
 partial or wrong file is never left where the next step would read it). An asset with no digest in the API fails unless the call site declares, in words, what verifies it
 instead (--digest-unavailable-ok); then the size alone is checked here. Nothing in DIR that is not an asset of the release is touched.
 
+A DRAFT release (release-publish's github-release channel keeps the release a draft until the owner publishes it) is not returned by releases/tags/TAG, while
+`gh release download` finds it by its pending tag. So when that endpoint answers 404, the release list is read (it holds drafts for a token with push access) and
+the one draft of that tag is used; none, or more than one, and the check cannot be made (78).
+
 Exit status: 0 every file present is complete and verified; 76 a size or digest mismatch (the files were deleted); 77 the API gives no digest and no other means was declared;
 75 the release API itself answered a server error; 78 anything else that stops the check (the API could not be read, no file of the release is in DIR)."""
 import argparse
@@ -25,6 +29,22 @@ def sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
+def draft_release(repo: str, tag: str) -> subprocess.CompletedProcess:
+    """The one draft release of `tag`, from the paginated release list, as a CompletedProcess whose stdout is that release's JSON (returncode 1 and a reason
+    in stderr when the list cannot be read, or when it holds no draft or more than one draft of that tag)."""
+    p = subprocess.run(["gh", "api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"], capture_output=True, text=True)
+    if p.returncode != 0:
+        return p
+    try:
+        pages = json.loads(p.stdout)
+        found = [r for page in pages for r in page if isinstance(r, dict) and r.get("tag_name") == tag and r.get("draft") is True]
+    except (ValueError, TypeError):
+        return subprocess.CompletedProcess(p.args, 1, "", "the release list cannot be read")
+    if len(found) != 1:
+        return subprocess.CompletedProcess(p.args, 1, "", f"no published release of {tag}, and {len(found)} draft releases of it (one is needed)")
+    return subprocess.CompletedProcess(p.args, 0, json.dumps(found[0]), "")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--repo", required=True)
@@ -33,12 +53,14 @@ def main(argv=None) -> int:
     ap.add_argument("--digest-unavailable-ok", default="", help="name how a file with no API digest is verified instead (it is then checked for size only here)")
     a = ap.parse_args(argv)
     p = subprocess.run(["gh", "api", f"repos/{a.repo}/releases/tags/{a.tag}"], capture_output=True, text=True)
+    if p.returncode != 0 and "HTTP 404" in p.stderr:          # a draft has no release by tag yet: the one draft of that tag in the release list
+        p = draft_release(a.repo, a.tag)
     if p.returncode != 0:
         print(f"gh_release_verify: cannot read the release: {(p.stdout + p.stderr).strip()[:200]}", file=sys.stderr)
         return 75 if "HTTP 5" in p.stderr else 78
     try:
         assets = json.loads(p.stdout)["assets"]
-    except (ValueError, KeyError):
+    except (ValueError, KeyError, TypeError):
         print("gh_release_verify: the release answer has no asset list", file=sys.stderr)
         return 78
     seen, bad, nodigest = 0, [], []
