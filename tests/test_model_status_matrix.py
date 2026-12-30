@@ -204,8 +204,10 @@ def test_every_surface_says_the_same_true_status(state, quiet, srv, monkeypatch)
     if problem == "key_inaccessible":
         assert st["remedy"] and st["words"].endswith(st["remedy"]) and "cannot answer now: its key cannot be read" in st["words"]
         assert "It is kept: nothing needs to be entered again." in e["problem_words"]
-        if state != "inaccessible_key_mismatch":                       # C1: the macOS remedy, worded for reading the saved key
-            assert st["remedy"].startswith("To read the saved key: press Start & open"), st["remedy"]
+        if state != "inaccessible_key_mismatch":                       # C1: this platform's remedy, worded for reading the saved key
+            from agentic_os.desktop_credentials import unavailable_remedy
+            from agentic_os.model_egress import reading_remedy
+            assert st["remedy"] == reading_remedy(unavailable_remedy()) and not st["remedy"].startswith("To keep a key:"), st["remedy"]
     elif state == "missing_item":
         # C2: the words end with the remedy, so a screen that adds the remedy when the words lack it says it once
         assert st["words"].endswith("is selected, but its key is missing. Enter the key again in Settings › Models.")
