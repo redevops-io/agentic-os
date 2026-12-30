@@ -528,11 +528,18 @@ class InstallationConfig:
         if m is not None:
             return m, None
         who = ROLE_WORDS.get(role, role)
-        if all(a.needs_consent for a in chosen):
+        # the words come from the one status (B8-01, ModelEgress.model_status): a closed store is never called a missing key, nor the reverse
+        status = self.egress.model_status(role, named_only=named_only)
+        problem = status["problem"]
+        if problem == "needs_consent" or (problem is None and all(a.needs_consent for a in chosen)):
             return None, (f"The model you chose for {who} needs your confirmation again: its address no longer counts as inside your network. "
                           "Nothing is sent to it, or to any other model, until you confirm it in Settings › Models.")
-        return None, (f"The key of the model you chose for {who} cannot be read now (the app's credential store is not open), so no model is "
-                      "used. Start the app from its launcher window, or enter the key again in Settings › Models.")
+        if problem == "key_inaccessible":
+            return None, (f"The key of the model you chose for {who} cannot be read now (the app's credential store is not open), so no model is "
+                          "used. Start the app from its launcher window (Start & open); the key is kept, so nothing needs to be entered again.")
+        if problem == "key_missing":
+            return None, (f"The key of the model you chose for {who} is missing, so no model is used. Enter it again in Settings › Models.")
+        return None, (f"The model you chose for {who} cannot be used now, so no model is used. Open Settings › Models to check it.")
 
     def suite_environment(self) -> Dict[str, str]:
         """The generated environment of the suite: the endpoint that NAMES the ``apps`` role, or nothing when there is none (the services then
@@ -614,8 +621,18 @@ class InstallationConfig:
         return {"path": "", "written": False, "store_build": True, "model": configured, "lines": lines,
                 "words": ("This app, from the Mac App Store, cannot write outside its own folder. Put these lines in the file model.env in "
                           "the suite's folder (the one its start command printed), then restart the suite's services." if configured else
+                          self._no_suite_model_words() or
                           "No model is allowed for your apps yet, so the suite's services have none to use. In the app, open Settings › "
                           "Models and allow a model for \"your apps and the suite services\".")}
+
+    def _no_suite_model_words(self) -> str:
+        """Why the suite gets no model although one is allowed for the apps (its key cannot be used now, or it needs confirming again): those
+        words, never "no model is allowed" (B8-01). "" when none is allowed for the apps."""
+        try:
+            _, problem = self.choice("apps", named_only=True)
+        except Exception:                                               # noqa: BLE001 - the plain words are said instead
+            return ""
+        return f"{problem} The suite's services have none to use until then." if problem else ""
 
     def write_suite_env(self, path: Any = None) -> Dict[str, Any]:
         """Write the generated environment to ``path`` (a ``model.env`` in a suite state folder, see :meth:`_check_suite_target`) and to every
@@ -692,6 +709,7 @@ class InstallationConfig:
         configured = bool(values.get(llm_env.BASE_URL))
         out: Dict[str, Any] = {"path": target or (kept[-1] if kept else ""), "written_at": now, "model": configured, "copies": len(kept),
                                "words": ("The suite's services will use the model you allowed for your apps after they restart." if configured else
+                                         self._no_suite_model_words() or
                                          "No model is allowed for your apps yet, so the suite's services run without one. Allow one in "
                                          "Settings > Models for \"your apps and the suite services\" (tick records and figures from your applications).")}
         if failed:                                                       # written where asked; an older copy was dropped (review R5-5)
@@ -1111,8 +1129,7 @@ class InstallationConfig:
     # ── one answer for the screens ────────────────────────────────────────────────────────────────────────────────
     def status(self) -> Dict[str, Any]:
         eg = self.egress
-        d = eg.decide({"question"}, role="sidekick")
-        serving = d.authorization.id if d.permitted and d.authorization else None
+        status = eg.model_status("sidekick")                      # the one status every screen shows (B8-01)
         roles, role_models, problems = {}, {}, {}
         for r in ROLES:
             # the apps role is what the suite gets: only an endpoint that names it (its key is copied into model.env)
@@ -1123,7 +1140,7 @@ class InstallationConfig:
             _, problem = self.choice(r, named_only=(r == "apps"))
             if problem:
                 problems[r] = problem                             # the person chose a model for this role and it cannot be used now
-        endpoints = [{**a.public(), "serves_questions": a.id == serving} for a in eg.list()]
+        endpoints = eg.endpoint_views(status)
         conns: List[Dict[str, Any]] = []
         if self.connections is not None:
             for row in self.connections.business_rows() + [r for r in self.connections.catalogue_rows() if r.get("state") == "VERIFIED_READ"]:
@@ -1133,7 +1150,7 @@ class InstallationConfig:
                                                                               "address": str(rec.get("address") or "")})
         doc = self._read()
         return {"ok": True, "schema": SCHEMA, "credentials": eg.credentials_state(),
-                "models": {"state": eg.state(), "endpoints": endpoints, "serving": serving, "roles": roles, "role_models": role_models,
+                "models": {"state": eg.state(), "endpoints": endpoints, **eg.status_fields(status), "roles": roles, "role_models": role_models,
                            "problems": problems},
                 "connections": conns, "linked_services": doc["services"], "suite_env": doc.get("suite_env") or {}, "suite": doc.get("suite") or {},
                 # a model address configured in this process's environment (the name only): it sends nothing unless authorized above
@@ -1142,15 +1159,26 @@ class InstallationConfig:
 
 # ── what Summary / Your stack say (audit TF-1, the server side) ─────────────────────────────────────────────────────
 def runtime_models(egress: ModelEgress) -> List[Dict[str, Any]]:
-    """The models of this installation as "Your stack" lists them: every authorized endpoint, the one that answers questions first and
-    "In use", the others "Allowed, not in use". Never a key."""
-    d = egress.decide({"question"}, role="sidekick")            # the endpoint Sidekick asks: never one the person gave other roles only (N-3)
-    serving = d.authorization.id if d.permitted and d.authorization else None
+    """The models of this installation as "Your stack" lists them: every authorized endpoint, the one selected for questions first, "Selected"
+    (state "ok") when it can be used now, "Selected, but it cannot answer now: …" (state "warn") when its key cannot be used or it needs
+    confirming; the others "Allowed, not selected" (state "mut"), or "Not used: it needs your confirmation again …" (state "warn") for one whose
+    address needs confirming. Selected is configuration, never a probe (B8-01). Never a key."""
+    status = egress.model_status("sidekick")                    # the endpoint Sidekick asks: never one the person gave other roles only (N-3)
+    serving = status["selected"]
     rows = []
     for a in sorted(egress.list(), key=lambda x: (x.id != serving, -x.authorized_at)):
         name = a.model or a.url
-        rows.append({"name": name, "role": "primary" if a.id == serving else "fallback", "state": "ok" if a.id == serving else "mut",
-                     "detail": "In use" if a.id == serving else "Allowed, not in use", "url": a.url, "boundary": a.boundary, "roles": list(a.roles)})
+        e = status["endpoints"].get(a.id) or {}
+        if a.id != serving and e.get("problem") == "needs_consent":
+            state, detail = "warn", "Not used: it needs your confirmation again in Settings › Models"
+        elif a.id != serving:
+            state, detail = "mut", "Allowed, not selected"
+        elif e.get("usable"):
+            state, detail = "ok", "Selected"
+        else:
+            state, detail = "warn", f"Selected, but it cannot answer now: {egress.cannot_answer(a, e.get('problem')) or 'its settings changed while they were read'}."
+        rows.append({"name": name, "role": "primary" if a.id == serving else "fallback", "state": state, "detail": detail, "url": a.url,
+                     "boundary": a.boundary, "roles": list(a.roles)})
     return rows
 
 

@@ -136,7 +136,7 @@ STUB = """
     window.__viol.push({directive: e.violatedDirective, blocked: e.blockedURI, effective: e.effectiveDirective}));
   window.__modelView = () => ({ok: true, credentials: {available: true}, serving: (fixture.modelEndpoints[0] || {}).id || null,
     endpoints: fixture.modelEndpoints, categories: {question: "the words you type to Sidekick", context: "entries from Your context",
-    knowledge: "passages from documents you registered", app_state: "records and figures from your applications"}});
+    knowledge: "passages from documents you registered", app_state: "records and figures from your applications"}, ...(fixture.modelView || {})});
   window.__TAURI__ = { core: { invoke: (name, args) => {
     if (name === "signin_requests") window.__polls += 1; else window.__calls.push({name, args: args || {}});
     const mode = fixture.mode;
@@ -379,7 +379,7 @@ STORE_IDENTITY = {"bundle_identifier": "io.redevops.agentic-apps.r0prime.mas", "
 def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choose_fails: bool = False, store_identity=None,
           agent_port_held: bool = True, config_mode: str = "ok", suite=None, suite_env=None, apps_unavailable: str = "",
           apps_fail: str = "", apps_list_delay_ms: int = 0, open_ui=None, open_ui_delay_ms: int = 0, signin_requests=None,
-          agent_file_setup: bool = False) -> str:
+          agent_file_setup: bool = False, model_endpoints=None, model_view=None) -> str:
     record = (FIXTURE / "about.json").read_text(encoding="utf-8")
     if record_override is not None:
         rec = json.loads(record)
@@ -390,7 +390,8 @@ def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choo
                                           "suite": SUITE if suite is None else suite, "suiteEnv": {} if suite_env is None else suite_env,
                                           "urlStatus": URL_STATUS,
                                           "folders": json.loads(json.dumps(FOLDERS)), "chooseFails": choose_fails,
-                                          "modelEndpoints": json.loads(json.dumps(MODEL_ENDPOINTS)), "modelFound": json.loads(json.dumps(MODEL_FOUND)),
+                                          "modelEndpoints": json.loads(json.dumps(MODEL_ENDPOINTS if model_endpoints is None else model_endpoints)),
+                                          "modelView": model_view or {}, "modelFound": json.loads(json.dumps(MODEL_FOUND)),
                                           "storeIdentity": STORE_IDENTITY if store_identity is None else store_identity,
                                           "agentPortHeld": agent_port_held, "configMode": config_mode,
                                           "connections": json.loads(json.dumps(CONNECTIONS)),
@@ -1900,7 +1901,9 @@ def test_the_mas_model_view_picks_a_local_model_saves_a_remote_one_and_never_sho
     _wait(page, "() => document.querySelectorAll('#model-list .model-row').length === 1")
     assert page.evaluate("document.activeElement.id") == "model-title"
     row = page.locator("#model-list .model-row").first.inner_text()
-    assert "<img src=x" in row and "Answers your questions." in row and "No key." in row and page.evaluate("window.__pwn") is None
+    # B8-01: the selected row says "Selected" (an older sidecar without the status fields: from `serving`), never "Answers your questions."
+    assert "<img src=x" in row and "Selected." in row and "Answers your questions" not in row and "No key." in row
+    assert page.evaluate("window.__pwn") is None
     page.click("#model-list .model-row button:has-text('Test')")
     _wait(page, "() => /The model answered/.test(document.querySelector('#model-list .model-result').textContent)")
     page.click("#model-detect")
@@ -1930,6 +1933,47 @@ def test_the_mas_model_view_picks_a_local_model_saves_a_remote_one_and_never_sho
     page.keyboard.press("Escape")
     _wait(page, "() => !document.getElementById('view-main').hidden")
     assert page.evaluate("document.activeElement.id") == "open-model"
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+# B8-01: a keyed endpoint selected while the credential store is closed (the sidecar's status as ModelEgress.model_status says it)
+_CLOSED_ID = "me_00b8010001"
+_CLOSED_WORDS = ("https://models.example.invalid (m2) is selected, but it cannot answer now: its key cannot be read (the app's credential "
+                 "store is not open). To keep a key: press Start & open in the app's window again.")
+_CLOSED_ENDPOINTS = [{"id": _CLOSED_ID, "url": "https://models.example.invalid", "model": "m2", "boundary": "outside", "categories": ["question"],
+                      "key_env": "", "key_stored": True, "selected": True, "key": "inaccessible", "usable": False, "problem": "key_inaccessible",
+                      "problem_words": "Its key is saved, but it cannot be read now (the app's credential store is not open). It is kept: nothing "
+                                       "needs to be entered again.", "serves_questions": False, "in_use": False},
+                     {"id": "me_00b8010002", "url": "http://127.0.0.1:11434", "model": "llama3.2:latest", "boundary": "inside",
+                      "categories": ["question"], "key_env": "", "key_stored": False, "selected": False, "key": "none_needed", "usable": True,
+                      "problem": None, "problem_words": "", "serves_questions": False, "in_use": False}]
+
+
+@pytest.mark.parametrize("problem,key,pill,key_line", [
+    ("key_inaccessible", "inaccessible", "Selected · cannot answer now.", "Key: saved, but it cannot be read now. It is kept: nothing needs to be entered again."),
+    ("key_missing", "missing", "Selected · key missing.", "Key: saved, but it is missing now: enter it again."),
+    (None, "readable", "Selected.", "Key: saved."),
+])
+def test_the_model_view_says_selected_and_whether_it_can_answer_now(browser, served, problem, key, pill, key_line):
+    """The launcher's Model view shows the sidecar's one status: "Selected" is the person's choice, and a selected endpoint whose key cannot be
+    read (or is missing) says so; its key line says the key is kept. Never "Answers your questions."."""
+    eps = json.loads(json.dumps(_CLOSED_ENDPOINTS))
+    usable = problem is None
+    eps[0].update(key=key, usable=usable, problem=problem, serves_questions=usable, in_use=usable)
+    words = {"key_inaccessible": _CLOSED_WORDS,
+             "key_missing": "https://models.example.invalid (m2) is selected, but its key is missing: enter it again in Settings › Models.",
+             None: "Your questions go to https://models.example.invalid (m2)."}[problem]
+    view = {"credentials": {"available": problem != "key_inaccessible"}, "serving": _CLOSED_ID, "selected": _CLOSED_ID,
+            "answering": _CLOSED_ID if usable else None, "selected_problem": problem, "selected_words": words, "selected_remedy": None}
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas", model_endpoints=eps, model_view=view), viewport=(640, 1100))
+    _wait(page, "() => !document.getElementById('open-model').hidden")
+    page.click("#open-model")
+    _wait(page, "() => document.querySelectorAll('#model-list .model-row').length === 2")
+    first, second = (page.locator("#model-list .model-row").nth(i).inner_text() for i in (0, 1))
+    assert (pill + " " + words) in first and key_line in first
+    assert "Answers your questions" not in first + second and "In use" not in first + second
+    assert "Allowed, not selected." in second and "No key." in second
     assert _viol(page) == [] and problems == []
     ctx.close()
 

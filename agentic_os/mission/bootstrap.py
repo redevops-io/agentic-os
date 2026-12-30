@@ -285,15 +285,23 @@ def app_model_lines(*, egress: Any = None, keychain_problem: str = "", key_offer
                 f"questions. Open {MODELS_SCREEN} and choose the model again."]
     if not rows:
         return None
-    d = eg.decide({"question"}, role="sidekick")                     # the one that answers questions (the Model view's "serving")
+    d = eg.decide({"question"}, role="sidekick")                     # the one selected for questions (the Model view's "serving")
     if d.permitted and d.authorization is not None:
         a = d.authorization
-        head = f"{_model_name(a)}, chosen in {MODELS_SCREEN}; it answers your questions."
+        # the one status every screen shows (B8-01, ModelEgress.model_status): selected is configuration; whether it can answer now depends on
+        # its key. Run from a terminal (not given the store's key and no problem said), a kept key is not read, so nothing is claimed either way.
+        status = eg.model_status("sidekick")
+        e = status["endpoints"].get(a.id) or {}
+        unchecked = a.key_stored and e.get("key") == "inaccessible" and not key_offered and not keychain_problem
+        if e.get("usable") or unchecked:
+            head = f"{_model_name(a)}, selected in {MODELS_SCREEN}."
+        else:
+            head = f"{_model_name(a)}, selected in {MODELS_SCREEN}, but it cannot answer now: {eg.cannot_answer(a, e.get('problem'))}."
     else:
         a = sorted(rows, key=lambda r: (-r.authorized_at, r.id))[0]
         from agentic_os.model_egress import NEEDS_CONSENT
         why = NEEDS_CONSENT if a.needs_consent else (d.reason[:1].upper() + d.reason[1:] + ".")
-        head = f"{_model_name(a)} is chosen in {MODELS_SCREEN}, but it does not answer your questions now. {why}"
+        head = f"{_model_name(a)} is selected in {MODELS_SCREEN}, but it cannot answer now. {why}"
     return [f"  llm    : {head}", f"{_INDENT}key: {_key_words(eg, a, keychain_problem=keychain_problem, key_offered=key_offered)}"]
 
 

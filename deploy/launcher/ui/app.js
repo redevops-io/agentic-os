@@ -475,6 +475,26 @@
     showStoreWords(res, "model-store");
     return res;
   };
+  // One status with Settings › Models (B8-01): "Selected" is the person's choice, never a claim that the model answers (nothing probes it; Test
+  // does). Whether it can answer now comes from the sidecar's status: the endpoint's `usable`, `key` and `problem`, and `selected_words`.
+  const modelLine = (res, e, isServing, name) => {
+    const selected = e.selected === true || (e.selected === undefined && isServing);
+    if (!selected) return "Allowed, not selected.";
+    const words = str(res.selected_words);
+    if (e.usable === false && e.problem === "key_inaccessible") return "Selected · cannot answer now. " + (words || name + " is selected, but its key cannot be read now.");
+    if (e.usable === false && e.problem === "key_missing") return "Selected · key missing. " + (words || name + " is selected, but its key is missing.");
+    if (e.usable === false) return "Selected · cannot answer now. " + (words || str(e.problem_words));
+    return "Selected. " + (words || "Your questions go to " + name + ".");
+  };
+  const keyLine = (e) => {
+    if (e.key_stored === true) {
+      if (e.key === "inaccessible") return "Key: saved, but it cannot be read now. It is kept: nothing needs to be entered again.";
+      if (e.key === "missing") return "Key: saved, but it is missing now: enter it again.";
+      return "Key: saved.";
+    }
+    if (str(e.key_env)) return "Key: read from the variable " + str(e.key_env) + (e.key === "missing" ? ", which is not set for this app." : ".");
+    return "No key.";
+  };
   const renderModels = (res) => {
     const list = $("model-list");
     list.replaceChildren();
@@ -489,9 +509,9 @@
       if (!MODEL_ID.test(id)) continue;
       const name = str(e.url) + (str(e.model) ? " (" + str(e.model) + ")" : "");
       const facts = [
-        id === serving ? "Answers your questions." : "Allowed, not answering questions now.",
+        modelLine(res, e, id === serving, name),
         e.boundary === "outside" ? "Outside this computer's network." : "On this computer or its network.",
-        e.key_stored === true ? "Key: saved." : (str(e.key_env) ? "Key: read from the variable " + str(e.key_env) + "." : "No key."),
+        keyLine(e),
         "May receive: " + (arr(e.categories).map((c) => str(modelWords[c]) || str(c)).join("; ") || "nothing") + ".",
       ];
       const roles = arr(e.roles).map(str).filter((r) => Object.prototype.hasOwnProperty.call(ROLE_WORDS, r));

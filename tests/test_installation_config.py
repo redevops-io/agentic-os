@@ -719,7 +719,7 @@ def test_summary_and_your_stack_report_the_model_in_use_and_the_verified_apps(wo
     finally:
         app_fake.close()
     ov = world.get(f"/api/projects/{PROJECT}/overview").json()
-    assert ov["runtime"]["models"][0]["name"] == "fake-a" and ov["runtime"]["models"][0]["detail"] == "In use"
+    assert ov["runtime"]["models"][0]["name"] == "fake-a" and ov["runtime"]["models"][0]["detail"] == "Selected"
     assert ov["runtime"]["models"][0]["role"] == "primary" and ov["runtime"]["models"][0]["state"] == "ok"
     assert [x["provider"] for x in ov["apps"]] == ["twenty"] and ov["runtime"]["apps"] == [{"name": "Twenty CRM", "state": "ok"}]
     view = world.get("/api/installation-config").json()
@@ -933,7 +933,7 @@ def test_your_stack_never_shows_a_planner_only_endpoint_in_use_for_sidekick(desk
     eg, _ = desk
     eg.authorize("http://127.0.0.1:9", categories=["question"], model="p", roles=["planner"])
     rows = ic.runtime_models(eg)
-    assert [r["detail"] for r in rows] == ["Allowed, not in use"] and rows[0]["state"] == "mut"
+    assert [r["detail"] for r in rows] == ["Allowed, not selected"] and rows[0]["state"] == "mut"
 
 
 def _keys_env(path: Path, text: str, mode: int = 0o600) -> Path:

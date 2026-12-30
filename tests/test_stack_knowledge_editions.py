@@ -123,7 +123,7 @@ def test_the_owners_setup_questions_have_their_own_answers(q, eid):
 def test_the_setup_answers_name_the_screens_a_person_uses():
     for eid, words in {
         "set-up-model": ("Settings, then Models", "Look for a model server on this computer", "Use this model", "Authorize",
-                         "OpenAI-compatible", "http://127.0.0.1:PORT", "/v1", "Test", "In use"),
+                         "OpenAI-compatible", "http://127.0.0.1:PORT", "/v1", "Test", "Selected"),
         "connect-app": ("Connections, then Apps, then Available", "Twenty CRM", "ERPNext", "Connect & verify", "http://localhost:PORT", "Connect only"),
         "connect-agent": ("Connections, then Agents", "Claude Desktop", "Approvals", "no agent can approve", "Revoke"),
         "install-editions": ("Mac App Store version", "desktop download", "Docker", "Terminal", "Connections, Apps", "Folders"),
