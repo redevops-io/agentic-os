@@ -104,7 +104,8 @@ services get the same model, is in [MODELS_AND_CONNECTIONS.md](MODELS_AND_CONNEC
 | Search indexes | a private temporary folder, deleted with the registration |
 
 The folder is private to your account (permissions `0700`/`0600`, or a user-only ACL on Windows). **It is not encrypted**: anyone who can read your files can
-read it. Uninstalling the app keeps it; "Remove all my context" deletes it.
+read it. Uninstalling the app keeps it, except the Windows setup's uninstaller with "Delete the application data" ticked
+(`docs/release/DATA_RETENTION.md`); "Remove all my context" deletes it.
 
 ## Known limitations of this release
 

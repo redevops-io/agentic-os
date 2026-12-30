@@ -219,3 +219,27 @@ def test_a_strict_snap_says_what_it_can_read_its_folder_the_chosen_folders_and_d
     monkeypatch.setattr(dc, "snap_confined", lambda: False)
     rows = {r["label"]: r for r in settings(w)["security"]["rows"]}
     assert rows["Access to your files"]["value"] == "Folders you register"
+
+
+def test_retention_says_where_the_master_key_is_instead_of_nothing_kept_anywhere_else(w, monkeypatch):
+    """Settings > Retention said "Nothing is kept anywhere else" although the master key of the encrypted keys is in the OS credential
+    store (real-build audit, MI-7). It now names that store, or the key file, and says "anywhere else" only when it is true."""
+    from agentic_os import desktop_credentials as dc
+    first = settings(w)["retention"]["sentences"][0]                                # no store reported: the key's possible places
+    assert "Nothing is kept anywhere else" not in first
+    assert "except the key that unlocks the keys you gave it" in first and "Windows Credential Manager" in first
+    want = {"macos-keychain": "your macOS Keychain", "windows-credential-manager": "Windows Credential Manager",
+            "secret-service": "your desktop's keyring (Secret Service)"}
+    for kind in [*want, "key-file"]:
+        monkeypatch.setattr(dc.CREDENTIALS, "_store", object(), raising=False)
+        monkeypatch.setattr(type(dc.CREDENTIALS), "available", property(lambda self: True))
+        monkeypatch.setattr(dc.CREDENTIALS, "names", lambda: ["model/a"])
+        monkeypatch.setattr(dc.CREDENTIALS, "_kind", kind, raising=False)
+        first = settings(w)["retention"]["sentences"][0]
+        if kind == "key-file":
+            assert first.endswith("Nothing is kept anywhere else.") and "a file only your user account can read" in first, first
+            assert not any(v in first for v in want.values()), first
+        else:
+            assert f"that key is in {want[kind]}, in an entry that belongs to this app." in first, (kind, first)
+            assert "Nothing is kept anywhere else" not in first
+            assert not any(v in first for k, v in want.items() if k != kind), (kind, first)
