@@ -34,6 +34,9 @@ _WHY = "only the person who opened the installed app from its window: the sessio
 #: the largest number of files a size walk visits (a size is "at least" past it)
 MAX_WALK = 20_000
 DEFAULT_NAME = "Agentic Apps"
+#: Where the launcher keeps the master key of the encrypted keys, by the store it reported (agentic_os/desktop_credentials.py STORE_KINDS).
+_KEY_STORE_PLACE = {"macos-keychain": "your macOS Keychain", "windows-credential-manager": "Windows Credential Manager",
+                    "secret-service": "your desktop's keyring (Secret Service)"}
 
 
 def store_build() -> bool:
@@ -318,8 +321,18 @@ def mount(app: Any, *, provider: Any, capability: Any, agents: Optional[Any], co
                       "kept_because": "The record of which folder was read, when, and when that ended. It holds folder names, never their contents."})
 
         total = _size(root) if root else {"bytes": 0, "files": 0, "complete": True}
-        sentences = [f"Everything {ident['name']} keeps is in its own storage on this computer"
-                     + (" (its App Sandbox container)" if ident["store"] else "") + ". Nothing is kept anywhere else."]
+        # The master key of the encrypted keys is NOT in the app's own storage but in the OS credential store (MI-7): say where.
+        first = f"Everything {ident['name']} keeps is in its own storage on this computer" + (" (its App Sandbox container)" if ident["store"] else "")
+        place = _KEY_STORE_PLACE.get(cred["store"])
+        if cred["store"] == "key-file":
+            first += ", including the key that unlocks the keys you gave it (a file only your user account can read). Nothing is kept anywhere else."
+        elif place:
+            first += f", except the key that unlocks the keys you gave it: that key is in {place}, in an entry that belongs to this app."
+        else:
+            first += (", except the key that unlocks the keys you gave it, once there is one: that key is in this computer's own password store "
+                      "(the macOS Keychain, Windows Credential Manager or your desktop's keyring) or, where there is none, in a file only your "
+                      "user account can read.")
+        sentences = [first]
         sentences.append("Documents you register are read where they are and are not copied. Their search index is temporary: "
                          "it is deleted when the app quits.")
         return {"items": items, "total": total, "sentences": sentences}
