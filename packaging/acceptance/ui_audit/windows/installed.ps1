@@ -29,7 +29,7 @@ $sub = @(foreach ($base in @($env:LOCALAPPDATA, $env:APPDATA)) { $root = Join-Pa
     [pscustomobject]@{ root = $root; name = $_.Name; folder = [bool]$_.PSIsContainer; files = $f.Count; enc_files = @($f | Where-Object Extension -eq '.enc').Count } } } })
 # Every executable in the install folder, by sha256 (the installed bytes, for comparison with a build's payload list)
 $locs = @($entries | ForEach-Object { "$($_.location)".Trim('"') } | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique)
-$bins = @(foreach ($l in $locs) { Get-ChildItem -LiteralPath $l -Recurse -File -Include '*.exe' -ErrorAction SilentlyContinue | ForEach-Object {
+$bins = @(foreach ($l in $locs) { Get-ChildItem -LiteralPath $l -Recurse -File -ErrorAction SilentlyContinue | Where-Object Extension -eq '.exe' | ForEach-Object {   # -Include is ignored with -LiteralPath in PS 5.1
   [pscustomobject]@{ file = $_.FullName.Substring($l.TrimEnd('\').Length).TrimStart('\'); bytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower() } } })
 # cmdkey /list: the target NAMES of the app's items only (cmdkey never shows a secret)
 $cmdkey = @(& cmdkey.exe /list 2>$null | Where-Object { $_ -match 'io\.redevops' } | ForEach-Object { $_.Trim() })
