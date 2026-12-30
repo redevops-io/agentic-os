@@ -153,7 +153,7 @@ Each audit covers the common checklist, then its platform's list. For every item
   - No `⌘` hints or Unix paths on Windows.
 - **Uninstall.**
   - Uninstall with the app running.
-  - The NSIS page's "Delete the application data" box as the user finds it.
+  - The NSIS page's "Delete the application data" box as the user finds it, then ticked and cleared (`uninstall.ps1 -AppData tick|untick`, separate installs): ticked must remove the Credential Manager item and the sidecar's folders under `%LOCALAPPDATA%\io.redevops.agentic-apps`; `installed.ps1` lists that folder's entries (`app_data_entries`) and the item's name from `cmdkey /list` (`cmdkey_targets`).
   - What is left: `credentials-key.lock`, the key-check file, `.where` and launcher logs; HKCU ZoneMap writes.
 - **arm64 only.**
   - The installed binaries are native arm64: record the PE machine type.
@@ -232,6 +232,11 @@ The workflow does the following:
    - `environment.json` (OS build, WebView2 and Edge versions);
    - screenshots under `shots/` and UI Automation dumps under `ax/`;
    - install and uninstall facts, the stand-in log, the MCP tool list and `SHA256SUMS`.
+
+Inputs beyond the run and the installer:
+
+- `uninstall_app_data` = `default` | `tick` | `untick`: the NSIS uninstaller's "Delete the application data" box (ignored for the MSI).
+- `source` = `signing` (default) | `prebuild`. With `prebuild`, `signing_run_id` names a `windows-prebuild-r0prime-arm64.yml` run: its `unsigned-installers` are checked against that run's own `prebuild-manifest` (schema, arch, run id, sha256, size) and the manifest is kept with the evidence. This is a **pre-sign pass** on unsigned bytes, to find Blockers and Majors before signing. It is never `real_build: true` and is never recorded; the record comes from a `signing` run on the signed bytes.
 
 The workflow is not the audit. The auditor:
 

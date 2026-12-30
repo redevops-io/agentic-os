@@ -8,6 +8,7 @@
 # watching approves (say so in the report). A hosted runner is elevated and has no UAC prompt.
 #
 #   audit_session.ps1 -Installer FILE -Sha256 HEX -Out DIR [-InstallMode wizard|silent] [-Python python] [-SecretDir DIR] [-KeepInstalled]
+#                     [-AppData default|tick|untick]   (the NSIS uninstaller's "Delete the application data" box; uninstall.ps1)
 #
 # Steps (each recorded in DIR\session.json with ok/error and its evidence; a failing step is recorded and the pass goes on):
 #   environment         OS, architecture, WebView2 runtime (evergreen, from the registry) and Edge versions, elevation, screen size
@@ -19,6 +20,9 @@
 #   launch              the app started from its Start-menu shortcut; the launcher window captured and dumped
 #   start-open          "Start & open" pressed in the launcher; the app's tab in Edge captured; Credential Manager read
 #   sweep               every page and tab of the app captured (cdp.py sweep)
+#   device-check-empty  launcher main view: "Check this device" before any model is saved (the nothing-configured wording, kept verbatim)
+#   routes              from the app's own tab: the HTTP status and content type of a native route and of the product / interactive-view routes
+#                       (whether the installed sidecar mounts them), and the served UI asset names
 #   key-save            launcher Model view: the stand-in's address, model and the dummy key typed, Save pressed; data folders, .enc records,
 #                       Credential Manager and a plaintext search for the key recorded (the key must be in no file)
 #   restart-readback    the launcher closed with its window's X, started again from the shortcut, Start & open, the saved model tested: the
@@ -32,7 +36,7 @@
 param([Parameter(Mandatory = $true)][string]$Installer, [Parameter(Mandatory = $true)][string]$Sha256, [Parameter(Mandatory = $true)][string]$Out,
       [ValidateSet('wizard', 'silent')][string]$InstallMode = 'wizard', [string]$Python = 'python', [string]$SecretDir = "$env:TEMP\ui-audit-secret",
       [int]$StandinPort = 18443, [int]$CdpPort = 9222, [string]$Title = '^Agentic Apps R0-prime$', [string]$DisplayName = 'Agentic Apps R0-prime',
-      [switch]$KeepInstalled)
+      [switch]$KeepInstalled, [ValidateSet('default', 'tick', 'untick')][string]$AppData = 'default')
 $ErrorActionPreference = 'Continue'
 $here = Split-Path -Parent $PSCommandPath
 $common = Join-Path (Split-Path -Parent $here) 'common'
@@ -183,6 +187,19 @@ Step 'edge' { PS1 'edge_cdp.ps1' -Mode on -Port $CdpPort; if ($LASTEXITCODE -ne 
 Step 'launch' { Launch 'first' }
 Step 'start-open' { StartOpen 'first'; CredFacts 'after-start' }
 Step 'sweep' { Py (Join-Path $here 'cdp.py') --out $Out --port $CdpPort sweep 'web' }
+Step 'device-check-empty' {
+  Uia 'device-empty-check' 'invoke' 'Check this device'
+  for ($i = 0; $i -lt 24; $i++) { Start-Sleep 5; Uia 'device-check-empty-result' 'dump'; if ((Get-Content -LiteralPath (Join-Path $Out 'ax\device-check-empty-result.txt') -Raw) -notmatch 'Working') { break } }
+  Shot 'device-check-empty-result'
+  Get-Content -LiteralPath (Join-Path $Out 'ax\device-check-empty-result.txt') | Where-Object { $_ -match '^\[(StatusBar|Text)\]' }
+}
+Step 'routes' {
+  # same-origin requests from the app's own tab (its session): a native route, the products list and an interactive view, and the UI's assets
+  $js = "(async()=>{const o={};for(const u of ['/api/projects','/api/products','/api/products/interactive/ui-audit-probe']){try{const r=await fetch(u,{credentials:'same-origin'});const t=await r.text();o[u]={status:r.status,type:r.headers.get('content-type'),head:t.slice(0,160)}}catch(e){o[u]={error:String(e)}}};o.assets=[...document.querySelectorAll('script[src],link[rel=stylesheet][href]')].map(e=>e.src||e.href).map(x=>new URL(x).pathname);return JSON.stringify(o)})()"
+  $o = Py (Join-Path $here 'cdp.py') --out $Out --port $CdpPort eval $js | Out-String
+  Set-Content -LiteralPath (Join-Path $Out 'routes.json') -Value $o.Trim() -Encoding utf8
+  $o
+}
 Step 'key-save' {
   Uia 'model-open' 'invoke' 'Model'; Start-Sleep 3
   Uia 'model-before' 'dump'; Shot 'model-before'
@@ -250,10 +267,13 @@ Step 'key-remove' {
 Step 'quit' { Quit 'final'; PS1 'installed.ps1' -Out $Out -Tag 'after-quit' -DisplayName $DisplayName | Out-Null }
 if (-not $KeepInstalled) {
   Step 'uninstall' {
-    PS1 'uninstall.ps1' -Out $Out -Mode $InstallMode -DisplayName $DisplayName | Out-Null
+    PS1 'uninstall.ps1' -Out $Out -Mode $InstallMode -DisplayName $DisplayName -AppData $AppData | Out-Null
     CredFacts 'after-uninstall'
     $left = (Get-Content -LiteralPath (Join-Path $Out 'uninstall.json') -Raw | ConvertFrom-Json).left
-    "left after uninstall: $(@($left.uninstall_entries).Count) uninstall entries, $(@($left.shortcuts).Count) shortcuts, $(@($left.data_folders).Count) data folders, $(@($left.processes).Count) processes"
+    "left after uninstall (app data box: $AppData): $(@($left.uninstall_entries).Count) uninstall entries, $(@($left.shortcuts).Count) shortcuts, $(@($left.data_folders).Count) data folders, $(@($left.processes).Count) processes"
+    "data folders left: $((@($left.data_folders) | ForEach-Object { "$($_.path) ($($_.files) files)" }) -join '; ')"
+    "entries left under io.redevops.agentic-apps: $((@($left.app_data_entries) | ForEach-Object { "$($_.name) ($($_.files) files, $($_.enc_files) .enc)" }) -join '; ')"
+    "cmdkey targets left: $(@($left.cmdkey_targets) -join '; ')"
   }
 }
 Step 'cleanup' {
