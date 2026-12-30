@@ -1940,7 +1940,7 @@ def test_the_mas_model_view_picks_a_local_model_saves_a_remote_one_and_never_sho
 # B8-01: a keyed endpoint selected while the credential store is closed (the sidecar's status as ModelEgress.model_status says it)
 _CLOSED_ID = "me_00b8010001"
 _CLOSED_WORDS = ("https://models.example.invalid (m2) is selected, but it cannot answer now: its key cannot be read (the app's credential "
-                 "store is not open). To keep a key: press Start & open in the app's window again.")
+                 "store is not open). To read the saved key: press Start & open in the app's window again.")
 _CLOSED_ENDPOINTS = [{"id": _CLOSED_ID, "url": "https://models.example.invalid", "model": "m2", "boundary": "outside", "categories": ["question"],
                       "key_env": "", "key_stored": True, "selected": True, "key": "inaccessible", "usable": False, "problem": "key_inaccessible",
                       "problem_words": "Its key is saved, but it cannot be read now (the app's credential store is not open). It is kept: nothing "
@@ -1952,7 +1952,7 @@ _CLOSED_ENDPOINTS = [{"id": _CLOSED_ID, "url": "https://models.example.invalid",
 
 @pytest.mark.parametrize("problem,key,pill,key_line", [
     ("key_inaccessible", "inaccessible", "Selected · cannot answer now.", "Key: saved, but it cannot be read now. It is kept: nothing needs to be entered again."),
-    ("key_missing", "missing", "Selected · key missing.", "Key: saved, but it is missing now: enter it again."),
+    ("key_missing", "missing", "Selected · key missing.", "Key: missing. Type it again under API key below, then Save this address again."),
     (None, "readable", "Selected.", "Key: saved."),
 ])
 def test_the_model_view_says_selected_and_whether_it_can_answer_now(browser, served, problem, key, pill, key_line):
@@ -1962,7 +1962,7 @@ def test_the_model_view_says_selected_and_whether_it_can_answer_now(browser, ser
     usable = problem is None
     eps[0].update(key=key, usable=usable, problem=problem, serves_questions=usable, in_use=usable)
     words = {"key_inaccessible": _CLOSED_WORDS,
-             "key_missing": "https://models.example.invalid (m2) is selected, but its key is missing: enter it again in Settings › Models.",
+             "key_missing": "https://models.example.invalid (m2) is selected, but its key is missing. Enter the key again in Settings › Models.",
              None: "Your questions go to https://models.example.invalid (m2)."}[problem]
     view = {"credentials": {"available": problem != "key_inaccessible"}, "serving": _CLOSED_ID, "selected": _CLOSED_ID,
             "answering": _CLOSED_ID if usable else None, "selected_problem": problem, "selected_words": words, "selected_remedy": None}
@@ -1974,6 +1974,30 @@ def test_the_model_view_says_selected_and_whether_it_can_answer_now(browser, ser
     assert (pill + " " + words) in first and key_line in first
     assert "Answers your questions" not in first + second and "In use" not in first + second
     assert "Allowed, not selected." in second and "No key." in second
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+@pytest.mark.parametrize("key,key_line", [("readable", "Key: saved."), ("inaccessible", "Key: saved, but it cannot be read now.")])
+def test_the_model_view_says_an_address_that_needs_confirming_again(browser, served, key, key_line):
+    """B8-01 N1: an endpoint saved as inside whose address no longer counts as inside (TF-11) is used for nothing until it is confirmed again.
+    Its row says that in the sidecar's words (problem_words) and gives the boundary it has now (outside), never "Allowed, not selected. On this
+    computer or its network." as for an endpoint that could be used."""
+    from agentic_os.model_egress import NEEDS_CONSENT
+    eps = [{"id": _CLOSED_ID, "url": "http://0.0.0.0:8000", "model": "m2", "boundary": "inside", "categories": ["question"], "key_env": "",
+            "key_stored": True, "needs_consent": True, "selected": False, "key": key, "usable": False, "problem": "needs_consent",
+            "problem_words": NEEDS_CONSENT, "serves_questions": False, "in_use": False}]
+    words = ("The model you chose for Sidekick needs your confirmation again: its address no longer counts as inside your network. Nothing is "
+             "sent to it, or to any other model, until you confirm it in Settings › Models.")
+    view = {"credentials": {"available": key != "inaccessible"}, "serving": None, "selected": None, "answering": None,
+            "selected_problem": "needs_consent", "selected_words": words, "selected_remedy": "Confirm it again in Settings › Models."}
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas", model_endpoints=eps, model_view=view), viewport=(640, 1100))
+    _wait(page, "() => !document.getElementById('open-model').hidden")
+    page.click("#open-model")
+    _wait(page, "() => document.querySelectorAll('#model-list .model-row').length === 1")
+    row = page.locator("#model-list .model-row").first.inner_text()
+    assert ("Not selected: it needs your confirmation again. " + NEEDS_CONSENT) in row and "Outside this computer's network." in row, row
+    assert "Allowed, not selected" not in row and "On this computer or its network" not in row and key_line in row
     assert _viol(page) == [] and problems == []
     ctx.close()
 

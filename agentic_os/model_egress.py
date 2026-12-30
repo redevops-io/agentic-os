@@ -142,6 +142,15 @@ KEY_STATES = ("none_needed", "readable", "inaccessible", "missing")
 _KEY_PROBLEM = {"inaccessible": "key_inaccessible", "missing": "key_missing"}
 #: What is said of a selected endpoint that cannot answer now, after "…, but it cannot answer now: " (no key, no secret, never a probe result).
 _STORE_CLOSED = "the app's credential store is not open"
+#: What a missing kept key says, wherever it is said (model_status, Test, Sidekick): never the closed store's "cannot be read" (B8-01 N3).
+KEY_MISSING_REMEDY = "Enter the key again in Settings › Models."
+
+
+def reading_remedy(remedy: str) -> str:
+    """The store's remedy (:func:`agentic_os.desktop_credentials.unavailable_remedy`) where it follows words about reading the SAVED key: it opens
+    the store for reading that key as much as for keeping a new one (B8-01 C1)."""
+    lead = "To keep a key:"
+    return "To read the saved key:" + remedy[len(lead):] if isinstance(remedy, str) and remedy.startswith(lead) else remedy
 
 
 @dataclass(frozen=True)
@@ -668,12 +677,13 @@ class ModelEgress:
         if e["problem"] is None:
             out["words"] = f"Your questions go to {self._named(a)}." if role == "sidekick" else f"{self._named(a)} is selected for {who}."
         elif e["problem"] == "key_inaccessible":
-            remedy = (cs.get("remedy") or (cs.get("words") if cs.get("problem") == "key_mismatch" else "")
+            remedy = (reading_remedy(cs.get("remedy") or "") or (cs.get("words") if cs.get("problem") == "key_mismatch" else "")
                       or "Open the app from its launcher window (Start & open), so that it can open its credential store.")
             out.update(remedy=remedy, words=f"{self._named(a)} is selected, but it cannot answer now: {self.cannot_answer(a, e['problem'])}. {remedy}")
-        else:                                                           # key_missing (needs_consent is never selected: decide skips it)
-            out.update(remedy=self._env_words() if not a.key_stored else "Enter the key again in Settings › Models.",
-                       words=f"{self._named(a)} is selected, but {self.cannot_answer(a, e['problem'])}.")
+        elif not a.key_stored:                                          # key_missing (needs_consent is never selected: decide skips it)
+            out.update(remedy=self._env_words(), words=f"{self._named(a)} is selected, but {self.cannot_answer(a, e['problem'])}.")
+        else:                                                           # the words end with the remedy, so a screen never says it twice (C2)
+            out.update(remedy=KEY_MISSING_REMEDY, words=f"{self._named(a)} is selected, but its key is missing. {KEY_MISSING_REMEDY}")
         return out
 
     def endpoint_views(self, status: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
@@ -707,7 +717,7 @@ class ModelEgress:
                 return {"ok": False, "models": [], "words": NEEDS_CONSENT}
             k = self._key_for(a)
             if k is None:
-                return {"ok": False, "models": [], "words": self._kept_key_unreadable()}
+                return {"ok": False, "models": [], "words": self._kept_key_unreadable(a)}
             return list_models(a.url, k, timeout=timeout, no_key_words=self.key_help(a.key_env))
         u = _clean_url(url)
         if key is not None and not isinstance(key, str):
@@ -725,13 +735,15 @@ class ModelEgress:
                                                        "confirmation as for authorizing it), then list its models.")
         return list_models(u, k, timeout=timeout, no_key_words=no_key_words or self.key_help())
 
-    def _kept_key_unreadable(self) -> str:
-        """A key is kept for this endpoint and cannot be read now: while the store is closed, entering it again is not possible either."""
+    def _kept_key_unreadable(self, a: Authorization) -> str:
+        """A key is kept for ``a`` and none can be sent now, in the words of its :meth:`key_state` (B8-01 N3): ``missing`` (the open store does not
+        hold it) says it is missing and to enter it again; ``inaccessible`` (the store is closed) says it cannot be read now and how to open the
+        store, never to enter it again (that is not possible while the store is closed either). The two never share words."""
         cs = self.credentials_state()
-        if cs["available"]:
-            return "The key kept for this address cannot be read on this computer. Enter the key again."
+        if self.key_state(a, cs=cs) == "missing":
+            return f"The key kept for this address is missing. {KEY_MISSING_REMEDY}"
         return ("The key kept for this address cannot be read now: " + (cs.get("words") or "this app's credential store is not open.")
-                + (" " + cs["remedy"] if cs.get("remedy") else ""))
+                + (" " + reading_remedy(cs["remedy"]) if cs.get("remedy") else ""))
 
     def check_before_save(self, url: Any, *, model: str = "", key: Any = None, key_env: str = "", keep_key: bool = False,
                           allow_external: bool = False, timeout: float = 15.0, forget_key: bool = False) -> Dict[str, Any]:
@@ -749,7 +761,8 @@ class ModelEgress:
             if old is not None:
                 k = self._key_for(old)
                 if not k:
-                    words = ("The model was not asked: " + self._kept_key_unreadable() + " The saved key stays with this address either way.")
+                    words = "The model was not asked: " + self._kept_key_unreadable(old) + (
+                        "" if self.key_state(old) == "missing" else " The saved key stays with this address either way.")
                     return {"ok": False, "words": words, "models": {"ok": False, "models": [], "words": words}, "chat": None}
             elif key_env:
                 env = os.environ if self._environ is None else self._environ
@@ -876,7 +889,7 @@ class ModelEgress:
             return {"ok": False, "words": NEEDS_CONSENT, "status": None, "ms": 0}
         key = self._key_for(a)
         if key is None:
-            return {"ok": False, "words": self._kept_key_unreadable(), "status": None, "ms": 0}
+            return {"ok": False, "words": self._kept_key_unreadable(a), "status": None, "ms": 0}
         out = probe_chat(a.url, a.model, key, timeout=timeout, no_key_words=self.key_help(a.key_env))
         self.audit("test", endpoint=a.id, ok=bool(out["ok"]), status=int(out["status"] or 0), ms=int(out["ms"]), actor=actor)
         return out

@@ -260,8 +260,9 @@ def _key_words(eg: Any, a: Any, *, keychain_problem: str, key_offered: bool) -> 
             place = KEY_PLACE.get(str(cs.get("store") or ""), KEY_PLACE_UNKNOWN)
             if eg.key_for(a) is not None:
                 return f"{saved}; it can be read now. {place}"
-            return f"{saved}, but it cannot be read on this computer now. Enter the key again in {MODELS_SCREEN}."
-        remedy = (" " + cs["remedy"]) if cs.get("remedy") else ""
+            return f"{saved}, but it is missing: the open store does not hold it. Enter the key again in {MODELS_SCREEN}."   # never "cannot be read" (N3)
+        from agentic_os.model_egress import reading_remedy
+        remedy = (" " + reading_remedy(cs["remedy"])) if cs.get("remedy") else ""
         if keychain_problem:
             return f"{saved}, but it cannot be read now: {keychain_problem}{remedy}"
         if key_offered:
@@ -301,7 +302,7 @@ def app_model_lines(*, egress: Any = None, keychain_problem: str = "", key_offer
         a = sorted(rows, key=lambda r: (-r.authorized_at, r.id))[0]
         from agentic_os.model_egress import NEEDS_CONSENT
         why = NEEDS_CONSENT if a.needs_consent else (d.reason[:1].upper() + d.reason[1:] + ".")
-        head = f"{_model_name(a)} is selected in {MODELS_SCREEN}, but it cannot answer now. {why}"
+        head = f"{_model_name(a)} is allowed in {MODELS_SCREEN}, but it is not selected and cannot answer now. {why}"   # never "selected" (N2)
     return [f"  llm    : {head}", f"{_INDENT}key: {_key_words(eg, a, keychain_problem=keychain_problem, key_offered=key_offered)}"]
 
 

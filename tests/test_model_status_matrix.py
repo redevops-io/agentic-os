@@ -30,7 +30,7 @@ from agentic_os import desktop_model_cli as cli
 from agentic_os import installation_config as ic
 from agentic_os import projects_api as pa
 from agentic_os.mission import bootstrap as boot
-from agentic_os.model_egress import KEY_STATES, ModelEgress, credential_name
+from agentic_os.model_egress import KEY_STATES, NEEDS_CONSENT, ModelEgress, credential_name
 from agentic_os.user_context.model import ContextError
 
 KEY = "sk-test-B801-matrix-key-0001"
@@ -174,13 +174,17 @@ def _text(obj) -> str:
 
 
 def _truthful(state: str, *texts) -> None:
-    """No display says "In use" or claims a model answers; inaccessible is never called missing, nor the reverse."""
+    """No display says "In use" or claims a model answers; inaccessible is never called missing, nor the reverse: they share no words (N3).
+    The store's remedy after words about the saved key is worded for reading it (C1)."""
     blob = " ".join(_text(t) for t in texts)
     assert "In use" not in blob and "answers your questions" not in blob and "answered through" not in blob
     if state.startswith("inaccessible"):
-        assert "key is missing" not in blob and "enter it again" not in blob and "Enter the key again" not in blob, blob
+        # the store note (``credentials``: whether a NEW key can be kept) keeps "To keep a key:"; every word about the saved key reads it
+        about_saved = " ".join(_text({k: v for k, v in t.items() if k != "credentials"} if isinstance(t, dict) else t) for t in texts)
+        assert "To keep a key:" not in about_saved, about_saved
+        assert "missing" not in blob and "enter it again" not in blob and "Enter the key again" not in blob, blob
     if state.startswith("missing"):
-        assert "credential store is not open" not in blob and "cannot be read now (" not in blob, blob
+        assert "credential store is not open" not in blob and "cannot be read" not in blob and "Start & open" not in blob, blob
 
 
 @pytest.mark.parametrize("state", STATES)
@@ -200,8 +204,13 @@ def test_every_surface_says_the_same_true_status(state, quiet, srv, monkeypatch)
     if problem == "key_inaccessible":
         assert st["remedy"] and st["words"].endswith(st["remedy"]) and "cannot answer now: its key cannot be read" in st["words"]
         assert "It is kept: nothing needs to be entered again." in e["problem_words"]
+        if state != "inaccessible_key_mismatch":                       # C1: the macOS remedy, worded for reading the saved key
+            assert st["remedy"].startswith("To read the saved key: press Start & open"), st["remedy"]
     elif state == "missing_item":
-        assert st["words"].endswith("is selected, but its key is missing: enter it again in Settings › Models.")
+        # C2: the words end with the remedy, so a screen that adds the remedy when the words lack it says it once
+        assert st["words"].endswith("is selected, but its key is missing. Enter the key again in Settings › Models.")
+        assert st["remedy"] == "Enter the key again in Settings › Models." and st["remedy"] in st["words"]
+        assert st["words"].count("again in Settings › Models") == 1
     elif state == "missing_env":
         assert st["words"].endswith(f"is selected, but its key is missing: the variable {ENV_NAME} is not set for this app.")
     elif usable:
@@ -215,6 +224,8 @@ def test_every_surface_says_the_same_true_status(state, quiet, srv, monkeypatch)
     row = view["endpoints"][0]
     assert {k: row[k] for k in ("selected", "key", "usable", "problem", "problem_words")} == e
     assert row["in_use"] is row["serves_questions"] is bool(answering)     # an older reader never shows "in use" for an unusable endpoint
+    if problem == "needs_consent":                                    # what the launcher's row shows for it (N1, deploy/launcher/ui/app.js)
+        assert row["needs_consent"] is True and row["problem_words"] == NEEDS_CONSENT and row["selected"] is False
     assert KEY not in json.dumps(view)
 
     # InstallationConfig.status (GET /api/installation-config) and its per-role problems
@@ -234,7 +245,8 @@ def test_every_surface_says_the_same_true_status(state, quiet, srv, monkeypatch)
 
     # Summary / Your stack, and the state a connected agent sees (projects.get_status)
     rows = ic.runtime_models(eg)
-    want = {True: ("ok", "Selected")}.get(usable) or (("warn", "Not used: it needs your confirmation again in Settings › Models")
+    # N2: a row that is not selected never gets "warn", which a screen shows as "Selected · cannot answer now"
+    want = {True: ("ok", "Selected")}.get(usable) or (("mut", "Not used: it needs your confirmation again in Settings › Models")
                                                      if problem == "needs_consent" else ("warn", None))
     assert rows[0]["state"] == want[0]
     if want[1]:
@@ -248,16 +260,22 @@ def test_every_surface_says_the_same_true_status(state, quiet, srv, monkeypatch)
     lines = boot.app_model_lines(egress=eg, keychain_problem=problem_words, key_offered=True)
     if usable:
         assert lines[0].endswith(", selected in Settings › Models.")
-    elif problem == "needs_consent":
-        assert "is selected in Settings › Models, but it cannot answer now." in lines[0]
+    elif problem == "needs_consent":                                  # not selected: never called selected (N2)
+        assert "is allowed in Settings › Models, but it is not selected and cannot answer now." in lines[0] and "is selected" not in lines[0]
     else:
         assert lines[0].endswith(f"selected in Settings › Models, but it cannot answer now: {eg.cannot_answer(a, problem)}.")
     if problem_words:
         assert problem_words in lines[1]                             # the precise reason the launcher read stays in the key line (WX-1)
+    if state == "missing_item":
+        assert "is missing" in lines[1] and "cannot be read" not in lines[1], lines[1]
 
     # InstallationConfig.choice: no fallback while a choice exists; its words from the same key state
     m, words = cfg.choice("sidekick")
     assert (m is None) is (side is not None) and words == side
+    if problem == "key_inaccessible":                                 # N5: the status's remedy (a different key: restore it, not Start again)
+        assert st["remedy"] in words
+        if state == "inaccessible_key_mismatch":
+            assert dc.KEY_MISMATCH in words and "Start & open" not in words and "launcher window" not in words, words
 
     # the suite's words (the Store build's guidance, and the written file's words)
     suite = cfg.suite_env_guidance()
@@ -265,6 +283,8 @@ def test_every_surface_says_the_same_true_status(state, quiet, srv, monkeypatch)
         assert suite["model"] is False and "No model is allowed" not in suite["words"] and status["models"]["problems"]["apps"] in suite["words"]
     else:
         assert suite["model"] is True
+    if state == "inaccessible_key_mismatch":                            # N5: the suite card gives the mismatch remedy
+        assert dc.KEY_MISMATCH in suite["words"] and "Start & open" not in suite["words"], suite["words"]
     if state == "missing_env":                                          # the address still goes to the suite, but its words say the key is missing
         assert "is not set for this app" in suite["words"] and "cannot use it" in suite["words"], suite["words"]
     elif suite["model"] is True:
@@ -279,8 +299,31 @@ def test_every_surface_says_the_same_true_status(state, quiet, srv, monkeypatch)
         if problem == "key_inaccessible":
             assert reply["text"].startswith("The key kept for the model cannot be read now: the app's credential store is not open. ")
             assert st["remedy"] in reply["text"]
-        else:
-            assert "Enter the key again" in reply["text"]
+        else:                                                         # N3: missing says missing, never "cannot be read"
+            assert reply["text"].startswith("The key kept for the model is missing") and st["remedy"] in reply["text"]
+    if state in ("none_needed", "missing_env"):
+        # N4: a 401 to a request sent without any key: the server asks for one, the reply never says a key was refused
+        reply = pa._model_failure_reply(SimpleNamespace(reason="credentials", detail={"http_status": 401}), desktop=True,
+                                        context=SimpleNamespace(egress=eg))
+        said.append(reply["text"])
+        assert reply["text"].startswith("The model server asks for a key (HTTP 401).") and "refused the key" not in reply["text"], reply["text"]
+        if state == "missing_env":
+            assert f"the variable {ENV_NAME} is not set for this app" in reply["text"]
+    if state == "readable":                                           # a key that was sent and refused is still said as refused
+        reply = pa._model_failure_reply(SimpleNamespace(reason="credentials", detail={"http_status": 401}), desktop=True,
+                                        context=SimpleNamespace(egress=eg))
+        assert reply["text"].startswith("The model provider refused the key (HTTP 401).")
+
+    # N3: the web Test and the launcher Test (and Save's test) say the key's own state
+    tested = [eg.test(a.id)["words"], cli.handle({"op": "test", "id": a.id}, egress=eg, credentials=eg.credentials)["test"]["words"]]
+    if problem in ("key_inaccessible", "key_missing") and state != "missing_env":
+        tested.append(eg.check_before_save(a.url, model=a.model, allow_external=True)["words"])
+    said.extend(tested)
+    if problem == "key_missing" and state == "missing_item":
+        assert all(t.startswith("The key kept for this address is missing. Enter the key again in Settings › Models.")
+                   or t.startswith("The model was not asked: The key kept for this address is missing.") for t in tested), tested
+    if problem == "key_inaccessible":
+        assert all("The key kept for this address cannot be read now: " in t for t in tested), tested
     if problem == "needs_consent":
         reply = pa._with_model_setup({"text": ""}, desktop=True, status=st)
         said.append(reply["text"])
@@ -311,7 +354,7 @@ def test_the_browser_routes_and_sidekick_say_the_same(state, quiet, srv, monkeyp
     assert view["answering"] == (ep["id"] if answering else None) and view["selected_problem"] == problem
     assert view["serving"] == view["selected"] == (None if state == "needs_consent" else ep["id"])
     ov = w.get(f"/api/projects/{PROJECT}/overview").json()
-    assert ov["runtime"]["models"][0]["state"] == ("ok" if usable else "warn")
+    assert ov["runtime"]["models"][0]["state"] == ("ok" if usable else "mut" if state == "needs_consent" else "warn")
     before = len(srv.auth)
     reply = w.post("/api/sidekick", {"ctx": {"section": "Applications"}, "text": "Please write a haiku about moss on old stones"}).json()
     if usable:
@@ -321,7 +364,7 @@ def test_the_browser_routes_and_sidekick_say_the_same(state, quiet, srv, monkeyp
     if state == "inaccessible_locked":
         assert "the app's credential store is not open" in reply["text"] and "Enter the key again" not in reply["text"]
     if state == "missing_item":
-        assert "Enter the key again" in reply["text"]
+        assert "is missing" in reply["text"] and "Enter the key again" in reply["text"]
     _truthful(state, view, ov["runtime"]["models"], reply["text"])
     assert KEY not in json.dumps(view) + json.dumps(ov) + json.dumps(reply)
 
@@ -351,6 +394,29 @@ def test_forget_key_removes_it_and_a_new_key_replaces_it(quiet, srv):
     assert b.id != a.id and creds.names() == [credential_name(b.id)] and creds.get(credential_name(b.id)) == "sk-test-B801-other-key"
     c = eg.authorize(srv.url, categories=["question"], model="m", forget_key=True)
     assert not c.key_stored and creds.names() == [] and eg.key_state(c) == "none_needed"
+
+
+def test_after_the_key_is_removed_and_saved_anyway_sidekick_says_the_server_asks_for_a_key(quiet, srv, monkeypatch):
+    """N4: the remove box plus Save anyway past the failed test (401) keeps an endpoint with no key. Sidekick's question is then sent without a
+    key and the server answers 401: the reply says the server asks for a key and none is saved, as Test does, never that a key was refused."""
+    from tests._desktop_world import DesktopWorld
+    monkeypatch.setattr(pa, "_SIDEKICK", None)
+    monkeypatch.setattr(pa, "_SIDEKICK_TRIED", False)
+    w = DesktopWorld(quiet / "w", monkeypatch, apps=True)
+    monkeypatch.setattr(dc, "CREDENTIALS", _open(quiet / "credentials"))
+    body = {"url": srv.url, "model": "m", "categories": ["question"]}
+    assert w.post("/api/model-egress", {**body, "key": KEY}).status_code == 200
+    r = w.post("/api/model-egress", {**body, "forget_key": True})
+    assert r.status_code == 422 and r.json()["detail"]["error"] == "test_failed"
+    r = w.post("/api/model-egress", {**body, "forget_key": True, "save_anyway": True})
+    assert r.status_code == 200 and r.json()["authorization"]["key_stored"] is False
+    n = len(srv.auth)
+    reply = w.post("/api/sidekick", {"ctx": {"section": "Applications"}, "text": "Please write a haiku about moss on old stones"}).json()
+    assert len(srv.auth) > n and set(srv.auth[n:]) == {""}                  # asked, and without a key
+    assert reply["text"].startswith("The model server asks for a key (HTTP 401). None is saved for it, so none was sent"), reply["text"]
+    assert "refused the key" not in reply["text"] and reply["model_error"]["reason"] == "credentials"
+    test = w.post(f"/api/model-egress/{r.json()['authorization']['id']}/test", {}).json()
+    assert "asks for a key (HTTP 401)" in json.dumps(test)
 
 
 def test_a_retry_after_a_failed_write_keeps_the_saved_key(quiet, srv, monkeypatch):
