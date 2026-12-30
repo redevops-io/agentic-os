@@ -33,6 +33,7 @@ function click(x, y, n, right) {
   }
 }
 const FLAGS = { cmd: 1 << 20, shift: 1 << 17, alt: 1 << 19, ctrl: 1 << 18 };
+const MOD_KEYS = { cmd: 55, shift: 56, alt: 58, ctrl: 59 };
 function key(code, mods) {
   let f = 0; (mods || []).forEach(m => { f |= FLAGS[m]; });
   for (const down of [true, false]) {
@@ -40,6 +41,12 @@ function key(code, mods) {
     if (f) $.CGEventSetFlags(e, f);
     $.CGEventPost(0, e); sleep(0.04);
   }
+  // Release each modifier with no flags set. Without this the session can keep the modifiers as held, and the next mouse event carries
+  // them: a later `drag` in a DMG window then becomes a Command-Option drag, which makes an alias in /Applications instead of a copy.
+  (mods || []).forEach(m => {
+    const e = $.CGEventCreateKeyboardEvent($(), MOD_KEYS[m], false);
+    $.CGEventSetFlags(e, 0); $.CGEventPost(0, e); sleep(0.02);
+  });
 }
 function safe(f) { try { return f(); } catch (e) { return null; } }
 function node(el, depth, max) {
