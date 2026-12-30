@@ -17,6 +17,10 @@ import sys
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    # page text and tool descriptions are Unicode; a Windows console or pipe is cp1252 by default (and -I ignores PYTHONIOENCODING)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     if len(argv) < 3 or argv[2] not in ("list", "call") or (argv[2] == "call" and len(argv) != 5):
         print(__doc__, file=sys.stderr)
         return 2

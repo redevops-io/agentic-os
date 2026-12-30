@@ -197,7 +197,7 @@ Each driver takes the installer path and sha256 (where it installs) and an outpu
 | Windows | `windows/screenshot.ps1` | the whole desktop of the session, and one window by itself (PrintWindow: what is in front of it does not hide it) |
 | Windows | `windows/credman.ps1` | Credential Manager items: target, type, persistence, time, secret size; never the secret |
 | Windows | `windows/installed.ps1` | uninstall entries, shortcuts, signatures, data folders, `.enc` records, processes, ports, firewall rules, credential items |
-| Windows | `windows/edge_cdp.ps1`, `windows/cdp.py` | the user's Edge with DevTools on 127.0.0.1 (a separate profile, by policy); the app's tab captured, clicked and typed into as user input; a sweep of every page |
+| Windows | `windows/edge_cdp.ps1`, `windows/cdp.py` | the user's Edge with DevTools on 127.0.0.1 (a separate profile, by a machine policy that `-Mode policy` writes elevated, so Edge and the app then run with the user's normal token); the app's tab captured, clicked, typed into and sent keys as user input; a sweep of every page |
 | Windows | `windows/audit_session.ps1` | the whole scripted pass the arm64 workflow runs (usable on any Windows machine or VM) |
 | Linux | `linux/install.sh`, `linux/launch.sh` | sha256 check, apt install or AppImage placement; start from the menu or the file |
 | Linux | `linux/session.sh` | a desktop session for a VM with no display: Xvfb, the systemd user bus with the display in its activation environment (so the keyring's unlock prompt can appear), the real gnome-keyring unlocked as at login, XFCE, the default browser set with xdg-utils (prefer a real graphical login) |

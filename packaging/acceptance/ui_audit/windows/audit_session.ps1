@@ -3,6 +3,9 @@
 # write, read back and remove a model key through Windows Credential Manager, connects an MCP agent, uninstalls, and keeps screenshots, UI Automation
 # dumps, page text and a JSON log of every step. The auditor then looks at every screenshot, explores further by hand where needed, and writes the
 # findings and the report (README.md). Windows PowerShell 5.1, in the interactive session of the account that installs the app.
+# On a machine with UAC, run it with that account's normal token, not elevated (an app it starts would run elevated), after an elevated
+# `edge_cdp.ps1 -Mode policy` has set the Edge policy the 'edge' step needs. A per-machine MSI then asks for UAC consent, which the person
+# watching approves (say so in the report). A hosted runner is elevated and has no UAC prompt.
 #
 #   audit_session.ps1 -Installer FILE -Sha256 HEX -Out DIR [-InstallMode wizard|silent] [-Python python] [-SecretDir DIR] [-KeepInstalled]
 #
@@ -263,6 +266,9 @@ Step 'cleanup' {
 }
 $doc = [ordered]@{ schema = 'redevops.ui-audit-session/1'; facts = $facts; steps = $steps; note = 'Evidence for an auditor to review; not a verdict and not an audit record.' }
 $doc | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $Out 'session.json') -Encoding utf8
+# session.json was just rewritten with the cleanup step: index the folder again, so SHA256SUMS matches every file
+Py (Join-Path $common 'evidence_index.py') $Out --secret-file $keyFile | Out-Null
+if ($LASTEXITCODE -ne 0) { Write-Output 'the evidence holds the key or a launch code: do not publish it' }
 if ($env:GITHUB_STEP_SUMMARY) {
   $md = @('| # | step | ok | error |', '|---|---|---|---|') + @($steps | ForEach-Object { "| $($_.n) | $($_.step) | $($_.ok) | $($_.error) |" })
   $md += ''; $md += '```'; $md += ($facts | ConvertTo-Json -Depth 4); $md += '```'

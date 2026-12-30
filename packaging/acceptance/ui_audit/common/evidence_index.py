@@ -39,7 +39,7 @@ def main(argv=None) -> int:
                 leaks.append(f"{rel}: holds the content of a --secret-file")
             if LAUNCH.search(text):
                 leaks.append(f"{rel}: holds a one-time launch code")
-    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    out.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")  # LF on Windows too: sha256sum -c reads a CR as part of the name
     print(f"{len(lines)} files indexed in {out}")
     for leak in leaks:
         print(f"LEAK: {leak}", file=sys.stderr)

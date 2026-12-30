@@ -77,7 +77,7 @@ function Invoke-UiAuditWizard {
     $els = @($w.FindAll($TS::Descendants, $T))
     $kind = @($els | ForEach-Object { Get-UiAuditKind $_ })
     $idx = 0..($els.Count - 1)
-    $sig = (($idx | ForEach-Object { "$($kind[$_]):$($els[$_].Current.Name):$($els[$_].Current.IsEnabled)" }) -join '|')
+    $sig = (($idx | ForEach-Object { "$($kind[$_]):$($els[$_].Current.Name -replace '\d+', '#'):$($els[$_].Current.IsEnabled)" }) -join '|')   # digits do not make a page new (a progress page's percentage)
     if (-not $seen.ContainsKey($sig)) {
       $seen[$sig] = 1; $n++
       $page = "{0}-{1:D2}" -f $Prefix, $n
