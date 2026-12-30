@@ -34,7 +34,8 @@ cred_hits = []
 hits, other, errors, stats = [], {}, [], {"scanned": 0, "bytes": 0, "containers": {}}
 
 # The owner-approved EXACT PINS of the publication gate (scripts/release/privacy_scan.py, "EXACT PINS": PX-3, the authorship paragraph of this
-# repository's own LICENSE.md, and PX-5 (b), the context-runtime 0.7.1 licence paragraph inside the frozen desktop notices files) are read from
+# repository's own LICENSE.md, PX-5 (b), the context-runtime 0.7.1 licence paragraph inside the frozen desktop notices files, and PX-6, the context-runtime
+# 0.7.5 authorship paragraph as a whole paragraph inside a licence/notices member of a desktop installer, owner decision W1-b) are read from
 # that module, never restated here: one list of pins, reviewed in one place, expiring on its PINS_REVIEW_BY. They hide those exact bytes from the
 # identity terms only, and only inside a desktop installer named on the command line; the credential shapes always read the unchanged bytes.
 _REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir))
@@ -67,6 +68,11 @@ def identity_view(data, where):
     if spans:
         pins_applied["PX-5"] = pins_applied.get("PX-5", 0) + len(spans)
         data = REL.blanked(data, spans)
+    if OWN_PASSAGE_PINNED and "!" in where and leaf.rsplit("/", 1)[-1].lower() in REL.NOTICE_NAMES:   # PX-6: licence/notices members only
+        stripped, n = REL.licence_passage_blanked(data, REL.NOTICES_PASSAGE_SHA256)
+        if n:
+            pins_applied["PX-6"] = pins_applied.get("PX-6", 0) + n
+            data = stripped
     if OWN_PASSAGE_PINNED:
         stripped = REL.without_licence_passage(data)
         if stripped is not data:
