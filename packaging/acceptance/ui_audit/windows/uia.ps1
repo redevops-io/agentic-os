@@ -64,9 +64,15 @@ switch ($Do) {
     [System.Windows.Forms.SendKeys]::SendWait($Value); L "keys sent ($($Value.Length) characters)"; exit 0
   }
 }
-$m = Match
-if ($Do -in @('set', 'setfile')) { $m = @($m | Where-Object { $_.Current.ControlType.ProgrammaticName -match 'Edit|ComboBox' }) }
-if ($m.Count -le $Nth) { L "no element '$Name' (#$Nth); found $($m.Count)"; exit 1 }
+# The element is looked for until -Wait seconds have passed: a window that has just opened (WebView2 at first start) can show a blank
+# page for some seconds before its content exists.
+for ($i = 0; $i -lt [Math]::Max($Wait, 1); $i++) {
+  $m = Match
+  if ($Do -in @('set', 'setfile')) { $m = @($m | Where-Object { $_.Current.ControlType.ProgrammaticName -match 'Edit|ComboBox' }) }
+  if ($m.Count -gt $Nth) { break }
+  Start-Sleep 1
+}
+if ($m.Count -le $Nth) { L "no element '$Name' (#$Nth) after $Wait s; found $($m.Count)"; exit 1 }
 $e = $m[$Nth]; L ('target: ' + (Desc $e))
 try {
   switch ($Do) {
