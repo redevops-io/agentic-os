@@ -37,6 +37,8 @@ check = _load(CHECK, "_check_sidecar_cli")
 @pytest.mark.parametrize("argv,action", [
     ([], "error"), (["--help"], "help"), (["-h"], "help"), (["help"], "help"), (["serve", "-h"], "help"), (["bootstrap", "--help"], "help"),
     (["serve"], "serve"), (["serve", "--exit-on-stdin-eof"], "serve"), (["bootstrap"], "bootstrap"),
+    (["bootstrap", "--key-record-on-stdin"], "bootstrap"), (["bootstrap", "--key-record-on-stdin", "--x"], "error"),
+    (["serve", "--key-record-on-stdin"], "error"),
     (["--version"], "error"), (["--bogus"], "error"), (["frobnicate"], "error"), (["SERVE"], "error"), ([""], "error"),
     (["serve", "--bogus"], "error"), (["serve", "x"], "error"), (["serve", "--exit-on-stdin-eof", "--bogus"], "error"),
     (["serve", "--bogus", "--help"], "error"), (["bootstrap", "--x"], "error"), (["--exit-on-stdin-eof"], "error"),

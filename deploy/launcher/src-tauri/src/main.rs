@@ -94,7 +94,11 @@ fn sidecar() -> String {
 
 fn run_wait(cmd: &mut Command) -> Result<String, String> {
     lifecycle::hide_console(cmd);
-    match cmd.output() {
+    waited(cmd.output())
+}
+
+fn waited(output: std::io::Result<std::process::Output>) -> Result<String, String> {
+    match output {
         Ok(out) => {
             let stdout = String::from_utf8_lossy(&out.stdout).to_string();
             let stderr = String::from_utf8_lossy(&out.stderr).to_string();
@@ -107,6 +111,19 @@ fn run_wait(cmd: &mut Command) -> Result<String, String> {
         }
         Err(e) => Err(format!("failed to launch: {e}")),
     }
+}
+
+/// `run_wait`, with one line written on the command's stdin first (then closed). The line is never an argument.
+fn run_wait_with_line(cmd: &mut Command, line: &str) -> Result<String, String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    lifecycle::hide_console(cmd);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("failed to launch: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(line.as_bytes()); // a report that does not read it still prints; dropping stdin closes it
+    }
+    waited(child.wait_with_output())
 }
 
 // ── Native default (no Docker) ────────────────────────────────────────────────────────
@@ -479,9 +496,18 @@ fn open_in_browser(file: &std::path::Path) -> opener::Opened {
 }
 
 /// "Check this device" — device readiness via the FROZEN brain (posture + default LLM). No system Python.
+/// Its llm line names the model chosen in the app (Settings › Models, the Model view) and says whether that model's key can be
+/// read: so the report gets, on its stdin only, the credential store's key as the Model view's commands do, or the reason the
+/// computer's secret store did not give it (model_config::report_line). The key is read off the async runtime, as for the Model view.
 #[tauri::command]
-fn device_report() -> Result<String, String> {
-    run_wait(sidecar_env::command(sidecar()).arg("bootstrap"))
+async fn device_report(app: tauri::AppHandle) -> Result<String, String> {
+    let key = credentials_master_key_async(&app).await;
+    let line = model_config::report_line(&key);
+    tauri::async_runtime::spawn_blocking(move || {
+        run_wait_with_line(sidecar_env::command(sidecar()).args(["bootstrap", "--key-record-on-stdin"]), &line)
+    })
+    .await
+    .map_err(|e| format!("The check failed: {e}"))?
 }
 
 // ── Advanced: Docker capability (opt-in; NOT required to run) ───────────────────────────

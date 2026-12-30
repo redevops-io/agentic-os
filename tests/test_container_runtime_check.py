@@ -380,6 +380,7 @@ def _report(monkeypatch, capsys, *, engine, plat, reason):
     for k in [k for k in os.environ if k.endswith("_API_KEY") or k.startswith(("LLM_", "OPENAI", "ANTHROPIC", "GROQ", "OLLAMA"))]:
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("RDO_DISABLE_PAIR", "1")
+    monkeypatch.setenv("AGENTIC_OS_USER_CONTEXT_DIR", tempfile.mkdtemp())   # no model chosen in the app: the llm line is not this test's subject
     rc = boot.device_report()
     return rc, capsys.readouterr().out
 
