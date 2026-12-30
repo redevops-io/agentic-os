@@ -1,0 +1,310 @@
+{
+ "schema": "redevops.release-manifest/2",
+ "release_tag": "r0prime-v0.1.13",
+ "product": {
+  "name": "Agentic Apps R0-prime",
+  "version": "0.1.12",
+  "slug": "Agentic Apps R0-prime_0.1.12"
+ },
+ "groups": {
+  "windows-arm64": {
+   "status": "pending",
+   "channel": "ghcr",
+   "source": {
+    "commit": "d4588f2f3358a567191f756740e4bb0d19d4daac",
+    "tree": "79b7aeb4838393428043e1cdefeedbba3191a581"
+   },
+   "build": [
+    {
+     "workflow": "windows-signing-r0prime-arm64.yml",
+     "run_id": "52582286135",
+     "artifacts": [
+      "signed-containers-final"
+     ]
+    }
+   ],
+   "records": {},
+   "artifacts": [
+    {
+     "file": "Agentic Apps R0-prime_0.1.12_arm64_en-US.msi",
+     "role": "installer",
+     "variant": "windows-arm64 (msi)",
+     "sha256": "f4045ce6d8548d65827844deccd64d40a31075c54cfcca2619423d9884e0b616",
+     "size": 297037824,
+     "build_artifact": "signed-containers-final",
+     "qualification": []
+    },
+    {
+     "file": "Agentic Apps R0-prime_0.1.12_arm64-setup.exe",
+     "role": "installer",
+     "variant": "windows-arm64 (nsis exe)",
+     "sha256": "4b4020f3f85cab68b35fb14fdb2f4f2463ac39bfe63436bc099d99d133647838",
+     "size": 298819296,
+     "build_artifact": "signed-containers-final",
+     "qualification": []
+    },
+    {
+     "file": "EVIDENCE.txt",
+     "asset": "EVIDENCE-windows-arm64.txt",
+     "role": "evidence",
+     "sha256": "9cd681a26d787251ff1dba389ec169d0e97920e252badbcc26e269ef7fef4e79",
+     "size": 8493,
+     "build_artifact": "signed-containers-final"
+    }
+   ],
+   "gaps": [
+    "no qualification record yet: each installer needs a real-build audit (audits/<installer sha256>/*.json, redevops.real-build-audit/1) and a record binding its sha256 and the commit",
+    "the owner-signed release-manifest.json of the GitHub Release (ghcr_artifacts.windows-arm64) does not exist yet: oci-check needs it",
+    "no SBOM of the arm64 build exists; the schema does not require one for this group"
+   ]
+  },
+  "windows": {
+   "status": "pending",
+   "channel": "github-release",
+   "source": {
+    "commit": "d4588f2f3358a567191f756740e4bb0d19d4daac",
+    "tree": "79b7aeb4838393428043e1cdefeedbba3191a581"
+   },
+   "build": [
+    {
+     "workflow": "windows-signing-r0prime.yml",
+     "run_id": "52582234841",
+     "artifacts": [
+      "signed-containers-final"
+     ]
+    },
+    {
+     "workflow": "native-packaging.yml",
+     "run_id": "52172526939",
+     "artifacts": [
+      "redevops-windows-2022"
+     ]
+    }
+   ],
+   "records": {},
+   "artifacts": [
+    {
+     "file": "Agentic Apps R0-prime_0.1.12_x64_en-US.msi",
+     "role": "installer",
+     "variant": "windows-x64 (msi)",
+     "sha256": "9e96be78b448c87f2aba0f42a81af9b726608bc44767de8a7d4d9e7c4ff89b94",
+     "size": 342073344,
+     "build_artifact": "signed-containers-final",
+     "qualification": []
+    },
+    {
+     "file": "Agentic Apps R0-prime_0.1.12_x64-setup.exe",
+     "role": "installer",
+     "variant": "windows-x64 (nsis exe)",
+     "sha256": "f0c07d6b23275c1fbf92da5ca0913678f2516afadb0a0e8fc1716baf37e18aff",
+     "size": 344428160,
+     "build_artifact": "signed-containers-final",
+     "qualification": []
+    },
+    {
+     "file": "EVIDENCE.txt",
+     "asset": "EVIDENCE-windows.txt",
+     "role": "evidence",
+     "sha256": "8c4acfb2309d4872636c62b798c984dbfdd002f7e0fb44d0d81d8273d4a1c698",
+     "size": 8485,
+     "build_artifact": "signed-containers-final"
+    },
+    {
+     "file": "SHA256SUMS",
+     "asset": "SHA256SUMS-windows.txt",
+     "role": "checksums",
+     "sha256": "3810e15578607017d10ec8db47825af1f1cb70e310d86bddd04ecf9d1aa8d2e2",
+     "size": 218,
+     "build_artifact": "signed-containers-final"
+    },
+    {
+     "file": "sbom.cdx.json",
+     "asset": "sbom-windows-x64.cdx.json",
+     "role": "sbom",
+     "sha256": "befb6c813a695cdf19afb02946f51484f43a5e314b776bd90c801efc1cded7ef",
+     "size": 734123,
+     "build_artifact": "redevops-windows-2022"
+    }
+   ],
+   "gaps": [
+    "the owner-signed post-sign record and release-scope report of this group (packaging/signing/presign/) are not made yet: the ones in the repository are of 8cf9e4eb",
+    "no real-build audit record of either installer yet",
+    "sbom-windows-x64.cdx.json comes from the native-packaging run; release_manifest.py takes the windows group's files only from windows-signing-r0prime.yml (and the hosted copies from native-packaging), so validate refuses this entry until the script allows the SBOM",
+    "the hosted exact-source copies the installers' SOURCE-OFFER.md names (windows-third-party-sources-index.json and its files, artifact third-party-sources of the native-packaging run) are not staged"
+   ]
+  },
+  "macos-dmg": {
+   "status": "pending",
+   "channel": "github-release",
+   "source": {
+    "commit": "d4588f2f3358a567191f756740e4bb0d19d4daac",
+    "tree": "79b7aeb4838393428043e1cdefeedbba3191a581"
+   },
+   "build": [
+    {
+     "local_build": {
+      "builder": "packaging/signing/sign_and_notarize_r0prime_macos_v3.sh",
+      "record": "signing-evidence.json",
+      "record_sha256": "07a77126e4d8644133c32aa04a7004f1f04e44d6303cd11ce866db5ab72ff11d",
+      "input": {
+       "workflow": "native-packaging.yml",
+       "run_id": "52172526939",
+       "artifact": "redevops-macos-15",
+       "file": "Agentic Apps R0-prime_0.1.12_aarch64.dmg",
+       "sha256": "83d74333d3c23b92aa77b19047319aac0b3c5c898877a2daa177adffbe80a868"
+      }
+     }
+    }
+   ],
+   "records": {},
+   "artifacts": [
+    {
+     "file": "Agentic Apps R0-prime_0.1.12_aarch64.dmg",
+     "role": "installer",
+     "variant": "macos-arm64 (dmg)",
+     "sha256": "f0b04ebc3cdb6b0aea75c915d07dfaf32edc015f871bc3cb6fcdff96c7ff30ce",
+     "size": 47700685,
+     "qualification": []
+    },
+    {
+     "file": "EVIDENCE.txt",
+     "asset": "EVIDENCE-macos.txt",
+     "role": "evidence",
+     "sha256": "4098e901726bb0e90e761b327c2734fc51cf380b83acb961a813854123b586a5",
+     "size": 14716
+    },
+    {
+     "file": "sbom.cdx.json",
+     "asset": "sbom-macos-arm64.cdx.json",
+     "role": "sbom",
+     "sha256": "b5580b9f2e294e41ea7cbe7c8d50d5ede98068809aa00a26d1a99edf52df6c53",
+     "size": 693963,
+     "build_artifact": "redevops-macos-15"
+    }
+   ],
+   "gaps": [
+    "the owner-signed post-sign record and release-scope report of this group are not made yet",
+    "no real-build audit record of the notarized dmg yet",
+    "the hosted exact-source copies (macos-dmg-third-party-sources-index.json and its files) are not staged"
+   ]
+  },
+  "linux-deb": {
+   "status": "pending",
+   "channel": "github-release",
+   "source": {
+    "commit": "d4588f2f3358a567191f756740e4bb0d19d4daac",
+    "tree": "79b7aeb4838393428043e1cdefeedbba3191a581"
+   },
+   "build": [
+    {
+     "workflow": "native-packaging.yml",
+     "run_id": "52172526939",
+     "artifacts": [
+      "redevops-ubuntu-24.04",
+      "redevops-ubuntu-24.04-arm"
+     ]
+    }
+   ],
+   "records": {},
+   "artifacts": [
+    {
+     "file": "Agentic Apps R0-prime_0.1.12_amd64.deb",
+     "role": "installer",
+     "variant": "linux-amd64 (deb)",
+     "sha256": "f769568a862f0d8efc5dd2890c6aee40a711618d689d127f8b6939771ed85053",
+     "size": 61884032,
+     "build_artifact": "redevops-ubuntu-24.04",
+     "qualification": []
+    },
+    {
+     "file": "Agentic Apps R0-prime_0.1.12_arm64.deb",
+     "role": "installer",
+     "variant": "linux-arm64 (deb)",
+     "sha256": "91f60cc3ac02c1abb7ed891d717d76b028c9343505e14d7a26f2133961742485",
+     "size": 56398722,
+     "build_artifact": "redevops-ubuntu-24.04-arm",
+     "qualification": []
+    },
+    {
+     "file": "sbom.cdx.json",
+     "asset": "sbom-linux-amd64.cdx.json",
+     "role": "sbom",
+     "sha256": "ff9e97c11689f09b3ad4e7b5641c80a9829e8f7c5121ccf51b8826707dbab0a8",
+     "size": 771735,
+     "build_artifact": "redevops-ubuntu-24.04"
+    },
+    {
+     "file": "sbom.cdx.json",
+     "asset": "sbom-linux-arm64.cdx.json",
+     "role": "sbom",
+     "sha256": "dc015b71a40d4b01e887708e4c3f034e916e0cd5ca840dfa2e482ec56ccd4520",
+     "size": 772281,
+     "build_artifact": "redevops-ubuntu-24.04-arm"
+    }
+   ],
+   "gaps": [
+    "the owner-signed post-sign record and release-scope report of this group are not made yet",
+    "no real-build audit record of either deb yet",
+    "the hosted exact-source copies (linux-deb-third-party-sources-index.json and its files) are not staged"
+   ]
+  },
+  "linux-appimage": {
+   "status": "pending",
+   "channel": "github-release",
+   "source": {
+    "commit": "d4588f2f3358a567191f756740e4bb0d19d4daac",
+    "tree": "79b7aeb4838393428043e1cdefeedbba3191a581"
+   },
+   "build": [
+    {
+     "workflow": "native-packaging.yml",
+     "run_id": "52172526939",
+     "artifacts": [
+      "redevops-ubuntu-24.04",
+      "redevops-ubuntu-24.04-arm"
+     ]
+    }
+   ],
+   "records": {},
+   "artifacts": [
+    {
+     "file": "Agentic Apps R0-prime_0.1.12_amd64.AppImage",
+     "role": "installer",
+     "variant": "linux-amd64 (AppImage)",
+     "sha256": "2419aa12131771f6ad2a42fff7ced4238cc45c4632d1317b31088cdbe8de5ae1",
+     "size": 137222648,
+     "build_artifact": "redevops-ubuntu-24.04",
+     "qualification": []
+    },
+    {
+     "file": "Agentic Apps R0-prime_0.1.12_aarch64.AppImage",
+     "role": "installer",
+     "variant": "linux-arm64 (AppImage)",
+     "sha256": "300ebc17b449a4825d823fc5df5cfeb05aa82b0ed0ebbccd5288449d9ea88d6a",
+     "size": 129886728,
+     "build_artifact": "redevops-ubuntu-24.04-arm",
+     "qualification": []
+    },
+    {
+     "file": "linux-appimage-inventory-amd64.json",
+     "role": "source-inventory",
+     "sha256": "ed4408c2b59e347dd807e9a7bb60bb35750711dce505ddad5c4f4739dc80b3a1",
+     "size": 211351,
+     "build_artifact": "redevops-ubuntu-24.04"
+    },
+    {
+     "file": "linux-appimage-inventory-arm64.json",
+     "role": "source-inventory",
+     "sha256": "c63790346f6527ee7340ff7c7370a89393da2dc426534ce42d8d94147799379e",
+     "size": 210687,
+     "build_artifact": "redevops-ubuntu-24.04-arm"
+    }
+   ],
+   "gaps": [
+    "the owner-signed post-sign record and release-scope report of this group are not made yet",
+    "no real-build audit record of either AppImage yet",
+    "the source index (linux-appimage-sources-index.json) and the exact Ubuntu source packages and hosted copies it lists (artifact linux-appimage-sources of the native-packaging run) are not staged: the group needs them (role source-index, source) before it can be qualified"
+   ]
+  }
+ }
+}
