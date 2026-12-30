@@ -1,0 +1,108 @@
+{
+ "artifact": {
+  "file": "Agentic Apps R0-prime_0.1.12_amd64.deb",
+  "size": 61918272
+ },
+ "artifact_sha256": "413cb4fec42da554fe44d9433222359072455fbfc71dd076e0ed3c93d9306a8e",
+ "audited_at": "2026-12-30T12:02:34Z",
+ "auditor": "independent agent (Claude)",
+ "findings": [
+  {
+   "evidence": "x-deb/shots/c14-after-cancel.png sha256 f59d82d09f901f2261812e594159640e1c36aa0dcc48d5c9669f2f4bc5b57d3c; x-deb/shots/c16-check-after-cancel.png sha256 ae7269acbd30ee81c7f0e963fbdc46ad7302170920be6fd0fc8ef684bcedd3a3",
+   "id": "L-1",
+   "severity": "minor",
+   "status": "open",
+   "title": "Launcher gives no sign that the key store did not open (keyring locked, unlock prompt cancelled): it says 'Running ... opened in your browser'; Check this device and the Models page say the key cannot be read, and unlocking then Start & open recovers without a restart"
+  },
+  {
+   "evidence": "x-deb-up/purge-leftovers.txt sha256 1eb1d22ee6c288ff5e347311e5cf2cf6e23a84adea4c6721c4152894b2c940f0",
+   "id": "L-4",
+   "severity": "minor",
+   "status": "open",
+   "title": "Removing the app leaves all user data, agent token files and the keyring item, and nothing in the app says so (the Retention text says everything is deleted with the app's data)"
+  },
+  {
+   "evidence": "x-deb/shots/c10-local-detect.txt sha256 b0dadd1701cde35f3e329f97b93a0eb06386c4957306cc22cfc67addc7a83602",
+   "id": "L-8",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Search box shows the macOS shortcut hint (⌘K) on Linux"
+  },
+  {
+   "evidence": "x-deb-up/shots/u12-today.txt sha256 9937a23ab9c5e9be1ceb45143eb44a1acfdd1e487f9848d5d877289bd8fb17f9",
+   "id": "L-9",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "'N of 4 left' above five numbered setup steps"
+  },
+  {
+   "evidence": "x-deb/shots/c01-check-device.png sha256 0912e7ec0d0f2e4bb05512080aa74b7d8d1d7ffe33361ab3c7a7da3825457215",
+   "id": "L-10",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Launcher line 'Release, release line r0-prime.'"
+  },
+  {
+   "evidence": "x-deb/shots/c01-check-device.png sha256 0912e7ec0d0f2e4bb05512080aa74b7d8d1d7ffe33361ab3c7a7da3825457215",
+   "id": "L-12",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Other product names: keyring item 'rAIls Apps credential store key', launcher check header 'ReDevOps — device readiness', sign-in tab title"
+  },
+  {
+   "evidence": "x-deb/shots/c13-start-locked-restart.png sha256 dc73e660597cb42ce3104d2ccfd55386bdf2008cb8d8788d6632b55563419b52",
+   "id": "L-13",
+   "severity": "minor",
+   "status": "open",
+   "title": "After the app quits, its open page shows contradictory banners: 'This page keeps trying and refreshes by itself when the app answers again' and 'this page cannot reconnect on its own' (as DMG MI-2)"
+  },
+  {
+   "evidence": "x-deb-up/shots/x22b-agents.png sha256 2b0a3bb65459b2e7233b569905bc8133c33cd63cb14863d72a78d6acea81a2f4",
+   "id": "L-14",
+   "severity": "minor",
+   "status": "open",
+   "title": "Launcher AI agents list prefixes every agent's grants with 'May read:', also for write and install grants ('May read: apps.use, apps.install, apps.records.write'); the grant names are exact and the browser Agents page describes each truthfully"
+  }
+ ],
+ "findings_by_severity": {
+  "blocker": 0,
+  "cosmetic": 4,
+  "major": 0,
+  "minor": 4
+ },
+ "harness": {
+  "commit": "a50635ed0e6d5dc717b207a284678880ea6e613f",
+  "dirty": false
+ },
+ "harness_defects": [
+  {
+   "handling": "installed xdg-utils (on every Ubuntu desktop) before installing the app; session rerun",
+   "id": "H-1",
+   "what": "the amd64 VM base lacked xdg-utils, so session.sh could not set the default browser"
+  },
+  {
+   "handling": "excluded; the 47 real views and tabs showed no alert and no stuck loading",
+   "id": "H-2",
+   "what": "browser.py sweep counted two Sidekick panel buttons ('Where this came from', 'Send') as sidebar sections and reported them 'gone from the sidebar'"
+  },
+  {
+   "handling": "quoted; second launch redone",
+   "id": "H-3",
+   "what": "auditor built the gtk-launch id from a desktop file name with spaces without quoting"
+  },
+  {
+   "handling": "opened a copy of the launch page to sign in to 0.1.11",
+   "id": "H-4",
+   "what": "the 0.1.11 GA launcher could not open its file:// launch page in snap Firefox (a property of the old version)"
+  }
+ ],
+ "os_version": "Ubuntu 24.04.5 LTS x86_64 (clean Lima VM, QEMU x86_64 emulation; XFCE on Xvfb, gnome-keyring 46.1, snap Firefox 162)",
+ "real_build": true,
+ "real_credential_store": true,
+ "real_ui": true,
+ "report_path": "audit-reports/413cb4fec42da554fe44d9433222359072455fbfc71dd076e0ed3c93d9306a8e/linux-deb-amd64.md",
+ "report_sha256": "64de9784787cdf7983b2ff2cc8fa46c8c4fdcdc18421c6527d49418e7eceb797",
+ "schema": "redevops.real-build-audit/1",
+ "scratch_instance": false,
+ "source_commit": "20c9a0cf75ac8667a512cab0c01037344139a4ad"
+}

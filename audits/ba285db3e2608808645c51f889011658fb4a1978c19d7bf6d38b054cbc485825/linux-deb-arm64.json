@@ -1,0 +1,150 @@
+{
+ "artifact": {
+  "file": "Agentic Apps R0-prime_0.1.12_arm64.deb",
+  "size": 56435000
+ },
+ "artifact_sha256": "ba285db3e2608808645c51f889011658fb4a1978c19d7bf6d38b054cbc485825",
+ "audited_at": "2026-12-30T12:02:33Z",
+ "auditor": "independent agent (Claude)",
+ "findings": [
+  {
+   "evidence": "a-deb-up/shots/l1-after-cancel.png sha256 b1edf6ea7423180c6934998fd3b3c92a6250746cd34ef5d0861342660d75598e; a-deb-up/shots/wx1-locked-cancelled.png sha256 f069425400b9189ca7082039a3e339b92b0c2d0bb874f659ffd9e86884afed18",
+   "id": "L-1",
+   "severity": "minor",
+   "status": "open",
+   "title": "Launcher gives no sign that the key store did not open (keyring locked, unlock prompt cancelled): it says 'Running ... opened in your browser'; Check this device and the Models page say the key cannot be read, and unlocking then Start & open recovers without a restart"
+  },
+  {
+   "evidence": "a-deb/shots/nb3-after-dialog.png sha256 b2a512c419874efffe09b3d8f37af86fd9d87942b190f58bf15f726c1b795b73; a-deb/shots/nb4-show-address.png sha256 80be8692889410dd15828af459a5ea58f2c9de9a789400604988dd0e15d6165a",
+   "id": "L-2",
+   "severity": "minor",
+   "status": "open",
+   "title": "Launcher says 'opened in your browser' when the browser could not be opened (seen with no session bus); 'Didn't see the app? Show its address' and the sign-in code work"
+  },
+  {
+   "evidence": "a-deb-up/shots/h3-sources-health.txt sha256 772f8e819bb10d807ff477d9b29aa19b6e3c0950872586383cd796158b512538",
+   "id": "L-3",
+   "severity": "minor",
+   "status": "open",
+   "title": "Source health shows times in raw UTC ISO-8601, not the user's zone"
+  },
+  {
+   "evidence": "a-deb-up/d-purge.txt sha256 1467309de7aba36be08fa25e10efa56d49daa4a34871dc3d518a4d88b3ec0860",
+   "id": "L-4",
+   "severity": "minor",
+   "status": "open",
+   "title": "Removing the app leaves all user data, agent token files and the keyring item, and nothing in the app says so (the Retention text says everything is deleted with the app's data)"
+  },
+  {
+   "evidence": "a-deb-up/shots/u10-check-device-upgraded.png sha256 ab907bdea1cdfc5085ec7ca146835189073ba0dac7de78f5e5d0accbfbca0a40; a-deb-up/shots/d10-local-detect.txt sha256 7bef31c974da7b5d4e68bf1b053188f83dca1a5726ffd203337e4074e3b3bed4",
+   "id": "L-5",
+   "severity": "minor",
+   "status": "open",
+   "title": "Check this device recommends a hosted free key while a local model server answers"
+  },
+  {
+   "evidence": "a-deb-up/shots/l1-cancelled-models-test.txt sha256 f5822f7eb1105e877df02966832cd9942b88f5e00c5fe00f9d046faf407b19b7",
+   "id": "L-6",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "'the computer's keychain' in the Linux key-store error text"
+  },
+  {
+   "evidence": "a-deb-up/shots/e1-wrong-key.txt sha256 a7b12f6da48b4e9c456b3771ba389b011ae9fc934309fcc00c46b7bd3b88df10",
+   "id": "L-7",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "A refused key (HTTP 401) is framed as 'did not answer like a model server'"
+  },
+  {
+   "evidence": "a-deb/shots/S1-00-today.txt sha256 e35fcff9138383126014188b61f2d6b0cb30c3bdc83d752b9a72b5259b5523e8",
+   "id": "L-8",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Search box shows the macOS shortcut hint (⌘K) on Linux"
+  },
+  {
+   "evidence": "a-deb/shots/S1-00-today.txt sha256 e35fcff9138383126014188b61f2d6b0cb30c3bdc83d752b9a72b5259b5523e8",
+   "id": "L-9",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "'N of 4 left' above five numbered setup steps"
+  },
+  {
+   "evidence": "a-deb/shots/c01-check-device-fresh.png sha256 5922f603248c6ebae1c4f004a46407bc2b7caa682e18459785bb9c03853f1eb1",
+   "id": "L-10",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Launcher line 'Release, release line r0-prime.'"
+  },
+  {
+   "evidence": "a-deb-up/shots/ab4-about.png sha256 a061bb232efd1ba26c80d209458a541adcc7c7473969f2113a00c694c91b28b8; a-deb-up/shots/ab5-about.png sha256 c75a2eff20b51f08befc08d8825ffefd4061b39ec0eebd16caaf47036f41bbbb",
+   "id": "L-11",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "About / Legal: '451 components listed' versus '455 of 455 entries', and NOTICES_MISSING.md cites an internal repository path (the source access text is now present)"
+  },
+  {
+   "evidence": "a-deb/ss-fresh.json sha256 b8df6ab2fdb55af48b50e518265427378ee943abbe0ba337ca3d8485841cf507; a-deb/shots/c01-check-device-fresh.png sha256 5922f603248c6ebae1c4f004a46407bc2b7caa682e18459785bb9c03853f1eb1",
+   "id": "L-12",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Other product names: keyring item 'rAIls Apps credential store key', launcher check header 'ReDevOps — device readiness', sign-in tab title"
+  },
+  {
+   "evidence": "a-deb-up/shots/c1-after-close.png sha256 90ab15257952bb33646db8067ccad51849c5ad0509d848ffeb0565cb56766149",
+   "id": "L-13",
+   "severity": "minor",
+   "status": "open",
+   "title": "After the app quits, its open page shows contradictory banners: 'This page keeps trying and refreshes by itself when the app answers again' and 'this page cannot reconnect on its own' (as DMG MI-2)"
+  },
+  {
+   "evidence": "a-deb-up/shots/wx2-agents-view.png sha256 4f01d9eac53e043423a12b41e12ea3d991c65ba3ad4c664176949ace9c4642ac",
+   "id": "L-14",
+   "severity": "minor",
+   "status": "open",
+   "title": "Launcher AI agents list prefixes every agent's grants with 'May read:', also for write and install grants ('May read: apps.use, apps.install, apps.records.write'); the grant names are exact and the browser Agents page describes each truthfully"
+  }
+ ],
+ "findings_by_severity": {
+  "blocker": 0,
+  "cosmetic": 7,
+  "major": 0,
+  "minor": 7
+ },
+ "harness": {
+  "commit": "a50635ed0e6d5dc717b207a284678880ea6e613f",
+  "dirty": false
+ },
+ "harness_defects": [
+  {
+   "handling": "anchored the pattern; stand-in restarted; step rerun",
+   "id": "H-1",
+   "what": "auditor's pkill -f pattern for a stand-in matched its own shell and ended the command"
+  },
+  {
+   "handling": "ticked 'the words you type to Sidekick'; rerun",
+   "id": "H-2",
+   "what": "auditor pressed Authorize on a model error path before ticking a content kind (the button is correctly inert)"
+  },
+  {
+   "handling": "clicked the tab by its text with an XPath; rerun",
+   "id": "H-3",
+   "what": "browser.py click_text found no visible control for the Sources 'Health' tab (role=tab button)"
+  },
+  {
+   "handling": "opened a copy of the launch page in the same browser to sign in to 0.1.11 for the upgrade state",
+   "id": "H-4",
+   "what": "the 0.1.11 GA launcher could not open its file:// launch page in snap Firefox (a property of the old version, not of these bytes)"
+  }
+ ],
+ "os_version": "Ubuntu 24.04.5 LTS arm64 (clean Lima VM, Apple Virtualization; XFCE on Xvfb, gnome-keyring 46.1, snap Firefox 162)",
+ "real_build": true,
+ "real_credential_store": true,
+ "real_ui": true,
+ "report_path": "audit-reports/ba285db3e2608808645c51f889011658fb4a1978c19d7bf6d38b054cbc485825/linux-deb-arm64.md",
+ "report_sha256": "0e357621d3466399e03ceae8626f907cd41829480fb6ddca9e18b3532483b5b2",
+ "schema": "redevops.real-build-audit/1",
+ "scratch_instance": false,
+ "source_commit": "20c9a0cf75ac8667a512cab0c01037344139a4ad"
+}
