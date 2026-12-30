@@ -3,10 +3,14 @@
 #
 #   drive.sh OUT shot NAME            screenshot -> OUT/shots/NAME.png
 #   drive.sh OUT ax NAME [PROCESS]    accessibility tree -> OUT/ax/NAME.json, outline and visible text -> OUT/ax/NAME.txt
+#   drive.sh OUT text NAME [PROCESS]  visible text of the front window, fast (gui.js copytext; no positions) -> OUT/ax/NAME.copied.txt
 #   drive.sh OUT <gui.js command...>  click, type, key, press, front, windows, ... (see gui.js)
 #
 # Where it runs: by default here (a Terminal in the audited account). To drive a VM or another machine set UI_AUDIT_REMOTE to the command that
-# opens a shell there, e.g. UI_AUDIT_REMOTE="ssh audit-vm"; gui.js is copied to $UI_AUDIT_REMOTE_DIR (default /tmp) first.
+# opens a shell there, e.g. UI_AUDIT_REMOTE="ssh audit-vm"; gui.js is copied to $UI_AUDIT_REMOTE_DIR (default /tmp) first. The command must
+# accept the remote command as ONE string, as ssh does; a VM tool's own shell command that quotes its arguments one by one runs the whole string
+# as a single word and fails (use ssh with the ssh config the VM tool writes for the instance). Over ssh, macOS privacy protection keeps ~/Desktop, ~/Documents and ~/Downloads from the shell: read a downloaded
+# DMG from a Terminal window in the audited session, or copy it out first.
 # Screenshots use `screencapture -x` in the session; when that session cannot capture its own screen, set UI_AUDIT_SHOT to a command that
 # writes a PNG of the audited display to the path given as its last argument (for a VM: a capture of the VM's own window, never the host screen).
 # PROCESS defaults to the launcher, agentic-r0prime; the browser pages of the app are in Safari (PROCESS Safari).
@@ -38,6 +42,11 @@ case "$cmd" in
       screencapture -x -t png "$out/shots/$name.png"
     fi
     echo "$out/shots/$name.png"
+    ;;
+  text)
+    name=${2:?text NAME [PROCESS]}
+    gui copytext "${3:-agentic-r0prime}" > "$out/ax/$name.copied.txt"
+    cat "$out/ax/$name.copied.txt"
     ;;
   ax)
     name=${2:?ax NAME [PROCESS]}

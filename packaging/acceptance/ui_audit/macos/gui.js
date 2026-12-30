@@ -9,9 +9,13 @@
 //   front PROCESS             bring a process to the front
 //   windows                   visible processes and their window titles, positions and sizes (JSON)
 //   ax PROCESS [DEPTH]        the accessibility tree of PROCESS's windows (JSON: role, subrole, name, title, desc, value, enabled, pos, size, kids)
-//   press PROCESS NAME [N]    AXPress the Nth (default 0) button/link/checkbox whose name, title or description is NAME
+//   press PROCESS NAME [N]    AXPress the Nth (default 0) button/link/checkbox whose name, title or description is NAME (the search stops at
+//                             that match: on a long page, such as the launcher's About / Legal list, a full walk takes many minutes)
+//   copytext PROCESS          the visible text of PROCESS's front window, fast: Select All and Copy in it, then the pasteboard (the selection is
+//                             left in the window; click once to clear it). Use it where `ax` is too slow; it gives no positions.
 ObjC.import('CoreGraphics');
 ObjC.import('Foundation');
+ObjC.import('AppKit');
 
 function sleep(s) { $.NSThread.sleepForTimeInterval(s); }
 function mouse(type, x, y, button) {
@@ -53,12 +57,12 @@ function node(el, depth, max) {
   }
   return o;
 }
-function find(el, name, out, depth) {
-  if (depth > 60) return;
+function find(el, name, out, depth, want) {
+  if (depth > 60 || out.length > want) return;
   const role = safe(() => el.role());
   const labels = [safe(() => el.name()), safe(() => el.title()), safe(() => el.description())];
   if (['AXButton', 'AXLink', 'AXCheckBox', 'AXRadioButton', 'AXMenuItem', 'AXPopUpButton'].includes(role) && labels.includes(name)) out.push(el);
-  (safe(() => el.uiElements()) || []).forEach(k => find(k, name, out, depth + 1));
+  (safe(() => el.uiElements()) || []).forEach(k => find(k, name, out, depth + 1, want));
 }
 function run(argv) {
   const cmd = argv[0];
@@ -79,7 +83,7 @@ function run(argv) {
     return 'ok';
   }
   if (cmd === 'move') { mouse(5, +argv[1], +argv[2]); return 'ok'; }
-  if (cmd === 'type') { se.keystroke(argv.slice(1).join(' ')); return 'ok'; }
+  if (cmd === 'type') { sleep(0.4); se.keystroke(argv.slice(1).join(' ')); return 'ok'; }   // the wait: right after a click the first keys were lost
   if (cmd === 'key') { key(+argv[1], argv[2] ? argv[2].split(',') : []); return 'ok'; }
   if (cmd === 'front') { se.processes.byName(argv[1]).frontmost = true; return 'ok'; }
   if (cmd === 'windows') {
@@ -93,10 +97,18 @@ function run(argv) {
   }
   if (cmd === 'press') {
     const out = [];
-    (safe(() => se.processes.byName(argv[1]).windows()) || []).forEach(w => find(w, argv[2], out, 0));
-    const el = out[+(argv[3] || 0)];
+    const n = +(argv[3] || 0);
+    (safe(() => se.processes.byName(argv[1]).windows()) || []).forEach(w => find(w, argv[2], out, 0, n));
+    const el = out[n];
     if (!el) return `no control named ${JSON.stringify(argv[2])} (found ${out.length})`;
     el.actions.byName('AXPress').perform(); return 'pressed';
+  }
+  if (cmd === 'copytext') {
+    se.processes.byName(argv[1]).frontmost = true; sleep(0.4);
+    const pb = $.NSPasteboard.generalPasteboard; pb.clearContents;
+    key(0, ['cmd']); sleep(0.2); key(8, ['cmd']); sleep(0.6);
+    const t = pb.stringForType($.NSPasteboardTypeString);
+    return t.isNil() ? '' : t.js;
   }
   return 'unknown command: ' + cmd;
 }
