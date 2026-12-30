@@ -23,13 +23,21 @@ else {
   } else {
     $exe = [regex]::Match($cmd, '^\s*"([^"]+)"|^\s*(\S+)'); $path = if ($exe.Groups[1].Success) { $exe.Groups[1].Value } else { $exe.Groups[2].Value }
     $p = if ($Mode -eq 'silent') { Start-Process -FilePath $path -ArgumentList '/S' -PassThru } else { Start-Process -FilePath $path -PassThru }
-    $names = @([System.IO.Path]::GetFileNameWithoutExtension($path), 'Au_')
+    # An NSIS uninstaller copies itself to %TEMP%\~nsu*.tmp (Un.exe; Au_.exe or Un_A.exe in older NSIS), starts the copy and returns at once:
+    # the uninstall, its pages and its exit code belong to the copy.
+    $names = @([System.IO.Path]::GetFileNameWithoutExtension($path), 'Un', 'Un_A', 'Au_')
   }
   $null = $p.Handle
   if ($Mode -eq 'wizard') { $result.wizard = Invoke-UiAuditWizard -Process $p -ProcessNames $names -Out $Out -Prefix 'uninstall' -TimeoutSec $TimeoutSec }
   [void]$p.WaitForExit($TimeoutSec * 1000)
-  Start-Sleep 5                                     # an NSIS uninstaller re-launches itself from a temporary copy (Au_.exe) and returns at once
   $result.exit_code = $p.ExitCode
+  # Wait for that temporary copy too (silent mode, or a wizard walk that ended early), so what is left is recorded after the uninstall.
+  $session = (Get-Process -Id $PID).SessionId; $t0 = Get-Date; Start-Sleep 3
+  while (((Get-Date) - $t0).TotalSeconds -lt $TimeoutSec) {
+    $copy = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { @('Un', 'Un_A', 'Au_') -contains $_.ProcessName -and $_.SessionId -eq $session })
+    if (-not $copy) { break }; Start-Sleep 1
+  }
+  if ($copy) { $result.error = "the uninstaller's temporary copy was still running after $TimeoutSec s" }
 }
 & (Join-Path $here 'installed.ps1') -Out $Out -Tag 'after-uninstall' -DisplayName $DisplayName | Out-Null
 $result.left = Get-Content -LiteralPath (Join-Path $Out 'after-uninstall.json') -Raw | ConvertFrom-Json

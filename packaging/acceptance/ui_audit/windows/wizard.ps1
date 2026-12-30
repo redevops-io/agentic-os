@@ -67,15 +67,21 @@ function Invoke-UiAuditWizard {
   # Only processes of this desktop session: the Windows Installer service (msiexec.exe in session 0) stays running for minutes after the
   # wizard closes, and would otherwise hold the walk until its timeout.
   $session = (Get-Process -Id $PID).SessionId
+  $goneSince = $null
   $order = '^(&?Finish|&?Close|&?Uninstall|&?Install|&?Next\s*>?|I &?Agree|&?Yes|&?OK)$'
   while (((Get-Date) - $t0).TotalSeconds -lt $TimeoutSec) {
     $pids = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $ProcessNames -contains $_.ProcessName -and $_.SessionId -eq $session } | ForEach-Object Id)
     if ($Process) { $pids += $Process.Id }
     $wins = @($AE::RootElement.FindAll($TS::Children, $T) | Where-Object { $pids -contains $_.Current.ProcessId -and $_.Current.Name })
     if (-not $wins) {
-      if ($Process -and $Process.HasExited -and -not (Get-Process -ErrorAction SilentlyContinue | Where-Object { $ProcessNames -contains $_.ProcessName -and $_.SessionId -eq $session })) { break }
+      # The walk ends only when the started process has exited and none of the named ones has been seen for 10 s: an NSIS uninstaller
+      # starts its temporary copy (Un.exe) and exits at once, so for a moment neither exists.
+      if ($Process -and $Process.HasExited -and -not (Get-Process -ErrorAction SilentlyContinue | Where-Object { $ProcessNames -contains $_.ProcessName -and $_.SessionId -eq $session })) {
+        if (-not $goneSince) { $goneSince = Get-Date } elseif (((Get-Date) - $goneSince).TotalSeconds -ge 10) { break }
+      } else { $goneSince = $null }
       Start-Sleep 1; continue
     }
+    $goneSince = $null
     $w = $wins[0]
     $els = @($w.FindAll($TS::Descendants, $T))
     $kinds = @{}; foreach ($e in $els) { $kinds[$e] = Get-UiAuditKind $e }
