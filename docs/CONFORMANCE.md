@@ -1,7 +1,7 @@
 # Conformance gate
 
 The N-invariant conformance suite lives in `tests/conformance/` and runs as part of the full `tests/` run (and so in
-the `pytest` CI job). This page covers what each check enforces, how to run it, how to retire allowlist entries, and
+the `pytest` CI check, whose kernel suite is split across parallel shards; see "How CI runs it"). This page covers what each check enforces, how to run it, how to retire allowlist entries, and
 how to make the CI check mandatory.
 
 ## Run locally
@@ -18,6 +18,25 @@ git status --porcelain                    # must be empty afterwards
 
 `tests` and `apps` cannot be mixed in ONE invocation (the `importlib` mode in `apps/pytest.ini` applies only when
 `apps/` is the collection root); run them separately, as CI does.
+
+### How CI runs it
+
+CI splits the kernel suite by test file across parallel runners (`pytest-kernel`, one job per shard) to keep the gate
+well under the half hour; each shard runs its files serially with the same flags as the single run above (no
+`pytest-xdist`). `scripts/ci/pytest_shards.py` makes the split: deterministic, every test file in exactly one shard,
+new files picked up automatically, packed by the measured per-file durations in `scripts/ci/pytest_durations.json`
+(a missing or stale entry only makes the shards less even). The `pytest-kernel-coverage` job checks the split against
+what pytest really collects, and `pytest-apps` runs the app suites. To run one shard locally:
+
+```bash
+pytest -q -p no:cacheprovider $(python scripts/ci/pytest_shards.py list --shard 1 --of 4)
+python scripts/ci/pytest_shards.py plan --of 4      # files and measured seconds per shard
+# refresh the durations from a run's shard results (the kernel-tests-shard-* artifacts of a tests.yml run):
+python scripts/ci/pytest_shards.py durations kernel-tests-shard-*.xml > scripts/ci/pytest_durations.json
+```
+
+To change the shard count, change `SHARDS`, the matrix list and the job name of `pytest-kernel` (and `SHARDS` of
+`pytest-kernel-coverage`) together; `tests/test_pytest_shards.py` checks that they agree.
 
 ## What each check enforces
 
@@ -58,7 +77,10 @@ another PR never breaks this suite: an allowlist entry that stops matching only 
 
 ## Make the check required (repo setting; run by the repo owner)
 
-The workflow job is named `pytest`. Require it on `main` (this replaces any existing protection, so merge in your
+The required check is the workflow job named `pytest`. It runs no tests itself: it `needs` every part of the gate
+(`pytest-kernel` shards, `pytest-kernel-coverage`, `pytest-apps`), runs even when one of them did not (`if: always()`),
+and fails unless every one of them succeeded -- a failed, timed-out, cancelled or skipped shard fails it. Only this
+job is required; the shard jobs' names may change with the shard count without touching branch protection. Require it on `main` (this replaces any existing protection, so merge in your
 current settings first; `gh api repos/redevops-io/agentic-os/branches/main/protection` shows them):
 
 ```bash
