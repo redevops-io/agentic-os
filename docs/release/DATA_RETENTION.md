@@ -94,9 +94,11 @@ removes it:
 - kept: all other registry keys and settings. The data folders and the credential item are removed only as described
   above.
 
-An upgrade is not an uninstall: the new installer installs over the old one without running the old uninstaller, so the
-key is simply written again with the install folder. The uninstaller also leaves the key alone when it is run in its
-update mode (`uninstall.exe /UPDATE`). The "uninstall before installing" choice of the setup runs the uninstaller without
-that flag, so it removes the key and the setup writes it again afterwards. The MSI package removes its own registry
+An upgrade over an installed version runs the old version's uninstaller first. On its default path the setup reports
+that the app is already installed and takes its "uninstall before installing" choice, which runs the old uninstaller
+without the update flag. That uninstaller shows its own "Delete the application data" box: leave it clear to keep your
+data, keys and agents across the upgrade. Ticking it there removes them exactly as an uninstall would, by the rules of
+the version being removed. It also removes the key, and the new setup writes the key again afterwards. Run in its update
+mode (`uninstall.exe /UPDATE`), the uninstaller leaves the key alone. The MSI package removes its own registry
 entries through Windows Installer's component handling and is not changed. The hook is
 `deploy/launcher/src-tauri/windows/installer-hooks.nsh`.
