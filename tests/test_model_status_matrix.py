@@ -265,6 +265,10 @@ def test_every_surface_says_the_same_true_status(state, quiet, srv, monkeypatch)
         assert suite["model"] is False and "No model is allowed" not in suite["words"] and status["models"]["problems"]["apps"] in suite["words"]
     else:
         assert suite["model"] is True
+    if state == "missing_env":                                          # the address still goes to the suite, but its words say the key is missing
+        assert "is not set for this app" in suite["words"] and "cannot use it" in suite["words"], suite["words"]
+    elif suite["model"] is True:
+        assert "key is missing" not in suite["words"], suite["words"]
 
     # Sidekick: the words of a failed attempt (a kept key that cannot be read) and of a model that needs confirming
     said = []

@@ -620,7 +620,8 @@ class InstallationConfig:
         lines, configured = self.suite_env_lines()
         return {"path": "", "written": False, "store_build": True, "model": configured, "lines": lines,
                 "words": ("This app, from the Mac App Store, cannot write outside its own folder. Put these lines in the file model.env in "
-                          "the suite's folder (the one its start command printed), then restart the suite's services." if configured else
+                          "the suite's folder (the one its start command printed), then restart the suite's services." + self._suite_key_missing_words()
+                          if configured else
                           self._no_suite_model_words() or
                           "No model is allowed for your apps yet, so the suite's services have none to use. In the app, open Settings › "
                           "Models and allow a model for \"your apps and the suite services\".")}
@@ -633,6 +634,15 @@ class InstallationConfig:
         except Exception:                                               # noqa: BLE001 - the plain words are said instead
             return ""
         return f"{problem} The suite's services have none to use until then." if problem else ""
+
+    def _suite_key_missing_words(self) -> str:
+        """For a model allowed for the apps whose key is named by a variable that is not set (routing still passes its address, unchanged):
+        the same "key missing" words every other screen says, so this one never reads as a model that works (B8-01). "" otherwise."""
+        try:
+            st = self.egress.model_status("apps", named_only=True)
+        except Exception:                                               # noqa: BLE001 - the plain words are said instead
+            return ""
+        return f" {st['words']} Until it is set, the suite's services cannot use it." if st.get("problem") == "key_missing" else ""
 
     def write_suite_env(self, path: Any = None) -> Dict[str, Any]:
         """Write the generated environment to ``path`` (a ``model.env`` in a suite state folder, see :meth:`_check_suite_target`) and to every
@@ -708,7 +718,8 @@ class InstallationConfig:
                 "; it was removed." if all(r for _, _, r in failed) else "; it could not be reached, and it is removed as soon as it can be.")))
         configured = bool(values.get(llm_env.BASE_URL))
         out: Dict[str, Any] = {"path": target or (kept[-1] if kept else ""), "written_at": now, "model": configured, "copies": len(kept),
-                               "words": ("The suite's services will use the model you allowed for your apps after they restart." if configured else
+                               "words": ("The suite's services will use the model you allowed for your apps after they restart." + self._suite_key_missing_words()
+                                         if configured else
                                          self._no_suite_model_words() or
                                          "No model is allowed for your apps yet, so the suite's services run without one. Allow one in "
                                          "Settings > Models for \"your apps and the suite services\" (tick records and figures from your applications).")}
