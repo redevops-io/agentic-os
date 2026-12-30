@@ -1,0 +1,190 @@
+{
+ "artifact": {
+  "file": "Agentic Apps R0-prime_0.1.12_aarch64.dmg",
+  "size": 47739921
+ },
+ "artifact_sha256": "6d49795e5c784997a68a1cba9bf1b10b04c1499c641cfc8e645cc4b968cabae1",
+ "audited_at": "2026-12-30T16:57:34Z",
+ "auditor": "independent agent (Claude)",
+ "findings": [
+  {
+   "evidence": "ax/A32-MI2-page-after-close.copied.txt sha256 54fe01ca31a6f5d65ca56e8d8769e4c7f1bef959f3d1b93a5c28da1ce3cebfe7; shots/A32-MI2-page-after-close.png sha256 30a3233c31ee85e3b10a24e3168014d7bd02764a3e4ce2b67722f1c7cb552b2c",
+   "id": "MI-2",
+   "severity": "minor",
+   "status": "open",
+   "title": "Closing the launcher window quits the app without a warning; the open page then shows contradictory banners ('keeps trying and refreshes by itself' and 'cannot reconnect on its own'); each Start & open adds a Safari tab (7 in this run)"
+  },
+  {
+   "evidence": "ax/A19-MI3-save-password-offer.txt sha256 33973c5e6124ebc636728e13e297a38d769bb5ea8165c3b0c0f8bcb2c8914e65; shots/A19-MI3-after-navigate.png sha256 374f2d6824cc03c16cbb06c11491aa00a708c5cc6a59282068389abd97ca1abf",
+   "id": "MI-3",
+   "severity": "minor",
+   "status": "open",
+   "title": "Safari offers 'Save Password?' for the model API key after Authorize and navigating away (observed on these bytes; Not Now chosen, nothing stored)"
+  },
+  {
+   "evidence": "logs/uninstall-leftovers.txt sha256 be4fda8a5c2dae841e8ffaf070d2eeb15136fda7bdd8322d60ff04e1bc4e3141",
+   "id": "MI-4",
+   "severity": "minor",
+   "status": "open",
+   "title": "Moving the app to the Trash leaves Application Support (data, 2 agent token files, the .enc key record), Caches, WebKit and the keychain item, and no screen explains how to remove them (Retention text itself is true)"
+  },
+  {
+   "evidence": "ax/A10-approval-review.copied.txt sha256 e3bd15fbcc533280d76d8e141b78d16fae60d8f26aa3655eac4ff2ccfe302717",
+   "id": "MI-5",
+   "severity": "minor",
+   "status": "open",
+   "title": "Server wording on a one-person desktop: 'Installs this definition for the tenant local', 'People of this tenant on its pages'"
+  },
+  {
+   "evidence": "pre-sign pass on candidate 6e188538 (payload identical apart from signatures): ax/A28-sidekick-1.copied.txt sha256 01ba4719",
+   "id": "MI-6",
+   "severity": "minor",
+   "status": "open",
+   "title": "Sidekick states read times in UTC, not the user's zone"
+  },
+  {
+   "evidence": "pre-sign pass on candidate 6e188538 (payload identical apart from signatures): ax/A13-keyed-authorized.copied.txt sha256 040aa914",
+   "id": "MI-7",
+   "severity": "minor",
+   "status": "open",
+   "title": "The model in use cannot be chosen: the last one authorized wins"
+  },
+  {
+   "evidence": "pre-sign pass on candidate 6e188538 (payload identical apart from signatures): ax/A45-launcher-model.copied.txt sha256 227ff337",
+   "id": "MI-9",
+   "severity": "minor",
+   "status": "open",
+   "title": "Launcher Model view shows no authorized model and no 'in use' state while the web page lists both; its form differs from the web form"
+  },
+  {
+   "evidence": "pre-sign pass on candidate 6e188538 (payload identical apart from signatures): ax/A44-launcher-apps.copied.txt sha256 e481fb28",
+   "id": "MI-10",
+   "severity": "minor",
+   "status": "open",
+   "title": "Launcher Apps on a Mac without Docker shows developer text (./suite.sh up, deploy/apps/.suite/...) and stays on 'Loading connections...'"
+  },
+  {
+   "evidence": "ax/A25-WX1-locked-cancelled.copied.txt sha256 2973e060234b6fd101151946383ab9e4fd94e5d643ab2ab1cef1b90ce04530f8",
+   "id": "MI-11",
+   "severity": "minor",
+   "status": "open",
+   "title": "Locked keychain then Cancel: the launcher explains it and recovers after unlock without a restart (improved); while the store stays closed, Check this device raises the keychain prompt again"
+  },
+  {
+   "evidence": "pre-sign pass on candidate 6e188538 (payload identical apart from signatures): shots/A25-WX2-launcher-connected.png sha256 9aae7c14",
+   "id": "MI-12",
+   "severity": "minor",
+   "status": "open",
+   "title": "Launcher Connect takes up to about 22 s; settings blocks are below the fold of the fixed window"
+  },
+  {
+   "evidence": "pre-sign pass on candidate 6e188538 (payload identical apart from signatures): ax/A08-notif-after-upgrade.txt sha256 71259c9d",
+   "id": "MI-13",
+   "severity": "minor",
+   "status": "open",
+   "title": "Notifications-off set in 0.1.11 is not carried over the upgrade (0.1.11 kept it in memory only); release-note matter"
+  },
+  {
+   "evidence": "pre-sign pass on candidate 6e188538 (payload identical apart from signatures): ax/A46-about.copied.txt sha256 56c3c979",
+   "id": "CO-1",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "About: '406 components listed' next to '410 of 410 entries'"
+  },
+  {
+   "evidence": "pre-sign pass on candidate 6e188538 (payload identical apart from signatures): ax/A46-about.copied.txt sha256 56c3c979",
+   "id": "CO-2",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "About notices on a Release build mention 'the local macOS candidate (python-build-standalone...)'"
+  },
+  {
+   "evidence": "shots/A07-after-start.png sha256 f6a59476527b13e7370e05509b5def067c7d133dc387f281eb5382e22e02a78e",
+   "id": "CO-3",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Today: 'N of 4 left' above five numbered setup steps"
+  },
+  {
+   "evidence": "pre-sign pass on candidate 6e188538 (payload identical apart from signatures): ax/A12-local-authorized.copied.txt sha256 60d8da62",
+   "id": "CO-4",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "127.0.0.1 is labelled 'Inside your network'"
+  },
+  {
+   "evidence": "ax/A06-check-device-upgraded-nomodel.copied.txt sha256 086146cdfbc2150f810304deaae201ef69e8ce90be415ece5429d7b25d0a494b; keychain/01-after-upgrade-start.txt sha256 2d8e661157c2b182058092fe6dfe712154a4485facb7888d0404696570988128",
+   "id": "CO-7",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Other product names remain: launcher heading 'ReDevOps — device readiness', keychain item label 'rAIls Apps credential store key'"
+  },
+  {
+   "evidence": "shots/A15-launcher-connect-form.png sha256 63b2a8ce364caecc748266093629c0e2996491531a3d5d73bd0605952e132db8",
+   "id": "CO-8",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Launcher AI agents lists write and install grants under 'May read:'"
+  },
+  {
+   "evidence": "ax/A25-WX1-locked-cancelled.copied.txt sha256 2973e060234b6fd101151946383ab9e4fd94e5d643ab2ab1cef1b90ce04530f8",
+   "id": "CO-9",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "llm row says '...it answers your questions.' while the next line says the key cannot be read now"
+  },
+  {
+   "evidence": "pre-sign pass on candidate 6e188538 (payload identical apart from signatures): ax/A46-about.copied.txt sha256 56c3c979",
+   "id": "CO-10",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Visible About lists 'Projects UI bundle (agentic_os/projects_ui) 0.8.8' (the kernel version); the UI pin is only in about.json"
+  }
+ ],
+ "findings_by_severity": {
+  "blocker": 0,
+  "cosmetic": 8,
+  "major": 0,
+  "minor": 11
+ },
+ "harness": {
+  "commit": "8ee1be29d2119df3618df394a193b3392617ade9",
+  "dirty": false
+ },
+ "harness_defects": [
+  {
+   "handling": "opened from Safari's Downloads list instead",
+   "id": "H-1",
+   "what": "open ~/Downloads/<dmg> over ssh fails (no Downloads access for the ssh session)"
+  },
+  {
+   "handling": "cancelled; the app's own prompt produced cleanly by a relaunch",
+   "id": "H-2",
+   "what": "security show-keychain-info in the guest Terminal raised its own keychain prompt right after locking"
+  },
+  {
+   "handling": "page state read through the accessibility tree instead",
+   "id": "H-3",
+   "what": "AppleScript tell Safari over ssh timed out (no Automation consent for sshd)"
+  },
+  {
+   "handling": "rerun on /private/tmp and the resolved TMPDIR; control then found its file, scan found 0",
+   "id": "H-4",
+   "what": "BSD grep -r does not follow the /tmp and TMPDIR symlinks; the first plaintext-key scan missed them (positive control found 0)"
+  },
+  {
+   "handling": "documented; keyboard pass done by hand with Keyboard navigation on",
+   "id": "H-5",
+   "what": "macOS harness has no automated accessibility checker"
+  }
+ ],
+ "os_version": "macOS 27.2.1 (26B131) arm64 (clean Lima vz VM cloned from a post-Setup-Assistant baseline; ordinary GUI user, real login keychain, Safari)",
+ "real_build": true,
+ "real_credential_store": true,
+ "real_ui": true,
+ "report_path": "audit-reports/6d49795e5c784997a68a1cba9bf1b10b04c1499c641cfc8e645cc4b968cabae1/macos-dmg-aarch64.md",
+ "report_sha256": "1144bc78f29478544262dbe1bd69e57c898ecf9af211660b29c050cb3029f5cb",
+ "schema": "redevops.real-build-audit/1",
+ "scratch_instance": false,
+ "source_commit": "20c9a0cf75ac8667a512cab0c01037344139a4ad"
+}
