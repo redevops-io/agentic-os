@@ -348,7 +348,10 @@ def test_the_arm64_audit_workflow_is_manual_read_only_and_publishes_nothing():
     triggers = doc.get(True, doc.get("on"))
     assert set(triggers) == {"workflow_dispatch"}
     inputs = triggers["workflow_dispatch"]["inputs"]
-    assert set(inputs) == {"signing_run_id", "installer", "install_mode"} and inputs["installer"]["options"] == ["msi", "nsis"]
+    assert set(inputs) == {"signing_run_id", "installer", "install_mode", "source", "uninstall_app_data"} and inputs["installer"]["options"] == ["msi", "nsis"]
+    # the signed bytes are the default; prebuild (unsigned, pre-sign only) is checked against its own run's prebuild-manifest
+    assert inputs["source"]["default"] == "signing" and inputs["source"]["options"] == ["signing", "prebuild"]
+    assert inputs["uninstall_app_data"]["default"] == "default" and inputs["uninstall_app_data"]["options"] == ["default", "tick", "untick"]
     assert doc["permissions"] == {"contents": "read", "actions": "read"}
     assert [j["runs-on"] for j in doc["jobs"].values()] == ["windows-11-arm"]
     assert NO_PUBLISH.violations(text) == []
@@ -358,6 +361,8 @@ def test_the_arm64_audit_workflow_is_manual_read_only_and_publishes_nothing():
     runs = "\n".join(str(s.get("run", "")) for s in steps)
     assert all(re.search(r"@[0-9a-f]{40}\b", s["uses"]) for s in steps if "uses" in s)
     assert "windows-signing-r0prime-arm64.yml" in runs and "-n signed-containers-final" in runs
+    assert "windows-prebuild-r0prime-arm64.yml" in runs and "-n unsigned-installers" in runs and "-n prebuild-manifest" in runs
+    assert "never recordable" in text
     assert "packaging/release/manifests/r0prime-v0.1.13.json" in text and 'h.hexdigest() == art["sha256"]' in runs
     assert "audit_session.ps1" in runs and any(str(s.get("uses", "")).startswith("actions/upload-artifact@") for s in steps)
     assert "WebView2Fixed" not in text and "WV2_FIXED" not in text                     # the evergreen runtime of the image, not CI's fixed 131
