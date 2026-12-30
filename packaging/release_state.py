@@ -47,7 +47,10 @@ never published.
                                                       given has the state CH takes (exit 3 if not, 2 if a file cannot be read or opened)
   release_state.py installers --release-json J        the installer and signing-evidence assets of that page that check-release reads
   release_state.py check-release --release-json J DIR...   the same for a published GitHub release, the channel taken from its page
-                                                      (prerelease or not): run after publication and after every promotion
+                                                      (prerelease or not): run after publication and after every promotion. A
+                                                      draft is read as the page it becomes when published: a draft that is
+                                                      not a prerelease is github-release (release-publish's github-release
+                                                      channel), a draft prerelease github-prerelease
 
 Standard library only; the installers are opened with the same code and tools as scripts/release/privacy_scan.py (7-Zip, msiextract,
 unsquashfs, hdiutil). The Mac App Store build is not checked here: it has its own identity and goes only through App Store Connect.
@@ -406,8 +409,9 @@ def evidence_assets(release: dict) -> list[str]:
 
 
 def check_release(release: dict, items: list[str]) -> list[tuple[int, str]]:
-    """`check` for the assets of a published GitHub release (`gh api repos/O/R/releases/tags/TAG`), with the channel the release page
-    itself states. Finds a promotion (prerelease -> release) of files built as release candidates, and a hand upload of a private
+    """`check` for the assets of a published GitHub release (`gh api repos/O/R/releases/tags/TAG`), or of a draft (its entry in the
+    release list, `release_manifest.py release-json`: releases/tags never returns a draft), with the channel the release page itself
+    states (release_channel: a draft is checked as what it becomes when it is published). Finds a promotion (prerelease -> release) of files built as release candidates, and a hand upload of a private
     candidate. A release with no installer (a kernel release) has nothing to check. Every installer the release lists must be among the
     files given. Releases in PRE_STATE_TAGS are reported and passed."""
     tag = release.get("tag_name")
@@ -450,7 +454,8 @@ def main(argv=None) -> int:
     i = sub.add_parser("installers", help="the installer assets of a release page that check-release reads (none for a release before the state)")
     i.add_argument("--release-json", required=True, type=Path)
     r = sub.add_parser("check-release", help="check a published GitHub release's assets against the channel its page states")
-    r.add_argument("--release-json", required=True, type=Path, help="gh api repos/OWNER/REPO/releases/tags/TAG")
+    r.add_argument("--release-json", required=True, type=Path,
+                   help="gh api repos/OWNER/REPO/releases/tags/TAG (a draft: its entry in the release list, release_manifest.py release-json)")
     r.add_argument("files", nargs="+")
     a = ap.parse_args(argv)
     try:

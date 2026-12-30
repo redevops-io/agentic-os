@@ -10,7 +10,10 @@ Commands (fail closed: anything else prints the usage on stderr and exits 2 WITH
                granted in the launcher (agentic_os/desktop_folder_grants.py)
                `--credentials-key-on-stdin` (a desktop launcher that keeps the key): one line on that pipe carries the master key of the app's
                encrypted credential store, from the operating system's secret store (agentic_os/desktop_credentials.py)
-    bootstrap  device-readiness / one-click install brain (posture + LLM + install)
+    bootstrap [--key-record-on-stdin]
+               device-readiness / one-click install brain (posture + LLM + install)
+               `--key-record-on-stdin` (the launcher's "Check this device"): one line on stdin carries the credential store's key (or
+               why the computer's keychain did not give it), so the llm line can say whether the chosen model's key can be read
     records adopt-checkpoint [--confirm SHA256 --by NAME]
                operator recovery for an approval ledger that has no checkpoint (docs/APPROVAL_STORE_RECOVERY.md): shows what would
                be trusted, adopts only with --confirm; starts no server and decides nothing
@@ -102,7 +105,11 @@ commands:
                                 (--exit-on-stdin-eof: stop cleanly when standard input reaches end of file;
                                 --folder-grants-on-stdin: also read the granted-folder records sent on it;
                                 --credentials-key-on-stdin: also read the credential store's key record sent on it)
-  bootstrap                     print the device-readiness report (exit 0 once it is printed; the report says verified or not)
+  bootstrap [--key-record-on-stdin]
+                                print the device-readiness report (exit 0 once it is printed; the report says verified or not)
+                                (--key-record-on-stdin: first read the one line the desktop app sends on standard input, the
+                                credential store's key or why the computer's keychain did not give it, so the report can say whether
+                                the key of the model chosen in the app can be read)
   agent connect|list|disconnect|status
                                 connect an external agent (Claude Desktop, Gemini CLI, a local model) to this installation with
                                 its own scoped, expiring credential; list or revoke them (agent --help for the options)
@@ -135,7 +142,7 @@ def parse_args(argv):
     if cmd == "serve":
         allowed = SERVE_FLAGS
     elif cmd == "bootstrap":
-        allowed = ()
+        allowed = ("--key-record-on-stdin",)           # the launcher's "Check this device": its one key record comes on stdin, never as an argument
     elif cmd == "agent":
         # connect, list or disconnect an external agent (agentic_os/local_agents.py). Its own arguments are parsed there; like the
         # other commands it starts no server and prints no launch code.
@@ -214,7 +221,7 @@ def main(argv=None) -> int:
         from agentic_os import approval_stores
         return approval_stores.adopt_cli(list(flags))
     if action == "bootstrap":
-        sys.argv = ["agentic_os.mission.bootstrap"]
+        sys.argv = ["agentic_os.mission.bootstrap", *flags]
         runpy.run_module("agentic_os.mission.bootstrap", run_name="__main__")
         return 0
     if "--credentials-key-on-stdin" in flags:

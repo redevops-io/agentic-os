@@ -26,7 +26,8 @@ platform tag. It writes nothing unless every file verifies. The platform tags:
   windows-x64     platforms.windows  *_x64_en-US.msi, *_x64-setup.exe    sbom-windows-x64.cdx.json
   linux-amd64     platforms.linux  *_amd64.deb, *_amd64.AppImage         sbom-linux-amd64.cdx.json
   linux-arm64     platforms.linux  *_arm64.deb, *_aarch64.AppImage       sbom-linux-arm64.cdx.json
-  windows-arm64   ghcr_artifacts.windows-arm64, from the arm64 signing run (release_manifest.py oci-check), not from the release: no SBOM yet
+  windows-arm64   ghcr_artifacts.windows-arm64, from the arm64 signing run (release_manifest.py oci-check), not from the release: no SBOM yet;
+                  also EVIDENCE-windows-arm64.txt and release-manifest.windows-arm64.json, the group's other staged files (release_manifest.py stage)
   manifest        release-manifest.json, release-manifest.json.sig, release-signing-key.pub
 
 Each platform tag also carries those three files, as the 0.6.1-* tags do. Snaps are not mirrored: the Snap Store distributes them.

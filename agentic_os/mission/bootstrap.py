@@ -16,8 +16,9 @@ each key was saved, and how to finish setting up the LLM if the user has no cred
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
-from typing import Callable, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from .default_llm import LLMChoice, resolve_llm
 from .device_posture import DeviceFacts, DevicePosture, PostureBlocked, bootstrap as posture_bootstrap
@@ -198,7 +199,105 @@ def _step_limits_line(reason: str, plat: str) -> str:
             "the rest of the app is not affected.")
 
 
-def device_report() -> int:
+#: ``bootstrap --key-record-on-stdin``: the launcher writes ONE line on the report's stdin, the same values its ``model`` command receives
+#: (agentic_os/desktop_model_cli.py): ``{"credentials_key": "<base64url>", "credentials_store": "<kind>"}``, or, when the computer's secret store
+#: did not give the launcher that key, ``{"keychain_problem": "<why, in words>"}``. Never an argument, never printed or logged.
+KEY_REQUEST_FLAG = "--key-record-on-stdin"
+KEYCHAIN_PROBLEM_FIELD = "keychain_problem"
+MAX_KEY_REQUEST = 4096
+_MAX_PROBLEM = 600
+#: The screen where the person chooses the model that answers Sidekick (the launcher's Model view keeps the same list: agentic_os/model_egress.py).
+MODELS_SCREEN = "Settings › Models"
+_INDENT = "           "
+
+
+def open_launcher_key(line: bytes, credentials: Any = None) -> str:
+    """Apply the one line the launcher wrote on stdin (:data:`KEY_REQUEST_FLAG`): open the app's credential store with the key it carries and
+    return the launcher's ``keychain_problem`` ("" for none). Nothing of the line is printed, logged or returned but that problem's words."""
+    from agentic_os import desktop_credentials as dc
+    creds = dc.CREDENTIALS if credentials is None else credentials
+    creds.expect_launcher()                                           # only the launcher starts the report with this flag
+    try:
+        obj = json.loads(bytes(line or b"")[:MAX_KEY_REQUEST].decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, TypeError):
+        return ""
+    if not isinstance(obj, dict):
+        return ""
+    key = dc.decode_key(obj.get(dc.RECORD_KEY))
+    if key is not None:
+        creds.open(key, dc.store_kind(obj.get(dc.STORE_FIELD)))
+    problem = obj.get(KEYCHAIN_PROBLEM_FIELD)
+    return " ".join(problem.split())[:_MAX_PROBLEM] if isinstance(problem, str) else ""
+
+
+def _app_egress():
+    from agentic_os.model_egress import ModelEgress
+    from agentic_os.user_context import store as _ucs
+    return ModelEgress(_ucs.from_env().dir)                           # the store the Model view and Settings › Models use
+
+
+def _model_name(a: Any) -> str:
+    """The provider (when its address is a known one), the model and the address the person chose. An address holds no credential (model_egress
+    refuses a user, a password, a query or a fragment in it)."""
+    from urllib.parse import urlparse
+    from .default_llm import REGISTRY
+    host = (urlparse(a.url).hostname or "").lower()
+    known = {urlparse(p.base_url).hostname: p.name for p in REGISTRY}
+    known["api.openai.com"] = "OpenAI"
+    what = f"{a.model} at {a.url}" if a.model else a.url
+    return f"{known[host]} ({what})" if host in known else what
+
+
+def _key_words(eg: Any, a: Any, *, keychain_problem: str, key_offered: bool) -> str:
+    """Where the chosen model's key is and whether it can be read now, in words. The key itself is read only to know that (as Test does) and
+    is never printed, logged or returned."""
+    import os
+    if a.key_stored:
+        from agentic_os.desktop_credentials import KEY_PLACE, KEY_PLACE_UNKNOWN
+        cs = eg.credentials_state()
+        saved = "saved, encrypted, with this app's other keys"
+        if cs.get("available"):
+            place = KEY_PLACE.get(str(cs.get("store") or ""), KEY_PLACE_UNKNOWN)
+            if eg.key_for(a) is not None:
+                return f"{saved}; it can be read now. {place}"
+            return f"{saved}, but it cannot be read on this computer now. Enter the key again in {MODELS_SCREEN}."
+        remedy = (" " + cs["remedy"]) if cs.get("remedy") else ""
+        if keychain_problem:
+            return f"{saved}, but it cannot be read now: {keychain_problem}{remedy}"
+        if key_offered:
+            return f"{saved}, but it cannot be read now: {cs.get('words') or 'the credential store did not open.'}{remedy}"
+        return (f"{saved}; not read by this check: it was not given the key that unlocks them (it is, when Check this device runs from "
+                "the app's window).")
+    if a.key_env:
+        here = "set" if os.environ.get(a.key_env) else "not set"
+        return f"read from the variable {a.key_env}, which is {here} for this check."
+    return "none is kept or named for it."
+
+
+def app_model_lines(*, egress: Any = None, keychain_problem: str = "", key_offered: bool = False) -> Optional[List[str]]:
+    """The llm lines of the report for a model the person chose in the app (:data:`MODELS_SCREEN`), or None when none is chosen there (the
+    report then says what :func:`resolve_llm` finds in the environment, as before). Names the provider, the model and its address, and where
+    its key is; never the key."""
+    eg = egress if egress is not None else _app_egress()
+    rows, state = eg._read()                                          # noqa: SLF001 - one read for the list and its state
+    if state == "corrupt":
+        return [f"  llm    : the models chosen in {MODELS_SCREEN} cannot be read (their settings file is damaged), so no model answers your "
+                f"questions. Open {MODELS_SCREEN} and choose the model again."]
+    if not rows:
+        return None
+    d = eg.decide({"question"}, role="sidekick")                     # the one that answers questions (the Model view's "serving")
+    if d.permitted and d.authorization is not None:
+        a = d.authorization
+        head = f"{_model_name(a)}, chosen in {MODELS_SCREEN}; it answers your questions."
+    else:
+        a = sorted(rows, key=lambda r: (-r.authorized_at, r.id))[0]
+        from agentic_os.model_egress import NEEDS_CONSENT
+        why = NEEDS_CONSENT if a.needs_consent else (d.reason[:1].upper() + d.reason[1:] + ".")
+        head = f"{_model_name(a)} is chosen in {MODELS_SCREEN}, but it does not answer your questions now. {why}"
+    return [f"  llm    : {head}", f"{_INDENT}key: {_key_words(eg, a, keychain_problem=keychain_problem, key_offered=key_offered)}"]
+
+
+def device_report(*, keychain_problem: str = "", key_offered: bool = False, egress: Any = None) -> int:
     """Standalone device-readiness check: what the launcher's "Check this device" shows (``redevops-sidecar bootstrap``).
 
     Needs no catalog or deployer. Each line is one check with its state: "verified" only after an actual check succeeded (the container
@@ -206,6 +305,10 @@ def device_report() -> int:
     to do when a check could not succeed, and "not checked" for what this version does not read. Nothing that was not checked is reported
     as denied or failed. Returns 0 once the report is printed, whatever it says: a device that is not verified is an answer, not an error
     (the launcher shows a non-zero exit as "Error:"). Invoked by the native launcher via `python -m agentic_os.mission.bootstrap`.
+
+    The llm line names the model chosen in the app (:func:`app_model_lines`) when there is one, and where its key is; only when none is chosen
+    there does it say what the environment provides (:func:`resolve_llm`, unchanged), and recommend a free option when nothing is.
+    ``keychain_problem``/``key_offered``: what the launcher handed over on stdin (:data:`KEY_REQUEST_FLAG`).
     """
     from . import container_runtime
     from .device_posture import containment_unsupported_reason, derive, probe_device
@@ -224,6 +327,15 @@ def device_report() -> int:
     if not engine.verified:
         print("    note: containers are optional. The app works without them; only the optional container features (local containers "
               "and the Apps suite) need them.")
+    try:
+        chosen = app_model_lines(egress=egress, keychain_problem=keychain_problem, key_offered=key_offered)
+    except Exception as e:                                            # noqa: BLE001 - the report is still printed, and says what it could not read
+        chosen = [f"  llm    : the models chosen in {MODELS_SCREEN} could not be read by this check ({type(e).__name__}). Open "
+                  f"{MODELS_SCREEN} to see them."]
+    if chosen is not None:
+        for line in chosen:
+            print(line)
+        return 0
     llm = resolve_llm()
     print(f"  llm    : {llm.message}")
     if llm.needs_setup:
@@ -231,6 +343,13 @@ def device_report() -> int:
     return 0
 
 
+def _main(argv: List[str], stdin: Any) -> int:
+    if argv == [KEY_REQUEST_FLAG]:
+        problem = open_launcher_key(stdin.readline(MAX_KEY_REQUEST))
+        return device_report(keychain_problem=problem, key_offered=True)
+    return device_report()
+
+
 if __name__ == "__main__":
     import sys
-    sys.exit(device_report())
+    sys.exit(_main(sys.argv[1:], sys.stdin.buffer))

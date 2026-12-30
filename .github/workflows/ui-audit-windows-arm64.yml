@@ -52,10 +52,16 @@ jobs:
         shell: bash
         run: |
           [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "signing_run_id must be a run number"; exit 1; }
-          gh run view "$RUN_ID" -R "$GITHUB_REPOSITORY" --json workflowName,path,headBranch,headSha,conclusion,event > signing-run.json
-          python -I - signing-run.json "$MANIFEST" "$RUN_ID" <<'PY'
+          # gh run view has no "path" field: the run names its workflow by id, and the workflow list maps that id to its file
+          gh run view "$RUN_ID" -R "$GITHUB_REPOSITORY" --json workflowName,workflowDatabaseId,headBranch,headSha,conclusion,event > signing-run-view.json
+          gh workflow list -R "$GITHUB_REPOSITORY" --all -L 1000 --json id,name,path > workflows.json
+          python -I - signing-run-view.json workflows.json "$MANIFEST" "$RUN_ID" signing-run.json <<'PY'
           import json, sys
-          run, manifest, rid = json.load(open(sys.argv[1])), json.load(open(sys.argv[2])), sys.argv[3]
+          run, flows, manifest = (json.load(open(sys.argv[i])) for i in (1, 2, 3))
+          rid = sys.argv[4]
+          path = [w.get("path", "") for w in flows if str(w.get("id")) == str(run.get("workflowDatabaseId"))]
+          run["path"] = path[0] if path else ""
+          json.dump(run, open(sys.argv[5], "w"), indent=1)
           print(json.dumps(run))
           assert run.get("path", "").endswith("windows-signing-r0prime-arm64.yml"), "not a windows-signing-r0prime-arm64.yml run"
           assert run.get("conclusion") == "success", f"the run's conclusion is {run.get('conclusion')}"

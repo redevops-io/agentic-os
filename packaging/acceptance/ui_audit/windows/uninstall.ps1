@@ -28,7 +28,7 @@ else {
     $names = @([System.IO.Path]::GetFileNameWithoutExtension($path), 'Un', 'Un_A', 'Au_')
   }
   $null = $p.Handle
-  if ($Mode -eq 'wizard') { $result.wizard = Invoke-UiAuditWizard -Process $p -ProcessNames $names -Out $Out -Prefix 'uninstall' -TimeoutSec $TimeoutSec }
+  if ($Mode -eq 'wizard') { $result.wizard = Invoke-UiAuditWizard -Process $p -ProcessNames $names -Out $Out -Prefix 'uninstall' -TimeoutSec $TimeoutSec -TitleMatch "^$([regex]::Escape($DisplayName)) (Uninstall|Setup)" }
   [void]$p.WaitForExit($TimeoutSec * 1000)
   $result.exit_code = $p.ExitCode
   # Wait for that temporary copy too (silent mode, or a wizard walk that ended early), so what is left is recorded after the uninstall.

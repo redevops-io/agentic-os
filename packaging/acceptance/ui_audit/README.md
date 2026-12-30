@@ -194,13 +194,13 @@ Each driver takes the installer path and sha256 (where it installs) and an outpu
 | macOS | `macos/keychain_check.sh` | the login keychain item's attributes, never its secret |
 | Windows | `windows/install.ps1`, `windows/wizard.ps1`, `windows/uninstall.ps1` | sha256 check, the installer's own wizard with defaults (or silent), each page captured; what is left after uninstall |
 | Windows | `windows/uia.ps1` | UI Automation on the launcher window (WebView2), installer dialogs or Edge: dump, invoke, toggle, set (a key from a file, never logged), close |
-| Windows | `windows/screenshot.ps1` | the whole desktop of the session |
+| Windows | `windows/screenshot.ps1` | the whole desktop of the session, and one window by itself (PrintWindow: what is in front of it does not hide it) |
 | Windows | `windows/credman.ps1` | Credential Manager items: target, type, persistence, time, secret size; never the secret |
 | Windows | `windows/installed.ps1` | uninstall entries, shortcuts, signatures, data folders, `.enc` records, processes, ports, firewall rules, credential items |
 | Windows | `windows/edge_cdp.ps1`, `windows/cdp.py` | the user's Edge with DevTools on 127.0.0.1 (a separate profile, by a machine policy that `-Mode policy` writes elevated, so Edge and the app then run with the user's normal token); the app's tab captured, clicked, typed into and sent keys as user input; a sweep of every page |
 | Windows | `windows/audit_session.ps1` | the whole scripted pass the arm64 workflow runs (usable on any Windows machine or VM) |
 | Linux | `linux/install.sh`, `linux/launch.sh` | sha256 check, apt install or AppImage placement; start from the menu or the file |
-| Linux | `linux/session.sh` | a desktop session for a VM with no display: Xvfb, the systemd user bus, the real gnome-keyring unlocked as at login, XFCE (prefer a real graphical login) |
+| Linux | `linux/session.sh` | a desktop session for a VM with no display: Xvfb, the systemd user bus with the display in its activation environment (so the keyring's unlock prompt can appear), the real gnome-keyring unlocked as at login, XFCE, the default browser set with xdg-utils (prefer a real graphical login) |
 | Linux | `linux/window.py` | the launcher window through tauri-driver and WebKitWebDriver |
 | Linux | `linux/browser.py` | the app's pages in the Firefox it opened (Marionette): shots, text, clicks, a sweep |
 | Linux | `linux/shot.sh`, `linux/click.sh` | screenshot of the whole screen; a click at a point |

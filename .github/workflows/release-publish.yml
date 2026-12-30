@@ -1,7 +1,13 @@
 # Publishes one or more PLATFORM GROUPS of a desktop release (windows, linux-deb, linux-appimage) to a GitHub Release. Each group is built, frozen, qualified, signed by the
 # owner and published on its own: a Linux-only publication needs no Windows signing run, and a group corrected later is added to the same release through the same gates.
-# Manual dispatch only, from the protected branch release/0.6.0: a person types the confirmation, names the groups and, for the windows group only, the signing run to
-# publish from. Narrow, owner-approved reversal of decision pins-05 (tests/test_workflow_no_publish.py PUBLISH_ALLOWED_WORKFLOWS) - every other workflow in this tree is
+# Manual dispatch only, from the protected branch release/0.6.0: a person types the confirmation, names the groups, the channel and, for the windows group only, the
+# signing run to publish from.
+# CHANNEL (input `channel`, part of the typed confirmation): github-prerelease publishes a prerelease of release candidates; github-release publishes a release of
+# releases (owner decision D1), and never makes anything public: the first group creates the release as a DRAFT (not a prerelease), a later group is added only
+# while it is still a draft, and the owner publishes the draft outside this workflow once every GitHub group (the dmg included, staged by hand) is on it and
+# `packaging/release_state.py check --channel github-release` has passed on every asset (SIGNING-PROCEDURE-R0PRIME.md section 3.2). One page never mixes the two:
+# a github-release run refuses a prerelease page and a github-prerelease run refuses a draft or a release.
+# Narrow, owner-approved reversal of decision pins-05 (tests/test_workflow_no_publish.py PUBLISH_ALLOWED_WORKFLOWS) - every other workflow in this tree is
 # still refused the ability to publish.
 #
 # What names each file is the release's per-artifact manifest, packaging/release/manifests/<release_tag>.json (scripts/release/release_manifest.py, schema
@@ -13,22 +19,31 @@
 #      signature, every About legal slot filled).
 #   2. packaging/projects_ui.lock.json's source_commit_published must be true (decisions pins-04/pins-10/D-LIC-12; owner decision 2026-11-19).
 #   3. the manifest is complete for every named group and agrees with the freeze; each group's files come from a completed, successful run of the workflow the manifest names,
-#      of the group's commit (the windows group: the named windows-signing-r0prime.yml run on release/0.6.0, whose evidence names the windows group's commit); every
-#      downloaded file has the manifest's sha256 and size; each group's owner-signed post-sign record and release-scope report (release key) bind these exact files.
+#      of the group's commit (the windows group: the named windows-signing-r0prime.yml run on release/0.6.0, whose evidence names the windows group's commit; its
+#      hosted copies and its x64 SBOM may come from native-packaging.yml - the artifacts third-party-sources and redevops-windows-2022, nothing else of them and
+#      only from a workflow_dispatch run on main or release/0.6.0 of the windows group's commit, as a Linux build run); every downloaded file has the manifest's
+#      sha256 and size; each group's owner-signed post-sign record and release-scope report (release key) bind these exact files.
 #   4. the privacy scan of exactly the files to be published, and of the notes, must pass, with every installer container opened; the only files it does not
 #      read are the mirrored source files, which are first checked to be upstream's own bytes. Before it, the source gate (validate --files,
 #      scripts/release/source_gate.py): every installer's source offer, exact version and notices, and each AppImage/snap group's inventories and sources.
-#   5. a release that exists is still a prerelease and nothing on it is replaced (an existing asset refuses the run; a replacement is the owner's own decision, outside
-#      this workflow), and what became public is exactly what was scanned (checked also after a failed upload). The one exception: a source file another group
+#   5. a release that exists is still the page the channel adds to - a published prerelease (github-prerelease) or a draft that is not a prerelease
+#      (github-release) - and nothing on it is replaced (an existing asset refuses the run; a replacement is the owner's own decision, outside this workflow),
+#      and what was uploaded is exactly what was scanned and the page is still that kind of page (checked also after a failed upload). The page is read from
+#      the release list (release_manifest.py release-json), because releases/tags/<tag> never returns a draft; two releases of the tag refuse the run.
+#      The one exception: a source file another group
 #      already published with the same sha256 is set aside and not uploaded again. Consequence: a group whose upload stopped half-way, or a group rebuilt for the
 #      same tag (for example a rebuilt snap: new inventories under the same names), cannot simply be re-run - its fixed-name assets already on the release count as
 #      replacements, and deleting or replacing them is the owner's decision.
-#   6. owner decision D1: every installer is a release candidate, the one release state a prerelease takes (packaging/release_state.py reads the About record inside
-#      each installer; the state is fixed when it is built). The manifest's stage step refuses any other, and Gate 6 checks exactly the staged files again,
-#      and every installer already on the release. Signing evidence that records private-candidate signing (signed without --distribution) is refused too.
+#   6. owner decision D1: every installer carries the one release state the channel takes - a release candidate for github-prerelease, a release for
+#      github-release (packaging/release_state.py reads the About record inside each installer; the state is fixed when it is built). The manifest's stage step
+#      refuses any other, Gate 6 checks exactly the staged files again, and every installer already on the release is checked against the page (check-release:
+#      a prerelease takes release candidates; any other page, a draft included, releases). Signing evidence that records private-candidate signing (signed
+#      without --distribution) is refused too.
 # The notarized macOS dmg is signed on the owner's machine, so it is not fetched from a run: it is staged by hand with the same manifest, privacy and release-state gates
-# (`privacy_scan.py stage --channel github-prerelease`; see "Publishing what was signed" in packaging/signing/SIGNING-PROCEDURE-R0PRIME.md). After every change to the
-# release page, release-state-check.yml checks every installer on it against the page. The Store build and the snap are distributed through their own channels and named in the manifest only.
+# (`privacy_scan.py stage --channel <the channel>`; for github-release it is uploaded to the draft; see "Publishing what was signed" in
+# packaging/signing/SIGNING-PROCEDURE-R0PRIME.md). After every change to a public release page, release-state-check.yml checks every installer on it against the
+# page (a draft is not public, and its read-only token does not see one: this workflow and the owner's check before publishing cover it).
+# The Store build and the snap are distributed through their own channels and named in the manifest only.
 # Group snap publishes here the snaps' inventories, source index and source files, taken from a snap-railsapps build_only run, BEFORE the Store
 # upload (order: the header of snap-railsapps.yml).
 name: release-publish
@@ -41,12 +56,17 @@ on:
       groups:
         description: "Platform groups to publish in this run, comma-separated: windows, linux-deb, linux-appimage, snap (snap: its inventories and sources only; the .snap goes to the Snap Store)"
         required: true
+      channel:
+        description: "github-prerelease (a prerelease of release candidates) or github-release (a release of releases: created and kept as a DRAFT; the owner publishes it once every group is on it)"
+        required: true
+        type: choice
+        options: [github-prerelease, github-release]
       signing_run_id:
         description: "Only when the windows group is published: the windows-signing-r0prime.yml run ID whose signed-containers-final artifact to publish"
         required: false
         default: ""
       confirm:
-        description: "Type exactly: PUBLISH <release_tag> <groups>"
+        description: "Type exactly: PUBLISH <release_tag> <groups> <channel>"
         required: true
 
 permissions:
@@ -70,13 +90,15 @@ jobs:
       TAG: ${{ inputs.release_tag }}
       CONFIRM: ${{ inputs.confirm }}
       GROUPS: ${{ inputs.groups }}
+      CHANNEL: ${{ inputs.channel }}
       RUN_ID: ${{ inputs.signing_run_id }}
     steps:
-      - name: Check the confirmation, the branch and the groups
+      - name: Check the confirmation, the branch, the channel and the groups
         run: |
-          [ "$CONFIRM" = "PUBLISH $TAG $GROUPS" ] || { echo "the confirmation does not match: type PUBLISH $TAG $GROUPS"; exit 1; }
+          [ "$CONFIRM" = "PUBLISH $TAG $GROUPS $CHANNEL" ] || { echo "the confirmation does not match: type PUBLISH $TAG $GROUPS $CHANNEL"; exit 1; }
           [ "$GITHUB_REF" = "refs/heads/release/0.6.0" ] || { echo "dispatch from the protected branch release/0.6.0 only (got $GITHUB_REF)"; exit 1; }
           [[ "$TAG" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "release_tag: letters, digits, dot, dash and underscore only"; exit 1; }
+          case "$CHANNEL" in github-prerelease|github-release) ;; *) echo "channel: github-prerelease or github-release"; exit 1 ;; esac
           [[ "$GROUPS" =~ ^(windows|linux-deb|linux-appimage|snap)(,(windows|linux-deb|linux-appimage|snap))*$ ]] || { echo "groups: a comma-separated list of windows, linux-deb, linux-appimage, snap"; exit 1; }
           [ -z "$(tr ',' '\n' <<< "$GROUPS" | sort | uniq -d)" ] || { echo "groups: each group once"; exit 1; }
           case ",$GROUPS," in
@@ -150,7 +172,7 @@ jobs:
           cut -f3,4 "$RUNNER_TEMP/sources.tsv" | sort -u | while IFS=$'\t' read -r run artifact; do
             gh run download "$run" --repo "$GITHUB_REPOSITORY" -n "$artifact" -D "dl/$artifact" </dev/null
           done
-          python3 -I scripts/release/release_manifest.py stage --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --from dl --into publish --channel github-prerelease
+          python3 -I scripts/release/release_manifest.py stage --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --from dl --into publish --channel "$CHANNEL"
 
       - name: The windows group only - the signing run's evidence names the windows group's commit and the signature check passed
         run: |
@@ -197,38 +219,37 @@ jobs:
             --pubkey packaging/signing/release-signing-key.pub
           python3 -I scripts/release/release_manifest.py validate --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --tag "$TAG" --repo . --freeze packaging/signing/freeze.json --files publish
 
-      # Owner decision D1: a GitHub prerelease takes only a release candidate. The state is read from the About record inside each installer
-      # (build.release_state, fixed when it was built): a private candidate goes to no public channel, and a release goes out only as a release.
+      # Owner decision D1: a GitHub prerelease takes only a release candidate, a GitHub release only a release. The state is read from the About record
+      # inside each installer (build.release_state, fixed when it was built): a private candidate goes to no public channel.
       # A run of group snap alone stages no installer (its .snap goes to the Snap Store, where snap-railsapps checks its state): `installers` then
       # prints nothing and there is no state to read. It refuses any staged file that is an installer by name or by bytes without being a role
       # installer of these groups in the manifest, and signing evidence without an installer, so nothing escapes the check this way.
-      - name: Gate 6 - release state - every installer about to be published is a release candidate, the one state a prerelease takes
+      - name: Gate 6 - release state - every installer about to be published has the state the channel takes (a prerelease - a release candidate; a release - a release)
         run: |
           python3 -I scripts/release/release_manifest.py installers --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --files publish \
             > "$RUNNER_TEMP/installers.txt"
           if [ -s "$RUNNER_TEMP/installers.txt" ]; then
-            python3 -I packaging/release_state.py check --channel github-prerelease publish/*
+            python3 -I packaging/release_state.py check --channel "$CHANNEL" publish/*
           else
             echo "Gate 6: no installer is staged in this run (group snap: its inventories and sources only); no release state to read"
           fi
 
       # Source files the AppImage and snap groups both need are one asset: when another group published it first with the same sha256 (its digest), it is
       # set aside here and not uploaded again (not a replacement); the source gate above counted it present. A different file under that name is refused.
-      - name: Gate 5 (before) - what is already on the release; it is still a prerelease and nothing of it is replaced
+      # The page is read from the release list, drafts included (releases/tags/<tag> never returns a draft); no release of the tag leaves before.json empty.
+      - name: Gate 5 (before) - what is already on the release; it is still a published prerelease (github-prerelease) or a draft (github-release), and nothing of it is replaced
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > "$RUNNER_TEMP/before.json"
-          else
-            : > "$RUNNER_TEMP/before.json"
-          fi
-          python3 -I scripts/release/release_manifest.py existing --before "$RUNNER_TEMP/before.json" --publish publish \
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases-before.json"
+          python3 -I scripts/release/release_manifest.py release-json --releases "$RUNNER_TEMP/releases-before.json" --tag "$TAG" > "$RUNNER_TEMP/before.json"
+          python3 -I scripts/release/release_manifest.py existing --before "$RUNNER_TEMP/before.json" --publish publish --channel "$CHANNEL" \
             --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --set-aside "$RUNNER_TEMP/already-published"
 
-      # A group is added only to a page whose installers are all release candidates: an installer uploaded to it by hand (which GitHub reports
-      # to no workflow) is checked here, at the latest, before anything else goes onto that page (packaging/release_state.py check-release).
-      - name: Gate 6 (before) - every installer already on the release is a release candidate
+      # A group is added only to a page whose installers all have the page's state (a prerelease: release candidates; a draft of a release: releases):
+      # an installer uploaded to it by hand (the dmg, or one GitHub reports to no workflow) is checked here, at the latest, before anything else goes onto
+      # that page (packaging/release_state.py check-release; the download finds a draft by its pending tag, gh_release_verify.py reads its digests).
+      - name: Gate 6 (before) - every installer already on the release has the state its page takes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -258,13 +279,15 @@ jobs:
           PRIVACY_DENYLIST: ${{ secrets.PRIVACY_DENYLIST }}
           PRIVACY_PUBLIC_EMAILS: ${{ vars.PRIVACY_PUBLIC_EMAILS }}
         run: |
-          python3 -I scripts/release/release_manifest.py notes --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --published-assets "$RUNNER_TEMP/before.json" > release-notes.md
+          python3 -I scripts/release/release_manifest.py notes --manifest "packaging/release/manifests/$TAG.json" --groups "$GROUPS" --published-assets "$RUNNER_TEMP/before.json" --channel "$CHANNEL" > release-notes.md
           SCAN=()
           for f in publish/*; do if ! grep -qxF -- "${f#publish/}" "$RUNNER_TEMP/verbatim.txt"; then SCAN+=("$f"); fi; done
           python3 -I scripts/release/privacy_scan.py scan --require-open --require-denylist "${SCAN[@]}" release-notes.md
           sha256sum publish/* | awk '{print $1}' | sort > "$RUNNER_TEMP/scanned.sha256"
 
-      - name: Create the GitHub Release with these groups, or add them to it (marked prerelease - a release candidate, for public pre-release testing; Gate 6 checked every installer)
+      # github-release: the release is created as a DRAFT at this run's commit of release/0.6.0 (the tag is made there when the owner publishes it, not at
+      # whatever the branch holds by then) and stays a draft: making it public is the owner's action, outside this workflow (SIGNING-PROCEDURE-R0PRIME.md 3.2).
+      - name: Create the GitHub Release with these groups, or add them to it (github-prerelease - marked prerelease; github-release - a draft, nothing public; Gate 6 checked every installer)
         id: publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -272,6 +295,14 @@ jobs:
           if [ -s "$RUNNER_TEMP/before.json" ]; then
             gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" publish/*
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
+          elif [ "$CHANNEL" = github-release ]; then
+            gh release create "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Agentic Apps R0-prime ($TAG)" \
+              --draft \
+              --notes-file release-notes.md \
+              publish/*
           else
             gh release create "$TAG" \
               --repo "$GITHUB_REPOSITORY" \
@@ -282,12 +313,14 @@ jobs:
               publish/*
           fi
 
-      # Runs whenever the publish step ran, also when it failed or was cancelled half-way: a partial upload is public too, and the owner is told what is there.
-      - name: Gate 5 - what became public is exactly what was scanned, what was there before is unchanged, and it is still a prerelease
+      # Runs whenever the publish step ran, also when it failed or was cancelled half-way: a partial upload is public too (on a prerelease), and the owner is told
+      # what is there.
+      - name: Gate 5 - what was uploaded is exactly what was scanned, what was there before is unchanged, and it is still a prerelease (github-prerelease) or a draft (github-release)
         if: ${{ always() && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure' || steps.publish.outcome == 'cancelled') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > published.json
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases-after.json"
+          python3 -I scripts/release/release_manifest.py release-json --releases "$RUNNER_TEMP/releases-after.json" --tag "$TAG" > published.json
           python3 -I scripts/release/release_manifest.py published-check --scanned "$RUNNER_TEMP/scanned.sha256" --before "$RUNNER_TEMP/before.json" \
-            --published published.json --notes release-notes.md
+            --published published.json --notes release-notes.md --channel "$CHANNEL"

@@ -1138,9 +1138,14 @@
       $("agent-result-title").textContent = "Connected: " + res.agent.name;
       $("agent-result-setups").replaceChildren();
       if (Array.isArray(res.setup) && res.setup.length) {
-        // The Mac App Store build: no other app may read this app's files, so the settings carry the credential. They are shown this
-        // once and kept nowhere here; leaving this view removes them from the page.
-        $("agent-result-note").textContent = "It may read: " + grantsText(res.agent.grants) + ". It stops working in " + res.expires_in_days + " days. Copy the settings for your client now: they contain the agent's credential and are shown only this once. Anyone who has them can read what this agent may read, until you disconnect it.";
+        // What the settings hold decides the words (WX-2), never the bare presence of settings. The Mac App Store build: no other app may
+        // read this app's files, so the settings carry the credential (`token_shown_once`); they are shown this once and kept nowhere here,
+        // and leaving this view removes them from the page. Every other build: the settings name the agent's private token file on this
+        // device (RAILS_TOKEN_FILE) and the bundled helper, and hold no credential.
+        const lead = "It may read: " + grantsText(res.agent.grants) + ". It stops working in " + res.expires_in_days + " days. ";
+        $("agent-result-note").textContent = res.token_shown_once === true
+          ? lead + "Copy the settings for your client now: they contain the agent's credential and are shown only this once. Anyone who has them can read what this agent may read, until you disconnect it."
+          : lead + "Copy the settings for your client: they hold no credential, only where the agent's private token file is on this device and the helper that reads it. Anyone who can read that file can read what this agent may read, until you disconnect it.";
         $("agent-result-config").textContent = "";
         $("agent-result-config").hidden = true;
         // Every client's settings start the bundled helper, which checks it is talking to this app before it sends the credential.
