@@ -163,7 +163,7 @@ def _px6_scan(tmp_path, account, files):
     paths = []
     for name, members in files.items():
         path = tmp_path / name
-        with zipfile.ZipFile(path, "w") as f:
+        with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as f:   # compressed, as installers are: PX-6 never hides a container's raw bytes
             for m, data in members.items():
                 f.writestr(m, data(para) if callable(data) else data)
         paths.append(str(path))
@@ -209,3 +209,17 @@ def test_px6_never_hides_a_credential_inside_the_paragraph(tmp_path):
     token = b"ghp_" + b"A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
     p, doc = _px6_scan(tmp_path, ACCOUNT, {"app.exe": {"Licenses/THIRD_PARTY_NOTICES.txt": lambda para: b"x\n\n" + para + b"\n\ntoken=" + token}})
     assert p.returncode == 1 and any(f.get("kind") == "github-token" for f in doc["findings"])
+
+
+def test_px6_never_hides_the_raw_bytes_of_an_uncompressed_container(tmp_path):
+    _own_passage()
+    scan_copy, para = _px6_layout(tmp_path, ACCOUNT)
+    path = tmp_path / "app.exe"
+    with zipfile.ZipFile(path, "w") as f:                                     # stored: the paragraph is readable in the container's own bytes
+        f.writestr("Licenses/THIRD_PARTY_NOTICES.txt", b"x\n\n" + para + b"\n\ny")
+    tf = tmp_path / "terms.txt"
+    tf.write_text("\n".join(TERMS) + "\n", encoding="utf-8")
+    out = tmp_path / "out.json"
+    p = subprocess.run([sys.executable, "-I", "-B", str(scan_copy), ACCOUNT, str(tf), str(out), str(path)], capture_output=True, text=True, timeout=120)
+    doc = json.loads(out.read_text())
+    assert p.returncode == 1 and [f["where"] for f in doc["findings"] if f.get("pattern") == ACCOUNT] == ["app.exe"], doc["findings"]
