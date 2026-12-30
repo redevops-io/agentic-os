@@ -1,18 +1,18 @@
 {
  "artifacts": {
-  "windows-arm64 (msi)": "204e50b09bdf9430ede4d93c01423e859ab3c02e08334d22d54effbdfd9c8fae",
-  "windows-arm64 (nsis exe)": "82fe4d95c7cbc489cfa94c250ad255a4f631de1aad0770e753e2cb82ca09d2b7"
+  "windows-arm64 (msi)": "543e539e092bd4427a94f1e7f723ed623238957c294802b08123b64b8e591e60",
+  "windows-arm64 (nsis exe)": "2d98af5a355c4333412a39bfa08d788a85a2c0ec4eef7b6fc8e5dac1dfe83cc2"
  },
  "candidate": {
-  "commit": "d4588f2f3358a567191f756740e4bb0d19d4daac",
+  "commit": "20c9a0cf75ac8667a512cab0c01037344139a4ad",
   "requirements_lock_sha256": "4830d5ab6e38f25038ce09b8a019dbb265b1c1cb8452b04d786550ef14cf75f5",
   "toolchain_env_sha256": "c1aec225b2e655e6de52e362ad1bab70d021e722cf90dda8d4f952b726fd3624",
-  "tree": "79b7aeb4838393428043e1cdefeedbba3191a581",
-  "ui_lock_sha256": "82004f0f0276cd2711b517d009948026233f47ff714ee7cab7cd36ba5a7d1e4e",
-  "uv_lock_sha256": "8b2d386d19c358d57070f26bbaa55f905a7f79e3a983f10bf016c94e375a56e8"
+  "tree": "0e6d98f2cdc4514739303afc8d960c4f5126c9f2",
+  "ui_lock_sha256": "503ee00b2e8c329584b45481df590f83db8f5de084ed75932466b5c112dee1fb",
+  "uv_lock_sha256": "08dfdc669a8497a149ca95184ab8bc3f3f096d7681579aea8c6780eb353e76b2"
  },
  "presign_checks": {
-  "manifest_sha256": "4faed2e114accc2b4b1c297895eef631bec6fdc9d83149d2a00e12a16696d8cc",
+  "manifest_sha256": "24a9749528018d56780561b00b9ab07982c9af6eef716320c3056dce49d7e290",
   "msi_template": "Arm64;0",
   "pe_machines": {
    "helper": "0xaa64",
@@ -30,7 +30,7 @@
     "status": "pass"
    }
   ],
-  "sha256": "9de53fd18d2e392565f8cf55237424850ffd030b00bb40424458c949168ae68b"
+  "sha256": "e3b666f81fbed777f8bc5b7213c2439327db66b659e4f3dbe22a09df5b877dcf"
  },
  "produced_by": {
   "tool": "presign_record.py make-arm64",
@@ -39,36 +39,36 @@
  "schema": "redevops.presign-record-arm64/2",
  "stage": "presign",
  "windows_arm64_inner": {
-  "helper-a1ad19933e1d0b720e8b511a10e6e0d8844e1c3d76581e79b61e5fe56466448e.exe": "a1ad19933e1d0b720e8b511a10e6e0d8844e1c3d76581e79b61e5fe56466448e",
-  "launcher-93f2e868353f439c810a4f507e056f308c15f693623ac6dee2041c510fade987.exe": "93f2e868353f439c810a4f507e056f308c15f693623ac6dee2041c510fade987",
-  "launcher-c66bb712d7c96783c1bd43095f0dc1df5a96e4f6bc9622ba23295c2df5403957.exe": "c66bb712d7c96783c1bd43095f0dc1df5a96e4f6bc9622ba23295c2df5403957",
-  "sidecar-9cccf61bc609b2ff5cea0459da1b23e56bf3016ea960b2959ffcf415fc75a6de.exe": "9cccf61bc609b2ff5cea0459da1b23e56bf3016ea960b2959ffcf415fc75a6de",
-  "uninstaller-c829837d5a44ea28709f15d789d45e7608572a74e8c18aea0d9cde5097ed8b29.exe": "c829837d5a44ea28709f15d789d45e7608572a74e8c18aea0d9cde5097ed8b29"
+  "helper-192ee336e27017a76a83314d83262af0c343e9de032854479aa236e7a60ffb11.exe": "192ee336e27017a76a83314d83262af0c343e9de032854479aa236e7a60ffb11",
+  "launcher-1597c375eeb5317bca8370d5843410586e573f980c2fe0fe53cb9eef6450db9a.exe": "1597c375eeb5317bca8370d5843410586e573f980c2fe0fe53cb9eef6450db9a",
+  "launcher-61984bfdf86b6a6462b42777ae241674fefbd2f043f6d0ae870169628f534cf4.exe": "61984bfdf86b6a6462b42777ae241674fefbd2f043f6d0ae870169628f534cf4",
+  "sidecar-b22e7452a8f5da5dce700ff760744fcd75cc101622e8d8add8486112629327c9.exe": "b22e7452a8f5da5dce700ff760744fcd75cc101622e8d8add8486112629327c9",
+  "uninstaller-52a1fcbe2403522858aed061db6ee53cb8377533ceccd6a083f8c75f52169b0c.exe": "52a1fcbe2403522858aed061db6ee53cb8377533ceccd6a083f8c75f52169b0c"
  },
  "windows_arm64_payloads": [
   {
    "role": "helper",
-   "sha256": "a1ad19933e1d0b720e8b511a10e6e0d8844e1c3d76581e79b61e5fe56466448e"
+   "sha256": "192ee336e27017a76a83314d83262af0c343e9de032854479aa236e7a60ffb11"
   },
   {
    "role": "launcher-1",
-   "sha256": "93f2e868353f439c810a4f507e056f308c15f693623ac6dee2041c510fade987"
+   "sha256": "1597c375eeb5317bca8370d5843410586e573f980c2fe0fe53cb9eef6450db9a"
   },
   {
    "role": "launcher-2",
-   "sha256": "c66bb712d7c96783c1bd43095f0dc1df5a96e4f6bc9622ba23295c2df5403957"
+   "sha256": "61984bfdf86b6a6462b42777ae241674fefbd2f043f6d0ae870169628f534cf4"
   },
   {
    "role": "sidecar",
-   "sha256": "9cccf61bc609b2ff5cea0459da1b23e56bf3016ea960b2959ffcf415fc75a6de"
+   "sha256": "b22e7452a8f5da5dce700ff760744fcd75cc101622e8d8add8486112629327c9"
   },
   {
    "role": "nsis-uninstaller",
-   "sha256": "c829837d5a44ea28709f15d789d45e7608572a74e8c18aea0d9cde5097ed8b29"
+   "sha256": "52a1fcbe2403522858aed061db6ee53cb8377533ceccd6a083f8c75f52169b0c"
   }
  ],
  "windows_arm64_prebuild": {
-  "manifest_sha256": "4faed2e114accc2b4b1c297895eef631bec6fdc9d83149d2a00e12a16696d8cc",
-  "run_id": "52196715497"
+  "manifest_sha256": "24a9749528018d56780561b00b9ab07982c9af6eef716320c3056dce49d7e290",
+  "run_id": "52726162755"
  }
 }
