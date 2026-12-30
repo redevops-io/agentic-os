@@ -2,6 +2,8 @@
 
 No curated changelog is kept. History:
 
+- **Edge Sentinel 0.6.10** shows independent corrective verification in the investigation, including the Mission, directory mode, host access checks, service mounts and deployment digest. The optional Projects recovery worker uses existing Mission authority and leaves uncertain outcomes open.
+
 - **Release (desktop acceptance and GHCR, owner requirements 2026-12-28): the time label is read in every zone, the app is checked to start natively without WebDriver, the installers are run with the app running and stopped, upgrades keep settings and keys, and every GHCR tag is checked for its platform and version.**
   - **Time zones.** One pattern reads "From this app, at ..." everywhere. Tests prove it against every label the app's formatter writes: every IANA zone in winter and summer, every quarter-hour offset from UTC-14:00 to UTC+14:00, and Windows' long zone names. A verification run can set a zone per platform (`verify_timezones`; by default nothing changes), and each job records the zone it ran in.
   - **Native start.** `native_start.py` starts the installed launcher without WebDriver. It checks:
