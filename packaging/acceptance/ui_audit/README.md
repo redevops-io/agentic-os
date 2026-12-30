@@ -200,7 +200,7 @@ Each driver takes the installer path and sha256 (where it installs) and an outpu
 | Windows | `windows/edge_cdp.ps1`, `windows/cdp.py` | the user's Edge with DevTools on 127.0.0.1 (a separate profile, by policy); the app's tab captured, clicked and typed into as user input; a sweep of every page |
 | Windows | `windows/audit_session.ps1` | the whole scripted pass the arm64 workflow runs (usable on any Windows machine or VM) |
 | Linux | `linux/install.sh`, `linux/launch.sh` | sha256 check, apt install or AppImage placement; start from the menu or the file |
-| Linux | `linux/session.sh` | a desktop session for a VM with no display: Xvfb, the systemd user bus, the real gnome-keyring unlocked as at login, XFCE (prefer a real graphical login) |
+| Linux | `linux/session.sh` | a desktop session for a VM with no display: Xvfb, the systemd user bus with the display in its activation environment (so the keyring's unlock prompt can appear), the real gnome-keyring unlocked as at login, XFCE, the default browser set with xdg-utils (prefer a real graphical login) |
 | Linux | `linux/window.py` | the launcher window through tauri-driver and WebKitWebDriver |
 | Linux | `linux/browser.py` | the app's pages in the Firefox it opened (Marionette): shots, text, clicks, a sweep |
 | Linux | `linux/shot.sh`, `linux/click.sh` | screenshot of the whole screen; a click at a point |

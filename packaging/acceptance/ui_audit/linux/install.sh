@@ -19,7 +19,10 @@ case "$file" in
     sudo apt-get install -y "$(readlink -f "$file")" 2>&1 | tee -a "$log"
     { echo "--- package"; dpkg -s "$pkg" | grep -E '^(Package|Version|Architecture|Depends):'
       echo "--- files"; dpkg -L "$pkg"
-      echo "--- desktop entries"; for d in $(dpkg -L "$pkg" | grep '\.desktop$'); do echo "$d"; desktop-file-validate "$d" 2>&1 || true; done; } >> "$log"
+      echo "--- desktop entries"   # one path per line: the deb's entry has spaces in its name ("Agentic Apps R0-prime.desktop")
+      dpkg -L "$pkg" | grep '\.desktop$' | while IFS= read -r d; do
+        echo "$d"; if desktop-file-validate "$d" 2>&1; then echo "desktop-file-validate: ok"; else echo "desktop-file-validate: FAILED"; fi
+      done; } >> "$log"
     ;;
   *.AppImage)
     dir=${APPIMAGE_DIR:-$HOME/Applications}
