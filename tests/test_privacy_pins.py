@@ -1,4 +1,4 @@
-"""The three exact pins of the publication privacy gate (scripts/release/privacy_scan.py, "EXACT PINS"), and every negative control that must still fail.
+"""The four exact pins of the publication privacy gate (scripts/release/privacy_scan.py, "EXACT PINS"), and every negative control that must still fail.
 
 PX-1  six old release-notes pages, by tag + release id + sha256 of the page + line, in `publish.py watch` only.
 PX-3  one licence paragraph of one dependency file inside the edge-sentinel image, by member path + file sha256 + paragraph offset and sha256, in the image gate only.
@@ -6,6 +6,8 @@ PX-5  the same paragraph of context_runtime: (a) 0.7.4 in the redevops-projects 
       (desktop 0.1.11) in the desktop notices file
       Licenses/THIRD_PARTY_NOTICES.txt inside a published desktop installer, by path ending + whole-file sha256 + paragraph offset and sha256,
       (c) 0.7.4's own dist-info LICENSE.md inside a published desktop installer, by the same matching with its own path ending.
+PX-6  the same paragraph as context-runtime v0.7.5 publishes it, as a whole paragraph by its sha256 (the LICENSE PASSAGE mechanism), only in licence/notices
+      files (published, or a member of a published desktop installer), only for the identity rules, only until PINS_REVIEW_BY (owner decision W1-b, 2026-12-30).
 
 Every name here is made up. The pins of the repository name real, public bytes by hash; the tests build synthetic bytes and a synthetic pin of the same
 shape, so the code under test is the production code, and check the production pins only for their shape and for being documented. Tokens are assembled
@@ -23,6 +25,7 @@ import json
 import re
 import sys
 import tarfile
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -540,6 +543,168 @@ def test_px5_the_projects_image_entry_applies_only_to_the_projects_image():
     assert rule_counts(scan_layer({member: FILE + b"x"}, image="ghcr.io/redevops-io/redevops-projects", pins=(pin,))) == {"identity.denylist": 2}
 
 
+# ------------------------------------------------------------------------------------------------ PX-6: the context-runtime paragraph in licence/notices files
+# The production pin is the sha256 of real, public bytes that are not written in this repository. These tests pin the synthetic PARAGRAPH (it
+# starts with the same public opening) in its place, so the code under test is the production matching and scope.
+OWN = b"own licence passage"                         # stands for this checkout's LICENSE.md carrying a pinned wording (Scanner.passage)
+EXE = "Some.App_0.1.12_x64-setup.exe"
+
+
+@pytest.fixture
+def px6(monkeypatch):
+    monkeypatch.setattr(ps, "NOTICES_PASSAGE_SHA256", (sha(PARAGRAPH),))
+
+
+def scanner6(today=BEFORE, passage=OWN, image=None):
+    return ps.Scanner(identities(), passage, True, frozenset(), notes_pins=(), file_pins=(), notices_pins=(), today=today, image=image)
+
+
+def member6(data: bytes, where: str, profile: str = "installer", depth: int = 2, **kw):
+    s = scanner6(**kw)
+    s.files += 1
+    s.member(data, where, where.split("!")[-1], profile, depth)
+    return s
+
+
+def file6(tmp_path, data: bytes, label: str, **kw):
+    p = tmp_path / ("f6-" + sha(data + label.encode())[:12])
+    p.write_bytes(data)
+    s = scanner6(**kw)
+    s.scan_file(p, label)
+    return s
+
+
+def deb6(tmp_path, files: dict[str, bytes], label="Some.App_0.1.12_amd64.deb", **kw):
+    return file6(tmp_path, deb(files), label, **kw)
+
+
+@pytest.mark.parametrize("installer", [EXE, "Some.App_0.1.12_x64_en-US.msi", "Some.App_0.1.12_aarch64.dmg", "Some.App_0.1.12_amd64.AppImage",
+                                       "someapp_0.1.12_amd64.snap", "Some.App_0.1.12_amd64.deb"])
+@pytest.mark.parametrize("path", ["Licenses/THIRD_PARTY_NOTICES.txt", "Some App.app/Contents/Resources/Licenses/THIRD_PARTY_NOTICES.txt",
+                                  "redevops-sidecar.exe!Licenses\\THIRD_PARTY_NOTICES.txt", "_internal/context_runtime-0.7.5.dist-info/licenses/LICENSE.md"])
+def test_px6_the_exact_paragraph_in_a_licence_or_notices_file_inside_a_desktop_installer_is_allowed(px6, installer, path):
+    for data in (NOTICES, NOTICES.replace(b"\n", b"\r\n"), FILE):
+        s = member6(data, f"{installer}!{path}", depth=path.count("!") + 1)
+        assert s.findings == {} and s.pins_applied == {"PX-6": 1}, (installer, path)
+
+
+def test_px6_inside_a_deb_the_member_is_allowed_and_the_raw_pass_over_its_tar_is_not(px6, tmp_path):
+    s = deb6(tmp_path, {NOTICES_PATH: NOTICES})
+    assert s.pins_applied == {"PX-6": 1} and s.not_opened == []
+    assert left(s) == {("identity.denylist", 0): 2}                                         # the raw pass over data.tar: not a licence file
+    assert not any(where.endswith("THIRD_PARTY_NOTICES.txt") for (_, where, _, _) in s.term_locations)
+
+
+def test_px6_a_published_licence_or_notices_file_is_allowed(px6, tmp_path):
+    for label in ("THIRD_PARTY_NOTICES.txt", "LICENSE.md", "LICENSE", "licenses/THIRD_PARTY_NOTICES.md"):
+        s = file6(tmp_path, NOTICES, label)
+        assert s.findings == {} and s.pins_applied == {"PX-6": 1}, label
+
+
+def test_px6_negative_a_release_notes_evidence_manifests_sboms_and_other_files_are_refused(px6, tmp_path):
+    for label in (ps.NOTES_LOCATION, "NOTES.md", "EVIDENCE.txt", "EVIDENCE-macos.txt", "SHA256SUMS", "release-manifest.json", "sbom.spdx.json",
+                  "Some.App_0.1.12_amd64.deb.sig", "README.md", "NOTICES.txt", "LICENSE.md.txt", "THIRD_PARTY_NOTICES.txt.bak"):
+        s = file6(tmp_path, NOTICES, label)
+        assert rule_counts(s) == {"identity.denylist": 2} and s.pins_applied == {}, label
+
+
+def test_px6_negative_b_another_member_of_an_installer_is_refused(px6):
+    for path in ("usr/share/doc/some-app/README", "Licenses/NOTICES.txt", "Resources/about.html", "redevops-sidecar.exe", "LICENSE.md/extra.txt"):
+        s = member6(NOTICES, f"{EXE}!{path}")
+        assert rule_counts(s) == {"identity.denylist": 2} and s.pins_applied == {}, path
+    # annotated passes are not the licence file's content: its name, a raw container pass, UTF-16 strings of a binary
+    for annotation in (" [raw]", " [member name]", " [tar header]", " [utf-16le strings]", " [zip comment]"):
+        s = scanner6()
+        s.files += 1
+        s.apply(NOTICES, f"{EXE}!Licenses/THIRD_PARTY_NOTICES.txt{annotation}", "installer", True, text=False)
+        assert rule_counts(s) == {"identity.denylist": 2} and s.pins_applied == {}, annotation
+
+
+def test_px6_negative_c_not_inside_evidence_archives_images_or_other_installer_kinds(px6, tmp_path):
+    zipped = io.BytesIO()
+    with zipfile.ZipFile(zipped, "w", zipfile.ZIP_DEFLATED) as z:                             # deflated: only the member passes see the text
+        z.writestr("THIRD_PARTY_NOTICES.txt", NOTICES)
+        z.writestr("Licenses/LICENSE.md", FILE)
+    s = file6(tmp_path, zipped.getvalue(), "evidence-macos.zip")
+    assert rule_counts(s) == {"identity.denylist": 4} and s.pins_applied == {}                # a licence file inside evidence gets none
+    s = file6(tmp_path, layer({"THIRD_PARTY_NOTICES.txt": NOTICES}), "bundle.tar.gz")
+    assert rule_counts(s) == {"identity.denylist": 4} and s.pins_applied == {}                # member and raw tar pass
+    for name in ("linux-amd64-05.layer", "someimage.image.tar"):                              # an image layer or image, named or not
+        for image in (None, "ghcr.io/redevops-io/redevops-projects", IMAGE):
+            s = member6(layer({"app/" + ps.NOTICES_MEMBER: NOTICES}), name, depth=1, image=image)
+            assert rule_counts(s) == {"identity.denylist": 4} and s.pins_applied == {}, (name, image)
+    s = deb6(tmp_path, {NOTICES_PATH: NOTICES}, image="ghcr.io/redevops-io/redevops-projects")
+    assert rule_counts(s) == {"identity.denylist": 4} and s.pins_applied == {}
+    for installer in ("Some.App-0.1.12.x86_64.rpm", "Some.App.pkg", "Some.App.msix"):            # not a desktop installer this project publishes
+        s = member6(NOTICES, f"{installer}!Licenses/THIRD_PARTY_NOTICES.txt")
+        assert rule_counts(s) == {"identity.denylist": 2} and s.pins_applied == {}, installer
+
+
+def test_px6_negative_d_one_changed_byte_or_not_a_whole_paragraph_is_refused(px6):
+    for mutated in (NOTICES.replace(b"made up", b"made-up"),                                      # one byte inside the paragraph
+                    NOTICES_HEAD + PARAGRAPH + b" " + NOTICES_TAIL,                               # one byte appended to it
+                    NOTICES_HEAD + PARAGRAPH + b"\nmore text" + NOTICES_TAIL,                     # a longer paragraph
+                    NOTICES_HEAD.rstrip(b"\n") + b"\n" + PARAGRAPH + NOTICES_TAIL):               # not a paragraph of its own
+        assert mutated != NOTICES
+        s = member6(mutated, f"{EXE}!Licenses/THIRD_PARTY_NOTICES.txt")
+        assert rule_counts(s) == {"identity.denylist": 2} and s.pins_applied == {}
+
+
+def test_px6_negative_e_the_identity_elsewhere_in_the_same_file_or_a_secret_in_the_paragraph_stays_a_finding(px6, monkeypatch):
+    for extra in (f"contact {TERM}\n".encode(), f"## {NAME}'s package\n".encode()):
+        s = member6(NOTICES + extra, f"{EXE}!Licenses/THIRD_PARTY_NOTICES.txt")
+        assert rule_counts(s) == {"identity.denylist": 1} and s.pins_applied == {"PX-6": 1}
+    token = "gh" + "p_" + "a1B2" * 9
+    para = PARAGRAPH + b"\n" + token.encode()
+    monkeypatch.setattr(ps, "NOTICES_PASSAGE_SHA256", (sha(para),))
+    s = member6(NOTICES_HEAD + para + NOTICES_TAIL, f"{EXE}!Licenses/THIRD_PARTY_NOTICES.txt")
+    assert rule_counts(s) == {"secret.github-token": 1} and s.pins_applied == {"PX-6": 1}     # only the identity rules are relaxed
+
+
+def test_px6_negative_f_without_a_pinned_wording_in_this_checkout_s_licence_it_does_not_apply(px6, tmp_path):
+    s = member6(NOTICES, f"{EXE}!Licenses/THIRD_PARTY_NOTICES.txt", passage=None)
+    assert rule_counts(s) == {"identity.denylist": 2} and s.pins_applied == {}
+    s = member6(NOTICES, f"{EXE}!Licenses/THIRD_PARTY_NOTICES.txt", depth=2)
+    assert s.findings == {}                                                                      # the same scanner with it: allowed
+
+
+def test_px6_stops_applying_on_the_review_date(px6, monkeypatch):
+    where = f"{EXE}!Licenses/THIRD_PARTY_NOTICES.txt"
+    assert member6(NOTICES, where, today=datetime.date(2027, 2, 28)).findings == {}
+    for day in (datetime.date(2027, 3, 1), datetime.date(2027, 3, 2), datetime.date(2030, 1, 1)):
+        s = member6(NOTICES, where, today=day)
+        assert rule_counts(s) == {"identity.denylist": 2} and s.pins_applied == {}, day
+
+    # the scanner's own clock (no `today` given): frozen through the date function the module uses
+    class Clock(datetime.datetime):
+        now_value = datetime.datetime(2027, 3, 1, 0, 0, 1, tzinfo=datetime.timezone.utc)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.now_value
+
+    fake = argparse.Namespace(datetime=Clock, date=datetime.date, timezone=datetime.timezone)
+    monkeypatch.setattr(ps, "datetime", fake)
+    s = member6(NOTICES, where, today=None)
+    assert s.today == datetime.date(2027, 3, 1) and rule_counts(s) == {"identity.denylist": 2} and s.pins_applied == {}
+    Clock.now_value = datetime.datetime(2027, 2, 28, 23, 59, 59, tzinfo=datetime.timezone.utc)
+    s = member6(NOTICES, where, today=None)
+    assert s.today == datetime.date(2027, 2, 28) and s.findings == {} and s.pins_applied == {"PX-6": 1}
+
+
+def test_px6_leaves_the_three_licence_wordings_unchanged(px6, monkeypatch):
+    # the three wordings keep their scope (any member of an installer, licence/notices files) and are no exact pin: no review date applies to them
+    other = b"All authoring commits in this repository were made by " + NAME.encode() + b", a made-up holder."
+    monkeypatch.setattr(ps, "LICENSE_PASSAGE_SHA256", (*ps.LICENSE_PASSAGE_SHA256, sha(other)))
+    data = b"# L\n\n" + other + b"\n\nmore\n"
+    for day in (BEFORE, datetime.date(2027, 3, 1)):
+        s = member6(data, f"{EXE}!usr/share/doc/some-app/README", today=day)
+        assert s.findings == {} and s.pins_applied == {}, day
+    # and the PX-6 paragraph is not one of them: the default blanking leaves it alone, so outside its scope it is still found
+    assert ps.without_licence_passage(NOTICES) is NOTICES
+    assert ps.without_licence_passage(NOTICES, ps.NOTICES_PASSAGE_SHA256) != NOTICES
+
+
 # ---- the image gate wiring
 def make_layout(tmp_path, files: dict[str, bytes], n=0) -> Path:
     blobs: dict[str, bytes] = {}
@@ -663,10 +828,30 @@ def test_the_installer_licence_pin_is_the_image_file_at_its_dist_info_path_and_i
     assert s.notices_pins == ps.NOTICES_FILE_PINS + ps.INSTALLER_LICENCE_PINS                # the gate's default: (b) and (c), nothing else
 
 
+def test_the_notices_passage_pin_is_one_hash_of_the_pinned_paragraph_and_is_documented_with_its_decision_and_scope():
+    # PX-6 is the paragraph PX-3 and PX-5 already pin inside whole files (the same public bytes), now by itself, as a fourth licence wording
+    assert ps.NOTICES_PASSAGE_SHA256 == ("96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368",)
+    assert all(p.paragraph_sha256 == ps.NOTICES_PASSAGE_SHA256[0]
+               for p in (*ps.LICENCE_FILE_PINS, *ps.NOTICES_FILE_PINS, *ps.INSTALLER_LICENCE_PINS))
+    # it is not one of the three wordings, which stay exactly as they were (no review date, their own scope)
+    assert ps.LICENSE_PASSAGE_SHA256 == ("fc70f4a8cf2b91af7369853113d0f4e90ee8f2552c8e9b6e5d6eb248f7a5fdce",
+                                         "2779871e98be824aa27223fc1b12640560a2f4ed3a086de7ea14d503a5f4a350",
+                                         "7942afaa4259eac32b89b948a7c7c4ace9a9090db00a8deff20abdac7fb32371")
+    assert not set(ps.NOTICES_PASSAGE_SHA256) & set(ps.LICENSE_PASSAGE_SHA256)
+    section = doc()[doc().index("  PX-6 "):doc().index("Proposed and NOT approved")]
+    for text in (ps.NOTICES_PASSAGE_SHA256[0], "W1-b", "2026-12-30", "v0.7.5", "0026402292241af9b44eabeb9f3b612b1c164aaa", "1 March 2027",
+                 "PINS_REVIEW_BY", "does not authorize relicensing or broader privacy exceptions", "NOTICE_NAMES", "identity.*",
+                 "release notes, evidence, checksum lists, manifests, SBOMs", "image layer", "three LICENSE_PASSAGE_SHA256 wordings"):
+        assert text in section, text
+    assert "PX-6" in doc()[doc().index("ALLOWANCES"):doc().index("EXACT PINS (four")]          # the LICENSE PASSAGE allowance points at it
+    assert set(ps.NOTICE_NAMES) == {"license", "license.md", "license.txt", "third_party_notices.txt", "third_party_notices.md"}
+    assert ps.DESKTOP_INSTALLER_SUFFIXES == (".dmg", ".msi", ".exe", ".deb", ".appimage", ".snap")
+
+
 def test_the_pins_hold_no_name_no_pattern_and_no_private_word():
     source = (ROOT / "scripts" / "release" / "privacy_scan.py").read_text()
     pins = source[source.index("PINS_REVIEW_BY = "):source.index("ALLOWED_HOME_NAMES")]
-    section = doc()[doc().index("EXACT PINS (three"):doc().index("Standard library only")]
+    section = doc()[doc().index("EXACT PINS (four"):doc().index("Standard library only")]
     assert "re.compile" not in pins and "re.fullmatch" not in pins and "re.search" not in pins
     for text in (pins, section):
         for word in ("@gmail", "/users/", "/home/", "@hotmail"):
@@ -675,6 +860,7 @@ def test_the_pins_hold_no_name_no_pattern_and_no_private_word():
 
 def test_only_the_approved_exceptions_exist():
     assert len(ps.NOTES_PINS) == 6 and len(ps.LICENCE_FILE_PINS) == 2 and len(ps.NOTICES_FILE_PINS) == 21 and len(ps.INSTALLER_LICENCE_PINS) == 2
+    assert len(ps.NOTICES_PASSAGE_SHA256) == 1 and len(ps.LICENSE_PASSAGE_SHA256) == 3
     for not_approved in ("dockerignore", "chromium", "generate_release_notes"):
         assert not any(not_approved in str(p).lower()
                        for p in (*ps.NOTES_PINS, *ps.LICENCE_FILE_PINS, *ps.NOTICES_FILE_PINS, *ps.INSTALLER_LICENCE_PINS))
