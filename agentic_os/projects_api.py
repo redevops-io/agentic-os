@@ -1870,8 +1870,9 @@ _FAILURE_WORDS: Dict[str, Tuple[str, str]] = {
                 "Ask again. A large local model may need longer: AGENTIC_OS_MODEL_TIMEOUT sets the wait in seconds."),
     "credentials": ("The model provider refused the key.",
                     "Enter a valid key for this provider and test it, then ask again."),
-    "key_unavailable": ("The key kept for the model cannot be read on this computer.",
-                        "Enter the key again and test it, then ask again."),
+    # said by the key's state when the status can be read (_model_failure_reply): never the words of a closed store for a missing key, nor the reverse
+    "key_unavailable": ("The key kept for the model could not be used, so nothing was sent to it.",
+                        "Open Settings › Models to see why, then ask again."),
     "model_not_found": ("The model address answered, but not for the model that is set.",
                         "Choose a model the server lists (List models) and test it."),
     "rate_limited": ("The model provider is limiting requests right now.",
@@ -1891,12 +1892,23 @@ def _model_failure_reply(consult: Any, *, desktop: bool, context: Any = None) ->
     """Sidekick asked its model and got no usable answer: what failed, in plain words, and how to recover. Nothing else is said in its place."""
     reason = str(getattr(consult, "reason", "") or "unusable_reply")
     what, fix = _FAILURE_WORDS.get(reason, _FAILURE_WORDS["unusable_reply"])
-    if reason == "key_unavailable" and context is not None:
-        # a closed credential store is not a missing key (B8-01): its advice is the store's remedy, never "enter the key again"
+    if reason in ("key_unavailable", "credentials") and context is not None:
+        # a closed credential store is not a missing key (B8-01): its advice is the store's remedy, never "enter the key again"; a missing key
+        # says it is missing, never that it "cannot be read" (N3); and a 401 to a request sent without any key is not a refused key (N4)
         status = _desktop_model_status(context)
-        if status.get("problem") == "key_inaccessible":
+        sel = (status.get("endpoints") or {}).get(str(status.get("selected") or "")) or {}
+        if reason == "key_unavailable" and status.get("problem") == "key_inaccessible":
             what = "The key kept for the model cannot be read now: the app's credential store is not open."
             fix = (str(status.get("remedy") or "") + " The key is kept: nothing needs to be entered again. Then ask again.").strip()
+        elif reason == "key_unavailable" and status.get("problem") == "key_missing":
+            what = "The key kept for the model is missing, so nothing was sent to it."
+            fix = (str(status.get("remedy") or "") + " Test it there, then ask again.").strip()
+        elif reason == "credentials" and sel.get("key") == "none_needed":
+            what = "The model server asks for a key."
+            fix = "None is saved for it, so none was sent: enter its key in Settings › Models and test it, then ask again."
+        elif reason == "credentials" and sel.get("key") == "missing":
+            what = "The model server asks for a key."
+            fix = (str(status.get("words") or "") + " " + str(status.get("remedy") or "") + " Then ask again.").strip()
     d = getattr(consult, "detail", None) or {}
     bits = []
     if d.get("http_status"):

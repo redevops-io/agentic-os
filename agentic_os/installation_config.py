@@ -534,9 +534,9 @@ class InstallationConfig:
         if problem == "needs_consent" or (problem is None and all(a.needs_consent for a in chosen)):
             return None, (f"The model you chose for {who} needs your confirmation again: its address no longer counts as inside your network. "
                           "Nothing is sent to it, or to any other model, until you confirm it in Settings › Models.")
-        if problem == "key_inaccessible":
+        if problem == "key_inaccessible":                         # the remedy the status gives (a different key: restore it, not Start again; N5)
             return None, (f"The key of the model you chose for {who} cannot be read now (the app's credential store is not open), so no model is "
-                          "used. Start the app from its launcher window (Start & open); the key is kept, so nothing needs to be entered again.")
+                          f"used. {status['remedy']} The key is kept, so nothing needs to be entered again.")
         if problem == "key_missing":
             return None, (f"The key of the model you chose for {who} is missing, so no model is used. Enter it again in Settings › Models.")
         return None, (f"The model you chose for {who} cannot be used now, so no model is used. Open Settings › Models to check it.")
@@ -1172,8 +1172,9 @@ class InstallationConfig:
 def runtime_models(egress: ModelEgress) -> List[Dict[str, Any]]:
     """The models of this installation as "Your stack" lists them: every authorized endpoint, the one selected for questions first, "Selected"
     (state "ok") when it can be used now, "Selected, but it cannot answer now: …" (state "warn") when its key cannot be used or it needs
-    confirming; the others "Allowed, not selected" (state "mut"), or "Not used: it needs your confirmation again …" (state "warn") for one whose
-    address needs confirming. Selected is configuration, never a probe (B8-01). Never a key."""
+    confirming; the others "Allowed, not selected" (state "mut"), or "Not used: it needs your confirmation again …" (state "mut" too: it is not
+    selected, and a screen shows "warn" as "Selected · cannot answer now", B8-01 N2) for one whose address needs confirming. Selected is
+    configuration, never a probe (B8-01). Never a key."""
     status = egress.model_status("sidekick")                    # the endpoint Sidekick asks: never one the person gave other roles only (N-3)
     serving = status["selected"]
     rows = []
@@ -1181,7 +1182,7 @@ def runtime_models(egress: ModelEgress) -> List[Dict[str, Any]]:
         name = a.model or a.url
         e = status["endpoints"].get(a.id) or {}
         if a.id != serving and e.get("problem") == "needs_consent":
-            state, detail = "warn", "Not used: it needs your confirmation again in Settings › Models"
+            state, detail = "mut", "Not used: it needs your confirmation again in Settings › Models"
         elif a.id != serving:
             state, detail = "mut", "Allowed, not selected"
         elif e.get("usable"):

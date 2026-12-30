@@ -477,8 +477,11 @@
   };
   // One status with Settings › Models (B8-01): "Selected" is the person's choice, never a claim that the model answers (nothing probes it; Test
   // does). Whether it can answer now comes from the sidecar's status: the endpoint's `usable`, `key` and `problem`, and `selected_words`.
+  // An address that needs confirming again is used for nothing, selected or not: its row says so in the sidecar's words (B8-01 N1).
+  const needsConsent = (e) => e.problem === "needs_consent" || e.needs_consent === true;
   const modelLine = (res, e, isServing, name) => {
     const selected = e.selected === true || (e.selected === undefined && isServing);
+    if (needsConsent(e)) return "Not selected: it needs your confirmation again. " + (str(e.problem_words) || "Nothing is sent to it until you save it again.");
     if (!selected) return "Allowed, not selected.";
     const words = str(res.selected_words);
     if (e.usable === false && e.problem === "key_inaccessible") return "Selected · cannot answer now. " + (words || name + " is selected, but its key cannot be read now.");
@@ -489,7 +492,7 @@
   const keyLine = (e) => {
     if (e.key_stored === true) {
       if (e.key === "inaccessible") return "Key: saved, but it cannot be read now. It is kept: nothing needs to be entered again.";
-      if (e.key === "missing") return "Key: saved, but it is missing now: enter it again.";
+      if (e.key === "missing") return "Key: missing. Type it again under API key below, then Save this address again.";
       return "Key: saved.";
     }
     if (str(e.key_env)) return "Key: read from the variable " + str(e.key_env) + (e.key === "missing" ? ", which is not set for this app." : ".");
@@ -510,7 +513,8 @@
       const name = str(e.url) + (str(e.model) ? " (" + str(e.model) + ")" : "");
       const facts = [
         modelLine(res, e, id === serving, name),
-        e.boundary === "outside" ? "Outside this computer's network." : "On this computer or its network.",
+        // the boundary the address has now: one saved as inside that no longer counts as inside is outside (that is why it needs confirming)
+        e.boundary === "outside" || needsConsent(e) ? "Outside this computer's network." : "On this computer or its network.",
         keyLine(e),
         "May receive: " + (arr(e.categories).map((c) => str(modelWords[c]) || str(c)).join("; ") || "nothing") + ".",
       ];
