@@ -38,7 +38,10 @@ $steps = New-Object System.Collections.ArrayList
 $facts = [ordered]@{ installer = (Split-Path -Leaf $Installer); sha256 = $Sha256.ToLower(); install_mode = $InstallMode }
 $script:n = 0
 
-function PS1([string]$name) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here $name) @args }
+# PS1 SCRIPT -Opt value ...: the driver SCRIPT in this folder, in a child Windows PowerShell. No declared parameter, so no option the caller passes
+# (-Name, -Out, ...) can bind to this function itself: every argument after the script name is handed on as plain text.
+function PS1 { $script_ = $args[0]; $rest = @($args | Select-Object -Skip 1 | ForEach-Object { "$_" })
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here $script_) @rest }
 function Py([string]$path) { & $Python -I $path @args }
 function Shot([string]$name) { PS1 'screenshot.ps1' -Out $Out -Name $name | Out-Null }
 function Uia([string]$tag, [string]$do, [string]$name = '', [string]$value = '', [string]$valueFile = '', [int]$nth = 0, [int]$wait = 30, [string]$title = $Title) {
@@ -79,6 +82,7 @@ function StartOpen([string]$tag) {
 function Quit([string]$tag) {
   Uia "$tag-close" 'close'
   for ($i = 0; $i -lt 60 -and (AppProcs); $i++) { Start-Sleep 1 }
+  Py (Join-Path $here 'cdp.py') --out $Out --port $CdpPort close-tabs      # the app's old tab, so the next "Start & open" is not confused with it
   $left = AppProcs
   if ($left) { "still running 60 s after the window closed: $(($left | ForEach-Object ProcessName) -join ', ')"; $left | Stop-Process -Force; throw 'the app did not exit when its window was closed' }
   'the app exited when its window was closed'
@@ -169,7 +173,9 @@ Step 'agent' {
   Uia 'agents-name' 'set' 'Name' 'audit agent'
   Uia 'agents-connect' 'invoke' 'Connect'; Start-Sleep 8
   Uia 'agents-connected' 'dump'; Shot 'agents-connected'
-  $token = Get-ChildItem -Path "$env:LOCALAPPDATA\io.redevops.agentic-apps*\authority\agents\tokens\*.token" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
+  $roots = @(Get-ChildItem -LiteralPath $env:LOCALAPPDATA, $env:APPDATA -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^io\.redevops\.' } | ForEach-Object FullName)
+  $token = @($roots | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File -Filter '*.token' -Force -ErrorAction SilentlyContinue } |
+    Where-Object { $_.Directory.Name -eq 'tokens' }) | Sort-Object LastWriteTime | Select-Object -Last 1
   $inst = Get-Content -LiteralPath (Join-Path $Out 'after-install.json') -Raw | ConvertFrom-Json
   $dirs = @($inst.uninstall_entries | ForEach-Object location) + @($inst.launcher_signatures | ForEach-Object { Split-Path -Parent $_.file }) | Where-Object { $_ }
   $helper = $dirs | ForEach-Object { Join-Path $_ 'rails-mcp.exe' } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1

@@ -4,6 +4,7 @@
     cdp.py --out DIR [--port 9222] [--match REGEX] COMMAND ...
 
     tabs                       the open tabs (addresses with one-time codes redacted) -> stdout
+    close-tabs                 close every tab of the app (--match), e.g. after the app quit, so a new "Start & open" is not confused with it
     wait-tab [--timeout S]     wait for the app's tab (--match, default the app's loopback page http://127.0.0.1:<port>/)
     shot NAME [--full]         the tab as rendered -> DIR/shots/NAME-page.png, its address and visible text -> DIR/shots/NAME.txt
     text                       the tab's visible text -> stdout
@@ -242,6 +243,13 @@ def main(argv=None) -> int:
     if a.command == "tabs":
         for t in tabs(a.port):
             print(redact(t.get("url")), "|", redact(t.get("title")))
+        return 0
+    if a.command == "close-tabs":
+        gone = [t for t in tabs(a.port) if re.match(a.match, t.get("url", "")) and f":{a.port}" not in t.get("url", "")]
+        for t in gone:
+            with urllib.request.urlopen(f"http://127.0.0.1:{a.port}/json/close/{t['id']}", timeout=10) as r:
+                r.read()
+        print(f"closed {len(gone)} tab(s) of the app")
         return 0
     tab = app_tab(a.port, a.match, a.timeout if a.command == "wait-tab" else 5)
     if a.command == "wait-tab":

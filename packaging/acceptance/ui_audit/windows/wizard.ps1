@@ -9,16 +9,21 @@ function Invoke-UiAuditWizard {
   $AE = [System.Windows.Automation.AutomationElement]; $TS = [System.Windows.Automation.TreeScope]; $T = [System.Windows.Automation.Condition]::TrueCondition
   $here = Split-Path -Parent $PSCommandPath
   $axDir = Join-Path $Out 'ax'; New-Item -ItemType Directory -Force -Path $axDir | Out-Null
-  $steps = New-Object System.Collections.ArrayList; $seen = @{}; $n = 0; $t0 = Get-Date
+  $steps = New-Object System.Collections.ArrayList; $seen = @{}; $n = 0; $t0 = Get-Date; $idle = 0
   $order = '^(&?Finish|&?Close|&?Uninstall|&?Install|&?Next\s*>?|I &?Agree|&?Yes|&?OK)$'
   while (((Get-Date) - $t0).TotalSeconds -lt $TimeoutSec) {
+   # A dialog closes between finding it and reading it at every page change (ElementNotAvailableException): such a pass is skipped, not fatal.
+   try {
     $pids = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $ProcessNames -contains $_.ProcessName } | ForEach-Object Id)
     if ($Process) { $pids += $Process.Id }
-    $wins = @($AE::RootElement.FindAll($TS::Children, $T) | Where-Object { $pids -contains $_.Current.ProcessId -and $_.Current.Name })
+    $wins = @($AE::RootElement.FindAll($TS::Children, $T) | Where-Object { try { $pids -contains $_.Current.ProcessId -and $_.Current.Name } catch { $false } })
     if (-not $wins) {
-      if ($Process -and $Process.HasExited -and -not (Get-Process -ErrorAction SilentlyContinue | Where-Object { $ProcessNames -contains $_.ProcessName })) { break }
+      # Done when the started process has exited and no window of the named processes is seen for 15 s. The named processes themselves
+      # are not awaited: the Windows Installer service (msiexec) stays running for minutes after an install, idle and windowless.
+      if ($Process -and $Process.HasExited) { $idle++; if ($idle -ge 15) { break } }
       Start-Sleep 1; continue
     }
+    $idle = 0
     $w = $wins[0]
     $els = @($w.FindAll($TS::Descendants, $T))
     $sig = (($els | ForEach-Object { $_.Current.ControlType.ProgrammaticName + ':' + $_.Current.Name }) -join '|')
@@ -52,6 +57,7 @@ function Invoke-UiAuditWizard {
       catch { [void]$steps.Add([pscustomobject]@{ action = "could not press '$name': $($_.Exception.Message)" }) }
       Start-Sleep 2
     } else { Start-Sleep 1 }
+   } catch { [void]$steps.Add([pscustomobject]@{ note = "a pass skipped: $($_.Exception.Message)" }); Start-Sleep 1 }
   }
   $timedOut = ((Get-Date) - $t0).TotalSeconds -ge $TimeoutSec
   return [pscustomobject]@{ pages = $n; steps = $steps; timed_out = $timedOut }

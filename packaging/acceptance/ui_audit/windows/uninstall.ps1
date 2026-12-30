@@ -23,7 +23,7 @@ else {
   } else {
     $exe = [regex]::Match($cmd, '^\s*"([^"]+)"|^\s*(\S+)'); $path = if ($exe.Groups[1].Success) { $exe.Groups[1].Value } else { $exe.Groups[2].Value }
     $p = if ($Mode -eq 'silent') { Start-Process -FilePath $path -ArgumentList '/S' -PassThru } else { Start-Process -FilePath $path -PassThru }
-    $names = @([System.IO.Path]::GetFileNameWithoutExtension($path), 'Au_')
+    $names = @([System.IO.Path]::GetFileNameWithoutExtension($path), 'Au_', 'Un_A')   # NSIS runs its uninstaller from a temporary copy
   }
   $null = $p.Handle
   if ($Mode -eq 'wizard') { $result.wizard = Invoke-UiAuditWizard -Process $p -ProcessNames $names -Out $Out -Prefix 'uninstall' -TimeoutSec $TimeoutSec }
