@@ -312,10 +312,10 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
     changing("POST /api/workflows/followup/apply", "workflows.followup_apply")
     # ── model endpoints: who may receive what you wrote ───────────────────────────────────────────────────
     def _egress_view() -> Dict[str, Any]:
-        d = egress.decide({"question"}, role="sidekick")
-        serving = d.authorization.id if d.permitted and d.authorization else None
-        eps = [{**a.public(), "serves_questions": a.id == serving, "in_use": (a.id == serving) if serving else False} for a in egress.list()]
-        return {"state": egress.state(), "endpoints": eps, "serving": serving, "environment": egress.environment(),
+        # one status for every screen (B8-01, agentic_os/model_egress.py model_status): "serving" stays the selected endpoint; "answering",
+        # "selected_*" and the per-endpoint "selected", "key", "usable", "problem" and "problem_words" say whether it can be used now
+        status = egress.model_status("sidekick")
+        return {"state": egress.state(), "endpoints": egress.endpoint_views(status), **egress.status_fields(status), "environment": egress.environment(),
                 "categories": {c: CATEGORY_WORDS[c] for c in CATEGORIES},
                 "note": "Nothing is sent to any model unless you authorize that endpoint here for the kind of content named. A configured address alone sends nothing.",
                 "local_only": not egress.list(),
@@ -359,12 +359,12 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
                 # person chooses "save anyway" (422 test_failed with the result otherwise)
                 checked = egress.check_before_save(body.get("url"), model=str(body.get("model") or ""), key=body.get("key"),
                                                    key_env=str(body.get("key_env") or ""), keep_key=body.get("keep_key") is True,
-                                                   allow_external=body.get("allow_external") is True)
+                                                   allow_external=body.get("allow_external") is True, forget_key=body.get("forget_key") is True)
                 if not checked["ok"]:
                     raise HTTPException(422, {"error": "test_failed", "detail": checked["words"], "check": checked})
             a = egress.authorize(body.get("url"), categories=body.get("categories") or [], model=str(body.get("model") or ""), allow_external=body.get("allow_external") is True,
                                  key_env=str(body.get("key_env") or ""), note=str(body.get("note") or ""), actor=who,
-                                 key=body.get("key"), keep_key=body.get("keep_key") is True,
+                                 key=body.get("key"), keep_key=body.get("keep_key") is True, forget_key=body.get("forget_key") is True,
                                  roles=body.get("roles") if isinstance(body.get("roles"), list) else ())
         except ContextError as e:
             raise _err(e) from None

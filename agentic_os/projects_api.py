@@ -1766,7 +1766,7 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
     consult = assistant.consult(text, ctx) if assistant is not None else None
     if consult is not None and consult.status == "failed":
         # The model was asked and gave no usable answer: say so, why, and what to do. The generic text below is never shown as if a model had answered.
-        return _model_failure_reply(consult, desktop=context is not None)
+        return _model_failure_reply(consult, desktop=context is not None, context=context)
     if consult is not None and consult.status == "answered":
         ga = consult.answer
         if ga is not None:
@@ -1792,7 +1792,8 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
     no_model = consult is None or consult.status == "no_model"
     if context is not None:
         out = _desktop_fallback(context, text, ctx, provider)
-        return _with_model_setup(out, desktop=True, why=_desktop_model_refusal(context)) if no_model else _with_no_choice(out, consult)
+        return (_with_model_setup(out, desktop=True, why=_desktop_model_refusal(context), status=_desktop_model_status(context)) if no_model
+                else _with_no_choice(out, consult))
     if provider is not None and not getattr(provider, "serves_fixtures", True) and runtime is None:
         # A deployment that serves real data and binds no Mission Runtime cannot turn anything into a Mission, and has no "connected apps" of the demo's: it offers nothing it cannot do.
         out = {"text": "I do not have an answer to that here, and no Mission Runtime is bound to this deployment to turn it into a Mission. I can answer how this deployment handles "
@@ -1825,8 +1826,25 @@ def _desktop_model_refusal(context: Any) -> str:
         return ""
 
 
-def _with_model_setup(out: Dict[str, Any], *, desktop: bool, why: str = "") -> Dict[str, Any]:
-    """No model is set up for Sidekick: the answer came only from the app's own information, and this says how to add a model."""
+def _desktop_model_status(context: Any) -> Dict[str, Any]:
+    """The one model status every screen shows (B8-01, ModelEgress.model_status), or {} when it cannot be read."""
+    try:
+        return context.egress.model_status("sidekick")
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _with_model_setup(out: Dict[str, Any], *, desktop: bool, why: str = "", status: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """No model is set up for Sidekick: the answer came only from the app's own information, and this says how to add a model. A model the
+    person selected that needs confirming again is said as such, never as "no model is set up" (B8-01)."""
+    if desktop and (status or {}).get("problem") == "needs_consent":
+        words = ("Sidekick's model cannot be used now, so this came only from the app's own information and nothing was sent to a model. "
+                 + str(status.get("words") or ""))
+        actions = list(out.get("actions") or [])
+        if _MODELS_ACTION not in actions:
+            actions.append(dict(_MODELS_ACTION))
+        return {**out, "text": f"{out.get('text', '')}\n\n{words}".strip(), "actions": actions,
+                "model_status": {"configured": True, "consulted": False, "problem": "needs_consent"}}
     if desktop:
         words = ("No model is set up for Sidekick's questions, so this came only from the app's own information and nothing was sent to a model"
                  + (f" ({why})" if why else "") + ". To ask a model, open Settings › Models and add one: an API key for a provider, or the address of a "
@@ -1869,10 +1887,16 @@ _FAILURE_WORDS: Dict[str, Tuple[str, str]] = {
 }
 
 
-def _model_failure_reply(consult: Any, *, desktop: bool) -> Dict[str, Any]:
+def _model_failure_reply(consult: Any, *, desktop: bool, context: Any = None) -> Dict[str, Any]:
     """Sidekick asked its model and got no usable answer: what failed, in plain words, and how to recover. Nothing else is said in its place."""
     reason = str(getattr(consult, "reason", "") or "unusable_reply")
     what, fix = _FAILURE_WORDS.get(reason, _FAILURE_WORDS["unusable_reply"])
+    if reason == "key_unavailable" and context is not None:
+        # a closed credential store is not a missing key (B8-01): its advice is the store's remedy, never "enter the key again"
+        status = _desktop_model_status(context)
+        if status.get("problem") == "key_inaccessible":
+            what = "The key kept for the model cannot be read now: the app's credential store is not open."
+            fix = (str(status.get("remedy") or "") + " The key is kept: nothing needs to be entered again. Then ask again.").strip()
     d = getattr(consult, "detail", None) or {}
     bits = []
     if d.get("http_status"):
@@ -3246,7 +3270,8 @@ class LiveProjectionProvider(RegisteredProducersProvider):
             _, err = self._plane_missions()
             units.append({"name": "Mission Plane", "state": "bad" if err else "ok", "detail": f"not answering ({err})" if err else "answering"})
         if self.model_view is not None:
-            # the installed desktop app: the endpoints the person authorized, the one answering questions "In use" (agentic_os/model_egress.py)
+            # the installed desktop app: the endpoints the person authorized, the one selected for questions first (agentic_os/model_egress.py
+            # model_status: "ok" only when it can be used now, "warn" when its key cannot be used)
             models = list(self.model_view())
         else:
             # a hosted deployment, as before: the hosted Sidekick's own names (configured by the operator, not probed)

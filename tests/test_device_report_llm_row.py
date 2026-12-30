@@ -73,8 +73,8 @@ def test_a_model_chosen_in_the_app_is_named_with_its_key_in_the_os_credential_st
     assert boot.device_report(egress=eg) == 0
     out = capsys.readouterr().out
     llm = _llm_lines(out)
-    assert llm[0] == ("  llm    : Groq (llama-3.3-70b-versatile at https://api.groq.com/openai), chosen in Settings › Models; "
-                      "it answers your questions.")
+    # B8-01: "selected" is the person's choice; nothing probes whether the model answers, so the head no longer claims it does
+    assert llm[0] == "  llm    : Groq (llama-3.3-70b-versatile at https://api.groq.com/openai), selected in Settings › Models."
     assert llm[1] == ("           key: saved, encrypted, with this app's other keys; it can be read now. The key that unlocks them is in your "
                       "macOS Keychain, in an item that belongs to this app.")
     assert "No LLM configured" not in out and "console.groq.com/keys" not in out and "get a free key" not in out
@@ -104,7 +104,9 @@ def test_a_locked_keychain_is_said_instead_of_no_llm_configured(quiet_device, cr
     assert boot.device_report(egress=eg, keychain_problem=problem, key_offered=True) == 0
     out = capsys.readouterr().out
     llm = _llm_lines(out)
-    assert llm[0].startswith("  llm    : Groq (llama-3.3-70b-versatile at https://api.groq.com/openai), chosen in Settings › Models")
+    # B8-01: the head no longer says the model answers while its key cannot be read
+    assert llm[0] == ("  llm    : Groq (llama-3.3-70b-versatile at https://api.groq.com/openai), selected in Settings › Models, but it cannot "
+                      "answer now: its key cannot be read (the app's credential store is not open).")
     assert llm[1].startswith("           key: saved, encrypted, with this app's other keys, but it cannot be read now: " + problem)
     assert "No LLM configured" not in out and "get a free key" not in out
     _no_secret(out)
@@ -141,7 +143,7 @@ def test_a_local_model_without_a_key_says_so(quiet_device, creds, capsys):
     eg.authorize("http://127.0.0.1:11434", categories=["question"], model="llama3.2:latest")
     assert boot.device_report(egress=eg) == 0
     llm = _llm_lines(capsys.readouterr().out)
-    assert llm[0] == "  llm    : llama3.2:latest at http://127.0.0.1:11434, chosen in Settings › Models; it answers your questions."
+    assert llm[0] == "  llm    : llama3.2:latest at http://127.0.0.1:11434, selected in Settings › Models."
     assert llm[1] == "           key: none is kept or named for it."
 
 

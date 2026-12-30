@@ -208,10 +208,13 @@ def test_a_kept_key_travels_in_clear_only_inside_this_computer_or_its_private_ne
 def test_replacing_revoking_and_keeping_the_key(egress, creds, srv):
     a = egress.authorize(srv.url, categories=["question"], model="m", key=KEY)
     b = egress.authorize(srv.url, categories=["question", "knowledge"], model="m", keep_key=True)          # change what it may receive, keep the key
-    assert b.id != a.id and b.key_stored and creds.names() == [me.credential_name(b.id)] and creds.get(me.credential_name(b.id)) == KEY
+    # B8-01/S8: the replacing row takes over the old row's id, so the same credential item stays named; the key is not read or rewritten
+    assert b.id == a.id and b.key_stored and creds.names() == [me.credential_name(b.id)] and creds.get(me.credential_name(b.id)) == KEY
     c = egress.authorize(srv.url, categories=["question"], model="m", key="sk-test-ZQ9-new-key")
     assert creds.names() == [me.credential_name(c.id)] and creds.get(me.credential_name(c.id)) == "sk-test-ZQ9-new-key"
-    d = egress.authorize(srv.url, categories=["question"], model="m")                                    # no key, not kept: the key is forgotten
+    k = egress.authorize(srv.url, categories=["question"], model="m")                                    # no key given: the kept key stays (S8)
+    assert k.id == c.id and k.key_stored and creds.get(me.credential_name(k.id)) == "sk-test-ZQ9-new-key"
+    d = egress.authorize(srv.url, categories=["question"], model="m", forget_key=True)                   # removed only when asked to
     assert not d.key_stored and creds.names() == []
     e = egress.authorize(srv.url, categories=["question"], model="m", key=KEY)
     assert egress.revoke(e.id) is True and creds.names() == []

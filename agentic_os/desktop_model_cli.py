@@ -10,12 +10,14 @@ Request (one line, at most :data:`MAX_REQUEST` bytes)::
      "op": "status" | "detect" | "models" | "authorize" | "test" | "revoke",   (authorize tests first; "save_anyway": true keeps a failing one)
      ...the op's fields}
 
-    status      -> {"ok": true, "credentials": {"available", "store", "words"}, "serving": id or null, "endpoints": [...], "categories": {...},
-                    "roles": {...}}
+    status      -> {"ok": true, "credentials": {"available", "store", "words"}, "serving": id or null, "selected": id or null,
+                    "answering": id or null, "selected_problem", "selected_words", "selected_remedy", "endpoints": [{..., "selected", "key",
+                    "usable", "problem", "problem_words"}], "categories": {...}, "roles": {...}}   (ModelEgress.model_status)
     detect      -> {"ok": true, "found": [{server, url, models, authorized}], "checked": [{server, url, answered}]}
     models      {url, key?: str, allow_external?: bool} or {id} -> {"ok": bool, "models": [...], "words": "..."}   (the key is used for this one request,
                 not kept; an outside address only with allow_external, the person's confirmation)
-    authorize   {url, model, categories: [...], key?: str, keep_key?: bool, allow_external?: bool, roles?: [...]}
+    authorize   {url, model, categories: [...], key?: str, keep_key?: bool, forget_key?: bool, allow_external?: bool, roles?: [...]}
+                (a key already kept for the same address and model is kept unless a new key replaces it or forget_key removes it)
                 -> {"ok": true, "authorization": {...}, + status}  or  {"ok": false, "error": code, "words": "..."}
     test        {id} -> {"ok": true, "test": {"ok", "words", "status", "ms"}, + status}
     revoke      {id} -> {"ok": true, "revoked": bool, + status}
@@ -48,11 +50,11 @@ def _egress() -> ModelEgress:
 
 
 def _status(egress: ModelEgress) -> Dict[str, Any]:
-    d = egress.decide({"question"}, role="sidekick")
-    serving = d.authorization.id if d.permitted and d.authorization else None
-    eps = [{**a.public(), "serves_questions": a.id == serving} for a in egress.list()]
-    return {"ok": True, "credentials": egress.credentials_state(), "serving": serving, "endpoints": eps, "state": egress.state(),
-            "categories": {c: CATEGORY_WORDS[c] for c in CATEGORIES}, "roles": dict(ROLE_WORDS)}
+    # the same status as Settings › Models (B8-01, ModelEgress.model_status): "serving" is the selected endpoint; whether it can answer now is
+    # "answering" and the endpoint's "usable"/"key"/"problem"
+    status = egress.model_status("sidekick")
+    return {"ok": True, "credentials": egress.credentials_state(), **egress.status_fields(status), "endpoints": egress.endpoint_views(status),
+            "state": egress.state(), "categories": {c: CATEGORY_WORDS[c] for c in CATEGORIES}, "roles": dict(ROLE_WORDS)}
 
 
 def handle(req: Dict[str, Any], *, egress: Optional[ModelEgress] = None, credentials: Optional[desktop_credentials.DesktopCredentials] = None,
@@ -86,12 +88,12 @@ def handle(req: Dict[str, Any], *, egress: Optional[ModelEgress] = None, credent
             if req.get("save_anyway") is not True:
                 # Save tests first: a failing endpoint is kept only when the person chooses "save anyway"
                 checked = eg.check_before_save(req.get("url"), model=str(req.get("model") or ""), key=req.get("key"), keep_key=req.get("keep_key") is True,
-                                               allow_external=req.get("allow_external") is True)
+                                               allow_external=req.get("allow_external") is True, forget_key=req.get("forget_key") is True)
                 if not checked["ok"]:
                     return {"ok": False, "error": "test_failed", "words": checked["words"], "check": checked}
             a = eg.authorize(req.get("url"), categories=cats if isinstance(cats, list) else [], model=str(req.get("model") or ""),
                              allow_external=req.get("allow_external") is True, key=req.get("key"), keep_key=req.get("keep_key") is True,
-                             note=str(req.get("note") or ""), actor=ACTOR, roles=roles if isinstance(roles, list) else ())
+                             forget_key=req.get("forget_key") is True, note=str(req.get("note") or ""), actor=ACTOR, roles=roles if isinstance(roles, list) else ())
             return {**_status(eg), "authorization": a.public(), "check": checked}
         if op == "test":
             tested = eg.test(str(req.get("id") or ""), actor=ACTOR)

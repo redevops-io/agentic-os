@@ -134,6 +134,15 @@ def _default_credentials():
 NEEDS_CONSENT = ("This address no longer counts as inside your network (the rule for which addresses are inside became stricter). Nothing is sent "
                  "to it until you authorize it again, as an outside address if it is one.")
 
+#: Whether an endpoint's key can be used now (:meth:`ModelEgress.key_state`). ``none_needed``: no key is kept or named for it (a local or keyless
+#: server). ``readable``: a kept key the open store holds, or a named variable that is set. ``inaccessible``: a kept key while the credential store
+#: is closed (locked, cancelled, denied, timed out, a different key: one state; the item is not probed). ``missing``: a kept key the open store does
+#: not hold (absent, empty or unreadable), or a named variable that is not set. Inaccessible is never reported as missing, nor the reverse.
+KEY_STATES = ("none_needed", "readable", "inaccessible", "missing")
+_KEY_PROBLEM = {"inaccessible": "key_inaccessible", "missing": "key_missing"}
+#: What is said of a selected endpoint that cannot answer now, after "…, but it cannot answer now: " (no key, no secret, never a probe result).
+_STORE_CLOSED = "the app's credential store is not open"
+
 
 @dataclass(frozen=True)
 class Authorization:
@@ -323,10 +332,12 @@ class ModelEgress:
                                                  indent=1, sort_keys=True).encode("utf-8"))
 
     def authorize(self, url: Any, *, categories: Iterable[str], model: str = "", allow_external: bool = False, key_env: str = "", note: str = "",
-                  actor: str = "person", key: Any = None, keep_key: bool = False, roles: Iterable[str] = ()) -> Authorization:
+                  actor: str = "person", key: Any = None, keep_key: bool = False, roles: Iterable[str] = (), forget_key: bool = False) -> Authorization:
         """Authorize ``url`` for ``categories``. ``key``: a key to keep in the credential store for this endpoint (never stored in this module's
-        files, never echoed). ``keep_key``: re-authorizing the same address and model keeps the key already kept for it. ``roles``: who uses it
-        (:data:`ROLES`); each role needs its categories (:data:`ROLE_CATEGORIES`)."""
+        files, never echoed). Re-authorizing the same address and model KEEPS the key already kept for it unless a new ``key`` or a ``key_env``
+        replaces it, or ``forget_key`` removes it (B8-01/S8): the new row takes over the old row's id, so its credential reference still names
+        the kept item, whether or not the store is open now, and the key is never read for it. ``keep_key`` is accepted and means the same.
+        ``roles``: who uses it (:data:`ROLES`); each role needs its categories (:data:`ROLE_CATEGORIES`)."""
         u = _clean_url(url)
         model = str(model or "").strip()
         cats = tuple(c for c in CATEGORIES if c in set(categories or ()))
@@ -377,7 +388,7 @@ class ModelEgress:
                                                       "Confirm that you want this explicitly.")
         files.ensure_private_dir(self.dir)
         try:
-            a, replaced = self._authorize_locked(u, model, cats, inside, key, key_env, keep_key, note, actor, role_list)
+            a, replaced = self._authorize_locked(u, model, cats, inside, key, key_env, forget_key is True, note, actor, role_list)
         except locks.LockTimeout:
             raise ContextError("store_busy", "Another change to the model settings is still running, so nothing was changed. Try again in a "
                                              "moment.") from None
@@ -385,7 +396,7 @@ class ModelEgress:
         self._notify()
         return a
 
-    def _authorize_locked(self, u: str, model: str, cats: tuple, inside: bool, key: str, key_env: str, keep_key: bool, note: Any, actor: str,
+    def _authorize_locked(self, u: str, model: str, cats: tuple, inside: bool, key: str, key_env: str, forget_key: bool, note: Any, actor: str,
                           role_list: tuple) -> Tuple["Authorization", list]:
         with locks.file_lock(str(self._lock), timeout=10.0):
             rows, st = self._read()
@@ -395,28 +406,28 @@ class ModelEgress:
             rows = [r for r in rows if not (r.url == u and r.model == model)]
             if len(rows) >= MAX_ENDPOINTS:
                 raise ContextError("too_many", f"At most {MAX_ENDPOINTS} endpoints.")
-            carried = None
-            if not key and not key_env and keep_key:
-                old = next((r for r in replaced if r.key_stored), None)
-                if old is not None:
-                    carried = self._key_for(old)
-            secret = key or carried or ""
-            a = Authorization("me_" + secrets.token_hex(5), u, model[:100], "inside" if inside else "outside", cats, key_env, str(note)[:200],
-                              round(self._clock(), 3), actor, bool(secret), role_list)
-            if secret:
-                self._keep_key(a.id, secret)                              # the key first: no authorization ever names a key that is not kept
+            # the saved key is KEPT unless it is explicitly replaced (a new key, a named variable) or removed (forget_key): the new row takes over
+            # the old row's id, so its credential reference still names the kept item. The key is not read for it, so this works with the store
+            # open or closed (B8-01/S8: Confirm again, a configuration change and a retry never drop a saved key)
+            kept = None
+            if not key and not key_env and not forget_key:
+                kept = next((r for r in replaced if r.key_stored), None)
+            a = Authorization(kept.id if kept is not None else "me_" + secrets.token_hex(5), u, model[:100], "inside" if inside else "outside", cats,
+                              key_env, str(note)[:200], round(self._clock(), 3), actor, bool(key) or kept is not None, role_list)
+            if key:
+                self._keep_key(a.id, key)                                 # the key first: no authorization ever names a key that is not kept
             try:
                 self._retry_held(lambda: self._write(rows + [a]))       # the settings file, as new on a first Authorize as the key file (W-2)
             except OSError as e:
-                if secret:
+                if key:
                     self._forget_key(a.id)
                 raise self._not_written(e, "settings", "settings_not_saved", a.id) from None
             except BaseException:
-                if secret:
+                if key:
                     self._forget_key(a.id)
                 raise
             for r in replaced:
-                if r.key_stored:
+                if r.key_stored and r is not kept:
                     self._forget_key(r.id)
         return a, replaced
 
@@ -574,6 +585,114 @@ class ModelEgress:
         never shown, logged or returned by a route."""
         return self._key_for(a)
 
+    # ── one status for every screen (B8-01): what is selected, whether its key can be used, and that in words ─────────────
+    def key_state(self, a: Authorization, *, cs: Optional[Dict[str, Any]] = None) -> str:
+        """One of :data:`KEY_STATES` for ``a``. Reads a kept key only to know whether the open store holds it (a local read, no prompt); the
+        key is never returned, logged or kept. While the store is closed the item is not probed: that is ``inaccessible``, never ``missing``."""
+        if a.key_stored:
+            cs = cs if cs is not None else self.credentials_state()
+            if not cs.get("available"):
+                return "inaccessible"
+            try:
+                held = bool(self.credentials.get(credential_name(a.id)))
+            except Exception:                                       # noqa: BLE001 - an item that cannot be read is missing, nothing more
+                held = False
+            return "readable" if held else "missing"
+        if a.key_env:
+            return "readable" if self._env().get(a.key_env) else "missing"
+        return "none_needed"
+
+    @staticmethod
+    def _named(a: Authorization) -> str:
+        return f"{a.url} ({a.model})" if a.model else a.url
+
+    def _problem_words(self, a: Authorization, problem: Optional[str]) -> str:
+        """What an endpoint's row may say of its problem (none: "")."""
+        if problem == "needs_consent":
+            return NEEDS_CONSENT
+        if problem == "key_inaccessible":
+            return f"Its key is saved, but it cannot be read now ({_STORE_CLOSED}). It is kept: nothing needs to be entered again."
+        if problem == "key_missing":
+            if not a.key_stored:
+                return f"Its key is missing: the variable {a.key_env} is not set for this app."
+            return "Its key is missing: enter it again in Settings › Models."
+        return ""
+
+    def cannot_answer(self, a: Authorization, problem: Optional[str]) -> str:
+        """Why a selected endpoint cannot answer now, as the end of "…, but it cannot answer now: " ("" when it has no problem)."""
+        if problem == "key_inaccessible":
+            return f"its key cannot be read ({_STORE_CLOSED})"
+        if problem == "key_missing":
+            return (f"its key is missing: the variable {a.key_env} is not set for this app" if not a.key_stored else
+                    "its key is missing: enter it again in Settings › Models")
+        if problem == "needs_consent":
+            return "its address needs your confirmation again in Settings › Models"
+        return ""
+
+    def model_status(self, role: str = "sidekick", *, named_only: bool = False) -> Dict[str, Any]:
+        """The one status every screen shows for ``role`` (B8-01). ``selected``: the endpoint routing picks for the role (unchanged, :meth:`for_role`;
+        configuration, never a claim that it answers). ``answering``: the selected endpoint when it can be used now (its key is readable or none
+        is needed, and it needs no consent), else None. ``problem``: None, ``key_inaccessible``, ``key_missing`` or ``needs_consent``. ``words``:
+        one sentence any screen may show as it is (for ``key_inaccessible`` it ends with ``remedy``). ``remedy``: what the person can do, or None.
+        ``endpoints``: per id, ``selected``, ``key`` (:data:`KEY_STATES`), ``usable``, ``problem`` and ``problem_words``. Nothing is probed: a
+        model server's reachability is said only by Test. Never a key."""
+        rows, st = self._read()
+        cs = self.credentials_state()
+        d = self.for_role(role, named_only=named_only) if role in ROLE_CATEGORIES else Decision(False, "not a role")
+        sel = d.authorization if d.permitted and d.authorization is not None else None
+        endpoints: Dict[str, Dict[str, Any]] = {}
+        by_id: Dict[str, Authorization] = {}
+        for a in rows:
+            ks = self.key_state(a, cs=cs)
+            problem = "needs_consent" if a.needs_consent else _KEY_PROBLEM.get(ks)
+            endpoints[a.id] = {"selected": sel is not None and a.id == sel.id, "key": ks, "usable": problem is None, "problem": problem,
+                               "problem_words": self._problem_words(a, problem)}
+            by_id[a.id] = a
+        who = ROLE_WORDS.get(role, role)
+        out: Dict[str, Any] = {"selected": None, "answering": None, "problem": None, "remedy": None, "endpoints": endpoints}
+        if st == "corrupt":
+            out["words"] = "The model settings cannot be read, so no model is used. Open Settings › Models and choose the model again."
+            return out
+        if sel is None or sel.id not in endpoints:
+            need = set(ROLE_CATEGORIES.get(role, ()))
+            chosen = [a for a in rows if a.serves(role, named_only=named_only) and need and need <= set(a.categories)]
+            if chosen and all(a.needs_consent for a in chosen):
+                out.update(problem="needs_consent", remedy="Confirm it again in Settings › Models.",
+                           words=(f"The model you chose for {who} needs your confirmation again: its address no longer counts as inside your "
+                                  "network. Nothing is sent to it, or to any other model, until you confirm it in Settings › Models."))
+            else:
+                out["words"] = f"No model is selected for {who}."
+            return out
+        e, a = endpoints[sel.id], by_id[sel.id]
+        out.update(selected=sel.id, answering=sel.id if e["usable"] else None, problem=e["problem"])
+        if e["problem"] is None:
+            out["words"] = f"Your questions go to {self._named(a)}." if role == "sidekick" else f"{self._named(a)} is selected for {who}."
+        elif e["problem"] == "key_inaccessible":
+            remedy = (cs.get("remedy") or (cs.get("words") if cs.get("problem") == "key_mismatch" else "")
+                      or "Open the app from its launcher window (Start & open), so that it can open its credential store.")
+            out.update(remedy=remedy, words=f"{self._named(a)} is selected, but it cannot answer now: {self.cannot_answer(a, e['problem'])}. {remedy}")
+        else:                                                           # key_missing (needs_consent is never selected: decide skips it)
+            out.update(remedy=self._env_words() if not a.key_stored else "Enter the key again in Settings › Models.",
+                       words=f"{self._named(a)} is selected, but {self.cannot_answer(a, e['problem'])}.")
+        return out
+
+    def endpoint_views(self, status: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+        """Every endpoint's public form with its status fields (:meth:`model_status`), for the screens and their APIs. ``serves_questions`` and
+        ``in_use`` (older readers) are true only for the selected endpoint that can be used now, never for one whose key cannot be used."""
+        st = status if status is not None else self.model_status("sidekick")
+        out = []
+        for a in self.list():
+            e = st["endpoints"].get(a.id) or {"selected": False, "key": self.key_state(a), "usable": False, "problem": None, "problem_words": ""}
+            ok = bool(e["selected"] and e["usable"])
+            out.append({**a.public(), "selected": bool(e["selected"]), "key": e["key"], "usable": bool(e["usable"]), "problem": e["problem"],
+                        "problem_words": e["problem_words"], "serves_questions": ok, "in_use": ok})
+        return out
+
+    def status_fields(self, status: Dict[str, Any]) -> Dict[str, Any]:
+        """The top-level status fields of a screen's answer (``serving`` keeps its meaning: the selected endpoint)."""
+        return {"serving": status["selected"], "selected": status["selected"], "answering": status["answering"],
+                "selected_problem": status["problem"], "selected_words": status["words"], "selected_remedy": status["remedy"]}
+
     def list_models(self, *, url: Any = None, key: Any = None, auth_id: str = "", allow_external: bool = False, timeout: float = 10.0,
                     no_key_words: str = "") -> Dict[str, Any]:
         """The models an address serves (``GET /v1/models``), for a screen that lets the person pick one. ``auth_id``: an authorized endpoint
@@ -615,18 +734,23 @@ class ModelEgress:
                 + (" " + cs["remedy"] if cs.get("remedy") else ""))
 
     def check_before_save(self, url: Any, *, model: str = "", key: Any = None, key_env: str = "", keep_key: bool = False,
-                          allow_external: bool = False, timeout: float = 15.0) -> Dict[str, Any]:
+                          allow_external: bool = False, timeout: float = 15.0, forget_key: bool = False) -> Dict[str, Any]:
         """What Save does before it keeps an endpoint: ask the address for its models (``GET /v1/models``) and, when a model is named (every role
         chats with it), make one short chat request to it. ``{"ok", "words", "models": {...}, "chat": {...} | None}``; nothing is kept and
-        nothing the server says is shown back but the model ids. The key is the one typed, else the one kept for this address and model
-        (``keep_key``), else the named variable's. Raises ContextError for an address or key that may not be asked at all (as listing does)."""
+        nothing the server says is shown back but the model ids. The key is the one typed, else the named variable's, else the one kept for this
+        address and model (kept by default, as :meth:`authorize` keeps it; ``keep_key`` means the same; not with ``forget_key``). A kept key that
+        cannot be read now is said, and the address is not asked without it. Raises ContextError for an address or key that may not be asked at
+        all (as listing does)."""
         u = _clean_url(url)
         k = key
         if not (isinstance(k, str) and k.strip()):
             k = ""
-            if keep_key:
-                old = next((r for r in self.list() if r.url == u and r.model == str(model or "") and r.key_stored), None)
-                k = (self._key_for(old) or "") if old is not None else ""
+            old = None if (key_env or forget_key) else next((r for r in self.list() if r.url == u and r.model == str(model or "") and r.key_stored), None)
+            if old is not None:
+                k = self._key_for(old)
+                if not k:
+                    words = ("The model was not asked: " + self._kept_key_unreadable() + " The saved key stays with this address either way.")
+                    return {"ok": False, "words": words, "models": {"ok": False, "models": [], "words": words}, "chat": None}
             elif key_env:
                 env = os.environ if self._environ is None else self._environ
                 k = env.get(str(key_env), "") if _KEY_ENV.match(str(key_env)) else ""

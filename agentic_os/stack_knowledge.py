@@ -77,7 +77,7 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
             "that speaks the OpenAI-compatible API (llama.cpp, vLLM, LM Studio on another port, or a provider on the internet), fill in "
             "\"Authorize a model address\": its address (https://..., or http://127.0.0.1:PORT for a server on this computer; a "
             "trailing /v1 is accepted), the model name, an API key if it needs one, and what may be sent there, then press Authorize. "
-            "Press Test to check that it answers; the address then shows In use. Nothing is sent to a model until you authorize it, "
+            "Press Test to check that it answers; the address then shows Selected. Nothing is sent to a model until you authorize it, "
             "and only the kinds of content you ticked. In this version the model helps Sidekick choose among the app's built-in help "
             "and among passages of the documents you registered; it does not write answers of its own."),
         source="Settings, Models · Your context, Where your words may go · agentic_os/model_egress.py"),
