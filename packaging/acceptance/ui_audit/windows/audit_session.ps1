@@ -8,6 +8,7 @@
 #
 # Steps (each recorded in DIR\session.json with ok/error and its evidence; a failing step is recorded and the pass goes on):
 #   environment         OS, architecture, WebView2 runtime (evergreen, from the registry) and Edge versions, elevation, screen size
+#   desktop             windows left in front by the runner image (first-run privacy page, System Properties, a wsl console) closed and recorded
 #   credman-before      Credential Manager items of the app before install (expected: none)
 #   install             install.ps1 (sha256 checked first: a mismatch stops the pass, exit 1)
 #   standin             a stand-in model server on 127.0.0.1 that requires a random dummy key (kept in -SecretDir, outside DIR, never printed)
@@ -118,6 +119,31 @@ Step 'environment' {
   $env_ | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Out 'environment.json') -Encoding utf8
   $env_ | ConvertTo-Json
   if (-not $env_.webview2_runtime) { throw 'no evergreen WebView2 runtime is registered' }
+}
+Step 'desktop' {
+  # A fresh hosted runner's session can show windows left by its image build in front of everything: the Windows first-run "Choose privacy
+  # settings" page (window "Microsoft account"), "System Properties" and a wsl console. They hide the dialogs being captured, so they are closed
+  # (what was closed, and whose it was, is recorded). Nothing of the app's is touched: it is not installed yet.
+  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+  $AE = [System.Windows.Automation.AutomationElement]
+  $list = { @($AE::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object {
+    $c = $_.Current; $pn = (Get-Process -Id $c.ProcessId -ErrorAction SilentlyContinue).ProcessName
+    [pscustomobject]@{ name = $c.Name; class = $c.ClassName; process = $pn; pid = $c.ProcessId; el = $_ } }) }
+  Shot 'desktop-before'
+  $before = & $list
+  'top-level windows before: ' + (($before | ForEach-Object { "'$($_.name)' [$($_.class)] $($_.process)" }) -join '; ')
+  $stray = @($before | Where-Object { $_.name -match '^(Microsoft account|System Properties)$' -or ($_.class -eq 'ConsoleWindowClass' -and $_.name -match 'wsl\.exe$') })
+  foreach ($x in $stray) {
+    try { $x.el.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close(); "closed '$($x.name)' ($($x.process))" }
+    catch { "could not close '$($x.name)' by its window pattern: $($_.Exception.Message)" }
+  }
+  Start-Sleep 3
+  foreach ($x in @(& $list | Where-Object { $stray.pid -contains $_.pid -and $_.process -notmatch '^(explorer|Runner\..*|hosted-compute-agent|powershell|pwsh|python)$' })) {
+    Stop-Process -Id $x.pid -Force -ErrorAction SilentlyContinue; "stopped $($x.process) (pid $($x.pid)) whose window '$($x.name)' stayed open"
+  }
+  Start-Sleep 2
+  'top-level windows after: ' + ((& $list | ForEach-Object { "'$($_.name)' [$($_.class)] $($_.process)" }) -join '; ')
+  Shot 'desktop-after'
 }
 Step 'credman-before' { CredFacts 'before' }
 Step 'install' {

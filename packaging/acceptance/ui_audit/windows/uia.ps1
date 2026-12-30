@@ -52,7 +52,14 @@ function Match() {
 }
 switch ($Do) {
   'dump' { foreach ($e in Els) { $n = $e.Current.Name; $ct = $e.Current.ControlType.ProgrammaticName; if ($n -or $ct -match 'Edit|CheckBox|Button|ComboBox') { L (Desc $e) } }; exit 0 }
-  'close' { try { $w.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close(); L 'closed' } catch { L "ERR $($_.Exception.Message)"; exit 1 }; exit 0 }
+  'close' {
+    try { $w.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close(); L 'closed (WindowPattern)'; exit 0 } catch { L "no WindowPattern: $($_.Exception.Message)" }
+    # what the title bar's X sends: WM_SYSCOMMAND SC_CLOSE to the top-level window
+    Add-Type -Namespace UiAudit -Name Close -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);'
+    $h = [IntPtr]$w.Current.NativeWindowHandle
+    if ($h -eq [IntPtr]::Zero -or -not [UiAudit.Close]::PostMessage($h, 0x0112, [IntPtr]0xF060, [IntPtr]::Zero)) { L 'ERR the window has no handle or refused WM_SYSCOMMAND'; exit 1 }
+    L 'closed (WM_SYSCOMMAND SC_CLOSE)'; exit 0
+  }
   'wait' { for ($i = 0; $i -lt $Wait; $i++) { $m = Match; if ($m) { L ('found: ' + (Desc $m[0])); exit 0 }; Start-Sleep 1 }; L "no element '$Name' after $Wait s"; exit 1 }
   'keys' {
     Add-Type -AssemblyName System.Windows.Forms
