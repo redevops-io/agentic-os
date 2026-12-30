@@ -86,7 +86,7 @@ def test_nothing_configured_anywhere_says_where_to_add_a_model_naming_no_vendor(
     particular (any provider's key, or a model server that speaks the OpenAI API)."""
     assert boot.device_report(egress=ModelEgress(quiet_device / "context", credentials=creds)) == 0
     out = capsys.readouterr().out
-    assert f"  llm    : {boot.NO_MODEL_WORDS}" in out
+    assert f"  llm    : {boot.NO_MODEL_WORDS}\n           {boot.NO_MODEL_NEXT}\n" in out
     assert "No model is chosen yet" in out and "Settings › Models" in out
     from agentic_os.mission.default_llm import REGISTRY
     for vendor in [p.name for p in REGISTRY] + ["groq.com", "get a free key", "Recommended free option"]:

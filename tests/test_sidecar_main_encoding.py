@@ -60,8 +60,8 @@ def test_baseline_report_is_utf8_with_the_non_cp1252_characters(tmp_path):
     assert rc in (0, 1), err[-500:]
     text = out.decode("utf-8")
     assert "ReDevOps — device readiness" in text
-    # the arrow line exists only when no LLM is configured, which is the (cleared) test environment
-    assert "→ get a free key" in text
+    # the arrow line exists only when no LLM is configured, which is the (cleared) test environment (B8-01 F9: it names no vendor)
+    assert "→ to add one, open Settings › Models" in text
 
 
 @pytest.mark.parametrize("enc", LEGACY)

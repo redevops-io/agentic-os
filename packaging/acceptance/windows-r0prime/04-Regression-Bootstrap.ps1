@@ -78,7 +78,7 @@ function Test-BootstrapResult {
   $arrow = $false; $ascii = $false
   $b = [byte[]]$R.Out
   for ($i = 0; $i -lt ($b.Length - 2); $i++) { if ($b[$i] -eq 0xE2 -and $b[$i + 1] -eq 0x86 -and $b[$i + 2] -eq 0x92) { $arrow = $true; break } }
-  if ($outLatin -match '->\s+get a free key') { $ascii = $true }
+  if ($outLatin -match '->\s+to add one') { $ascii = $true }
   $verdictLine = ([regex]::Match($outLatin, 'device\s*:\s*(verified|not verified)\b')).Groups[1].Value
   $detail = "exit={0}; stdout={1} bytes; stderr={2} bytes; header={3}; device-verdict='{4}'; U+2192 as UTF-8={5}; ascii-arrow='->'={6}; crash-text-on-stderr={7}" -f $R.Exit, $b.Length, ([byte[]]$R.Err).Length, $hasHeader, $verdictLine, $arrow, $ascii, $crash
   if ($crash) { $detail += ' :: ' + ($errText.Substring(0, [Math]::Min(300, $errText.Length)) -replace '\s+', ' ') }
