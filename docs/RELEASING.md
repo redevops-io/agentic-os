@@ -80,6 +80,14 @@ whose licence files are byte for byte the v0.7.4 files. The owner-approved amend
 0c419c17, context-runtime v0.7.5, the same paragraph) by sha256, and the bundled `context_runtime-0.7.5.dist-info/licenses/LICENSE.md`,
 byte for byte the v0.7.4 file, by its sha256 and path ending, inside desktop installers only. It covers those release artifacts and the
 dependency version only: no relicensing, no change of distribution rights, no additional bundled dependency and no Enterprise activation.
+PX-6 is owner decision W1-b (option A, 2026-12-30). It approves the authorship paragraph as context-runtime v0.7.5 publishes it
+in its `LICENSE.md` (public at that tag). It is a fourth hash of that one paragraph, used like the three wordings of this repository's own
+`LICENSE.md`, but narrower. It matches only the whole paragraph by its sha256, and only in licence and notices files: a published
+`LICENSE`, `LICENSE.md`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt` or `THIRD_PARTY_NOTICES.md`, or such a file inside a desktop installer, for example
+`Licenses/THIRD_PARTY_NOTICES.txt` and the sidecar's copy of it. It hides the paragraph from the identity rules only. It expires on
+PINS_REVIEW_BY (1 March 2027) like every exact pin. It never applies to release notes, evidence, checksum lists, manifests, SBOMs, images
+or any other member of an installer. Installer bytes, licence texts and contributor terms are unchanged. The decision does not authorize
+relicensing or broader privacy exceptions.
 
 After publication, the privacy watch can pass an asset only through an owner-signed acceptance record, which names the asset by
 sha256 with its exact findings (owner decision 2026-12-26, Option A). Records are inactive until the owner signs one. The owner's

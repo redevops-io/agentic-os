@@ -66,11 +66,13 @@ ALLOWANCES (all narrow, all here; evidence gets only the first three)
     the exact paragraph of LICENSE.md whose sha256 is in LICENSE_PASSAGE_SHA256 (the wordings the release lines carry, whichever line the
     scanner is checked out from; none at all if its own LICENSE.md carries neither): those bytes, and nothing else, are ignored. The same name
     anywhere else is still a finding. If the paragraph changes, the allowance stops applying until the pin is reviewed. Evidence gets none.
+    A fourth wording, the same authorship paragraph as context-runtime v0.7.5 publishes it, is the exact pin PX-6 below: it is narrower
+    (licence/notices files only, also inside a desktop installer, never any other member of one) and it expires on PINS_REVIEW_BY.
 
-EXACT PINS (three, approved one by one; there is no blanket exception and no pattern). A pin names bytes by their sha256. It is never a name, a
+EXACT PINS (four, approved one by one; there is no blanket exception and no pattern). A pin names bytes by their sha256. It is never a name, a
 shape or a rule switched off. Every pin is reviewed by PINS_REVIEW_BY (2027-03-01): from that day no pin applies (the check fails closed, the
 watch goes red) and tests/test_privacy_pins.py fails until the owner re-reviews. Changing a pin means changing this text, NOTES_PINS,
-LICENCE_FILE_PINS, NOTICES_FILE_PINS or INSTALLER_LICENCE_PINS, and the tests, in one reviewed change. Nothing private is written here: only public tags, ids and hashes.
+LICENCE_FILE_PINS, NOTICES_FILE_PINS, INSTALLER_LICENCE_PINS or NOTICES_PASSAGE_SHA256, and the tests, in one reviewed change. Nothing private is written here: only public tags, ids and hashes.
 
   PX-1  Six old release-notes pages (the watch only).
     Reason: GitHub generated the notes of these six releases; each "What's Changed" line ends in " by @<login> in <pull request URL>", and the
@@ -206,6 +208,30 @@ LICENCE_FILE_PINS, NOTICES_FILE_PINS or INSTALLER_LICENCE_PINS, and the tests, i
     in the desktop pins, any edit of its LICENSE.md, or a new desktop candidate (a rebuilt notices file no longer matches and is refused until reviewed);
     otherwise by PINS_REVIEW_BY.
 
+  PX-6  The authorship paragraph of context-runtime v0.7.5's LICENSE.md, as a whole paragraph, in licence and notices files.
+    Decision: owner decision W1-b, option A, 2026-12-30: "approve the exact context-runtime 0.7.5 paragraph as published", as a fourth
+    hash pin restricted to that exact paragraph within licence files, with the review date kept at 1 March 2027, the existing licence and
+    contributor terms preserved, and no installer byte changed. The approval does not authorize relicensing or broader privacy exceptions.
+    Reason: every desktop installer bundles that paragraph verbatim in Licenses/THIRD_PARTY_NOTICES.txt (and the sidecar's copy of it), and
+    PX-5 (b) names notices files by their whole-file sha256, so a rebuilt candidate's notices file is refused although the paragraph is the
+    one approved before. The text is public: context-runtime's LICENSE.md at tag v0.7.5 (commit 0026402292241af9b44eabeb9f3b612b1c164aaa),
+    the file PX-3 and PX-5 pin (3c094c321c75672f73f9411d9227dd714495641fc45f81f1109d7d84c70013c8). The paragraph's words are not written here.
+    Match (NOTICES_PASSAGE_SHA256, the LICENSE PASSAGE mechanism): a whole paragraph (it starts a file or follows a blank line, and ends at
+    the next blank line) that begins with the public opening "All authoring commits in this repository" and whose bytes, line breaks
+    normalized to LF, hash to 96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368 (590 bytes). Those bytes, and nothing
+    else, are hidden from the identity.* rules; secret.* and every other rule read the unchanged bytes.
+    Where: ONLY (1) a member of a published desktop installer (a top-level file named *.dmg, *.msi, *.exe, *.deb, *.AppImage or *.snap), at
+    any depth, whose own file name is a licence/notices name (NOTICE_NAMES: LICENSE, LICENSE.md, LICENSE.txt, THIRD_PARTY_NOTICES.txt,
+    THIRD_PARTY_NOTICES.md), or (2) a published file that is itself so named. Like the LICENSE PASSAGE allowance it holds only while this
+    checkout's LICENSE.md carries a pinned wording.
+    Never applies to: any other member of an installer (binaries, other text files, the raw pass over a container's own bytes, member names,
+    tar headers), release notes, evidence, checksum lists, manifests, SBOMs or signatures, a licence file inside such an archive, any image
+    or image layer (named with --image or not), a copy that differs by one byte or is part of a longer paragraph, the identity anywhere
+    else in the same file, any secret rule. It changes nothing for the three LICENSE_PASSAGE_SHA256 wordings or for PX-1, PX-3 and PX-5.
+    Review: by PINS_REVIEW_BY (from that day it no longer applies, the check fails closed, tests/test_privacy_pins.py fails until the owner
+    re-reviews); earlier on any edit of context-runtime's LICENSE.md (a changed paragraph no longer matches by itself) or a proposal to
+    widen it. Aligning contribution terms across repositories is a separate matter for a later release cycle.
+
   Proposed and NOT approved, so not implemented: PX-2 (.dockerignore line for CODEOWNERS), PX-4 (key-shaped values in redevops-qa Chromium), and
   the change of the generated release notes in native-packaging.
 
@@ -259,6 +285,10 @@ LICENSE_PASSAGE_SHA256 = (   # the one authorship paragraph, in the wordings the
 
 #: EXACT PINS (see "EXACT PINS" in the module text for the reason, scope and review of each). From this day no pin applies at all.
 PINS_REVIEW_BY = "2027-03-01"
+#: PX-6 (owner decision W1-b, 2026-12-30): the authorship paragraph as context-runtime v0.7.5's LICENSE.md publishes it, a fourth wording that
+#: LICENSE_PASSAGE_SHA256 does not hold. Allowed only as that whole paragraph, only in licence/notices files (Scanner._notices_passage_ok),
+#: only for the identity rules and only while the pins are current.
+NOTICES_PASSAGE_SHA256 = ("96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368",)
 NOTES_PIN_RULES = ("identity.denylist", "identity.running-account")
 NOTES_LOCATION = "release-notes.md"                  # the one location the notes pins can ever act on (publish.py watch writes the page under this name)
 
@@ -562,27 +592,33 @@ def license_passage(license_file: Path) -> bytes | None:
 _PASSAGE_OPENING = b"All authoring commits in this repository"             # the paragraph's first words; they name nobody
 
 
-def without_licence_passage(data: bytes) -> bytes:
+def without_licence_passage(data: bytes, digests: tuple | None = None) -> bytes:
     """`data` with every copy of the pinned authorship paragraph blanked (line count kept). A copy counts only as a whole paragraph whose
-    sha256 is pinned, in either wording: an installer built from one line is scanned from a checkout of the other."""
-    if _PASSAGE_OPENING not in data:
-        return data
+    sha256 is pinned, in either wording: an installer built from one line is scanned from a checkout of the other. `digests`: the wordings
+    to blank, LICENSE_PASSAGE_SHA256 when not given (PX-6 passes NOTICES_PASSAGE_SHA256, only where its scope allows)."""
+    return licence_passage_blanked(data, LICENSE_PASSAGE_SHA256 if digests is None else digests)[0]
+
+
+def licence_passage_blanked(data: bytes, digests: tuple) -> tuple[bytes, int]:
+    """without_licence_passage for the given digests, and how many copies it blanked (`data` itself, unchanged, when none)."""
+    if not digests or _PASSAGE_OPENING not in data:
+        return data, 0
     text = data.replace(b"\r\n", b"\n")
     spans, i = [], text.find(_PASSAGE_OPENING)
     while i >= 0:
         if i == 0 or text[i - 2:i] == b"\n\n":
             end = text.find(b"\n\n", i, i + 4096)
             paragraph = text[i:end if end >= 0 else min(len(text), i + 4096)].rstrip(b"\n")
-            if hashlib.sha256(paragraph).hexdigest() in LICENSE_PASSAGE_SHA256:
+            if hashlib.sha256(paragraph).hexdigest() in digests:
                 spans.append((i, i + len(paragraph)))
         i = text.find(_PASSAGE_OPENING, i + 1)
     if not spans:
-        return data
+        return data, 0
     out, last = [], 0
     for lo, hi in spans:
         out += [text[last:lo], b"\n" * text.count(b"\n", lo, hi)]
         last = hi
-    return b"".join(out) + text[last:]
+    return b"".join(out) + text[last:], len(spans)
 
 
 def blanked(data: bytes, spans) -> bytes:
@@ -908,6 +944,21 @@ class Scanner:
                 spans += found
         return spans
 
+    def _notices_passage_ok(self, where: str, profile: str) -> bool:
+        """PX-6: True only for the content of a licence/notices file, either a member (at any depth) of a published desktop installer or a
+        published file that is itself so named; never an image (layer), evidence or anything inside it, another member, or an annotated pass
+        (the raw bytes of a container, a member name, a tar header, UTF-16 strings of a binary); and never from PINS_REVIEW_BY on."""
+        if self.image or not NOTICES_PASSAGE_SHA256 or not self.pins_current():
+            return False
+        parts = where.split("!")
+        if _ANNOTATIONS.match(parts[-1]).group(2):
+            return False
+        if re.split(r"[\\/]", parts[-1])[-1].lower() not in NOTICE_NAMES:
+            return False
+        if len(parts) == 1:                                  # the published file itself
+            return True
+        return profile == "installer" and parts[0].lower().endswith(DESKTOP_INSTALLER_SUFFIXES)
+
     def apply(self, data: bytes, where: str, profile: str, licence_ok: bool, text: bool, only_identity: bool = False, blank=()) -> None:
         lower = data.lower()
         ident, ident_lower = data, lower
@@ -917,6 +968,11 @@ class Scanner:
         if licence_ok and self.passage:                      # the allowance exists only while LICENSE.md carries a pinned wording
             stripped = without_licence_passage(ident)
             if stripped is not ident:
+                ident, ident_lower = stripped, stripped.lower()
+        if self.passage and self._notices_passage_ok(where, profile):     # PX-6: licence/notices files only, identity rules only
+            stripped, n = licence_passage_blanked(ident, NOTICES_PASSAGE_SHA256)
+            if n:
+                self.pins_applied["PX-6"] = self.pins_applied.get("PX-6", 0) + n
                 ident, ident_lower = stripped, stripped.lower()
         for rule, r, term in self.identities:
             self._matches(rule, r, None, ident, ident_lower, (term.split()[0].encode("utf-8").lower(),), where, text)

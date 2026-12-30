@@ -2,6 +2,8 @@
 
 No curated changelog is kept. History:
 
+- **Release privacy gate (owner decision W1-b, 2026-12-30):** exact pin PX-6 allows the context-runtime v0.7.5 authorship paragraph, by its sha256 as a whole paragraph, in licence and notices files only (published, or inside a desktop installer). It covers the identity rules only and expires on 2027-03-01. No installer, licence or contributor-terms change.
+
 - **Edge Sentinel 0.6.10** shows independent corrective verification in the investigation, including the Mission, directory mode, host access checks, service mounts and deployment digest. The optional Projects recovery worker uses existing Mission authority and leaves uncertain outcomes open.
 
 - **Release (desktop acceptance and GHCR, owner requirements 2026-12-28): the time label is read in every zone, the app is checked to start natively without WebDriver, the installers are run with the app running and stopped, upgrades keep settings and keys, and every GHCR tag is checked for its platform and version.**
