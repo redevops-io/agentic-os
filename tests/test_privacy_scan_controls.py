@@ -138,3 +138,88 @@ def test_a_private_key_in_a_text_member_is_a_finding(tmp_path):
 def test_a_self_test_key_inside_a_binary_library_is_not_a_finding(tmp_path):
     p, doc = scan(tmp_path, {"lib/libgnutls.so.30": b"\x7fELF\x00\x00" + KEY + b"\x00"})
     assert not any(f.get("kind") == "private-key-with-body" for f in doc["findings"]), doc["findings"]
+
+
+# PX-6 (owner decision W1-b, 2026-12-30): the context-runtime v0.7.5 authorship paragraph, by its sha256 in the publication gate's NOTICES_PASSAGE_SHA256,
+# hidden from the identity terms only inside a licence/notices member of a desktop installer. The real paragraph is not in this repository, so these tests
+# run the scanner from a copy of the two scripts and LICENSE.md in which that one hash is replaced by the hash of a synthetic paragraph.
+def _px6_layout(tmp_path, account):
+    import hashlib, shutil
+    root = tmp_path / "repo"
+    (root / "packaging" / "acceptance").mkdir(parents=True)
+    (root / "scripts" / "release").mkdir(parents=True)
+    shutil.copy(SCAN, root / "packaging" / "acceptance" / "privacy_scan.py")
+    shutil.copy(SCAN.parent.parent.parent / "LICENSE.md", root / "LICENSE.md")
+    rel = (SCAN.parent.parent.parent / "scripts" / "release" / "privacy_scan.py").read_text(encoding="utf-8")
+    para = ("All authoring commits in this repository are by a synthetic maintainer `" + account + "` for this test only.").encode()
+    m = re.search(r'^NOTICES_PASSAGE_SHA256 = \("([0-9a-f]{64})",\)$', rel, re.M)
+    assert m, "the publication gate holds one PX-6 hash"
+    (root / "scripts" / "release" / "privacy_scan.py").write_text(rel.replace(m.group(1), hashlib.sha256(para).hexdigest()), encoding="utf-8")
+    return root / "packaging" / "acceptance" / "privacy_scan.py", para
+
+
+def _px6_scan(tmp_path, account, files):
+    scan_copy, para = _px6_layout(tmp_path, account)
+    paths = []
+    for name, members in files.items():
+        path = tmp_path / name
+        with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as f:   # compressed, as installers are: PX-6 never hides a container's raw bytes
+            for m, data in members.items():
+                f.writestr(m, data(para) if callable(data) else data)
+        paths.append(str(path))
+    tf = tmp_path / "terms.txt"
+    tf.write_text("\n".join(TERMS) + "\n", encoding="utf-8")
+    out = tmp_path / "out.json"
+    p = subprocess.run([sys.executable, "-I", "-B", str(scan_copy), account, str(tf), str(out), *paths], capture_output=True, text=True, timeout=120)
+    return p, json.loads(out.read_text())
+
+
+def test_px6_paragraph_is_hidden_in_a_notices_member_of_a_desktop_installer(tmp_path):
+    _own_passage()                                                            # PX-6, like PX-3, holds only while LICENSE.md carries a pinned wording
+    p, doc = _px6_scan(tmp_path, ACCOUNT, {"app.exe": {"Licenses/THIRD_PARTY_NOTICES.txt": lambda para: b"Notices\n\n" + para + b"\n\nMore.",
+                                                       "sidecar/_internal/THIRD_PARTY_NOTICES.txt": lambda para: b"x\r\n\r\n" + para + b"\r\n"}})
+    assert p.returncode == 0 and doc["findings"] == [], doc["findings"]
+    assert doc["exact_pins_applied"].get("PX-6") == 2
+
+
+@pytest.mark.parametrize("member", ["Licenses/README.txt", "bin/app.dll", "Licenses/THIRD_PARTY_NOTICES.txt.bak"])
+def test_px6_paragraph_in_any_other_member_is_a_finding(tmp_path, member):
+    _own_passage()
+    p, doc = _px6_scan(tmp_path, ACCOUNT, {"app.exe": {member: lambda para: b"x\n\n" + para + b"\n\ny"}})
+    assert p.returncode == 1 and any(f.get("pattern") == ACCOUNT for f in doc["findings"]), doc["findings"]
+
+
+def test_px6_paragraph_outside_a_desktop_installer_is_a_finding(tmp_path):
+    _own_passage()
+    p, doc = _px6_scan(tmp_path, ACCOUNT, {"evidence.zip": {"THIRD_PARTY_NOTICES.txt": lambda para: b"x\n\n" + para + b"\n\ny"}})
+    assert p.returncode == 1 and any(f.get("pattern") == ACCOUNT for f in doc["findings"]), doc["findings"]
+
+
+@pytest.mark.parametrize("variant", [lambda para: b"x\n\n" + para.replace(b"synthetic", b"synthetiq") + b"\n\ny",   # one byte different
+                                     lambda para: b"x\n\n" + para + b" And more words.\n\ny",                   # part of a longer paragraph
+                                     lambda para: b"x\n\n" + para + b"\n\nmaintainer " + ACCOUNT.encode() + b"\n"])   # the term elsewhere in the same file
+def test_px6_only_the_exact_whole_paragraph_is_hidden(tmp_path, variant):
+    _own_passage()
+    p, doc = _px6_scan(tmp_path, ACCOUNT, {"app.exe": {"Licenses/THIRD_PARTY_NOTICES.txt": variant}})
+    assert p.returncode == 1 and any(f.get("pattern") == ACCOUNT for f in doc["findings"]), doc["findings"]
+
+
+def test_px6_never_hides_a_credential_inside_the_paragraph(tmp_path):
+    _own_passage()
+    token = b"ghp_" + b"A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    p, doc = _px6_scan(tmp_path, ACCOUNT, {"app.exe": {"Licenses/THIRD_PARTY_NOTICES.txt": lambda para: b"x\n\n" + para + b"\n\ntoken=" + token}})
+    assert p.returncode == 1 and any(f.get("kind") == "github-token" for f in doc["findings"])
+
+
+def test_px6_never_hides_the_raw_bytes_of_an_uncompressed_container(tmp_path):
+    _own_passage()
+    scan_copy, para = _px6_layout(tmp_path, ACCOUNT)
+    path = tmp_path / "app.exe"
+    with zipfile.ZipFile(path, "w") as f:                                     # stored: the paragraph is readable in the container's own bytes
+        f.writestr("Licenses/THIRD_PARTY_NOTICES.txt", b"x\n\n" + para + b"\n\ny")
+    tf = tmp_path / "terms.txt"
+    tf.write_text("\n".join(TERMS) + "\n", encoding="utf-8")
+    out = tmp_path / "out.json"
+    p = subprocess.run([sys.executable, "-I", "-B", str(scan_copy), ACCOUNT, str(tf), str(out), str(path)], capture_output=True, text=True, timeout=120)
+    doc = json.loads(out.read_text())
+    assert p.returncode == 1 and [f["where"] for f in doc["findings"] if f.get("pattern") == ACCOUNT] == ["app.exe"], doc["findings"]
