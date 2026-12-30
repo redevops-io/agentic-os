@@ -64,13 +64,16 @@ function Invoke-UiAuditWizard {
   $here = Split-Path -Parent $PSCommandPath
   $axDir = Join-Path $Out 'ax'; New-Item -ItemType Directory -Force -Path $axDir | Out-Null
   $steps = New-Object System.Collections.ArrayList; $seen = @{}; $n = 0; $t0 = Get-Date
+  # Only processes of this desktop session: the Windows Installer service (msiexec.exe in session 0) stays running for minutes after the
+  # wizard closes, and would otherwise hold the walk until its timeout.
+  $session = (Get-Process -Id $PID).SessionId
   $order = '^(&?Finish|&?Close|&?Uninstall|&?Install|&?Next\s*>?|I &?Agree|&?Yes|&?OK)$'
   while (((Get-Date) - $t0).TotalSeconds -lt $TimeoutSec) {
-    $pids = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $ProcessNames -contains $_.ProcessName } | ForEach-Object Id)
+    $pids = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $ProcessNames -contains $_.ProcessName -and $_.SessionId -eq $session } | ForEach-Object Id)
     if ($Process) { $pids += $Process.Id }
     $wins = @($AE::RootElement.FindAll($TS::Children, $T) | Where-Object { $pids -contains $_.Current.ProcessId -and $_.Current.Name })
     if (-not $wins) {
-      if ($Process -and $Process.HasExited -and -not (Get-Process -ErrorAction SilentlyContinue | Where-Object { $ProcessNames -contains $_.ProcessName })) { break }
+      if ($Process -and $Process.HasExited -and -not (Get-Process -ErrorAction SilentlyContinue | Where-Object { $ProcessNames -contains $_.ProcessName -and $_.SessionId -eq $session })) { break }
       Start-Sleep 1; continue
     }
     $w = $wins[0]
