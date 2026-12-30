@@ -5,7 +5,8 @@
 #   uia.ps1 -Out DIR -Tag NAME [-Title REGEX] -Do dump|invoke|toggle|set|setfile|select|expand|focus|keys|close|wait [-Name REGEX] [-Value TEXT] [-ValueFile F] [-Nth N] [-Wait S]
 #
 #   dump     every named element (control type, name, value, toggle/selection state, enabled, offscreen) -> DIR\ax\NAME.txt
-#   invoke   InvokePattern (or SelectionItem) on the Nth element whose name is NAME (exact match first, then regex)
+#   invoke   InvokePattern (or SelectionItem; or, for a Win32 dialog button without patterns, WM_COMMAND to its parent) on the Nth element
+#            whose name is NAME (exact match first, then regex)
 #   toggle | select | expand   the matching pattern;  close   WindowPattern.Close on the window (what the title bar's X does)
 #   set      ValuePattern.SetValue(-Value) on the Nth edit or combo box named NAME; the value is never written to the log
 #   setfile  the same with the content of -ValueFile (a key: never on a command line, never logged)
@@ -76,7 +77,19 @@ if ($m.Count -le $Nth) { L "no element '$Name' (#$Nth) after $Wait s; found $($m
 $e = $m[$Nth]; L ('target: ' + (Desc $e))
 try {
   switch ($Do) {
-    'invoke' { try { $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); L 'invoked' } catch { $e.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select(); L 'selected' } }
+    'invoke' {
+      try { $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); L 'invoked' }
+      catch {
+        $h = [IntPtr]$e.Current.NativeWindowHandle
+        if ($h -ne [IntPtr]::Zero) {
+          # A Win32 dialog button (Windows Installer, NSIS) is exposed as a Pane with no patterns: send its parent the click
+          # notification (WM_COMMAND / BN_CLICKED), which is what a mouse click on the button produces.
+          Add-Type -Namespace UiAudit -Name W -MemberDefinition '[DllImport("user32.dll")] public static extern int GetDlgCtrlID(System.IntPtr h); [DllImport("user32.dll")] public static extern System.IntPtr GetParent(System.IntPtr h); [DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);'
+          $id = [UiAudit.W]::GetDlgCtrlID($h)
+          [UiAudit.W]::PostMessage([UiAudit.W]::GetParent($h), 0x0111, [IntPtr]$id, $h) | Out-Null; L 'pressed (WM_COMMAND)'
+        } else { $e.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select(); L 'selected' }
+      }
+    }
     'toggle' { $e.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle(); L ('after: ' + (Desc $e)) }
     'set' { $e.SetFocus(); $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Value); L ('after: ' + (Desc $e)) }
     'setfile' { $e.SetFocus(); $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($secret); L ('after: ' + (Desc $e)) }
