@@ -101,6 +101,8 @@ Each audit covers the common checklist, then its platform's list. For every item
   - What is left: install folder, shortcuts, data folders, credential-store item, firewall rules, processes.
   - Whether the retention text in the app matches what is left.
 - **Accessibility spot checks.** Keyboard-only pass of the launcher. A screen reader where available. Contrast by eye.
+  - On macOS, Tab moves only between text fields until System Settings › Keyboard › Keyboard navigation is on (`defaults write -g AppleKeyboardUIMode -int 2`, then reopen the app and Safari); without it a keyboard pass sees focus stay on one button. The macOS drivers run no automated accessibility checker: say so in "Not covered".
+- **What shipped (packaging).** Establish each capability from the installed bytes, not the repository: the About record (`Contents/Resources/Licenses/about.json` on macOS: release state, source commit, tree, dirty files, UI bundle pin), the served UI files hashed against the lock, and the frozen sidecar's module list (`packaging/sbom/archive.py` `ExecutableArchive(...).pyz`, run on the controlling machine on a copy of the installed sidecar; it needs PyInstaller, never run the copy). A module that is present can still be inactive: the Projects product integration, which carries the interactive Sidekick views, mounts its routes only when `AGENTIC_OS_PRODUCTS` names a registry, so record the running sidecar's environment variable NAMES (never values) as well. The app's API refuses a top-level browser navigation ("This address is not a page"), so a route cannot be probed by opening it in the browser.
 
 ### macOS DMG
 
@@ -109,10 +111,12 @@ Each audit covers the common checklist, then its platform's list. For every item
   - The DMG window, then drag to Applications.
   - The Gatekeeper dialogs on the signed and notarized app. Record codesign and `spctl` output, and the DMG's stapled ticket (`codesign -dv` prints `Notarization Ticket=stapled`; `stapler` needs the developer tools, which a clean Mac does not have, and calling it there only opens their installer). After a real drag, `macos/install_dmg.sh DMG SHA OUT --verify-only` records these without copying the app again.
   - In a clean VM driven over ssh: macOS keeps `~/Downloads`, `~/Documents` and `~/Desktop` from the ssh shell, so check the downloaded file from a Terminal window in the audited session; there is no `python3` until the developer tools are installed, so run `ax_text.py` and `common/mcp_call.py` on the controlling machine (`UI_AUDIT_REMOTE` runs the app's `rails-mcp` in the VM).
+  - Over ssh, App Management protection also keeps the shell from changing anything inside `/Applications/*.app` (for example `xattr -dr com.apple.quarantine` on an unsigned pre-sign build): run such a command from a Terminal window in the session. `gui.js type` goes through System Events keystrokes, which can drop quote characters: prefer a glob (`/Applications/Agentic*.app`) to a quoted path, and check what the Terminal received.
 - **Keychain.**
   - The login keychain item (`macos/keychain_check.sh io.redevops.agentic-apps.r0prime.credentials`), with no "Keychain Not Found" dialog.
   - Prompts, and what "Always Allow" and "Deny" do.
   - Cancel, then recover without reinstalling.
+  - Lock the login keychain from a Terminal window in the audited session (`security lock-keychain login.keychain-db`). A `security lock-keychain` run over ssh does not lock it for the GUI session, so the app goes on reading its item and the "locked" case is not tested. An app that is already running keeps its unlocked key in memory: quit it, lock, then open it again. Unlock from the same Terminal; never type a password into a prompt of the controlling machine.
 - **Privacy prompts.**
   - Documents, Desktop or Downloads (TCC): refuse one and check the folder status.
   - The Local Network prompt on a real LAN; a VM's NAT gateway may not count as a LAN.
