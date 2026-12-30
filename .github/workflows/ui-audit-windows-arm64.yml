@@ -10,12 +10,26 @@ name: ui-audit-windows-arm64
 # This run is not the audit and qualifies nothing by itself: an auditor reviews every screenshot, explores further where needed, writes the
 # findings and the report, and records them with packaging/acceptance/ui_audit/write_record.py (packaging/acceptance/ui_audit/README.md).
 # Manual only; a read-only token (actions: read downloads the signing run's artifact); no other credential; nothing is published.
+# source prebuild takes the UNSIGNED installers of a windows-prebuild-r0prime-arm64.yml run instead, checked against that run's prebuild-manifest:
+# a pre-sign pass that looks for Blockers and Majors before signing. It is never a real-build audit and is never recorded.
 on:
   workflow_dispatch:
     inputs:
       signing_run_id:
-        description: "The windows-signing-r0prime-arm64.yml run whose signed-containers-final holds the installer (the manifest names run 52582286135)"
+        description: "source signing: the windows-signing-r0prime-arm64.yml run whose signed-containers-final holds the installer; source prebuild: the windows-prebuild-r0prime-arm64.yml run whose unsigned-installers holds it"
         required: true
+      source:
+        description: "signing: the signed bytes, checked against the release manifest (an audit record needs these); prebuild: the UNSIGNED pre-sign bytes, checked against that run's prebuild-manifest (a pre-sign pass only, never recordable)"
+        required: false
+        default: signing
+        type: choice
+        options: [signing, prebuild]
+      uninstall_app_data:
+        description: "The NSIS uninstaller's \"Delete the application data\" box: default (as the user finds it), tick, or untick. Ignored for the MSI, which has no such box"
+        required: false
+        default: default
+        type: choice
+        options: [default, tick, untick]
       installer:
         description: "Which installer: msi (windows-arm64 (msi)) or nsis (windows-arm64 (nsis exe))"
         required: true
@@ -40,6 +54,8 @@ jobs:
       RUN_ID: ${{ inputs.signing_run_id }}
       KIND: ${{ inputs.installer }}
       MODE: ${{ inputs.install_mode }}
+      SOURCE: ${{ inputs.source }}
+      APP_DATA: ${{ inputs.uninstall_app_data }}
       MANIFEST: packaging/release/manifests/r0prime-v0.1.13.json
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -48,28 +64,34 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
-      - name: The run is a successful windows-signing-r0prime-arm64.yml run
+      - name: The run is a successful windows-signing-r0prime-arm64.yml run (source prebuild, a windows-prebuild-r0prime-arm64.yml run)
         shell: bash
         run: |
           [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "signing_run_id must be a run number"; exit 1; }
           # gh run view has no "path" field: the run names its workflow by id, and the workflow list maps that id to its file
           gh run view "$RUN_ID" -R "$GITHUB_REPOSITORY" --json workflowName,workflowDatabaseId,headBranch,headSha,conclusion,event > signing-run-view.json
           gh workflow list -R "$GITHUB_REPOSITORY" --all -L 1000 --json id,name,path > workflows.json
-          python -I - signing-run-view.json workflows.json "$MANIFEST" "$RUN_ID" signing-run.json <<'PY'
+          python -I - signing-run-view.json workflows.json "$MANIFEST" "$RUN_ID" signing-run.json "$SOURCE" <<'PY'
           import json, sys
           run, flows, manifest = (json.load(open(sys.argv[i])) for i in (1, 2, 3))
-          rid = sys.argv[4]
+          rid, source = sys.argv[4], sys.argv[6]
           path = [w.get("path", "") for w in flows if str(w.get("id")) == str(run.get("workflowDatabaseId"))]
           run["path"] = path[0] if path else ""
+          run["source"] = source
           json.dump(run, open(sys.argv[5], "w"), indent=1)
           print(json.dumps(run))
-          assert run.get("path", "").endswith("windows-signing-r0prime-arm64.yml"), "not a windows-signing-r0prime-arm64.yml run"
+          want = {"signing": "windows-signing-r0prime-arm64.yml", "prebuild": "windows-prebuild-r0prime-arm64.yml"}[source]
+          assert run.get("path", "").endswith(want), f"not a {want} run"
           assert run.get("conclusion") == "success", f"the run's conclusion is {run.get('conclusion')}"
-          named = [str(b.get("run_id")) for b in manifest["groups"]["windows-arm64"]["build"]]
-          if rid not in named:
-              print(f"note: the manifest names the build run(s) {named}, not {rid}: only the sha256 check below decides which bytes are audited")
+          if source == "signing":
+              named = [str(b.get("run_id")) for b in manifest["groups"]["windows-arm64"]["build"]]
+              if rid not in named:
+                  print(f"note: the manifest names the build run(s) {named}, not {rid}: only the sha256 check below decides which bytes are audited")
+          else:
+              print("note: source prebuild: UNSIGNED pre-sign bytes, checked against the run's own prebuild-manifest; not recordable as a real-build audit")
           PY
       - name: Download signed-containers-final and check the installer's sha256 and size against the release manifest
+        if: inputs.source != 'prebuild'
         shell: bash
         run: |
           gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n signed-containers-final -D dl
@@ -95,6 +117,32 @@ jobs:
           print(f"SOURCE_COMMIT={group['source']['commit']}")
           sys.stderr.write(f"{variant}: {art['file']} sha256 {art['sha256']} = manifest; source commit {group['source']['commit']}\n")
           PY
+      - name: "source prebuild: download unsigned-installers and check the installer's sha256 and size against the run's prebuild-manifest"
+        if: inputs.source == 'prebuild'
+        shell: bash
+        run: |
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n unsigned-installers -D dl
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n prebuild-manifest -D pm
+          python -I - pm/prebuild-manifest.json "$KIND" dl "$RUN_ID" <<'PY' >> "$GITHUB_ENV"
+          import hashlib, json, os, sys
+          pm, kind, d, rid = json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3], sys.argv[4]
+          assert pm.get("schema") == "redevops.windows-prebuild/1" and pm.get("arch") == "arm64", f"not an arm64 prebuild manifest: {pm.get('schema')} {pm.get('arch')}"
+          assert str(pm.get("workflow", {}).get("run_id")) == rid, f"the prebuild manifest names run {pm.get('workflow', {}).get('run_id')}, not {rid}"
+          art = pm["installers"][kind]
+          path = os.path.join(d, art["name"])
+          assert os.path.isfile(path), f"{art['name']} is not in unsigned-installers: {sorted(os.listdir(d))}"
+          h = hashlib.sha256()
+          with open(path, "rb") as f:
+              for block in iter(lambda: f.read(1 << 20), b""):
+                  h.update(block)
+          assert h.hexdigest() == art["sha256"], f"{art['name']}: sha256 {h.hexdigest()} is not the prebuild manifest's {art['sha256']}"
+          assert os.path.getsize(path) == art["size"], f"{art['name']}: size {os.path.getsize(path)} is not the prebuild manifest's {art['size']}"
+          print(f"INSTALLER={os.path.abspath(path)}")
+          print(f"INSTALLER_SHA256={art['sha256']}")
+          print(f"SOURCE_COMMIT={pm['source']['commit']}")
+          sys.stderr.write(f"UNSIGNED {kind}: {art['name']} sha256 {art['sha256']} = prebuild manifest of run {rid}; source commit {pm['source']['commit']}\n")
+          PY
+          cp pm/prebuild-manifest.json prebuild-manifest.json
       - name: Install it, drive the real launcher and the app's pages, write/read/remove a key through Credential Manager, connect an agent, uninstall
         shell: powershell
         run: |
@@ -103,9 +151,11 @@ jobs:
           Copy-Item signing-run.json $out
           Set-Content -LiteralPath (Join-Path $out 'provenance.txt') -Encoding utf8 -Value @(
             "installer $env:INSTALLER", "sha256 $env:INSTALLER_SHA256", "source commit $env:SOURCE_COMMIT", "signing run $env:RUN_ID",
-            "harness commit $env:GITHUB_SHA (this workflow's checkout)", "workflow run $env:GITHUB_RUN_ID attempt $env:GITHUB_RUN_ATTEMPT", "install mode $env:MODE")
+            "harness commit $env:GITHUB_SHA (this workflow's checkout)", "workflow run $env:GITHUB_RUN_ID attempt $env:GITHUB_RUN_ATTEMPT", "install mode $env:MODE",
+            "source $env:SOURCE$(if ($env:SOURCE -eq 'prebuild') { ' (UNSIGNED pre-sign bytes: not a real-build audit, never recordable)' })", "uninstall app data $env:APP_DATA")
+          if (Test-Path prebuild-manifest.json) { Copy-Item prebuild-manifest.json $out }
           & "$env:GITHUB_WORKSPACE\packaging\acceptance\ui_audit\windows\audit_session.ps1" -Installer $env:INSTALLER -Sha256 $env:INSTALLER_SHA256 -Out $out `
-            -InstallMode $env:MODE -Python (Get-Command python).Source -SecretDir (Join-Path $env:RUNNER_TEMP 'ui-audit-secret')
+            -InstallMode $env:MODE -Python (Get-Command python).Source -SecretDir (Join-Path $env:RUNNER_TEMP 'ui-audit-secret') -AppData $env:APP_DATA
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()

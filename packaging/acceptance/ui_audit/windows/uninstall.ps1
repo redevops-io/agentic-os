@@ -1,9 +1,11 @@
 # uninstall.ps1 -Out DIR [-Mode wizard|silent] [-DisplayName REGEX]: remove the app as a user does (Settings > Apps > Uninstall runs the same
 # command), then record what is left (installed.ps1 -Tag after-uninstall): install folder, shortcuts, data folders, Credential Manager items,
 # firewall rules, processes. In wizard mode the uninstaller's pages are captured and every option stays at its default (the NSIS page's "Delete the
-# application data" box is recorded as the user finds it, not ticked). Windows PowerShell 5.1.
+# application data" box is recorded as the user finds it, not ticked, unless -AppData tick|untick sets it). Windows PowerShell 5.1.
+#   -AppData default|tick|untick   the NSIS "Delete the application data" box: as found (default), ticked or cleared before Uninstall is pressed
+#                                  (wizard mode only; the MSI has no such box)
 param([Parameter(Mandatory = $true)][string]$Out, [ValidateSet('wizard', 'silent')][string]$Mode = 'wizard',
-      [string]$DisplayName = 'Agentic Apps R0-prime', [int]$TimeoutSec = 600)
+      [string]$DisplayName = 'Agentic Apps R0-prime', [int]$TimeoutSec = 600, [ValidateSet('default', 'tick', 'untick')][string]$AppData = 'default')
 $ErrorActionPreference = 'Continue'
 $here = Split-Path -Parent $PSCommandPath
 . (Join-Path $here 'wizard.ps1')
@@ -11,7 +13,7 @@ New-Item -ItemType Directory -Force -Path $Out | Out-Null
 & (Join-Path $here 'installed.ps1') -Out $Out -Tag 'before-uninstall' -DisplayName $DisplayName | Out-Null
 $before = Get-Content -LiteralPath (Join-Path $Out 'before-uninstall.json') -Raw | ConvertFrom-Json
 $entry = @($before.uninstall_entries)[0]
-$result = [ordered]@{ mode = $Mode; started_utc = (Get-Date).ToUniversalTime().ToString('o'); entry = $entry }
+$result = [ordered]@{ mode = $Mode; app_data = $AppData; started_utc = (Get-Date).ToUniversalTime().ToString('o'); entry = $entry }
 if (-not $entry) { $result.error = 'no uninstall entry named ' + $DisplayName }
 else {
   $cmd = "$($entry.uninstall)"
@@ -28,7 +30,9 @@ else {
     $names = @([System.IO.Path]::GetFileNameWithoutExtension($path), 'Un', 'Un_A', 'Au_')
   }
   $null = $p.Handle
-  if ($Mode -eq 'wizard') { $result.wizard = Invoke-UiAuditWizard -Process $p -ProcessNames $names -Out $Out -Prefix 'uninstall' -TimeoutSec $TimeoutSec -TitleMatch "^$([regex]::Escape($DisplayName)) (Uninstall|Setup)" }
+  $boxes = @{}; if ($AppData -ne 'default') { $boxes['(?i)delete the application data'] = ($AppData -eq 'tick') }
+  if ($Mode -eq 'wizard') { $result.wizard = Invoke-UiAuditWizard -Process $p -ProcessNames $names -Out $Out -Prefix 'uninstall' -TimeoutSec $TimeoutSec -TitleMatch "^$([regex]::Escape($DisplayName)) (Uninstall|Setup)" -SetBoxes $boxes }
+  elseif ($AppData -ne 'default') { $result.note = '-AppData applies to the wizard only: silent mode uses the uninstaller defaults' }
   [void]$p.WaitForExit($TimeoutSec * 1000)
   $result.exit_code = $p.ExitCode
   # Wait for that temporary copy too (silent mode, or a wizard walk that ended early), so what is left is recorded after the uninstall.

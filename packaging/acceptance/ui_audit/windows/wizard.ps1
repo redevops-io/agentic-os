@@ -55,7 +55,10 @@ function Invoke-UiAuditPress($e, $top, [switch]$Command) {
 }
 function Invoke-UiAuditWizard {
   # -TitleMatch: windows whose title matches are followed whatever their process (an NSIS uninstaller re-launches itself from a temporary copy)
-  param([System.Diagnostics.Process]$Process, [string[]]$ProcessNames, [string]$Out, [string]$Prefix, [int]$TimeoutSec = 900, [string]$TitleMatch = '')
+  # -SetBoxes: @{ 'REGEX' = $true|$false }: an enabled checkbox whose name matches REGEX is set to that state before a button is pressed on its page
+  # (e.g. the NSIS uninstaller's "Delete the application data" box); its state is read back and recorded
+  param([System.Diagnostics.Process]$Process, [string[]]$ProcessNames, [string]$Out, [string]$Prefix, [int]$TimeoutSec = 900, [string]$TitleMatch = '',
+        [hashtable]$SetBoxes = @{})
   $AE = [System.Windows.Automation.AutomationElement]; $TS = [System.Windows.Automation.TreeScope]; $T = [System.Windows.Automation.Condition]::TrueCondition
   $here = Split-Path -Parent $PSCommandPath
   $axDir = Join-Path $Out 'ax'; New-Item -ItemType Directory -Force -Path $axDir | Out-Null
@@ -101,6 +104,15 @@ function Invoke-UiAuditWizard {
     foreach ($cb in @($boxes | Where-Object { $_.Current.Name -match '^I &?accept' })) {
       if ((Get-UiAuditChecked $cb) -eq $false) { $how = Invoke-UiAuditPress $cb $w; Start-Sleep -Milliseconds 700
         [void]$steps.Add([pscustomobject]@{ action = "ticked '$($cb.Current.Name)' ($how); now checked=$(Get-UiAuditChecked $cb)" }) }
+    }
+    foreach ($rxBox in @($SetBoxes.Keys)) {
+      foreach ($cb in @($boxes | Where-Object { $_.Current.Name -match $rxBox })) {
+        $want = [bool]$SetBoxes[$rxBox]
+        if ((Get-UiAuditChecked $cb) -ne $want) { $how = Invoke-UiAuditPress $cb $w; Start-Sleep -Milliseconds 700
+          [void]$steps.Add([pscustomobject]@{ action = "set '$($cb.Current.Name)' to checked=$want ($how); now checked=$(Get-UiAuditChecked $cb)" }) }
+        elseif (-not $tries.ContainsKey("box|$rxBox|$sig")) { $tries["box|$rxBox|$sig"] = 1
+          [void]$steps.Add([pscustomobject]@{ action = "'$($cb.Current.Name)' already checked=$want; left as it is" }) }
+      }
     }
     $pick = $null
     foreach ($rx in @('^&?Finish$', '^&?Close$', '^&?Uninstall$', '^&?Install$', '^&?Next\s*>?$', '^I &?Agree$', '^&?Yes$', '^&?OK$')) {
