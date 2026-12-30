@@ -20,6 +20,7 @@
 #                       Credential Manager and a plaintext search for the key recorded (the key must be in no file)
 #   restart-readback    the launcher closed with its window's X, started again from the shortcut, Start & open, the saved model tested: the
 #                       stand-in's log must show the key's fingerprint after the restart (the key was read back through the credential store)
+#   device-check        launcher main view: "Check this device" with the keyed model in use; the Result text kept verbatim
 #   agent               launcher AI agents view: an agent connected; the bundled rails-mcp helper lists its tools with that agent's token file
 #   key-remove          the model removed in the launcher (its key record deleted); Credential Manager read again
 #   quit                the launcher closed; what is left running recorded
@@ -56,13 +57,16 @@ function Uia([string]$tag, [string]$do, [string]$name = '', [string]$value = '',
 function Step([string]$name, [scriptblock]$body) {
   $script:n++; $file = Join-Path $Out ("steps\{0:D2}-{1}.txt" -f $script:n, $name); $t0 = Get-Date
   $rec = [ordered]@{ n = $script:n; step = $name; ok = $true; log = ("steps/{0:D2}-{1}.txt" -f $script:n, $name) }
-  try { & $body *>&1 | Out-String -Width 400 | Set-Content -LiteralPath $file -Encoding utf8 }
-  catch { $rec.ok = $false; $rec.error = "$($_.Exception.Message)"; Add-Content -LiteralPath $file -Value "ERROR: $($_.Exception.Message)" -Encoding utf8 }
+  $lines = New-Object System.Collections.ArrayList                          # kept as they come, so a failing step keeps what it printed before failing
+  try { & $body *>&1 | ForEach-Object { [void]$lines.Add($_) } }
+  catch { $rec.ok = $false; $rec.error = "$($_.Exception.Message)"; [void]$lines.Add("ERROR: $($_.Exception.Message)") }
+  $lines | Out-String -Width 400 | Set-Content -LiteralPath $file -Encoding utf8
   $rec.seconds = [int]((Get-Date) - $t0).TotalSeconds
   [void]$steps.Add([pscustomobject]$rec)
   Write-Output ("[{0}] {1} {2}" -f $(if ($rec.ok) { 'ok ' } else { 'ERR' }), $name, $(if ($rec.error) { $rec.error } else { '' }))
 }
-function AppProcs { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match 'agentic|redevops' }) }
+# the app's own executables only: an installer's process name ("Agentic Apps R0-prime_..._setup") also contains "agentic"
+function AppProcs { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^(agentic-r0prime|redevops-sidecar|rails-mcp)$' }) }
 function Launch([string]$tag) {
   $inst = Get-Content -LiteralPath (Join-Path $Out 'after-install.json') -Raw | ConvertFrom-Json
   $lnk = @($inst.shortcuts | Where-Object { $_.path -match 'Start Menu' } | ForEach-Object path) + @($inst.shortcuts | ForEach-Object path) | Select-Object -First 1
@@ -203,8 +207,16 @@ Step 'restart-readback' {
   "stand-in requests after the restart: $($after.Count); with the saved key's fingerprint and answered: $($ok.Count)"
   if (-not $ok) { throw 'the stand-in never received the saved key after the restart' }
 }
+Step 'device-check' {
+  # "Check this device" with the keyed model saved, tested and in use: the Result text is kept verbatim (ax/device-check-result.txt)
+  Uia 'device-back' 'invoke' 'Back$' -wait 5
+  Uia 'device-check' 'invoke' 'Check this device'
+  for ($i = 0; $i -lt 24; $i++) { Start-Sleep 5; Uia 'device-check-result' 'dump'; if ((Get-Content -LiteralPath (Join-Path $Out 'ax\device-check-result.txt') -Raw) -notmatch 'Working') { break } }
+  Shot 'device-check-result'
+  Get-Content -LiteralPath (Join-Path $Out 'ax\device-check-result.txt') | Where-Object { $_ -match '^\[(StatusBar|Text)\]' }
+}
 Step 'agent' {
-  Uia 'agents-back' 'invoke' 'Back$' -wait 5
+  try { Uia 'agents-back' 'invoke' 'Back$' -wait 5 } catch { 'already on the main view' }
   Uia 'agents-open' 'invoke' 'AI agents'; Start-Sleep 2
   Uia 'agents-name' 'set' 'Name' 'audit agent'
   Uia 'agents-connect' 'invoke' 'Connect'; Start-Sleep 8
@@ -213,7 +225,8 @@ Step 'agent' {
   $token = @($roots | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File -Filter '*.token' -Force -ErrorAction SilentlyContinue } |
     Where-Object { $_.Directory.Name -eq 'tokens' }) | Sort-Object LastWriteTime | Select-Object -Last 1
   $inst = Get-Content -LiteralPath (Join-Path $Out 'after-install.json') -Raw | ConvertFrom-Json
-  $dirs = @($inst.uninstall_entries | ForEach-Object location) + @($inst.launcher_signatures | ForEach-Object { Split-Path -Parent $_.file }) | Where-Object { $_ }
+  # NSIS writes InstallLocation in quotes
+  $dirs = @($inst.uninstall_entries | ForEach-Object { "$($_.location)".Trim('"') }) + @($inst.launcher_signatures | ForEach-Object { Split-Path -Parent $_.file }) | Where-Object { $_ }
   $helper = $dirs | ForEach-Object { Join-Path $_ 'rails-mcp.exe' } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
   if (-not $token -or -not $helper) { throw "no agent token file ($([bool]$token)) or no rails-mcp.exe ($([bool]$helper))" }
   "helper: $helper; token file: $($token.Name) (content not read)"

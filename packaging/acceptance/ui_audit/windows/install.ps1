@@ -33,8 +33,12 @@ if ($isMsi) {
   $names = @([System.IO.Path]::GetFileNameWithoutExtension($file))
 }
 $null = $p.Handle
-if ($Mode -eq 'wizard') { $result.wizard = Invoke-UiAuditWizard -Process $p -ProcessNames $names -Out $Out -Prefix 'install' -TimeoutSec $TimeoutSec }
-if (-not $p.WaitForExit($TimeoutSec * 1000)) { $result.error = "the installer did not finish in $TimeoutSec s" }
+if ($Mode -eq 'wizard') { $result.wizard = Invoke-UiAuditWizard -Process $p -ProcessNames $names -Out $Out -Prefix 'install' -TimeoutSec $TimeoutSec -TitleMatch '^Agentic Apps R0-prime Setup' }
+$wait = if ($Mode -eq 'wizard') { 60 } else { $TimeoutSec }                 # the wizard walk already waited for the dialogs
+if (-not $p.WaitForExit($wait * 1000)) {
+  $result.error = "the installer did not finish"
+  Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; $result.stopped = 'the installer process was stopped so that it does not stay running through the rest of the pass'
+}
 $result.exit_code = $p.ExitCode
 $result.finished_utc = (Get-Date).ToUniversalTime().ToString('o')
 & (Join-Path $here 'installed.ps1') -Out $Out -Tag 'after-install' | Out-Null

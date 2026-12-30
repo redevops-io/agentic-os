@@ -14,6 +14,8 @@ if (-not ('UiAudit.Win' -as [type])) {
 [DllImport("user32.dll")] public static extern System.IntPtr SendMessage(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);
 [DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
+[DllImport("user32.dll")] public static extern System.IntPtr GetParent(System.IntPtr h);
+[DllImport("user32.dll")] public static extern int GetDlgCtrlID(System.IntPtr h);
 '@
 }
 function Get-UiAuditKind($e) {
@@ -34,8 +36,15 @@ function Get-UiAuditChecked($e) {
   if ($h -ne [IntPtr]::Zero) { return ([UiAudit.Win]::SendMessage($h, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64() -eq 1) }   # BM_GETCHECK
   return $null
 }
-function Invoke-UiAuditPress($e, $top) {
-  # presses the control; returns how
+function Invoke-UiAuditPress($e, $top, [switch]$Command) {
+  # presses the control; returns how. -Command: WM_COMMAND/BN_CLICKED to the button's parent dialog, what the dialog receives when the button is
+  # clicked; unlike BM_CLICK it does not depend on the dialog being the active window (used when a press left the page unchanged)
+  if ($Command) {
+    $h = [IntPtr]$e.Current.NativeWindowHandle; $parent = [UiAudit.Win]::GetParent($h); $id = [UiAudit.Win]::GetDlgCtrlID($h)
+    if ($h -eq [IntPtr]::Zero -or $parent -eq [IntPtr]::Zero -or $id -le 0) { throw 'no window handle, parent or control id for WM_COMMAND' }
+    [void][UiAudit.Win]::PostMessage($parent, 0x0111, [IntPtr]$id, $h)                                                               # WM_COMMAND, BN_CLICKED (0) << 16 | id
+    return "WM_COMMAND id $id"
+  }
   try { $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); return 'InvokePattern' } catch {}
   try { $e.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle(); return 'TogglePattern' } catch {}
   $h = [IntPtr]$e.Current.NativeWindowHandle
@@ -45,21 +54,22 @@ function Invoke-UiAuditPress($e, $top) {
   return 'BM_CLICK'
 }
 function Invoke-UiAuditWizard {
-  param([System.Diagnostics.Process]$Process, [string[]]$ProcessNames, [string]$Out, [string]$Prefix, [int]$TimeoutSec = 900)
+  # -TitleMatch: windows whose title matches are followed whatever their process (an NSIS uninstaller re-launches itself from a temporary copy)
+  param([System.Diagnostics.Process]$Process, [string[]]$ProcessNames, [string]$Out, [string]$Prefix, [int]$TimeoutSec = 900, [string]$TitleMatch = '')
   $AE = [System.Windows.Automation.AutomationElement]; $TS = [System.Windows.Automation.TreeScope]; $T = [System.Windows.Automation.Condition]::TrueCondition
   $here = Split-Path -Parent $PSCommandPath
   $axDir = Join-Path $Out 'ax'; New-Item -ItemType Directory -Force -Path $axDir | Out-Null
-  $steps = New-Object System.Collections.ArrayList; $seen = @{}; $n = 0; $t0 = Get-Date; $idle = 0
+  $steps = New-Object System.Collections.ArrayList; $seen = @{}; $n = 0; $t0 = Get-Date; $idle = 0; $tries = @{}
   while (((Get-Date) - $t0).TotalSeconds -lt $TimeoutSec) {
    # A dialog closes between finding it and reading it at every page change (ElementNotAvailableException): such a pass is skipped, not fatal.
    try {
     $pids = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $ProcessNames -contains $_.ProcessName } | ForEach-Object Id)
     if ($Process) { $pids += $Process.Id }
-    $wins = @($AE::RootElement.FindAll($TS::Children, $T) | Where-Object { try { $pids -contains $_.Current.ProcessId -and $_.Current.Name } catch { $false } })
+    $wins = @($AE::RootElement.FindAll($TS::Children, $T) | Where-Object { try { $_.Current.Name -and ($pids -contains $_.Current.ProcessId -or ($TitleMatch -and $_.Current.Name -match $TitleMatch)) } catch { $false } })
     if (-not $wins) {
       # Done when the started process has exited and no window of the named processes is seen for 15 s. The named processes themselves
       # are not awaited: the Windows Installer service (msiexec) stays running for minutes after an install, idle and windowless.
-      if ($Process -and $Process.HasExited) { $idle++; if ($idle -ge 15) { break } }
+      if ($Process -and $Process.HasExited) { $idle++; if ($idle -ge 30) { break } }
       Start-Sleep 1; continue
     }
     $idle = 0
@@ -98,12 +108,15 @@ function Invoke-UiAuditWizard {
     }
     if ($pick) {
       $name = $pick.Current.Name
-      try { $how = Invoke-UiAuditPress $pick $w; [void]$steps.Add([pscustomobject]@{ action = "pressed '$name' ($how)"; window = $w.Current.Name }) }
+      $key = "$sig|$name"; $tries[$key] = 1 + [int]$tries[$key]
+      try { $how = if ($tries[$key] -le 2) { Invoke-UiAuditPress $pick $w } else { Invoke-UiAuditPress $pick $w -Command }; [void]$steps.Add([pscustomobject]@{ action = "pressed '$name' ($how)"; window = $w.Current.Name }) }
       catch { [void]$steps.Add([pscustomobject]@{ action = "could not press '$name': $($_.Exception.Message)" }) }
       Start-Sleep 3
     } else { Start-Sleep 1 }
    } catch { [void]$steps.Add([pscustomobject]@{ note = "a pass skipped: $($_.Exception.Message)" }); Start-Sleep 1 }
   }
   $timedOut = ((Get-Date) - $t0).TotalSeconds -ge $TimeoutSec
+  $started = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { try { $_.StartTime -ge $t0 } catch { $false } } | ForEach-Object ProcessName | Sort-Object -Unique)
+  [void]$steps.Add([pscustomobject]@{ note = "processes started since the wizard began and still running: $($started -join ', ')" })
   return [pscustomobject]@{ pages = $n; steps = $steps; timed_out = $timedOut }
 }
