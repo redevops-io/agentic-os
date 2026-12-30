@@ -8,6 +8,7 @@
 #
 # Steps (each recorded in DIR\session.json with ok/error and its evidence; a failing step is recorded and the pass goes on):
 #   environment         OS, architecture, WebView2 runtime (evergreen, from the registry) and Edge versions, elevation, screen size
+#   desktop             windows left in front by the runner image (first-run privacy page, System Properties, a wsl console) closed and recorded
 #   credman-before      Credential Manager items of the app before install (expected: none)
 #   install             install.ps1 (sha256 checked first: a mismatch stops the pass, exit 1)
 #   standin             a stand-in model server on 127.0.0.1 that requires a random dummy key (kept in -SecretDir, outside DIR, never printed)
@@ -19,6 +20,7 @@
 #                       Credential Manager and a plaintext search for the key recorded (the key must be in no file)
 #   restart-readback    the launcher closed with its window's X, started again from the shortcut, Start & open, the saved model tested: the
 #                       stand-in's log must show the key's fingerprint after the restart (the key was read back through the credential store)
+#   device-check        launcher main view: "Check this device" with the keyed model in use; the Result text kept verbatim
 #   agent               launcher AI agents view: an agent connected; the bundled rails-mcp helper lists its tools with that agent's token file
 #   key-remove          the model removed in the launcher (its key record deleted); Credential Manager read again
 #   quit                the launcher closed; what is left running recorded
@@ -38,9 +40,12 @@ $steps = New-Object System.Collections.ArrayList
 $facts = [ordered]@{ installer = (Split-Path -Leaf $Installer); sha256 = $Sha256.ToLower(); install_mode = $InstallMode }
 $script:n = 0
 
-function PS1([string]$name) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here $name) @args }
+# PS1 SCRIPT -Opt value ...: the driver SCRIPT in this folder, in a child Windows PowerShell. No declared parameter, so no option the caller passes
+# (-Name, -Out, ...) can bind to this function itself: every argument after the script name is handed on as plain text.
+function PS1 { $script_ = $args[0]; $rest = @($args | Select-Object -Skip 1 | ForEach-Object { "$_" })
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here $script_) @rest }
 function Py([string]$path) { & $Python -I $path @args }
-function Shot([string]$name) { PS1 'screenshot.ps1' -Out $Out -Name $name | Out-Null }
+function Shot([string]$name) { PS1 'screenshot.ps1' -Out $Out -Name $name -Title $Title | Out-Null }   # the desktop, and the launcher window by itself
 function Uia([string]$tag, [string]$do, [string]$name = '', [string]$value = '', [string]$valueFile = '', [int]$nth = 0, [int]$wait = 30, [string]$title = $Title) {
   # Windows PowerShell 5.1 drops an empty argument to a program: only the options that have a value are passed
   $a = @('-Out', $Out, '-Tag', $tag, '-Title', $title, '-Do', $do, '-Nth', $nth, '-Wait', $wait)
@@ -52,20 +57,24 @@ function Uia([string]$tag, [string]$do, [string]$name = '', [string]$value = '',
 function Step([string]$name, [scriptblock]$body) {
   $script:n++; $file = Join-Path $Out ("steps\{0:D2}-{1}.txt" -f $script:n, $name); $t0 = Get-Date
   $rec = [ordered]@{ n = $script:n; step = $name; ok = $true; log = ("steps/{0:D2}-{1}.txt" -f $script:n, $name) }
-  try { & $body *>&1 | Out-String -Width 400 | Set-Content -LiteralPath $file -Encoding utf8 }
-  catch { $rec.ok = $false; $rec.error = "$($_.Exception.Message)"; Add-Content -LiteralPath $file -Value "ERROR: $($_.Exception.Message)" -Encoding utf8 }
+  $lines = New-Object System.Collections.ArrayList                          # kept as they come, so a failing step keeps what it printed before failing
+  try { & $body *>&1 | ForEach-Object { [void]$lines.Add($_) } }
+  catch { $rec.ok = $false; $rec.error = "$($_.Exception.Message)"; [void]$lines.Add("ERROR: $($_.Exception.Message)") }
+  $lines | Out-String -Width 400 | Set-Content -LiteralPath $file -Encoding utf8
   $rec.seconds = [int]((Get-Date) - $t0).TotalSeconds
   [void]$steps.Add([pscustomobject]$rec)
   Write-Output ("[{0}] {1} {2}" -f $(if ($rec.ok) { 'ok ' } else { 'ERR' }), $name, $(if ($rec.error) { $rec.error } else { '' }))
 }
-function AppProcs { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match 'agentic|redevops' }) }
+# the app's own executables only: an installer's process name ("Agentic Apps R0-prime_..._setup") also contains "agentic"
+function AppProcs { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^(agentic-r0prime|redevops-sidecar|rails-mcp)$' }) }
 function Launch([string]$tag) {
   $inst = Get-Content -LiteralPath (Join-Path $Out 'after-install.json') -Raw | ConvertFrom-Json
   $lnk = @($inst.shortcuts | Where-Object { $_.path -match 'Start Menu' } | ForEach-Object path) + @($inst.shortcuts | ForEach-Object path) | Select-Object -First 1
   if (-not $lnk) { throw 'no shortcut of the app was installed' }
   "starting from the shortcut $lnk"
   Invoke-Item -LiteralPath $lnk
-  Uia "$tag-launcher" 'dump' -wait 90
+  Uia "$tag-launcher-ready" 'wait' 'Start & open' -wait 90                  # the window exists before its page has loaded
+  Uia "$tag-launcher" 'dump'
   Start-Sleep 3; Shot "$tag-launcher"
 }
 function StartOpen([string]$tag) {
@@ -79,6 +88,7 @@ function StartOpen([string]$tag) {
 function Quit([string]$tag) {
   Uia "$tag-close" 'close'
   for ($i = 0; $i -lt 60 -and (AppProcs); $i++) { Start-Sleep 1 }
+  Py (Join-Path $here 'cdp.py') --out $Out --port $CdpPort close-tabs      # the app's old tab, so the next "Start & open" is not confused with it
   $left = AppProcs
   if ($left) { "still running 60 s after the window closed: $(($left | ForEach-Object ProcessName) -join ', ')"; $left | Stop-Process -Force; throw 'the app did not exit when its window was closed' }
   'the app exited when its window was closed'
@@ -114,6 +124,40 @@ Step 'environment' {
   $env_ | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Out 'environment.json') -Encoding utf8
   $env_ | ConvertTo-Json
   if (-not $env_.webview2_runtime) { throw 'no evergreen WebView2 runtime is registered' }
+}
+Step 'desktop' {
+  # A fresh hosted runner's session can show windows left by its image build in front of everything: the Windows first-run "Choose privacy
+  # settings" page (window "Microsoft account"), "System Properties" and a wsl console. They hide the dialogs being captured, so they are closed
+  # (what was closed, and whose it was, is recorded). Nothing of the app's is touched: it is not installed yet.
+  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+  $AE = [System.Windows.Automation.AutomationElement]
+  $list = { @($AE::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object {
+    $c = $_.Current; $pn = (Get-Process -Id $c.ProcessId -ErrorAction SilentlyContinue).ProcessName
+    [pscustomobject]@{ name = $c.Name; class = $c.ClassName; process = $pn; pid = $c.ProcessId; el = $_ } }) }
+  Shot 'desktop-before'
+  $before = & $list
+  'top-level windows before: ' + (($before | ForEach-Object { "'$($_.name)' [$($_.class)] $($_.process)" }) -join '; ')
+  $stray = @($before | Where-Object { $_.name -match '^(Microsoft account|System Properties)$' -or ($_.class -eq 'ConsoleWindowClass' -and $_.name -match 'wsl\.exe$') })
+  foreach ($x in $stray) {
+    try { $x.el.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close(); "closed '$($x.name)' ($($x.process))" }
+    catch { "could not close '$($x.name)' by its window pattern: $($_.Exception.Message)" }
+  }
+  # The first-run page itself is drawn above every ordinary window by its own host processes; closing its proxy window does not remove it.
+  foreach ($pr in @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^(WWAHost|CloudExperienceHostBroker|UserOOBEBroker)$' })) {
+    Stop-Process -Id $pr.Id -Force -ErrorAction SilentlyContinue; "stopped $($pr.ProcessName) (pid $($pr.Id)), a host of the Windows first-run page"
+  }
+  Start-Sleep 3
+  foreach ($x in @(& $list | Where-Object { $stray.pid -contains $_.pid -and $_.process -notmatch '^(explorer|Runner\..*|hosted-compute-agent|powershell|pwsh|python)$' })) {
+    Stop-Process -Id $x.pid -Force -ErrorAction SilentlyContinue; "stopped $($x.process) (pid $($x.pid)) whose window '$($x.name)' stayed open"
+  }
+  # The image's "press any key to install WSL" console comes back when its window alone is closed: its wsl.exe is stopped. Stopping the
+  # first-run page leaves the Start menu open in front of everything: Escape closes it, as it would for a user.
+  foreach ($pr in @(Get-Process -Name wsl -ErrorAction SilentlyContinue)) { Stop-Process -Id $pr.Id -Force -ErrorAction SilentlyContinue; "stopped wsl (pid $($pr.Id)), the WSL install prompt" }
+  Add-Type -Namespace UiAudit -Name Key -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte v, byte s, uint f, System.UIntPtr e);'
+  Start-Sleep 2; [UiAudit.Key]::keybd_event(0x1B, 0, 0, [UIntPtr]::Zero); [UiAudit.Key]::keybd_event(0x1B, 0, 2, [UIntPtr]::Zero); 'pressed Escape (the Start menu)'
+  Start-Sleep 2
+  'top-level windows after: ' + ((& $list | ForEach-Object { "'$($_.name)' [$($_.class)] $($_.process)" }) -join '; ')
+  Shot 'desktop-after'
 }
 Step 'credman-before' { CredFacts 'before' }
 Step 'install' {
@@ -163,15 +207,26 @@ Step 'restart-readback' {
   "stand-in requests after the restart: $($after.Count); with the saved key's fingerprint and answered: $($ok.Count)"
   if (-not $ok) { throw 'the stand-in never received the saved key after the restart' }
 }
+Step 'device-check' {
+  # "Check this device" with the keyed model saved, tested and in use: the Result text is kept verbatim (ax/device-check-result.txt)
+  Uia 'device-back' 'invoke' 'Back$' -wait 5
+  Uia 'device-check' 'invoke' 'Check this device'
+  for ($i = 0; $i -lt 24; $i++) { Start-Sleep 5; Uia 'device-check-result' 'dump'; if ((Get-Content -LiteralPath (Join-Path $Out 'ax\device-check-result.txt') -Raw) -notmatch 'Working') { break } }
+  Shot 'device-check-result'
+  Get-Content -LiteralPath (Join-Path $Out 'ax\device-check-result.txt') | Where-Object { $_ -match '^\[(StatusBar|Text)\]' }
+}
 Step 'agent' {
-  Uia 'agents-back' 'invoke' 'Back$' -wait 5
+  try { Uia 'agents-back' 'invoke' 'Back$' -wait 5 } catch { 'already on the main view' }
   Uia 'agents-open' 'invoke' 'AI agents'; Start-Sleep 2
   Uia 'agents-name' 'set' 'Name' 'audit agent'
   Uia 'agents-connect' 'invoke' 'Connect'; Start-Sleep 8
   Uia 'agents-connected' 'dump'; Shot 'agents-connected'
-  $token = Get-ChildItem -Path "$env:LOCALAPPDATA\io.redevops.agentic-apps*\authority\agents\tokens\*.token" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
+  $roots = @(Get-ChildItem -LiteralPath $env:LOCALAPPDATA, $env:APPDATA -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^io\.redevops\.' } | ForEach-Object FullName)
+  $token = @($roots | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File -Filter '*.token' -Force -ErrorAction SilentlyContinue } |
+    Where-Object { $_.Directory.Name -eq 'tokens' }) | Sort-Object LastWriteTime | Select-Object -Last 1
   $inst = Get-Content -LiteralPath (Join-Path $Out 'after-install.json') -Raw | ConvertFrom-Json
-  $dirs = @($inst.uninstall_entries | ForEach-Object location) + @($inst.launcher_signatures | ForEach-Object { Split-Path -Parent $_.file }) | Where-Object { $_ }
+  # NSIS writes InstallLocation in quotes
+  $dirs = @($inst.uninstall_entries | ForEach-Object { "$($_.location)".Trim('"') }) + @($inst.launcher_signatures | ForEach-Object { Split-Path -Parent $_.file }) | Where-Object { $_ }
   $helper = $dirs | ForEach-Object { Join-Path $_ 'rails-mcp.exe' } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
   if (-not $token -or -not $helper) { throw "no agent token file ($([bool]$token)) or no rails-mcp.exe ($([bool]$helper))" }
   "helper: $helper; token file: $($token.Name) (content not read)"
