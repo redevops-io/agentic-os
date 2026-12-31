@@ -528,10 +528,57 @@ fn records_words(dir: &Path, state: Records) -> String {
     format!(
         "Saved keys exist in {d}, but the key that opens them is missing from {STORE_NAME}, so no new key was made \
          (it could not open them). Nothing was changed. If {STORE_ITEM} can be restored (from a backup, or the computer \
-         and user they were saved on), restore it and start the app again. To start again without them instead: quit the app, \
+         and user they were saved on), restore it, then press Start & open in the app's window again. To start again without them \
+         instead: quit the app, \
          move the folder {d} away, then start the app again. The model keys and app connection keys saved in it are then lost \
          to the app and must be entered again; the folder you moved stays as it was, so it can be put back if the key is found."
     )
+}
+
+/// The label of the sidecar's key check value (agentic_os/desktop_credentials.py `_CHECK_LABEL`).
+const KEY_CHECK_LABEL: &[u8] = b"aos.desktop-credentials.key-check/v1";
+/// The longest key check file the sidecar reads (`_CHECK_MAX`).
+const KEY_CHECK_MAX: u64 = 256;
+
+/// The key check value of `key` as the sidecar writes it (`_check_value`): "v1:" and the lower-case hex HMAC-SHA256 of a fixed
+/// label under the key. It names the key without revealing it.
+fn key_check_value(key: &MasterKey) -> Vec<u8> {
+    let mac = crate::capability::hmac_sha256(&key.0, KEY_CHECK_LABEL);
+    let mut out = b"v1:".to_vec();
+    for b in mac {
+        out.extend_from_slice(format!("{b:02x}").as_bytes());
+    }
+    out
+}
+
+/// When the key this launcher read is not the one the saved keys in `dir` were locked with (the key check value beside them is
+/// another key's: the store's item was replaced, or a second key was made), the sidecar keeps its store closed and says so in its
+/// own words (agentic_os/desktop_credentials.py `key_mismatch_words` / `KEY_LOST_NOTHING_SAVED`); these are the same words, for
+/// the home (B8-01 W-N2). None when the check value is this key's, absent, empty or cannot be read: nothing is claimed then (the
+/// sidecar's own reasons, such as a file other users can read, are said in its Model view). Never the key or its check value.
+pub fn key_mismatch(dir: &Path, key: &MasterKey) -> Option<String> {
+    let path = dir.join(KEY_CHECK_FILE);
+    let md = std::fs::symlink_metadata(&path).ok()?;
+    if !md.is_file() || md.len() > KEY_CHECK_MAX {
+        return None;
+    }
+    let raw = std::fs::read(&path).ok()?;
+    let found = raw.trim_ascii();
+    if found.is_empty() || crate::capability::ct_eq(found, &key_check_value(key)) {
+        return None;
+    }
+    if records_state(dir) == Records::Saved {
+        return Some(format!(
+            "The keys saved in this app were locked with a different key than the one {STORE_NAME} gave the app now, so they \
+             cannot be opened. Nothing was changed. If {STORE_ITEM} was replaced or removed, restore it and start the app again."
+        ));
+    }
+    Some(format!(
+        "The key {STORE_NAME} gave the app is not the one its credential store was set up with, and no saved key is left in that \
+         store, so nothing is lost by starting it again. Quit the app, move the folder {} away (or delete the file {KEY_CHECK_FILE} \
+         in it), then start the app again: a new store is set up with the key from {STORE_NAME}.",
+        dir.display()
+    ))
 }
 
 fn marker_words(marked: &str, now: StoreKind, marker: &Path) -> String {
@@ -543,8 +590,8 @@ fn marker_words(marked: &str, now: StoreKind, marker: &Path) -> String {
     match (marked, now) {
         ("secret-service", StoreKind::KeyFile) => format!(
             "The key that opens your saved keys is in your desktop keyring (Secret Service), and the keyring did not answer. \
-             Unlock or open your keyring or password manager (for example GNOME Keyring or KeePassXC), then start the app again. \
-             Nothing was changed. {recovery}"
+             Unlock or open your keyring or password manager (for example GNOME Keyring or KeePassXC), then press Start & open in \
+             the app's window again. Nothing was changed. {recovery}"
         ),
         ("key-file", _) => format!(
             "The key that opens your saved keys was kept in a key file in the app's folder, and that file is missing. Nothing was \
@@ -1643,6 +1690,41 @@ mod tests {
         }
         std::fs::create_dir_all(records.join(KEY_CHECK_FILE)).unwrap();
         assert_eq!(records_state(&records), Records::Saved, "an odd entry under that name is not guessed at");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// B8-01 W-N2: the home learns that the key read now does not open the saved keys, in the sidecar's words, from the key check
+    /// value beside them (the same value as agentic_os/desktop_credentials.py `_check_value`); nothing is claimed otherwise.
+    #[test]
+    fn a_key_that_does_not_open_the_saved_keys_is_said_in_the_sidecars_words() {
+        let (root, _place, records) = place("mismatch");
+        let key = MasterKey::from_slice(&(1u8..=32).collect::<Vec<u8>>()).unwrap();
+        // the sidecar's own value for this key (computed by its _check_value): the launcher agrees, byte for byte
+        let own = b"v1:bad1b3d86446fc5b3cc2bd677532df9bc67d43beb73deaacdd8370cfad3a7bd4";
+        assert_eq!(key_check_value(&key), own.to_vec());
+        assert_eq!(key_mismatch(&records, &key), None, "no folder: nothing claimed");
+        std::fs::create_dir_all(&records).unwrap();
+        assert_eq!(key_mismatch(&records, &key), None, "no check value yet: nothing claimed");
+        std::fs::write(records.join(KEY_CHECK_FILE), [&own[..], b"\n"].concat()).unwrap();
+        assert_eq!(key_mismatch(&records, &key), None, "this key's value (with the newline the sidecar writes)");
+        std::fs::write(records.join(KEY_CHECK_FILE), b"").unwrap();
+        assert_eq!(key_mismatch(&records, &key), None, "an empty value names no key");
+        // another key's value, nothing saved: the sidecar's KEY_LOST_NOTHING_SAVED
+        std::fs::write(records.join(KEY_CHECK_FILE), b"v1:0123abcd\n").unwrap();
+        let w = key_mismatch(&records, &key).unwrap();
+        assert!(w.starts_with(&format!("The key {STORE_NAME} gave the app is not the one its credential store was set up with")), "{w}");
+        assert!(w.contains("no saved key is left in that store") && w.contains(&records.display().to_string()), "{w}");
+        // another key's value, keys saved: the sidecar's key_mismatch_words
+        save_record(&records);
+        assert_eq!(
+            key_mismatch(&records, &key).unwrap(),
+            format!(
+                "The keys saved in this app were locked with a different key than the one {STORE_NAME} gave the app now, so they cannot be \
+                 opened. Nothing was changed. If {STORE_ITEM} was replaced or removed, restore it and start the app again."
+            )
+        );
+        let w = key_mismatch(&records, &key).unwrap();
+        assert!(!w.contains("bad1b3") && !w.contains("0123abcd"), "never a check value");
         let _ = std::fs::remove_dir_all(root);
     }
 

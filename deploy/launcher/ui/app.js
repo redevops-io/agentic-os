@@ -57,9 +57,15 @@
   // too, with the launcher's own reason, not only in the Model view (B8-01 N-L5). `key_problem` comes from open_ui; nothing else is asked for
   // it. `key_store` is this platform's store as the launcher names it (credentials_key.rs STORE_NAME, B8-01 N-C2): a keychain or a keyring is
   // unlocked; Windows Credential Manager is not, and asks nothing.
+  // A key that does not open the saved keys (`key_mismatch`, the sidecar's own words, B8-01 W-N2) is said too: pressing Start & open again
+  // does not change it, so no such step is offered. With no saved keys in the app's folder (`key_saved` false, B8-01 W-C7) nothing is said
+  // of reading saved keys again.
   const keyNote = (r) => {
-    const why = str(obj(r).key_problem);
+    const mismatch = str(obj(r).key_mismatch);
+    const why = mismatch || str(obj(r).key_problem);
     if (!why) return "";
+    if (obj(r).key_saved === false) return "\nThe app's credential store is not open: " + why;
+    if (mismatch) return "\nSaved keys cannot be read now: " + mismatch;
     const store = str(obj(r).key_store);
     const hint = store === "Windows Credential Manager" ? ""
       : " (unlock " + (store || "the computer's secret store") + " or answer the prompt if one asks)";
@@ -518,7 +524,9 @@
     const eps = arr(res.endpoints);
     const serving = str(res.serving);
     const creds = obj(res.credentials);
-    if (creds.available === false && !str(res.keychain_problem)) {
+    // a key that does not open the saved keys (problem key_mismatch) is not fixed by Start & open: the store note above gives the sidecar's
+    // words for it, which say what does (B8-01 W-N2)
+    if (creds.available === false && !str(res.keychain_problem) && str(creds.problem) !== "key_mismatch") {
       list.append(el("p", { class: "note", text: "Start the app once (Start & open) to open its credential store; a key can be saved after that." }));
     }
     for (const e of eps.map(obj)) {

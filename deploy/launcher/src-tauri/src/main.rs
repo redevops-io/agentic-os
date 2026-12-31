@@ -187,6 +187,7 @@ async fn start_native(app: tauri::AppHandle, server: State<'_, Server>) -> Resul
     // effect this running service could not see (model_config::keyless_refusal).
     app.state::<KeylessStart>().0.store(key.is_err(), std::sync::atomic::Ordering::SeqCst);
     app.state::<KeylessStart>().set_why(key.as_ref().err().map(String::as_str).unwrap_or(""));
+    app.state::<KeyMismatch>().set(&key.as_ref().ok().map(|(k, _)| mismatch_words(k)).unwrap_or_default());
     if let Ok((key, kind)) = &key {
         let _ = running.child.send_line(&key.record_line(*kind));
     }
@@ -212,12 +213,41 @@ fn hand_key_to_keyless(
     if !flag.load(std::sync::atomic::Ordering::SeqCst) || !running.child.is_running() {
         return false;
     }
+    let mismatch = mismatch_words(key);
     if running.child.send_line(&key.record_line(*kind)).is_err() {
         return false;
     }
     flag.store(false, std::sync::atomic::Ordering::SeqCst);
     app.state::<KeylessStart>().set_why("");
+    app.state::<KeyMismatch>().set(&mismatch);
     true
+}
+
+/// The sidecar's words when `key` does not open the saved keys (credentials_key::key_mismatch), else "".
+fn mismatch_words(key: &credentials_key::MasterKey) -> String {
+    credentials_key::records_dir().and_then(|d| credentials_key::key_mismatch(&d, key)).unwrap_or_default()
+}
+
+/// Whether the app's credentials folder holds saved keys (credentials_key::Records::Saved; a folder that cannot be found or read
+/// may). The home says "read them once more" only then (B8-01 W-C7).
+fn keys_saved() -> bool {
+    credentials_key::records_dir().map_or(true, |d| credentials_key::records_state(&d) == credentials_key::Records::Saved)
+}
+
+/// The key the running service was handed does not open its saved keys (another key: the store's item was replaced, or a second
+/// key was made): the sidecar keeps its store closed and says so; these are its words, for the home (B8-01 W-N2). "" otherwise.
+/// Unlike a keyless start, pressing Start & open again does not change it.
+#[derive(Default)]
+struct KeyMismatch(std::sync::Mutex<String>);
+
+impl KeyMismatch {
+    fn get(&self) -> String {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn set(&self, words: &str) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = words.to_string();
+    }
 }
 
 /// The address of the control plane this launcher started, when it still runs (a dead handle is dropped by the caller).
@@ -292,6 +322,12 @@ async fn open_ui(app: tauri::AppHandle, server: State<'_, Server>, link_only: Op
         return Ok(serde_json::json!({ "opened": "link", "detail": "", "link": page }).to_string());
     }
     let key_problem = app.state::<KeylessStart>().why();
+    let key_mismatch = app.state::<KeyMismatch>().get();
+    let key_saved = if key_problem.is_empty() && key_mismatch.is_empty() {
+        true
+    } else {
+        tauri::async_runtime::spawn_blocking(keys_saved).await.unwrap_or(true)
+    };
     let sec = secret.clone();
     let signin = match tauri::async_runtime::spawn_blocking(move || capability::open_signin(port, &sec))
         .await
@@ -331,21 +367,30 @@ async fn open_ui(app: tauri::AppHandle, server: State<'_, Server>, link_only: Op
         let r = tauri::async_runtime::spawn_blocking(move || capability::revoke_signin(port, &secret, &signin)).await;
         revoke_failed = !matches!(r, Ok(Ok(_)));
     }
-    Ok(open_answer(&opened, &page, revoke_failed, &key_problem))
+    Ok(open_answer(&opened, &page, revoke_failed, &KeyNote { problem: &key_problem, mismatch: &key_mismatch, saved: key_saved }))
+}
+
+/// What the home says about the running service's saved keys (see `open_answer`).
+struct KeyNote<'a> {
+    problem: &'a str,
+    mismatch: &'a str,
+    saved: bool,
 }
 
 /// The JSON answer of `open_ui` (see there). `key_problem`: why the running service started without its saved keys (a cancelled,
-/// denied or timed-out prompt, a locked keyring), so the home can say so (B8-01 N-L5); "" when it has them. `key_store`: this
-/// platform's secret store as a sentence names it (credentials_key::STORE_NAME), so the home names it too (B8-01 N-C2).
-fn open_answer(opened: &opener::Opened, link: &str, revoke_failed: bool, key_problem: &str) -> String {
+/// denied or timed-out prompt, a locked keyring), so the home can say so (B8-01 N-L5); "" when it has them. `key_mismatch`: the
+/// sidecar's words when the key it was handed does not open its saved keys (B8-01 W-N2); "" otherwise. `key_saved`: whether the
+/// credentials folder holds saved keys, so that the home never offers to read keys that do not exist (B8-01 W-C7). `key_store`:
+/// this platform's secret store as a sentence names it (credentials_key::STORE_NAME), so the home names it too (B8-01 N-C2).
+fn open_answer(opened: &opener::Opened, link: &str, revoke_failed: bool, key: &KeyNote<'_>) -> String {
     let (state, detail) = match opened {
         opener::Opened::Confirmed => ("confirmed", ""),
         opener::Opened::Started => ("started", ""),
         opener::Opened::Failed(why) => ("failed", why.as_str()),
     };
     let link = if matches!(opened, opener::Opened::Confirmed) { "" } else { link };
-    serde_json::json!({ "opened": state, "detail": detail, "link": link, "revoke_failed": revoke_failed, "key_problem": key_problem,
-                        "key_store": credentials_key::STORE_NAME })
+    serde_json::json!({ "opened": state, "detail": detail, "link": link, "revoke_failed": revoke_failed, "key_problem": key.problem,
+                        "key_mismatch": key.mismatch, "key_saved": key.saved, "key_store": credentials_key::STORE_NAME })
     .to_string()
 }
 
@@ -1401,7 +1446,8 @@ fn main() {
     let builder = tauri::Builder::default()
         .manage(Server(Mutex::new(None)))
         .manage(credentials_key::Cache::default())
-        .manage(KeylessStart::default());
+        .manage(KeylessStart::default())
+        .manage(KeyMismatch::default());
     // Mac App Store flavour: the granted folders are resolved and accessed again before the window can start the sidecar.
     #[cfg(feature = "mas")]
     let builder = builder.manage(folder_grants::Grants::default()).setup(|app| {
@@ -1553,13 +1599,25 @@ mod tests {
     /// B8-01 N-L5: the home learns from open_ui why the running service has no saved keys, and nothing when it has them.
     #[test]
     fn the_open_answer_carries_why_the_saved_keys_cannot_be_read() {
-        let v: serde_json::Value =
-            serde_json::from_str(&open_answer(&opener::Opened::Confirmed, "http://127.0.0.1:1/", false, "the prompt was cancelled")).unwrap();
+        let note = |problem, mismatch, saved| KeyNote { problem, mismatch, saved };
+        let v: serde_json::Value = serde_json::from_str(&open_answer(&opener::Opened::Confirmed, "http://127.0.0.1:1/", false,
+                                                                     &note("the prompt was cancelled", "", true))).unwrap();
         assert_eq!(v["opened"], "confirmed");
         assert_eq!(v["key_problem"], "the prompt was cancelled");
+        assert_eq!(v["key_mismatch"], "");
+        assert_eq!(v["key_saved"], true);
         assert_eq!(v["key_store"], credentials_key::STORE_NAME, "the home names this platform's store (B8-01 N-C2)");
-        let v: serde_json::Value = serde_json::from_str(&open_answer(&opener::Opened::Started, "http://127.0.0.1:1/", false, "")).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&open_answer(&opener::Opened::Started, "http://127.0.0.1:1/", false, &note("", "", true))).unwrap();
         assert_eq!(v["key_problem"], "");
+        // B8-01 W-N2 / W-C7: a key that does not open the saved keys, and a folder that holds none, are said to the home
+        let v: serde_json::Value =
+            serde_json::from_str(&open_answer(&opener::Opened::Started, "http://127.0.0.1:1/", false, &note("", "other key", false))).unwrap();
+        assert_eq!((v["key_problem"].as_str(), v["key_mismatch"].as_str(), v["key_saved"].as_bool()), (Some(""), Some("other key"), Some(false)));
+        let m = KeyMismatch::default();
+        assert_eq!(m.get(), "");
+        m.set("other key");
+        assert_eq!(m.get(), "other key");
         let k = KeylessStart::default();
         k.set_why("locked");
         assert_eq!(k.why(), "", "a service that has its keys says nothing");

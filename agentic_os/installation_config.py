@@ -532,6 +532,11 @@ class InstallationConfig:
         status = self.egress.model_status(role, named_only=named_only)
         problem = status["problem"]
         if problem == "needs_consent" or (problem is None and all(a.needs_consent for a in chosen)):
+            from agentic_os.model_egress import CONFIRM_AGAIN
+            remedy = status.get("remedy")
+            if remedy and remedy != CONFIRM_AGAIN:                # it cannot be confirmed with its key there: the way that works (B8-01 W-N1)
+                return None, (f"The model you chose for {who} needs your confirmation again: its address no longer counts as inside your "
+                              f"network. Nothing is sent to it, or to any other model, until then. {remedy}")
             return None, (f"The model you chose for {who} needs your confirmation again: its address no longer counts as inside your network. "
                           "Nothing is sent to it, or to any other model, until you confirm it in Settings › Models.")
         if problem == "https_required":                           # its key may not travel there, whatever the store's state (B8-01 N-A1)
@@ -1187,6 +1192,8 @@ def runtime_models(egress: ModelEgress) -> List[Dict[str, Any]]:
         e = status["endpoints"].get(a.id) or {}
         if a.id != serving and e.get("problem") == "needs_consent":
             state, detail = "mut", "Not used: it needs your confirmation again in Settings › Models"
+            if egress.consent_blocked(a):                          # it cannot be confirmed with its key there: the way that works (B8-01 W-N1)
+                detail += ". " + egress.consent_remedy(a)
         elif a.id != serving:
             state, detail = "mut", "Allowed, not selected"
         elif e.get("usable"):

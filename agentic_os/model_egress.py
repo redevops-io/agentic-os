@@ -162,6 +162,11 @@ _STORE_CLOSED = "the app's credential store is not open"
 KEY_MISSING_REMEDY = "Enter the key again in Settings › Models."
 #: Why a selected endpoint whose key may not travel to it cannot answer (problem ``https_required``), after "…, but it cannot answer now: ".
 _HTTPS_CANNOT_ANSWER = "a key is sent only over https:// to an address outside this computer and its private network"
+#: What a model that needs confirming again lets the person do (B8-01 N-C1), unless its key could not be kept there (W-N1, consent_remedy).
+CONFIRM_AGAIN = "Confirm it again in Settings › Models."
+#: How an address whose key is read from a variable is kept without it (B8-01 N-L8): authorizing it again keeps the variable, and Settings ›
+#: Models shows its remove box for a saved key only, so it is revoked first.
+_REVOKE_STEP = "revoke this address in Settings › Models, then authorize it again with no key"
 #: Where a server that asks for a key can be given one, when its address is plain http:// outside this computer's network (B8-01 N-A3).
 KEY_ONLY_OVER_HTTPS = ("Its key can be sent only to its https:// address: " + _HTTPS_CANNOT_ANSWER + ".")
 
@@ -370,7 +375,9 @@ class ModelEgress:
         """Authorize ``url`` for ``categories``. ``key``: a key to keep in the credential store for this endpoint (never stored in this module's
         files, never echoed). Re-authorizing the same address and model KEEPS the key already kept for it unless a new ``key`` or a ``key_env``
         replaces it, or ``forget_key`` removes it (B8-01/S8): the new row takes over the old row's id, so its credential reference still names
-        the kept item, whether or not the store is open now, and the key is never read for it. ``keep_key`` is accepted and means the same.
+        the kept item, whether or not the store is open now, and the key is never read for it. ``keep_key`` is accepted and means the same. A
+        key read from a variable is kept the same way: the new row names the old row's ``key_env`` (B8-01 N-L8: Confirm again sends nothing
+        about the key, and a screen with a key field has no variable field).
         ``roles``: who uses it (:data:`ROLES`); each role needs its categories (:data:`ROLE_CATEGORIES`)."""
         u = _clean_url(url)
         model = str(model or "").strip()
@@ -445,15 +452,17 @@ class ModelEgress:
             # the saved key is KEPT unless it is explicitly replaced (a new key, a named variable) or removed (forget_key): the new row takes over
             # the old row's id, so its credential reference still names the kept item. The key is not read for it, so this works with the store
             # open or closed (B8-01/S8: Confirm again, a configuration change and a retry never drop a saved key)
-            kept = None
-            if not key and not key_env and not forget_key:
-                kept = next((r for r in replaced if r.key_stored), None)
-            if kept is not None and not key_may_travel(u):
-                # a kept key follows the same https rule as a typed one, whether the store is open or closed (B8-01 F5): never kept for an
-                # address it could only be sent to over plain http outside this computer's network. Nothing is changed or deleted. The
-                # words name the way to keep the address without its key (N-A2)
-                raise ContextError("https_required", self.kept_key_refused())
-            a = Authorization(kept.id if kept is not None else "me_" + secrets.token_hex(5), u, model[:100], "inside" if inside else "outside", cats,
+            # a key read from a variable is a credential reference too (B8-01 N-L8): kept the same way, with the row's id, unless replaced or removed
+            kept, kept_env = self._kept_reference(replaced, key, key_env, forget_key)
+            if (kept is not None or kept_env is not None) and not key_may_travel(u):
+                # a kept key (or key variable) follows the same https rule as a typed one, whether the store is open or closed (B8-01 F5,
+                # N-L8): never kept for an address it could only be sent to over plain http outside this computer's network. Nothing is
+                # changed or deleted. The words name the way to keep the address without its key (N-A2)
+                raise ContextError("https_required", self.kept_key_refused(a=kept or kept_env))
+            if kept_env is not None:
+                key_env = kept_env.key_env
+            reuse = kept or kept_env
+            a = Authorization(reuse.id if reuse is not None else "me_" + secrets.token_hex(5), u, model[:100], "inside" if inside else "outside", cats,
                               key_env, str(note)[:200], round(self._clock(), 3), actor, bool(key) or kept is not None, role_list)
             if key:
                 self._keep_key(a.id, key)                                 # the key first: no authorization ever names a key that is not kept
@@ -471,6 +480,19 @@ class ModelEgress:
                 if r.key_stored and r is not kept:
                     self._forget_key(r.id)
         return a, replaced
+
+    @staticmethod
+    def _kept_reference(replaced: List["Authorization"], key: str, key_env: str,
+                        forget_key: bool) -> Tuple[Optional["Authorization"], Optional["Authorization"]]:
+        """The credential reference a re-authorized address and model keeps (B8-01 S8, N-L8): ``(row with a kept key, None)``, ``(None, row
+        whose key is read from a variable)`` or ``(None, None)``. Kept unless the request replaces it (a new key, a key variable) or removes it
+        (``forget_key``); the key is never read for it."""
+        if key or key_env or forget_key:
+            return None, None
+        kept = next((r for r in replaced if r.key_stored), None)
+        if kept is not None:
+            return kept, None
+        return None, next((r for r in replaced if r.key_env), None)
 
     @staticmethod
     def _held(e: BaseException) -> bool:
@@ -677,24 +699,42 @@ class ModelEgress:
         step = f"tick “{REMOVE_KEY_BOX}” in Settings › Models, then Authorize this address again"
         return step if cs.get("available") else step + " (the box is shown while the app's credential store is open)"
 
-    def kept_key_refused(self, *, cs: Optional[Dict[str, Any]] = None) -> str:
+    def kept_key_refused(self, *, cs: Optional[Dict[str, Any]] = None, a: Optional[Authorization] = None) -> str:
         """The refusal of a saved key kept for a plain-http address outside this computer's network (B8-01 F5), with the way to keep the address
-        without its key (N-A2)."""
+        without its key (N-A2). For a row ``a`` whose key is read from a variable (kept as well, N-L8), the remove box is not shown (Settings
+        shows it for a saved key only): the way is to revoke the address and authorize it again with no key."""
+        if a is not None and not a.key_stored and a.key_env:
+            return f"{HTTPS_REQUIRED} Its key is read from the variable {a.key_env}. To keep this address without it, {_REVOKE_STEP}."
         return f"{HTTPS_REQUIRED} To keep this address without its key, {self._remove_key_step(cs or self.credentials_state())}."
 
     def https_remedy(self, a: Authorization, *, cs: Optional[Dict[str, Any]] = None) -> str:
         """What the person can do about an endpoint whose key may not travel to it (problem ``https_required``, :meth:`key_blocked`): its https://
-        address, or, for a server that needs no key, the address without its key. Opening the store does not help, so it is not offered."""
+        address, or, for a server that needs no key, the address without its key. Opening the store does not help, so it is not offered. A key
+        variable is kept when the address is authorized again (N-L8), so the way without it is Revoke first."""
         if a.key_stored:
             return ("Use the server's https:// address in Settings › Models or, if the server needs no key, remove its saved key: "
                     f"{self._remove_key_step(cs or self.credentials_state())}.")
-        return ("Use the server's https:// address in Settings › Models or, if the server needs no key, authorize this address there again with "
-                "no key.")
+        return f"Use the server's https:// address in Settings › Models or, if the server needs no key, {_REVOKE_STEP}."
+
+    @staticmethod
+    def consent_blocked(a: Authorization) -> bool:
+        """Whether ``a`` needs confirming again and confirming it would be refused by the https rule (B8-01 W-N1, N-L11): a key is kept or named
+        for it (and kept on Confirm again) and its address is plain http:// outside this computer's network. "Confirm it again" alone is then
+        a dead end, so its words give the way that works (:meth:`consent_remedy`). Decided from the saved row only."""
+        return a.needs_consent and (a.key_stored or bool(a.key_env)) and not key_may_travel(a.url)
+
+    def consent_remedy(self, a: Authorization, *, cs: Optional[Dict[str, Any]] = None) -> str:
+        """What a row that needs confirming again says the person can do: :data:`CONFIRM_AGAIN`, or for one whose key could not be kept there
+        (:meth:`consent_blocked`) why not and :meth:`https_remedy`."""
+        if not self.consent_blocked(a):
+            return CONFIRM_AGAIN
+        return f"It cannot be confirmed with its key: {_HTTPS_CANNOT_ANSWER}. {self.https_remedy(a, cs=cs)}"
 
     def _problem_words(self, a: Authorization, problem: Optional[str], *, cs: Optional[Dict[str, Any]] = None) -> str:
         """What an endpoint's row may say of its problem (none: "")."""
         if problem == "needs_consent":
-            return NEEDS_CONSENT
+            # one whose key could not be kept there says how it can be confirmed (B8-01 W-N1), never only "authorize it again"
+            return NEEDS_CONSENT + (" " + self.consent_remedy(a, cs=cs) if self.consent_blocked(a) else "")
         if problem == "https_required":
             return f"Nothing is sent to it: {_HTTPS_CANNOT_ANSWER}. {self.https_remedy(a, cs=cs)}"
         if problem == "key_inaccessible":
@@ -749,10 +789,13 @@ class ModelEgress:
             need = set(ROLE_CATEGORIES.get(role, ()))
             chosen = [a for a in rows if a.serves(role, named_only=named_only) and need and need <= set(a.categories)]
             if chosen and all(a.needs_consent for a in chosen):
-                # the words end with the remedy, so a screen that adds the remedy when the words lack it says it once (B8-01 N-C1)
-                out.update(problem="needs_consent", remedy="Confirm it again in Settings › Models.",
+                # the words end with the remedy, so a screen that adds the remedy when the words lack it says it once (B8-01 N-C1). When no
+                # chosen row can be confirmed with its key (W-N1), the remedy says the way that works instead of "Confirm it again"
+                blocked = [a for a in chosen if self.consent_blocked(a)]
+                remedy = self.consent_remedy(blocked[0], cs=cs) if len(blocked) == len(chosen) else CONFIRM_AGAIN
+                out.update(problem="needs_consent", remedy=remedy,
                            words=(f"The model you chose for {who} needs your confirmation again: its address no longer counts as inside your "
-                                  "network, and nothing is sent to it, or to any other model, until then. Confirm it again in Settings › Models."))
+                                  f"network, and nothing is sent to it, or to any other model, until then. {remedy}"))
             else:
                 out["words"] = f"No model is selected for {who}."
             return out
@@ -847,10 +890,14 @@ class ModelEgress:
         k = key
         if not (isinstance(k, str) and k.strip()):
             k = ""
-            old = None if (key_env or forget_key) else next((r for r in self.list() if r.url == u and r.model == str(model or "") and r.key_stored), None)
-            if old is not None and not key_may_travel(u):
+            same = [r for r in self.list() if r.url == u and r.model == str(model or "")]
+            # the reference authorize keeps (B8-01 S8, N-L8): a kept key, else a key variable
+            old, old_env = self._kept_reference(same, "", str(key_env or ""), bool(forget_key))
+            if (old is not None or old_env is not None) and not key_may_travel(u):
                 # the same refusal whether or not the store is open now (B8-01 F5): the saved key would not be kept for this address
-                raise ContextError("https_required", self.kept_key_refused())
+                raise ContextError("https_required", self.kept_key_refused(a=old or old_env))
+            if old_env is not None:
+                key_env = old_env.key_env                                 # the test sends what the kept variable holds, as the saved row will
             if old is not None:
                 k = self._key_for(old)
                 if not k:
@@ -1235,5 +1282,5 @@ def default_dir() -> str:
     return _d()
 
 
-__all__ = ["ModelEgress", "Authorization", "Decision", "NEEDS_CONSENT", "CATEGORIES", "CATEGORY_WORDS", "CLASSIFICATION", "LOCAL_SERVERS", "ROLES", "ROLE_CATEGORIES",
+__all__ = ["ModelEgress", "Authorization", "Decision", "NEEDS_CONSENT", "CONFIRM_AGAIN", "CATEGORIES", "CATEGORY_WORDS", "CLASSIFICATION", "LOCAL_SERVERS", "ROLES", "ROLE_CATEGORIES",
            "ROLE_WORDS", "credential_name", "default_dir", "detect_local", "list_models", "plain_http_allowed", "probe_chat"]

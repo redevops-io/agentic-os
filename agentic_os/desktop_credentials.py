@@ -168,8 +168,9 @@ def store_item(platform: Optional[str] = None) -> str:
 
 
 def unavailable_words(platform: Optional[str] = None) -> str:
-    """Why no new key can be saved, and a saved one cannot be read, while the store is closed (the saved one is kept: B8-01 F10), naming ``platform``'s secret store (:data:`UNAVAILABLE` is this platform's)."""
-    return ("This app's credential store is not open, so a new key cannot be saved here and a key saved earlier cannot be read now (it is kept). Open the app from its launcher window (Start & open); "
+    """Why no new key can be saved, and a saved one cannot be read, while the store is closed (the saved one is kept: B8-01 F10), naming ``platform``'s secret store (:data:`UNAVAILABLE` is this platform's).
+    It claims no saved key: there may be none (B8-01 W-C7)."""
+    return ("This app's credential store is not open, so a new key cannot be saved here, and any key saved earlier cannot be read now (it stays saved). Open the app from its launcher window (Start & open); "
             f"if this stays, {store_name(platform)} did not give the app its key.")
 
 

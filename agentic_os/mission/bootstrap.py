@@ -213,6 +213,8 @@ _MAX_PROBLEM = 2000
 NO_MODEL_WORDS = "No model is chosen yet: Sidekick answers only from this app's own help and your documents, without a model."
 NO_MODEL_NEXT = ("→ to add one, open Settings › Models (or the Model view in this window): the API key of a provider you choose, or the "
                  "address of a model server on this computer or your network that speaks the OpenAI API.")
+#: What the check says when no model is chosen in the app but a provider's key variable is set in its environment (B8-01 N-L9).
+NO_MODEL_CHOSEN = "No model is chosen in Settings › Models, so none is selected for Sidekick."
 #: The screen where the person chooses the model that answers Sidekick (the launcher's Model view keeps the same list: agentic_os/model_egress.py).
 MODELS_SCREEN = "Settings › Models"
 _INDENT = "           "
@@ -310,7 +312,9 @@ def app_model_lines(*, egress: Any = None, keychain_problem: str = "", key_offer
     else:
         a = sorted(rows, key=lambda r: (-r.authorized_at, r.id))[0]
         from agentic_os.model_egress import NEEDS_CONSENT
-        why = NEEDS_CONSENT if a.needs_consent else (d.reason[:1].upper() + d.reason[1:] + ".")
+        # a row that needs confirming again says so in the status's words (with how, when its key could not be kept there: B8-01 W-N1)
+        why = ((eg.model_status("sidekick")["endpoints"].get(a.id) or {}).get("problem_words") or NEEDS_CONSENT) if a.needs_consent else (
+            d.reason[:1].upper() + d.reason[1:] + ".")
         head = f"{_model_name(a)} is allowed in {MODELS_SCREEN}, but it is not selected and cannot answer now. {why}"   # never "selected" (N2)
     return [f"  llm    : {head}", f"{_INDENT}key: {_key_words(eg, a, keychain_problem=keychain_problem, key_offered=key_offered)}"]
 
@@ -358,6 +362,12 @@ def device_report(*, keychain_problem: str = "", key_offered: bool = False, egre
     if llm.needs_setup:
         # nothing chosen and nothing found: the Model view's words, naming no provider (B8-01 F9: the app needs no particular vendor)
         print(f"  llm    : {NO_MODEL_WORDS}")
+        print(f"{_INDENT}{NO_MODEL_NEXT}")
+        return 0
+    if llm.source == "user_creds" and llm.api_key_env:
+        # a key variable alone chooses no model: said as the Model view, Settings and Sidekick say it, naming the variable, never "using your
+        # <vendor> credentials" (B8-01 N-L9). resolve_llm itself is unchanged.
+        print(f"  llm    : {NO_MODEL_CHOSEN} {llm.api_key_env} is set in this environment; that alone does not choose a model.")
         print(f"{_INDENT}{NO_MODEL_NEXT}")
         return 0
     print(f"  llm    : {llm.message}")
