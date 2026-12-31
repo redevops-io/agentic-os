@@ -534,15 +534,15 @@ class InstallationConfig:
         if problem == "needs_consent" or (problem is None and all(a.needs_consent for a in chosen)):
             return None, (f"The model you chose for {who} needs your confirmation again: its address no longer counts as inside your network. "
                           "Nothing is sent to it, or to any other model, until you confirm it in Settings › Models.")
+        if problem == "https_required":                           # its key may not travel there, whatever the store's state (B8-01 N-A1)
+            from agentic_os.model_egress import HTTPS_RULE
+            return None, (f"The model you chose for {who} is not used: its address is plain http:// outside your network. {HTTPS_RULE} "
+                          f"{status['remedy']}")
         if problem == "key_inaccessible":                         # the remedy the status gives (a different key: restore it, not Start again; N5)
             return None, (f"The key of the model you chose for {who} cannot be read now (the app's credential store is not open), so no model is "
                           f"used. {status['remedy']} The key is kept, so nothing needs to be entered again.")
         if problem == "key_missing":
             return None, (f"The key of the model you chose for {who} is missing, so no model is used. Enter it again in Settings › Models.")
-        sel = self.egress.find(str(status.get("selected") or ""))
-        if sel is not None and self.egress.key_blocked(sel):
-            from agentic_os.model_egress import HTTPS_REQUIRED
-            return None, f"The model you chose for {who} is not used: its address is plain http:// outside your network. {HTTPS_REQUIRED}"
         return None, (f"The model you chose for {who} cannot be used now, so no model is used. Open Settings › Models to check it.")
 
     def suite_environment(self) -> Dict[str, str]:

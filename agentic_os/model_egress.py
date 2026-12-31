@@ -125,8 +125,11 @@ def plain_http_allowed(host: str) -> bool:
 
 #: The rule for a key (the launcher's too): it travels only over https://, unless the address is on this computer or its private network. Said
 #: wherever a key is refused for that reason: when it is typed, when a saved one would be kept for such an address, and when one would be sent.
-HTTPS_REQUIRED = ("A key is sent only over https:// to an address outside this computer and its private network. Use the https:// address of "
-                  "that server.")
+HTTPS_RULE = "A key is sent only over https:// to an address outside this computer and its private network."
+HTTPS_REQUIRED = HTTPS_RULE + " Use the https:// address of that server."
+#: The box of Settings › Models (redevops-projects ContextPlaces.tsx) that removes the key saved for an address when it is authorized again: the
+#: way to keep a plain-http outside address without its key (B8-01 N-A1/N-A2). Settings shows it only while the credential store is open.
+REMOVE_KEY_BOX = "Remove the key saved for this address and model"
 
 
 def key_may_travel(url: str) -> bool:
@@ -157,6 +160,10 @@ _KEY_PROBLEM = {"inaccessible": "key_inaccessible", "missing": "key_missing"}
 _STORE_CLOSED = "the app's credential store is not open"
 #: What a missing kept key says, wherever it is said (model_status, Test, Sidekick): never the closed store's "cannot be read" (B8-01 N3).
 KEY_MISSING_REMEDY = "Enter the key again in Settings › Models."
+#: Why a selected endpoint whose key may not travel to it cannot answer (problem ``https_required``), after "…, but it cannot answer now: ".
+_HTTPS_CANNOT_ANSWER = "a key is sent only over https:// to an address outside this computer and its private network"
+#: Where a server that asks for a key can be given one, when its address is plain http:// outside this computer's network (B8-01 N-A3).
+KEY_ONLY_OVER_HTTPS = ("Its key can be sent only to its https:// address: " + _HTTPS_CANNOT_ANSWER + ".")
 
 
 def reading_remedy(remedy: str) -> str:
@@ -306,14 +313,18 @@ class ModelEgress:
         return ("The variable must be set where the app is started, and its name listed in AGENTIC_OS_SIDECAR_ENV there too (a name the app reads "
                 "itself, such as OPENAI_API_KEY, needs no listing); then quit the app and open it again.")
 
-    def key_help(self, key_env: str = "") -> str:
+    def key_help(self, key_env: str = "", url: str = "") -> str:
         """Where the key of a server that asks for one can be given in this app now (it follows "The server asks for a key"): the API key field
-        when the credential store is open; else a named variable, when one can reach this app; else what to do to open the store."""
+        when the credential store is open; else a named variable, when one can reach this app; else what to do to open the store. For an
+        address ``url`` a key may not travel to (plain http:// outside this computer's network), only its https:// address (B8-01 N-A3): a key
+        typed there would be refused."""
         cs = self.credentials_state()
         name = str(key_env or "")
         if name and _KEY_ENV.match(name) and not (self._env().get(name) or "").strip():
             # the key is to come from a variable: say that it is not set, never only "the API key field" (B8-01 W-3)
             return "No key was sent: " + self.env_key_missing(name, then="then try again")
+        if url and not key_may_travel(url):
+            return KEY_ONLY_OVER_HTTPS + " Use the https:// address of that server, then try again."
         if cs["available"]:
             return "Enter its key in the API key field, then try again."
         if cs["env_keys"] and self.env_field:
@@ -380,6 +391,9 @@ class ModelEgress:
                                                 + ", ".join(CATEGORY_WORDS[c] for c in missing) + ".")
         if key_env and not _KEY_ENV.match(str(key_env)):
             raise ContextError("bad_key_env", "Name the environment variable that holds the key (upper-case letters, digits and underscores), not the key itself.")
+        if key_env and not key_may_travel(u):
+            # a key named by a variable follows the same https rule as a typed or a kept one (B8-01 N-A4): such a row would send nothing
+            raise ContextError("https_required", HTTPS_REQUIRED)
         if key_env and self._packaged() and not self._env().get(str(key_env)):
             # an installed app's environment was fixed when it started: a variable that is not set now never will be in this run, so an
             # endpoint saved with it would send no key (DMG audit MJ-5). A server or command keeps the old behaviour (set it, start again).
@@ -436,8 +450,9 @@ class ModelEgress:
                 kept = next((r for r in replaced if r.key_stored), None)
             if kept is not None and not key_may_travel(u):
                 # a kept key follows the same https rule as a typed one, whether the store is open or closed (B8-01 F5): never kept for an
-                # address it could only be sent to over plain http outside this computer's network. Nothing is changed or deleted.
-                raise ContextError("https_required", HTTPS_REQUIRED)
+                # address it could only be sent to over plain http outside this computer's network. Nothing is changed or deleted. The
+                # words name the way to keep the address without its key (N-A2)
+                raise ContextError("https_required", self.kept_key_refused())
             a = Authorization(kept.id if kept is not None else "me_" + secrets.token_hex(5), u, model[:100], "inside" if inside else "outside", cats,
                               key_env, str(note)[:200], round(self._clock(), 3), actor, bool(key) or kept is not None, role_list)
             if key:
@@ -656,10 +671,32 @@ class ModelEgress:
     def _named(a: Authorization) -> str:
         return f"{a.url} ({a.model})" if a.model else a.url
 
-    def _problem_words(self, a: Authorization, problem: Optional[str]) -> str:
+    @staticmethod
+    def _remove_key_step(cs: Dict[str, Any]) -> str:
+        """How the key saved for an address is removed while the address is kept (the box of Settings › Models, shown while the store is open)."""
+        step = f"tick “{REMOVE_KEY_BOX}” in Settings › Models, then Authorize this address again"
+        return step if cs.get("available") else step + " (the box is shown while the app's credential store is open)"
+
+    def kept_key_refused(self, *, cs: Optional[Dict[str, Any]] = None) -> str:
+        """The refusal of a saved key kept for a plain-http address outside this computer's network (B8-01 F5), with the way to keep the address
+        without its key (N-A2)."""
+        return f"{HTTPS_REQUIRED} To keep this address without its key, {self._remove_key_step(cs or self.credentials_state())}."
+
+    def https_remedy(self, a: Authorization, *, cs: Optional[Dict[str, Any]] = None) -> str:
+        """What the person can do about an endpoint whose key may not travel to it (problem ``https_required``, :meth:`key_blocked`): its https://
+        address, or, for a server that needs no key, the address without its key. Opening the store does not help, so it is not offered."""
+        if a.key_stored:
+            return ("Use the server's https:// address in Settings › Models or, if the server needs no key, remove its saved key: "
+                    f"{self._remove_key_step(cs or self.credentials_state())}.")
+        return ("Use the server's https:// address in Settings › Models or, if the server needs no key, authorize this address there again with "
+                "no key.")
+
+    def _problem_words(self, a: Authorization, problem: Optional[str], *, cs: Optional[Dict[str, Any]] = None) -> str:
         """What an endpoint's row may say of its problem (none: "")."""
         if problem == "needs_consent":
             return NEEDS_CONSENT
+        if problem == "https_required":
+            return f"Nothing is sent to it: {_HTTPS_CANNOT_ANSWER}. {self.https_remedy(a, cs=cs)}"
         if problem == "key_inaccessible":
             return f"Its key is saved, but it cannot be read now ({_STORE_CLOSED}). It is kept: nothing needs to be entered again."
         if problem == "key_missing":
@@ -670,6 +707,8 @@ class ModelEgress:
 
     def cannot_answer(self, a: Authorization, problem: Optional[str]) -> str:
         """Why a selected endpoint cannot answer now, as the end of "…, but it cannot answer now: " ("" when it has no problem)."""
+        if problem == "https_required":
+            return _HTTPS_CANNOT_ANSWER
         if problem == "key_inaccessible":
             return f"its key cannot be read ({_STORE_CLOSED})"
         if problem == "key_missing":
@@ -682,8 +721,10 @@ class ModelEgress:
     def model_status(self, role: str = "sidekick", *, named_only: bool = False) -> Dict[str, Any]:
         """The one status every screen shows for ``role`` (B8-01). ``selected``: the endpoint routing picks for the role (unchanged, :meth:`for_role`;
         configuration, never a claim that it answers). ``answering``: the selected endpoint when it can be used now (its key is readable or none
-        is needed, and it needs no consent), else None. ``problem``: None, ``key_inaccessible``, ``key_missing`` or ``needs_consent``. ``words``:
-        one sentence any screen may show as it is (for ``key_inaccessible`` it ends with ``remedy``). ``remedy``: what the person can do, or None.
+        is needed, it needs no consent, and its key may travel to it), else None. ``problem``: None, ``https_required`` (a key kept or named for
+        a plain-http address outside this computer's network, :meth:`key_blocked`: nothing is sent there, whatever the store's state, so it comes
+        before ``key_inaccessible`` and ``key_missing``), ``key_inaccessible``, ``key_missing`` or ``needs_consent``. ``words``: one sentence any
+        screen may show as it is (when there is a ``remedy`` it ends with it, so a screen never says it twice). ``remedy``: what the person can do, or None.
         ``endpoints``: per id, ``selected``, ``key`` (:data:`KEY_STATES`), ``usable``, ``problem`` and ``problem_words``. Nothing is probed: a
         model server's reachability is said only by Test. Never a key."""
         rows, st = self._read()
@@ -694,9 +735,10 @@ class ModelEgress:
         by_id: Dict[str, Authorization] = {}
         for a in rows:
             ks = self.key_state(a, cs=cs)
-            problem = "needs_consent" if a.needs_consent else _KEY_PROBLEM.get(ks)
+            # a key that may not travel to the address (B8-01 N-A1): nothing is sent there, so it cannot answer whether or not the key can be read
+            problem = "needs_consent" if a.needs_consent else "https_required" if self.key_blocked(a) else _KEY_PROBLEM.get(ks)
             endpoints[a.id] = {"selected": sel is not None and a.id == sel.id, "key": ks, "usable": problem is None, "problem": problem,
-                               "problem_words": self._problem_words(a, problem)}
+                               "problem_words": self._problem_words(a, problem, cs=cs)}
             by_id[a.id] = a
         who = ROLE_WORDS.get(role, role)
         out: Dict[str, Any] = {"selected": None, "answering": None, "problem": None, "remedy": None, "endpoints": endpoints}
@@ -707,9 +749,10 @@ class ModelEgress:
             need = set(ROLE_CATEGORIES.get(role, ()))
             chosen = [a for a in rows if a.serves(role, named_only=named_only) and need and need <= set(a.categories)]
             if chosen and all(a.needs_consent for a in chosen):
+                # the words end with the remedy, so a screen that adds the remedy when the words lack it says it once (B8-01 N-C1)
                 out.update(problem="needs_consent", remedy="Confirm it again in Settings › Models.",
                            words=(f"The model you chose for {who} needs your confirmation again: its address no longer counts as inside your "
-                                  "network. Nothing is sent to it, or to any other model, until you confirm it in Settings › Models."))
+                                  "network, and nothing is sent to it, or to any other model, until then. Confirm it again in Settings › Models."))
             else:
                 out["words"] = f"No model is selected for {who}."
             return out
@@ -717,6 +760,9 @@ class ModelEgress:
         out.update(selected=sel.id, answering=sel.id if e["usable"] else None, problem=e["problem"])
         if e["problem"] is None:
             out["words"] = f"Your questions go to {self._named(a)}." if role == "sidekick" else f"{self._named(a)} is selected for {who}."
+        elif e["problem"] == "https_required":                          # never the store's remedy: opening it does not make it answer (N-A1)
+            remedy = self.https_remedy(a, cs=cs)
+            out.update(remedy=remedy, words=f"{self._named(a)} is selected, but it cannot answer now: {self.cannot_answer(a, e['problem'])}. {remedy}")
         elif e["problem"] == "key_inaccessible":
             remedy = (reading_remedy(cs.get("remedy") or "") or (cs.get("words") if cs.get("problem") == "key_mismatch" else "")
                       or "Open the app from its launcher window (Start & open), so that it can open its credential store.")
@@ -761,7 +807,7 @@ class ModelEgress:
             k = self._key_for(a)
             if k is None:
                 return {"ok": False, "models": [], "words": self._kept_key_unreadable(a)}
-            return list_models(a.url, k, timeout=timeout, no_key_words=self.key_help(a.key_env))
+            return list_models(a.url, k, timeout=timeout, no_key_words=self.key_help(a.key_env, url=a.url))
         u = _clean_url(url)
         if key is not None and not isinstance(key, str):
             raise ContextError("bad_key", "The key must be text.")
@@ -775,7 +821,7 @@ class ModelEgress:
         if allow_external is not True and not self._in_boundary(u):
             raise ContextError("external_not_allowed", "That address is outside your trust boundary. Confirm that it may be asked (the same "
                                                        "confirmation as for authorizing it), then list its models.")
-        return list_models(u, k, timeout=timeout, no_key_words=no_key_words or self.key_help())
+        return list_models(u, k, timeout=timeout, no_key_words=no_key_words or self.key_help(url=u))
 
     def _kept_key_unreadable(self, a: Authorization) -> str:
         """A key is kept for ``a`` and none can be sent now, in the words of its :meth:`key_state` (B8-01 N3): ``missing`` (the open store does not
@@ -796,13 +842,15 @@ class ModelEgress:
         cannot be read now is said, and the address is not asked without it. Raises ContextError for an address or key that may not be asked at
         all (as listing does)."""
         u = _clean_url(url)
+        if key_env and _KEY_ENV.match(str(key_env)) and not key_may_travel(u) and not (isinstance(key, str) and key.strip()):
+            raise ContextError("https_required", HTTPS_REQUIRED)            # as authorize refuses it (B8-01 N-A4), before anything is asked
         k = key
         if not (isinstance(k, str) and k.strip()):
             k = ""
             old = None if (key_env or forget_key) else next((r for r in self.list() if r.url == u and r.model == str(model or "") and r.key_stored), None)
             if old is not None and not key_may_travel(u):
                 # the same refusal whether or not the store is open now (B8-01 F5): the saved key would not be kept for this address
-                raise ContextError("https_required", HTTPS_REQUIRED)
+                raise ContextError("https_required", self.kept_key_refused())
             if old is not None:
                 k = self._key_for(old)
                 if not k:
@@ -812,7 +860,7 @@ class ModelEgress:
             elif key_env:
                 env = os.environ if self._environ is None else self._environ
                 k = env.get(str(key_env), "") if _KEY_ENV.match(str(key_env)) else ""
-        help_words = self.key_help(str(key_env or ""))
+        help_words = self.key_help(str(key_env or ""), url=u)
         listed = self.list_models(url=u, key=k, allow_external=allow_external, timeout=timeout, no_key_words=help_words)
         chat = probe_chat(u, str(model), k, timeout=timeout, no_key_words=help_words) if model else None
         if not listed.get("ok"):
@@ -945,7 +993,7 @@ class ModelEgress:
         key = self._key_for(a)
         if key is None:
             return {"ok": False, "words": self._kept_key_unreadable(a), "status": None, "ms": 0}
-        out = probe_chat(a.url, a.model, key, timeout=timeout, no_key_words=self.key_help(a.key_env))
+        out = probe_chat(a.url, a.model, key, timeout=timeout, no_key_words=self.key_help(a.key_env, url=a.url))
         self.audit("test", endpoint=a.id, ok=bool(out["ok"]), status=int(out["status"] or 0), ms=int(out["ms"]), actor=actor)
         return out
 

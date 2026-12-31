@@ -335,7 +335,8 @@ async fn open_ui(app: tauri::AppHandle, server: State<'_, Server>, link_only: Op
 }
 
 /// The JSON answer of `open_ui` (see there). `key_problem`: why the running service started without its saved keys (a cancelled,
-/// denied or timed-out prompt, a locked keyring), so the home can say so (B8-01 N-L5); "" when it has them.
+/// denied or timed-out prompt, a locked keyring), so the home can say so (B8-01 N-L5); "" when it has them. `key_store`: this
+/// platform's secret store as a sentence names it (credentials_key::STORE_NAME), so the home names it too (B8-01 N-C2).
 fn open_answer(opened: &opener::Opened, link: &str, revoke_failed: bool, key_problem: &str) -> String {
     let (state, detail) = match opened {
         opener::Opened::Confirmed => ("confirmed", ""),
@@ -343,8 +344,9 @@ fn open_answer(opened: &opener::Opened, link: &str, revoke_failed: bool, key_pro
         opener::Opened::Failed(why) => ("failed", why.as_str()),
     };
     let link = if matches!(opened, opener::Opened::Confirmed) { "" } else { link };
-    serde_json::json!({ "opened": state, "detail": detail, "link": link, "revoke_failed": revoke_failed, "key_problem": key_problem })
-        .to_string()
+    serde_json::json!({ "opened": state, "detail": detail, "link": link, "revoke_failed": revoke_failed, "key_problem": key_problem,
+                        "key_store": credentials_key::STORE_NAME })
+    .to_string()
 }
 
 /// The port and secret of the control plane this launcher started, when it still runs.
@@ -1555,6 +1557,7 @@ mod tests {
             serde_json::from_str(&open_answer(&opener::Opened::Confirmed, "http://127.0.0.1:1/", false, "the prompt was cancelled")).unwrap();
         assert_eq!(v["opened"], "confirmed");
         assert_eq!(v["key_problem"], "the prompt was cancelled");
+        assert_eq!(v["key_store"], credentials_key::STORE_NAME, "the home names this platform's store (B8-01 N-C2)");
         let v: serde_json::Value = serde_json::from_str(&open_answer(&opener::Opened::Started, "http://127.0.0.1:1/", false, "")).unwrap();
         assert_eq!(v["key_problem"], "");
         let k = KeylessStart::default();

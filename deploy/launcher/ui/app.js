@@ -53,12 +53,19 @@
     } catch (e) { if (gen === openGen) { hideLink(); say("Could not show the app's address:\n" + e); } }
     finally { if (linkGen === gen) linkGen = -1; }
   };
-  // The app's service started without its saved keys (a cancelled, denied or timed-out prompt, a locked keyring): said on the home too, with
-  // the launcher's own reason, not only in the Model view (B8-01 N-L5). `key_problem` comes from open_ui; nothing else is asked for it.
-  const keyNote = (r) => (str(obj(r).key_problem)
-    ? "\nSaved keys cannot be read now: " + str(obj(r).key_problem) + " Press “Start & open” again to read them once more (unlock the keyring or "
-      + "answer the prompt if one asks); the running app then gets them, with no restart."
-    : "");
+  // The app's service started without its saved keys (a cancelled, denied or timed-out prompt, a locked keychain or keyring): said on the home
+  // too, with the launcher's own reason, not only in the Model view (B8-01 N-L5). `key_problem` comes from open_ui; nothing else is asked for
+  // it. `key_store` is this platform's store as the launcher names it (credentials_key.rs STORE_NAME, B8-01 N-C2): a keychain or a keyring is
+  // unlocked; Windows Credential Manager is not, and asks nothing.
+  const keyNote = (r) => {
+    const why = str(obj(r).key_problem);
+    if (!why) return "";
+    const store = str(obj(r).key_store);
+    const hint = store === "Windows Credential Manager" ? ""
+      : " (unlock " + (store || "the computer's secret store") + " or answer the prompt if one asks)";
+    return "\nSaved keys cannot be read now: " + why + " Press “Start & open” again to read them once more" + hint
+      + "; the running app then gets them, with no restart.";
+  };
   const openAnswer = (raw) => {
     try { const r = JSON.parse(raw); if (r && typeof r.opened === "string") return r; } catch (e) { /* below */ }
     return { opened: "failed", detail: "the launcher gave an unexpected answer", link: "" };
