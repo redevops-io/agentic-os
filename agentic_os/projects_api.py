@@ -1914,7 +1914,9 @@ def _model_failure_reply(consult: Any, *, desktop: bool, context: Any = None) ->
         sel = (status.get("endpoints") or {}).get(str(status.get("selected") or "")) or {}
         if reason == "key_unavailable" and status.get("problem") == "key_inaccessible":
             what = "The key kept for the model cannot be read now: the app's credential store is not open."
-            fix = (str(status.get("remedy") or "") + " The key is kept: nothing needs to be entered again. Then ask again.").strip()
+            # true also when the app's item in the computer's secret store is missing or replaced (B8-01 N-D2): never "nothing needs to be entered"
+            fix = (str(status.get("remedy") or "") + " The key is not removed: once the app's credential store opens again, it is used without "
+                   "being entered again. Then ask again.").strip()
         elif reason == "key_unavailable" and status.get("problem") == "key_missing":
             a = _selected_endpoint(context, status)
             if a is not None and a.key_env and not a.key_stored:

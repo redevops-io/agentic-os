@@ -164,7 +164,10 @@ def test_snap_b1_the_window_says_opened_only_when_the_opener_confirmed():
     revoke = ui.split("if matches!(opened, opener::Opened::Failed(_)) {")[1].split("\n    }")[0]
     assert "capability::revoke_signin(port, &secret, &signin)" in revoke
     assert "revoke_failed = !matches!(r, Ok(Ok(_)));" in revoke                # and says so when the revoke did not get through
-    assert "Ok(open_answer(&opened, &page, revoke_failed, &key_problem))" in ui   # B8-01 N-L5: and why saved keys cannot be read
+    # B8-01 N-L5: and why saved keys cannot be read; W-N2: a key that does not open them; W-C7: whether there are any
+    # N-D4: and whether unlocking may help
+    assert ("Ok(open_answer(&opened, &page, revoke_failed, &KeyNote { problem: &key_problem, mismatch: &key_mismatch, saved: key_saved, unlock }))"
+            in ui) and "let unlock = !credentials_key::unlock_does_not_help(&key_problem);" in ui
 
 
 def test_snap_b1_the_snap_stages_no_xdg_open_of_its_own():

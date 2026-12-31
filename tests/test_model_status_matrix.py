@@ -211,7 +211,9 @@ def _truthful(state: str, *texts) -> None:
         # the store note (``credentials``: whether a NEW key can be kept) keeps "To keep a key:"; every word about the saved key reads it
         about_saved = " ".join(_text({k: v for k, v in t.items() if k != "credentials"} if isinstance(t, dict) else t) for t in texts)
         assert "To keep a key:" not in about_saved, about_saved
-        assert "missing" not in blob and "enter it again" not in blob and "Enter the key again" not in blob, blob
+        # (the macOS and Windows remedies may say that the app's item in the computer's secret store is missing: never the key itself)
+        assert "key is missing" not in blob and "Key: missing" not in blob and "enter it again" not in blob and "Enter the key again" not in blob, blob
+        assert "nothing needs to be entered again" not in blob, blob                     # N-D2: false while the store's item is gone
     if state.startswith("missing"):
         assert "credential store is not open" not in blob and "cannot be read" not in blob and "Start & open" not in blob, blob
     if state.startswith("https_"):
@@ -235,7 +237,8 @@ def test_every_surface_says_the_same_true_status(state, quiet, srv, monkeypatch)
     assert isinstance(st["words"], str) and st["words"]
     if problem == "key_inaccessible":
         assert st["remedy"] and st["words"].endswith(st["remedy"]) and "cannot answer now: its key cannot be read" in st["words"]
-        assert "It is kept: nothing needs to be entered again." in e["problem_words"]
+        # N-D2: true also when the store's item is missing or replaced (the sidecar cannot tell): never "nothing needs to be entered again"
+        assert e["problem_words"].endswith("It is not removed: once the app's credential store opens again, it is used without being entered again.")
         if state != "inaccessible_key_mismatch":                       # C1: this platform's remedy, worded for reading the saved key
             from agentic_os.desktop_credentials import unavailable_remedy
             from agentic_os.model_egress import reading_remedy
@@ -255,8 +258,9 @@ def test_every_surface_says_the_same_true_status(state, quiet, srv, monkeypatch)
                 step += " (the box is shown while the app's credential store is open)"
             remedy = f"Use the server's https:// address in Settings › Models or, if the server needs no key, remove its saved key: {step}."
         else:
-            remedy = ("Use the server's https:// address in Settings › Models or, if the server needs no key, authorize this address there again "
-                      "with no key.")
+            # a key variable is kept when the address is authorized again (N-L8), so the way without it is Revoke first
+            remedy = ("Use the server's https:// address in Settings › Models or, if the server needs no key, revoke this address in Settings › "
+                      "Models, then authorize it again with no key.")
         assert st["remedy"] == remedy, st["remedy"]
         assert st["words"] == (f"{srv.url} (m) is selected, but it cannot answer now: a key is sent only over https:// to an address outside "
                                f"this computer and its private network. {remedy}"), st["words"]
@@ -285,7 +289,7 @@ def test_every_surface_says_the_same_true_status(state, quiet, srv, monkeypatch)
     assert {k: status["models"]["endpoints"][0][k] for k in e} == e
     side = status["models"]["problems"].get("sidekick")
     if problem == "key_inaccessible":
-        assert "cannot be read now (the app's credential store is not open)" in side and "nothing needs to be entered again" in side
+        assert "cannot be read now (the app's credential store is not open)" in side and "it is used without being entered again" in side
     elif state == "missing_item":
         assert "is missing" in side and "Enter it again in Settings › Models" in side
     elif problem == "needs_consent":
@@ -751,6 +755,8 @@ def test_w2_n5l_wc2_f7_the_closed_store_words_fit_the_platform_and_its_causes(pl
         assert "keychain" not in words.lower() and "keyring" in dc.unavailable_words(platform)
     else:
         assert "Always Allow" in remedy and "or OK, when that prompt offers only Cancel and OK" in remedy
+        # N-D2: a missing or replaced keychain item is not fixed by unlocking, and the launcher's Model view says which
+        assert "the app's keychain item may be missing or replaced, which unlocking does not fix" in remedy and "Model view" in remedy
         assert "keychain" in dc.unavailable_words(platform)
     # the status every screen shows carries this platform's remedy, worded for reading the saved key
     ctx, store = quiet / "context", quiet / "credentials"
@@ -765,7 +771,8 @@ def test_wc3_the_launcher_problem_is_shown_whole_in_the_device_check(quiet, srv)
     folder = "C:\\Users\\tester\\AppData\\Local\\io.redevops.agentic-apps\\credentials"
     problem = (f"Saved keys exist in {folder}, but the key that opens them is missing from Windows Credential Manager, so no new key was made "
                "(it could not open them). Nothing was changed. If the app's entry in Windows Credential Manager can be restored (from a backup, "
-               "or the computer and user they were saved on), restore it and start the app again. To start again without them instead: quit "
+               "or the computer and user they were saved on), restore it, then press Start & open in the app's window again. To start again "
+               "without them instead: quit "
                f"the app, move the folder {folder} away, then start the app again. The model keys and app connection keys saved in it are then "
                "lost to the app and must be entered again; the folder you moved stays as it was, so it can be put back if the key is found.")
     assert len(problem) > 600
@@ -962,3 +969,247 @@ def test_n_c1_the_needs_consent_remedy_is_said_once(quiet, srv):
                            "and nothing is sent to it, or to any other model, until then. Confirm it again in Settings › Models.")
     ui = st["words"] + ("" if st["remedy"] in st["words"] else " " + st["remedy"])
     assert ui.count("in Settings › Models") == 1 and ui.count("onfirm it") == 1
+
+
+# ── B8-01 last round: N-L8, W-N1/N-L11, W-C7 ───────────────────────────────────────────────────────────────────────────────────────
+def _consent_env_row(root: Path, url: str, *, store_open: bool = True, environ=None) -> ModelEgress:
+    """A 0.1.11 row (Linux keeps a key as a variable): saved as inside with a key variable, read after the stricter rule made it outside, so it
+    needs confirming again (the upgrade path of N-L8)."""
+    ctx, store = root / "context", root / "credentials"
+    ModelEgress(ctx, credentials=_open(store), environ={ENV_NAME: KEY}, in_boundary=lambda u: True).authorize(
+        url, categories=CATS, model="m", roles=ROLES, key_env=ENV_NAME)
+    reader = _open(store) if store_open else _closed(store)
+    return ModelEgress(ctx, credentials=reader, environ={ENV_NAME: KEY} if environ is None else environ, in_boundary=lambda u: False)
+
+
+@pytest.mark.parametrize("store_open", [True, False])
+def test_n_l8_confirm_again_keeps_the_key_variable_of_a_row_that_needs_consent(store_open, quiet, srv):
+    """N-L8: Confirm again (the same address and model authorized again with nothing about the key, as Settings sends it with the store open,
+    and as the launcher's Model view always sends it) saved the new row without its key variable: the binding was lost and the row read
+    "Selected" with no key. The variable is a credential reference like a kept key: the new row keeps it, with the same id; the check before
+    saving sends what it holds; only the explicit removal drops it."""
+    eg = _consent_env_row(quiet, srv.url, store_open=store_open)
+    a = eg.list()[0]
+    assert a.needs_consent and a.key_env == ENV_NAME and not a.key_stored
+    checked = eg.check_before_save(srv.url, model="m", allow_external=True)          # the server answers only with the variable's key
+    assert checked["ok"] is True, checked["words"]
+    b = eg.authorize(srv.url, categories=CATS, model="m", roles=ROLES, allow_external=True)
+    assert (b.id, b.key_env, b.key_stored, b.needs_consent, b.boundary) == (a.id, ENV_NAME, False, False, "outside")
+    assert eg.list() == [b] and eg.key_state(b) == "readable"
+    st = eg.model_status()
+    assert st["selected"] == st["answering"] == a.id and st["problem"] is None
+    assert eg.chat_model(eg.decide({"question"}, role="sidekick"), parts={}).complete("s", "u") == "ready"
+    assert set(srv.auth) == {"Bearer " + KEY}
+    # a variable that is not set for this run is still kept (the reference is the person's), and said as missing, never as no key
+    unset = ModelEgress(quiet / "context", credentials=eg.credentials, environ={}, in_boundary=lambda u: False)
+    c = unset.authorize(srv.url, categories=CATS, model="m", roles=ROLES, allow_external=True)
+    assert (c.id, c.key_env) == (a.id, ENV_NAME) and unset.key_state(c) == "missing" and unset.model_status()["problem"] == "key_missing"
+    # the explicit removal drops it (the API's forget_key); a new key or another variable replaces it
+    d = eg.authorize(srv.url, categories=CATS, model="m", roles=ROLES, allow_external=True, forget_key=True)
+    assert d.key_env == "" and not d.key_stored and eg.key_state(d) == "none_needed"
+    e = eg.authorize(srv.url, categories=CATS, model="m", roles=ROLES, allow_external=True)                 # nothing to keep any more
+    assert e.key_env == "" and not e.key_stored
+    assert KEY not in json.dumps([r.public() for r in eg.list()])
+
+
+def test_n_l8_the_browser_route_keeps_the_key_variable_on_confirm_again(quiet, srv, monkeypatch):
+    """N-L8 through POST /api/model-egress with exactly what Settings › Models sends on Confirm again with the store open (redevops-projects
+    v0.5.24 ContextPlaces.tsx confirmAgain + save: url, model, categories, roles, allow_external; no key, key_env, keep_key or forget_key):
+    the test before saving passes with the variable's key, and the row keeps its id and variable. The remove box's forget_key drops it."""
+    from tests._desktop_world import DesktopWorld
+    from agentic_os.app import llm
+    import shutil
+    monkeypatch.setattr(pa, "_SIDEKICK", None)
+    monkeypatch.setattr(pa, "_SIDEKICK_TRIED", False)
+    seed = _consent_env_row(quiet / "seed", srv.url)
+    w = DesktopWorld(quiet / "w", monkeypatch, apps=True)
+    shutil.copytree(quiet / "seed" / "context", w.context_dir, dirs_exist_ok=True)
+    monkeypatch.setattr(dc, "CREDENTIALS", seed.credentials)
+    monkeypatch.setattr(llm, "_is_in_boundary_host", lambda *a, **k: False)
+    monkeypatch.setenv(ENV_NAME, KEY)
+    before = w.get("/api/model-egress").json()["endpoints"][0]
+    assert before["needs_consent"] is True and before["key_env"] == ENV_NAME
+    body = {"url": srv.url, "model": "m", "categories": CATS, "roles": ROLES, "allow_external": True}
+    r = w.post("/api/model-egress", body)
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert got["authorization"]["id"] == before["id"] and got["authorization"]["key_env"] == ENV_NAME
+    ep = got["endpoints"][0]
+    assert ep["key"] == "readable" and ep["usable"] is True and got["answering"] == before["id"] and "needs_consent" not in ep
+    r = w.post("/api/model-egress", {**body, "forget_key": True, "save_anyway": True})
+    assert r.status_code == 200 and r.json()["authorization"]["key_env"] == "" and r.json()["endpoints"][0]["key"] == "none_needed"
+    assert KEY not in json.dumps(got) + r.text
+
+
+@pytest.mark.parametrize("store_open", [True, False])
+def test_n_l8_a_kept_key_variable_follows_the_https_rule_with_the_way_out(store_open, quiet, srv, monkeypatch):
+    """N-L8 + F5: a key variable kept on Confirm again is refused for a plain-http address outside this computer's network, as a kept key is,
+    by Authorize and by the check before saving; nothing is changed. Settings shows the remove box for a saved key only, so the words give the
+    way that works for a variable (revoke, then authorize with no key), and following it works."""
+    eg = _consent_env_row(quiet, srv.url, store_open=store_open)
+    _http_outside(monkeypatch)
+    a = eg.list()[0]
+    refused = (f"{HTTPS_REQUIRED} Its key is read from the variable {ENV_NAME}. To keep this address without it, revoke this address in "
+               "Settings › Models, then authorize it again with no key.")
+    for call in (lambda: eg.authorize(srv.url, categories=CATS, model="m", roles=ROLES, allow_external=True),
+                 lambda: eg.check_before_save(srv.url, model="m", allow_external=True)):
+        with pytest.raises(ContextError) as e:
+            call()
+        assert e.value.code == "https_required" and e.value.message == refused, e.value.message
+    assert eg.list() == [a] and srv.auth == []                                                  # nothing changed, nothing asked
+    assert eg.revoke(a.id)
+    b = eg.authorize(srv.url, categories=CATS, model="m", roles=ROLES, allow_external=True)
+    assert not b.key_env and not b.key_stored and eg.model_status()["answering"] == b.id
+
+
+@pytest.mark.parametrize("kind", ["kept_key", "key_env"])
+@pytest.mark.parametrize("store_open", [True, False])
+def test_w_n1_a_row_that_needs_consent_but_cannot_be_confirmed_with_its_key_says_the_way_that_works(kind, store_open, quiet, srv, monkeypatch):
+    """W-N1 / N-L11: a needs-consent row at a plain-http address outside this computer's network with a kept key (or key variable) said
+    "Confirm it again", and Confirm then always failed on the https rule: a dead end. Its status (the needs-consent words and remedy, the row's
+    problem_words, and every surface built on them) now says that it cannot be confirmed with its key, and how it can: its https:// address,
+    or without its key. The problem stays needs_consent and the row stays not selected, so Settings' "Allowed, not selected" pill (pinned UI,
+    src/data/modelStatus.ts statusPill) is unchanged."""
+    ctx, store = quiet / "context", quiet / "credentials"
+    if kind == "kept_key":
+        ModelEgress(ctx, credentials=_open(store), in_boundary=lambda u: True).authorize(srv.url, categories=CATS, model="m", roles=ROLES, key=KEY)
+        eg = ModelEgress(ctx, credentials=_open(store) if store_open else _closed(store), in_boundary=lambda u: False)
+    else:
+        eg = _consent_env_row(quiet, srv.url, store_open=store_open)
+    _http_outside(monkeypatch)
+    a = eg.list()[0]
+    assert a.needs_consent and eg.consent_blocked(a)
+    if kind == "kept_key":
+        step = f"tick “{REMOVE_KEY_BOX}” in Settings › Models, then Authorize this address again"
+        step += "" if store_open else " (the box is shown while the app's credential store is open)"
+        way = f"Use the server's https:// address in Settings › Models or, if the server needs no key, remove its saved key: {step}."
+    else:
+        way = ("Use the server's https:// address in Settings › Models or, if the server needs no key, revoke this address in Settings › Models, "
+               "then authorize it again with no key.")
+    remedy = ("It cannot be confirmed with its key: a key is sent only over https:// to an address outside this computer and its private "
+              f"network. {way}")
+    st = eg.model_status()
+    e = st["endpoints"][a.id]
+    assert (st["selected"], st["answering"], st["problem"], e["selected"], e["usable"], e["problem"]) == (None, None, "needs_consent", False,
+                                                                                                         False, "needs_consent")
+    assert st["remedy"] == remedy and st["words"].endswith(" until then. " + remedy) and "Confirm it again" not in st["words"], st["words"]
+    assert e["problem_words"] == NEEDS_CONSENT + " " + remedy
+    # every surface built on the status says the same way out
+    view = cli.handle({"op": "status"}, egress=eg, credentials=eg.credentials)
+    assert view["selected_remedy"] == remedy and view["endpoints"][0]["problem_words"] == e["problem_words"]
+    assert view["endpoints"][0]["selected"] is False and view["endpoints"][0]["problem"] == "needs_consent"
+    cfg = ic.InstallationConfig(egress=eg, state_dir=str(quiet / "state"))
+    side = cfg.status()["models"]["problems"]["sidekick"]
+    assert side.endswith(" until then. " + remedy) and "until you confirm it" not in side, side
+    rows = ic.runtime_models(eg)
+    assert rows[0]["state"] == "mut" and rows[0]["role"] == "fallback"
+    assert rows[0]["detail"] == "Not used: it needs your confirmation again in Settings › Models. " + remedy
+    lines = boot.app_model_lines(egress=eg, key_offered=True)
+    assert "is allowed in Settings › Models, but it is not selected and cannot answer now." in lines[0] and remedy in lines[0], lines[0]
+    reply = pa._with_model_setup({"text": "help"}, desktop=True, status=st)
+    assert reply["text"].endswith(remedy) and reply["model_status"]["problem"] == "needs_consent"
+    assert srv.auth == [] and KEY not in json.dumps([st, view, rows, lines])
+    # the way out works (no new approval): without its key, it is confirmed and answers
+    if kind == "kept_key" and store_open:
+        b = eg.authorize(srv.url, categories=CATS, model="m", roles=ROLES, allow_external=True, forget_key=True)
+    elif kind == "key_env":
+        assert eg.revoke(a.id)
+        b = eg.authorize(srv.url, categories=CATS, model="m", roles=ROLES, allow_external=True)
+    else:
+        return                                                         # the box is shown once the store is open (tested above)
+    assert not b.key_stored and not b.key_env and eg.model_status()["answering"] == b.id
+
+
+def test_w_n1_a_row_that_needs_consent_and_can_be_confirmed_still_says_confirm_it_again(quiet, srv, monkeypatch):
+    """The words change only where Confirm again cannot work: a needs-consent row whose key may travel (or that has none) keeps "Confirm it
+    again", and with two chosen rows of which one can be confirmed, so does the status."""
+    eg = _consent_env_row(quiet, srv.url)                              # loopback: a key may travel there
+    a = eg.list()[0]
+    assert a.needs_consent and not eg.consent_blocked(a)
+    st = eg.model_status()
+    assert st["remedy"] == "Confirm it again in Settings › Models." and st["endpoints"][a.id]["problem_words"] == NEEDS_CONSENT
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32", "linux"])
+def test_w_c7_the_closed_store_words_claim_no_saved_key(platform, monkeypatch):
+    """W-C7: the closed store's words said "a key saved earlier cannot be read now (it is kept)" also when no key was ever saved. They now
+    claim nothing about a saved key, on every platform."""
+    monkeypatch.setattr("sys.platform", platform)
+    words = dc.unavailable_words(platform)
+    assert words.startswith("This app's credential store is not open, so a new key cannot be saved here, and any key saved earlier cannot be "
+                            "read now (it stays saved). Open the app from its launcher window (Start & open); "), words
+    assert "(it is kept)" not in words and "a key saved earlier" not in words
+    assert dc.store_name(platform) in words
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32", "linux"])
+def test_w_n2_the_launcher_says_a_key_mismatch_in_the_sidecars_words(platform):
+    """W-N2: the launcher home now says when the key it handed over does not open the saved keys (credentials_key.rs key_mismatch, from the
+    key check value beside them). Its words are the sidecar's (desktop_credentials key_mismatch_words / KEY_LOST_NOTHING_SAVED) on every
+    platform, and its check value is the sidecar's (the same label, "v1:" and the HMAC-SHA256 hex)."""
+    import re
+    rs = (Path(__file__).resolve().parents[1] / "deploy" / "launcher" / "src-tauri" / "src" / "credentials_key.rs").read_text(encoding="utf-8")
+    rs = rs.split("#[cfg(test)]\nmod tests")[0]
+    assert f'const KEY_CHECK_LABEL: &[u8] = b"{dc._CHECK_LABEL.decode()}";' in rs
+    assert 'let mut out = b"v1:".to_vec();' in rs and 'format!("{b:02x}")' in rs and dc._check_value(b"k").startswith(b"v1:")
+    body = rs.split("pub fn key_mismatch(")[1].split("\nfn marker_words")[0]
+    saved, nothing = [re.sub(r"\\\n\s*", "", m) for m in re.findall(r'format!\(\s*"((?:[^"\\]|\\.)*)"', body, re.S)]
+    name, item = dc.store_name(platform), dc.store_item(platform)
+    assert saved.replace("{STORE_NAME}", name).replace("{STORE_ITEM}", item) == dc.key_mismatch_words(platform)
+    here = dc.store_name()
+    assert (nothing.replace("{STORE_NAME}", here).replace("{KEY_CHECK_FILE}", dc.CHECK_FILE).replace("{}", "{root}")
+            == dc.KEY_LOST_NOTHING_SAVED)
+
+
+NOT_REMOVED = "It is not removed: once the app's credential store opens again, it is used without being entered again."
+
+
+@pytest.mark.parametrize("state", ["inaccessible_locked", "inaccessible_key_mismatch"])
+def test_n_d2_a_key_that_cannot_be_read_is_never_said_to_need_no_entering_again(state, quiet, srv, monkeypatch):
+    """N-D2 (macOS DMG): with the app's keychain item missing or replaced, the saved keys cannot be opened until it is restored, yet every web
+    surface said "It is kept: nothing needs to be entered again". The sidecar cannot tell that from a locked keychain, so the words are now true
+    in both cases: the key is not removed, and it is used once the store opens again. The macOS remedy says that a missing or replaced item is
+    not fixed by unlocking (as Windows' does)."""
+    eg, _ = make_state(state, quiet, srv.url, monkeypatch=monkeypatch)
+    st = eg.model_status()
+    e = st["endpoints"][eg.list()[0].id]
+    assert e["problem_words"] == f"Its key is saved, but it cannot be read now (the app's credential store is not open). {NOT_REMOVED}"
+    side = ic.InstallationConfig(egress=eg, state_dir=str(quiet / "state")).status()["models"]["problems"]["sidekick"]
+    assert side.endswith("The key is not removed: once the app's credential store opens again, it is used without being entered again."), side
+    reply = pa._model_failure_reply(SimpleNamespace(reason="key_unavailable", detail={}), desktop=True, context=SimpleNamespace(egress=eg))
+    assert "The key is not removed: once the app's credential store opens again, it is used without being entered again. Then ask again." in \
+        reply["text"], reply["text"]
+    for text in (e["problem_words"], side, reply["text"], st["words"]):
+        assert "nothing needs to be entered again" not in text and "It is kept" not in text and "The key is kept" not in text, text
+    js = (Path(__file__).resolve().parents[1] / "deploy" / "launcher" / "ui" / "app.js").read_text(encoding="utf-8")
+    assert f'"Key: saved, but it cannot be read now. {NOT_REMOVED}"' in js and "nothing needs to be entered again" not in js
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32", "linux"])
+def test_n_d8_a_closed_store_gives_one_remedy_where_a_saved_key_cannot_be_read(platform, quiet, srv, monkeypatch):
+    """N-D8: Test, the check before saving (web and the launcher's Save) and Check this device said the closed store's own remedy ("Open the app
+    from its launcher window (Start & open); if this stays, …") and then the platform's ("To read the saved key: press Start & open …"). They
+    now give the reason and one remedy."""
+    monkeypatch.setattr("sys.platform", platform)
+    ctx, store = quiet / "context", quiet / "credentials"
+    a = ModelEgress(ctx, credentials=_open(store)).authorize(srv.url, categories=["question"], model="m", key=KEY)
+    eg = ModelEgress(ctx, credentials=_closed(store))
+    remedy = dc.unavailable_remedy(platform)
+    from agentic_os.model_egress import reading_remedy
+    texts = [eg.test(a.id)["words"], eg.check_before_save(srv.url, model="m")["words"],
+             boot.app_model_lines(egress=eg, key_offered=True)[1]]
+    for text in texts:
+        assert dc.UNAVAILABLE_REASON + " " + reading_remedy(remedy) in text, text
+        assert "Open the app from its launcher window" not in text and text.count(reading_remedy(remedy)) == 1, text
+    assert srv.auth == []
+
+
+def test_n_d9_the_device_check_says_a_key_variable_is_set_for_this_app(quiet, srv, monkeypatch):
+    """N-D9: Check this device said a key variable is set (or not) "for this check"; every other surface says "for this app"."""
+    eg = _env_row(quiet, srv.url, environ={ENV_NAME: KEY})
+    monkeypatch.setenv(ENV_NAME, KEY)
+    assert boot.app_model_lines(egress=eg)[1].endswith(f"key: read from the variable {ENV_NAME}, which is set for this app.")
+    monkeypatch.delenv(ENV_NAME)
+    line = boot.app_model_lines(egress=ModelEgress(quiet / "context", credentials=eg.credentials, environ={}))[1]
+    assert line.endswith(f"key: read from the variable {ENV_NAME}, which is not set for this app.") and "for this check" not in line
+    assert KEY not in line

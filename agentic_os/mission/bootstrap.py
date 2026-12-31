@@ -213,6 +213,8 @@ _MAX_PROBLEM = 2000
 NO_MODEL_WORDS = "No model is chosen yet: Sidekick answers only from this app's own help and your documents, without a model."
 NO_MODEL_NEXT = ("→ to add one, open Settings › Models (or the Model view in this window): the API key of a provider you choose, or the "
                  "address of a model server on this computer or your network that speaks the OpenAI API.")
+#: What the check says when no model is chosen in the app but a provider's key variable is set in its environment (B8-01 N-L9).
+NO_MODEL_CHOSEN = "No model is chosen in Settings › Models, so none is selected for Sidekick."
 #: The screen where the person chooses the model that answers Sidekick (the launcher's Model view keeps the same list: agentic_os/model_egress.py).
 MODELS_SCREEN = "Settings › Models"
 _INDENT = "           "
@@ -267,19 +269,22 @@ def _key_words(eg: Any, a: Any, *, keychain_problem: str, key_offered: bool) -> 
             place = KEY_PLACE.get(str(cs.get("store") or ""), KEY_PLACE_UNKNOWN)
             if eg.key_for(a) is not None:
                 return f"{saved}; it can be read now. {place}"
-            return f"{saved}, but it is missing: the open store does not hold it. Enter the key again in {MODELS_SCREEN}."   # never "cannot be read" (N3)
+            # the words Test and Settings use for a missing kept key (N3, B8-01 N-D7); never "cannot be read", nor "saved … but missing"
+            return f"the key kept for this address is missing. Enter the key again in {MODELS_SCREEN}."
         from agentic_os.model_egress import reading_remedy
         # no store remedy for a key that may not travel to its address: reading it would send nothing either (B8-01 N-A1, said in the llm line)
         remedy = (" " + reading_remedy(cs["remedy"])) if cs.get("remedy") and not eg.key_blocked(a) else ""
         if keychain_problem:
             return f"{saved}, but it cannot be read now: {keychain_problem}{remedy}"
         if key_offered:
-            return f"{saved}, but it cannot be read now: {cs.get('words') or 'the credential store did not open.'}{remedy}"
+            # the store's reason, then one remedy (B8-01 N-D8)
+            words = eg.closed_words(cs) if remedy else cs.get("words")
+            return f"{saved}, but it cannot be read now: {words or 'the credential store did not open.'}{remedy}"
         return (f"{saved}; not read by this check: it was not given the key that unlocks them (it is, when Check this device runs from "
                 "the app's window).")
     if a.key_env:
         here = "set" if os.environ.get(a.key_env) else "not set"
-        return f"read from the variable {a.key_env}, which is {here} for this check."
+        return f"read from the variable {a.key_env}, which is {here} for this app."             # as every other surface says it (B8-01 N-D9)
     return "none is kept or named for it."
 
 
@@ -310,7 +315,9 @@ def app_model_lines(*, egress: Any = None, keychain_problem: str = "", key_offer
     else:
         a = sorted(rows, key=lambda r: (-r.authorized_at, r.id))[0]
         from agentic_os.model_egress import NEEDS_CONSENT
-        why = NEEDS_CONSENT if a.needs_consent else (d.reason[:1].upper() + d.reason[1:] + ".")
+        # a row that needs confirming again says so in the status's words (with how, when its key could not be kept there: B8-01 W-N1)
+        why = ((eg.model_status("sidekick")["endpoints"].get(a.id) or {}).get("problem_words") or NEEDS_CONSENT) if a.needs_consent else (
+            d.reason[:1].upper() + d.reason[1:] + ".")
         head = f"{_model_name(a)} is allowed in {MODELS_SCREEN}, but it is not selected and cannot answer now. {why}"   # never "selected" (N2)
     return [f"  llm    : {head}", f"{_INDENT}key: {_key_words(eg, a, keychain_problem=keychain_problem, key_offered=key_offered)}"]
 
@@ -358,6 +365,12 @@ def device_report(*, keychain_problem: str = "", key_offered: bool = False, egre
     if llm.needs_setup:
         # nothing chosen and nothing found: the Model view's words, naming no provider (B8-01 F9: the app needs no particular vendor)
         print(f"  llm    : {NO_MODEL_WORDS}")
+        print(f"{_INDENT}{NO_MODEL_NEXT}")
+        return 0
+    if llm.source == "user_creds" and llm.api_key_env:
+        # a key variable alone chooses no model: said as the Model view, Settings and Sidekick say it, naming the variable, never "using your
+        # <vendor> credentials" (B8-01 N-L9). resolve_llm itself is unchanged.
+        print(f"  llm    : {NO_MODEL_CHOSEN} {llm.api_key_env} is set in this environment; that alone does not choose a model.")
         print(f"{_INDENT}{NO_MODEL_NEXT}")
         return 0
     print(f"  llm    : {llm.message}")

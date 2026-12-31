@@ -93,11 +93,21 @@ def test_nothing_configured_anywhere_says_where_to_add_a_model_naming_no_vendor(
         assert vendor not in out, vendor
 
 
-def test_nothing_chosen_in_the_app_keeps_what_the_environment_provides(quiet_device, creds, capsys, monkeypatch):
-    monkeypatch.setenv("GROQ_API_KEY", "x")                          # resolve_llm's own behaviour, unchanged
+@pytest.mark.parametrize("var", ["GROQ_API_KEY", "OPENAI_API_KEY"])
+def test_nothing_chosen_in_the_app_keeps_what_the_environment_provides(var, quiet_device, creds, capsys, monkeypatch):
+    """The check still reads the environment (resolve_llm's own behaviour, unchanged: the variable is found, so no free option is
+    recommended), but a key variable alone chooses no model: the check says so, as the Model view, Settings and Sidekick do, and names the
+    variable, never "using your <vendor> credentials" (B8-01 N-L9)."""
+    from agentic_os.mission.default_llm import REGISTRY, resolve_llm
+    monkeypatch.setenv(var, "x")
+    assert resolve_llm().source == "user_creds" and resolve_llm().api_key_env == var
     assert boot.device_report(egress=ModelEgress(quiet_device / "context", credentials=creds)) == 0
     out = capsys.readouterr().out
-    assert "  llm    : using your Groq credentials" in out and "No LLM configured" not in out
+    assert (f"  llm    : No model is chosen in Settings › Models, so none is selected for Sidekick. {var} is set in this environment; that "
+            f"alone does not choose a model.\n           {boot.NO_MODEL_NEXT}\n") in out
+    assert "No LLM configured" not in out and "using your" not in out and "credentials" not in out.split("  llm    : ", 1)[1]
+    for vendor in [p.name for p in REGISTRY] + ["OpenAI credentials", "groq.com", "get a free key"]:   # "the OpenAI API" names the protocol
+        assert vendor not in out, vendor
 
 
 def test_a_locked_keychain_is_said_instead_of_no_llm_configured(quiet_device, creds, capsys):
@@ -122,7 +132,7 @@ def test_a_key_that_no_longer_decrypts_is_said(quiet_device, creds, capsys):
     creds.delete(credential_name(eg.list()[0].id))                   # the record still says a key is kept; the store has none
     assert boot.device_report(egress=eg) == 0
     out = capsys.readouterr().out
-    assert _llm_lines(out)[1] == ("           key: saved, encrypted, with this app's other keys, but it is missing: the open store does not hold it. "
+    assert _llm_lines(out)[1] == ("           key: the key kept for this address is missing. "
                                   "Enter the key again in Settings › Models.")
 
 

@@ -532,6 +532,11 @@ class InstallationConfig:
         status = self.egress.model_status(role, named_only=named_only)
         problem = status["problem"]
         if problem == "needs_consent" or (problem is None and all(a.needs_consent for a in chosen)):
+            from agentic_os.model_egress import CONFIRM_AGAIN
+            remedy = status.get("remedy")
+            if remedy and remedy != CONFIRM_AGAIN:                # it cannot be confirmed with its key there: the way that works (B8-01 W-N1)
+                return None, (f"The model you chose for {who} needs your confirmation again: its address no longer counts as inside your "
+                              f"network. Nothing is sent to it, or to any other model, until then. {remedy}")
             return None, (f"The model you chose for {who} needs your confirmation again: its address no longer counts as inside your network. "
                           "Nothing is sent to it, or to any other model, until you confirm it in Settings › Models.")
         if problem == "https_required":                           # its key may not travel there, whatever the store's state (B8-01 N-A1)
@@ -540,7 +545,8 @@ class InstallationConfig:
                           f"{status['remedy']}")
         if problem == "key_inaccessible":                         # the remedy the status gives (a different key: restore it, not Start again; N5)
             return None, (f"The key of the model you chose for {who} cannot be read now (the app's credential store is not open), so no model is "
-                          f"used. {status['remedy']} The key is kept, so nothing needs to be entered again.")
+                          f"used. {status['remedy']} The key is not removed: once the app's credential store opens again, it is used without "
+                          "being entered again.")
         if problem == "key_missing":
             return None, (f"The key of the model you chose for {who} is missing, so no model is used. Enter it again in Settings › Models.")
         return None, (f"The model you chose for {who} cannot be used now, so no model is used. Open Settings › Models to check it.")
@@ -1187,6 +1193,8 @@ def runtime_models(egress: ModelEgress) -> List[Dict[str, Any]]:
         e = status["endpoints"].get(a.id) or {}
         if a.id != serving and e.get("problem") == "needs_consent":
             state, detail = "mut", "Not used: it needs your confirmation again in Settings › Models"
+            if egress.consent_blocked(a):                          # it cannot be confirmed with its key there: the way that works (B8-01 W-N1)
+                detail += ". " + egress.consent_remedy(a)
         elif a.id != serving:
             state, detail = "mut", "Allowed, not selected"
         elif e.get("usable"):

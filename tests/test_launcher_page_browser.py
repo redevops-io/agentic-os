@@ -1952,7 +1952,7 @@ _CLOSED_ENDPOINTS = [{"id": _CLOSED_ID, "url": "https://models.example.invalid",
 
 
 @pytest.mark.parametrize("problem,key,pill,key_line", [
-    ("key_inaccessible", "inaccessible", "Selected · cannot answer now.", "Key: saved, but it cannot be read now. It is kept: nothing needs to be entered again."),
+    ("key_inaccessible", "inaccessible", "Selected · cannot answer now.", "Key: saved, but it cannot be read now. It is not removed: once the app's credential store opens again, it is used without being entered again."),
     ("key_missing", "missing", "Selected · key missing.", "Key: missing. Type it again under API key below, then Save this address again."),
     (None, "readable", "Selected.", "Key: saved."),
 ])
@@ -2051,6 +2051,87 @@ def test_the_home_says_when_the_saved_keys_could_not_be_read_at_start(browser, s
         assert "Saved keys cannot be read" not in out
     assert _viol(page) == [] and problems == []
     ctx.close()
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_the_home_says_a_key_that_does_not_open_the_saved_keys_without_offering_start_and_open(browser, served, saved):
+    """B8-01 W-N2: when the key the launcher handed over does not open the saved keys (the store's item was replaced), the running app keeps
+    its store closed. The home said nothing; it now gives the sidecar's own words (open_ui's key_mismatch: desktop_credentials
+    key_mismatch_words / KEY_LOST_NOTHING_SAVED), and never "Press Start & open again", which does not change it. With no saved keys in the
+    folder (key_saved false, W-C7), it does not say that saved keys cannot be read."""
+    words = ("The keys saved in this app were locked with a different key than the one Windows Credential Manager gave the app now, so they "
+             "cannot be opened. Nothing was changed. If the app's entry in Windows Credential Manager was replaced or removed, restore it and "
+             "start the app again.")
+    answer = {"opened": "confirmed", "detail": "", "link": "", "key_problem": "", "key_mismatch": words, "key_saved": saved,
+              "key_store": "Windows Credential Manager"}
+    ctx, page, problems, _ = _open(browser, served, _stub(open_ui=answer))
+    page.click("#start")
+    _wait(page, "() => document.getElementById('out').textContent.includes('opened in your browser')")
+    out = page.locator("#out").inner_text()
+    lead = "Saved keys cannot be read now: " if saved else "The app's credential store is not open: "
+    assert (lead + words) in out, out
+    assert "read them once more" not in out and "no restart" not in out and ("Saved keys cannot be read" in out) is saved, out
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+@pytest.mark.parametrize("store", ["Windows Credential Manager", "your desktop's keyring"])
+def test_the_home_offers_to_read_saved_keys_again_only_when_there_are_some(browser, served, store):
+    """B8-01 W-C7: the launcher's words for an item missing from the store with only a key check value in the folder say "That folder holds
+    no saved keys"; the home then said "Saved keys cannot be read now: … Press Start & open again to read them once more". With no saved
+    keys (open_ui's key_saved false) it names the closed store and adds no such step."""
+    problem = ("The app's credentials folder C:\\x was set up with a key that is missing from Windows Credential Manager, so no new key was "
+               "made. Nothing was changed. That folder holds no saved keys, so nothing is lost by starting it again: quit the app, move the "
+               "folder C:\\x away (or delete the file key-check in it), then start the app again. A new key and a new credentials folder are "
+               "then set up.")
+    answer = {"opened": "confirmed", "detail": "", "link": "", "key_problem": problem, "key_mismatch": "", "key_saved": False, "key_store": store}
+    ctx, page, problems, _ = _open(browser, served, _stub(open_ui=answer))
+    page.click("#start")
+    _wait(page, "() => document.getElementById('out').textContent.includes('opened in your browser')")
+    out = page.locator("#out").inner_text()
+    assert ("The app's credential store is not open: " + problem) in out, out
+    assert "Saved keys cannot be read" not in out and "read them once more" not in out and "no restart" not in out, out
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_home_adds_no_unlock_step_after_a_missing_item(browser, served):
+    """B8-01 N-D4: with the store's item missing (keys saved), the launcher's cause already says to restore it and press Start & open (or to
+    start again without the keys). The home appended "Press Start & open again to read them once more (unlock … or answer the prompt …)",
+    which cannot help. With open_ui's key_unlock false, the cause is said alone."""
+    problem = ("Saved keys exist in /x/credentials, but the key that opens them is missing from the computer's keychain, so no new key was made "
+               "(it could not open them). Nothing was changed. If the keychain item can be restored (from a backup, or the computer and user "
+               "they were saved on), restore it, then press Start & open in the app's window again.")
+    answer = {"opened": "confirmed", "detail": "", "link": "", "key_problem": problem, "key_mismatch": "", "key_saved": True,
+              "key_unlock": False, "key_store": "the computer's keychain"}
+    ctx, page, problems, _ = _open(browser, served, _stub(open_ui=answer))
+    page.click("#start")
+    _wait(page, "() => document.getElementById('out').textContent.includes('opened in your browser')")
+    out = page.locator("#out").inner_text()
+    assert ("Saved keys cannot be read now: " + problem) in out, out
+    assert "read them once more" not in out and "unlock" not in out and "answer the prompt" not in out, out
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_model_view_gives_the_mismatch_words_not_start_the_app_once(browser, served):
+    """B8-01 W-N2: with a key that does not open the saved keys (the sidecar's credentials problem "key_mismatch") the Model view added "Start
+    the app once (Start & open) to open its credential store", which does not help while the app runs. The store note gives the sidecar's
+    words, which say what does; the "Start the app once" line is not shown. A store that is closed for another reason keeps it."""
+    words = ("The keys saved in this app were locked with a different key than the one Windows Credential Manager gave the app now, so they "
+             "cannot be opened. Nothing was changed. If the app's entry in Windows Credential Manager was replaced or removed, restore it and "
+             "start the app again.")
+    for creds, start_once in (({"available": False, "store": "", "words": words, "problem": "key_mismatch"}, False),
+                              ({"available": False, "store": "", "words": "This app's credential store is not open."}, True)):
+        ctx, page, problems, _ = _open(browser, served, _stub(flavour="default", model_view={"credentials": creds}), viewport=(640, 1100))
+        _wait(page, "() => window.__calls.some((c) => c.name === 'flavour')")
+        page.click("#open-model")
+        _wait(page, "() => document.querySelectorAll('#model-list .model-row').length >= 1")
+        text = page.locator("#model-store").inner_text() + "\n" + page.locator("#model-list").inner_text()
+        assert creds["words"] in text, text
+        assert ("Start the app once (Start & open)" in text) is start_once, text
+        assert _viol(page) == [] and problems == []
+        ctx.close()
 
 
 def test_a_save_while_the_store_is_closed_says_the_saved_key_is_kept_without_contradiction(browser, served):

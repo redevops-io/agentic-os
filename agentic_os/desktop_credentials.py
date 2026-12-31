@@ -167,9 +167,16 @@ def store_item(platform: Optional[str] = None) -> str:
     return STORE_ITEM.get(_platform_key(platform), "the app's item in " + _STORE_NAME_OTHER)
 
 
+#: Why the store is closed, without what to do about it: where a platform's remedy (:func:`unavailable_remedy`) follows, it is said instead of
+#: the rest of :func:`unavailable_words`, so that one remedy is given, not two (B8-01 N-D8).
+UNAVAILABLE_REASON = ("This app's credential store is not open, so a new key cannot be saved here, and any key saved earlier cannot be read now "
+                      "(it stays saved).")
+
+
 def unavailable_words(platform: Optional[str] = None) -> str:
-    """Why no new key can be saved, and a saved one cannot be read, while the store is closed (the saved one is kept: B8-01 F10), naming ``platform``'s secret store (:data:`UNAVAILABLE` is this platform's)."""
-    return ("This app's credential store is not open, so a new key cannot be saved here and a key saved earlier cannot be read now (it is kept). Open the app from its launcher window (Start & open); "
+    """Why no new key can be saved, and a saved one cannot be read, while the store is closed (the saved one is kept: B8-01 F10), naming ``platform``'s secret store (:data:`UNAVAILABLE` is this platform's).
+    It claims no saved key: there may be none (B8-01 W-C7)."""
+    return (UNAVAILABLE_REASON + " Open the app from its launcher window (Start & open); "
             f"if this stays, {store_name(platform)} did not give the app its key.")
 
 
@@ -178,10 +185,12 @@ UNAVAILABLE = unavailable_words()
 #: key again when Start & open is pressed in its window while the app runs (or its Model view acts), and hands it to the running app, so the
 #: way back needs no restart: the computer's secret store has to answer that time. Shown after :data:`UNAVAILABLE`.
 UNAVAILABLE_REMEDY = {
-    # the locked keychain's prompt offers Cancel and OK; the prompt for the app's item offers Always Allow, Deny and Allow (B8-01 F7)
+    # the locked keychain's prompt offers Cancel and OK; the prompt for the app's item offers Always Allow, Deny and Allow (B8-01 F7). A
+    # missing or replaced item (a keychain reset) is not fixed by unlocking: said, as for Windows (B8-01 N-D2)
     "darwin": ("To keep a key: press Start & open in the app's window again. If macOS asks for your keychain password, enter it and choose "
                "Always Allow (or OK, when that prompt offers only Cancel and OK); Deny or Cancel leaves the store closed. If this stays, quit "
-               "the app and open it again."),
+               "the app and open it again. If it still stays, the app's keychain item may be missing or replaced, which unlocking does not "
+               "fix: the app's window says which when you open its Model view."),
     # Windows asks nothing: a closed store is the app's entry missing, damaged or not readable, which quitting does not bring back (B8-01 W-2)
     "win32": ("To keep a key: press Start & open in the app's window again. If this stays, the app's entry in Windows Credential Manager is "
               "missing, damaged or could not be read, and quitting the app does not bring it back: the app's window says which when you open "
@@ -616,6 +625,6 @@ def feed(line: bytes, credentials: Optional[DesktopCredentials] = None) -> bool:
     return True
 
 
-__all__ = ["CREDENTIALS", "CredentialsUnavailable", "DesktopCredentials", "KEY_FILE_SNAP_WORDS", "KEY_MISMATCH", "KEY_PLACE", "KEY_PLACE_UNKNOWN", "RECORD_KEY", "STORE_FIELD", "STORE_KINDS", "STORE_WORDS", "UNAVAILABLE", "UNAVAILABLE_REMEDY", "unavailable_remedy",
+__all__ = ["CREDENTIALS", "CredentialsUnavailable", "UNAVAILABLE_REASON", "DesktopCredentials", "KEY_FILE_SNAP_WORDS", "KEY_MISMATCH", "KEY_PLACE", "KEY_PLACE_UNKNOWN", "RECORD_KEY", "STORE_FIELD", "STORE_KINDS", "STORE_WORDS", "UNAVAILABLE", "UNAVAILABLE_REMEDY", "unavailable_remedy",
            "STORE_NAME", "STORE_ITEM", "store_name", "store_item", "unavailable_words", "key_mismatch_words",
            "decode_key", "default_root", "feed", "is_record", "parse_record", "parse_store", "snap_confined", "snap_name", "store_kind", "valid_name"]
