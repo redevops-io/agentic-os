@@ -196,10 +196,12 @@ UNAVAILABLE_REMEDY = {
               "missing, damaged or could not be read, and quitting the app does not bring it back: the app's window says which when you open "
               "its Model view. If the entry can be restored (from a backup, or on the computer and user the keys were saved on), restore it, "
               "then press Start & open again."),
-    # a locked keyring is unlocked; no keyring service, or a key file that cannot be read, is not, and the launcher says which (B8-01 N5-L)
+    # a locked keyring is unlocked; no keyring service, a missing or replaced keyring item, or a key file that cannot be read, is not, and the
+    # launcher says which (B8-01 N5-L, L-R2)
     "linux": ("If your desktop's keyring is locked (or its unlock prompt was cancelled or timed out), unlock it, then press Start & open in the "
-              "app's window again: the running app then gets its key, with no restart. If no keyring service is running, or the app's key "
-              "file cannot be read, unlocking does not help: the app's window says which when you open its Model view, and what to do."),
+              "app's window again: the running app then gets its key, with no restart. If no keyring service is running, the app's keyring "
+              "item is missing or replaced, or the app's key file cannot be read, unlocking does not help: the app's window says which "
+              "when you open its Model view, and what to do."),
     # the strict snap keeps the key in a file in its own folder (KEY_FILE_SNAP_WORDS): no keyring to unlock
     "snap": ("To keep a key: press Start & open in the app's window again. If this stays, the app's key file could not be read: the app's "
              "window says why when you open its Model view."),
