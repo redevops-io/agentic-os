@@ -505,7 +505,7 @@ class InstallationConfig:
         the person gave other roles only is never used for ``role``; with ``named_only``, only one that names ``role``."""
         d = self.egress.for_role(role, named_only=named_only)
         a = d.authorization if d.permitted else None
-        if a is None:
+        if a is None or self.egress.key_blocked(a):       # a key never goes over plain http:// outside the network (B8-01 F5)
             return None
         key = self.egress.key_for(a)
         if key is None:
@@ -539,6 +539,10 @@ class InstallationConfig:
                           f"used. {status['remedy']} The key is kept, so nothing needs to be entered again.")
         if problem == "key_missing":
             return None, (f"The key of the model you chose for {who} is missing, so no model is used. Enter it again in Settings › Models.")
+        sel = self.egress.find(str(status.get("selected") or ""))
+        if sel is not None and self.egress.key_blocked(sel):
+            from agentic_os.model_egress import HTTPS_REQUIRED
+            return None, f"The model you chose for {who} is not used: its address is plain http:// outside your network. {HTTPS_REQUIRED}"
         return None, (f"The model you chose for {who} cannot be used now, so no model is used. Open Settings › Models to check it.")
 
     def suite_environment(self) -> Dict[str, str]:

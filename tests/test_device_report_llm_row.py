@@ -3,7 +3,7 @@
 Before: with a keyed model chosen in Settings › Models (its key in the app's credential store, Test answering), the report still said
 "No LLM configured. Recommended free option: Groq ..." because it read only environment variables, PAIR and a local port. Now the line names
 the model chosen in the app and where its key is, says when that key cannot be read (a locked keychain), and recommends a free option only
-when nothing is configured anywhere. No key, and no part of the credential store's key, is ever printed.
+when nothing is configured anywhere (now in words that name no vendor: B8-01 F9). No key, and no part of the credential store's key, is ever printed.
 """
 from __future__ import annotations
 
@@ -81,11 +81,16 @@ def test_a_model_chosen_in_the_app_is_named_with_its_key_in_the_os_credential_st
     _no_secret(out)
 
 
-def test_nothing_configured_anywhere_still_recommends_a_free_option(quiet_device, creds, capsys):
+def test_nothing_configured_anywhere_says_where_to_add_a_model_naming_no_vendor(quiet_device, creds, capsys):
+    """B8-01 F9: with nothing chosen and nothing found, the check says what the Model view says, and names no provider: the app needs none in
+    particular (any provider's key, or a model server that speaks the OpenAI API)."""
     assert boot.device_report(egress=ModelEgress(quiet_device / "context", credentials=creds)) == 0
     out = capsys.readouterr().out
-    assert "  llm    : No LLM configured. Recommended free option: Groq" in out
-    assert "           → get a free key: https://console.groq.com/keys" in out
+    assert f"  llm    : {boot.NO_MODEL_WORDS}\n           {boot.NO_MODEL_NEXT}\n" in out
+    assert "No model is chosen yet" in out and "Settings › Models" in out
+    from agentic_os.mission.default_llm import REGISTRY
+    for vendor in [p.name for p in REGISTRY] + ["groq.com", "get a free key", "Recommended free option"]:
+        assert vendor not in out, vendor
 
 
 def test_nothing_chosen_in_the_app_keeps_what_the_environment_provides(quiet_device, creds, capsys, monkeypatch):

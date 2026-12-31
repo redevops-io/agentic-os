@@ -9,7 +9,7 @@
 // server's certificate, reads at most MAX_BODY bytes, and shows only a fixed sentence (never text from the answer). Host
 // name resolution is inside the per-row budget.
 //
-// Plain http is accepted only for this Mac and for private network addresses (`plain_http_allowed`); anything else must
+// Plain http is accepted only for this computer and for private network addresses (`plain_http_allowed`); anything else must
 // use https.
 //
 // Compiled in both flavours. The https probe uses NSURLSession on macOS (both flavours); elsewhere an https address is shown
@@ -132,7 +132,7 @@ pub fn parse(input: &str) -> Result<Address, &'static str> {
         return Err("The path may only contain letters, digits and - . _ ~ / %.");
     }
     if !https && !plain_http_allowed(&host) {
-        return Err("Plain http:// is accepted only for this Mac (localhost, 127.x.x.x), a private network address (10.x, \
+        return Err("Plain http:// is accepted only for this computer (localhost, 127.x.x.x), a private network address (10.x, \
                     172.16-31.x, 192.168.x, 169.254.x, fc00::/7, fe80::/10) or a .local name. Use https:// for this address.");
     }
     let path = path.trim_end_matches('/').to_string();

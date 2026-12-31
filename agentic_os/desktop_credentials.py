@@ -145,19 +145,52 @@ _PART = r"[a-z0-9][a-z0-9._-]{0,62}"
 _NAME = re.compile(rf"^{_PART}(?:/{_PART}){{0,3}}$")
 _B64URL = re.compile(r"^[A-Za-z0-9_-]{43}$")          # 32 bytes, base64url without padding
 
-UNAVAILABLE = ("This app's credential store is not open, so a key cannot be kept here. Open the app from its launcher window (Start & open); "
-               "if this stays, the computer's keychain did not give the app its key.")
+def _platform_key(platform: Optional[str] = None) -> str:
+    p = sys.platform if platform is None else platform
+    return "win32" if p.startswith("win") else "linux" if p.startswith("linux") else p
+
+
+#: The secret store of the operating system that holds the key which unlocks the saved keys, as a sentence names it, by platform: never
+#: "keychain" on Windows or Linux (B8-01 W-C2). ``ITEM``: the app's own entry in it.
+STORE_NAME = {"darwin": "the computer's keychain", "win32": "Windows Credential Manager", "linux": "your desktop's keyring"}
+STORE_ITEM = {"darwin": "the keychain item", "win32": "the app's entry in Windows Credential Manager", "linux": "the app's item in your keyring"}
+_STORE_NAME_OTHER = "the computer's secret store"
+
+
+def store_name(platform: Optional[str] = None) -> str:
+    """:data:`STORE_NAME` for ``platform`` (``sys.platform`` by default)."""
+    return STORE_NAME.get(_platform_key(platform), _STORE_NAME_OTHER)
+
+
+def store_item(platform: Optional[str] = None) -> str:
+    """:data:`STORE_ITEM` for ``platform`` (``sys.platform`` by default)."""
+    return STORE_ITEM.get(_platform_key(platform), "the app's item in " + _STORE_NAME_OTHER)
+
+
+def unavailable_words(platform: Optional[str] = None) -> str:
+    """Why no new key can be saved, and a saved one cannot be read, while the store is closed (the saved one is kept: B8-01 F10), naming ``platform``'s secret store (:data:`UNAVAILABLE` is this platform's)."""
+    return ("This app's credential store is not open, so a new key cannot be saved here and a key saved earlier cannot be read now (it is kept). Open the app from its launcher window (Start & open); "
+            f"if this stays, {store_name(platform)} did not give the app its key.")
+
+
+UNAVAILABLE = unavailable_words()
 #: What a person can do while the store is not open (no key was handed over at Start), by the platform the app runs on. The launcher reads its
 #: key again when Start & open is pressed in its window while the app runs (or its Model view acts), and hands it to the running app, so the
 #: way back needs no restart: the computer's secret store has to answer that time. Shown after :data:`UNAVAILABLE`.
 UNAVAILABLE_REMEDY = {
-    "darwin": ("To keep a key: press Start & open in the app's window again. If macOS asks whether the app may use its key in your keychain, "
-               "enter your password and choose Always Allow (Deny or Cancel leaves the store closed). If this stays, quit the app and open it "
-               "again."),
-    "win32": ("To keep a key: press Start & open in the app's window again. If this stays, Windows Credential Manager did not give the app its "
-              "key: quit the app and open it again."),
-    "linux": ("If your desktop's keyring is locked (or its unlock prompt was cancelled), unlock it, then press Start & open in the app's window "
-              "again: the running app then gets its key, with no restart. If this stays, quit the app and open it again."),
+    # the locked keychain's prompt offers Cancel and OK; the prompt for the app's item offers Always Allow, Deny and Allow (B8-01 F7)
+    "darwin": ("To keep a key: press Start & open in the app's window again. If macOS asks for your keychain password, enter it and choose "
+               "Always Allow (or OK, when that prompt offers only Cancel and OK); Deny or Cancel leaves the store closed. If this stays, quit "
+               "the app and open it again."),
+    # Windows asks nothing: a closed store is the app's entry missing, damaged or not readable, which quitting does not bring back (B8-01 W-2)
+    "win32": ("To keep a key: press Start & open in the app's window again. If this stays, the app's entry in Windows Credential Manager is "
+              "missing, damaged or could not be read, and quitting the app does not bring it back: the app's window says which when you open "
+              "its Model view. If the entry can be restored (from a backup, or on the computer and user the keys were saved on), restore it, "
+              "then press Start & open again."),
+    # a locked keyring is unlocked; no keyring service, or a key file that cannot be read, is not, and the launcher says which (B8-01 N5-L)
+    "linux": ("If your desktop's keyring is locked (or its unlock prompt was cancelled or timed out), unlock it, then press Start & open in the "
+              "app's window again: the running app then gets its key, with no restart. If no keyring service is running, or the app's key "
+              "file cannot be read, unlocking does not help: the app's window says which when you open its Model view, and what to do."),
     # the strict snap keeps the key in a file in its own folder (KEY_FILE_SNAP_WORDS): no keyring to unlock
     "snap": ("To keep a key: press Start & open in the app's window again. If this stays, the app's key file could not be read: the app's "
              "window says why when you open its Model view."),
@@ -169,13 +202,18 @@ def unavailable_remedy(platform: Optional[str] = None) -> str:
     p = sys.platform if platform is None else platform
     if p.startswith("linux") and platform is None and snap_confined():
         return UNAVAILABLE_REMEDY["snap"]
-    return UNAVAILABLE_REMEDY.get("win32" if p.startswith("win") else "linux" if p.startswith("linux") else p, "")
+    return UNAVAILABLE_REMEDY.get(_platform_key(p), "")
 
 
 #: The launcher handed over a key, and none of the saved credentials opens with it: they were saved under another key (the keychain item was
 #: replaced or a second key was made). The store is NOT opened, so nothing is saved over them and nothing is shown as empty.
-KEY_MISMATCH = ("The keys saved in this app were locked with a different key than the one your computer's keychain gave the app now, so they "
-                "cannot be opened. Nothing was changed. If the keychain item was replaced or removed, restore it and start the app again.")
+def key_mismatch_words(platform: Optional[str] = None) -> str:
+    """:data:`KEY_MISMATCH` naming ``platform``'s secret store."""
+    return (f"The keys saved in this app were locked with a different key than the one {store_name(platform)} gave the app now, so they "
+            f"cannot be opened. Nothing was changed. If {store_item(platform)} was replaced or removed, restore it and start the app again.")
+
+
+KEY_MISMATCH = key_mismatch_words()
 #: The key check value beside the records: which key they were locked with, without revealing it.
 CHECK_FILE = "key-check"
 _CHECK_LABEL = b"aos.desktop-credentials.key-check/v1"
@@ -183,9 +221,9 @@ _CHECK_MAX = 256
 #: The launcher handed over a key, no saved credential is left, but the store was first opened with another key (its key check value is
 #: another key's): for example the app's data was restored on a new computer, or the keychain item was deleted. That key cannot come
 #: back, and nothing is lost by starting again, so the words say how (review N1).
-KEY_LOST_NOTHING_SAVED = ("The key your computer's keychain gave the app is not the one its credential store was set up with, and no saved key "
+KEY_LOST_NOTHING_SAVED = (f"The key {store_name()} gave the app is not the one its credential store was set up with, and no saved key "
                           "is left in that store, so nothing is lost by starting it again. Quit the app, move the folder {root} away (or "
-                          "delete the file key-check in it), then start the app again: a new store is set up with your keychain's key.")
+                          f"delete the file key-check in it), then start the app again: a new store is set up with the key from {store_name()}.")
 #: Saved credentials exist, but not one of them is a private regular file, so none can be tried with the key (review N2).
 RECORDS_NOT_PRIVATE = ("The keys saved in this app are in files that other users of this computer can read (or that are not regular files), "
                        "so the app does not open them. Nothing was changed. Make the folder {root} private to your user (for example "
@@ -579,4 +617,5 @@ def feed(line: bytes, credentials: Optional[DesktopCredentials] = None) -> bool:
 
 
 __all__ = ["CREDENTIALS", "CredentialsUnavailable", "DesktopCredentials", "KEY_FILE_SNAP_WORDS", "KEY_MISMATCH", "KEY_PLACE", "KEY_PLACE_UNKNOWN", "RECORD_KEY", "STORE_FIELD", "STORE_KINDS", "STORE_WORDS", "UNAVAILABLE", "UNAVAILABLE_REMEDY", "unavailable_remedy",
+           "STORE_NAME", "STORE_ITEM", "store_name", "store_item", "unavailable_words", "key_mismatch_words",
            "decode_key", "default_root", "feed", "is_record", "parse_record", "parse_store", "snap_confined", "snap_name", "store_kind", "valid_name"]

@@ -235,12 +235,13 @@ pub const LOOK_ONLY_OPS: &[&str] = &["status", "detect", "models", "test", "chec
 
 /// The words that refuse an action when the running service was started WITHOUT the credential store's key and the key can be
 /// read now: what the action saved would be invisible to that service until it is started again. None: go ahead.
-pub fn keyless_refusal(running_started_keyless: bool, key_now: bool, op: &str) -> Option<&'static str> {
+pub fn keyless_refusal(running_started_keyless: bool, key_now: bool, op: &str) -> Option<String> {
     if running_started_keyless && key_now && !LOOK_ONLY_OPS.contains(&op) {
-        Some(
-            "The app's service started while the computer's keychain could not be read, so it cannot use saved keys. Stop it and \
+        Some(format!(
+            "The app's service started while {} could not be read, so it cannot use saved keys. Stop it and \
              Start it again (or quit and reopen the app), then try once more.",
-        )
+            crate::credentials_key::STORE_NAME
+        ))
     } else {
         None
     }

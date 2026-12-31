@@ -205,7 +205,14 @@ def _step_limits_line(reason: str, plat: str) -> str:
 KEY_REQUEST_FLAG = "--key-record-on-stdin"
 KEYCHAIN_PROBLEM_FIELD = "keychain_problem"
 MAX_KEY_REQUEST = 4096
-_MAX_PROBLEM = 600
+#: The longest launcher problem kept: its words for saved keys that no key opens name the credentials folder twice, with the whole way out,
+#: and are shown whole (B8-01 W-C3: they were cut off mid-word at 600 characters with a Windows path).
+_MAX_PROBLEM = 2000
+#: What the check says when no model is chosen in the app and none is found in its environment: the launcher Model view's words, with where
+#: to add one (any provider's key, or a model server that speaks the OpenAI API), never a particular vendor.
+NO_MODEL_WORDS = "No model is chosen yet: Sidekick answers only from this app's own help and your documents, without a model."
+NO_MODEL_NEXT = ("→ to add one, open Settings › Models (or the Model view in this window): the API key of a provider you choose, or the "
+                 "address of a model server on this computer or your network that speaks the OpenAI API.")
 #: The screen where the person chooses the model that answers Sidekick (the launcher's Model view keeps the same list: agentic_os/model_egress.py).
 MODELS_SCREEN = "Settings › Models"
 _INDENT = "           "
@@ -346,9 +353,12 @@ def device_report(*, keychain_problem: str = "", key_offered: bool = False, egre
             print(line)
         return 0
     llm = resolve_llm()
-    print(f"  llm    : {llm.message}")
     if llm.needs_setup:
-        print(f"           → get a free key: {llm.signup_url}")
+        # nothing chosen and nothing found: the Model view's words, naming no provider (B8-01 F9: the app needs no particular vendor)
+        print(f"  llm    : {NO_MODEL_WORDS}")
+        print(f"{_INDENT}{NO_MODEL_NEXT}")
+        return 0
+    print(f"  llm    : {llm.message}")
     return 0
 
 

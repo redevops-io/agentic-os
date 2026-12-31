@@ -1873,6 +1873,8 @@ _FAILURE_WORDS: Dict[str, Tuple[str, str]] = {
     # said by the key's state when the status can be read (_model_failure_reply): never the words of a closed store for a missing key, nor the reverse
     "key_unavailable": ("The key kept for the model could not be used, so nothing was sent to it.",
                         "Open Settings › Models to see why, then ask again."),
+    "https_required": ("A key is sent only over https:// to an address outside this computer and its private network, so nothing was sent to "
+                       "the model.", "Use the https:// address of that server in Settings › Models, then ask again."),
     "model_not_found": ("The model address answered, but not for the model that is set.",
                         "Choose a model the server lists (List models) and test it."),
     "rate_limited": ("The model provider is limiting requests right now.",
@@ -1888,6 +1890,14 @@ _FAILURE_WORDS: Dict[str, Tuple[str, str]] = {
 }
 
 
+def _selected_endpoint(context: Any, status: Dict[str, Any]) -> Any:
+    """The selected endpoint's saved row (no key), or None."""
+    try:
+        return context.egress.find(str(status.get("selected") or ""))
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _model_failure_reply(consult: Any, *, desktop: bool, context: Any = None) -> Dict[str, Any]:
     """Sidekick asked its model and got no usable answer: what failed, in plain words, and how to recover. Nothing else is said in its place."""
     reason = str(getattr(consult, "reason", "") or "unusable_reply")
@@ -1901,8 +1911,14 @@ def _model_failure_reply(consult: Any, *, desktop: bool, context: Any = None) ->
             what = "The key kept for the model cannot be read now: the app's credential store is not open."
             fix = (str(status.get("remedy") or "") + " The key is kept: nothing needs to be entered again. Then ask again.").strip()
         elif reason == "key_unavailable" and status.get("problem") == "key_missing":
-            what = "The key kept for the model is missing, so nothing was sent to it."
-            fix = (str(status.get("remedy") or "") + " Test it there, then ask again.").strip()
+            a = _selected_endpoint(context, status)
+            if a is not None and a.key_env and not a.key_stored:
+                # its key is to come from a variable that is not set: nothing was sent, and the variable is named (B8-01 F1)
+                what = f"The model's key is missing: the variable {a.key_env} is not set for this app, so nothing was sent to it."
+                fix = context.egress.env_key_remedy(where="Settings › Models", then="test it there, then ask again")
+            else:
+                what = "The key kept for the model is missing, so nothing was sent to it."
+                fix = (str(status.get("remedy") or "") + " Test it there, then ask again.").strip()
         elif reason == "credentials" and sel.get("key") == "none_needed":
             what = "The model server asks for a key."
             fix = "None is saved for it, so none was sent: enter its key in Settings › Models and test it, then ask again."

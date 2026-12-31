@@ -68,7 +68,7 @@ def test_nothing_works_before_the_key_arrives_and_the_words_name_no_secret(tmp_p
     for call in (lambda: c.put("a", "v"), lambda: c.get("a"), lambda: c.has("a"), lambda: c.delete("a"), c.names, c.broker):
         with pytest.raises(dc.CredentialsUnavailable) as e:
             call()
-        assert "keychain" in str(e.value)
+        assert dc.store_name() in str(e.value)                   # this platform's secret store by name (B8-01 W-C2: "keychain" on macOS only)
     assert not (tmp_path / "c").exists()
 
 
