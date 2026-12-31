@@ -516,7 +516,7 @@
     if (e.usable === false) return "Selected · cannot answer now. " + (words || str(e.problem_words));
     return "Selected. " + (words || "Your questions go to " + name + ".");
   };
-  const keyLine = (e) => {
+  const keyLine = (e, creds) => {
     if (e.key_stored === true) {
       // the same words as Settings › Models (redevops-projects ContextPlaces.tsx keyWords), true also when the store's item is missing (B8-01 N-D2).
       // A row that cannot answer for another reason too (its address needs confirming, or its key may not travel there) is not promised to
@@ -524,6 +524,8 @@
       const other = needsConsent(e) || (str(e.problem) !== "" && e.problem !== "key_inaccessible");
       if (e.key === "inaccessible" && other) return "Key: saved, but it cannot be read now. It is not removed.";
       if (e.key === "inaccessible") return "Key: saved, but it cannot be read now. It is not removed: once the app's credential store opens again, it is used without being entered again.";
+      // its file is gone while the store is closed (B8-01 N-FD1): missing, and it can be typed again only once the store opens
+      if (e.key === "missing" && obj(creds).available === false) return "Key: missing. It can be typed again under API key below once the app's credential store is open, then Save this address again.";
       if (e.key === "missing") return "Key: missing. Type it again under API key below, then Save this address again.";
       return "Key: saved.";
     }
@@ -549,7 +551,7 @@
         modelLine(res, e, id === serving, name),
         // the boundary the address has now: one saved as inside that no longer counts as inside is outside (that is why it needs confirming)
         e.boundary === "outside" || needsConsent(e) ? "Outside this computer's network." : "On this computer or its network.",
-        keyLine(e),
+        keyLine(e, creds),
         "May receive: " + (arr(e.categories).map((c) => str(modelWords[c]) || str(c)).join("; ") || "nothing") + ".",
       ];
       const roles = arr(e.roles).map(str).filter((r) => Object.prototype.hasOwnProperty.call(ROLE_WORDS, r));

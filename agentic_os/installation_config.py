@@ -548,7 +548,11 @@ class InstallationConfig:
                           f"used. {status['remedy']} The key is not removed: once the app's credential store opens again, it is used without "
                           "being entered again.")
         if problem == "key_missing":
-            return None, (f"The key of the model you chose for {who} is missing, so no model is used. Enter it again in Settings › Models.")
+            # while the store is closed (its key file is gone, B8-01 N-FD1) the status's remedy says it can be entered once the store opens
+            from agentic_os.model_egress import KEY_MISSING_REMEDY
+            remedy = status.get("remedy")
+            return None, (f"The key of the model you chose for {who} is missing, so no model is used. "
+                          f"{remedy if remedy and remedy != KEY_MISSING_REMEDY else 'Enter it again in Settings › Models.'}")
         return None, (f"The model you chose for {who} cannot be used now, so no model is used. Open Settings › Models to check it.")
 
     def suite_environment(self) -> Dict[str, str]:

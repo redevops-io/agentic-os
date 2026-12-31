@@ -1951,12 +1951,14 @@ _CLOSED_ENDPOINTS = [{"id": _CLOSED_ID, "url": "https://models.example.invalid",
                       "problem": None, "problem_words": "", "serves_questions": False, "in_use": False}]
 
 
-@pytest.mark.parametrize("problem,key,pill,key_line", [
-    ("key_inaccessible", "inaccessible", "Selected · cannot answer now.", "Key: saved, but it cannot be read now. It is not removed: once the app's credential store opens again, it is used without being entered again."),
-    ("key_missing", "missing", "Selected · key missing.", "Key: missing. Type it again under API key below, then Save this address again."),
-    (None, "readable", "Selected.", "Key: saved."),
+@pytest.mark.parametrize("problem,key,pill,key_line,closed", [
+    ("key_inaccessible", "inaccessible", "Selected · cannot answer now.", "Key: saved, but it cannot be read now. It is not removed: once the app's credential store opens again, it is used without being entered again.", True),
+    ("key_missing", "missing", "Selected · key missing.", "Key: missing. Type it again under API key below, then Save this address again.", False),
+    # B8-01 N-FD1: its key file is gone while the store is closed: missing, and typed again only once the store opens
+    ("key_missing", "missing", "Selected · key missing.", "Key: missing. It can be typed again under API key below once the app's credential store is open, then Save this address again.", True),
+    (None, "readable", "Selected.", "Key: saved.", False),
 ])
-def test_the_model_view_says_selected_and_whether_it_can_answer_now(browser, served, problem, key, pill, key_line):
+def test_the_model_view_says_selected_and_whether_it_can_answer_now(browser, served, problem, key, pill, key_line, closed):
     """The launcher's Model view shows the sidecar's one status: "Selected" is the person's choice, and a selected endpoint whose key cannot be
     read (or is missing) says so; its key line says the key is kept. Never "Answers your questions."."""
     eps = json.loads(json.dumps(_CLOSED_ENDPOINTS))
@@ -1965,7 +1967,7 @@ def test_the_model_view_says_selected_and_whether_it_can_answer_now(browser, ser
     words = {"key_inaccessible": _CLOSED_WORDS,
              "key_missing": "https://models.example.invalid (m2) is selected, but its key is missing. Enter the key again in Settings › Models.",
              None: "Your questions go to https://models.example.invalid (m2)."}[problem]
-    view = {"credentials": {"available": problem != "key_inaccessible"}, "serving": _CLOSED_ID, "selected": _CLOSED_ID,
+    view = {"credentials": {"available": not closed}, "serving": _CLOSED_ID, "selected": _CLOSED_ID,
             "answering": _CLOSED_ID if usable else None, "selected_problem": problem, "selected_words": words, "selected_remedy": None}
     ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas", model_endpoints=eps, model_view=view), viewport=(640, 1100))
     _wait(page, "() => !document.getElementById('open-model').hidden")
@@ -1973,6 +1975,7 @@ def test_the_model_view_says_selected_and_whether_it_can_answer_now(browser, ser
     _wait(page, "() => document.querySelectorAll('#model-list .model-row').length === 2")
     first, second = (page.locator("#model-list .model-row").nth(i).inner_text() for i in (0, 1))
     assert (pill + " " + words) in first and key_line in first
+    assert "cannot be read now" not in first or problem == "key_inaccessible"
     assert "Answers your questions" not in first + second and "In use" not in first + second
     assert "Allowed, not selected." in second and "No key." in second
     assert _viol(page) == [] and problems == []

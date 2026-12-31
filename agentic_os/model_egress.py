@@ -458,6 +458,8 @@ class ModelEgress:
             # open or closed (B8-01/S8: Confirm again, a configuration change and a retry never drop a saved key)
             # a key read from a variable is a credential reference too (B8-01 N-L8): kept the same way, with the row's id, unless replaced or removed
             kept, kept_env = self._kept_reference(replaced, key, key_env, forget_key)
+            if kept is not None and not self._key_file_there(kept):
+                kept = None                     # its key file is gone (B8-01 N-FD1): nothing is kept, so the new row is never said to keep a key
             if (kept is not None or kept_env is not None) and not key_may_travel(u):
                 # a kept key (or key variable) follows the same https rule as a typed one, whether the store is open or closed (B8-01 F5,
                 # N-L8): never kept for an address it could only be sent to over plain http outside this computer's network. Nothing is
@@ -484,6 +486,15 @@ class ModelEgress:
                 if r.key_stored and r is not kept:
                     self._forget_key(r.id)
         return a, replaced
+
+    def _key_file_there(self, a: "Authorization") -> bool:
+        """Whether the kept key of ``a`` still has its encrypted file (known with the store open or closed, without reading the key). True when
+        the credential store cannot tell (one without ``file_kept``, or a folder that cannot be looked into)."""
+        kept = getattr(self.credentials, "file_kept", None)
+        try:
+            return not (callable(kept) and kept(credential_name(a.id)) is False)
+        except Exception:                                           # noqa: BLE001 - a file that cannot be looked at is not said to be gone
+            return True
 
     @staticmethod
     def _kept_reference(replaced: List["Authorization"], key: str, key_env: str,
@@ -679,11 +690,12 @@ class ModelEgress:
     # ── one status for every screen (B8-01): what is selected, whether its key can be used, and that in words ─────────────
     def key_state(self, a: Authorization, *, cs: Optional[Dict[str, Any]] = None) -> str:
         """One of :data:`KEY_STATES` for ``a``. Reads a kept key only to know whether the open store holds it (a local read, no prompt); the
-        key is never returned, logged or kept. While the store is closed the item is not probed: that is ``inaccessible``, never ``missing``."""
+        key is never returned, logged or kept. While the store is closed the item is not read: that is ``inaccessible``, unless the key's
+        encrypted file is gone (B8-01 N-FD1), which is known without the store's key: then ``missing``, never "saved, but it cannot be read"."""
         if a.key_stored:
             cs = cs if cs is not None else self.credentials_state()
             if not cs.get("available"):
-                return "inaccessible"
+                return "inaccessible" if self._key_file_there(a) else "missing"
             try:
                 held = bool(self.credentials.get(credential_name(a.id)))
             except Exception:                                       # noqa: BLE001 - an item that cannot be read is missing, nothing more
@@ -750,8 +762,18 @@ class ModelEgress:
         if problem == "key_missing":
             if not a.key_stored:
                 return f"Its key is missing: the variable {a.key_env} is not set for this app."
-            return "Its key is missing: enter it again in Settings › Models."
+            return f"Its key is missing. {self.key_missing_remedy(cs)}"
         return ""
+
+    def key_missing_remedy(self, cs: Optional[Dict[str, Any]] = None) -> str:
+        """What to do about a kept key that is missing: :data:`KEY_MISSING_REMEDY`; while the credential store is closed (its file is gone,
+        B8-01 N-FD1) a key cannot be entered until the store opens, so that comes first, with the store's own remedy."""
+        cs = cs if cs is not None else self.credentials_state()
+        if cs.get("available"):
+            return KEY_MISSING_REMEDY
+        how = (cs.get("remedy") or (cs.get("words") if cs.get("problem") == "key_mismatch" else "")
+               or "Open the app from its launcher window (Start & open), so that it can open its credential store.")
+        return f"It can be entered again in Settings › Models once the app's credential store is open; it is not open now. {how}"
 
     def cannot_answer(self, a: Authorization, problem: Optional[str]) -> str:
         """Why a selected endpoint cannot answer now, as the end of "…, but it cannot answer now: " ("" when it has no problem)."""
@@ -761,7 +783,8 @@ class ModelEgress:
             return f"its key cannot be read ({_STORE_CLOSED})"
         if problem == "key_missing":
             return (f"its key is missing: the variable {a.key_env} is not set for this app" if not a.key_stored else
-                    "its key is missing: enter it again in Settings › Models")
+                    "its key is missing: enter it again in Settings › Models" if self.credentials_state().get("available") else
+                    "its key is missing, and the app's credential store is not open, so it cannot be entered again yet")
         if problem == "needs_consent":
             return "its address needs your confirmation again in Settings › Models"
         return ""
@@ -821,7 +844,8 @@ class ModelEgress:
         elif not a.key_stored:                                          # key_missing (needs_consent is never selected: decide skips it)
             out.update(remedy=self._env_words(), words=f"{self._named(a)} is selected, but {self.cannot_answer(a, e['problem'])}.")
         else:                                                           # the words end with the remedy, so a screen never says it twice (C2)
-            out.update(remedy=KEY_MISSING_REMEDY, words=f"{self._named(a)} is selected, but its key is missing. {KEY_MISSING_REMEDY}")
+            remedy = self.key_missing_remedy(cs)
+            out.update(remedy=remedy, words=f"{self._named(a)} is selected, but its key is missing. {remedy}")
         return out
 
     def endpoint_views(self, status: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
@@ -888,7 +912,7 @@ class ModelEgress:
         store, never to enter it again (that is not possible while the store is closed either). The two never share words."""
         cs = self.credentials_state()
         if self.key_state(a, cs=cs) == "missing":
-            return f"The key kept for this address is missing. {KEY_MISSING_REMEDY}"
+            return f"The key kept for this address is missing. {self.key_missing_remedy(cs)}"
         return ("The key kept for this address cannot be read now: " + (self.closed_words(cs) or "this app's credential store is not open.")
                 + (" " + reading_remedy(cs["remedy"]) if cs.get("remedy") else ""))
 
