@@ -780,7 +780,8 @@ def test_wc3_the_launcher_problem_is_shown_whole_in_the_device_check(quiet, srv)
     got = boot.open_launcher_key(json.dumps({"keychain_problem": problem}).encode(), credentials=creds)
     assert got == problem
     ctx = quiet / "context"
-    ModelEgress(ctx, credentials=_open(quiet / "seed-store")).authorize(srv.url, categories=["question"], model="m", key=KEY)
+    # saved in the same folder: its key file is there (a key whose file is gone is missing, B8-01 N-FD1)
+    ModelEgress(ctx, credentials=_open(quiet / "credentials")).authorize(srv.url, categories=["question"], model="m", key=KEY)
     lines = boot.app_model_lines(egress=ModelEgress(ctx, credentials=creds), keychain_problem=got, key_offered=True)
     assert problem in lines[1], lines[1]
 
@@ -1297,7 +1298,7 @@ def test_n_r2_the_launcher_key_line_promises_use_only_when_the_closed_store_is_t
     read on a row with another problem (needs_consent, consent-blocked included, or https_required) says only that it is not removed; with
     problem key_inaccessible it keeps the full words (N-D2)."""
     js = (_ROOT / "deploy" / "launcher" / "ui" / "app.js").read_text(encoding="utf-8")
-    body = js.split("const keyLine = (e) => {")[1].split("\n  };")[0]
+    body = js.split("const keyLine = (e, creds) => {")[1].split("\n  };")[0]
     assert 'const other = needsConsent(e) || (str(e.problem) !== "" && e.problem !== "key_inaccessible");' in body
     short = 'if (e.key === "inaccessible" && other) return "Key: saved, but it cannot be read now. It is not removed.";'
     full = f'if (e.key === "inaccessible") return "Key: saved, but it cannot be read now. {NOT_REMOVED}";'

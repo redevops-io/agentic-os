@@ -439,6 +439,21 @@ class DesktopCredentials:
             return False
         return stat.S_ISREG(st.st_mode)
 
+    def file_kept(self, name: str) -> bool:
+        """Whether the saved credential ``name`` still has its encrypted file (a regular file, not a link) in this store's folder. Needs neither
+        the store's key nor the computer's secret store, so it is known while the store is closed (B8-01 N-FD1): with no file the key is
+        missing, never "saved, but it cannot be read now". The file is not opened. A folder that cannot be looked into says nothing, so the key
+        is taken as kept (True)."""
+        _check_name(name)
+        target = os.path.join(self.root, NAMESPACE, *name.split("/")) + ".enc"
+        try:
+            st = os.lstat(target)
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except OSError:
+            return True
+        return stat.S_ISREG(st.st_mode)
+
     def delete(self, name: str) -> bool:
         store = self._require()
         _check_name(name)

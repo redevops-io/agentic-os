@@ -820,7 +820,8 @@ def test_a_chosen_endpoint_whose_key_cannot_be_read_makes_no_call_and_never_fall
     _shell_points_at(clean_env, shell_model)
     eg.authorize(fake.url, categories=["app_state"], model="fake-a", key=KEY, roles=["apps"])
     assert llm.governed_text("draft the reply") == "drafted by the fake model"             # usable: the person's endpoint answers
-    clean_env.setattr(dc, "CREDENTIALS", dc.DesktopCredentials(str(Path(eg.dir) / "closed")))   # the store is not open now
+    # the same store folder, not opened now (its key file is there: a key whose file is gone is missing, B8-01 N-FD1)
+    clean_env.setattr(dc, "CREDENTIALS", dc.DesktopCredentials(str(Path(eg.dir).parent / "credentials")))
     st = llm_settings.load_llm_settings()
     assert st.source == "installation" and st.base_url == "" and "cannot be read" in st.problem
     assert llm.governed_text("draft the reply") is None and llm.governed_text("db password", classifications=()) is None
@@ -874,7 +875,7 @@ def test_in_the_desktop_the_persons_choice_wins_over_a_settings_file_and_the_she
     assert st.source == "installation" and st.base_url == fake.url + "/v1"
     planner = models.OpenAICompatModel.from_env()
     assert isinstance(planner, models.ThinkModelOverEgress) and planner.complete("plan it") == "drafted by the fake model"
-    clean_env.setattr(dc, "CREDENTIALS", dc.DesktopCredentials(str(tmp_path / "closed")))
+    clean_env.setattr(dc, "CREDENTIALS", dc.DesktopCredentials(str(tmp_path / "credentials")))     # the same store, not opened now
     assert models.OpenAICompatModel.from_env() is None and llm_settings.load_llm_settings().base_url == ""
     assert shell_model.seen == []
 
