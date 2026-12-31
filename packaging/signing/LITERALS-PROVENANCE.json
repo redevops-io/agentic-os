@@ -113,15 +113,15 @@
       }
     },
     {
-      "value": "20c9a0cf75ac8667a512cab0c01037344139a4ad",
+      "value": "29e29c73fc8e2941f107db9954f6d668b0a6640e",
       "kind": "git-commit",
-      "meaning": "build_commit of the 0.1.12 candidate for release tag r0prime-v0.1.13 (2026-12-30), every platform group at this one commit, Windows x64 and Windows on Arm64 included: the head of pull request #1325 (WX-9: with \"Delete the application data\" ticked, the NSIS uninstaller also removes the app's own data folders and the Credential Manager master key; MI-7 Retention wording), on main after #1322 (WX-1: Check this device names the model chosen in the app and says truthfully whether its key can be read; WX-2: the launcher's agent settings note says what the settings hold). Owner decisions 2026-12-30: 9c = B (fix and rebuild every installer) and rebuild base = main + fixes. It supersedes the pins of d4588f2f (#1300), whose installers failed real-build audits with WX-1, WX-2 and WX-9 (Major); no artifact built at d4588f2f is used. On 20c9a0cf pytest, native core and import every module (windows-latest, macos-15), gitleaks and docs all passed; native-packaging run 52722704694 and snap-railsapps run 52722709591 build every Linux, macOS and snap installer from it with release_state=release, on release/0.6.0 at this commit",
+      "meaning": "build_commit of the 0.1.12 candidate for release tag r0prime-v0.1.13 (2026-12-31), every platform group at this one commit, Windows x64 and Windows on Arm64 included: the merge of pull request #1350 (N-FD1: while the credential store is closed, a saved key whose encrypted file is gone is called missing, not saved; Projects UI pin v0.5.27+12d43f51, tag v0.5.27 signed by the owner), on main after the B8-01 fixes (#1339 to #1349: model status separates the selected model from an available one on the launcher, Projects, Settings, Summary, Today, Sidekick and Check this device; inaccessible and missing keys are told apart; a saved key is kept unless the person replaces or removes it). Owner decision B8-01 (2026-12-30): fix every manifestation before 0.1.12 and rebuild. It supersedes the pins of 20c9a0cf (#1328), whose installers showed B8-01 (Major); no artifact built at 20c9a0cf is used. On 29e29c73 pytest, native core and import every module (windows-latest, macos-15), gitleaks and docs all passed, and its test build (native-packaging run 52988361894) passed the confirmation pass on every platform; native-packaging run 53044293557 and snap-railsapps run 53044297311 build every Linux, macOS and snap installer from it with release_state=release, on release/0.6.0 at this commit",
       "source": "this repository's git objects; the freeze pull request set it in freeze.json and as BUILD_COMMIT in the Windows workflows listed in check_freeze.py (the per-group freeze.json names it for every platform group; release-publish names no commit); release/0.6.0 is fast-forwarded to that pull request's merge commit",
       "check": [
         {
           "type": "git_commit_tree",
-          "commit": "20c9a0cf75ac8667a512cab0c01037344139a4ad",
-          "tree": "0e6d98f2cdc4514739303afc8d960c4f5126c9f2"
+          "commit": "29e29c73fc8e2941f107db9954f6d668b0a6640e",
+          "tree": "2734f86c5b9d4daf16ef39cc7ccb3f0c0145c5b8"
         },
         {
           "type": "repo_text_in_files",
@@ -136,14 +136,14 @@
       ]
     },
     {
-      "value": "0e6d98f2cdc4514739303afc8d960c4f5126c9f2",
+      "value": "2734f86c5b9d4daf16ef39cc7ccb3f0c0145c5b8",
       "kind": "git-tree",
-      "meaning": "the tree of build_commit 20c9a0cf (freeze.json tree; the workflows pin its first eight characters as TREE_PREFIX)",
+      "meaning": "the tree of build_commit 29e29c73 (freeze.json tree; the workflows pin its first eight characters as TREE_PREFIX)",
       "source": "`git rev-parse <build_commit>^{tree}` in this repository; check_freeze.py --require-frozen compares the same two values before any prebuild, signing or publication run",
       "check": {
         "type": "git_commit_tree",
-        "commit": "20c9a0cf75ac8667a512cab0c01037344139a4ad",
-        "tree": "0e6d98f2cdc4514739303afc8d960c4f5126c9f2"
+        "commit": "29e29c73fc8e2941f107db9954f6d668b0a6640e",
+        "tree": "2734f86c5b9d4daf16ef39cc7ccb3f0c0145c5b8"
       }
     }
   ],
