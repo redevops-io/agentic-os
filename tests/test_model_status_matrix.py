@@ -750,7 +750,7 @@ def test_w2_n5l_wc2_f7_the_closed_store_words_fit_the_platform_and_its_causes(pl
         assert "quitting the app does not bring it back" in remedy and "Model view" in remedy
         assert "keychain" not in words.lower() and "Windows Credential Manager" in dc.unavailable_words(platform)
     elif platform == "linux":
-        assert "cancelled or timed out" in remedy and "If no keyring service is running, or the app's key file cannot be read" in remedy
+        assert "cancelled or timed out" in remedy and "If no keyring service is running, the app's keyring item is missing or replaced, or the app's key file cannot be read" in remedy
         assert "unlocking does not help" in remedy and "Model view" in remedy
         assert "keychain" not in words.lower() and "keyring" in dc.unavailable_words(platform)
     else:
