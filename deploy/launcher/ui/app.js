@@ -487,8 +487,12 @@
   };
   const parseModel = (raw) => {
     const res = obj(JSON.parse(raw));
-    // only NEW keys wait for the store: a key saved earlier stays with its address (B8-01 W-C4, N-L3)
-    if (str(res.keychain_problem)) modelShowError(str(res.keychain_problem) + " A new key cannot be saved until this is solved; a key saved earlier is kept.");
+    // only NEW keys wait for the store: a key saved earlier stays with its address (B8-01 W-C4, N-L3). With no saved keys in the app's folder
+    // (`key_saved` false, main.rs keys_saved, B8-01 W-C7 / N-R3) nothing is said of a key saved earlier
+    if (str(res.keychain_problem)) {
+      modelShowError(str(res.keychain_problem) + " A new key cannot be saved until this is solved"
+        + (res.key_saved === false ? "." : "; a key saved earlier is kept."));
+    }
     if (res.ok === false) {
       const err = new Error(str(res.words) || "That did not work.");
       err.code = str(res.error);                      // test_failed: Save's test did not pass; the person may choose "Save anyway"
@@ -514,7 +518,11 @@
   };
   const keyLine = (e) => {
     if (e.key_stored === true) {
-      // the same words as Settings › Models (redevops-projects ContextPlaces.tsx keyLine), true also when the store's item is missing (B8-01 N-D2)
+      // the same words as Settings › Models (redevops-projects ContextPlaces.tsx keyWords), true also when the store's item is missing (B8-01 N-D2).
+      // A row that cannot answer for another reason too (its address needs confirming, or its key may not travel there) is not promised to
+      // answer once the store opens (B8-01 N-R2): only that the key is not removed
+      const other = needsConsent(e) || (str(e.problem) !== "" && e.problem !== "key_inaccessible");
+      if (e.key === "inaccessible" && other) return "Key: saved, but it cannot be read now. It is not removed.";
       if (e.key === "inaccessible") return "Key: saved, but it cannot be read now. It is not removed: once the app's credential store opens again, it is used without being entered again.";
       if (e.key === "missing") return "Key: missing. Type it again under API key below, then Save this address again.";
       return "Key: saved.";

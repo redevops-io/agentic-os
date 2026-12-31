@@ -1106,6 +1106,8 @@ def test_w_n1_a_row_that_needs_consent_but_cannot_be_confirmed_with_its_key_says
     assert rows[0]["detail"] == "Not used: it needs your confirmation again in Settings › Models. " + remedy
     lines = boot.app_model_lines(egress=eg, key_offered=True)
     assert "is allowed in Settings › Models, but it is not selected and cannot answer now." in lines[0] and remedy in lines[0], lines[0]
+    # the device check's key line offers no store remedy either: opening the store would not make the row answer (a dead end, W-N1)
+    assert not any("To read the saved key" in ln for ln in lines), lines
     reply = pa._with_model_setup({"text": "help"}, desktop=True, status=st)
     assert reply["text"].endswith(remedy) and reply["model_status"]["problem"] == "needs_consent"
     assert srv.auth == [] and KEY not in json.dumps([st, view, rows, lines])
@@ -1213,3 +1215,106 @@ def test_n_d9_the_device_check_says_a_key_variable_is_set_for_this_app(quiet, sr
     line = boot.app_model_lines(egress=ModelEgress(quiet / "context", credentials=eg.credentials, environ={}))[1]
     assert line.endswith(f"key: read from the variable {ENV_NAME}, which is not set for this app.") and "for this check" not in line
     assert KEY not in line
+
+
+# ── B8-01 N-R round: N-R1 (Test of a consent-blocked row), N-R2 (no promise of use where another problem stays), N-R3 ───────────────
+#: What a closed store's key line and words promise of a key whose only problem is the closed store (KEY_NOT_REMOVED): it is used once the store
+#: opens. Never said of a row that cannot answer for another reason too (B8-01 N-R2).
+PROMISE = "used without being entered again"
+_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _consent_kept_row(root: Path, url: str, *, store_open: bool) -> ModelEgress:
+    """A 0.1.11-era row: saved as inside with a kept key, read after the stricter rule made its address outside, so it needs confirming again."""
+    ctx, store = root / "context", root / "credentials"
+    ModelEgress(ctx, credentials=_open(store), in_boundary=lambda u: True).authorize(url, categories=CATS, model="m", roles=ROLES, key=KEY)
+    return ModelEgress(ctx, credentials=_open(store) if store_open else _closed(store), in_boundary=lambda u: False)
+
+
+@pytest.mark.parametrize("kind", ["kept_key", "key_env"])
+@pytest.mark.parametrize("store_open", [True, False])
+def test_n_r1_test_and_the_model_list_of_a_consent_blocked_row_give_the_way_that_works(kind, store_open, quiet, srv, monkeypatch):
+    """N-R1: Test (web and the launcher's, both ModelEgress.test) and the model list of a row that needs confirming again returned only "…until
+    you authorize it again, as an outside address if it is one" before looking at whether it can be confirmed with its key: for a row with a
+    kept key or key variable at a plain-http outside address that is a refusal. They now say what its row says: why it cannot be confirmed with
+    its key and the way that works (its https:// address, or without its key). Nothing is sent."""
+    eg = _consent_kept_row(quiet, srv.url, store_open=store_open) if kind == "kept_key" else _consent_env_row(quiet, srv.url, store_open=store_open)
+    _http_outside(monkeypatch)
+    a = eg.list()[0]
+    assert a.needs_consent and eg.consent_blocked(a)
+    remedy = eg.consent_remedy(a)
+    assert remedy.startswith("It cannot be confirmed with its key: a key is sent only over https:// to an address outside this computer and its "
+                             "private network. Use the server's https:// address in Settings › Models or, if the server needs no key, "), remedy
+    want = NEEDS_CONSENT + " " + remedy
+    tested, listed = eg.test(a.id), eg.list_models(auth_id=a.id)
+    assert (tested["ok"], tested["words"], listed["ok"], listed["words"]) == (False, want, False, want)
+    # the launcher's Test and List models: the sidecar's model command
+    t = cli.handle({"op": "test", "id": a.id}, egress=eg, credentials=eg.credentials)["test"]
+    m = cli.handle({"op": "models", "id": a.id}, egress=eg, credentials=eg.credentials)
+    assert (t["words"], m["words"]) == (want, want)
+    assert eg.model_status()["endpoints"][a.id]["problem_words"] == want                  # the words of its row, said the same everywhere
+    assert srv.auth == [] and KEY not in json.dumps([tested, listed, t, m])
+
+
+def test_n_r1_a_row_that_needs_consent_and_can_be_confirmed_keeps_its_test_words(quiet, srv):
+    """The Test words change only where Confirm again cannot work: a needs-consent row whose key may travel still says NEEDS_CONSENT alone."""
+    eg = _consent_env_row(quiet, srv.url)                              # loopback: a key may travel there
+    a = eg.list()[0]
+    assert a.needs_consent and not eg.consent_blocked(a)
+    assert eg.test(a.id)["words"] == NEEDS_CONSENT and eg.list_models(auth_id=a.id)["words"] == NEEDS_CONSENT and srv.auth == []
+
+
+@pytest.mark.parametrize("state", ["https_kept_closed", "consent_kept_closed"])
+def test_n_r2_nothing_promises_use_once_the_store_opens_for_a_row_that_cannot_answer_for_another_reason(state, quiet, srv, monkeypatch):
+    """N-R2: the key line said "It is not removed: once the app's credential store opens again, it is used without being entered again." on a
+    row whose key is not used when the store opens: one whose key may not travel to its address (https_required) and one that needs confirming
+    again and cannot be confirmed with its key. The sidecar's words that make that promise (KEY_NOT_REMOVED in the row's problem_words,
+    InstallationConfig.choice, the Sidekick failure reply) are given only for problem key_inaccessible, which such a row never has: none of
+    them says it here. The launcher's key line now follows the rule of redevops-projects ContextPlaces.tsx keyWords."""
+    if state == "https_kept_closed":
+        eg, _ = make_state(state, quiet, srv.url, monkeypatch=monkeypatch)
+    else:
+        eg = _consent_kept_row(quiet, srv.url, store_open=False)
+        _http_outside(monkeypatch)
+    a = eg.list()[0]
+    st = eg.model_status()
+    e = st["endpoints"][a.id]
+    assert e["key"] == "inaccessible" and e["problem"] == {"https_kept_closed": "https_required", "consent_kept_closed": "needs_consent"}[state]
+    side = ic.InstallationConfig(egress=eg, state_dir=str(quiet / "state")).status()["models"]["problems"]["sidekick"]
+    view = cli.handle({"op": "status"}, egress=eg, credentials=eg.credentials)
+    texts = [e["problem_words"], st["words"], st["remedy"] or "", side, eg.test(a.id)["words"], json.dumps(view),
+             pa._with_model_setup({"text": "help"}, desktop=True, status=st)["text"]]
+    if state == "https_kept_closed":
+        texts.append(pa._model_failure_reply(SimpleNamespace(reason="https_required", detail={}), desktop=True,
+                                             context=SimpleNamespace(egress=eg))["text"])
+    for text in texts:
+        assert PROMISE not in text and "opens again" not in text, text
+    assert srv.auth == [] and KEY not in json.dumps(texts)
+
+
+def test_n_r2_the_launcher_key_line_promises_use_only_when_the_closed_store_is_the_only_problem():
+    """N-R2, launcher half (app.js keyLine): the words of redevops-projects PR #112 (ContextPlaces.tsx keyWords). A saved key that cannot be
+    read on a row with another problem (needs_consent, consent-blocked included, or https_required) says only that it is not removed; with
+    problem key_inaccessible it keeps the full words (N-D2)."""
+    js = (_ROOT / "deploy" / "launcher" / "ui" / "app.js").read_text(encoding="utf-8")
+    body = js.split("const keyLine = (e) => {")[1].split("\n  };")[0]
+    assert 'const other = needsConsent(e) || (str(e.problem) !== "" && e.problem !== "key_inaccessible");' in body
+    short = 'if (e.key === "inaccessible" && other) return "Key: saved, but it cannot be read now. It is not removed.";'
+    full = f'if (e.key === "inaccessible") return "Key: saved, but it cannot be read now. {NOT_REMOVED}";'
+    assert short in body and full in body and body.index(short) < body.index(full)
+
+
+def test_n_r3_the_model_view_claims_a_saved_key_only_when_the_folder_holds_one():
+    """N-R3 (the W-C7 rule, launcher side): the Model view's keychain-problem note said "a key saved earlier is kept" also when the app's
+    folder holds no saved key. The launcher now adds `key_saved` (main.rs keys_saved) beside the keychain problem of every Model answer, and
+    the page says nothing of a saved key when it is false."""
+    src = _ROOT / "deploy" / "launcher" / "src-tauri" / "src"
+    main = (src / "main.rs").read_text(encoding="utf-8")
+    action = main.split("async fn model_action(")[1].split("\n}\n")[0]
+    assert "spawn_blocking(keys_saved)" in action and "model_config::answer_saved(&out, problem.as_deref(), saved)" in action
+    mc = (src / "model_config.rs").read_text(encoding="utf-8").split("#[cfg(test)]")[0]
+    assert 'obj.insert("key_saved".to_string(), Value::Bool(saved));' in mc
+    js = (_ROOT / "deploy" / "launcher" / "ui" / "app.js").read_text(encoding="utf-8")
+    parse = js.split("const parseModel = (raw) => {")[1].split("\n  };")[0]
+    assert ('modelShowError(str(res.keychain_problem) + " A new key cannot be saved until this is solved"\n'
+            '        + (res.key_saved === false ? "." : "; a key saved earlier is kept."));') in parse

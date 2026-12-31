@@ -734,11 +734,15 @@ class ModelEgress:
             return CONFIRM_AGAIN
         return f"It cannot be confirmed with its key: {_HTTPS_CANNOT_ANSWER}. {self.https_remedy(a, cs=cs)}"
 
+    def consent_words(self, a: Authorization, *, cs: Optional[Dict[str, Any]] = None) -> str:
+        """What is said of a row that needs confirming again, wherever it is said (its row, Test, the model list): :data:`NEEDS_CONSENT`, and for
+        one whose key could not be kept there how it can be confirmed (B8-01 W-N1, N-R1), never only "authorize it again"."""
+        return NEEDS_CONSENT + (" " + self.consent_remedy(a, cs=cs) if self.consent_blocked(a) else "")
+
     def _problem_words(self, a: Authorization, problem: Optional[str], *, cs: Optional[Dict[str, Any]] = None) -> str:
         """What an endpoint's row may say of its problem (none: "")."""
         if problem == "needs_consent":
-            # one whose key could not be kept there says how it can be confirmed (B8-01 W-N1), never only "authorize it again"
-            return NEEDS_CONSENT + (" " + self.consent_remedy(a, cs=cs) if self.consent_blocked(a) else "")
+            return self.consent_words(a, cs=cs)
         if problem == "https_required":
             return f"Nothing is sent to it: {_HTTPS_CANNOT_ANSWER}. {self.https_remedy(a, cs=cs)}"
         if problem == "key_inaccessible":
@@ -847,8 +851,8 @@ class ModelEgress:
             a = self.find(auth_id)
             if a is None:
                 return {"ok": False, "models": [], "words": "That model address is not authorized here (it may have been revoked)."}
-            if a.needs_consent:
-                return {"ok": False, "models": [], "words": NEEDS_CONSENT}
+            if a.needs_consent:                 # with the way that works when it cannot be confirmed with its key (B8-01 N-R1)
+                return {"ok": False, "models": [], "words": self.consent_words(a)}
             if self.key_blocked(a):
                 return {"ok": False, "models": [], "words": HTTPS_REQUIRED}
             k = self._key_for(a)
@@ -1043,8 +1047,8 @@ class ModelEgress:
         a = self.find(auth_id)
         if a is None:
             return {"ok": False, "words": "That model address is not authorized here (it may have been revoked).", "status": None, "ms": 0}
-        if a.needs_consent:
-            return {"ok": False, "words": NEEDS_CONSENT, "status": None, "ms": 0}
+        if a.needs_consent:                     # with the way that works when it cannot be confirmed with its key (B8-01 N-R1)
+            return {"ok": False, "words": self.consent_words(a), "status": None, "ms": 0}
         if self.key_blocked(a):
             return {"ok": False, "words": HTTPS_REQUIRED, "status": None, "ms": 0}
         if self.env_key_unset(a):               # nothing is sent without the key; the variable is named, never only the key field (W-3)
