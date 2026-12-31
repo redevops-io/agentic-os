@@ -132,7 +132,7 @@ def test_a_key_that_no_longer_decrypts_is_said(quiet_device, creds, capsys):
     creds.delete(credential_name(eg.list()[0].id))                   # the record still says a key is kept; the store has none
     assert boot.device_report(egress=eg) == 0
     out = capsys.readouterr().out
-    assert _llm_lines(out)[1] == ("           key: saved, encrypted, with this app's other keys, but it is missing: the open store does not hold it. "
+    assert _llm_lines(out)[1] == ("           key: the key kept for this address is missing. "
                                   "Enter the key again in Settings › Models.")
 
 

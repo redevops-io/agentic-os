@@ -367,7 +367,8 @@ async fn open_ui(app: tauri::AppHandle, server: State<'_, Server>, link_only: Op
         let r = tauri::async_runtime::spawn_blocking(move || capability::revoke_signin(port, &secret, &signin)).await;
         revoke_failed = !matches!(r, Ok(Ok(_)));
     }
-    Ok(open_answer(&opened, &page, revoke_failed, &KeyNote { problem: &key_problem, mismatch: &key_mismatch, saved: key_saved }))
+    let unlock = !credentials_key::unlock_does_not_help(&key_problem);
+    Ok(open_answer(&opened, &page, revoke_failed, &KeyNote { problem: &key_problem, mismatch: &key_mismatch, saved: key_saved, unlock }))
 }
 
 /// What the home says about the running service's saved keys (see `open_answer`).
@@ -375,12 +376,15 @@ struct KeyNote<'a> {
     problem: &'a str,
     mismatch: &'a str,
     saved: bool,
+    unlock: bool,
 }
 
 /// The JSON answer of `open_ui` (see there). `key_problem`: why the running service started without its saved keys (a cancelled,
 /// denied or timed-out prompt, a locked keyring), so the home can say so (B8-01 N-L5); "" when it has them. `key_mismatch`: the
 /// sidecar's words when the key it was handed does not open its saved keys (B8-01 W-N2); "" otherwise. `key_saved`: whether the
-/// credentials folder holds saved keys, so that the home never offers to read keys that do not exist (B8-01 W-C7). `key_store`:
+/// credentials folder holds saved keys, so that the home never offers to read keys that do not exist (B8-01 W-C7). `key_unlock`:
+/// whether unlocking the store or answering its prompt may help (not for a missing item: credentials_key::unlock_does_not_help,
+/// B8-01 N-D4), so that the home adds that step only then. `key_store`:
 /// this platform's secret store as a sentence names it (credentials_key::STORE_NAME), so the home names it too (B8-01 N-C2).
 fn open_answer(opened: &opener::Opened, link: &str, revoke_failed: bool, key: &KeyNote<'_>) -> String {
     let (state, detail) = match opened {
@@ -390,7 +394,8 @@ fn open_answer(opened: &opener::Opened, link: &str, revoke_failed: bool, key: &K
     };
     let link = if matches!(opened, opener::Opened::Confirmed) { "" } else { link };
     serde_json::json!({ "opened": state, "detail": detail, "link": link, "revoke_failed": revoke_failed, "key_problem": key.problem,
-                        "key_mismatch": key.mismatch, "key_saved": key.saved, "key_store": credentials_key::STORE_NAME })
+                        "key_mismatch": key.mismatch, "key_saved": key.saved, "key_unlock": key.unlock,
+                        "key_store": credentials_key::STORE_NAME })
     .to_string()
 }
 
@@ -1599,7 +1604,7 @@ mod tests {
     /// B8-01 N-L5: the home learns from open_ui why the running service has no saved keys, and nothing when it has them.
     #[test]
     fn the_open_answer_carries_why_the_saved_keys_cannot_be_read() {
-        let note = |problem, mismatch, saved| KeyNote { problem, mismatch, saved };
+        let note = |problem, mismatch, saved| KeyNote { problem, mismatch, saved, unlock: true };
         let v: serde_json::Value = serde_json::from_str(&open_answer(&opener::Opened::Confirmed, "http://127.0.0.1:1/", false,
                                                                      &note("the prompt was cancelled", "", true))).unwrap();
         assert_eq!(v["opened"], "confirmed");
@@ -1614,6 +1619,10 @@ mod tests {
         let v: serde_json::Value =
             serde_json::from_str(&open_answer(&opener::Opened::Started, "http://127.0.0.1:1/", false, &note("", "other key", false))).unwrap();
         assert_eq!((v["key_problem"].as_str(), v["key_mismatch"].as_str(), v["key_saved"].as_bool()), (Some(""), Some("other key"), Some(false)));
+        assert_eq!(v["key_unlock"], true);
+        let v: serde_json::Value = serde_json::from_str(&open_answer(&opener::Opened::Started, "http://127.0.0.1:1/", false,
+                                                                     &KeyNote { problem: "item gone", mismatch: "", saved: true, unlock: false })).unwrap();
+        assert_eq!(v["key_unlock"], false, "a missing item: no unlock step (B8-01 N-D4)");
         let m = KeyMismatch::default();
         assert_eq!(m.get(), "");
         m.set("other key");

@@ -173,7 +173,9 @@ def test_a_kept_key_that_cannot_be_read_while_the_store_is_closed_does_not_say_e
     closed = egress(tmp_path, packaged=True)                               # the next start: the keychain refused
     out = closed.test(a.id)
     assert out["ok"] is False and "Enter the key again" not in out["words"]
-    assert out["words"].startswith("The key kept for this address cannot be read now: " + dc.UNAVAILABLE) and "Always Allow" in out["words"]
+    # the store's reason, then one remedy (B8-01 N-D8)
+    assert out["words"] == ("The key kept for this address cannot be read now: " + dc.UNAVAILABLE_REASON + " "
+                            + dc.unavailable_remedy("darwin").replace("To keep a key:", "To read the saved key:", 1)) and "Always Allow" in out["words"]
     assert "Enter the key again" not in closed.list_models(auth_id=a.id)["words"]
 
 
@@ -189,7 +191,7 @@ def test_settings_security_says_the_store_is_closed_and_what_to_do_in_every_inst
     rows = {r["label"]: r for r in w.get("/api/desktop/settings").json()["security"]["rows"]}
     row = rows["Keys and passwords"]
     assert row["value"] == "Not available" and dc.unavailable_remedy("darwin") in row["detail"]
-    assert row["detail"].endswith("Nothing you entered before is lost.")
+    assert row["detail"].endswith("Nothing you entered before is removed: once the store opens again, it is used without being entered again.")
     # a key that arrived and was refused (another key): its own words, never "did not arrive" or "press Start & open"
     monkeypatch.setattr(dc.CREDENTIALS, "_mismatch", True)
     monkeypatch.setattr(dc.CREDENTIALS, "_words", dc.KEY_MISMATCH)

@@ -57,6 +57,7 @@
   // too, with the launcher's own reason, not only in the Model view (B8-01 N-L5). `key_problem` comes from open_ui; nothing else is asked for
   // it. `key_store` is this platform's store as the launcher names it (credentials_key.rs STORE_NAME, B8-01 N-C2): a keychain or a keyring is
   // unlocked; Windows Credential Manager is not, and asks nothing.
+  // `key_unlock` false: the cause is one that unlocking does not fix (a missing item), so no unlock step follows its own way out.
   // A key that does not open the saved keys (`key_mismatch`, the sidecar's own words, B8-01 W-N2) is said too: pressing Start & open again
   // does not change it, so no such step is offered. With no saved keys in the app's folder (`key_saved` false, B8-01 W-C7) nothing is said
   // of reading saved keys again.
@@ -66,6 +67,8 @@
     if (!why) return "";
     if (obj(r).key_saved === false) return "\nThe app's credential store is not open: " + why;
     if (mismatch) return "\nSaved keys cannot be read now: " + mismatch;
+    // a missing item (or a key kept in another store) gives its own way out; unlocking or answering a prompt does not fix it (B8-01 N-D4)
+    if (obj(r).key_unlock === false) return "\nSaved keys cannot be read now: " + why;
     const store = str(obj(r).key_store);
     const hint = store === "Windows Credential Manager" ? ""
       : " (unlock " + (store || "the computer's secret store") + " or answer the prompt if one asks)";
@@ -511,7 +514,8 @@
   };
   const keyLine = (e) => {
     if (e.key_stored === true) {
-      if (e.key === "inaccessible") return "Key: saved, but it cannot be read now. It is kept: nothing needs to be entered again.";
+      // the same words as Settings › Models (redevops-projects ContextPlaces.tsx keyLine), true also when the store's item is missing (B8-01 N-D2)
+      if (e.key === "inaccessible") return "Key: saved, but it cannot be read now. It is not removed: once the app's credential store opens again, it is used without being entered again.";
       if (e.key === "missing") return "Key: missing. Type it again under API key below, then Save this address again.";
       return "Key: saved.";
     }

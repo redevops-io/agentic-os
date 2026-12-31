@@ -1952,7 +1952,7 @@ _CLOSED_ENDPOINTS = [{"id": _CLOSED_ID, "url": "https://models.example.invalid",
 
 
 @pytest.mark.parametrize("problem,key,pill,key_line", [
-    ("key_inaccessible", "inaccessible", "Selected · cannot answer now.", "Key: saved, but it cannot be read now. It is kept: nothing needs to be entered again."),
+    ("key_inaccessible", "inaccessible", "Selected · cannot answer now.", "Key: saved, but it cannot be read now. It is not removed: once the app's credential store opens again, it is used without being entered again."),
     ("key_missing", "missing", "Selected · key missing.", "Key: missing. Type it again under API key below, then Save this address again."),
     (None, "readable", "Selected.", "Key: saved."),
 ])
@@ -2091,6 +2091,25 @@ def test_the_home_offers_to_read_saved_keys_again_only_when_there_are_some(brows
     out = page.locator("#out").inner_text()
     assert ("The app's credential store is not open: " + problem) in out, out
     assert "Saved keys cannot be read" not in out and "read them once more" not in out and "no restart" not in out, out
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_home_adds_no_unlock_step_after_a_missing_item(browser, served):
+    """B8-01 N-D4: with the store's item missing (keys saved), the launcher's cause already says to restore it and press Start & open (or to
+    start again without the keys). The home appended "Press Start & open again to read them once more (unlock … or answer the prompt …)",
+    which cannot help. With open_ui's key_unlock false, the cause is said alone."""
+    problem = ("Saved keys exist in /x/credentials, but the key that opens them is missing from the computer's keychain, so no new key was made "
+               "(it could not open them). Nothing was changed. If the keychain item can be restored (from a backup, or the computer and user "
+               "they were saved on), restore it, then press Start & open in the app's window again.")
+    answer = {"opened": "confirmed", "detail": "", "link": "", "key_problem": problem, "key_mismatch": "", "key_saved": True,
+              "key_unlock": False, "key_store": "the computer's keychain"}
+    ctx, page, problems, _ = _open(browser, served, _stub(open_ui=answer))
+    page.click("#start")
+    _wait(page, "() => document.getElementById('out').textContent.includes('opened in your browser')")
+    out = page.locator("#out").inner_text()
+    assert ("Saved keys cannot be read now: " + problem) in out, out
+    assert "read them once more" not in out and "unlock" not in out and "answer the prompt" not in out, out
     assert _viol(page) == [] and problems == []
     ctx.close()
 

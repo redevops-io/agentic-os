@@ -158,6 +158,10 @@ KEY_STATES = ("none_needed", "readable", "inaccessible", "missing")
 _KEY_PROBLEM = {"inaccessible": "key_inaccessible", "missing": "key_missing"}
 #: What is said of a selected endpoint that cannot answer now, after "…, but it cannot answer now: " (no key, no secret, never a probe result).
 _STORE_CLOSED = "the app's credential store is not open"
+#: What is said of a saved key while the store is closed (B8-01 N-D2). True whether the store is locked, its prompt was cancelled, or the app's
+#: item in the computer's secret store is missing or replaced (the sidecar cannot tell these apart): the key is not removed, and it is used
+#: once the store opens again; never "nothing needs to be entered again", which is false while that item is gone.
+KEY_NOT_REMOVED = "It is not removed: once the app's credential store opens again, it is used without being entered again."
 #: What a missing kept key says, wherever it is said (model_status, Test, Sidekick): never the closed store's "cannot be read" (B8-01 N3).
 KEY_MISSING_REMEDY = "Enter the key again in Settings › Models."
 #: Why a selected endpoint whose key may not travel to it cannot answer (problem ``https_required``), after "…, but it cannot answer now: ".
@@ -738,7 +742,7 @@ class ModelEgress:
         if problem == "https_required":
             return f"Nothing is sent to it: {_HTTPS_CANNOT_ANSWER}. {self.https_remedy(a, cs=cs)}"
         if problem == "key_inaccessible":
-            return f"Its key is saved, but it cannot be read now ({_STORE_CLOSED}). It is kept: nothing needs to be entered again."
+            return f"Its key is saved, but it cannot be read now ({_STORE_CLOSED}). {KEY_NOT_REMOVED}"
         if problem == "key_missing":
             if not a.key_stored:
                 return f"Its key is missing: the variable {a.key_env} is not set for this app."
@@ -866,6 +870,14 @@ class ModelEgress:
                                                        "confirmation as for authorizing it), then list its models.")
         return list_models(u, k, timeout=timeout, no_key_words=no_key_words or self.key_help(url=u))
 
+    @staticmethod
+    def closed_words(cs: Dict[str, Any]) -> str:
+        """The closed store's words where its remedy (``cs["remedy"]``) follows them: the reason only, so that one remedy is said, not two
+        (B8-01 N-D8: "Open the app from its launcher window …" then "To read the saved key: press Start & open …"). Other words as they are."""
+        from agentic_os.desktop_credentials import UNAVAILABLE_REASON
+        words = str(cs.get("words") or "")
+        return UNAVAILABLE_REASON if cs.get("remedy") and words.startswith(UNAVAILABLE_REASON) else words
+
     def _kept_key_unreadable(self, a: Authorization) -> str:
         """A key is kept for ``a`` and none can be sent now, in the words of its :meth:`key_state` (B8-01 N3): ``missing`` (the open store does not
         hold it) says it is missing and to enter it again; ``inaccessible`` (the store is closed) says it cannot be read now and how to open the
@@ -873,7 +885,7 @@ class ModelEgress:
         cs = self.credentials_state()
         if self.key_state(a, cs=cs) == "missing":
             return f"The key kept for this address is missing. {KEY_MISSING_REMEDY}"
-        return ("The key kept for this address cannot be read now: " + (cs.get("words") or "this app's credential store is not open.")
+        return ("The key kept for this address cannot be read now: " + (self.closed_words(cs) or "this app's credential store is not open.")
                 + (" " + reading_remedy(cs["remedy"]) if cs.get("remedy") else ""))
 
     def check_before_save(self, url: Any, *, model: str = "", key: Any = None, key_env: str = "", keep_key: bool = False,
@@ -1282,5 +1294,5 @@ def default_dir() -> str:
     return _d()
 
 
-__all__ = ["ModelEgress", "Authorization", "Decision", "NEEDS_CONSENT", "CONFIRM_AGAIN", "CATEGORIES", "CATEGORY_WORDS", "CLASSIFICATION", "LOCAL_SERVERS", "ROLES", "ROLE_CATEGORIES",
+__all__ = ["ModelEgress", "Authorization", "Decision", "NEEDS_CONSENT", "CONFIRM_AGAIN", "KEY_NOT_REMOVED", "CATEGORIES", "CATEGORY_WORDS", "CLASSIFICATION", "LOCAL_SERVERS", "ROLES", "ROLE_CATEGORIES",
            "ROLE_WORDS", "credential_name", "default_dir", "detect_local", "list_models", "plain_http_allowed", "probe_chat"]

@@ -269,19 +269,22 @@ def _key_words(eg: Any, a: Any, *, keychain_problem: str, key_offered: bool) -> 
             place = KEY_PLACE.get(str(cs.get("store") or ""), KEY_PLACE_UNKNOWN)
             if eg.key_for(a) is not None:
                 return f"{saved}; it can be read now. {place}"
-            return f"{saved}, but it is missing: the open store does not hold it. Enter the key again in {MODELS_SCREEN}."   # never "cannot be read" (N3)
+            # the words Test and Settings use for a missing kept key (N3, B8-01 N-D7); never "cannot be read", nor "saved … but missing"
+            return f"the key kept for this address is missing. Enter the key again in {MODELS_SCREEN}."
         from agentic_os.model_egress import reading_remedy
         # no store remedy for a key that may not travel to its address: reading it would send nothing either (B8-01 N-A1, said in the llm line)
         remedy = (" " + reading_remedy(cs["remedy"])) if cs.get("remedy") and not eg.key_blocked(a) else ""
         if keychain_problem:
             return f"{saved}, but it cannot be read now: {keychain_problem}{remedy}"
         if key_offered:
-            return f"{saved}, but it cannot be read now: {cs.get('words') or 'the credential store did not open.'}{remedy}"
+            # the store's reason, then one remedy (B8-01 N-D8)
+            words = eg.closed_words(cs) if remedy else cs.get("words")
+            return f"{saved}, but it cannot be read now: {words or 'the credential store did not open.'}{remedy}"
         return (f"{saved}; not read by this check: it was not given the key that unlocks them (it is, when Check this device runs from "
                 "the app's window).")
     if a.key_env:
         here = "set" if os.environ.get(a.key_env) else "not set"
-        return f"read from the variable {a.key_env}, which is {here} for this check."
+        return f"read from the variable {a.key_env}, which is {here} for this app."             # as every other surface says it (B8-01 N-D9)
     return "none is kept or named for it."
 
 

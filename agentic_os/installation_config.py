@@ -545,7 +545,8 @@ class InstallationConfig:
                           f"{status['remedy']}")
         if problem == "key_inaccessible":                         # the remedy the status gives (a different key: restore it, not Start again; N5)
             return None, (f"The key of the model you chose for {who} cannot be read now (the app's credential store is not open), so no model is "
-                          f"used. {status['remedy']} The key is kept, so nothing needs to be entered again.")
+                          f"used. {status['remedy']} The key is not removed: once the app's credential store opens again, it is used without "
+                          "being entered again.")
         if problem == "key_missing":
             return None, (f"The key of the model you chose for {who} is missing, so no model is used. Enter it again in Settings › Models.")
         return None, (f"The model you chose for {who} cannot be used now, so no model is used. Open Settings › Models to check it.")

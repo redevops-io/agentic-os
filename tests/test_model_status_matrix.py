@@ -211,7 +211,9 @@ def _truthful(state: str, *texts) -> None:
         # the store note (``credentials``: whether a NEW key can be kept) keeps "To keep a key:"; every word about the saved key reads it
         about_saved = " ".join(_text({k: v for k, v in t.items() if k != "credentials"} if isinstance(t, dict) else t) for t in texts)
         assert "To keep a key:" not in about_saved, about_saved
-        assert "missing" not in blob and "enter it again" not in blob and "Enter the key again" not in blob, blob
+        # (the macOS and Windows remedies may say that the app's item in the computer's secret store is missing: never the key itself)
+        assert "key is missing" not in blob and "Key: missing" not in blob and "enter it again" not in blob and "Enter the key again" not in blob, blob
+        assert "nothing needs to be entered again" not in blob, blob                     # N-D2: false while the store's item is gone
     if state.startswith("missing"):
         assert "credential store is not open" not in blob and "cannot be read" not in blob and "Start & open" not in blob, blob
     if state.startswith("https_"):
@@ -235,7 +237,8 @@ def test_every_surface_says_the_same_true_status(state, quiet, srv, monkeypatch)
     assert isinstance(st["words"], str) and st["words"]
     if problem == "key_inaccessible":
         assert st["remedy"] and st["words"].endswith(st["remedy"]) and "cannot answer now: its key cannot be read" in st["words"]
-        assert "It is kept: nothing needs to be entered again." in e["problem_words"]
+        # N-D2: true also when the store's item is missing or replaced (the sidecar cannot tell): never "nothing needs to be entered again"
+        assert e["problem_words"].endswith("It is not removed: once the app's credential store opens again, it is used without being entered again.")
         if state != "inaccessible_key_mismatch":                       # C1: this platform's remedy, worded for reading the saved key
             from agentic_os.desktop_credentials import unavailable_remedy
             from agentic_os.model_egress import reading_remedy
@@ -286,7 +289,7 @@ def test_every_surface_says_the_same_true_status(state, quiet, srv, monkeypatch)
     assert {k: status["models"]["endpoints"][0][k] for k in e} == e
     side = status["models"]["problems"].get("sidekick")
     if problem == "key_inaccessible":
-        assert "cannot be read now (the app's credential store is not open)" in side and "nothing needs to be entered again" in side
+        assert "cannot be read now (the app's credential store is not open)" in side and "it is used without being entered again" in side
     elif state == "missing_item":
         assert "is missing" in side and "Enter it again in Settings › Models" in side
     elif problem == "needs_consent":
@@ -752,6 +755,8 @@ def test_w2_n5l_wc2_f7_the_closed_store_words_fit_the_platform_and_its_causes(pl
         assert "keychain" not in words.lower() and "keyring" in dc.unavailable_words(platform)
     else:
         assert "Always Allow" in remedy and "or OK, when that prompt offers only Cancel and OK" in remedy
+        # N-D2: a missing or replaced keychain item is not fixed by unlocking, and the launcher's Model view says which
+        assert "the app's keychain item may be missing or replaced, which unlocking does not fix" in remedy and "Model view" in remedy
         assert "keychain" in dc.unavailable_words(platform)
     # the status every screen shows carries this platform's remedy, worded for reading the saved key
     ctx, store = quiet / "context", quiet / "credentials"
@@ -1154,3 +1159,57 @@ def test_w_n2_the_launcher_says_a_key_mismatch_in_the_sidecars_words(platform):
     here = dc.store_name()
     assert (nothing.replace("{STORE_NAME}", here).replace("{KEY_CHECK_FILE}", dc.CHECK_FILE).replace("{}", "{root}")
             == dc.KEY_LOST_NOTHING_SAVED)
+
+
+NOT_REMOVED = "It is not removed: once the app's credential store opens again, it is used without being entered again."
+
+
+@pytest.mark.parametrize("state", ["inaccessible_locked", "inaccessible_key_mismatch"])
+def test_n_d2_a_key_that_cannot_be_read_is_never_said_to_need_no_entering_again(state, quiet, srv, monkeypatch):
+    """N-D2 (macOS DMG): with the app's keychain item missing or replaced, the saved keys cannot be opened until it is restored, yet every web
+    surface said "It is kept: nothing needs to be entered again". The sidecar cannot tell that from a locked keychain, so the words are now true
+    in both cases: the key is not removed, and it is used once the store opens again. The macOS remedy says that a missing or replaced item is
+    not fixed by unlocking (as Windows' does)."""
+    eg, _ = make_state(state, quiet, srv.url, monkeypatch=monkeypatch)
+    st = eg.model_status()
+    e = st["endpoints"][eg.list()[0].id]
+    assert e["problem_words"] == f"Its key is saved, but it cannot be read now (the app's credential store is not open). {NOT_REMOVED}"
+    side = ic.InstallationConfig(egress=eg, state_dir=str(quiet / "state")).status()["models"]["problems"]["sidekick"]
+    assert side.endswith("The key is not removed: once the app's credential store opens again, it is used without being entered again."), side
+    reply = pa._model_failure_reply(SimpleNamespace(reason="key_unavailable", detail={}), desktop=True, context=SimpleNamespace(egress=eg))
+    assert "The key is not removed: once the app's credential store opens again, it is used without being entered again. Then ask again." in \
+        reply["text"], reply["text"]
+    for text in (e["problem_words"], side, reply["text"], st["words"]):
+        assert "nothing needs to be entered again" not in text and "It is kept" not in text and "The key is kept" not in text, text
+    js = (Path(__file__).resolve().parents[1] / "deploy" / "launcher" / "ui" / "app.js").read_text(encoding="utf-8")
+    assert f'"Key: saved, but it cannot be read now. {NOT_REMOVED}"' in js and "nothing needs to be entered again" not in js
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32", "linux"])
+def test_n_d8_a_closed_store_gives_one_remedy_where_a_saved_key_cannot_be_read(platform, quiet, srv, monkeypatch):
+    """N-D8: Test, the check before saving (web and the launcher's Save) and Check this device said the closed store's own remedy ("Open the app
+    from its launcher window (Start & open); if this stays, …") and then the platform's ("To read the saved key: press Start & open …"). They
+    now give the reason and one remedy."""
+    monkeypatch.setattr("sys.platform", platform)
+    ctx, store = quiet / "context", quiet / "credentials"
+    a = ModelEgress(ctx, credentials=_open(store)).authorize(srv.url, categories=["question"], model="m", key=KEY)
+    eg = ModelEgress(ctx, credentials=_closed(store))
+    remedy = dc.unavailable_remedy(platform)
+    from agentic_os.model_egress import reading_remedy
+    texts = [eg.test(a.id)["words"], eg.check_before_save(srv.url, model="m")["words"],
+             boot.app_model_lines(egress=eg, key_offered=True)[1]]
+    for text in texts:
+        assert dc.UNAVAILABLE_REASON + " " + reading_remedy(remedy) in text, text
+        assert "Open the app from its launcher window" not in text and text.count(reading_remedy(remedy)) == 1, text
+    assert srv.auth == []
+
+
+def test_n_d9_the_device_check_says_a_key_variable_is_set_for_this_app(quiet, srv, monkeypatch):
+    """N-D9: Check this device said a key variable is set (or not) "for this check"; every other surface says "for this app"."""
+    eg = _env_row(quiet, srv.url, environ={ENV_NAME: KEY})
+    monkeypatch.setenv(ENV_NAME, KEY)
+    assert boot.app_model_lines(egress=eg)[1].endswith(f"key: read from the variable {ENV_NAME}, which is set for this app.")
+    monkeypatch.delenv(ENV_NAME)
+    line = boot.app_model_lines(egress=ModelEgress(quiet / "context", credentials=eg.credentials, environ={}))[1]
+    assert line.endswith(f"key: read from the variable {ENV_NAME}, which is not set for this app.") and "for this check" not in line
+    assert KEY not in line

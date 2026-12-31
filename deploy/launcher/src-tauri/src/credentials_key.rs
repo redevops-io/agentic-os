@@ -513,20 +513,33 @@ pub fn records_exist(dir: &Path) -> bool {
     records_state(dir) != Records::None
 }
 
+/// How the launcher's words begin for a cause that unlocking the store or answering its prompt does not fix: the store's item is
+/// missing (`records_words`), the key file is gone or the key was kept in another store (`marker_words`). Each gives its own way out.
+const ITEM_MISSING_LEAD: &str = "Saved keys exist in";
+const CHECK_ONLY_LEAD: &str = "The app's credentials folder";
+const KEY_FILE_GONE_LEAD: &str = "The key that opens your saved keys was kept in a key file";
+const OTHER_STORE_LEAD: &str = "The key that opens your saved keys was kept in another store";
+
+/// Whether `why` (the launcher's reason no key was read) is a cause that unlocking the store or answering a prompt does not fix
+/// (see ITEM_MISSING_LEAD): the home then adds no unlock step after the cause's own way out (B8-01 N-D4).
+pub fn unlock_does_not_help(why: &str) -> bool {
+    [ITEM_MISSING_LEAD, CHECK_ONLY_LEAD, KEY_FILE_GONE_LEAD, OTHER_STORE_LEAD].iter().any(|lead| why.starts_with(lead))
+}
+
 /// Why no key was made, what is lost, and how to start again (the folder is named, so it can be found also inside the Mac
 /// App Store container).
 fn records_words(dir: &Path, state: Records) -> String {
     let d = dir.display();
     if state == Records::CheckOnly {
         return format!(
-            "The app's credentials folder {d} was set up with a key that is missing from {STORE_NAME}, so no new \
+            "{CHECK_ONLY_LEAD} {d} was set up with a key that is missing from {STORE_NAME}, so no new \
              key was made. Nothing was changed. That folder holds no saved keys, so nothing is lost by starting it again: quit \
              the app, move the folder {d} away (or delete the file {KEY_CHECK_FILE} in it), then start the app again. A new key \
              and a new credentials folder are then set up."
         );
     }
     format!(
-        "Saved keys exist in {d}, but the key that opens them is missing from {STORE_NAME}, so no new key was made \
+        "{ITEM_MISSING_LEAD} {d}, but the key that opens them is missing from {STORE_NAME}, so no new key was made \
          (it could not open them). Nothing was changed. If {STORE_ITEM} can be restored (from a backup, or the computer \
          and user they were saved on), restore it, then press Start & open in the app's window again. To start again without them \
          instead: quit the app, \
@@ -594,11 +607,11 @@ fn marker_words(marked: &str, now: StoreKind, marker: &Path) -> String {
              the app's window again. Nothing was changed. {recovery}"
         ),
         ("key-file", _) => format!(
-            "The key that opens your saved keys was kept in a key file in the app's folder, and that file is missing. Nothing was \
+            "{KEY_FILE_GONE_LEAD} in the app's folder, and that file is missing. Nothing was \
              changed. {recovery}"
         ),
         (m, _) => format!(
-            "The key that opens your saved keys was kept in another store ({m}) than the one this start found. Nothing was \
+            "{OTHER_STORE_LEAD} ({m}) than the one this start found. Nothing was \
              changed. {recovery}"
         ),
     }
@@ -1726,6 +1739,21 @@ mod tests {
         let w = key_mismatch(&records, &key).unwrap();
         assert!(!w.contains("bad1b3") && !w.contains("0123abcd"), "never a check value");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// B8-01 N-D4: the causes that unlocking does not fix are known to the home by the words the launcher gives for them.
+    #[test]
+    fn the_causes_unlocking_does_not_fix_are_recognised() {
+        let dir = Path::new("/x/credentials");
+        let marker = Path::new("/x/where");
+        assert!(unlock_does_not_help(&records_words(dir, Records::Saved)));
+        assert!(unlock_does_not_help(&records_words(dir, Records::CheckOnly)));
+        assert!(unlock_does_not_help(&marker_words("key-file", StoreKind::SecretService, marker)));
+        assert!(unlock_does_not_help(&marker_words("macos-keychain", StoreKind::KeyFile, marker)));
+        assert!(!unlock_does_not_help(&marker_words("secret-service", StoreKind::KeyFile, marker)), "a keyring that did not answer");
+        assert!(!unlock_does_not_help(KEY_TIMEOUT));
+        assert!(!unlock_does_not_help("Your keyring stayed locked (the prompt was dismissed), so saved keys cannot be opened."));
+        assert!(!unlock_does_not_help(""));
     }
 
     #[test]

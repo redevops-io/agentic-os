@@ -249,7 +249,8 @@ def mount(app: Any, *, provider: Any, capability: Any, agents: Optional[Any], co
                 remedy = unavailable_remedy()
                 detail = ("The app could not open its encrypted key store this time (the key that unlocks it did not arrive from the computer's key store), "
                           "so no key can be kept now. " + (remedy + " " if remedy else "Quit the app and open it again. ")
-                          + "Nothing you entered before is lost.")
+                          # true also when the app's item in the computer's key store is missing or replaced (B8-01 N-D2): not "is lost"
+                          + "Nothing you entered before is removed: once the store opens again, it is used without being entered again.")
             rows.append({"label": "Keys and passwords", "value": "Not available", "tone": "warn", "detail": detail})
         if ident["store"]:
             rows.append({"label": "Network", "value": "Only what you set up", "tone": "ok",
