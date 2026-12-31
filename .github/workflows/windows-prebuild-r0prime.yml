@@ -37,7 +37,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -74,7 +74,7 @@ jobs:
       # Pinned explicitly to BUILD_COMMIT, independent of whatever ref/branch this run was dispatched
       # against - the actual product build is always of this exact commit's tree, never "whatever HEAD
       # happens to be" (release/0.6.0 has since moved forward to add this very workflow file).
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ env.BUILD_COMMIT }}
           persist-credentials: false
@@ -88,13 +88,13 @@ jobs:
           fi
 
       - name: CPython 3.12.10 (packaging/toolchain.env PYTHON_VERSION)
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12.10"
           check-latest: false
 
       - name: Install uv (packaging/toolchain.env UV_VERSION)
-        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: false   # no Actions cache in a release build: the cache is per branch, not per commit
           version: "0.12.16"
@@ -186,7 +186,7 @@ jobs:
           echo "--- requests-container ---"; ls -la round1/requests-container || true
 
       - name: The tooling comes from the ref this run was dispatched from (the build commit predates it)
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           path: dispatch
           fetch-depth: 0
@@ -227,22 +227,22 @@ jobs:
             --run-id "${{ github.run_id }}" --payloads out/signable-payloads/round1/requests-inner --requests out/signable-payloads/round1/REQUESTS.sha256 --state out/state --installers out/unsigned-installers --seven-zip "$SEVEN"
           cat out/prebuild-manifest.json
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: unsigned-installers
           retention-days: 30
           path: out/unsigned-installers
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: signable-payloads
           retention-days: 30
           path: out/signable-payloads
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: round1-state
           retention-days: 30
           path: out/state
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: prebuild-manifest
           retention-days: 30
