@@ -30,7 +30,7 @@ from agentic_os import desktop_model_cli as cli
 from agentic_os import installation_config as ic
 from agentic_os import projects_api as pa
 from agentic_os.mission import bootstrap as boot
-from agentic_os.model_egress import KEY_STATES, NEEDS_CONSENT, ModelEgress, credential_name
+from agentic_os.model_egress import HTTPS_REQUIRED, HTTPS_RULE, KEY_STATES, NEEDS_CONSENT, REMOVE_KEY_BOX, ModelEgress, credential_name
 from agentic_os.user_context.model import ContextError
 
 KEY = "sk-test-B801-matrix-key-0001"
@@ -127,19 +127,48 @@ def _closed(root: Path) -> dc.DesktopCredentials:
 
 
 # ── the states ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+#: ``https_*``: a key kept (store open or closed) or named by a variable (set, or unset with the store closed) for a plain-http address outside
+#: this computer's network, saved by a build before B8-01 F5 (the row a 0.1.12 tester may have, N-A1). Nothing is sent there, so it cannot
+#: answer, whatever the key's state: problem ``https_required`` comes before ``key_inaccessible`` and ``key_missing``.
+HTTPS_STATES = ["https_kept_open", "https_kept_closed", "https_env_set", "https_env_unset_closed"]
 STATES = ["none_needed", "none_needed_store_closed", "readable", "inaccessible_locked", "inaccessible_cancelled", "inaccessible_denied",
-          "inaccessible_key_mismatch", "missing_item", "missing_env", "needs_consent"]
+          "inaccessible_key_mismatch", "missing_item", "missing_env", "needs_consent", *HTTPS_STATES]
 #: state -> (key, usable, problem, answering is the endpoint)
 EXPECT = {"none_needed": ("none_needed", True, None, True), "none_needed_store_closed": ("none_needed", True, None, True),
           "readable": ("readable", True, None, True),
           **{f"inaccessible_{w}": ("inaccessible", False, "key_inaccessible", False) for w in ("locked", "cancelled", "denied", "key_mismatch")},
           "missing_item": ("missing", False, "key_missing", False), "missing_env": ("missing", False, "key_missing", False),
-          "needs_consent": ("none_needed", False, "needs_consent", False)}
+          "needs_consent": ("none_needed", False, "needs_consent", False),
+          "https_kept_open": ("readable", False, "https_required", False), "https_kept_closed": ("inaccessible", False, "https_required", False),
+          "https_env_set": ("readable", False, "https_required", False), "https_env_unset_closed": ("missing", False, "https_required", False)}
 
 
-def make_state(state: str, root: Path, url: str, environ=None):
+def _http_outside(monkeypatch):
+    """Make the test server's loopback address count as a plain-http address outside this computer's network (as 0.0.0.0 did after TF-11),
+    so that the real rule can be exercised against a server this test runs."""
+    from agentic_os import model_egress as me
+    monkeypatch.setattr(me, "plain_http_allowed", lambda host: False)
+
+
+def _https_state(state: str, root: Path, url: str, monkeypatch, environ=None):
+    """An outside endpoint at a plain-http address with a kept key or a key variable, saved as a build before F5 saved it (that build allowed
+    it: here the address still counts as private while it is saved), then read with today's rule (the address is outside and plain http)."""
+    ctx, store = root / "context", root / "credentials"
+    env = {ENV_NAME: "set-when-saved"} if "env" in state else {}
+    kw = {"key_env": ENV_NAME} if "env" in state else {"key": KEY}
+    ModelEgress(ctx, credentials=_open(store), environ=env, in_boundary=lambda u: False).authorize(url, categories=CATS, model="m", roles=ROLES,
+                                                                                                   allow_external=True, **kw)
+    _http_outside(monkeypatch)
+    reader = _closed(store) if state.endswith("closed") else _open(store)
+    read_env = {} if state == "https_env_unset_closed" else env if "env" in state else ({} if environ is None else environ)
+    return ModelEgress(ctx, credentials=reader, environ=read_env, in_boundary=lambda u: False), (CLOSED["locked"] if state == "https_kept_closed" else "")
+
+
+def make_state(state: str, root: Path, url: str, environ=None, monkeypatch=None):
     """(egress, keychain_problem) for ``state``: the endpoint saved as the person saves it, then read as the sidecar reads it."""
     ctx, store = root / "context", root / "credentials"
+    if state.startswith("https_"):
+        return _https_state(state, root, url, monkeypatch, environ)
     environ = {} if environ is None else environ
     if state.startswith("none_needed"):
         ModelEgress(ctx, credentials=_open(store), environ=environ).authorize(url, categories=CATS, model="m", roles=ROLES)
@@ -185,11 +214,14 @@ def _truthful(state: str, *texts) -> None:
         assert "missing" not in blob and "enter it again" not in blob and "Enter the key again" not in blob, blob
     if state.startswith("missing"):
         assert "credential store is not open" not in blob and "cannot be read" not in blob and "Start & open" not in blob, blob
+    if state.startswith("https_"):
+        # N-A1: never "your questions go to" it, and never the store's remedy (opening the store does not make it answer)
+        assert "Your questions go to" not in blob and "To read the saved key:" not in blob and "Enter the key again" not in blob, blob
 
 
 @pytest.mark.parametrize("state", STATES)
 def test_every_surface_says_the_same_true_status(state, quiet, srv, monkeypatch):
-    eg, problem_words = make_state(state, quiet, srv.url)
+    eg, problem_words = make_state(state, quiet, srv.url, monkeypatch=monkeypatch)
     key, usable, problem, answering = EXPECT[state]
     a = eg.list()[0]
 
@@ -215,6 +247,22 @@ def test_every_surface_says_the_same_true_status(state, quiet, srv, monkeypatch)
         assert st["words"].count("again in Settings › Models") == 1
     elif state == "missing_env":
         assert st["words"].endswith(f"is selected, but its key is missing: the variable {ENV_NAME} is not set for this app.")
+    elif problem == "https_required":
+        # N-A1: the https rule, then what can be done: the https:// address, or the address without its key (the remove box for a kept key)
+        if "kept" in state:
+            step = f"tick “{REMOVE_KEY_BOX}” in Settings › Models, then Authorize this address again"
+            if state.endswith("closed"):
+                step += " (the box is shown while the app's credential store is open)"
+            remedy = f"Use the server's https:// address in Settings › Models or, if the server needs no key, remove its saved key: {step}."
+        else:
+            remedy = ("Use the server's https:// address in Settings › Models or, if the server needs no key, authorize this address there again "
+                      "with no key.")
+        assert st["remedy"] == remedy, st["remedy"]
+        assert st["words"] == (f"{srv.url} (m) is selected, but it cannot answer now: a key is sent only over https:// to an address outside "
+                               f"this computer and its private network. {remedy}"), st["words"]
+        assert e["problem_words"] == ("Nothing is sent to it: a key is sent only over https:// to an address outside this computer and its "
+                                      f"private network. {remedy}"), e["problem_words"]
+        assert "Start & open" not in st["words"] and "cannot be read" not in st["words"] and "missing" not in st["words"]
     elif usable:
         assert st["words"] == f"Your questions go to {srv.url} (m)." and st["remedy"] is None
 
@@ -242,6 +290,9 @@ def test_every_surface_says_the_same_true_status(state, quiet, srv, monkeypatch)
         assert "is missing" in side and "Enter it again in Settings › Models" in side
     elif problem == "needs_consent":
         assert "needs your confirmation again" in side
+    elif problem == "https_required":
+        assert side == (f"The model you chose for Sidekick is not used: its address is plain http:// outside your network. {HTTPS_RULE} "
+                        f"{st['remedy']}"), side
     else:
         assert side is None                                          # usable, or an unset variable the reader still sends without (unchanged)
 
@@ -253,6 +304,9 @@ def test_every_surface_says_the_same_true_status(state, quiet, srv, monkeypatch)
     assert rows[0]["state"] == want[0]
     if want[1]:
         assert rows[0]["detail"] == want[1]
+    elif problem == "https_required":
+        assert rows[0]["detail"] == ("Selected, but it cannot answer now: a key is sent only over https:// to an address outside this computer "
+                                     "and its private network.") and rows[0]["role"] == "primary"
     else:
         assert rows[0]["detail"].startswith("Selected, but it cannot answer now: its key ") and rows[0]["role"] == "primary"
     agent = pa._agent_overview({"runtime": {"models": rows, "apps": []}})
@@ -281,7 +335,7 @@ def test_every_surface_says_the_same_true_status(state, quiet, srv, monkeypatch)
 
     # the suite's words (the Store build's guidance, and the written file's words)
     suite = cfg.suite_env_guidance()
-    if problem in ("key_inaccessible", "key_missing", "needs_consent") and state != "missing_env":
+    if problem in ("key_inaccessible", "key_missing", "needs_consent", "https_required") and state != "missing_env":
         assert suite["model"] is False and "No model is allowed" not in suite["words"] and status["models"]["problems"]["apps"] in suite["words"]
     else:
         assert suite["model"] is True
@@ -316,6 +370,14 @@ def test_every_surface_says_the_same_true_status(state, quiet, srv, monkeypatch)
         assert reply["text"].startswith("The model server asks for a key (HTTP 401).") and "refused the key" not in reply["text"], reply["text"]
         if state == "missing_env":
             assert f"the variable {ENV_NAME} is not set for this app" in reply["text"]
+    if problem == "https_required":                                   # N-A1: Sidekick sends nothing, and says the status's remedy
+        from agentic_os.sidekick_assistant import failure_reason
+        chat = eg.chat_model(eg.decide({"question"}, role="sidekick"), parts={})
+        assert chat.complete("s", "u") == "" and failure_reason(chat.last_call) == "https_required"
+        reply = pa._model_failure_reply(SimpleNamespace(reason="https_required", detail={}), desktop=True, context=SimpleNamespace(egress=eg))
+        said.append(reply["text"])
+        assert reply["text"].startswith("A key is sent only over https:// to an address outside this computer and its private network, so "
+                                        f"nothing was sent to the model. {st['remedy']} Then ask again."), reply["text"]
     if state == "readable":                                           # a key that was sent and refused is still said as refused
         reply = pa._model_failure_reply(SimpleNamespace(reason="credentials", detail={"http_status": 401}), desktop=True,
                                         context=SimpleNamespace(egress=eg))
@@ -336,21 +398,26 @@ def test_every_surface_says_the_same_true_status(state, quiet, srv, monkeypatch)
         assert all("nter its key in the API key field instead" in t and "Enter its key in the API key field, then try again." not in t
                    for t in tested), tested
         assert srv.auth == [], "Test sends nothing while the key is missing"
+    if problem == "https_required":                                   # Test (web and launcher) sends nothing either
+        assert tested == [HTTPS_REQUIRED, HTTPS_REQUIRED], tested
     if problem == "needs_consent":
         reply = pa._with_model_setup({"text": ""}, desktop=True, status=st)
         said.append(reply["text"])
         assert "No model is set up" not in reply["text"] and "needs your confirmation again" in reply["text"]
 
+    if problem == "https_required":
+        assert srv.auth == [], "nothing is sent to a plain-http outside address with a key, by Sidekick or Test"
     _truthful(state, st, view, status, rows, lines, words or "", suite["words"], *said)
 
 
-@pytest.mark.parametrize("state", ["inaccessible_locked", "missing_item", "readable", "none_needed_store_closed", "needs_consent"])
+@pytest.mark.parametrize("state", ["inaccessible_locked", "missing_item", "readable", "none_needed_store_closed", "needs_consent",
+                                   "https_kept_open", "https_kept_closed"])
 def test_the_browser_routes_and_sidekick_say_the_same(state, quiet, srv, monkeypatch):
     """GET /api/model-egress, the Summary overview and a Sidekick question, through the real routes of the desktop sidecar."""
     from tests._desktop_world import PROJECT, DesktopWorld
     monkeypatch.setattr(pa, "_SIDEKICK", None)
     monkeypatch.setattr(pa, "_SIDEKICK_TRIED", False)
-    seed, _ = make_state(state, quiet / "seed", srv.url)
+    seed, _ = make_state(state, quiet / "seed", srv.url, monkeypatch=monkeypatch)
     w = DesktopWorld(quiet / "w", monkeypatch, apps=True)
     # the person's saved endpoint and credential store, in the places the sidecar reads
     import shutil
@@ -601,13 +668,6 @@ def test_w3_test_of_an_unset_key_variable_names_it_and_offers_the_key_field(plat
     assert eg.key_help(ENV_NAME).startswith(f"No key was sent: the variable {ENV_NAME} is not set for this app.")
 
 
-def _http_outside(monkeypatch):
-    """Make the test server's loopback address count as a plain-http address outside this computer's network (as 0.0.0.0 did after TF-11),
-    so that the real rule can be exercised against a server this test runs."""
-    from agentic_os import model_egress as me
-    monkeypatch.setattr(me, "plain_http_allowed", lambda host: False)
-
-
 @pytest.mark.parametrize("store_open", [False, True])
 def test_f5_a_kept_key_is_never_kept_for_a_plain_http_outside_address_whatever_the_store_state(store_open, quiet, srv, monkeypatch):
     """F5: Confirm again / Save anyway / re-authorize of a needs-consent plain-http row, confirmed as outside, used to keep the key while the
@@ -620,14 +680,17 @@ def test_f5_a_kept_key_is_never_kept_for_a_plain_http_outside_address_whatever_t
     eg = ModelEgress(ctx, credentials=creds, in_boundary=lambda u: False)
     assert eg.list()[0].needs_consent
     files_before = sorted((p.name, p.read_bytes()) for p in store.rglob("*") if p.is_file())
-    from agentic_os.model_egress import HTTPS_REQUIRED
+    # N-A2: the refusal names the way to keep the address without its key (the remove box; shown while the store is open)
+    step = f"tick “{REMOVE_KEY_BOX}” in Settings › Models, then Authorize this address again"
+    refused = (f"{HTTPS_REQUIRED} To keep this address without its key, {step}"
+               + ("" if store_open else " (the box is shown while the app's credential store is open)") + ".")
     for kw in ({}, {"keep_key": True}):
         with pytest.raises(ContextError) as e:
             eg.authorize(srv.url, categories=["question"], model="m", allow_external=True, **kw)
-        assert e.value.code == "https_required" and e.value.message == HTTPS_REQUIRED
+        assert e.value.code == "https_required" and e.value.message == refused, e.value.message
     with pytest.raises(ContextError) as e:                          # the check before saving refuses the same way, before asking anything
         eg.check_before_save(srv.url, model="m", allow_external=True)
-    assert e.value.code == "https_required"
+    assert e.value.code == "https_required" and e.value.message == refused
     assert eg.list()[0].id == a.id and eg.list()[0].key_stored and eg.list()[0].needs_consent      # nothing changed
     assert sorted((p.name, p.read_bytes()) for p in store.rglob("*") if p.is_file()) == files_before
     assert srv.auth == []
@@ -645,7 +708,6 @@ def test_f5_a_key_is_never_sent_over_plain_http_to_an_outside_endpoint(quiet, sr
     _http_outside(monkeypatch)
     eg = ModelEgress(ctx, credentials=_open(store), in_boundary=lambda u: False)
     a = eg.list()[0]
-    from agentic_os.model_egress import HTTPS_REQUIRED
     from agentic_os.sidekick_assistant import failure_reason
     assert a.boundary == "outside" and a.key_stored and eg.key_blocked(a)
     chat = eg.chat_model(eg.decide({"question"}, role="sidekick"), parts={})
@@ -657,7 +719,7 @@ def test_f5_a_key_is_never_sent_over_plain_http_to_an_outside_endpoint(quiet, sr
     cfg = ic.InstallationConfig(egress=eg, state_dir=str(quiet / "state"))
     assert cfg.model_for("apps", named_only=True) is None and cfg.suite_environment() == {}
     m, words = cfg.choice("sidekick")
-    assert m is None and HTTPS_REQUIRED in words, words
+    assert m is None and HTTPS_RULE in words and eg.model_status()["remedy"] in words, words
     assert srv.auth == [], "no request, with or without the key"
 
 
@@ -770,3 +832,133 @@ def test_f8_a_keyed_llamacpp_server_tells_its_window_on_the_first_question(quiet
     finally:
         s.shutdown()
         s.server_close()
+
+
+# ── B8-01 https follow-up: N-A1 (the status follows key_blocked), N-A2, N-A3, N-A4, N-C1 ─────────────────────────────────────────────
+@pytest.mark.parametrize("state", ["https_kept_open", "https_kept_closed", "https_env_set"])
+def test_n_a1_the_api_fields_of_a_selected_row_whose_key_may_not_travel(state, quiet, srv, monkeypatch):
+    """N-A1: GET /api/model-egress (the fields the Projects UI reads) for a selected row saved before F5 (plain http, outside, a kept key or
+    a key variable): usable false with the server's words, not answering (Set up step 1 not done), never in use, and Test and Sidekick send
+    nothing. The UI shows any other problem with usable false as "Selected · cannot answer now" with these words (modelStatus.ts)."""
+    from tests._desktop_world import DesktopWorld
+    import shutil
+    monkeypatch.setattr(pa, "_SIDEKICK", None)
+    monkeypatch.setattr(pa, "_SIDEKICK_TRIED", False)
+    seed, _ = make_state(state, quiet / "seed", srv.url, monkeypatch=monkeypatch)
+    w = DesktopWorld(quiet / "w", monkeypatch, apps=True)
+    shutil.copytree(quiet / "seed" / "context", w.context_dir, dirs_exist_ok=True)
+    monkeypatch.setattr(dc, "CREDENTIALS", seed.credentials)
+    if "env" in state:
+        monkeypatch.setenv(ENV_NAME, "set-when-saved")
+    view = w.get("/api/model-egress").json()
+    ep = view["endpoints"][0]
+    assert view["selected"] == view["serving"] == ep["id"] and view["answering"] is None
+    assert view["selected_problem"] == "https_required" and view["selected_remedy"] and view["selected_words"].endswith(view["selected_remedy"])
+    assert view["selected_words"].startswith(f"{srv.url} (m) is selected, but it cannot answer now: a key is sent only over https://")
+    assert ep["selected"] is True and ep["usable"] is False and ep["problem"] == "https_required" and ep["problem_words"]
+    assert ep["in_use"] is False and ep["serves_questions"] is False
+    assert ep["key"] == {"https_kept_open": "readable", "https_kept_closed": "inaccessible", "https_env_set": "readable"}[state]
+    # what the UI composes from them (modelStatus.ts selectedWords: the words, plus the remedy only when the words lack it): said once
+    ui = view["selected_words"] + ("" if view["selected_remedy"] in view["selected_words"] else " " + view["selected_remedy"])
+    assert ui.count("https:// address") == 1
+    ov = w.get(f"/api/projects/{PROJECT_ID()}/overview").json()
+    assert ov["runtime"]["models"][0]["state"] == "warn"
+    test = w.post(f"/api/model-egress/{ep['id']}/test", {}).json()
+    assert HTTPS_REQUIRED in json.dumps(test)
+    reply = w.post("/api/sidekick", {"ctx": {"section": "Applications"}, "text": "Please write a haiku about moss on old stones"}).json()
+    assert reply["model_error"]["reason"] == "https_required" and view["selected_remedy"] in reply["text"], reply["text"]
+    assert srv.auth == [], "Test and Sidekick sent nothing"
+    assert KEY not in json.dumps(view) + json.dumps(reply)
+
+
+def PROJECT_ID() -> str:
+    from tests._desktop_world import PROJECT
+    return PROJECT
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32", "linux"])
+@pytest.mark.parametrize("store_open", [True, False])
+def test_n_a4_a_key_variable_is_refused_for_a_plain_http_outside_address(platform, store_open, quiet, srv, monkeypatch):
+    """N-A4: the https rule applied only to a typed or a kept key, so a fresh install (Linux, Windows: a variable reaches the app) could save a
+    key variable for a plain-http outside address, which then sent nothing while it was shown as usable. It is refused with the same words,
+    by Authorize and by the check before saving, before anything is asked or written."""
+    monkeypatch.setattr("sys.platform", platform)
+    _http_outside(monkeypatch)
+    ctx, store = quiet / "context", quiet / "credentials"
+    eg = ModelEgress(ctx, credentials=_open(store) if store_open else _closed(store), environ={ENV_NAME: "set-for-this-run"},
+                     in_boundary=lambda u: False)
+    with pytest.raises(ContextError) as e:
+        eg.authorize(srv.url, categories=CATS, model="m", roles=ROLES, allow_external=True, key_env=ENV_NAME)
+    assert e.value.code == "https_required" and e.value.message == HTTPS_REQUIRED
+    with pytest.raises(ContextError) as e:
+        eg.check_before_save(srv.url, model="m", key_env=ENV_NAME, allow_external=True)
+    assert e.value.code == "https_required" and e.value.message == HTTPS_REQUIRED
+    assert eg.list() == [] and srv.auth == []
+    # the same address without a key is still allowed (a keyless server), and so is a key variable for a private address
+    a = eg.authorize(srv.url, categories=CATS, model="m", roles=ROLES, allow_external=True)
+    assert not a.key_env and not a.key_stored and not eg.key_blocked(a)
+
+
+def test_n_a2_the_remove_box_keeps_the_address_without_its_key_after_the_refusal(quiet, srv, monkeypatch):
+    """N-A2: the refusal of a kept key for a plain-http outside address says that the remove box keeps the address without its key; doing so
+    works (no new approval) and the address is then usable, with nothing deleted by the refusal before it."""
+    ctx, store = quiet / "context", quiet / "credentials"
+    creds = _open(store)
+    a = ModelEgress(ctx, credentials=creds, in_boundary=lambda u: False).authorize(srv.url, categories=CATS, model="m", roles=ROLES,
+                                                                                   allow_external=True, key=KEY)
+    _http_outside(monkeypatch)
+    eg = ModelEgress(ctx, credentials=creds, in_boundary=lambda u: False)
+    with pytest.raises(ContextError) as e:
+        eg.authorize(srv.url, categories=CATS, model="m", roles=ROLES, allow_external=True)
+    assert f"To keep this address without its key, tick “{REMOVE_KEY_BOX}” in Settings › Models, then Authorize this address again." in e.value.message
+    assert creds.get(credential_name(a.id)) == KEY and eg.list()[0].key_stored                      # the refusal deleted nothing
+    b = eg.authorize(srv.url, categories=CATS, model="m", roles=ROLES, allow_external=True, forget_key=True)
+    assert not b.key_stored and not eg.key_blocked(b)
+    st = eg.model_status()
+    assert st["answering"] == b.id and st["problem"] is None
+
+
+@pytest.mark.parametrize("store_open", [True, False])
+def test_n_a3_a_server_asking_for_a_key_at_a_plain_http_outside_address_is_given_the_https_words(store_open, quiet, monkeypatch):
+    """N-A3: the remedy after "The server asks for a key (HTTP 401)" never says to enter the key in the API key field for an address a key may
+    not travel to (it would be refused): it says that the key can be sent only to its https:// address. Test, listing, the check before
+    saving and Sidekick say so."""
+    s = Srv(need_key=True)
+    try:
+        ctx, store = quiet / "context", quiet / "credentials"
+        ModelEgress(ctx, credentials=_open(store), in_boundary=lambda u: False).authorize(s.url, categories=CATS, model="m", roles=ROLES,
+                                                                                          allow_external=True)
+        _http_outside(monkeypatch)
+        eg = ModelEgress(ctx, credentials=_open(store) if store_open else _closed(store), in_boundary=lambda u: False, environ={})
+        a = eg.list()[0]
+        assert not eg.key_blocked(a) and eg.model_status()["answering"] == a.id                   # keyless: it may be asked, without a key
+        want = ("The server asks for a key (HTTP 401). Its key can be sent only to its https:// address: a key is sent only over https:// to an "
+                "address outside this computer and its private network. Use the https:// address of that server, then try again.")
+        assert eg.test(a.id)["words"] == want
+        assert eg.list_models(auth_id=a.id)["words"] == want
+        assert eg.list_models(url=s.url, allow_external=True)["words"] == want
+        checked = eg.check_before_save(s.url, model="m", allow_external=True)
+        assert want in checked["words"] and "API key field" not in checked["words"], checked["words"]
+        reply = pa._model_failure_reply(SimpleNamespace(reason="credentials", detail={"http_status": 401}), desktop=True,
+                                        context=SimpleNamespace(egress=eg))
+        assert reply["text"].startswith("The model server asks for a key (HTTP 401). None is saved for it, so none was sent. Its key can be sent "
+                                        "only to its https:// address: "), reply["text"]
+        assert "enter its key in Settings" not in reply["text"] and "API key field" not in reply["text"]
+        # an https:// address gets the usual words (the API key field while the store is open) as before
+        assert "can be sent only to its https:// address" not in eg.key_help(url="https://models.example.invalid")
+        assert s.auth and set(s.auth) == {""}                                                     # asked without a key, never with one
+    finally:
+        s.close()
+
+
+def test_n_c1_the_needs_consent_remedy_is_said_once(quiet, srv):
+    """N-C1: the status of a model that needs confirming again said its remedy twice once a screen added it ("…until you confirm it in Settings
+    › Models. Confirm it again in Settings › Models."). The words now end with the remedy, so the UI (words, plus the remedy when they lack
+    it) says it once."""
+    eg, _ = make_state("needs_consent", quiet, srv.url)
+    st = eg.model_status()
+    assert st["problem"] == "needs_consent" and st["remedy"] == "Confirm it again in Settings › Models."
+    assert st["words"] == ("The model you chose for Sidekick needs your confirmation again: its address no longer counts as inside your network, "
+                           "and nothing is sent to it, or to any other model, until then. Confirm it again in Settings › Models.")
+    ui = st["words"] + ("" if st["remedy"] in st["words"] else " " + st["remedy"])
+    assert ui.count("in Settings › Models") == 1 and ui.count("onfirm it") == 1

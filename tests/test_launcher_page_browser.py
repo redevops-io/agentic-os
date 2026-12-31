@@ -2003,18 +2003,50 @@ def test_the_model_view_says_an_address_that_needs_confirming_again(browser, ser
     ctx.close()
 
 
+@pytest.mark.parametrize("key,key_line", [("readable", "Key: saved."), ("inaccessible", "Key: saved, but it cannot be read now.")])
+def test_the_model_view_says_a_selected_address_a_key_may_not_travel_to_cannot_answer(browser, served, key, key_line):
+    """B8-01 N-A1: a selected endpoint with a kept key at a plain-http address outside this computer's network (saved before F5) is sent
+    nothing. The sidecar's status says so (problem "https_required", usable false) and the Model view shows it as it shows any problem that
+    keeps a selected model from answering: "Selected · cannot answer now." with the sidecar's words, never "Selected. Your questions go to"."""
+    remedy = ("Use the server's https:// address in Settings › Models or, if the server needs no key, remove its saved key: tick “Remove the "
+              "key saved for this address and model” in Settings › Models, then Authorize this address again.")
+    words = ("http://0.0.0.0:8000 (m2) is selected, but it cannot answer now: a key is sent only over https:// to an address outside this "
+             f"computer and its private network. {remedy}")
+    eps = [{"id": _CLOSED_ID, "url": "http://0.0.0.0:8000", "model": "m2", "boundary": "outside", "categories": ["question"], "key_env": "",
+            "key_stored": True, "selected": True, "key": key, "usable": False, "problem": "https_required",
+            "problem_words": "Nothing is sent to it: a key is sent only over https:// to an address outside this computer and its private "
+                             f"network. {remedy}", "serves_questions": False, "in_use": False}]
+    view = {"credentials": {"available": key != "inaccessible"}, "serving": _CLOSED_ID, "selected": _CLOSED_ID, "answering": None,
+            "selected_problem": "https_required", "selected_words": words, "selected_remedy": remedy}
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas", model_endpoints=eps, model_view=view), viewport=(640, 1100))
+    _wait(page, "() => !document.getElementById('open-model').hidden")
+    page.click("#open-model")
+    _wait(page, "() => document.querySelectorAll('#model-list .model-row').length === 1")
+    row = page.locator("#model-list .model-row").first.inner_text()
+    assert ("Selected · cannot answer now. " + words) in row and "Outside this computer's network." in row and key_line in row, row
+    assert "Your questions go to" not in row and "Selected. " not in row and "Start & open" not in row, row
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+@pytest.mark.parametrize("store", ["the computer's keychain", "your desktop's keyring", "Windows Credential Manager", None])
 @pytest.mark.parametrize("problem", ["The credential key could not be read (the Keychain prompt was cancelled or denied).", ""])
-def test_the_home_says_when_the_saved_keys_could_not_be_read_at_start(browser, served, problem):
+def test_the_home_says_when_the_saved_keys_could_not_be_read_at_start(browser, served, problem, store):
     """B8-01 N-L5: after a cancelled, denied or timed-out prompt the service runs without its saved keys; the home says so with the launcher's
-    reason (open_ui's key_problem) and what to do, not only the Model view. With the keys read, it says nothing about them."""
-    answer = {"opened": "confirmed", "detail": "", "link": "", "key_problem": problem}
+    reason (open_ui's key_problem) and what to do, not only the Model view. With the keys read, it says nothing about them. N-C2: the store is
+    named as the launcher names this platform's (open_ui's key_store, credentials_key.rs STORE_NAME), never "the keyring" on a Mac; Windows
+    Credential Manager is not unlocked and asks nothing, so nothing is said of unlocking there. An older launcher (no key_store) names none."""
+    answer = {"opened": "confirmed", "detail": "", "link": "", "key_problem": problem, **({"key_store": store} if store else {})}
     ctx, page, problems, _ = _open(browser, served, _stub(open_ui=answer))
     page.click("#start")
     _wait(page, "() => document.getElementById('out').textContent.includes('opened in your browser')")
     out = page.locator("#out").inner_text()
     if problem:
-        assert ("Saved keys cannot be read now: " + problem + " Press “Start & open” again to read them once more") in out, out
-        assert "with no restart." in out
+        lead = "Saved keys cannot be read now: " + problem + " Press “Start & open” again to read them once more"
+        hint = {"Windows Credential Manager": ""}.get(store, " (unlock " + (store or "the computer's secret store") + " or answer the prompt if one asks)")
+        assert (lead + hint + "; the running app then gets them, with no restart.") in out, out
+        if store == "the computer's keychain":
+            assert "keyring" not in out, out
     else:
         assert "Saved keys cannot be read" not in out
     assert _viol(page) == [] and problems == []

@@ -1902,6 +1902,11 @@ def _model_failure_reply(consult: Any, *, desktop: bool, context: Any = None) ->
     """Sidekick asked its model and got no usable answer: what failed, in plain words, and how to recover. Nothing else is said in its place."""
     reason = str(getattr(consult, "reason", "") or "unusable_reply")
     what, fix = _FAILURE_WORDS.get(reason, _FAILURE_WORDS["unusable_reply"])
+    if reason == "https_required" and context is not None:
+        # the status's remedy: the https:// address, or the address without its key for a server that needs none (B8-01 N-A1)
+        status = _desktop_model_status(context)
+        if status.get("problem") == "https_required" and status.get("remedy"):
+            fix = f"{status['remedy']} Then ask again."
     if reason in ("key_unavailable", "credentials") and context is not None:
         # a closed credential store is not a missing key (B8-01): its advice is the store's remedy, never "enter the key again"; a missing key
         # says it is missing, never that it "cannot be read" (N3); and a 401 to a request sent without any key is not a refused key (N4)
@@ -1921,7 +1926,13 @@ def _model_failure_reply(consult: Any, *, desktop: bool, context: Any = None) ->
                 fix = (str(status.get("remedy") or "") + " Test it there, then ask again.").strip()
         elif reason == "credentials" and sel.get("key") == "none_needed":
             what = "The model server asks for a key."
-            fix = "None is saved for it, so none was sent: enter its key in Settings › Models and test it, then ask again."
+            from agentic_os.model_egress import KEY_ONLY_OVER_HTTPS, key_may_travel
+            a = _selected_endpoint(context, status)
+            if a is not None and not key_may_travel(a.url):
+                # a key typed for this address would be refused (plain http:// outside this computer's network): only its https:// one (B8-01 N-A3)
+                fix = f"None is saved for it, so none was sent. {KEY_ONLY_OVER_HTTPS} Use that address in Settings › Models and test it, then ask again."
+            else:
+                fix = "None is saved for it, so none was sent: enter its key in Settings › Models and test it, then ask again."
         elif reason == "credentials" and sel.get("key") == "missing":
             what = "The model server asks for a key."
             fix = (str(status.get("words") or "") + " " + str(status.get("remedy") or "") + " Then ask again.").strip()

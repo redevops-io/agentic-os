@@ -269,7 +269,8 @@ def _key_words(eg: Any, a: Any, *, keychain_problem: str, key_offered: bool) -> 
                 return f"{saved}; it can be read now. {place}"
             return f"{saved}, but it is missing: the open store does not hold it. Enter the key again in {MODELS_SCREEN}."   # never "cannot be read" (N3)
         from agentic_os.model_egress import reading_remedy
-        remedy = (" " + reading_remedy(cs["remedy"])) if cs.get("remedy") else ""
+        # no store remedy for a key that may not travel to its address: reading it would send nothing either (B8-01 N-A1, said in the llm line)
+        remedy = (" " + reading_remedy(cs["remedy"])) if cs.get("remedy") and not eg.key_blocked(a) else ""
         if keychain_problem:
             return f"{saved}, but it cannot be read now: {keychain_problem}{remedy}"
         if key_offered:
@@ -300,7 +301,8 @@ def app_model_lines(*, egress: Any = None, keychain_problem: str = "", key_offer
         # its key. Run from a terminal (not given the store's key and no problem said), a kept key is not read, so nothing is claimed either way.
         status = eg.model_status("sidekick")
         e = status["endpoints"].get(a.id) or {}
-        unchecked = a.key_stored and e.get("key") == "inaccessible" and not key_offered and not keychain_problem
+        # (a key that may not travel to the address is said whatever the store: nothing is sent there, B8-01 N-A1)
+        unchecked = a.key_stored and e.get("problem") == "key_inaccessible" and not key_offered and not keychain_problem
         if e.get("usable") or unchecked:
             head = f"{_model_name(a)}, selected in {MODELS_SCREEN}."
         else:
