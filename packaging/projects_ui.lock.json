@@ -1,13 +1,13 @@
 {
- "_comment": "RE-PINNED 2026-12-31 to the redevops-projects v0.5.26 release commit (4517ae03, the merge of version PR #113, on public main) for the desktop 0.1.12 rebuild: B8-01 model status, the UI half (redevops-projects #104, #106, #108, #110 and #112, with agentic-os #1338, #1340, #1342, #1344, #1345 and #1347): a selected model is shown as Selected, not In use, while its availability is not established; a key store that is locked, denied or cancelled is shown as not readable, not as a missing key; Confirm again keeps the saved key; the status refreshes when the store opens again; Summary shows one pill per problem; a closed store says new keys cannot be saved; a saved key that cannot be read is said to be not removed, and is promised to be used once the store opens only when nothing else stops its row from answering. v0.5.22, v0.5.23, v0.5.24 and v0.5.25 were never tagged; v0.5.26 replaces them. The release tag v0.5.26 is not cut yet: it awaits the owner's signature. The v0.5.25 pin is kept as pin_a24ad721. Offline root bundle for interactive review. D-LIC-12 remains OPEN for the source offer.",
+ "_comment": "RE-PINNED 2026-12-31 to the redevops-projects v0.5.27 release commit (12d43f51, the merge of PR #114, on public main) for the desktop 0.1.12 rebuild: B8-01 model status, the UI half (redevops-projects #104, #106, #108, #110, #112 and #114, with agentic-os #1338, #1340, #1342, #1344, #1345, #1347, #1348 and the N-FD1 core fix): a selected model is shown as Selected, not In use, while its availability is not established; a key store that is locked, denied or cancelled is shown as not readable, not as a missing key; a saved key whose file is gone is shown as missing even while the store is closed, and can be typed again once the store is open; Confirm again keeps the saved key; the status refreshes when the store opens again; Summary shows one pill per problem; a closed store says new keys cannot be saved; a saved key that cannot be read is said to be not removed, and is promised to be used once the store opens only when nothing else stops its row from answering. v0.5.22 to v0.5.26 were never tagged; v0.5.27 replaces them. The release tag v0.5.27 is not cut yet: it awaits the owner's signature. The v0.5.26 pin is kept as pin_4517ae03. Offline root bundle for interactive review. D-LIC-12 remains OPEN for the source offer.",
  "repo": "redevops-io/redevops-projects",
- "version": "v0.5.26+4517ae03",
+ "version": "0.5.27+12d43f51",
  "asset": "projects-ui-root.tgz",
- "sha256": "5bcd196c497e17820ca992245fa01479df8463ef20dabe1ff7ee4df875143d61",
+ "sha256": "b75d19f350264e656502ee82e0d04999913a007e4f2e34c7ce1afc825038fb3b",
  "url": "",
- "local_path": "packaging/ui-artifacts/projects-ui-root-4517ae03.tgz",
- "source_commit": "4517ae03b75f9e645abb720228bffa1710c0cf99",
- "source_tree": "8fc294165efe476440126b988b7121cd10fc1bbf",
+ "local_path": "packaging/ui-artifacts/projects-ui-root-12d43f51.tgz",
+ "source_commit": "12d43f5128edcb94d670caf6859fc46c656f5a9a",
+ "source_tree": "e6a3b16cb3437b5668d75022f0471563da9c4968",
  "source_commit_published": true,
  "base_commit": "84f17fceddb84d1af909a5919b5efbb2956b2b22",
  "base_commit_public": true,
@@ -17,10 +17,10 @@
   "note": "v0.2.0 is an ancestor of source_commit on the public repository's own main branch (PRs #24, #25, #26 are the commits between them); nothing is merged in from a lost local branch anymore, source_commit IS the public history."
  },
  "bundle_files": {
+  "assets/index-BFJulWVC.js": "0097f5e7c89bcb63740f1bc4ac82189b8e7ed04e391223f4f47277a880f49a9c",
   "assets/index-COFW0FN6.css": "4d682649523c69cb7b806622f3c00be0cc9f3dd69ff39a8cea2ad0c14f78bb72",
-  "assets/index-CraX3pSV.js": "798fc4f5ac0ca6fe5f0a308a4e44ced92b04e77628d6dfd855089eb09ad519c3",
   "assets/mockDashboards-Lw4QGbeP.js": "6959df5eb1bdc38bbd3eb77e354093ab5c9e11ae514ad1298d96f21215245e08",
-  "index.html": "db4ee35f0aa0e7f50604f05d358c46e04dcf8b14ef08b3942ef2c469aa95cc33"
+  "index.html": "069f2c3b1a0f95df37e1cccb000cf3effbd5083096be87eefb0975a3362db065"
  },
  "pin_33c1a3e0": {
   "version": "v0.3.2+33c1a3e0",
@@ -508,6 +508,19 @@
    "assets/index-F1ULYSzq.js": "c51cb28e84314e05a750f24ad706d7af3313744897bf229ac5e2653bb93815ba",
    "assets/mockDashboards-Lw4QGbeP.js": "6959df5eb1bdc38bbd3eb77e354093ab5c9e11ae514ad1298d96f21215245e08",
    "index.html": "a236fd48170b75af000d74467444450969c2eda95b7b82c9355d13697553fe5c"
+  }
+ },
+ "pin_4517ae03": {
+  "version": "v0.5.26+4517ae03",
+  "sha256": "5bcd196c497e17820ca992245fa01479df8463ef20dabe1ff7ee4df875143d61",
+  "local_path": "packaging/ui-artifacts/projects-ui-root-4517ae03.tgz",
+  "source_commit": "4517ae03b75f9e645abb720228bffa1710c0cf99",
+  "source_tree": "8fc294165efe476440126b988b7121cd10fc1bbf",
+  "bundle_files": {
+   "assets/index-COFW0FN6.css": "4d682649523c69cb7b806622f3c00be0cc9f3dd69ff39a8cea2ad0c14f78bb72",
+   "assets/index-CraX3pSV.js": "798fc4f5ac0ca6fe5f0a308a4e44ced92b04e77628d6dfd855089eb09ad519c3",
+   "assets/mockDashboards-Lw4QGbeP.js": "6959df5eb1bdc38bbd3eb77e354093ab5c9e11ae514ad1298d96f21215245e08",
+   "index.html": "db4ee35f0aa0e7f50604f05d358c46e04dcf8b14ef08b3942ef2c469aa95cc33"
   }
  }
 }
