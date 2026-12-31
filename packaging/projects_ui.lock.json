@@ -1,13 +1,13 @@
 {
- "_comment": "RE-PINNED 2026-12-31 to the redevops-projects v0.5.23 release commit (a89f3d72, the merge of version PR #107, on public main) for the desktop 0.1.12 rebuild: B8-01 model status, the UI half (redevops-projects #104 and #106, with agentic-os #1338 and #1340): a selected model is shown as Selected, not In use, while its availability is not established; a key store that is locked, denied or cancelled is shown as not readable, not as a missing key; Confirm again keeps the saved key; the status refreshes when the store opens again; Summary shows one pill per problem. v0.5.22 (47ad422f) was never tagged; v0.5.23 replaces it. The release tag v0.5.23 is not cut yet: it awaits the owner's signature. The v0.5.22 pin is kept as pin_47ad422f. Offline root bundle for interactive review. D-LIC-12 remains OPEN for the source offer.",
+ "_comment": "RE-PINNED 2026-12-31 to the redevops-projects v0.5.24 release commit (1458a5d7, the merge of version PR #109, on public main) for the desktop 0.1.12 rebuild: B8-01 model status, the UI half (redevops-projects #104, #106 and #108, with agentic-os #1338, #1340 and #1342): a selected model is shown as Selected, not In use, while its availability is not established; a key store that is locked, denied or cancelled is shown as not readable, not as a missing key; Confirm again keeps the saved key; the status refreshes when the store opens again; Summary shows one pill per problem; a closed store says new keys cannot be saved, never that a saved key is not kept. v0.5.22 (47ad422f) and v0.5.23 (a89f3d72) were never tagged; v0.5.24 replaces them. The release tag v0.5.24 is not cut yet: it awaits the owner's signature. The v0.5.23 pin is kept as pin_a89f3d72. Offline root bundle for interactive review. D-LIC-12 remains OPEN for the source offer.",
  "repo": "redevops-io/redevops-projects",
- "version": "v0.5.23+a89f3d72",
+ "version": "v0.5.24+1458a5d7",
  "asset": "projects-ui-root.tgz",
- "sha256": "7835898360ec35a251e23d488fd4e9c5881bdbe26457e0292e0d18b6dc498141",
+ "sha256": "eaa9c9312aa8683d87e044ee977cabae8944fc129aba9d87581f99f62824cee5",
  "url": "",
- "local_path": "packaging/ui-artifacts/projects-ui-root-a89f3d72.tgz",
- "source_commit": "a89f3d728f7c391f8cfce07db60235cb1f890aac",
- "source_tree": "049b986f98bd36f7a719f463cd182d0ee7e27407",
+ "local_path": "packaging/ui-artifacts/projects-ui-root-1458a5d7.tgz",
+ "source_commit": "1458a5d70f86b9f552745236421e63bb54d96005",
+ "source_tree": "a277f3142fece6f52d1eee65287e56472d72d112",
  "source_commit_published": true,
  "base_commit": "84f17fceddb84d1af909a5919b5efbb2956b2b22",
  "base_commit_public": true,
@@ -17,10 +17,10 @@
   "note": "v0.2.0 is an ancestor of source_commit on the public repository's own main branch (PRs #24, #25, #26 are the commits between them); nothing is merged in from a lost local branch anymore, source_commit IS the public history."
  },
  "bundle_files": {
-  "assets/index-BQaeGwE7.js": "a97e391d47b4454cfe8091e5ef4ddf8f33f0d9d7d7495252766e08324e3ec67b",
   "assets/index-COFW0FN6.css": "4d682649523c69cb7b806622f3c00be0cc9f3dd69ff39a8cea2ad0c14f78bb72",
+  "assets/index-wSItJPRb.js": "154215b9d95b35852f9bd7d44ebe89bcf055094c17bb627bcd30773012d2c9af",
   "assets/mockDashboards-Lw4QGbeP.js": "6959df5eb1bdc38bbd3eb77e354093ab5c9e11ae514ad1298d96f21215245e08",
-  "index.html": "81eeac76a30d4d95c33b2ee3b36e0b9412f748f4fffc589988223fe9707df421"
+  "index.html": "5ecdb06eadbde64e34e21d9a37b1409f5b64e5662d2ae6d155d245ffdece962c"
  },
  "pin_33c1a3e0": {
   "version": "v0.3.2+33c1a3e0",
@@ -469,6 +469,19 @@
    "assets/index-u-_Qq5HR.js": "d69404f60c1cd058a9b42964529f93475f905d021ee4f9cbd044224cb9fb9a45",
    "assets/mockDashboards-Lw4QGbeP.js": "6959df5eb1bdc38bbd3eb77e354093ab5c9e11ae514ad1298d96f21215245e08",
    "index.html": "cf64596549dee2bc20cbd4cc14328e743ad378fbe944f85c827eb9ac3319ddb4"
+  }
+ },
+ "pin_a89f3d72": {
+  "version": "v0.5.23+a89f3d72",
+  "sha256": "7835898360ec35a251e23d488fd4e9c5881bdbe26457e0292e0d18b6dc498141",
+  "local_path": "packaging/ui-artifacts/projects-ui-root-a89f3d72.tgz",
+  "source_commit": "a89f3d728f7c391f8cfce07db60235cb1f890aac",
+  "source_tree": "049b986f98bd36f7a719f463cd182d0ee7e27407",
+  "bundle_files": {
+   "assets/index-BQaeGwE7.js": "a97e391d47b4454cfe8091e5ef4ddf8f33f0d9d7d7495252766e08324e3ec67b",
+   "assets/index-COFW0FN6.css": "4d682649523c69cb7b806622f3c00be0cc9f3dd69ff39a8cea2ad0c14f78bb72",
+   "assets/mockDashboards-Lw4QGbeP.js": "6959df5eb1bdc38bbd3eb77e354093ab5c9e11ae514ad1298d96f21215245e08",
+   "index.html": "81eeac76a30d4d95c33b2ee3b36e0b9412f748f4fffc589988223fe9707df421"
   }
  }
 }
