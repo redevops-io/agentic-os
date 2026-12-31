@@ -250,10 +250,19 @@ pub fn keyless_refusal(running_started_keyless: bool, key_now: bool, op: &str) -
 /// What the page gets: the sidecar's answer (one JSON object), with the key store's problem added when the key could not be read.
 /// The page never sees the request line.
 pub fn answer(stdout: &str, keychain_problem: Option<&str>) -> Result<String, String> {
+    answer_saved(stdout, keychain_problem, None)
+}
+
+/// [`answer`], with `key_saved` beside the key store's problem: whether the app's credentials folder holds saved keys (main.rs
+/// keys_saved). The Model view says "a key saved earlier is kept" only when it may (B8-01 W-C7, N-R3). Not added without a problem.
+pub fn answer_saved(stdout: &str, keychain_problem: Option<&str>, key_saved: Option<bool>) -> Result<String, String> {
     let mut v: Value = serde_json::from_str(stdout.trim()).map_err(|_| "The app's service gave no usable answer.".to_string())?;
     let obj = v.as_object_mut().ok_or_else(|| "The app's service gave no usable answer.".to_string())?;
     if let Some(p) = keychain_problem {
         obj.insert("keychain_problem".to_string(), Value::String(p.to_string()));
+        if let Some(saved) = key_saved {
+            obj.insert("key_saved".to_string(), Value::Bool(saved));
+        }
     }
     Ok(v.to_string())
 }
@@ -365,6 +374,18 @@ mod tests {
         let a = answer("{\"ok\":true}", Some("The credential key could not be read (the Keychain is locked).")).unwrap();
         assert_eq!(serde_json::from_str::<Value>(&a).unwrap()["keychain_problem"], "The credential key could not be read (the Keychain is locked).");
         assert!(answer("not json", None).is_err() && answer("[1]", None).is_err());
+        assert!(serde_json::from_str::<Value>(&a).unwrap().get("key_saved").is_none());
+    }
+
+    #[test]
+    fn the_page_is_told_whether_saved_keys_exist_only_beside_a_keychain_problem() {
+        let problem = Some("The credential key could not be read (the Keychain prompt was cancelled or denied).");
+        for saved in [true, false] {
+            let a: Value = serde_json::from_str(&answer_saved("{\"ok\":true}", problem, Some(saved)).unwrap()).unwrap();
+            assert_eq!((a["keychain_problem"].as_str(), a["key_saved"].as_bool()), (problem, Some(saved)));
+        }
+        let a: Value = serde_json::from_str(&answer_saved("{\"ok\":true}", None, Some(false)).unwrap()).unwrap();
+        assert_eq!(a, json!({"ok": true}));
     }
 
     #[test]

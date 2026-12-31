@@ -1979,7 +1979,13 @@ def test_the_model_view_says_selected_and_whether_it_can_answer_now(browser, ser
     ctx.close()
 
 
-@pytest.mark.parametrize("key,key_line", [("readable", "Key: saved."), ("inaccessible", "Key: saved, but it cannot be read now.")])
+#: The key line of a row whose saved key cannot be read now and that cannot answer for another reason too (it needs confirming again, or its
+#: key may not travel to it): nothing is promised of the store opening, only that the key is not removed (B8-01 N-R2; the words of
+#: redevops-projects ContextPlaces.tsx keyWords).
+_NOT_REMOVED_ONLY = "Key: saved, but it cannot be read now. It is not removed."
+
+
+@pytest.mark.parametrize("key,key_line", [("readable", "Key: saved."), ("inaccessible", _NOT_REMOVED_ONLY)])
 def test_the_model_view_says_an_address_that_needs_confirming_again(browser, served, key, key_line):
     """B8-01 N1: an endpoint saved as inside whose address no longer counts as inside (TF-11) is used for nothing until it is confirmed again.
     Its row says that in the sidecar's words (problem_words) and gives the boundary it has now (outside), never "Allowed, not selected. On this
@@ -1999,11 +2005,12 @@ def test_the_model_view_says_an_address_that_needs_confirming_again(browser, ser
     row = page.locator("#model-list .model-row").first.inner_text()
     assert ("Not selected: it needs your confirmation again. " + NEEDS_CONSENT) in row and "Outside this computer's network." in row, row
     assert "Allowed, not selected" not in row and "On this computer or its network" not in row and key_line in row
+    assert "used without being entered again" not in row and "opens again" not in row, row
     assert _viol(page) == [] and problems == []
     ctx.close()
 
 
-@pytest.mark.parametrize("key,key_line", [("readable", "Key: saved."), ("inaccessible", "Key: saved, but it cannot be read now.")])
+@pytest.mark.parametrize("key,key_line", [("readable", "Key: saved."), ("inaccessible", _NOT_REMOVED_ONLY)])
 def test_the_model_view_says_a_selected_address_a_key_may_not_travel_to_cannot_answer(browser, served, key, key_line):
     """B8-01 N-A1: a selected endpoint with a kept key at a plain-http address outside this computer's network (saved before F5) is sent
     nothing. The sidecar's status says so (problem "https_required", usable false) and the Model view shows it as it shows any problem that
@@ -2025,6 +2032,7 @@ def test_the_model_view_says_a_selected_address_a_key_may_not_travel_to_cannot_a
     row = page.locator("#model-list .model-row").first.inner_text()
     assert ("Selected · cannot answer now. " + words) in row and "Outside this computer's network." in row and key_line in row, row
     assert "Your questions go to" not in row and "Selected. " not in row and "Start & open" not in row, row
+    assert "used without being entered again" not in row and "opens again" not in row, row
     assert _viol(page) == [] and problems == []
     ctx.close()
 
@@ -2153,6 +2161,34 @@ def test_a_save_while_the_store_is_closed_says_the_saved_key_is_kept_without_con
     assert "A key cannot be saved until this is solved" not in err
     assert "Saved http://127.0.0.1:18443, with the key saved earlier kept." in status, status
     assert "The address was kept although its test did not pass" in status and "with its key." not in status, status
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+#: What the launcher's keychain read says after a keyless start, per platform (credentials_key.rs): the Model view's note must not depend on it.
+_KEYLESS_PROBLEMS = {"darwin": "The credential key could not be read (the Keychain prompt was cancelled or denied).",
+                     "win32": "The credential key could not be read (Credential Manager error 1312).",
+                     "linux": "The credential key could not be unlocked in your keyring (org.freedesktop.Secret.Error.IsLocked)."}
+
+
+@pytest.mark.parametrize("platform", sorted(_KEYLESS_PROBLEMS))
+@pytest.mark.parametrize("key_saved", [False, True, None])
+def test_the_model_view_claims_a_saved_key_only_when_the_folder_holds_one(browser, served, platform, key_saved):
+    """B8-01 N-R3 (the W-C7 rule, launcher side): after a keyless start with no saved key in the app's folder (`key_saved` false, main.rs
+    keys_saved beside the keychain problem), the Model view's note said "a key saved earlier is kept". It now says nothing of a saved key
+    then; with saved keys (or an older launcher that does not say) the words are as before."""
+    problem = _KEYLESS_PROBLEMS[platform]
+    view = {"credentials": {"available": False}, "keychain_problem": problem, **({} if key_saved is None else {"key_saved": key_saved})}
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="default", model_view=view), viewport=(640, 1100))
+    _wait(page, "() => window.__calls.some((c) => c.name === 'flavour')")
+    page.click("#open-model")
+    _wait(page, "() => !document.getElementById('model-error').hidden")
+    err = page.locator("#model-error").inner_text()
+    if key_saved is False:
+        assert err.strip() == problem + " A new key cannot be saved until this is solved.", err
+        assert "saved earlier" not in err and "is kept" not in err, err
+    else:
+        assert err.strip() == problem + " A new key cannot be saved until this is solved; a key saved earlier is kept.", err
     assert _viol(page) == [] and problems == []
     ctx.close()
 

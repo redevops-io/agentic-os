@@ -229,7 +229,7 @@ fn mismatch_words(key: &credentials_key::MasterKey) -> String {
 }
 
 /// Whether the app's credentials folder holds saved keys (credentials_key::Records::Saved; a folder that cannot be found or read
-/// may). The home says "read them once more" only then (B8-01 W-C7).
+/// may). The home says "read them once more", and the Model view "a key saved earlier is kept", only then (B8-01 W-C7, N-R3).
 fn keys_saved() -> bool {
     credentials_key::records_dir().map_or(true, |d| credentials_key::records_state(&d) == credentials_key::Records::Saved)
 }
@@ -1238,7 +1238,12 @@ async fn sidecar_action(
 /// One Model action, run off the async runtime.
 async fn model_action(app: tauri::AppHandle, req: serde_json::Map<String, serde_json::Value>) -> Result<String, String> {
     let (out, problem) = sidecar_action(app, "model", req).await?;
-    model_config::answer(&out, problem.as_deref())
+    // with the store's key unread, whether the app's folder holds saved keys: the Model view claims a saved key only then (B8-01 N-R3)
+    let saved = match problem {
+        Some(_) => Some(tauri::async_runtime::spawn_blocking(keys_saved).await.unwrap_or(true)),
+        None => None,
+    };
+    model_config::answer_saved(&out, problem.as_deref(), saved)
 }
 
 #[tauri::command]
