@@ -1106,6 +1106,8 @@ def test_w_n1_a_row_that_needs_consent_but_cannot_be_confirmed_with_its_key_says
     assert rows[0]["detail"] == "Not used: it needs your confirmation again in Settings › Models. " + remedy
     lines = boot.app_model_lines(egress=eg, key_offered=True)
     assert "is allowed in Settings › Models, but it is not selected and cannot answer now." in lines[0] and remedy in lines[0], lines[0]
+    # the device check's key line offers no store remedy either: opening the store would not make the row answer (a dead end, W-N1)
+    assert not any("To read the saved key" in ln for ln in lines), lines
     reply = pa._with_model_setup({"text": "help"}, desktop=True, status=st)
     assert reply["text"].endswith(remedy) and reply["model_status"]["problem"] == "needs_consent"
     assert srv.auth == [] and KEY not in json.dumps([st, view, rows, lines])

@@ -272,8 +272,9 @@ def _key_words(eg: Any, a: Any, *, keychain_problem: str, key_offered: bool) -> 
             # the words Test and Settings use for a missing kept key (N3, B8-01 N-D7); never "cannot be read", nor "saved … but missing"
             return f"the key kept for this address is missing. Enter the key again in {MODELS_SCREEN}."
         from agentic_os.model_egress import reading_remedy
-        # no store remedy for a key that may not travel to its address: reading it would send nothing either (B8-01 N-A1, said in the llm line)
-        remedy = (" " + reading_remedy(cs["remedy"])) if cs.get("remedy") and not eg.key_blocked(a) else ""
+        # no store remedy for a key that may not travel to its address, nor for one whose address cannot be confirmed with it: reading it
+        # would send nothing either (B8-01 N-A1, W-N1; the llm line says what does work)
+        remedy = (" " + reading_remedy(cs["remedy"])) if cs.get("remedy") and not (eg.key_blocked(a) or eg.consent_blocked(a)) else ""
         if keychain_problem:
             return f"{saved}, but it cannot be read now: {keychain_problem}{remedy}"
         if key_offered:
