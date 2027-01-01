@@ -113,10 +113,11 @@ def test_sharing_needs_a_redistribution_right(cat):
 
 
 def test_a_feed_stops_being_searchable_when_its_authorization_lapses(cat):
-    cat.register_source(CatalogSource("feed", "acme", AUTHORIZED_FEED, "Feed", expires_at="2026-12-31", **FEED))
+    # a far-future expiry: registering and ingesting are refused once the real date passes it (this test used 2026-12-31)
+    cat.register_source(CatalogSource("feed", "acme", AUTHORIZED_FEED, "Feed", expires_at="2099-12-31", **FEED))
     cat.ingest("acme", "feed", [_row(sku="F1")])
-    assert [h["sku"] for h in cat.search("acme", text="bolt", on="2026-12-31")] == ["F1"]
-    assert cat.search("acme", text="bolt", on="2027-01-01") == []
+    assert [h["sku"] for h in cat.search("acme", text="bolt", on="2099-12-31")] == ["F1"]
+    assert cat.search("acme", text="bolt", on="2100-01-01") == []
 
 
 # ── verified, unconfirmed, synthetic ──
