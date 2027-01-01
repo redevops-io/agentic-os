@@ -36,7 +36,9 @@ mkdir -p "$OUT"; OUT="$(cd "$OUT" && pwd)"
 if [ -n "$DEB" ]; then PLATFORM=linux-deb; PKG="$DEB"; else PLATFORM=linux-snap; PKG="$SNAP"; fi
 PKGNAME="$(basename "$PKG" | LC_ALL=C tr -c 'A-Za-z0-9._\n-' '_')"   # the VM-side name goes through ssh and sg: no spaces or quotes
 
-if ! limactl list -q 2>/dev/null | grep -qx "$VM"; then
+# grep reads the whole list (no -q): grep -q stops at the first match and limactl, still writing, then dies of SIGPIPE, which pipefail
+# turns into "no such VM" about one run in four, and limactl create then fails on the VM that exists
+if ! limactl list -q 2>/dev/null | grep -x "$VM" >/dev/null; then
   limactl create --name "$VM" --cpus 8 --memory 24 --disk 120 --vm-type vz --tty=false template://ubuntu-24.04 >"$OUT/lima-create.log" 2>&1
 fi
 limactl start "$VM" --tty=false >"$OUT/lima-start.log" 2>&1 || true
