@@ -151,8 +151,7 @@ ALLOW_N10_VERIFY = {
     ("sky", "sky.serve"): "no service-status read-back capability yet",
 }
 # kernel fleets (not apps) that declare an undo capability nobody registered; shrink-only, see COMPENSATION.md
-ALLOW_DANGLING_FLEET_UNDOS = {"content.retract", "crm.retract_opportunity", "crm.delete_activity",
-                              "revenue.retract_followup"}
+ALLOW_DANGLING_FLEET_UNDOS: set[str] = set()     # emptied 2027-01-01: every fleet undo is registered
 
 
 @pytest.mark.parametrize("app", OPERATOR_APPS)
