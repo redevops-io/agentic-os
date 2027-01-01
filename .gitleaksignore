@@ -17,3 +17,10 @@
 8409547e4e460472b2f413114402955d264cee6f:packaging/signing/presign/postsign-record.json:generic-api-key:2629
 # Synthetic value in FakeApp credential redaction regression (PR #1302). Only this historical occurrence.
 6b9d0c24691d30477765fbf1c399c2e81d8d9f7b:tests/test_desktop_lifecycle_and_platform_checks.py:generic-api-key:357
+f150fddc17d0ef308590e569226acc23683a77d1:packaging/signing/presign/postsign-record.json:generic-api-key:1092
+f150fddc17d0ef308590e569226acc23683a77d1:packaging/signing/presign/postsign-record.json:generic-api-key:1098
+f150fddc17d0ef308590e569226acc23683a77d1:packaging/signing/presign/postsign-record.json:generic-api-key:1104
+f150fddc17d0ef308590e569226acc23683a77d1:packaging/signing/presign/postsign-record.json:generic-api-key:1110
+f150fddc17d0ef308590e569226acc23683a77d1:packaging/signing/presign/postsign-record.json:generic-api-key:1116
+f150fddc17d0ef308590e569226acc23683a77d1:packaging/signing/presign/release-gate-report-macos-dmg.json:generic-api-key:878
+f150fddc17d0ef308590e569226acc23683a77d1:packaging/signing/presign/release-gate-report-macos-dmg.json:generic-api-key:890

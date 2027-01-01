@@ -1,0 +1,21 @@
+[
+ {
+  "approved_by": "the release-key holder (this file is signed with the release key, namespace redevops-gate-exceptions@v1)",
+  "candidate_commit": "29e29c73fc8e2941f107db9954f6d668b0a6640e",
+  "check": "",
+  "evidence_sha256": {
+   "C9-control-idle.txt (decision 9b)": "5a2de556d966846317ba8335dde1633297d64a189e7ec90b7321fa35abe02a6f",
+   "agent-run.json": "87fef361f4e5a38bdbad3fbab41c0b4bb9762c08e4c4bbc8d43e5eb6f04ff962",
+   "nsis-agent-run/SHA256SUMS": "5dd4891f4ca3874177f67e8adb55062f1b9f0add356a9eb460a74e11f7075a82",
+   "results.json": "2a818dfdf0ee6f1be5ddb9141692a571377dbd46c13fff1543beeaf24bf17b62",
+   "signed setup": "62ee4d23748a46871ed6e60d9e3c849683470775825546d175d669193e90de09",
+   "ui-audit-win-29e29c73-unsigned/FINDINGS.md (WX-9)": "f93579653fdcf36d189346cb4ba8992960f8357b59bd7bd8604098ff6cf3c45c",
+   "unsigned setup": "a5e6d5696d905c0b7e82693ce77940803f63330692934475a3aca1b5b1d176b8"
+  },
+  "gate": "windows-nsis-script-person",
+  "installer_sha256": "62ee4d23748a46871ed6e60d9e3c849683470775825546d175d669193e90de09",
+  "reason": "Owner decision, made by signing this file: no person independent of the build and of the release signer verified the NSIS setup for this candidate. Not claimed: no person record exists. Supporting evidence instead: a Claude agent (not a person, not independent of the build team) ran the NSIS-MANUAL-VERIFICATION procedure (steps S1-S7, criteria C1-C14) on GitHub-hosted windows-2022 (run 53159188682; private records agent-run.json sha256 87fef361f4e5a38bdbad3fbab41c0b4bb9762c08e4c4bbc8d43e5eb6f04ff962, results.json sha256 2a818dfdf0ee6f1be5ddb9141692a571377dbd46c13fff1543beeaf24bf17b62) against the signed setup 62ee4d23748a46871ed6e60d9e3c849683470775825546d175d669193e90de09 and the unsigned setup a5e6d5696d905c0b7e82693ce77940803f63330692934475a3aca1b5b1d176b8. C1-C8, C10-C12 and C14 pass. Two criteria fail by the letter of the procedure. C9: the setup and uninstall processes write per-user Internet-zone registry values (HKCU ...\\Internet Settings\\ZoneMap); the unsigned setup writes the same values, as did the 0.1.10 and 0.1.11 setups. Owner decision 9b (2026-12-30): C9 is accepted as an OS-generated exception, not an application defect; control evidence: on a never-installed clean Windows snapshot Windows itself rewrote the same four ZoneMap values within about two minutes (C9-control-idle.txt sha256 5a2de556d966846317ba8335dde1633297d64a189e7ec90b7321fa35abe02a6f). C13: uninstall removes the program, its shortcuts, its uninstall entry and its product and vendor registry keys, but after the product has been run its data folders under %LOCALAPPDATA% remain when the uninstaller's 'Delete the application data' box is left unchecked (the default): the WebView2 profile (EBWebView), the authority store, credentials\\key-check, credentials-key.lock, credentials-key.where and launcher.lock; the unsigned setup leaves the same files; without running the product the uninstall leaves nothing product-named. With the box ticked (the WX-9 fix) the Credential Manager item and the application data are removed: verified on the unsigned 29e29c73 installers by the Windows pre-sign audit (FINDINGS.md sha256 f93579653fdcf36d189346cb4ba8992960f8357b59bd7bd8604098ff6cf3c45c). C13 is not covered by decision 9b. Owner decision on C13, 2027-01-01, in the owner's words: \"I accept C13 as intended behaviour. No rebuild is necessary.\" User data is kept on uninstall unless the user ticks 'Delete the application data'. The release notes list the files that remain: EBWebView, authority, credentials\\key-check, credentials-key.lock, credentials-key.where and launcher.lock. No key material is left in these files; the key itself is in Windows Credential Manager. No difference introduced by signing was found.",
+  "status": "missing",
+  "variant": "windows-x64 (nsis exe)"
+ }
+]

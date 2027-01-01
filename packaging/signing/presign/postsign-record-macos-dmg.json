@@ -1,0 +1,744 @@
+{
+ "artifacts": {
+  "macos-arm64 (dmg)": "8dfda407375ee1acdabd63a0b18d5e8f5ea838c1bff011b807508b1159891e4a"
+ },
+ "blackbox": {
+  "artifacts": {
+   "linux-amd64 (AppImage)": "7cabe2762792d885ae40e627b6f8d9859728823f61c880692b3de00ccbeeceaa",
+   "linux-amd64 (deb)": "e6d03065b3a70542b2ab2761e2fbfe46b6a2b220f01b8597a06468f241740780",
+   "linux-arm64 (AppImage)": "95ec3d0bb1e7297a96d691eb825df03e1fa5a967267f7a310299a0eef1bf0bcf",
+   "linux-arm64 (deb)": "b92c956c06af191c85c2d94283fed087168aee2e4ea1c3142b18c7393de49a24",
+   "macos-arm64 (dmg)": "8dfda407375ee1acdabd63a0b18d5e8f5ea838c1bff011b807508b1159891e4a",
+   "windows-x64 (msi)": "3c100b1665ad5af3ed7fa88dc6c27e81b06391ef7f933e43e927575c8986b0d7",
+   "windows-x64 (nsis exe)": "a5e6d5696d905c0b7e82693ce77940803f63330692934475a3aca1b5b1d176b8"
+  },
+  "package_sha256": "9160336c888a1f0231dc58b9720a5a516a1e0f746743f16b8bb2fc5e51d15fe1",
+  "result_sha256": "84cf5df1a19e0928771a93518f335e40180598175acba426ff664de08e67e60e"
+ },
+ "blocking": [],
+ "by_class": {
+  "independent-black-box": {
+   "blocking": 0,
+   "excepted": 0,
+   "satisfied": 2
+  },
+  "installed-test": {
+   "blocking": 0,
+   "excepted": 0,
+   "satisfied": 85
+  },
+  "manual": {
+   "blocking": 0,
+   "excepted": 0,
+   "satisfied": 4
+  },
+  "real-model": {
+   "blocking": 0,
+   "excepted": 0,
+   "satisfied": 10
+  },
+  "real-service": {
+   "blocking": 0,
+   "excepted": 0,
+   "satisfied": 6
+  },
+  "retention-meta": {
+   "blocking": 0,
+   "excepted": 0,
+   "satisfied": 3
+  },
+  "simulator": {
+   "blocking": 0,
+   "excepted": 0,
+   "satisfied": 4
+  }
+ },
+ "candidate": {
+  "commit": "29e29c73fc8e2941f107db9954f6d668b0a6640e",
+  "requirements_lock_sha256": "4830d5ab6e38f25038ce09b8a019dbb265b1c1cb8452b04d786550ef14cf75f5",
+  "toolchain_env_sha256": "c1aec225b2e655e6de52e362ad1bab70d021e722cf90dda8d4f952b726fd3624",
+  "tree": "2734f86c5b9d4daf16ef39cc7ccb3f0c0145c5b8",
+  "ui_asset_sha256": "b75d19f350264e656502ee82e0d04999913a007e4f2e34c7ce1afc825038fb3b",
+  "ui_lock_sha256": "3f3893d333682ada0885b5982721d939968c9a063fd2af1c21bf7b8d9ab9e871",
+  "ui_source_commit": "12d43f5128edcb94d670caf6859fc46c656f5a9a",
+  "uv_lock_sha256": "08dfdc669a8497a149ca95184ab8bc3f3f096d7681579aea8c6780eb353e76b2"
+ },
+ "evidence_files": {
+  "evidence/candidate-0/approval_records_ui_result.json": "f1d15134b4b970e836abec552ba7d7af31a06e94062dd17b6133cd073bc63739",
+  "evidence/candidate-0/approval_records_ui_webkit_result.json": "bdc6dc7396a3e2ebdab7abde8f1373d0f01fb4baf6e864c997367c406b903943",
+  "evidence/candidate-0/capture_ui_result.json": "e3895a17ce6485c97cc9ab521a542f4c1276cb0b5f66717ca877a0f8a6d33805",
+  "evidence/candidate-0/context_ui_result.json": "729de7f78d84f3a8159f52fa279bce59f5550c507a1311e9633fd3582412f9ad",
+  "evidence/candidate-0/damaged-store/damaged-store.json": "e7025419535258cca1b0915698ab3ae800a8a92d57033ab8d90dee6bceb94dc5",
+  "evidence/candidate-0/dashboards_check.json": "561a043c2a4e5242d61c4803c3d5ffb24be785e8e30b8c466e152ea0e2c5a49a",
+  "evidence/candidate-0/data_probe.json": "59e9b526c233cf32509e9fa47728188cc8533d4ae2b6e641b8a2facbca77ec46",
+  "evidence/candidate-0/demoiso-evidence/demo-isolation.json": "783eac73a1f005b1565ce6c707e420a6bdb146a1731a3b5de63696232f6db523",
+  "evidence/candidate-0/demoiso-ui-evidence/demo-isolation-ui.json": "5effe5a19a1f1bf07ac665445ee5b625a93893af48457559023b59f2dfccea94",
+  "evidence/candidate-0/failure_states_ui_result.json": "e226e8cadbf71f4649fc8db952c2a819b1a98d96660ee52cf92934a5d0512dfe",
+  "evidence/candidate-0/fg-evidence/functional-gate.json": "f812ad9ff820275e03824da670340ef1fa4714cf9109305e1dc421659223bd9b",
+  "evidence/candidate-0/hx-evidence/hostile-extraction.json": "85000c1514d0d7d2938bbc6561009b3bbb1e4a62391cacda3c7aba09168e7aa5",
+  "evidence/candidate-0/mc-evidence/model-claims.json": "c2246a598c702da802b744b655392cf96a37b12e0f9bc8cfce6411a648440abf",
+  "evidence/candidate-0/model_claims_ui_result.json": "90ad9f8bcc9405de7a0bc16d221072b15e5ae47cbff37838795de734cf23576c",
+  "evidence/candidate-0/mp-evidence/model-pending.json": "7a4ebc5533dd09020756736a4023d80ca4388eb3d3cdb07e477cfa4801fa7455",
+  "evidence/candidate-0/native_result.json": "064a7c19b101d42616c40a0ef22155b9b42b20e2cec0869f432a27a62503379c",
+  "evidence/candidate-0/open_screens_ui_result.json": "e9368e38332169c9990bc4845d32c8eeb25563c475393db096dd7ce182eeb9d1",
+  "evidence/candidate-0/open_screens_ui_webkit_result.json": "28ddb305e1f01835cf00ec17401c6982bda9c498ffc46585ca878949e8857341",
+  "evidence/candidate-0/pending_ui_result.json": "0c9e299c173a4953bc7ced79da7021bfd6db79e57951dabd298715bac1663478",
+  "evidence/candidate-0/retained.json": "095456674536714d38ddccbdd206d504fe1742f89f0968990ed6c199d6e5f234",
+  "evidence/candidate-0/seed.json.checks.json": "26451846bb946f39bf5f231b6c35ee1a6867ac86da6e2ddc440b76f7eca1995f",
+  "evidence/candidate-0/sentinel-env.json": "341368ab6e9d4c31a2c51aceced01005c3d1cd0109705bdb9fce9f16253c7b5b",
+  "evidence/candidate-0/state_after.json": "7786d1f63b38dd5acdf24728eaf8403c072a53329d65a7629df8c579c29f2d62",
+  "evidence/candidate-0/uc-evidence/user-context-acceptance.json": "b1d1d3dd60ec37ae41fc0b7bac5b9f4525493a69d80d4705a7a6c41c569fa823",
+  "evidence/candidate-0/ui-identity.json": "5b0f23ed0ac4251768fd101d466db531daa7a6ae7bbbb572f11628e0b0a60d2b",
+  "evidence/candidate-0/ui_result.json": "ddc57d542404fb6fecd9d638d2f1c226cafbb0a092c1b50b4dd80b564900f337",
+  "evidence/upgrade-0/result.json": "04453f7ba40fcabccc958fa15c015da246317699e311cd1358345ec048d7e435",
+  "evidence/upgrade-14/result.json": "a379fbc1a14cb4afbb89dd67d71a48ca9f65b69347cf81c914275926908d49b8",
+  "evidence/upgrade-21/result.json": "2a7247ac630034f0ada226cce7d393f5614e328926e4cb33ea4fcae8cb4595c2",
+  "evidence/upgrade-7/result.json": "328d6fa46fb8e7047b31c865c9802c3e1c5a6e86385025674cadccba092cd506",
+  "manual/independent-blackbox/result.json": "84cf5df1a19e0928771a93518f335e40180598175acba426ff664de08e67e60e",
+  "manual/independent-blackbox/tested.json": "5442d7428609c08e2b6c13ef6ea87f76baeab223053f12baa6019558bb554cee",
+  "manual/integrated-journey-macos-dmg/journey.json": "ff01e0536a995fda7a4d8f7b5fd2428d6b41f3743d55b52494135821605f07e4",
+  "manual/integrated-journey-macos-dmg/tested.json": "a8a32ff9c0bb5e9250b265afdba8faf52cc3ba512061a98f11d4f3d340d2d560",
+  "manual/integrated-journey-team-template4/journey.json": "000178cb49d389c450695e463e92433c3df55d053c292399d301ff16154e739a",
+  "manual/integrated-journey-team-template4/tested.json": "19d005c5dd892086aea1619f7912682da6af2cf292327c0ff112d8ff7c76a88c",
+  "manual/macos-launcher-window-person/person.json": "b029170fdf177568e9cbb4363b23ae444050e177641d84298b5e060dc6b4a537",
+  "manual/macos-launcher-window-person/tested.json": "95e0371a416524cb03ea8dd5d19fbc79d4805c6771fa08f4d80d8119c05cbea0",
+  "manual/mcp-installed/checks.json": "14e18b307607a681cc4522716fb608de0d54cb4f0d6c900a4d44c45b9eb37598",
+  "manual/mcp-installed/tested.json": "0a533792f0f5350a88c1335486968c9dabce9716a6efb2e515be1fde6204e7ce",
+  "manual/model-pending-real/model-pending.json": "a2c24b181b00f26a9335439204c3c76ee67944fb87379f0839eef41a84b155a6",
+  "manual/model-pending-real/tested.json": "0a533792f0f5350a88c1335486968c9dabce9716a6efb2e515be1fde6204e7ce",
+  "manual/native-approval-rehearsal/rehearsal-results.json": "32762327814d7d7ba25722e10818a5118ed84d17387da446467befb0830b88f1",
+  "manual/native-approval-rehearsal/tested.json": "0a533792f0f5350a88c1335486968c9dabce9716a6efb2e515be1fde6204e7ce",
+  "manual/realmodel-pack/calls.jsonl": "77fd8cb382f318b722d7cd3e437c3bf24634324b2336fea9ee09c176fc55d81f",
+  "manual/realmodel-pack/functional-gate.json": "d2f234c0ff14aaf53785cdfb4799438053266ce5c2ea9138aee52470af138858",
+  "manual/realmodel-pack/original-functional-gate.json": "7488cdb370a9526b6e42e32577093be25b3ee62bec946c532bafcb07dd7de969",
+  "manual/realmodel-pack/reviews.json": "c552e8a06a6bc17e0cc43ad07e40d3d1d26775739e5a6d7a8a5af7d503ae9134",
+  "manual/realmodel-pack/reviews.json.sig": "4da984e4416359669f03e4472d18c6b781bc13cfa7734f5be225112c0ff6008d",
+  "manual/realmodel-pack/tested.json": "0a533792f0f5350a88c1335486968c9dabce9716a6efb2e515be1fde6204e7ce",
+  "manual/realmodel-pack2/calls.jsonl": "361fc82888503faff1db80db136298f8a767c8c7a610717e4bff9cf4b416e051",
+  "manual/realmodel-pack2/functional-gate.json": "66713bbbf0274050fc57eeade35e29b8ae5dfa7b71de8d7816fab36f5f96e633",
+  "manual/realmodel-pack2/original-functional-gate.json": "9be76ac8ac18493c3709b6bc485bfeb72f1f6bf858edb927db6d4a294fc83656",
+  "manual/realmodel-pack2/reviews.json": "4c12e8dd3da331b51f97565e970dabf0f4146b0f623ccf5e00e4750fcd938628",
+  "manual/realmodel-pack2/reviews.json.sig": "06ffa8eba3490d3c974a139b47c9173c3bf8fa844a4f7b5827f4221fe76a8f04",
+  "manual/realmodel-pack2/tested.json": "0a533792f0f5350a88c1335486968c9dabce9716a6efb2e515be1fde6204e7ce",
+  "manual/realmodel-pack3/calls.jsonl": "d095118b7a6075df4df317e91ad6f09918a9590b799865253128f76db08f1dd9",
+  "manual/realmodel-pack3/functional-gate.json": "e7c4fb22f087904001b87e8d45248963422f144ac6e8d9ac9635c2c4c6421b06",
+  "manual/realmodel-pack3/original-functional-gate.json": "c82f2cc1ac4674d5a20c105e366a8ac8f8f4ddd456e3ab1e754fa4421c926568",
+  "manual/realmodel-pack3/reviews.json": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+  "manual/realmodel-pack3/reviews.json.sig": "bddade5564e2e93989aa1cde689e4433f556e5d431b3d4df89a305a0abcda599",
+  "manual/realmodel-pack3/tested.json": "0a533792f0f5350a88c1335486968c9dabce9716a6efb2e515be1fde6204e7ce",
+  "manual/realmodel-public/calls.jsonl": "e27074bdc8c0004dafb8ebbeda46cc7d9a9a401150c0cb630255a4018d46a055",
+  "manual/realmodel-public/functional-gate.json": "793ef303f88d08329bcb63a3bc532769c4b6d881f70fdb14af5f7bb12b58af84",
+  "manual/realmodel-public/original-functional-gate.json": "3289e6032aeb828d73017b9b95d495419fa6ab9518e9a984138dcd0e1787dbd6",
+  "manual/realmodel-public/reviews.json": "388c162915c6c988864303c820a647b70480206ee0713c9b1f0cd27bab97eeef",
+  "manual/realmodel-public/reviews.json.sig": "8abb2a80196700747a04907d35bc8121c16d0cb606753f1dfbc76f5eeb0d0262",
+  "manual/realmodel-public/tested.json": "0a533792f0f5350a88c1335486968c9dabce9716a6efb2e515be1fde6204e7ce"
+ },
+ "excepted": [],
+ "groups": [
+  "macos-dmg"
+ ],
+ "host_artifacts": {},
+ "host_bindings": {},
+ "invalid_evidence": {
+  "files_checked": 68,
+  "listed": 4
+ },
+ "presign_record_sha256": "05463d0cbc6c7a68fb3337bd61abb79467cd24afd26e1e0183f09587e39c513d",
+ "produced_by": {
+  "created": "2027-01-01T08:55:05Z",
+  "manifest_sha256": "1e8028d9d860a1f8fc7513072bd0cada8b17375908d411382d988be46182ee2e",
+  "scope": "presign",
+  "tool": "gate_retention.py",
+  "tool_sha256": "a393529fc9c9ce496c6d58958766bba225dd63b589a564ed48a1c5c3feb01867"
+ },
+ "satisfied_gates": [
+  {
+   "class": "installed-test",
+   "gate": "native-check (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "dashboards (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "data-seed (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "data-kept (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "state-kept (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "retained (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "user-context (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "functional-gate (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "hostile-extraction (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "demo-isolation-http (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "demo-isolation-ui (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "ui-workflow (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "context-ui (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "pending-ui (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "open-screens (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "open-screens-webkit (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "failure-states (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "approval-records (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "approval-records-webkit (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "capture-ui (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "damaged-approval-store (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "sentinel-environment (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "ui-identity (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "simulator",
+   "gate": "model-pending (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "model-claims (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "model-claims-ui (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "launcher-window-windows (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "launcher-window-linux (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "launcher-window-appimage (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "upgrade-with-approvals (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "real-model",
+   "gate": "realmodel-public (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "real-model",
+   "gate": "realmodel-pack (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "real-model",
+   "gate": "realmodel-pack2 (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "real-model",
+   "gate": "realmodel-pack3 (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "real-model",
+   "gate": "model-pending-real (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "mcp-installed (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "simulator",
+   "gate": "native-approval-rehearsal (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "manual",
+   "gate": "native-approval-person (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "manual",
+   "gate": "macos-launcher-window-person (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "real-service",
+   "gate": "gate-s-automatic (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "manual",
+   "gate": "gate-s-s6-person (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "real-service",
+   "gate": "published-artifacts-acceptance (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "privacy-scan (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "independent-black-box",
+   "gate": "independent-blackbox (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "real-service",
+   "gate": "integrated-journey-macos-dmg (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "real-service",
+   "gate": "integrated-journey-team-template4 (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "retention-meta",
+   "gate": "blackbox package",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "native-check",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "dashboards",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "data-seed",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "data-kept",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "state-kept",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "retained",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "user-context",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "functional-gate",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "hostile-extraction",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "demo-isolation-http",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "demo-isolation-ui",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "ui-workflow",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "context-ui",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "pending-ui",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "open-screens",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "open-screens-webkit",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "failure-states",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "approval-records",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "approval-records-webkit",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "capture-ui",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "damaged-approval-store",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "sentinel-environment",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "ui-identity",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "simulator",
+   "gate": "model-pending",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "model-claims",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "model-claims-ui",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step download",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step previous-state",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step previous-data",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step state-kept",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step data-kept",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step native-check",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step user-context",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step functional-gate",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step hostile",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step demo-http",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step ui-workflow",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step context-ui",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step demo-ui",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step pending-ui",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step model-pending",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step model-claims",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step model-claims-ui",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step retained",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step previous-install-macos",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step install-macos",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step sentinel-env",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step ui-identity",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step damaged-store",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step remove-app",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "upgrade-with-approvals from r0prime-v0.1.8",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "upgrade-with-approvals from r0prime-v0.1.10",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "upgrade-with-approvals from r0prime-v0.1.11",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "upgrade-with-approvals from r0prime-v0.1.12",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "real-model",
+   "gate": "realmodel-public",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "real-model",
+   "gate": "realmodel-pack",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "real-model",
+   "gate": "realmodel-pack2",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "real-model",
+   "gate": "realmodel-pack3",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "real-model",
+   "gate": "model-pending-real",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "mcp-installed",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "simulator",
+   "gate": "native-approval-rehearsal",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "manual",
+   "gate": "macos-launcher-window-person",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "independent-black-box",
+   "gate": "independent-blackbox",
+   "variant": "all seven variants"
+  },
+  {
+   "class": "real-service",
+   "gate": "integrated-journey-macos-dmg",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "real-service",
+   "gate": "integrated-journey-team-template4",
+   "variant": "team deployment (the public Projects image with the public suite)"
+  },
+  {
+   "class": "retention-meta",
+   "gate": "declared manual evidence",
+   "variant": "-"
+  },
+  {
+   "class": "retention-meta",
+   "gate": "safety findings",
+   "variant": "-"
+  }
+ ],
+ "schema": "redevops.presign-record/2",
+ "signed_links": {
+  "macos-arm64 (dmg)": {
+   "signed_sha256": "90615c8b48e977d903d60bc241d664139991c1cbf8577484b38e54df9cee04d0",
+   "unsigned_sha256": "8dfda407375ee1acdabd63a0b18d5e8f5ea838c1bff011b807508b1159891e4a"
+  }
+ },
+ "stage": "postsign",
+ "ui": [
+  {
+   "fingerprint": "4bccd0f0d25abe31bbf0545f69d949887cb5e60669a97f3a0b262ec56db60aeb",
+   "override": false,
+   "variant": "macos-arm64 (dmg)"
+  }
+ ],
+ "verdict": "QUALIFIED",
+ "windows_arm64_inner": {},
+ "windows_inner": {}
+}
