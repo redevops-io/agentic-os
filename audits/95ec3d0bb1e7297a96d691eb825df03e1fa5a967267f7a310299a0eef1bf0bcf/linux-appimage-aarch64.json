@@ -1,0 +1,124 @@
+{
+ "artifact": {
+  "file": "Agentic Apps R0-prime_0.1.12_aarch64.AppImage",
+  "size": 129960456
+ },
+ "artifact_sha256": "95ec3d0bb1e7297a96d691eb825df03e1fa5a967267f7a310299a0eef1bf0bcf",
+ "audited_at": "2027-01-01T06:06:40Z",
+ "auditor": "independent agent (Claude)",
+ "findings": [
+  {
+   "evidence": "a-ai/shots/h3-sources-health.txt sha256 14981ca659b293928598ca8029d838ba03520639a1339d010159d94bdd7298b5",
+   "id": "L-3",
+   "severity": "minor",
+   "status": "open",
+   "title": "Source health shows times in raw UTC ISO-8601 (for example '2026-12-31T23:39:53+00:00'), not the user's zone"
+  },
+  {
+   "evidence": "a-ai/rm-leftovers.txt sha256 752c6ef3af78f3eb7e648a535368b468e65df1b336f5d74b5305ac1306e351a2; a-ai-up/rm-leftovers.txt sha256 a29a6dda16836642513d75b3542d4126d900a707915c7b1bab5e0f53a3b3aa0f",
+   "id": "L-4",
+   "severity": "minor",
+   "status": "open",
+   "title": "Removing the app leaves all user data, agent token files and the keyring item, and nothing in the app says so (the Retention text says they are deleted with the app's data)"
+  },
+  {
+   "evidence": "a-ai/shots/e1-wrong-key.txt sha256 0866a93c4e01436ac77624424687bae63e38832a4aa6197fb1f7a478ed7ce857",
+   "id": "L-7",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "A refused key (HTTP 401) is still framed as 'The address did not answer like a model server: The server refused the key (HTTP 401). Check the key.'"
+  },
+  {
+   "evidence": "a-ai/shots/S1-00-today.txt sha256 f995d1fb34035922b727542174b44749ccb26a0d327f5fb5643416eba6d597bf",
+   "id": "L-8",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Search box shows the macOS shortcut hint (⌘K) on Linux"
+  },
+  {
+   "evidence": "a-ai/shots/S1-00-today.txt sha256 f995d1fb34035922b727542174b44749ccb26a0d327f5fb5643416eba6d597bf",
+   "id": "L-9",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "'N of 4 left' (for example '4 of 4 left', '2 of 4 left') above five numbered setup steps"
+  },
+  {
+   "evidence": "a-ai/shots/c01-check-device-fresh.png sha256 3da97d747f300a3f74cb65dc98c2e7d8ecb807ab428867fd6ebaaf3d26d82cd4",
+   "id": "L-10",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Launcher line 'Release, release line r0-prime.'"
+  },
+  {
+   "evidence": "a-ai/shots/ab1-about.txt sha256 6acbf0d31fe0bf2b1ebadfab20ff19d1cbe73143eefbf8c163468416f3c26241",
+   "id": "L-11",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "About / Legal: '451 components listed' versus '455 of 455 entries', and the shipped Licenses/NOTICES_MISSING.md cites an internal repository path (packaging/DECISIONS-REQUIRED.md)"
+  },
+  {
+   "evidence": "a-ai/shots/c01-check-device-fresh.png sha256 3da97d747f300a3f74cb65dc98c2e7d8ecb807ab428867fd6ebaaf3d26d82cd4; a-ai/rm-leftovers.txt sha256 752c6ef3af78f3eb7e648a535368b468e65df1b336f5d74b5305ac1306e351a2",
+   "id": "L-12",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Other product names: keyring item 'rAIls Apps credential store key', launcher check header 'ReDevOps — device readiness'"
+  },
+  {
+   "evidence": "a-ai/shots/c1-after-close.txt sha256 43606d4fc2cc5c940c214116aadc5df0d751743926e0721a9525b20a3f115bf5",
+   "id": "L-13",
+   "severity": "minor",
+   "status": "open",
+   "title": "After the app quits, its open page shows contradictory banners: 'This page keeps trying and refreshes by itself when the app answers again' and 'this page cannot reconnect on its own' (as DMG MI-2)"
+  },
+  {
+   "evidence": "a-ai/shots/wx2-agents-view.txt sha256 878e0f7b055ce300881dccfa037ab4aece51b6b9186c7b16ffa74a4aad16976d",
+   "id": "L-14",
+   "severity": "minor",
+   "status": "open",
+   "title": "Launcher AI agents list prefixes every agent's grants with 'May read:', also for write and install grants ('May read: apps.use, apps.install, apps.records.write'); the grant names are exact and the browser Agents page describes each truthfully"
+  },
+  {
+   "evidence": "a-ai/shots/au7-activity.txt sha256 1ab57479dbf9a5352264ca4d5b6a9c7e6381d1246ff22808b726ae24155825d8; a-ai/shots/au3-approved.txt sha256 ef68db6abbec89791c53e96af2a728096dcdde7b15d4503cb5bb04bd380b51ba",
+   "id": "L-16",
+   "severity": "minor",
+   "status": "open",
+   "title": "Activity says 'Nothing has happened here yet. Missions, approvals and connected apps record what they do here.' after an approved install ('Done and verified') and an agent's record write; the approval and the record are shown truthfully on Approvals and on the application's page (also so at 20c9a0cf, not reported then)"
+  }
+ ],
+ "findings_by_severity": {
+  "blocker": 0,
+  "cosmetic": 6,
+  "major": 0,
+  "minor": 5
+ },
+ "harness": {
+  "commit": "13561f695545d94813b06cb54d810cb5726ebf85",
+  "dirty": false
+ },
+ "harness_defects": [
+  {
+   "handling": "quoted; that attempt's evidence moved to a-ai/attempt1/; H-1 rerun from a launcher never pressed before",
+   "id": "H-1",
+   "what": "first.sh passed the AppImage path unquoted; the path has spaces, so launch.sh failed ('setsid: failed to execute …/Agentic') before any Start & open"
+  },
+  {
+   "handling": "jr3.sh presses Start & open after the keyboard pass; those steps rerun (jr3b.sh)",
+   "id": "H-2",
+   "what": "the keyboard pass ended with Enter on the focused Stop button, which stopped the app, so the steps after it (Source health, error paths) failed"
+  },
+  {
+   "handling": "variable-named key; a copy of the launch page opened and deleted (as on the deb)",
+   "id": "H-3",
+   "what": "the 0.1.11 GA app takes no typed key on Linux, and its file:// launch page cannot be opened by snap Firefox"
+  }
+ ],
+ "os_version": "Ubuntu 24.04.5 LTS arm64 (clean Lima VM, Apple Virtualization; XFCE on Xvfb, gnome-keyring 46.1, snap Firefox 162)",
+ "real_build": true,
+ "real_credential_store": true,
+ "real_ui": true,
+ "report_path": "audit-reports/95ec3d0bb1e7297a96d691eb825df03e1fa5a967267f7a310299a0eef1bf0bcf/linux-appimage-aarch64.md",
+ "report_sha256": "2dfbf012d69aab564f71d5390083b5bf80e0ea69f68147c74dc59f8aa9e0060e",
+ "schema": "redevops.real-build-audit/1",
+ "scratch_instance": false,
+ "source_commit": "29e29c73fc8e2941f107db9954f6d668b0a6640e"
+}

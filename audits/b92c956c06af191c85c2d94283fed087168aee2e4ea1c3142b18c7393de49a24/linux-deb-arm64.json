@@ -1,0 +1,129 @@
+{
+ "artifact": {
+  "file": "Agentic Apps R0-prime_0.1.12_arm64.deb",
+  "size": 56466114
+ },
+ "artifact_sha256": "b92c956c06af191c85c2d94283fed087168aee2e4ea1c3142b18c7393de49a24",
+ "audited_at": "2027-01-01T06:06:40Z",
+ "auditor": "independent agent (Claude)",
+ "findings": [
+  {
+   "evidence": "a-deb/shots/h3-sources-health.txt sha256 fc7eea38bb7730e93d1c5ba49836cd96b73036f97b4530a94d83643094c4ce4f",
+   "id": "L-3",
+   "severity": "minor",
+   "status": "open",
+   "title": "Source health shows times in raw UTC ISO-8601 (for example '2026-12-31T23:39:53+00:00'), not the user's zone"
+  },
+  {
+   "evidence": "a-deb/d-purge.txt sha256 7be793e311ce5081e00119976842baa46aaa59b9f1ed41c2c0e92a518f0e4514; a-deb-up/d-purge.txt sha256 3a0ed33c72b9ba9644afe28ecfafd0deadfaa8981b07f4580475da2b35405895",
+   "id": "L-4",
+   "severity": "minor",
+   "status": "open",
+   "title": "Removing the app leaves all user data, agent token files and the keyring item, and nothing in the app says so (the Retention text says they are deleted with the app's data)"
+  },
+  {
+   "evidence": "a-deb/shots/e1-wrong-key.txt sha256 1cccc5c202dd7e607d899caa551ac63acd3ffb0dbf0b2c920fa84086f7c983e7",
+   "id": "L-7",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "A refused key (HTTP 401) is still framed as 'The address did not answer like a model server: The server refused the key (HTTP 401). Check the key.'"
+  },
+  {
+   "evidence": "a-deb/shots/S1-00-today.txt sha256 f9ad273bac0fff06c252a1fa124f8a16578890d2c4a39a5004329a53b61bb157",
+   "id": "L-8",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Search box shows the macOS shortcut hint (⌘K) on Linux"
+  },
+  {
+   "evidence": "a-deb/shots/S1-00-today.txt sha256 f9ad273bac0fff06c252a1fa124f8a16578890d2c4a39a5004329a53b61bb157",
+   "id": "L-9",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "'N of 4 left' (for example '4 of 4 left', '2 of 4 left') above five numbered setup steps"
+  },
+  {
+   "evidence": "a-deb/shots/c01-check-device-fresh.png sha256 8dfc103d8f1487e45d2683e1df4dbcd14ee4f419b814974d9bb79971b525cb52",
+   "id": "L-10",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Launcher line 'Release, release line r0-prime.'"
+  },
+  {
+   "evidence": "a-deb/shots/ab1-about.txt sha256 6acbf0d31fe0bf2b1ebadfab20ff19d1cbe73143eefbf8c163468416f3c26241",
+   "id": "L-11",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "About / Legal: '451 components listed' versus '455 of 455 entries', and the shipped Licenses/NOTICES_MISSING.md cites an internal repository path (packaging/DECISIONS-REQUIRED.md)"
+  },
+  {
+   "evidence": "a-deb/shots/c01-check-device-fresh.png sha256 8dfc103d8f1487e45d2683e1df4dbcd14ee4f419b814974d9bb79971b525cb52; a-deb/d-purge.txt sha256 7be793e311ce5081e00119976842baa46aaa59b9f1ed41c2c0e92a518f0e4514",
+   "id": "L-12",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Other product names: keyring item 'rAIls Apps credential store key', launcher check header 'ReDevOps — device readiness'"
+  },
+  {
+   "evidence": "a-deb/shots/c1-after-close.txt sha256 3de7b2be964ac2c9d3e1c7b9e4b2125c1592223e29340d96ab3fa35f81a6f7ba",
+   "id": "L-13",
+   "severity": "minor",
+   "status": "open",
+   "title": "After the app quits, its open page shows contradictory banners: 'This page keeps trying and refreshes by itself when the app answers again' and 'this page cannot reconnect on its own' (as DMG MI-2)"
+  },
+  {
+   "evidence": "a-deb/shots/wx2-agents-view.txt sha256 b96dd95ae5d4884ee48a232bbc157cac87a2f3e7c0efbd07a08a976cbaae5cbb",
+   "id": "L-14",
+   "severity": "minor",
+   "status": "open",
+   "title": "Launcher AI agents list prefixes every agent's grants with 'May read:', also for write and install grants ('May read: apps.use, apps.install, apps.records.write'); the grant names are exact and the browser Agents page describes each truthfully"
+  },
+  {
+   "evidence": "a-deb/shots/au7-activity.txt sha256 39581bca1fff81ce8c55d3acb691c02740d3042939f802a01332f6055ea95c80; a-deb/shots/au3-approved.txt sha256 2b00d748bec752cf09a8089e0c811242c90f37cdae19b6b0022da28bc1777ccf; a-deb/shots/au6-visit-notes.txt sha256 f1a9eb45d107694e2e355756007ee8e184a574cccdab46e9c7decf7006aa0fb7",
+   "id": "L-16",
+   "severity": "minor",
+   "status": "open",
+   "title": "Activity says 'Nothing has happened here yet. Missions, approvals and connected apps record what they do here.' after an approved install ('Done and verified') and an agent's record write; the approval and the record are shown truthfully on Approvals and on the application's page (also so at 20c9a0cf, not reported then)"
+  }
+ ],
+ "findings_by_severity": {
+  "blocker": 0,
+  "cosmetic": 6,
+  "major": 0,
+  "minor": 5
+ },
+ "harness": {
+  "commit": "13561f695545d94813b06cb54d810cb5726ebf85",
+  "dirty": false
+ },
+ "harness_defects": [
+  {
+   "handling": "focused the window with `xdotool windowactivate` and sent plain keys; keyboard pass rerun and passed",
+   "id": "H-1",
+   "what": "kb.sh sent keys with `xdotool key --window`; WebKitGTK ignores such synthetic events, so focus stayed on the page body"
+  },
+  {
+   "handling": "gave 0.1.11 a row whose key is named by OPENAI_API_KEY (as the B8-01 upgrade check did)",
+   "id": "H-2",
+   "what": "the 0.1.11 GA app on Linux takes no typed key ('Managed by the operator'), so the auditor's typed-key step for 0.1.11 failed"
+  },
+  {
+   "handling": "opened a copy of the launch page in the same browser to sign in to 0.1.11; the copy was deleted",
+   "id": "H-3",
+   "what": "the 0.1.11 GA launcher could not open its file:// launch page in snap Firefox (a property of the old version)"
+  },
+  {
+   "handling": "reran with au-app.py, which opens the application by its route",
+   "id": "H-4",
+   "what": "au-after.py could not click the 'Visit notes' application tile"
+  }
+ ],
+ "os_version": "Ubuntu 24.04.5 LTS arm64 (clean Lima VM, Apple Virtualization; XFCE on Xvfb, gnome-keyring 46.1, snap Firefox 162)",
+ "real_build": true,
+ "real_credential_store": true,
+ "real_ui": true,
+ "report_path": "audit-reports/b92c956c06af191c85c2d94283fed087168aee2e4ea1c3142b18c7393de49a24/linux-deb-arm64.md",
+ "report_sha256": "6a6ba7cb9f4aa2a883eb08f20e38d4132ce8eed1f03d7a4f3e93c604fed6bfdc",
+ "schema": "redevops.real-build-audit/1",
+ "scratch_instance": false,
+ "source_commit": "29e29c73fc8e2941f107db9954f6d668b0a6640e"
+}
