@@ -856,7 +856,8 @@ def test_an_undo_refused_under_its_dispatch_snapshot_offers_only_acknowledge_and
     assert refusals() == before and calls == ["charge"]
 
 
-def test_an_unregistered_undo_offers_only_acknowledge():
+def test_an_unregistered_undo_offers_only_acknowledge(monkeypatch):
+    monkeypatch.setenv("AGENTIC_OS_STRICT_UNDO_TARGETS", "0")   # pre-sunset tolerance: after 2027-01-01 the plan itself is refused
     from agentic_os.mission.compensation_runner import attention_items
     calls = []
     reg = CapabilityRegistry()

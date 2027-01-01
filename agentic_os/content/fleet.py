@@ -38,6 +38,13 @@ def content_fleet(brief: ContentBrief, *, generator: Generator, publisher: Publi
                        permissions=["content:publish"], estimated_value="high"),
         CapabilitySpec("content.track", "social-publisher", provides=["performance_tracked"],
                        permissions=["content:track"], estimated_value="low"),
+        # the compensating capability content.publish names (docs/COMPENSATION.md): registered, so a plan that declares
+        # it is not refused as "undo capability not registered" (STRICT_UNDO_SUNSET). It provides no outcome, so the
+        # planner never binds it as a forward step.
+        CapabilitySpec("content.retract", "social-publisher", side_effecting=True, irreversible=True,
+                       irreversible_note="compensates content.publish; a post already seen cannot be unseen, and a "
+                                         "retraction cannot itself be undone",
+                       permissions=["content:publish"], estimated_value="low"),
     ]))
 
     def _caption() -> str:
