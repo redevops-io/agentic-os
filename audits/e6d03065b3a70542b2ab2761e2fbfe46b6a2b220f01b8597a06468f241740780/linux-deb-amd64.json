@@ -1,0 +1,115 @@
+{
+ "artifact": {
+  "file": "Agentic Apps R0-prime_0.1.12_amd64.deb",
+  "size": 61948898
+ },
+ "artifact_sha256": "e6d03065b3a70542b2ab2761e2fbfe46b6a2b220f01b8597a06468f241740780",
+ "audited_at": "2027-01-01T06:06:41Z",
+ "auditor": "independent agent (Claude)",
+ "findings": [
+  {
+   "evidence": "x-deb/shots/h3-sources-health.txt sha256 b1cf6f57ce445d8e12080f279a010dbbe6f294d6399bc01ae11f26ea3c044c8e",
+   "id": "L-3",
+   "severity": "minor",
+   "status": "open",
+   "title": "Source health shows times in raw UTC ISO-8601 (for example '2026-12-31T23:39:53+00:00'), not the user's zone"
+  },
+  {
+   "evidence": "x-deb/d-purge.txt sha256 1b0130ad8e5c974d6ddb98573b509b79d36f58500b27396e5a8ed95c47c5c000",
+   "id": "L-4",
+   "severity": "minor",
+   "status": "open",
+   "title": "Removing the app leaves all user data, agent token files and the keyring item, and nothing in the app says so (the Retention text says they are deleted with the app's data)"
+  },
+  {
+   "evidence": "x-deb/shots/e1-wrong-key.txt sha256 7f8c36396a85357c52b38481e697906fcb22a82e13bef5d1878c01fdfe83b286",
+   "id": "L-7",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "A refused key (HTTP 401) is still framed as 'The address did not answer like a model server: The server refused the key (HTTP 401). Check the key.'"
+  },
+  {
+   "evidence": "x-deb/shots/S1-00-today.txt sha256 64ef8dcd47a906b250e483d6f48b26338637b5a76c64cc376e92e8f2c7da033f",
+   "id": "L-8",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Search box shows the macOS shortcut hint (⌘K) on Linux"
+  },
+  {
+   "evidence": "x-deb/shots/S1-00-today.txt sha256 64ef8dcd47a906b250e483d6f48b26338637b5a76c64cc376e92e8f2c7da033f",
+   "id": "L-9",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "'N of 4 left' (for example '4 of 4 left', '2 of 4 left') above five numbered setup steps"
+  },
+  {
+   "evidence": "x-deb/shots/c00-L3-check-launcher.png sha256 25898546f5fe6e3cc9936d1ec8ad9932b1b089d30ccf2feaa06f37eec5f2b08f",
+   "id": "L-10",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Launcher line 'Release, release line r0-prime.'"
+  },
+  {
+   "evidence": "x-deb/shots/c00-L3-check-launcher.png sha256 25898546f5fe6e3cc9936d1ec8ad9932b1b089d30ccf2feaa06f37eec5f2b08f; x-deb/d-purge.txt sha256 1b0130ad8e5c974d6ddb98573b509b79d36f58500b27396e5a8ed95c47c5c000",
+   "id": "L-12",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Other product names: keyring item 'rAIls Apps credential store key', launcher check header 'ReDevOps — device readiness'"
+  },
+  {
+   "evidence": "x-deb/shots/c1-after-close.txt sha256 1ad3399ddd299da4fd6ccd7ced035f23080474ab752c8892568463fa43cfe2ce",
+   "id": "L-13",
+   "severity": "minor",
+   "status": "open",
+   "title": "After the app quits, its open page shows contradictory banners: 'This page keeps trying and refreshes by itself when the app answers again' and 'this page cannot reconnect on its own' (as DMG MI-2)"
+  },
+  {
+   "evidence": "x-deb/shots/au9-activity.txt sha256 e689d57ca27298b3ce4bb235819557fcd9083ea89a81d83d763664e8c7e347e4; x-deb/shots/au3-approved.txt sha256 9ee11bf3470db8135677a7da55a7f622bfd15add41897c8e4d598aeb09b8ae9d; x-deb/shots/au6-visit-notes.txt sha256 c4cd59353c3e2eb989c8ddc16b9179905c6e879b7ab11e6cb8966d4d9c201c42",
+   "id": "L-16",
+   "severity": "minor",
+   "status": "open",
+   "title": "Activity says 'Nothing has happened here yet. Missions, approvals and connected apps record what they do here.' after an approved install ('Done and verified') and an agent's record write; the approval and the record are shown truthfully on Approvals and on the application's page (also so at 20c9a0cf, not reported then)"
+  }
+ ],
+ "findings_by_severity": {
+  "blocker": 0,
+  "cosmetic": 5,
+  "major": 0,
+  "minor": 4
+ },
+ "harness": {
+  "commit": "13561f695545d94813b06cb54d810cb5726ebf85",
+  "dirty": false
+ },
+ "harness_defects": [
+  {
+   "handling": "launcher started from its menu entry and pressed with the mouse, read from screenshots (as the B8-01 confirmation did); launcher-only checks cited from arm64",
+   "id": "H-1",
+   "what": "the amd64 base has no tauri-driver / WebKitWebDriver, so the launcher could not be driven by its element ids"
+  },
+  {
+   "handling": "variable-named key; a copy of the launch page opened and deleted",
+   "id": "H-2",
+   "what": "the 0.1.11 GA app takes no typed key on Linux, and its file:// launch page cannot be opened by snap Firefox"
+  },
+  {
+   "handling": "waited for the lock to be released (820 s), then purged (rc 0); the failed attempts' logs are kept (purge-apt-attempt1.log, purge-apt-attempt2.log, d-purge-attempt1.txt); upx.sh was then changed to wait for the lock before each install (the upgrade pass met no held lock)",
+   "id": "H-3",
+   "what": "the auditor's apt purge ran while the guest's unattended-upgrades held the dpkg lock (a long security update under emulation), so it failed twice (rc 100)"
+  },
+  {
+   "handling": "notifications set to do-not-disturb and the guest session's notification daemon (started with the session) stopped; U3 and U-R redone as U3b and URb (both true); the web statuses of u10/U2/U3 are valid, their launcher screenshots are not used; the AppImage VM set do-not-disturb from the start",
+   "id": "H-4",
+   "what": "after unattended-upgrades, the guest's needrestart 'Relogin or restarts required' notifications piled up over the screen and covered the keyring prompt's buttons and the launcher's links, so in the upgrade pass the mouse presses of the prompt watcher, of the U-R unlock and of the launcher captures (u10, U2, U3) did not reach their targets"
+  }
+ ],
+ "os_version": "Ubuntu 24.04.5 LTS x86_64 (clean Lima VM, QEMU x86_64 emulation (TCG); XFCE on Xvfb, gnome-keyring 46.1, snap Firefox 162)",
+ "real_build": true,
+ "real_credential_store": true,
+ "real_ui": true,
+ "report_path": "audit-reports/e6d03065b3a70542b2ab2761e2fbfe46b6a2b220f01b8597a06468f241740780/linux-deb-amd64.md",
+ "report_sha256": "7ed850cf4250519f236b6686f57b3c9c25d19319abd970f975ce8562abe181ac",
+ "schema": "redevops.real-build-audit/1",
+ "scratch_instance": false,
+ "source_commit": "29e29c73fc8e2941f107db9954f6d668b0a6640e"
+}
