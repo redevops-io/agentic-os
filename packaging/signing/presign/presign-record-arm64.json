@@ -1,18 +1,18 @@
 {
  "artifacts": {
-  "windows-arm64 (msi)": "543e539e092bd4427a94f1e7f723ed623238957c294802b08123b64b8e591e60",
-  "windows-arm64 (nsis exe)": "2d98af5a355c4333412a39bfa08d788a85a2c0ec4eef7b6fc8e5dac1dfe83cc2"
+  "windows-arm64 (msi)": "62bf40c2664dc1e71e20b6e52f91fc8af82f8bbb9530aaaf39be29bdaad52ba9",
+  "windows-arm64 (nsis exe)": "6ac521347e535022261e8f7e0dc2b5a410d499e717a8e0ef92d76f88aebc9df5"
  },
  "candidate": {
-  "commit": "20c9a0cf75ac8667a512cab0c01037344139a4ad",
+  "commit": "29e29c73fc8e2941f107db9954f6d668b0a6640e",
   "requirements_lock_sha256": "4830d5ab6e38f25038ce09b8a019dbb265b1c1cb8452b04d786550ef14cf75f5",
   "toolchain_env_sha256": "c1aec225b2e655e6de52e362ad1bab70d021e722cf90dda8d4f952b726fd3624",
-  "tree": "0e6d98f2cdc4514739303afc8d960c4f5126c9f2",
-  "ui_lock_sha256": "503ee00b2e8c329584b45481df590f83db8f5de084ed75932466b5c112dee1fb",
+  "tree": "2734f86c5b9d4daf16ef39cc7ccb3f0c0145c5b8",
+  "ui_lock_sha256": "3f3893d333682ada0885b5982721d939968c9a063fd2af1c21bf7b8d9ab9e871",
   "uv_lock_sha256": "08dfdc669a8497a149ca95184ab8bc3f3f096d7681579aea8c6780eb353e76b2"
  },
  "presign_checks": {
-  "manifest_sha256": "24a9749528018d56780561b00b9ab07982c9af6eef716320c3056dce49d7e290",
+  "manifest_sha256": "5910acbc653936e0016462351ebb33600c5b4b9213dee662b5974ca4133fe03c",
   "msi_template": "Arm64;0",
   "pe_machines": {
    "helper": "0xaa64",
@@ -30,7 +30,7 @@
     "status": "pass"
    }
   ],
-  "sha256": "e3b666f81fbed777f8bc5b7213c2439327db66b659e4f3dbe22a09df5b877dcf"
+  "sha256": "b1435f90312ba051d280d901a5beb3b8f287e25163683e97d750719cf5b64e08"
  },
  "produced_by": {
   "tool": "presign_record.py make-arm64",
@@ -39,28 +39,28 @@
  "schema": "redevops.presign-record-arm64/2",
  "stage": "presign",
  "windows_arm64_inner": {
-  "helper-192ee336e27017a76a83314d83262af0c343e9de032854479aa236e7a60ffb11.exe": "192ee336e27017a76a83314d83262af0c343e9de032854479aa236e7a60ffb11",
-  "launcher-1597c375eeb5317bca8370d5843410586e573f980c2fe0fe53cb9eef6450db9a.exe": "1597c375eeb5317bca8370d5843410586e573f980c2fe0fe53cb9eef6450db9a",
-  "launcher-61984bfdf86b6a6462b42777ae241674fefbd2f043f6d0ae870169628f534cf4.exe": "61984bfdf86b6a6462b42777ae241674fefbd2f043f6d0ae870169628f534cf4",
-  "sidecar-b22e7452a8f5da5dce700ff760744fcd75cc101622e8d8add8486112629327c9.exe": "b22e7452a8f5da5dce700ff760744fcd75cc101622e8d8add8486112629327c9",
+  "helper-11dbe34ada839dc8c473da2d7e723c302412299f248196e459f06fd8757328e7.exe": "11dbe34ada839dc8c473da2d7e723c302412299f248196e459f06fd8757328e7",
+  "launcher-b1ef32d62c8cdb71be499d7fe722de82fea669fb4144c17a2f98f1b29dcd22be.exe": "b1ef32d62c8cdb71be499d7fe722de82fea669fb4144c17a2f98f1b29dcd22be",
+  "launcher-f3c8f46db816d36abe11b2e236fc8e667ee1e1f82d9f024c4c79708e91114dc2.exe": "f3c8f46db816d36abe11b2e236fc8e667ee1e1f82d9f024c4c79708e91114dc2",
+  "sidecar-28b9ffc35768a8e7b8035c40a966e977a5bce6d4305982296c326a3be4e62493.exe": "28b9ffc35768a8e7b8035c40a966e977a5bce6d4305982296c326a3be4e62493",
   "uninstaller-52a1fcbe2403522858aed061db6ee53cb8377533ceccd6a083f8c75f52169b0c.exe": "52a1fcbe2403522858aed061db6ee53cb8377533ceccd6a083f8c75f52169b0c"
  },
  "windows_arm64_payloads": [
   {
    "role": "helper",
-   "sha256": "192ee336e27017a76a83314d83262af0c343e9de032854479aa236e7a60ffb11"
+   "sha256": "11dbe34ada839dc8c473da2d7e723c302412299f248196e459f06fd8757328e7"
   },
   {
    "role": "launcher-1",
-   "sha256": "1597c375eeb5317bca8370d5843410586e573f980c2fe0fe53cb9eef6450db9a"
+   "sha256": "b1ef32d62c8cdb71be499d7fe722de82fea669fb4144c17a2f98f1b29dcd22be"
   },
   {
    "role": "launcher-2",
-   "sha256": "61984bfdf86b6a6462b42777ae241674fefbd2f043f6d0ae870169628f534cf4"
+   "sha256": "f3c8f46db816d36abe11b2e236fc8e667ee1e1f82d9f024c4c79708e91114dc2"
   },
   {
    "role": "sidecar",
-   "sha256": "b22e7452a8f5da5dce700ff760744fcd75cc101622e8d8add8486112629327c9"
+   "sha256": "28b9ffc35768a8e7b8035c40a966e977a5bce6d4305982296c326a3be4e62493"
   },
   {
    "role": "nsis-uninstaller",
@@ -68,7 +68,7 @@
   }
  ],
  "windows_arm64_prebuild": {
-  "manifest_sha256": "24a9749528018d56780561b00b9ab07982c9af6eef716320c3056dce49d7e290",
-  "run_id": "52726162755"
+  "manifest_sha256": "5910acbc653936e0016462351ebb33600c5b4b9213dee662b5974ca4133fe03c",
+  "run_id": "53047905778"
  }
 }

@@ -1,20 +1,20 @@
 {
  "artifacts": {
-  "windows-x64 (msi)": "90bad6308e8ec71fefd9af7d9315cce6e97b14efab9a94274d0868c94e1b2103",
-  "windows-x64 (nsis exe)": "815d7bb2cb17a40ddd36f62074d31161dda76c33e5c5e7015f67ef6e6ed325f4"
+  "windows-x64 (msi)": "3c100b1665ad5af3ed7fa88dc6c27e81b06391ef7f933e43e927575c8986b0d7",
+  "windows-x64 (nsis exe)": "a5e6d5696d905c0b7e82693ce77940803f63330692934475a3aca1b5b1d176b8"
  },
  "blackbox": {
   "artifacts": {
-   "linux-amd64 (AppImage)": "0a3c4217d3385c2ef27a6cc1405b4cff7b377a39d3d74305f2c754f3be0ffae1",
-   "linux-amd64 (deb)": "413cb4fec42da554fe44d9433222359072455fbfc71dd076e0ed3c93d9306a8e",
-   "linux-arm64 (AppImage)": "17dbc8264bb10e0341b4b518888e72b069d48f394a6e6430d8c61f928396079e",
-   "linux-arm64 (deb)": "ba285db3e2608808645c51f889011658fb4a1978c19d7bf6d38b054cbc485825",
-   "macos-arm64 (dmg)": "6e18853871e340ee25d6eec32a75ea5583791371b860109514b683f9034e5601",
-   "windows-x64 (msi)": "90bad6308e8ec71fefd9af7d9315cce6e97b14efab9a94274d0868c94e1b2103",
-   "windows-x64 (nsis exe)": "815d7bb2cb17a40ddd36f62074d31161dda76c33e5c5e7015f67ef6e6ed325f4"
+   "linux-amd64 (AppImage)": "7cabe2762792d885ae40e627b6f8d9859728823f61c880692b3de00ccbeeceaa",
+   "linux-amd64 (deb)": "e6d03065b3a70542b2ab2761e2fbfe46b6a2b220f01b8597a06468f241740780",
+   "linux-arm64 (AppImage)": "95ec3d0bb1e7297a96d691eb825df03e1fa5a967267f7a310299a0eef1bf0bcf",
+   "linux-arm64 (deb)": "b92c956c06af191c85c2d94283fed087168aee2e4ea1c3142b18c7393de49a24",
+   "macos-arm64 (dmg)": "8dfda407375ee1acdabd63a0b18d5e8f5ea838c1bff011b807508b1159891e4a",
+   "windows-x64 (msi)": "3c100b1665ad5af3ed7fa88dc6c27e81b06391ef7f933e43e927575c8986b0d7",
+   "windows-x64 (nsis exe)": "a5e6d5696d905c0b7e82693ce77940803f63330692934475a3aca1b5b1d176b8"
   },
-  "package_sha256": "bcab55adce337b5f68b9ccc3c43b8cc864d4b89712bf113fff44bb00634c4c49",
-  "result_sha256": "18366a15b5f2c17fe9c2a863d5bec3a9c140bbfb67222bfc2d014ed29fc35595"
+  "package_sha256": "9160336c888a1f0231dc58b9720a5a516a1e0f746743f16b8bb2fc5e51d15fe1",
+  "result_sha256": "84cf5df1a19e0928771a93518f335e40180598175acba426ff664de08e67e60e"
  },
  "blocking": [],
  "by_class": {
@@ -55,117 +55,117 @@
   }
  },
  "candidate": {
-  "commit": "20c9a0cf75ac8667a512cab0c01037344139a4ad",
+  "commit": "29e29c73fc8e2941f107db9954f6d668b0a6640e",
   "requirements_lock_sha256": "4830d5ab6e38f25038ce09b8a019dbb265b1c1cb8452b04d786550ef14cf75f5",
   "toolchain_env_sha256": "c1aec225b2e655e6de52e362ad1bab70d021e722cf90dda8d4f952b726fd3624",
-  "tree": "0e6d98f2cdc4514739303afc8d960c4f5126c9f2",
-  "ui_asset_sha256": "ede07fe7612927f6aeeadb5f83560ca6d49940c70e7de34606952f6e31e3a0c6",
-  "ui_lock_sha256": "503ee00b2e8c329584b45481df590f83db8f5de084ed75932466b5c112dee1fb",
-  "ui_source_commit": "136ca358646a3854ad76f6d57990b6e6d7ca689e",
+  "tree": "2734f86c5b9d4daf16ef39cc7ccb3f0c0145c5b8",
+  "ui_asset_sha256": "b75d19f350264e656502ee82e0d04999913a007e4f2e34c7ce1afc825038fb3b",
+  "ui_lock_sha256": "3f3893d333682ada0885b5982721d939968c9a063fd2af1c21bf7b8d9ab9e871",
+  "ui_source_commit": "12d43f5128edcb94d670caf6859fc46c656f5a9a",
   "uv_lock_sha256": "08dfdc669a8497a149ca95184ab8bc3f3f096d7681579aea8c6780eb353e76b2"
  },
  "evidence_files": {
-  "evidence/candidate-1/approval_records_ui_result.json": "724e7a8664b63d4b5957f172174a0febf2e7dc0d0eb8f345f05de845cb0f86df",
-  "evidence/candidate-1/capture_ui_result.json": "8a8f5df9f2cfc9bec8f5b7d5b308047b00fe644bd4a63f39dcd618a9738b40a1",
-  "evidence/candidate-1/context_ui_result.json": "8f84c495ba6bab0df51ed89459c0aba83cb03196546ecb3dc92132db1f52a2ab",
+  "evidence/candidate-1/approval_records_ui_result.json": "2b76dacd262e9f669ff5a4bc51dacee3cbdc9557c533c9ce57d5b603df44be0c",
+  "evidence/candidate-1/capture_ui_result.json": "a2699c5fee6b920e6ce62f4ab9ffe9d503830c4494d6aac4a8be0891b8b8c478",
+  "evidence/candidate-1/context_ui_result.json": "017a8457ffe54540712c8668019e2cd17e4bdae980b0f1c14f14140147078aeb",
   "evidence/candidate-1/damaged-store/damaged-store.json": "5532d50c0b2201d74c926a52076b41335a1ed3bd8d45979c8f2707948a1d3a02",
-  "evidence/candidate-1/dashboards_check.json": "76c74231512c7a3bd1581c1968efe0dfcb266bb045097623252ddf51e3aaeba5",
+  "evidence/candidate-1/dashboards_check.json": "f7d3bf871519b2e8a67aa9fffcabb3477e6112535cde733990d93bb76857260c",
   "evidence/candidate-1/data_probe.json": "0a8103d46bde8c944746d22e448b439c7ad809c46c615f7b511893da0251fba4",
-  "evidence/candidate-1/demoiso-evidence/demo-isolation.json": "9299d92b3bb92ea35fbbd6fbc8cffe3d3c85587ca97dd44a52b79f46d04ce3f9",
-  "evidence/candidate-1/demoiso-ui-evidence/demo-isolation-ui.json": "c57e1af10304c2d1b9955bec940a45c22f773dbab2a43ccea23686620225a33f",
-  "evidence/candidate-1/failure_states_ui_result.json": "404e33c8c655128d4b5cb065de151b2019f8c2e7a8c4a5ffaa4d1ba609372031",
-  "evidence/candidate-1/fg-evidence/functional-gate.json": "3b8f7aaadc0cfc2e8370bd7c3296e9d1a02cebd15d614f3cec70ca9c04a1b65b",
-  "evidence/candidate-1/hx-evidence/hostile-extraction.json": "978c0a11734119b09cb86f0dac3841f717944c4bce0631555e18d40aaee0423b",
-  "evidence/candidate-1/launcher_gui.json": "1a40f8b1c840bea8441274267ee1ec99a811b6ae687e7f09376480b12a1e40b7",
+  "evidence/candidate-1/demoiso-evidence/demo-isolation.json": "448279b3940bf959b4b16575294ed64862c897aadce8894152438d0dfc6cd918",
+  "evidence/candidate-1/demoiso-ui-evidence/demo-isolation-ui.json": "f991cbfac1069efc4a9ca6313f9074522e5a975b1c5c4caf649d8a62f9d6675e",
+  "evidence/candidate-1/failure_states_ui_result.json": "a5eb47fe5210a5822e4316be16e8582d42b2fd5a2e56427830e9b582e3d149f1",
+  "evidence/candidate-1/fg-evidence/functional-gate.json": "e3864399a18e4718042e69264dd7676c0363549acc0fc9c825129c997ca8f620",
+  "evidence/candidate-1/hx-evidence/hostile-extraction.json": "0c154f1d8776dc664b13f131a95184d55224b75b0ecf4309b5354a44106e2a14",
+  "evidence/candidate-1/launcher_gui.json": "c31d87db6f5cee99614ae127d18456fa1fb70dea93f79bd13768da5073ccf575",
   "evidence/candidate-1/mc-evidence/model-claims.json": "f1f65a16ca18938a15ff6f480f02c025ec241e46a6ac4226d14f5acc49fc0b99",
-  "evidence/candidate-1/model_claims_ui_result.json": "9addcad7703956115c9e0e64ff342573e8f7fe2b03a1d63efcb0b6a9172eac14",
-  "evidence/candidate-1/mp-evidence/model-pending.json": "a99c43ccdff209f2ee4ebe135406aa757acdb23bf5ac30ab7962842c4c9b196a",
-  "evidence/candidate-1/native_result.json": "7ff8b272d3a94be5f753b4e8bb0652c717ae40581aed43aa8fc77d8c6418621d",
-  "evidence/candidate-1/open_screens_ui_result.json": "c77f8af0c34aa13c2226cc39df9026f6a2fa751fc40121ec7e7ebbee715a0a14",
-  "evidence/candidate-1/pending_ui_result.json": "3bc91f85916025f25fdeeb2d8df05b774406caebdaadf403bfeb574ab4aaf798",
+  "evidence/candidate-1/model_claims_ui_result.json": "f25de71defdaa256ada4fee9bdc938df020ed360f723192d69b3d92cbb8eba5b",
+  "evidence/candidate-1/mp-evidence/model-pending.json": "d3e10c48dfedcab4524bd50410e98dd097add30dc700786d4c146cd2d4d05484",
+  "evidence/candidate-1/native_result.json": "f7be272c699163ca2c8a8b7c7f4b7ce24cf22523fc19178fa1ded21ff1f2331f",
+  "evidence/candidate-1/open_screens_ui_result.json": "5d7e3047e0a282118848782aa30e5487774895ec0212ae9ca13dd823d66edccd",
+  "evidence/candidate-1/pending_ui_result.json": "3205207f0fafda13ad475a440520702e67a887ef384690e72c4c788b9a356395",
   "evidence/candidate-1/retained.json": "6cf35ffc91cb959a35324fa52362d9060a4c4466572b5dee7e8390370c1dca3e",
   "evidence/candidate-1/seed.json.checks.json": "1b34fa413e238d31a3497efb7eec9553b49d81afefc5166f3789570746bb80b3",
   "evidence/candidate-1/sentinel-env.json": "1124f699d747aa708e53f1c5faead4f0c35ad3aac54b3a92683eae489dc58256",
   "evidence/candidate-1/state_after.json": "f1c055c4bc0a47fc1b4af4c4fa0f3ebf2ba511473ccac267307b8906580f2220",
-  "evidence/candidate-1/uc-evidence/user-context-acceptance.json": "ce75f206f5fa2f23617985110fc75b208e41f21695ffa3604beec457c346171f",
-  "evidence/candidate-1/ui-identity.json": "8ef5dc4b6269c2ad85dcb8ef34998f642c89adb7009c919ef56b8adefd2c145d",
-  "evidence/candidate-1/ui_result.json": "01fa41a73d9f10b0982b68075f328a72f54b4ce41ecaadf6678ff950057ef376",
-  "evidence/candidate-2/approval_records_ui_result.json": "8ab74275a7bd22096ef8daf9119d3db4168f5c7b9776b76a709c774b30f54716",
-  "evidence/candidate-2/capture_ui_result.json": "3b8680bff5f231adf778f0fbdcccbdae8c4cf93f4d25c1b0c7a13dc93e2de200",
-  "evidence/candidate-2/context_ui_result.json": "9459df31ae1ba6c6b92076ff54fd4dc9711f3cc851328d7ffdb9c03b23c2b3bd",
+  "evidence/candidate-1/uc-evidence/user-context-acceptance.json": "22ce23a18168ea5196303ad42bcec56eb69933214acda4e3f241681ccdbc32f7",
+  "evidence/candidate-1/ui-identity.json": "d7452c98dab62589646f92d7601de34169b2c38cbac61104a5b5f8f4df357f3e",
+  "evidence/candidate-1/ui_result.json": "0bfc840cab1a6d99b093b9a6882a4e4b55bc2574f3995f5ff60dc442404b70ef",
+  "evidence/candidate-2/approval_records_ui_result.json": "c4b78f8fa274745824dd0a350873d8869c7adad2d7551b6247a95c632231f1ca",
+  "evidence/candidate-2/capture_ui_result.json": "cee69c8a70899bd838492c531e425644bae07542fb1662774a98146809b59a88",
+  "evidence/candidate-2/context_ui_result.json": "7311156a970b92ae589270b786c19ecc92f033ed4a5de259b23a2018ec991b60",
   "evidence/candidate-2/damaged-store/damaged-store.json": "5532d50c0b2201d74c926a52076b41335a1ed3bd8d45979c8f2707948a1d3a02",
-  "evidence/candidate-2/dashboards_check.json": "863b785f35c2babfe1336668ae33af399d6dfe3ee9afc5737ec14a3db46e6694",
+  "evidence/candidate-2/dashboards_check.json": "7ec7a745ad3bdd6722c0b79607af1e309a6173061e16b38d108a8d0dce0f927f",
   "evidence/candidate-2/data_probe.json": "0a8103d46bde8c944746d22e448b439c7ad809c46c615f7b511893da0251fba4",
-  "evidence/candidate-2/demoiso-evidence/demo-isolation.json": "07bc429727073b5f72f2f76debe9cae9ddecf7e34f3afd1ac62041901e44bc8f",
-  "evidence/candidate-2/demoiso-ui-evidence/demo-isolation-ui.json": "75e633b7559ceeb0d6ec3c32b4a8860ebc997d80803b2afca9345bcba6ed2421",
-  "evidence/candidate-2/failure_states_ui_result.json": "34dabc6536d4cde59eef025f390a7dc655cc687d8212d40120f09f9a67b41521",
-  "evidence/candidate-2/fg-evidence/functional-gate.json": "3672c7b12f7b45c41d4db52fd64f4b6bf632e989a19aac9e687603caab29628b",
-  "evidence/candidate-2/hx-evidence/hostile-extraction.json": "e95d2128e531544bc6c8dc8dedabac6986a876206784a0c2254ea4d980bab648",
-  "evidence/candidate-2/launcher_gui.json": "b8a17c2b1d0f245184ad99cfbbf3109b4a0db5622823e2b4f5caeac596b84b42",
+  "evidence/candidate-2/demoiso-evidence/demo-isolation.json": "e02d97807698a97ef2a2a5fd49613898ba5d90490e7f37ff470872792d1b9dce",
+  "evidence/candidate-2/demoiso-ui-evidence/demo-isolation-ui.json": "3cd58313c6641f1ab168f3290781254086347fbdbd8e26a888258c895aeaa414",
+  "evidence/candidate-2/failure_states_ui_result.json": "4fd85e9536da46dda121cd1b9564114ff515495a557e47923be5d1e82290bf99",
+  "evidence/candidate-2/fg-evidence/functional-gate.json": "40a7dcc9fe133bf6cde1e9cd70f3204f9c247dfd158e98ea1579105ec0103732",
+  "evidence/candidate-2/hx-evidence/hostile-extraction.json": "c128e5d08b92794b5f47426d7878dc501ed54e26b9f57fd23c314cbe6fed40ec",
+  "evidence/candidate-2/launcher_gui.json": "09c1c8bc4383679572b9b5846257d4eb1c8f5cb0a5eeaabc86b41cb4363d6cb1",
   "evidence/candidate-2/mc-evidence/model-claims.json": "f1f65a16ca18938a15ff6f480f02c025ec241e46a6ac4226d14f5acc49fc0b99",
-  "evidence/candidate-2/model_claims_ui_result.json": "f2a750653be13b61a312ee4bea6c1f6137b3d45616f2d2126612cf5eb834de0d",
-  "evidence/candidate-2/mp-evidence/model-pending.json": "3fc5f2214ce28d5c3fe534ca4f88d97111046492bdbbbdd0f1616bf96d704e85",
-  "evidence/candidate-2/native_result.json": "d4e33e76916707482e62aab243a15240c5e919306264200e10eab3c81fb1d527",
-  "evidence/candidate-2/open_screens_ui_result.json": "71a061595b93cd9db3d076f27d4805f2d7c20ccb4838a104ea632f9149a6c1b1",
-  "evidence/candidate-2/pending_ui_result.json": "35775e2c920d076795fc23f4c058ee500aedc6dfa4cf1bdd03d3a7724c1c50c1",
+  "evidence/candidate-2/model_claims_ui_result.json": "8d1de0e8d807e85eb233b2413a64c3a218f4c3f295cc7919a9f249714a20ee04",
+  "evidence/candidate-2/mp-evidence/model-pending.json": "060ef42b8c8dc340461f27be235c9218467025f5c64271025ccf291428e59068",
+  "evidence/candidate-2/native_result.json": "a5931f1fbfe51d682b9530002de082fe04c50a4fe951eb404bb334b5678a6a72",
+  "evidence/candidate-2/open_screens_ui_result.json": "23f2baa440f0c1230f8adaee28e3811e6a20e5c5ae3cbe31aa306b55221efac8",
+  "evidence/candidate-2/pending_ui_result.json": "4ec458ca612a14badecf5e407a3717bae022aa13e080f9f4d834f5da8a6addb6",
   "evidence/candidate-2/retained.json": "6cf35ffc91cb959a35324fa52362d9060a4c4466572b5dee7e8390370c1dca3e",
   "evidence/candidate-2/seed.json.checks.json": "1b34fa413e238d31a3497efb7eec9553b49d81afefc5166f3789570746bb80b3",
   "evidence/candidate-2/sentinel-env.json": "1124f699d747aa708e53f1c5faead4f0c35ad3aac54b3a92683eae489dc58256",
   "evidence/candidate-2/state_after.json": "f1c055c4bc0a47fc1b4af4c4fa0f3ebf2ba511473ccac267307b8906580f2220",
-  "evidence/candidate-2/uc-evidence/user-context-acceptance.json": "297ca11f38411e00ec2121671c14767457e195abdd463e96b63fcb23f5767125",
-  "evidence/candidate-2/ui-identity.json": "8ef5dc4b6269c2ad85dcb8ef34998f642c89adb7009c919ef56b8adefd2c145d",
-  "evidence/candidate-2/ui_result.json": "b3743beff258a71a8e3358f9a424ed1fae7e25586332dda73463065563c196c0",
-  "evidence/upgrade-1/result.json": "dbb80f7244f0fce961b0aa863dc2618914739184f5b03f8d50bfb70686d3d82e",
-  "evidence/upgrade-15/result.json": "d47ba021e3ba0f39fd18064b235a18560430d790590270d9a900922e14d2ba97",
+  "evidence/candidate-2/uc-evidence/user-context-acceptance.json": "74f14c4bee7639fe96428dc27db3f46bd2bfa48a97caa5c860fd9d99e1578214",
+  "evidence/candidate-2/ui-identity.json": "d7452c98dab62589646f92d7601de34169b2c38cbac61104a5b5f8f4df357f3e",
+  "evidence/candidate-2/ui_result.json": "a4b6019a12912a8da75e4da9f986d0bc796a0cd04b2b13a5476f2f58dc37d3c5",
+  "evidence/upgrade-1/result.json": "a779ed00f3f95407094d042bf5b1a23e1eb40bd2ccaddab843233bc5e1aaeac3",
+  "evidence/upgrade-15/result.json": "186d4f906d8c55cf6c0221e26013631e45126aee43fc4af78da9340b6909794b",
   "evidence/upgrade-16/result.json": "eb5522539911395db7b5974e4f43b0769c29e538d3b4a33f3dbdf70a3f3d8ad1",
   "evidence/upgrade-2/result.json": "5f56dcefd67bf864aa04a1fddd940bc265e34406553c8a5fd059883796f357cf",
-  "evidence/upgrade-22/result.json": "30f501931387088a4453296ca39afef0713d5bcecc3bb28929cfbcad76735935",
+  "evidence/upgrade-22/result.json": "423c6dadbdbd6ab0435b2a619edf87e1af828423355cefe80f4f73d12f49d19e",
   "evidence/upgrade-23/result.json": "06c01e336483bbc1101771177f399d8bfb7f62049ac2ce0a9403838c85c0e79a",
-  "evidence/upgrade-8/result.json": "480b3cfd00f811ed4c65d851e6e3e1036515395ebf3f826788b575ead84a6b6f",
+  "evidence/upgrade-8/result.json": "ad2c770c2e93618e249c9f531b063bafda471245e2fab89a94b007ab65a6d7ca",
   "evidence/upgrade-9/result.json": "7d7ffc70754154cebb65ab6454760fb5c8f982e40be03df2b1edf7cbce9d853b",
-  "manual/independent-blackbox/result.json": "18366a15b5f2c17fe9c2a863d5bec3a9c140bbfb67222bfc2d014ed29fc35595",
-  "manual/independent-blackbox/tested.json": "3222a019b18c64d7c613ef7a552ab751123261865bbd40d01ff348f77d4a99ba",
-  "manual/integrated-journey-team-template4/journey.json": "5fa1d51e57796b486c623e2628d4df11e04815b87468abce92f711904385d9e2",
-  "manual/integrated-journey-team-template4/tested.json": "3266c6d3a992f94d1a3306407c2bec9a4604a4a998778df6660c4c28b03290bc",
-  "manual/model-pending-real/model-pending.json": "24588d46fb896b13eb2107ba69011502039bab525d8ffcc4eea7fb6f8ff5b49c",
-  "manual/model-pending-real/tested.json": "1996b2484e1dc5a9d25ef0596b7e12200cd96ba8167b515f6bc0d975a251703f",
-  "manual/realmodel-pack/calls.jsonl": "71e1e2408a03fa630008a67fb03fc689f65d38755cfadc6960e18ed59c7c60d2",
-  "manual/realmodel-pack/functional-gate.json": "f5d5b1261174c796f05d51f182311bd7b74ad6a254a5ce5c9c07cd3af21b878f",
-  "manual/realmodel-pack/original-functional-gate.json": "4f422f03d34d77deb9648fb88d138bdb2d94fd83509bb9c623a61413dc893ba8",
-  "manual/realmodel-pack/reviews.json": "1bbaa626a8efe2dc3744ebde9f94d48d8e524ddb5ac4fc569fc7f776e9c19cfb",
-  "manual/realmodel-pack/reviews.json.sig": "256b6c8344be201a4c2c2c56ec95d5efe499d8c058d3abaa0ebe1a93890aa319",
-  "manual/realmodel-pack/tested.json": "1996b2484e1dc5a9d25ef0596b7e12200cd96ba8167b515f6bc0d975a251703f",
-  "manual/realmodel-pack2/calls.jsonl": "ccb335368469c252b071bf71f5aec8b903f380a409807eac923bfbe3302367a7",
-  "manual/realmodel-pack2/functional-gate.json": "64e3a8100911d372e74cf5de763afb7360926449894abd0834197a106a579f25",
-  "manual/realmodel-pack2/original-functional-gate.json": "4ff2857d454f0a66453b421e729ae903de629fdf8e8f99ba0f84a8aaef566c01",
-  "manual/realmodel-pack2/reviews.json": "a20e3334b978b4328f9197eed734175b76756f9a8d2898e2e9b1c1c3a5dec8c8",
-  "manual/realmodel-pack2/reviews.json.sig": "22cca01eeea530a13e5bfe4a46bb14c0ad7d39ef3ab360f7bab3f813eabe1b81",
-  "manual/realmodel-pack2/tested.json": "1996b2484e1dc5a9d25ef0596b7e12200cd96ba8167b515f6bc0d975a251703f",
-  "manual/realmodel-pack3/calls.jsonl": "b4a5ac24806fec157886ebfb57ce1bde938676bad6ed7cd121e7bafcfa49f4bf",
-  "manual/realmodel-pack3/functional-gate.json": "44e5f994d4b7d8e808fcf89a9e7e33536c9d8692d4d12270956532665800eff5",
-  "manual/realmodel-pack3/original-functional-gate.json": "636bc3ee9b5584bfd8ec8db5e215429bd2753228a2e42d50e7801f3bcde96b55",
+  "manual/independent-blackbox/result.json": "84cf5df1a19e0928771a93518f335e40180598175acba426ff664de08e67e60e",
+  "manual/independent-blackbox/tested.json": "5442d7428609c08e2b6c13ef6ea87f76baeab223053f12baa6019558bb554cee",
+  "manual/integrated-journey-team-template4/journey.json": "000178cb49d389c450695e463e92433c3df55d053c292399d301ff16154e739a",
+  "manual/integrated-journey-team-template4/tested.json": "19d005c5dd892086aea1619f7912682da6af2cf292327c0ff112d8ff7c76a88c",
+  "manual/model-pending-real/model-pending.json": "a2c24b181b00f26a9335439204c3c76ee67944fb87379f0839eef41a84b155a6",
+  "manual/model-pending-real/tested.json": "0a533792f0f5350a88c1335486968c9dabce9716a6efb2e515be1fde6204e7ce",
+  "manual/realmodel-pack/calls.jsonl": "77fd8cb382f318b722d7cd3e437c3bf24634324b2336fea9ee09c176fc55d81f",
+  "manual/realmodel-pack/functional-gate.json": "d2f234c0ff14aaf53785cdfb4799438053266ce5c2ea9138aee52470af138858",
+  "manual/realmodel-pack/original-functional-gate.json": "7488cdb370a9526b6e42e32577093be25b3ee62bec946c532bafcb07dd7de969",
+  "manual/realmodel-pack/reviews.json": "c552e8a06a6bc17e0cc43ad07e40d3d1d26775739e5a6d7a8a5af7d503ae9134",
+  "manual/realmodel-pack/reviews.json.sig": "4da984e4416359669f03e4472d18c6b781bc13cfa7734f5be225112c0ff6008d",
+  "manual/realmodel-pack/tested.json": "0a533792f0f5350a88c1335486968c9dabce9716a6efb2e515be1fde6204e7ce",
+  "manual/realmodel-pack2/calls.jsonl": "361fc82888503faff1db80db136298f8a767c8c7a610717e4bff9cf4b416e051",
+  "manual/realmodel-pack2/functional-gate.json": "66713bbbf0274050fc57eeade35e29b8ae5dfa7b71de8d7816fab36f5f96e633",
+  "manual/realmodel-pack2/original-functional-gate.json": "9be76ac8ac18493c3709b6bc485bfeb72f1f6bf858edb927db6d4a294fc83656",
+  "manual/realmodel-pack2/reviews.json": "4c12e8dd3da331b51f97565e970dabf0f4146b0f623ccf5e00e4750fcd938628",
+  "manual/realmodel-pack2/reviews.json.sig": "06ffa8eba3490d3c974a139b47c9173c3bf8fa844a4f7b5827f4221fe76a8f04",
+  "manual/realmodel-pack2/tested.json": "0a533792f0f5350a88c1335486968c9dabce9716a6efb2e515be1fde6204e7ce",
+  "manual/realmodel-pack3/calls.jsonl": "d095118b7a6075df4df317e91ad6f09918a9590b799865253128f76db08f1dd9",
+  "manual/realmodel-pack3/functional-gate.json": "e7c4fb22f087904001b87e8d45248963422f144ac6e8d9ac9635c2c4c6421b06",
+  "manual/realmodel-pack3/original-functional-gate.json": "c82f2cc1ac4674d5a20c105e366a8ac8f8f4ddd456e3ab1e754fa4421c926568",
   "manual/realmodel-pack3/reviews.json": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
   "manual/realmodel-pack3/reviews.json.sig": "bddade5564e2e93989aa1cde689e4433f556e5d431b3d4df89a305a0abcda599",
-  "manual/realmodel-pack3/tested.json": "1996b2484e1dc5a9d25ef0596b7e12200cd96ba8167b515f6bc0d975a251703f",
-  "manual/realmodel-public/calls.jsonl": "dbe3d20796e25dbec894f58f257ea585c73c9fc9131b1ec13b9720cf25f8e98b",
-  "manual/realmodel-public/functional-gate.json": "1df19e2d2e112fb0a3205f338e5cd5d9d1159e228d9d72ef7876c51645b0de78",
-  "manual/realmodel-public/original-functional-gate.json": "62a7ed81682e62b8b94740a7e7ac3e355bc0637d3be6316479a3ac524734dbfc",
-  "manual/realmodel-public/reviews.json": "d3e52afda7dbe218ab498df0619457519faec0b04a7291632cd3088a61a92427",
-  "manual/realmodel-public/reviews.json.sig": "1d30f3783499a49d29f2b13fdc07d9c1f6fc517500bcbb8624fcf38ed568400a",
-  "manual/realmodel-public/tested.json": "1996b2484e1dc5a9d25ef0596b7e12200cd96ba8167b515f6bc0d975a251703f"
+  "manual/realmodel-pack3/tested.json": "0a533792f0f5350a88c1335486968c9dabce9716a6efb2e515be1fde6204e7ce",
+  "manual/realmodel-public/calls.jsonl": "e27074bdc8c0004dafb8ebbeda46cc7d9a9a401150c0cb630255a4018d46a055",
+  "manual/realmodel-public/functional-gate.json": "793ef303f88d08329bcb63a3bc532769c4b6d881f70fdb14af5f7bb12b58af84",
+  "manual/realmodel-public/original-functional-gate.json": "3289e6032aeb828d73017b9b95d495419fa6ab9518e9a984138dcd0e1787dbd6",
+  "manual/realmodel-public/reviews.json": "388c162915c6c988864303c820a647b70480206ee0713c9b1f0cd27bab97eeef",
+  "manual/realmodel-public/reviews.json.sig": "8abb2a80196700747a04907d35bc8121c16d0cb606753f1dfbc76f5eeb0d0262",
+  "manual/realmodel-public/tested.json": "0a533792f0f5350a88c1335486968c9dabce9716a6efb2e515be1fde6204e7ce"
  },
  "excepted": [],
  "groups": [
   "windows"
  ],
  "host_artifacts": {
-  "macos-arm64 (dmg)": "6e18853871e340ee25d6eec32a75ea5583791371b860109514b683f9034e5601"
+  "macos-arm64 (dmg)": "8dfda407375ee1acdabd63a0b18d5e8f5ea838c1bff011b807508b1159891e4a"
  },
  "host_bindings": {
   "macos-arm64 (dmg)": {
-   "candidate_head_sha": "20c9a0cf75ac8667a512cab0c01037344139a4ad",
-   "candidate_run_id": "52722704694",
-   "sha256": "6e18853871e340ee25d6eec32a75ea5583791371b860109514b683f9034e5601"
+   "candidate_head_sha": "29e29c73fc8e2941f107db9954f6d668b0a6640e",
+   "candidate_run_id": "53044293557",
+   "sha256": "8dfda407375ee1acdabd63a0b18d5e8f5ea838c1bff011b807508b1159891e4a"
   }
  },
  "invalid_evidence": {
@@ -173,7 +173,7 @@
   "listed": 4
  },
  "produced_by": {
-  "created": "2026-12-30T15:48:40Z",
+  "created": "2027-01-01T08:51:14Z",
   "manifest_sha256": "1e8028d9d860a1f8fc7513072bd0cada8b17375908d411382d988be46182ee2e",
   "scope": "presign",
   "tool": "gate_retention.py",
@@ -1030,12 +1030,12 @@
  "stage": "presign",
  "ui": [
   {
-   "fingerprint": "707ffe38bf6de3fae409771a05e4535cc54a40954203b46c4f66eafcaf0fdf00",
+   "fingerprint": "4bccd0f0d25abe31bbf0545f69d949887cb5e60669a97f3a0b262ec56db60aeb",
    "override": false,
    "variant": "windows-x64 (msi)"
   },
   {
-   "fingerprint": "707ffe38bf6de3fae409771a05e4535cc54a40954203b46c4f66eafcaf0fdf00",
+   "fingerprint": "4bccd0f0d25abe31bbf0545f69d949887cb5e60669a97f3a0b262ec56db60aeb",
    "override": false,
    "variant": "windows-x64 (nsis exe)"
   }
@@ -1043,28 +1043,28 @@
  "verdict": "QUALIFIED",
  "windows_arm64_inner": {},
  "windows_inner": {
-  "helper-59cfde8b5ff59979cfcdc7309acd65fb30746eb527b3968398a5c468cd236530.exe": "59cfde8b5ff59979cfcdc7309acd65fb30746eb527b3968398a5c468cd236530",
-  "launcher-192845684ad33ed8e615d3ac90d6faef01cd86b2bdc5ad6852348b1390cfafbe.exe": "192845684ad33ed8e615d3ac90d6faef01cd86b2bdc5ad6852348b1390cfafbe",
-  "launcher-dc0a80c712e6b6cf090d3bb4a454e1614cc12cb0b583333c6a77d9ff50c2f556.exe": "dc0a80c712e6b6cf090d3bb4a454e1614cc12cb0b583333c6a77d9ff50c2f556",
-  "sidecar-29972fa3e204b36ae1994f4f5f35d9d664c6189540d4a00bb3c0ff886ca4b2a0.exe": "29972fa3e204b36ae1994f4f5f35d9d664c6189540d4a00bb3c0ff886ca4b2a0",
+  "helper-ec2856da0ef5ec88571be77641aaaa668f2ba52c42e434fdc1a09012657a258b.exe": "ec2856da0ef5ec88571be77641aaaa668f2ba52c42e434fdc1a09012657a258b",
+  "launcher-3c59372bbbdf55c287361aac0c2f00364409f5a582b77bc1cca639a41b2ad1c9.exe": "3c59372bbbdf55c287361aac0c2f00364409f5a582b77bc1cca639a41b2ad1c9",
+  "launcher-f1f7d4c94c371fe6a8f52d47698883220131fa0ce01344ff1a5bafb20859a5b1.exe": "f1f7d4c94c371fe6a8f52d47698883220131fa0ce01344ff1a5bafb20859a5b1",
+  "sidecar-a9447468e7fc96b1d8ce66fcfdffbd917a1d8916a9b4032113201d5fe3d69ec7.exe": "a9447468e7fc96b1d8ce66fcfdffbd917a1d8916a9b4032113201d5fe3d69ec7",
   "uninstaller-52a1fcbe2403522858aed061db6ee53cb8377533ceccd6a083f8c75f52169b0c.exe": "52a1fcbe2403522858aed061db6ee53cb8377533ceccd6a083f8c75f52169b0c"
  },
  "windows_payloads": [
   {
    "role": "helper",
-   "sha256": "59cfde8b5ff59979cfcdc7309acd65fb30746eb527b3968398a5c468cd236530"
+   "sha256": "ec2856da0ef5ec88571be77641aaaa668f2ba52c42e434fdc1a09012657a258b"
   },
   {
    "role": "launcher-1",
-   "sha256": "192845684ad33ed8e615d3ac90d6faef01cd86b2bdc5ad6852348b1390cfafbe"
+   "sha256": "3c59372bbbdf55c287361aac0c2f00364409f5a582b77bc1cca639a41b2ad1c9"
   },
   {
    "role": "launcher-2",
-   "sha256": "dc0a80c712e6b6cf090d3bb4a454e1614cc12cb0b583333c6a77d9ff50c2f556"
+   "sha256": "f1f7d4c94c371fe6a8f52d47698883220131fa0ce01344ff1a5bafb20859a5b1"
   },
   {
    "role": "sidecar",
-   "sha256": "29972fa3e204b36ae1994f4f5f35d9d664c6189540d4a00bb3c0ff886ca4b2a0"
+   "sha256": "a9447468e7fc96b1d8ce66fcfdffbd917a1d8916a9b4032113201d5fe3d69ec7"
   },
   {
    "role": "nsis-uninstaller",
@@ -1072,7 +1072,7 @@
   }
  ],
  "windows_prebuild": {
-  "manifest_sha256": "399a105f591b525ebef51a2bf369e4808d8ed989f2c7add810e30639ba71bb92",
-  "run_id": "52726158525"
+  "manifest_sha256": "e06308d1a535e95340ec59961db95aabf4b4431538ac03d9291029f6f8755a5e",
+  "run_id": "53047902052"
  }
 }
