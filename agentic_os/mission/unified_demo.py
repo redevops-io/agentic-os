@@ -108,6 +108,13 @@ def build_unified_operators() -> Dict[str, Operator]:
                    undo="support.contact.archive",
                    permissions=["support:write"], required_authority=["support:write"],
                    data_classifications=["support"], usd=0.0, latency_ms=300, estimated_value="high"),
+        # the compensating capability the upsert names (docs/COMPENSATION.md): registered, so the plan is not refused as
+        # "undo capability not registered" (STRICT_UNDO_SUNSET); it provides no outcome, so it is never a forward step
+        capability("support.contact.archive", lambda _i: {"archived": True, "connected": False},
+                   side_effecting=True, deterministic=False,
+                   irreversible="compensates support.contact.upsert; archiving cannot itself be undone",
+                   permissions=["support:write"], required_authority=["support:write"],
+                   data_classifications=["support"], usd=0.0, latency_ms=300, estimated_value="low"),
     ])
     return {op.name: op for op in (crm, support)}
 

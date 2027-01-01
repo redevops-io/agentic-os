@@ -21,6 +21,15 @@ from agentic_os.mission.types import (
     CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState)
 from tests._grants import registry_grants
 
+
+@pytest.fixture(autouse=True)
+def _pre_sunset_undo_fixture(monkeypatch):
+    # The fixtures here declare an undo capability they never register. Since STRICT_UNDO_SUNSET (2027-01-01) the
+    # runtime refuses such a plan at plan time; that rule is tested in test_compensation_contracts.py. The rules
+    # tested here are others, so these fixtures keep the pre-sunset tolerance (the documented override).
+    monkeypatch.setenv("AGENTIC_OS_STRICT_UNDO_TARGETS", "0")
+
+
 NOW = 5_000_000.0
 
 

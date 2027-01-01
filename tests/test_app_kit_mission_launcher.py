@@ -6,6 +6,7 @@ SUCCEEDED, with the InterventionRecord linked to the real mission id.
 """
 from __future__ import annotations
 
+import pytest
 from agentic_os.agent_gateway.contracts import ApprovalPolicy, RiskTier
 from agentic_os.app_kit import BridgeOutcome, bridge_selection
 from agentic_os.app_kit.mission_launcher import MissionRuntimeLauncher, auto_approve_for_tests, drive
@@ -22,6 +23,14 @@ from agentic_os.priority_engine import (
     select_action,
 )
 from tests._grants import registry_grants
+
+
+@pytest.fixture(autouse=True)
+def _pre_sunset_undo_fixture(monkeypatch):
+    # The fixtures here declare an undo capability they never register. Since STRICT_UNDO_SUNSET (2027-01-01) the
+    # runtime refuses such a plan at plan time; that rule is tested in test_compensation_contracts.py. The rules
+    # tested here are others, so these fixtures keep the pre-sunset tolerance (the documented override).
+    monkeypatch.setenv("AGENTIC_OS_STRICT_UNDO_TARGETS", "0")
 
 
 def _runtime(operator: Operator) -> MissionRuntime:

@@ -132,7 +132,8 @@ def test_strict_flag_refuses_a_dangling_undo_plan(monkeypatch):
     assert m.state == MissionState.FAILED and "NodeDispatched" not in _types(rt, m)
 
 
-def test_unregistered_undo_target_gets_warning_and_a_recorded_refusal_never_an_invocation():
+def test_unregistered_undo_target_gets_warning_and_a_recorded_refusal_never_an_invocation(monkeypatch):
+    monkeypatch.setenv(C.ENV_STRICT_TARGETS, "0")   # the pre-sunset tolerance path (strict refuses the plan: tests above)
     box, h = _calls()
     specs = [_spec("res.reserve", "reserved", side_effecting=True, undo="res.ghost"),
              _spec("crm.finish", "finished", side_effecting=True, irreversible=True)]

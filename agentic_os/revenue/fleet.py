@@ -29,6 +29,15 @@ def revenue_fleet(opp: RevenueOpportunity) -> tuple[CapabilityRegistry, InMemory
         CapabilitySpec("crm.log_activity", "agentic-crm", provides=["activity_logged"],
                        side_effecting=True, undo="crm.delete_activity",
                        permissions=["crm:write"], estimated_value="low"),
+        # The compensating capabilities the two CRM writes name (docs/COMPENSATION.md): registered, so a plan that
+        # declares them is not refused as "undo capability not registered" (STRICT_UNDO_SUNSET). They provide no
+        # outcome, so the planner never binds them as a forward step; an undo cannot itself be undone.
+        CapabilitySpec("crm.retract_opportunity", "agentic-crm", side_effecting=True, irreversible=True,
+                       irreversible_note="compensates crm.upsert_opportunity; a retraction cannot itself be undone",
+                       permissions=["crm:write"], estimated_value="low"),
+        CapabilitySpec("crm.delete_activity", "agentic-crm", side_effecting=True, irreversible=True,
+                       irreversible_note="compensates crm.log_activity; a deleted activity cannot be restored",
+                       permissions=["crm:write"], estimated_value="low"),
     ]))
     reg.register(CapabilityManifest("outreach-engine", [
         CapabilitySpec("revenue.prepare_response", "outreach-engine", provides=["response_drafted"],
@@ -39,6 +48,11 @@ def revenue_fleet(opp: RevenueOpportunity) -> tuple[CapabilityRegistry, InMemory
                        permissions=["revenue:send"], estimated_value="high"),
         CapabilitySpec("revenue.schedule_next_action", "outreach-engine", provides=["next_action_scheduled"],
                        permissions=["revenue:schedule"], estimated_value="medium"),
+        # the compensating capability revenue.send_followup names (see the CRM manifest above)
+        CapabilitySpec("revenue.retract_followup", "outreach-engine", side_effecting=True, irreversible=True,
+                       irreversible_note="compensates revenue.send_followup; a message already read cannot be unread, "
+                                         "and a retraction cannot itself be undone",
+                       permissions=["revenue:send"], estimated_value="low"),
     ]))
 
     def _upsert(_inputs):
