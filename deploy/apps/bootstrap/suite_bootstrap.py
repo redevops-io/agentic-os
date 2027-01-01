@@ -456,6 +456,14 @@ def seed_erpnext(out: dict) -> None:
                     "is_stock_item": 0, "standard_rate": item["rate"], "description": item["name"]})
     ids = {"company": company, "site": "frontend", "replacement_supplier": supplier, "customers": {}, "sales_invoice_ids": {}, "sales_order_ids": {}, "payment_entry_ids": {}, "lead_ids": {}}
     t = today()
+    # ERPNext refuses a posting date outside an active fiscal year, and the setup wizard makes only the year it ran in. Early in a year the
+    # back-dated invoices and payments (days_ago) fall in the previous year, so every calendar year the seed posts into must exist first.
+    posted = [t] + [t - dt.timedelta(days=d) for acct in DATASET["accounts"] for inv in acct.get("invoices", [])
+                    for d in [inv["days_ago"]] + ([inv["payment"]["days_ago"]] if inv.get("payment") else [])]
+    for day in sorted({d.year: d for d in sorted(posted, reverse=True)}.values()):
+        if not find("Fiscal Year", [["year_start_date", "<=", day.isoformat()], ["year_end_date", ">=", day.isoformat()], ["disabled", "=", 0]]):
+            insert({"doctype": "Fiscal Year", "year": str(day.year), "year_start_date": f"{day.year}-01-01", "year_end_date": f"{day.year}-12-31"})
+            say(f"erpnext: fiscal year {day.year} added (the seed posts into it)")
     for acct in DATASET["accounts"]:
         if acct.get("lead_only"):
             c = acct["contact"]

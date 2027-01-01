@@ -398,3 +398,52 @@ def test_fresh_supplier_preserves_customer_group(boot, monkeypatch):
     assert created["Customer"]["customer_group"] == "Customer group"
     assert created["Supplier"]["supplier_group"] == "Supplier group"
     assert out["erpnext"]["replacement_supplier"] == "Supplier-001"
+
+
+def test_the_seed_adds_the_previous_fiscal_year_when_back_dated_entries_fall_in_it(boot, monkeypatch):
+    """On 1 January the wizard's fiscal year is the new one, but the seed posts invoices 45 and 20 days back and a payment 5 days back:
+    ERPNext answered FiscalYearError (HTTP 417) and the whole bootstrap failed until mid-February."""
+    import datetime as dt
+    mod, _ = boot
+    fiscal = [("2027-01-01", "2027-12-31")]                          # what the setup wizard made
+    order = []
+
+    class Site:
+        def get(self, path, params):
+            if path.endswith("Fiscal%20Year"):
+                flt = json.loads(params["filters"])
+                day = flt[0][2]
+                assert flt[1][2] == day and flt[2] == ["disabled", "=", 0]
+                return {"data": [{"name": s[:4]} for s, e in fiscal if s <= day <= e]}
+            for kind in ("Customer", "Supplier", "Item"):
+                if path.endswith(kind + "%20Group"):
+                    return {"data": [{"name": kind + " group"}]}
+            return {"data": []}
+
+        def post(self, path, json_body):
+            if path.endswith("get_payment_entry"):
+                return {"message": {"references": [{}]}}
+            if path.endswith("frappe.client.submit"):
+                return {"message": {"name": json_body["doc"].get("name", "PE-001")}}
+            kind = json_body["doctype"]
+            order.append((kind, json_body.get("posting_date") or json_body.get("year")))
+            if kind == "Fiscal Year":
+                fiscal.append((json_body["year_start_date"], json_body["year_end_date"]))
+            return {"data": {"name": kind + "-001"}}
+
+    monkeypatch.setattr(mod, "erp_api", Site)
+    monkeypatch.setattr(mod, "tenant_name", lambda: "Company")
+    monkeypatch.setattr(mod, "today", lambda: dt.date(2027, 1, 1))
+    monkeypatch.setattr(mod, "DATASET", {"items": [], "accounts": [
+        {"key": "a", "name": "Customer A", "contact": {"email": "a@example.org"},
+         "invoices": [{"ref": "INV-1", "days_ago": 45, "terms_days": 30, "lines": [],
+                       "payment": {"reference": "PAY-1", "days_ago": 5, "amount": 1, "remarks": "r"}}]}]})
+    mod.seed_erpnext({})
+    years = [y for k, y in order if k == "Fiscal Year"]
+    assert years == ["2026"]                                           # added once; 2027 already existed
+    assert order.index(("Fiscal Year", "2026")) < order.index(("Sales Invoice", "2026-11-17"))
+    assert ("Payment Entry", "2026-12-27") in order
+
+    order.clear()
+    mod.seed_erpnext({})                                               # a second run adds nothing
+    assert [y for k, y in order if k == "Fiscal Year"] == []
