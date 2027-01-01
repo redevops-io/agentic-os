@@ -1,0 +1,200 @@
+{
+ "artifact": {
+  "file": "Agentic Apps R0-prime_0.1.12_aarch64.dmg",
+  "size": 47770700
+ },
+ "artifact_sha256": "90615c8b48e977d903d60bc241d664139991c1cbf8577484b38e54df9cee04d0",
+ "audited_at": "2027-01-01T13:12:53Z",
+ "auditor": "independent agent (Claude)",
+ "findings": [
+  {
+   "evidence": "ax/WC7-launcher-home.copied.txt sha256 16c9cbef3726d102c35165dbde46ce3d71abb3f0db171b07c175737d275680f1; shots/K03-launcher-tab3.png sha256 7f1e9ac9ae540714b0642f5322ec053b0da92cb9a59bdb6393f2894bd480e9bc",
+   "id": "WC-1",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN (accepted), still present: the launcher home keeps the last 'Check this device' output, with no time on it, after the model state changes (after W-C7 it still named qa-keyed-8b; after REC3 and the S8 remove box it still named qa-onprem-13b)"
+  },
+  {
+   "evidence": "ax/MI2-page-after-close.txt sha256 18476c9253bc317aac2f208df5e48483559e0ebb540cd0e3a015790a17d3f8e7; logs/after-close-window.txt sha256 ff7c3e58c5162b2452ac66e4877ad9d4bb32609e69b7991bc06781612f8e2c23",
+   "id": "MI-2",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN, still present: closing the launcher window (Cmd-W) quits the app without a warning; the open page then shows both 'Nothing you saved is lost. This page keeps trying and refreshes by itself when the app answers again.' and '...this page cannot reconnect on its own.'; each Start & open adds a Safari tab"
+  },
+  {
+   "evidence": "ax/A20-MI3.txt sha256 07ec7457d6701ffba777f5d02eb71ecef0976dd9badc945043c0cfe281307a44; ax/REC3-MI3-save-password.txt sha256 caf6ea01270e20c38fd94e1035ace3edb5edf470221ee7f1219f841cf2acd555",
+   "id": "MI-3",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN, still present: Safari offers 'Save Password?' for the model API key after Authorize and the next navigation (4 times on these bytes; Not Now chosen each time, no internet password stored)"
+  },
+  {
+   "evidence": "logs/uninstall-leftovers.txt sha256 e896af287ea5638b0b4b33904e0b5069ec32a9080e498546276358788cc243f5; ax/M-retention.copied.txt sha256 27f159c986ffdf215d18ab44b4ae89552c52dd33780b5a1659eba66a75e9243c",
+   "id": "MI-4",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN, partly fixed (unchanged): moving the app to the Trash leaves Application Support (authority, context, credentials, 2 agent token files), Caches, WebKit and the keychain item, with no removal guidance; no ~/.r0prime (the Retention text itself is true)"
+  },
+  {
+   "evidence": "ax/A23-approval-review.copied.txt sha256 18f2f124483cf8313294dc7b98231699d9c8b8570bc2c6b1e9b445af37a196aa",
+   "id": "MI-5",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN, still present: server wording on a one-person desktop: 'Installs this definition for the tenant local', 'People of this tenant on its pages'"
+  },
+  {
+   "evidence": "ax/A19-keyed-authorized.copied.txt sha256 aa36ef46cb30c1b457068b0737ee23acb9c7fe72f918af2147ae5c62dcdc5ec5",
+   "id": "MI-7",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN, still present: the last authorized model becomes Selected; there is no way to choose another one (wording 'Selected' / 'Allowed, not selected')"
+  },
+  {
+   "evidence": "ax/S2-launcher-model.copied.txt sha256 5b5efb96e42cdb263f243ef7fa35aac28bb21c7dd044302d22e6e5e8af5adaeb",
+   "id": "MI-9",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN, improved (unchanged): the launcher Model view lists every row with Selected / Allowed, not selected and the key state; its form ('Use it for', Save) still differs from the web form"
+  },
+  {
+   "evidence": "ax/M-launcher-apps.copied.txt sha256 e3ae62807e4fd950954cfe068e6ffe3cc540bb87097be626375b6b75615cd8a0",
+   "id": "MI-10",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN, still present: launcher Apps on a Mac without Docker shows developer text ('the folder that ./suite.sh up printed, by default deploy/apps/.suite/<compose project>/')"
+  },
+  {
+   "evidence": "ax/K5-launcher-check.copied.txt sha256 edb86642b9c8caf29b43b86313fdff8d9fcd59b2bf3d067272e4e668a7d7da0c; ax/K7-models-after-unlock-noreload.txt sha256 1ad96a25c78298d30ffe76b182dba4f440aea043b6048c941d2b5a7d6e377a0f",
+   "id": "MI-11",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN, improved (unchanged): locked keychain then Cancel: launcher, Check and pages explain it truthfully and it recovers after an unlock through Start & open with no restart and no page reload; while the store stays closed, the Model view, Check and Test raise the keychain prompt again"
+  },
+  {
+   "evidence": "logs/WX2-connect-timing.txt sha256 0f1b7a2571fbda11d678dc956e5638e2eb4cbf7fd41198b9d5af56e578a4bb9a",
+   "id": "MI-12",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN: launcher Connect took 16 s; the settings blocks are below the fold of the fixed window"
+  },
+  {
+   "evidence": "ax/A14-notif-after-upgrade.txt sha256 197cfbad7986ce68b08cb21ec8149f877e9424dfc51524daa8592809fa9e45a9; ax/R05-notif-after-relaunch.txt sha256 2143d67d99383008e5a728411c922ab314bed0b05ba92d7b7ccb854afca72f64; ax/M-notif-ax.txt sha256 5358370df69b93248874f5f37287c897f84c809d703b2b9ac38482cc744ef2ae",
+   "id": "MI-13",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN (accepted), still present: Notifications set off in 0.1.11 are on again after the upgrade (0.1.11 kept it only in memory); set off in 0.1.12 it survives Cmd-Q, a reinstall and an OS restart. Release-note matter"
+  },
+  {
+   "evidence": "ax/FDA-sidekick-1.vis.txt sha256 97315bb690d658c5c1d1da30f9e61b7da64b9f184bdb2de59f982ffe5163cde9",
+   "id": "WC-2",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "KNOWN (accepted), still present: Sidekick says 'Test it there, then ask again.' in key-missing states (S4, FD-a, IM2, REC)"
+  },
+  {
+   "evidence": "ax/M-about.copied.txt sha256 18060874057b97dc336279f73406378950c97f8c6d7a8fa83bcdaba7db5faf98",
+   "id": "CO-1",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "KNOWN, still present: About lists '406 components listed' next to '410 of 410 entries'"
+  },
+  {
+   "evidence": "ax/M-about.copied.txt sha256 18060874057b97dc336279f73406378950c97f8c6d7a8fa83bcdaba7db5faf98",
+   "id": "CO-2",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "KNOWN, still present: About notices on a Release build mention 'the local macOS candidate (python-build-standalone CPython 3.12.10)'"
+  },
+  {
+   "evidence": "ax/A12-today-after-upgrade.copied.txt sha256 243e0c1054fa0d7bf5e4657957c42f6a93129009f7d2e057c6094e47224fd23d",
+   "id": "CO-3",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "KNOWN, still present: Today shows '3 of 4 left' (later '2 of 4 left') above five numbered steps"
+  },
+  {
+   "evidence": "ax/A18-local-authorized.copied.txt sha256 6fcf20241df9314921304bdd31aa34d4880188bebcaa60bce9cfe1c4cf12163d",
+   "id": "CO-4",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "KNOWN, still present: 127.0.0.1 is labelled 'Inside your network'"
+  },
+  {
+   "evidence": "ax/A15-check-nomodel.copied.txt sha256 0f149c1dd2229336897bbca9edd4c0d050aacdde01083ea377dda92e2fe5ba2a",
+   "id": "CO-7",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "KNOWN, mostly fixed (unchanged): the launcher readiness heading still says 'ReDevOps — device readiness'"
+  },
+  {
+   "evidence": "ax/A21-launcher-agents.copied.txt sha256 4d6f903bb9dcce0cf60cc46719319ac918f9ec5921525f1a69d86fddffaef75b",
+   "id": "CO-8",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "KNOWN, still present: launcher AI agents: 'May read: projects.read, apps.use, apps.records.read, apps.records.write, apps.install' (write and install listed under 'read')"
+  },
+  {
+   "evidence": "ax/M-about.copied.txt sha256 18060874057b97dc336279f73406378950c97f8c6d7a8fa83bcdaba7db5faf98; logs/about.json sha256 f2467d6bdb9080b11717a2bf598c0cca62161415c4b78eeaaec62ebb19f25831",
+   "id": "CO-10",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "KNOWN (accepted), still present: About lists 'Projects UI bundle (agentic_os/projects_ui) 0.8.8' (the kernel version); the pin v0.5.27+12d43f51 is only in about.json"
+  }
+ ],
+ "findings_by_severity": {
+  "blocker": 0,
+  "cosmetic": 8,
+  "major": 0,
+  "minor": 11
+ },
+ "harness": {
+  "commit": "7bae3d7af2ef09a9e01aa124fcf6449be28b11ef",
+  "dirty": false
+ },
+ "harness_defects": [
+  {
+   "handling": "every ssh and helper call gets </dev/null, helpers run under bash; the affected calls were rerun",
+   "id": "H-1",
+   "what": "ssh inside a heredoc swallowed the script's stdin, and zsh does not word-split a command held in a variable, so some calls silently did not run (pre-sign H-1)"
+  },
+  {
+   "handling": "not needed: page and window state were read through the accessibility tree and Finder was driven with gui.js",
+   "id": "H-2",
+   "what": "AppleScript to Finder ('close every window') and to Safari over ssh timed out: Automation consent is not granted to sshd"
+  },
+  {
+   "handling": "repeated once the target was frontmost; the outcome was read back each time",
+   "id": "H-3",
+   "what": "input was lost when focus moved: the first click on the signed DMG link after Calendar quit, and the first 'open -a Terminal'"
+  },
+  {
+   "handling": "the written ax/NAME.txt was read directly; launcher text captured with copytext (Select All, Copy); long stages ran under nohup with polling (tool calls over 120 s go to the background)",
+   "id": "H-4",
+   "what": "the accessibility dump (t.sh) takes about 43 s per call and sometimes printed nothing on stdout; the launcher's own AX dump is empty"
+  },
+  {
+   "handling": "kinds ticked by their AX centres after scrolling them into view; the 4th kind is the only difference between the S4 captures and the pre-sign pass",
+   "id": "H-5",
+   "what": "authkey.sh ticked only 3 of the 4 kind checkboxes on the first keyed authorization, so the keyed row received 3 kinds until S4R; blankauth.sh's scroll loop did not converge when the store-closed note moved the form"
+  },
+  {
+   "handling": "Contacts quit with Cmd-Q, nothing changed in it; every later click was made only after scrolling the control into view",
+   "id": "H-6",
+   "what": "one click aimed at checkbox AX centres below the visible screen landed on the guest Dock and opened Contacts"
+  },
+  {
+   "handling": "documented in logs/key-plaintext-scan-1.txt; MI-3's 'Not Now' was verified by find-internet-password (not found)",
+   "id": "H-7",
+   "what": "the plaintext-key scan cannot read ~/Library/Safari, ~/Library/Containers/com.apple.Safari and ~/Library/Cookies over ssh (TCC)"
+  }
+ ],
+ "os_version": "macOS 27.2.1 (26B131) arm64 (clean Lima vz VM cloned from a post-Setup-Assistant baseline; ordinary GUI user, real login keychain, Safari)",
+ "real_build": true,
+ "real_credential_store": true,
+ "real_ui": true,
+ "report_path": "audit-reports/90615c8b48e977d903d60bc241d664139991c1cbf8577484b38e54df9cee04d0/macos-dmg-aarch64.md",
+ "report_sha256": "cbe10b9757019b407f32a3c06e08562138e898a82e3afd6c5fb6f7191cb4808f",
+ "schema": "redevops.real-build-audit/1",
+ "scratch_instance": false,
+ "source_commit": "29e29c73fc8e2941f107db9954f6d668b0a6640e"
+}
