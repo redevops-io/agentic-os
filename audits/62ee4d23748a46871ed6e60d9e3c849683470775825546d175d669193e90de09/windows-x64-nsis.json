@@ -1,0 +1,233 @@
+{
+ "artifact": {
+  "file": "Agentic Apps R0-prime_0.1.12_x64-setup.exe",
+  "size": 344507688
+ },
+ "artifact_sha256": "62ee4d23748a46871ed6e60d9e3c849683470775825546d175d669193e90de09",
+ "audited_at": "2027-01-01T18:48:44Z",
+ "auditor": "independent agent (Claude)",
+ "environment": "VM 9001, admin user with UAC on, normal (Limited) token, interactive desktop, Microsoft Edge 158/159 with WebView2, installers in Downloads with Mark of the Web",
+ "findings": [
+  {
+   "evidence": "x64/runs/CN2/routes.json sha256 03788038a1c5511a4159419e6635afc83c5474df8be8fca2253eff080a4597b9",
+   "id": "A-1",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN (accepted), reused: the Ask Sidekick box shows no keyboard focus ring; shared UI bundle index-BFJulWVC.js / index-COFW0FN6.css, unchanged from the audited pre-sign bytes"
+  },
+  {
+   "evidence": "x64/runs/CN2/shots/web-05-activity-00-all.txt sha256 ee5377f1ce8baf9a71675abd59888d5f1b771d3fd4a5071e8ab8a72eb078c785",
+   "id": "L-16",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN (owner ruling 2027-01-01): Activity can say 'Nothing has happened here yet. Missions, approvals and connected apps record what they do here.' after approvals or agent writes; seen on the clean install (where it is true), not re-checked after a write on Windows"
+  },
+  {
+   "evidence": "x64/shots-vm/MU3-uac-raw.png sha256 df9bb90b703a052155d1f3a0921e11a4351ada75a9f555f01e3a2a32bb2fee75",
+   "id": "MI-2",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN (shared UI, recorded on the DMG), seen on Windows: a browser tab left open after the app quit and restarted shows both 'Nothing you saved is lost. This page keeps trying and refreshes by itself when the app answers again.' and '...this page cannot reconnect on its own.'"
+  },
+  {
+   "evidence": "x64/runs/NU2/ax/install-02.txt sha256 f73489ab87e16d8e869a1b1735cf8ee796042d500449fdf8797f03465c374378; x64/runs/NU2/ax/old-uninstaller.txt sha256 321d58231214dac21070a3c8807951ecfea415570cf2ed1e89f357a31be62317; x64/runs/NU2-host/old-uninstaller-checkbox.txt sha256 c8d3ece6488dc1d58af2860aa1ae2357eaf07b5c1db18fbeac8a24203596ff01",
+   "id": "WX-13",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN, still present: the NSIS upgrade over 0.1.11 shows 'Already Installed', runs the full 0.1.11 uninstaller ('Delete the application data' unticked) and 'is running! Click OK to kill it'; the data survives"
+  },
+  {
+   "evidence": "x64/runs/NU2/shots/W6-authorize.txt sha256 9e9f846c5dda6fcddea725e10f24665750cfd72b6c09eeb5844571373863274e",
+   "id": "W-6",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN, likely still present: after Authorize with a key in web Settings > Models, Edge shows its password-manager key icon in the address bar (the bubble was not captured)"
+  },
+  {
+   "evidence": "x64/runs/CN2/ax/model-before.txt sha256 3ea21ee9291108f494cc998c908a70916a52b10dbfcf262d4c33bbd412e0077d",
+   "id": "WX-7",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN, still present: the launcher Model view pre-ticks 'the words you type to Sidekick' and 'passages from documents you registered'"
+  },
+  {
+   "evidence": "x64/runs/CN2/ax/model-saved.txt sha256 219b18ab782646dbfd22e39d0adf2ba59c8d7a677107e5fd064908a45c5ca99d",
+   "id": "m-1",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN, still present: after Save the line 'Saved http://127.0.0.1:18443 with its key. Test: The model answered.' is offscreen (y=-168)"
+  },
+  {
+   "evidence": "x64/runs/CN2/after-uninstall.json sha256 27e25e67a9e2a8f27c381e4912b4e6d77783b909fc11d34e9f4252feb4544ad8; x64/runs/NU3/after-uninstall.json sha256 43d8cb5de9f07f9f5a48461206483e2835086269a0ab42d81a6f71ef710e9d61",
+   "id": "WX-10",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN, as documented (C13): default uninstalls keep the data and the credential-store key in Windows Credential Manager (the 'Delete the application data' box is cleared by default; ticked, it removes them: WX-9 fixed)"
+  },
+  {
+   "evidence": "x64/runs/NU2/shots/s12-notif-after-upgrade.txt sha256 710d502a384fd1b953b01347e4e179f3f95850ef6532da71f28b6c01a68844d9",
+   "id": "MI-13",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN (accepted), release note: Notifications set off in 0.1.11 are on again after the upgrade"
+  },
+  {
+   "evidence": "x64/notes/extract/fdsum-NU.txt sha256 06504055bb2d69463c8cfbfaac279aa820cc6a52e81dd40653874b562459b560",
+   "id": "WC-1",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN (accepted), seen: the launcher home keeps the last 'Check this device' result after the model state changes"
+  },
+  {
+   "evidence": "x64/notes/extract/fdsum-NU.txt sha256 06504055bb2d69463c8cfbfaac279aa820cc6a52e81dd40653874b562459b560",
+   "id": "WC-2",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN (accepted), seen: Sidekick says '... Test it there, then ask again.' in key-missing states"
+  },
+  {
+   "evidence": "x64/notes/console-R2k-save.out sha256 373759f8a4c93332bb4ed8f8a5bff470c5340a4c77801f06eeb9d1127ef81619",
+   "id": "N-FD2",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN (accepted), seen: the launcher hint 'Leave it empty to keep the key already saved for this address and model.' appears in FD and recovery states"
+  },
+  {
+   "evidence": "x64/runs/CN2/shots/web-00-today.txt sha256 f829271c5651da68b3aa5b2904ee2646aa2ce1612655aa3d673e5d757f915235",
+   "id": "WX-3",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "KNOWN, still present: '⌘K' in the Sidekick box"
+  },
+  {
+   "evidence": "x64/runs/CN2/ax/agents-connected.txt sha256 268f65349a3bf25af59b69338b789b35a9c01dc75ea868ba12968039b73e39e5",
+   "id": "WX-4",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "KNOWN, still present: Unix paths (~/.cursor/mcp.json, ~/.gemini/settings.json) in the Connect hints"
+  },
+  {
+   "evidence": "x64/runs/NU2/ax/about.txt sha256 6b098b0b969dbb53613179f6a10ef4e565e8657f002289c16b56fa29786217db",
+   "id": "CO-2",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "KNOWN (WX-6), still present: About notices name 'the local macOS candidate (python-build-standalone CPython 3.12.10)'"
+  },
+  {
+   "evidence": "x64/runs/NU2/ax/about.txt sha256 6b098b0b969dbb53613179f6a10ef4e565e8657f002289c16b56fa29786217db",
+   "id": "CO-1",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "KNOWN, still present: About shows '418 components listed' next to '423 of 423 entries'"
+  },
+  {
+   "evidence": "x64/runs/NU2/ax/about.txt sha256 6b098b0b969dbb53613179f6a10ef4e565e8657f002289c16b56fa29786217db",
+   "id": "CO-10",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "KNOWN (accepted), still present: About lists 'Projects UI bundle (agentic_os/projects_ui) 0.8.8'; the UI pin 0.5.27+12d43f51 is only in about.json"
+  },
+  {
+   "evidence": "x64/runs/NU2/ax/agents-connected.txt sha256 b8a802dd117c2763d018927ae518ca8af4a0fd44165fab008db06f98721edaa5",
+   "id": "CO-8",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "KNOWN, still present: the launcher agent list says 'May read: projects.read, apps.use, apps.records.read, apps.records.write, apps.install' (writes listed under 'read')"
+  },
+  {
+   "evidence": "x64/runs/CN2/shots/web-00-today.txt sha256 f829271c5651da68b3aa5b2904ee2646aa2ce1612655aa3d673e5d757f915235",
+   "id": "C-BB1",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "KNOWN (accepted, c-2), still present: Today shows '4 of 4 left' above five steps"
+  },
+  {
+   "evidence": "x64/runs/NU2/shots/W6-authorize.txt sha256 9e9f846c5dda6fcddea725e10f24665750cfd72b6c09eeb5844571373863274e",
+   "id": "WX-8",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "KNOWN (CO-4), still present: a 127.0.0.1 model is labelled 'Inside your network'"
+  }
+ ],
+ "findings_by_severity": {
+  "blocker": 0,
+  "cosmetic": 8,
+  "major": 0,
+  "minor": 12
+ },
+ "harness": {
+  "scripts": [
+   "packaging/acceptance/ui_audit/README.md",
+   "packaging/acceptance/ui_audit/common/evidence_index.py",
+   "packaging/acceptance/ui_audit/common/mcp_call.py",
+   "packaging/acceptance/ui_audit/common/standin_model.py",
+   "packaging/acceptance/ui_audit/linux/browser.py",
+   "packaging/acceptance/ui_audit/linux/click.sh",
+   "packaging/acceptance/ui_audit/linux/install.sh",
+   "packaging/acceptance/ui_audit/linux/launch.sh",
+   "packaging/acceptance/ui_audit/linux/secret_service.py",
+   "packaging/acceptance/ui_audit/linux/session.sh",
+   "packaging/acceptance/ui_audit/linux/shot.sh",
+   "packaging/acceptance/ui_audit/linux/window.py",
+   "packaging/acceptance/ui_audit/macos/ax_text.py",
+   "packaging/acceptance/ui_audit/macos/drive.sh",
+   "packaging/acceptance/ui_audit/macos/gui.js",
+   "packaging/acceptance/ui_audit/macos/install_dmg.sh",
+   "packaging/acceptance/ui_audit/macos/keychain_check.sh",
+   "packaging/acceptance/ui_audit/windows/audit_session.ps1",
+   "packaging/acceptance/ui_audit/windows/cdp.py",
+   "packaging/acceptance/ui_audit/windows/credman.ps1",
+   "packaging/acceptance/ui_audit/windows/edge_cdp.ps1",
+   "packaging/acceptance/ui_audit/windows/install.ps1",
+   "packaging/acceptance/ui_audit/windows/installed.ps1",
+   "packaging/acceptance/ui_audit/windows/screenshot.ps1",
+   "packaging/acceptance/ui_audit/windows/uia.ps1",
+   "packaging/acceptance/ui_audit/windows/uninstall.ps1",
+   "packaging/acceptance/ui_audit/windows/wizard.ps1",
+   "packaging/acceptance/ui_audit/write_record.py"
+  ],
+  "scripts_commit": "8008dafaba80180eed81f66959b8ef2d9f0a6a43",
+  "scripts_sha256": "2f90aedb79e585bc611bc5295c1ba81b69530754115ce2a42b67b76e11696c42"
+ },
+ "harness_defects": [
+  {
+   "handling": "extension filter (scratch c7d92d2b); signatures taken again as scenario runs 53167654914 (MSI) and 53167666313 (NSIS) on the same bytes",
+   "id": "H-1",
+   "what": "my scratch signatures step used Get-ChildItem -LiteralPath with -Include, which matched non-PE files; the PE machine read failed and the arm64 upgrade runs' signatures step failed (26/27)"
+  },
+  {
+   "handling": "uacwait.sh (waits for consent.exe, screendumps) then Win+T, End, Enter, Alt+Y; reinstalled, exit 0",
+   "id": "H-2",
+   "what": "the first 0.1.11 MSI install exited 1602: the UAC prompt (opened in the taskbar, not in front) was not answered in time"
+  },
+  {
+   "handling": "CN1 void except its install step; rolled back and rerun as CN2 on the same bytes with the policy set: 19/19",
+   "id": "H-3",
+   "what": "my CN phase setup omitted the Edge machine policy edge_cdp.ps1 needs; Edge opened no DevTools port and 4 of 19 audit_session steps failed (CN1)"
+  },
+  {
+   "handling": "closed the launcher, stopped the Edge the app had started, edge_cdp.ps1 -Mode on, then up",
+   "id": "H-4",
+   "what": "b801w_app 'up' failed (10061) in NU because Edge, opened by the app, had no DevTools port"
+  },
+  {
+   "handling": "scratch manifest on the (deleted) scratch branch; this record is written with --source-commit and without --manifest",
+   "id": "H-5",
+   "what": "the release manifest on main (r0prime-v0.1.13.json) still names the d4588f2f bytes, so the arm64 workflow's sha check could not take the signed 29e29c73 containers"
+  },
+  {
+   "handling": "opened Settings > Models first and reran",
+   "id": "H-6",
+   "what": "ua_web_authorize.py found no form on its first call (page not loaded)"
+  }
+ ],
+ "os_version": "Windows 11 Pro 25H2 (build 26200) x64, Proxmox VM rolled back to a fixed snapshot per phase",
+ "real_build": true,
+ "real_credential_store": true,
+ "real_ui": true,
+ "report_path": "audit-reports/62ee4d23748a46871ed6e60d9e3c849683470775825546d175d669193e90de09/windows-x64-nsis.md",
+ "report_sha256": "f0cd38c485d09d8529273920a2810a99c6d043455828e5fb632208b93dcb827f",
+ "schema": "redevops.real-build-audit/1",
+ "scratch_instance": false,
+ "source_commit": "29e29c73fc8e2941f107db9954f6d668b0a6640e"
+}
