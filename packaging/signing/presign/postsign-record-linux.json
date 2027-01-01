@@ -1,0 +1,1633 @@
+{
+ "artifacts": {
+  "linux-amd64 (AppImage)": "7cabe2762792d885ae40e627b6f8d9859728823f61c880692b3de00ccbeeceaa",
+  "linux-amd64 (deb)": "e6d03065b3a70542b2ab2761e2fbfe46b6a2b220f01b8597a06468f241740780",
+  "linux-arm64 (AppImage)": "95ec3d0bb1e7297a96d691eb825df03e1fa5a967267f7a310299a0eef1bf0bcf",
+  "linux-arm64 (deb)": "b92c956c06af191c85c2d94283fed087168aee2e4ea1c3142b18c7393de49a24"
+ },
+ "blackbox": {
+  "artifacts": {
+   "linux-amd64 (AppImage)": "7cabe2762792d885ae40e627b6f8d9859728823f61c880692b3de00ccbeeceaa",
+   "linux-amd64 (deb)": "e6d03065b3a70542b2ab2761e2fbfe46b6a2b220f01b8597a06468f241740780",
+   "linux-arm64 (AppImage)": "95ec3d0bb1e7297a96d691eb825df03e1fa5a967267f7a310299a0eef1bf0bcf",
+   "linux-arm64 (deb)": "b92c956c06af191c85c2d94283fed087168aee2e4ea1c3142b18c7393de49a24",
+   "macos-arm64 (dmg)": "8dfda407375ee1acdabd63a0b18d5e8f5ea838c1bff011b807508b1159891e4a",
+   "windows-x64 (msi)": "3c100b1665ad5af3ed7fa88dc6c27e81b06391ef7f933e43e927575c8986b0d7",
+   "windows-x64 (nsis exe)": "a5e6d5696d905c0b7e82693ce77940803f63330692934475a3aca1b5b1d176b8"
+  },
+  "package_sha256": "9160336c888a1f0231dc58b9720a5a516a1e0f746743f16b8bb2fc5e51d15fe1",
+  "result_sha256": "84cf5df1a19e0928771a93518f335e40180598175acba426ff664de08e67e60e"
+ },
+ "blocking": [],
+ "by_class": {
+  "independent-black-box": {
+   "blocking": 0,
+   "excepted": 0,
+   "satisfied": 2
+  },
+  "installed-test": {
+   "blocking": 0,
+   "excepted": 0,
+   "satisfied": 241
+  },
+  "manual": {
+   "blocking": 0,
+   "excepted": 0,
+   "satisfied": 2
+  },
+  "real-model": {
+   "blocking": 0,
+   "excepted": 0,
+   "satisfied": 10
+  },
+  "real-service": {
+   "blocking": 0,
+   "excepted": 0,
+   "satisfied": 4
+  },
+  "retention-meta": {
+   "blocking": 0,
+   "excepted": 0,
+   "satisfied": 4
+  },
+  "simulator": {
+   "blocking": 0,
+   "excepted": 0,
+   "satisfied": 5
+  }
+ },
+ "candidate": {
+  "commit": "29e29c73fc8e2941f107db9954f6d668b0a6640e",
+  "requirements_lock_sha256": "4830d5ab6e38f25038ce09b8a019dbb265b1c1cb8452b04d786550ef14cf75f5",
+  "toolchain_env_sha256": "c1aec225b2e655e6de52e362ad1bab70d021e722cf90dda8d4f952b726fd3624",
+  "tree": "2734f86c5b9d4daf16ef39cc7ccb3f0c0145c5b8",
+  "ui_asset_sha256": "b75d19f350264e656502ee82e0d04999913a007e4f2e34c7ce1afc825038fb3b",
+  "ui_lock_sha256": "3f3893d333682ada0885b5982721d939968c9a063fd2af1c21bf7b8d9ab9e871",
+  "ui_source_commit": "12d43f5128edcb94d670caf6859fc46c656f5a9a",
+  "uv_lock_sha256": "08dfdc669a8497a149ca95184ab8bc3f3f096d7681579aea8c6780eb353e76b2"
+ },
+ "evidence_files": {
+  "evidence/candidate-3/approval_records_ui_result.json": "f78d20e0b03fe15164eb151cdf9e2cb32a14ab504be373e2dba0e045f0134c3f",
+  "evidence/candidate-3/capture_ui_result.json": "fc144c5627d9796b895a116c70c6d43010c48c5542897b7eedf3b12840a51845",
+  "evidence/candidate-3/context_ui_result.json": "097a40bc2b1672eceacbecf80954a17dca5b2986b450c149c30197e84eb18ea7",
+  "evidence/candidate-3/damaged-store/damaged-store.json": "f3b97354d1b3b0f66a5947b0f88dd22ebb21cad32cba429a2efd24f40a6aec9e",
+  "evidence/candidate-3/dashboards_check.json": "02164f53ded71dc1aa6ecab94d3825a98a86a72724664133425bfe411af37f72",
+  "evidence/candidate-3/data_probe.json": "59e9b526c233cf32509e9fa47728188cc8533d4ae2b6e641b8a2facbca77ec46",
+  "evidence/candidate-3/demoiso-evidence/demo-isolation.json": "c8dfa4e4cacca6ae03de0e1256273a8a90cfd93a1b27a5806d01fa33630979cf",
+  "evidence/candidate-3/demoiso-ui-evidence/demo-isolation-ui.json": "42019e24ecd5eb686c95788ee04221ce9f13418279e16bcfa3cc28b6f94a213e",
+  "evidence/candidate-3/failure_states_ui_result.json": "70fa933794f7556c03a259710870afc738c5b1b177a1a2194b2d32cbe3b62862",
+  "evidence/candidate-3/fg-evidence/functional-gate.json": "9393d69f78648150f52ee59130e0c09617c73e530ec12fd1848ae1fd94688cd4",
+  "evidence/candidate-3/hx-evidence/hostile-extraction.json": "ca1ff81cd42ac329bb7e4f75a2d71ccd5ed1a28bedacfd954c242dea2b2c813b",
+  "evidence/candidate-3/launcher_gui.json": "fee6ecc4b37981399d301acca1d9468dbe7e97767e6e36a14ef883eef46132bd",
+  "evidence/candidate-3/mc-evidence/model-claims.json": "c2246a598c702da802b744b655392cf96a37b12e0f9bc8cfce6411a648440abf",
+  "evidence/candidate-3/model_claims_ui_result.json": "94fb27ee99308216e793f822fc7117f2c2fdeb9101c4df3285d4a2e9e991ebbd",
+  "evidence/candidate-3/mp-evidence/model-pending.json": "fbe33ca0092e018f8265eb2e671afd37175c83dcc0bef7f110fdefab47fa92e2",
+  "evidence/candidate-3/native_result.json": "fe006704a9bc9c57970a80b54b085ff34a66b1c678cc1dacaa8347dd24616755",
+  "evidence/candidate-3/open_screens_ui_result.json": "2b49da76d16d32679a330dc8add6f34cd9c8a778ccdc2068ae1b347086303d9d",
+  "evidence/candidate-3/pending_ui_result.json": "0b2fa12d0f8e7f3477fb84d20b08f10442f786f7c2ed632c710f0d54a600336f",
+  "evidence/candidate-3/retained.json": "095456674536714d38ddccbdd206d504fe1742f89f0968990ed6c199d6e5f234",
+  "evidence/candidate-3/seed.json.checks.json": "26451846bb946f39bf5f231b6c35ee1a6867ac86da6e2ddc440b76f7eca1995f",
+  "evidence/candidate-3/sentinel-env.json": "f6ada9ffedace67a8df3c27bbd40eef9b53644aaba442664851db4e4ff5fa2fd",
+  "evidence/candidate-3/state_after.json": "c7d9ea84e3e6dddd1d0c173790328e79910dd8b75526fe7cbda09dc731c0b7a3",
+  "evidence/candidate-3/uc-evidence/user-context-acceptance.json": "ea3cca2f143d57f04ca3d46d7b7957f95fb711cdb43290cd391e60cfe21549e1",
+  "evidence/candidate-3/ui-identity.json": "c461bba5ee5b7943de1bc82d47f7288943147bc78ee02df492fdd407d67b6c7f",
+  "evidence/candidate-3/ui_result.json": "a8a0f3a29e65daaf3d1219c71020513304d61a64ea3899e1c39cf2c7c310778b",
+  "evidence/candidate-4/approval_records_ui_result.json": "3ad6ce55687fb837881f0a1caf33f362ef72b949a93b39aa7e0ce35d7bec4f6a",
+  "evidence/candidate-4/capture_ui_result.json": "21eba47a9db17f3ef78c051be2a6dd38f83c7d72ba0912745c56514d4afa6438",
+  "evidence/candidate-4/context_ui_result.json": "c3c7e031eebd6ed56500909a70a020ea767f1b898f925d2350c446b7e763c08c",
+  "evidence/candidate-4/damaged-store/damaged-store.json": "f3b97354d1b3b0f66a5947b0f88dd22ebb21cad32cba429a2efd24f40a6aec9e",
+  "evidence/candidate-4/dashboards_check.json": "21f2e32599c425b01961397362d266f6d52448a9ffc8ddf7e64a649d743fe744",
+  "evidence/candidate-4/data_probe.json": "59e9b526c233cf32509e9fa47728188cc8533d4ae2b6e641b8a2facbca77ec46",
+  "evidence/candidate-4/demoiso-evidence/demo-isolation.json": "83f5b7db548c0eaa0537645419a8cc0a4977126c40b9125945c86f0fad94f1ed",
+  "evidence/candidate-4/demoiso-ui-evidence/demo-isolation-ui.json": "164d0c2c5dbc1ae203d83759c205bf50c55804f9a772347c2f5ea2052c41cdd2",
+  "evidence/candidate-4/failure_states_ui_result.json": "ee85db1fdfec8a9a92cea7a279deeac3bbe8de265cdfef9893cfc42c6811f87a",
+  "evidence/candidate-4/fg-evidence/functional-gate.json": "98ea1b8d686aabcdc38d0b781ee4e57a5e9de5989c8832b1164d829bd270c5a9",
+  "evidence/candidate-4/hx-evidence/hostile-extraction.json": "1f8bf81d5eae47f3fd1a5861e7181fa9c359f1e652be67ad687d16fd07179ca5",
+  "evidence/candidate-4/launcher_gui.json": "57156e202461a732cc82c44bcdb11de53b6e6db6299f4b8cabfcc6582e1a444c",
+  "evidence/candidate-4/mc-evidence/model-claims.json": "c2246a598c702da802b744b655392cf96a37b12e0f9bc8cfce6411a648440abf",
+  "evidence/candidate-4/model_claims_ui_result.json": "a4f29702c7a3bdaee2e208216016fb5ca1acd0a622cc132aedd7f42917ed62c7",
+  "evidence/candidate-4/mp-evidence/model-pending.json": "187cee9024efbef14717a54997b9eeb505dc04d7289e7c047e2c395acba9fb27",
+  "evidence/candidate-4/native_result.json": "9695d531e87b36c3d08d391de398d1e32826e7c1e8ff38b852ee74acc6a73ec9",
+  "evidence/candidate-4/open_screens_ui_result.json": "ae4983b01c11e49f3f8aa4e364b7574e55ce89a9a200150e5599facf11c768b9",
+  "evidence/candidate-4/pending_ui_result.json": "cf8b4046fdd91ab37aa2ff79569ced0d155be525a2fb124630660e042e1fbb3f",
+  "evidence/candidate-4/retained.json": "095456674536714d38ddccbdd206d504fe1742f89f0968990ed6c199d6e5f234",
+  "evidence/candidate-4/seed.json.checks.json": "26451846bb946f39bf5f231b6c35ee1a6867ac86da6e2ddc440b76f7eca1995f",
+  "evidence/candidate-4/sentinel-env.json": "f6ada9ffedace67a8df3c27bbd40eef9b53644aaba442664851db4e4ff5fa2fd",
+  "evidence/candidate-4/state_after.json": "c7d9ea84e3e6dddd1d0c173790328e79910dd8b75526fe7cbda09dc731c0b7a3",
+  "evidence/candidate-4/uc-evidence/user-context-acceptance.json": "e6fc2bd500e336170fa98b7613fa6e7dc239cc028d776fd8e14f4ae764fef1fa",
+  "evidence/candidate-4/ui-identity.json": "c461bba5ee5b7943de1bc82d47f7288943147bc78ee02df492fdd407d67b6c7f",
+  "evidence/candidate-4/ui_result.json": "1d474acc5b1f3fd4b6e7b8d1670a9fd3e9b8974183079b7e3ff54a511d4b3660",
+  "evidence/candidate-5/approval_records_ui_result.json": "53157aff9f349940f7965b82d95c9b58696dc97a3877cdfb6aea40fc724aa1e4",
+  "evidence/candidate-5/capture_ui_result.json": "8c4f2464df23251dee0d0fe44a9595002cedd4c52acc37112e98d1fc3250f309",
+  "evidence/candidate-5/context_ui_result.json": "a5fcf5a00330a62411d27a6cb753b29753a44d927864c121e3b909d8dbb02982",
+  "evidence/candidate-5/damaged-store/damaged-store.json": "38573928137139e9652fbeff67339476c6034bd4b4558304df7d366054f855ab",
+  "evidence/candidate-5/dashboards_check.json": "c4b3892fd316550246c3173a12f50f29cea3dabce0a77cddd3ccf381c501b54c",
+  "evidence/candidate-5/data_probe.json": "59e9b526c233cf32509e9fa47728188cc8533d4ae2b6e641b8a2facbca77ec46",
+  "evidence/candidate-5/demoiso-evidence/demo-isolation.json": "21c885eadf9dfe41dc5539b807a5073bc99d3863c67222a60a04f0ced06c42ac",
+  "evidence/candidate-5/demoiso-ui-evidence/demo-isolation-ui.json": "a8627973bcfa3446dac4b556964c053488dfba74c6e3f9248795ef27960d9ae7",
+  "evidence/candidate-5/failure_states_ui_result.json": "9fce48cf09edece14f2fd5133f6dbc09f3d00d398c0de1d395c18717dc5d724b",
+  "evidence/candidate-5/fg-evidence/functional-gate.json": "bac04edef910c4a5f39d9a0a2343af588acac3f530eff84fd79a71aac71c9720",
+  "evidence/candidate-5/hx-evidence/hostile-extraction.json": "f67358948a5b9fafea09ad174215663a97fde8b46253cb857df6342eb4776c67",
+  "evidence/candidate-5/launcher_gui.json": "bdaf344f14d96a0dc91329dd4b0548bca53bbc9cf83a998496d968312ae9933f",
+  "evidence/candidate-5/mc-evidence/model-claims.json": "c2246a598c702da802b744b655392cf96a37b12e0f9bc8cfce6411a648440abf",
+  "evidence/candidate-5/model_claims_ui_result.json": "0f02f9084f55cfa73e61ece603d2a92a36c8429e15abc9c61fab8d5bf35e592e",
+  "evidence/candidate-5/mp-evidence/model-pending.json": "68fb362f3a7f7298b4b9f900aa73338c6fb3ecc95eef81a6e51aea94db66ca63",
+  "evidence/candidate-5/native_result.json": "cbfa31a350617b548335cdff8290292eb8c7c6b48d7e4bace07831cd4b472d68",
+  "evidence/candidate-5/open_screens_ui_result.json": "c3f3729cdc36a4d92e46b05b48346b12b7fbfeeded0cec89733bef6d76b1c266",
+  "evidence/candidate-5/pending_ui_result.json": "781181c61e79f770e088c7b43d6b93e5d82528aee7967048c4c6651594ab9269",
+  "evidence/candidate-5/retained.json": "095456674536714d38ddccbdd206d504fe1742f89f0968990ed6c199d6e5f234",
+  "evidence/candidate-5/seed.json.checks.json": "26451846bb946f39bf5f231b6c35ee1a6867ac86da6e2ddc440b76f7eca1995f",
+  "evidence/candidate-5/sentinel-env.json": "b1aa0e9496aa82d0558bf9615ea761c4103441894b8c671f2b2efae3db495993",
+  "evidence/candidate-5/state_after.json": "c7d9ea84e3e6dddd1d0c173790328e79910dd8b75526fe7cbda09dc731c0b7a3",
+  "evidence/candidate-5/uc-evidence/user-context-acceptance.json": "8eae5496c9dd711e8da88826107c485b3b9ea450a58f1b4bb32feb4987971360",
+  "evidence/candidate-5/ui-identity.json": "62285b87e39d3179f3716b27c515e34e4a4b54cb8403335b88e9ea5c87ba397e",
+  "evidence/candidate-5/ui_result.json": "2548008dc543f33dc3aa307daf436a893d6f87b095ab3ceac2b84b545fce7429",
+  "evidence/candidate-6/approval_records_ui_result.json": "2aedf381b1d788cda877c29ff12cfac239f63e9f03c1b30f8bb42fc0edf1f09b",
+  "evidence/candidate-6/capture_ui_result.json": "4957d6ceb2fccb9878816edcf2262c2fe99db715327d1d36dbee190dfe207edd",
+  "evidence/candidate-6/context_ui_result.json": "ce5817753f237976c890e964df73eb02b62c46cd3aa81d90f86454f769c71b81",
+  "evidence/candidate-6/damaged-store/damaged-store.json": "38573928137139e9652fbeff67339476c6034bd4b4558304df7d366054f855ab",
+  "evidence/candidate-6/dashboards_check.json": "554c6c8d0fbc8da08a8778cc0f1db23b60f4577d2520ac7edf6a4c565479188c",
+  "evidence/candidate-6/data_probe.json": "59e9b526c233cf32509e9fa47728188cc8533d4ae2b6e641b8a2facbca77ec46",
+  "evidence/candidate-6/demoiso-evidence/demo-isolation.json": "c4b039cdc158013138ddf49582eec9dc4f7011c52b0117646c73222471d0b805",
+  "evidence/candidate-6/demoiso-ui-evidence/demo-isolation-ui.json": "3d948c5b24ef16e2019bc60e65016425c993e980b7b734c80b4d72667e8ff7f8",
+  "evidence/candidate-6/failure_states_ui_result.json": "e0ca76bdcb721b86c6388c9d51c48ddfa99d8d7cded7c5fe12dc7676afbdd753",
+  "evidence/candidate-6/fg-evidence/functional-gate.json": "0cd620f2afb91d4182f4efc77d46e383841669859b0e4190b9aee416d42f5294",
+  "evidence/candidate-6/hx-evidence/hostile-extraction.json": "0aa0c8256cd2f7d683b1a0d25383c22129b9444375e704b1b8a99b8e227286b3",
+  "evidence/candidate-6/launcher_gui.json": "ffe32e6160c6e2df9d376f172f9dfb949e4b2df5ee0e139ca83fee51a3ce7459",
+  "evidence/candidate-6/mc-evidence/model-claims.json": "c2246a598c702da802b744b655392cf96a37b12e0f9bc8cfce6411a648440abf",
+  "evidence/candidate-6/model_claims_ui_result.json": "0439393e812f865877223ab5a38c4bfd516a0f37bc0b61383c485bc810df3005",
+  "evidence/candidate-6/mp-evidence/model-pending.json": "c8d23ee7a652be7874a347f4d4b44db9a085e8e3d4abddbc3119a539d95937cd",
+  "evidence/candidate-6/native_result.json": "0ad696bafed4ff5cb737a15f59c1df248df1d1b6c87224abcaa7ff624c91bc8c",
+  "evidence/candidate-6/open_screens_ui_result.json": "d1d7ee866c5acd22678de7a5e94d296c82ee04a43678fcda3017ae3b011ddbe5",
+  "evidence/candidate-6/pending_ui_result.json": "2844509ae837d3e513ed5d380d6c33436edd861aaa1c76ed33133b576bf55707",
+  "evidence/candidate-6/retained.json": "095456674536714d38ddccbdd206d504fe1742f89f0968990ed6c199d6e5f234",
+  "evidence/candidate-6/seed.json.checks.json": "26451846bb946f39bf5f231b6c35ee1a6867ac86da6e2ddc440b76f7eca1995f",
+  "evidence/candidate-6/sentinel-env.json": "b1aa0e9496aa82d0558bf9615ea761c4103441894b8c671f2b2efae3db495993",
+  "evidence/candidate-6/state_after.json": "c7d9ea84e3e6dddd1d0c173790328e79910dd8b75526fe7cbda09dc731c0b7a3",
+  "evidence/candidate-6/uc-evidence/user-context-acceptance.json": "490a836eaa37b47fa6a656f7947b66d2698a70b7599685b9e373d32a4ccd2073",
+  "evidence/candidate-6/ui-identity.json": "62285b87e39d3179f3716b27c515e34e4a4b54cb8403335b88e9ea5c87ba397e",
+  "evidence/candidate-6/ui_result.json": "7e2fc512f6f9e4bc14441b3360dab92ee20afbca0d581bef0930f5135178a244",
+  "evidence/upgrade-10/result.json": "817ff11eea3b7facca08c867c7464640d983a5aae8af9c857fa5710ad8a1eaad",
+  "evidence/upgrade-11/result.json": "2badd3bff32324e8218a314f6f70f3606f166666b232f36fabbb06fc0a5af284",
+  "evidence/upgrade-12/result.json": "5758dd92b76e30551df202300309c53e8c83fd97586bcffdee335f2e4a488ca5",
+  "evidence/upgrade-13/result.json": "074445ac56b07392407feaf15150ffccf902c85252a635b33e919db3d3da6531",
+  "evidence/upgrade-17/result.json": "9c857e6c1d2118f2f6c0da8921578eb887b87d1c6dbc4dd990ecdab02d446bb2",
+  "evidence/upgrade-18/result.json": "e47e98c29b11a0c00a3d926c1e998db356bb6fa8e6ee1e8953f604d4319047dd",
+  "evidence/upgrade-19/result.json": "fd81c63b28d2da7256f2a4d7021be2fcf2d5dfae8f3db7463a32875916abc83e",
+  "evidence/upgrade-20/result.json": "b812d48abf345014dde745c45661479b178fb6276e8c23b1b48b4a62bb8b782e",
+  "evidence/upgrade-24/result.json": "48bcbc4c66611997a99fae6d5a4ea6b842486813efc26b52a816f6d1a6a55c73",
+  "evidence/upgrade-25/result.json": "5960ed6447c3b7b7137831904c74f1c9faad6d1c8e2abbe1348341d2fb567776",
+  "evidence/upgrade-26/result.json": "de06adb41e572b223d8a6207c4c762297e16158daf4464237ba4ae2eeab83fba",
+  "evidence/upgrade-27/result.json": "6ca57ae98a458955e326a2c393731feee042b58b1f4a397c7188e0938f53562b",
+  "evidence/upgrade-3/result.json": "59a4545f5dc7aaac34c2d5767a4d034847659d360aabab1b69333427952e630c",
+  "evidence/upgrade-4/result.json": "03269a20b190e886c6adfd9e190f5fd1b2da24a92467addeff3be7e8c57fff1b",
+  "evidence/upgrade-5/result.json": "c83d1c59c0850949cb387ce408804e99cc9e1ccc77edba2def7bc817f205a1d5",
+  "evidence/upgrade-6/result.json": "d122284cbd52fee6839cde6121aa88f7ff780c2789748662e3731c2b84c38543",
+  "manual/independent-blackbox/result.json": "84cf5df1a19e0928771a93518f335e40180598175acba426ff664de08e67e60e",
+  "manual/independent-blackbox/tested.json": "5442d7428609c08e2b6c13ef6ea87f76baeab223053f12baa6019558bb554cee",
+  "manual/integrated-journey-linux-deb/journey.json": "cad36d5e9bef6d1bfcf2c9e1e2b34cf00155c4537b4d76977c7b56134c612864",
+  "manual/integrated-journey-linux-deb/tested.json": "108515f35f194ad46abdd41fa347686eae3fa3b251bc4729943e9c2af9880dfa",
+  "manual/integrated-journey-team-template4/journey.json": "000178cb49d389c450695e463e92433c3df55d053c292399d301ff16154e739a",
+  "manual/integrated-journey-team-template4/tested.json": "19d005c5dd892086aea1619f7912682da6af2cf292327c0ff112d8ff7c76a88c",
+  "manual/model-pending-real/model-pending.json": "a2c24b181b00f26a9335439204c3c76ee67944fb87379f0839eef41a84b155a6",
+  "manual/model-pending-real/tested.json": "0a533792f0f5350a88c1335486968c9dabce9716a6efb2e515be1fde6204e7ce",
+  "manual/realmodel-pack/calls.jsonl": "77fd8cb382f318b722d7cd3e437c3bf24634324b2336fea9ee09c176fc55d81f",
+  "manual/realmodel-pack/functional-gate.json": "d2f234c0ff14aaf53785cdfb4799438053266ce5c2ea9138aee52470af138858",
+  "manual/realmodel-pack/original-functional-gate.json": "7488cdb370a9526b6e42e32577093be25b3ee62bec946c532bafcb07dd7de969",
+  "manual/realmodel-pack/reviews.json": "c552e8a06a6bc17e0cc43ad07e40d3d1d26775739e5a6d7a8a5af7d503ae9134",
+  "manual/realmodel-pack/reviews.json.sig": "4da984e4416359669f03e4472d18c6b781bc13cfa7734f5be225112c0ff6008d",
+  "manual/realmodel-pack/tested.json": "0a533792f0f5350a88c1335486968c9dabce9716a6efb2e515be1fde6204e7ce",
+  "manual/realmodel-pack2/calls.jsonl": "361fc82888503faff1db80db136298f8a767c8c7a610717e4bff9cf4b416e051",
+  "manual/realmodel-pack2/functional-gate.json": "66713bbbf0274050fc57eeade35e29b8ae5dfa7b71de8d7816fab36f5f96e633",
+  "manual/realmodel-pack2/original-functional-gate.json": "9be76ac8ac18493c3709b6bc485bfeb72f1f6bf858edb927db6d4a294fc83656",
+  "manual/realmodel-pack2/reviews.json": "4c12e8dd3da331b51f97565e970dabf0f4146b0f623ccf5e00e4750fcd938628",
+  "manual/realmodel-pack2/reviews.json.sig": "06ffa8eba3490d3c974a139b47c9173c3bf8fa844a4f7b5827f4221fe76a8f04",
+  "manual/realmodel-pack2/tested.json": "0a533792f0f5350a88c1335486968c9dabce9716a6efb2e515be1fde6204e7ce",
+  "manual/realmodel-pack3/calls.jsonl": "d095118b7a6075df4df317e91ad6f09918a9590b799865253128f76db08f1dd9",
+  "manual/realmodel-pack3/functional-gate.json": "e7c4fb22f087904001b87e8d45248963422f144ac6e8d9ac9635c2c4c6421b06",
+  "manual/realmodel-pack3/original-functional-gate.json": "c82f2cc1ac4674d5a20c105e366a8ac8f8f4ddd456e3ab1e754fa4421c926568",
+  "manual/realmodel-pack3/reviews.json": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+  "manual/realmodel-pack3/reviews.json.sig": "bddade5564e2e93989aa1cde689e4433f556e5d431b3d4df89a305a0abcda599",
+  "manual/realmodel-pack3/tested.json": "0a533792f0f5350a88c1335486968c9dabce9716a6efb2e515be1fde6204e7ce",
+  "manual/realmodel-public/calls.jsonl": "e27074bdc8c0004dafb8ebbeda46cc7d9a9a401150c0cb630255a4018d46a055",
+  "manual/realmodel-public/functional-gate.json": "793ef303f88d08329bcb63a3bc532769c4b6d881f70fdb14af5f7bb12b58af84",
+  "manual/realmodel-public/original-functional-gate.json": "3289e6032aeb828d73017b9b95d495419fa6ab9518e9a984138dcd0e1787dbd6",
+  "manual/realmodel-public/reviews.json": "388c162915c6c988864303c820a647b70480206ee0713c9b1f0cd27bab97eeef",
+  "manual/realmodel-public/reviews.json.sig": "8abb2a80196700747a04907d35bc8121c16d0cb606753f1dfbc76f5eeb0d0262",
+  "manual/realmodel-public/tested.json": "0a533792f0f5350a88c1335486968c9dabce9716a6efb2e515be1fde6204e7ce"
+ },
+ "excepted": [],
+ "groups": [
+  "linux-appimage",
+  "linux-deb"
+ ],
+ "host_artifacts": {
+  "macos-arm64 (dmg)": "8dfda407375ee1acdabd63a0b18d5e8f5ea838c1bff011b807508b1159891e4a"
+ },
+ "host_bindings": {
+  "macos-arm64 (dmg)": {
+   "candidate_head_sha": "29e29c73fc8e2941f107db9954f6d668b0a6640e",
+   "candidate_run_id": "53044293557",
+   "sha256": "8dfda407375ee1acdabd63a0b18d5e8f5ea838c1bff011b807508b1159891e4a"
+  }
+ },
+ "invalid_evidence": {
+  "files_checked": 148,
+  "listed": 4
+ },
+ "presign_record_sha256": "b117b7afd61832e4039a88e087be77f9c7485b4c09b960163a652220a34ffbe4",
+ "produced_by": {
+  "created": "2027-01-01T08:54:01Z",
+  "manifest_sha256": "1e8028d9d860a1f8fc7513072bd0cada8b17375908d411382d988be46182ee2e",
+  "scope": "presign",
+  "tool": "gate_retention.py",
+  "tool_sha256": "a393529fc9c9ce496c6d58958766bba225dd63b589a564ed48a1c5c3feb01867"
+ },
+ "satisfied_gates": [
+  {
+   "class": "installed-test",
+   "gate": "native-check (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "dashboards (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "data-seed (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "data-kept (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "state-kept (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "retained (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "user-context (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "functional-gate (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "hostile-extraction (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "demo-isolation-http (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "demo-isolation-ui (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "ui-workflow (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "context-ui (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "pending-ui (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "open-screens (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "open-screens-webkit (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "failure-states (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "approval-records (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "approval-records-webkit (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "capture-ui (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "damaged-approval-store (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "sentinel-environment (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "ui-identity (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "simulator",
+   "gate": "model-pending (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "model-claims (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "model-claims-ui (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "launcher-window-windows (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "launcher-window-linux (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "launcher-window-appimage (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "upgrade-with-approvals (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "real-model",
+   "gate": "realmodel-public (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "real-model",
+   "gate": "realmodel-pack (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "real-model",
+   "gate": "realmodel-pack2 (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "real-model",
+   "gate": "realmodel-pack3 (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "real-model",
+   "gate": "model-pending-real (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "manual",
+   "gate": "appimage-window-close-person-amd64 (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "manual",
+   "gate": "appimage-window-close-person-arm64 (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "independent-black-box",
+   "gate": "independent-blackbox (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "real-service",
+   "gate": "integrated-journey-linux-deb (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "real-service",
+   "gate": "integrated-journey-team-template4 (expectation)",
+   "variant": "-"
+  },
+  {
+   "class": "retention-meta",
+   "gate": "blackbox package",
+   "variant": "-"
+  },
+  {
+   "class": "installed-test",
+   "gate": "native-check",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "dashboards",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "data-seed",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "data-kept",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "state-kept",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "retained",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "user-context",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "functional-gate",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "hostile-extraction",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "demo-isolation-http",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "demo-isolation-ui",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "ui-workflow",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "context-ui",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "pending-ui",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "open-screens",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "failure-states",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "approval-records",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "capture-ui",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "damaged-approval-store",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "sentinel-environment",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "ui-identity",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "simulator",
+   "gate": "model-pending",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "model-claims",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "model-claims-ui",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "launcher-window-linux",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step download",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step previous-state",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step previous-data",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step state-kept",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step data-kept",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step native-check",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step user-context",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step functional-gate",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step hostile",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step demo-http",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step ui-workflow",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step context-ui",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step demo-ui",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step pending-ui",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step model-pending",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step model-claims",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step model-claims-ui",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step retained",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step previous-install-deb",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step install-deb",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step sentinel-env",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step ui-identity",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step damaged-store",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step launcher-linux",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step uninstall-deb",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "upgrade-with-approvals from r0prime-v0.1.8",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "upgrade-with-approvals from r0prime-v0.1.10",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "upgrade-with-approvals from r0prime-v0.1.11",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "upgrade-with-approvals from r0prime-v0.1.12",
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "native-check",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "dashboards",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "data-seed",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "data-kept",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "state-kept",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "retained",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "user-context",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "functional-gate",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "hostile-extraction",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "demo-isolation-http",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "demo-isolation-ui",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "ui-workflow",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "context-ui",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "pending-ui",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "open-screens",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "failure-states",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "approval-records",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "capture-ui",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "damaged-approval-store",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "sentinel-environment",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "ui-identity",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "simulator",
+   "gate": "model-pending",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "model-claims",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "model-claims-ui",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "launcher-window-appimage",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step download",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step previous-state",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step previous-data",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step state-kept",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step data-kept",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step native-check",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step user-context",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step functional-gate",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step hostile",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step demo-http",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step ui-workflow",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step context-ui",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step demo-ui",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step pending-ui",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step model-pending",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step model-claims",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step model-claims-ui",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step retained",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step previous-unpack-appimage",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step unpack-appimage",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step sentinel-env",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step ui-identity",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step damaged-store",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step launcher-appimage",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step remove-app",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "upgrade-with-approvals from r0prime-v0.1.8",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "upgrade-with-approvals from r0prime-v0.1.10",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "upgrade-with-approvals from r0prime-v0.1.11",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "upgrade-with-approvals from r0prime-v0.1.12",
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "native-check",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "dashboards",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "data-seed",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "data-kept",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "state-kept",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "retained",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "user-context",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "functional-gate",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "hostile-extraction",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "demo-isolation-http",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "demo-isolation-ui",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "ui-workflow",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "context-ui",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "pending-ui",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "open-screens",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "failure-states",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "approval-records",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "capture-ui",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "damaged-approval-store",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "sentinel-environment",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "ui-identity",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "simulator",
+   "gate": "model-pending",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "model-claims",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "model-claims-ui",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "launcher-window-linux",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step download",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step previous-state",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step previous-data",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step state-kept",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step data-kept",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step native-check",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step user-context",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step functional-gate",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step hostile",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step demo-http",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step ui-workflow",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step context-ui",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step demo-ui",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step pending-ui",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step model-pending",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step model-claims",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step model-claims-ui",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step retained",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step previous-install-deb",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step install-deb",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step sentinel-env",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step ui-identity",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step damaged-store",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step launcher-linux",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step uninstall-deb",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "upgrade-with-approvals from r0prime-v0.1.8",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "upgrade-with-approvals from r0prime-v0.1.10",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "upgrade-with-approvals from r0prime-v0.1.11",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "upgrade-with-approvals from r0prime-v0.1.12",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "native-check",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "dashboards",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "data-seed",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "data-kept",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "state-kept",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "retained",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "user-context",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "functional-gate",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "hostile-extraction",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "demo-isolation-http",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "demo-isolation-ui",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "ui-workflow",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "context-ui",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "pending-ui",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "open-screens",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "failure-states",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "approval-records",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "capture-ui",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "damaged-approval-store",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "sentinel-environment",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "ui-identity",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "simulator",
+   "gate": "model-pending",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "model-claims",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "model-claims-ui",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "launcher-window-appimage",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step download",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step previous-state",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step previous-data",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step state-kept",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step data-kept",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step native-check",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step user-context",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step functional-gate",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step hostile",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step demo-http",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step ui-workflow",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step context-ui",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step demo-ui",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step pending-ui",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step model-pending",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step model-claims",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step model-claims-ui",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step retained",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step previous-unpack-appimage",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step unpack-appimage",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step sentinel-env",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step ui-identity",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step damaged-store",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step launcher-appimage",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "step remove-app",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "upgrade-with-approvals from r0prime-v0.1.8",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "upgrade-with-approvals from r0prime-v0.1.10",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "upgrade-with-approvals from r0prime-v0.1.11",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "installed-test",
+   "gate": "upgrade-with-approvals from r0prime-v0.1.12",
+   "variant": "linux-arm64 (AppImage)"
+  },
+  {
+   "class": "retention-meta",
+   "gate": "host installer",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "real-model",
+   "gate": "realmodel-public",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "real-model",
+   "gate": "realmodel-pack",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "real-model",
+   "gate": "realmodel-pack2",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "real-model",
+   "gate": "realmodel-pack3",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "real-model",
+   "gate": "model-pending-real",
+   "variant": "macos-arm64 (dmg)"
+  },
+  {
+   "class": "independent-black-box",
+   "gate": "independent-blackbox",
+   "variant": "all seven variants"
+  },
+  {
+   "class": "real-service",
+   "gate": "integrated-journey-linux-deb",
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "class": "real-service",
+   "gate": "integrated-journey-team-template4",
+   "variant": "team deployment (the public Projects image with the public suite)"
+  },
+  {
+   "class": "retention-meta",
+   "gate": "declared manual evidence",
+   "variant": "-"
+  },
+  {
+   "class": "retention-meta",
+   "gate": "safety findings",
+   "variant": "-"
+  }
+ ],
+ "schema": "redevops.presign-record/2",
+ "signed_links": {
+  "linux-amd64 (AppImage)": {
+   "signed_sha256": "7cabe2762792d885ae40e627b6f8d9859728823f61c880692b3de00ccbeeceaa",
+   "unsigned_sha256": "7cabe2762792d885ae40e627b6f8d9859728823f61c880692b3de00ccbeeceaa"
+  },
+  "linux-amd64 (deb)": {
+   "signed_sha256": "e6d03065b3a70542b2ab2761e2fbfe46b6a2b220f01b8597a06468f241740780",
+   "unsigned_sha256": "e6d03065b3a70542b2ab2761e2fbfe46b6a2b220f01b8597a06468f241740780"
+  },
+  "linux-arm64 (AppImage)": {
+   "signed_sha256": "95ec3d0bb1e7297a96d691eb825df03e1fa5a967267f7a310299a0eef1bf0bcf",
+   "unsigned_sha256": "95ec3d0bb1e7297a96d691eb825df03e1fa5a967267f7a310299a0eef1bf0bcf"
+  },
+  "linux-arm64 (deb)": {
+   "signed_sha256": "b92c956c06af191c85c2d94283fed087168aee2e4ea1c3142b18c7393de49a24",
+   "unsigned_sha256": "b92c956c06af191c85c2d94283fed087168aee2e4ea1c3142b18c7393de49a24"
+  }
+ },
+ "stage": "postsign",
+ "ui": [
+  {
+   "fingerprint": "4bccd0f0d25abe31bbf0545f69d949887cb5e60669a97f3a0b262ec56db60aeb",
+   "override": false,
+   "variant": "linux-amd64 (deb)"
+  },
+  {
+   "fingerprint": "4bccd0f0d25abe31bbf0545f69d949887cb5e60669a97f3a0b262ec56db60aeb",
+   "override": false,
+   "variant": "linux-amd64 (AppImage)"
+  },
+  {
+   "fingerprint": "4bccd0f0d25abe31bbf0545f69d949887cb5e60669a97f3a0b262ec56db60aeb",
+   "override": false,
+   "variant": "linux-arm64 (deb)"
+  },
+  {
+   "fingerprint": "4bccd0f0d25abe31bbf0545f69d949887cb5e60669a97f3a0b262ec56db60aeb",
+   "override": false,
+   "variant": "linux-arm64 (AppImage)"
+  }
+ ],
+ "verdict": "QUALIFIED",
+ "windows_arm64_inner": {},
+ "windows_inner": {}
+}

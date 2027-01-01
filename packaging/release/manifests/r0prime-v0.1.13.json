@@ -8,16 +8,16 @@
  },
  "groups": {
   "windows-arm64": {
-   "status": "pending",
+   "status": "qualified",
    "channel": "ghcr",
    "source": {
-    "commit": "d4588f2f3358a567191f756740e4bb0d19d4daac",
-    "tree": "79b7aeb4838393428043e1cdefeedbba3191a581"
+    "commit": "29e29c73fc8e2941f107db9954f6d668b0a6640e",
+    "tree": "2734f86c5b9d4daf16ef39cc7ccb3f0c0145c5b8"
    },
    "build": [
     {
      "workflow": "windows-signing-r0prime-arm64.yml",
-     "run_id": "52582286135",
+     "run_id": "53154808280",
      "artifacts": [
       "signed-containers-final"
      ]
@@ -29,83 +29,146 @@
      "file": "Agentic Apps R0-prime_0.1.12_arm64_en-US.msi",
      "role": "installer",
      "variant": "windows-arm64 (msi)",
-     "sha256": "f4045ce6d8548d65827844deccd64d40a31075c54cfcca2619423d9884e0b616",
-     "size": 297037824,
+     "sha256": "a79f2e7883ee2a13390e85a5f32ee5ca4f6e6238dce6d845d000848955a990c0",
+     "size": 297107456,
      "build_artifact": "signed-containers-final",
-     "qualification": []
+     "qualification": [
+      {
+       "kind": "real-build-audit",
+       "path": "audits/a79f2e7883ee2a13390e85a5f32ee5ca4f6e6238dce6d845d000848955a990c0/windows-arm64-msi.json",
+       "sha256": "0127d22b72f2f73783727dfed2e7042e1cab7a801c5af1ceb58ebab7b42a8edd",
+       "harness": "sha256:2f90aedb79e585bc611bc5295c1ba81b69530754115ce2a42b67b76e11696c42"
+      }
+     ]
     },
     {
      "file": "Agentic Apps R0-prime_0.1.12_arm64-setup.exe",
      "role": "installer",
      "variant": "windows-arm64 (nsis exe)",
-     "sha256": "4b4020f3f85cab68b35fb14fdb2f4f2463ac39bfe63436bc099d99d133647838",
-     "size": 298819296,
+     "sha256": "a1d6151d04eb2610d9e8fdf420a9f64c1cb17e3ea25fef0c085f6c3949c80466",
+     "size": 298882840,
      "build_artifact": "signed-containers-final",
-     "qualification": []
+     "qualification": [
+      {
+       "kind": "real-build-audit",
+       "path": "audits/a1d6151d04eb2610d9e8fdf420a9f64c1cb17e3ea25fef0c085f6c3949c80466/windows-arm64-nsis.json",
+       "sha256": "9dc958ecf95dfb85e81cd51ad3307e1743ba4d4baf685cafce414e5f22d42636",
+       "harness": "sha256:2f90aedb79e585bc611bc5295c1ba81b69530754115ce2a42b67b76e11696c42"
+      }
+     ]
     },
     {
      "file": "EVIDENCE.txt",
      "asset": "EVIDENCE-windows-arm64.txt",
      "role": "evidence",
-     "sha256": "9cd681a26d787251ff1dba389ec169d0e97920e252badbcc26e269ef7fef4e79",
+     "sha256": "af5b0960c756673c3320befeed137f503340e4cf9c7471d14d496b15ae279bad",
      "size": 8493,
      "build_artifact": "signed-containers-final"
     }
-   ],
-   "gaps": [
-    "no qualification record yet: each installer needs a real-build audit (audits/<installer sha256>/*.json, redevops.real-build-audit/1) and a record binding its sha256 and the commit",
-    "the owner-signed release-manifest.json of the GitHub Release (ghcr_artifacts.windows-arm64) does not exist yet: oci-check needs it",
-    "no SBOM of the arm64 build exists; the schema does not require one for this group"
    ]
   },
   "windows": {
-   "status": "pending",
+   "status": "qualified",
    "channel": "github-release",
    "source": {
-    "commit": "d4588f2f3358a567191f756740e4bb0d19d4daac",
-    "tree": "79b7aeb4838393428043e1cdefeedbba3191a581"
+    "commit": "29e29c73fc8e2941f107db9954f6d668b0a6640e",
+    "tree": "2734f86c5b9d4daf16ef39cc7ccb3f0c0145c5b8"
    },
    "build": [
     {
      "workflow": "windows-signing-r0prime.yml",
-     "run_id": "52582234841",
+     "run_id": "53154790377",
      "artifacts": [
       "signed-containers-final"
      ]
     },
     {
      "workflow": "native-packaging.yml",
-     "run_id": "52172526939",
+     "run_id": "53044293557",
      "artifacts": [
       "redevops-windows-2022"
      ]
+    },
+    {
+     "workflow": "native-packaging.yml",
+     "run_id": "53044293557",
+     "artifacts": [
+      "third-party-sources"
+     ]
     }
    ],
-   "records": {},
+   "records": {
+    "postsign": {
+     "path": "packaging/signing/presign/postsign-record.json",
+     "sha256": "f0be47e38797f64a20c60185d8cf8a1af16b982e7c8334c8304e6f59100e9638"
+    },
+    "release_gate_report": {
+     "path": "packaging/signing/presign/release-gate-report.json",
+     "sha256": "be2451431260106e1480d50f2a7aa0916dcd5d080f3f13f3c24dc0f39b4a54da"
+    }
+   },
    "artifacts": [
     {
      "file": "Agentic Apps R0-prime_0.1.12_x64_en-US.msi",
      "role": "installer",
      "variant": "windows-x64 (msi)",
-     "sha256": "9e96be78b448c87f2aba0f42a81af9b726608bc44767de8a7d4d9e7c4ff89b94",
-     "size": 342073344,
+     "sha256": "cd24d61e55a16126350223c5f1f461c1c49be6f612b1808cd725e4aa0d58416a",
+     "size": 342138880,
      "build_artifact": "signed-containers-final",
-     "qualification": []
+     "qualification": [
+      {
+       "kind": "postsign-record",
+       "path": "packaging/signing/presign/postsign-record.json",
+       "sha256": "f0be47e38797f64a20c60185d8cf8a1af16b982e7c8334c8304e6f59100e9638",
+       "harness": "sha256:a393529fc9c9ce496c6d58958766bba225dd63b589a564ed48a1c5c3feb01867"
+      },
+      {
+       "kind": "real-build-audit",
+       "path": "audits/cd24d61e55a16126350223c5f1f461c1c49be6f612b1808cd725e4aa0d58416a/windows-x64-msi.json",
+       "sha256": "4b7738bb51ee238a42fb7c7202f516753381390c71d2ff5972ae4f30008987ed",
+       "harness": "sha256:2f90aedb79e585bc611bc5295c1ba81b69530754115ce2a42b67b76e11696c42"
+      },
+      {
+       "kind": "release-gate-report",
+       "path": "packaging/signing/presign/release-gate-report.json",
+       "sha256": "be2451431260106e1480d50f2a7aa0916dcd5d080f3f13f3c24dc0f39b4a54da",
+       "harness": "sha256:a393529fc9c9ce496c6d58958766bba225dd63b589a564ed48a1c5c3feb01867"
+      }
+     ]
     },
     {
      "file": "Agentic Apps R0-prime_0.1.12_x64-setup.exe",
      "role": "installer",
      "variant": "windows-x64 (nsis exe)",
-     "sha256": "f0c07d6b23275c1fbf92da5ca0913678f2516afadb0a0e8fc1716baf37e18aff",
-     "size": 344428160,
+     "sha256": "62ee4d23748a46871ed6e60d9e3c849683470775825546d175d669193e90de09",
+     "size": 344507688,
      "build_artifact": "signed-containers-final",
-     "qualification": []
+     "qualification": [
+      {
+       "kind": "postsign-record",
+       "path": "packaging/signing/presign/postsign-record.json",
+       "sha256": "f0be47e38797f64a20c60185d8cf8a1af16b982e7c8334c8304e6f59100e9638",
+       "harness": "sha256:a393529fc9c9ce496c6d58958766bba225dd63b589a564ed48a1c5c3feb01867"
+      },
+      {
+       "kind": "real-build-audit",
+       "path": "audits/62ee4d23748a46871ed6e60d9e3c849683470775825546d175d669193e90de09/windows-x64-nsis.json",
+       "sha256": "d62e979cc0627266385f7b79a0bc1bfc2c7d79cc432204a29fe33e7bc21d2386",
+       "harness": "sha256:2f90aedb79e585bc611bc5295c1ba81b69530754115ce2a42b67b76e11696c42"
+      },
+      {
+       "kind": "release-gate-report",
+       "path": "packaging/signing/presign/release-gate-report.json",
+       "sha256": "be2451431260106e1480d50f2a7aa0916dcd5d080f3f13f3c24dc0f39b4a54da",
+       "harness": "sha256:a393529fc9c9ce496c6d58958766bba225dd63b589a564ed48a1c5c3feb01867"
+      }
+     ]
     },
     {
      "file": "EVIDENCE.txt",
      "asset": "EVIDENCE-windows.txt",
      "role": "evidence",
-     "sha256": "8c4acfb2309d4872636c62b798c984dbfdd002f7e0fb44d0d81d8273d4a1c698",
+     "sha256": "4a7b8dc78e1387a81dab904ba4a34ed36ce6488c0c2abf00c83568e8e2831644",
      "size": 8485,
      "build_artifact": "signed-containers-final"
     },
@@ -113,7 +176,7 @@
      "file": "SHA256SUMS",
      "asset": "SHA256SUMS-windows.txt",
      "role": "checksums",
-     "sha256": "3810e15578607017d10ec8db47825af1f1cb70e310d86bddd04ecf9d1aa8d2e2",
+     "sha256": "a254caf6c50c4e407dd3b9568f37cc872353520167f32da5a616ab5e6d67d77f",
      "size": 218,
      "build_artifact": "signed-containers-final"
     },
@@ -121,115 +184,356 @@
      "file": "sbom.cdx.json",
      "asset": "sbom-windows-x64.cdx.json",
      "role": "sbom",
-     "sha256": "befb6c813a695cdf19afb02946f51484f43a5e314b776bd90c801efc1cded7ef",
+     "sha256": "6ead66473d8699ab89f99480109ef6f39f6d8035ae2534b145ec99bd6655c7f2",
      "size": 734123,
      "build_artifact": "redevops-windows-2022"
+    },
+    {
+     "file": "windows-third-party-sources-index.json",
+     "asset": "windows-third-party-sources-index.json",
+     "role": "source-index",
+     "sha256": "07365c23d7bd0085fb16584ad6f51fa10ade47cac48532495b0a1ad3d25d48f3",
+     "size": 8321,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "cssparser-macros-0.6.1.crate",
+     "asset": "cssparser-macros-0.6.1.crate",
+     "role": "source",
+     "sha256": "13b588ba4ac1a99f7f2964d24b3d896ddc6bf847ee3855dbd4366f058cfcd331",
+     "size": 7914,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "cssparser-0.36.0.crate",
+     "asset": "cssparser-0.36.0.crate",
+     "role": "source",
+     "sha256": "dae61cf9c0abb83bd659dab65b7e4e38d8236824c85f0f804f173567bda257d2",
+     "size": 56357,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "dtoa-short-0.3.5.crate",
+     "asset": "dtoa-short-0.3.5.crate",
+     "role": "source",
+     "sha256": "cd1511a7b6a56299bd043a9c167a6d2bfb37bf84a6dfceaba651168adfb43c87",
+     "size": 8287,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "option-ext-0.2.0.crate",
+     "asset": "option-ext-0.2.0.crate",
+     "role": "source",
+     "sha256": "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d",
+     "size": 7345,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "r-efi-5.2.0.crate",
+     "asset": "r-efi-5.2.0.crate",
+     "role": "source",
+     "sha256": "74765f6d916ee2faa39bc8e68e4f3ed8949b48cccdac59983d287a7cb71ce9c5",
+     "size": 64764,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "selectors-0.36.1.crate",
+     "asset": "selectors-0.36.1.crate",
+     "role": "source",
+     "sha256": "c5d9c0c92a92d33f08817311cf3f2c29a3538a8240e94a6a3c622ce652d7e00c",
+     "size": 69832,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "self_cell-1.3.0.crate",
+     "asset": "self_cell-1.3.0.crate",
+     "role": "source",
+     "sha256": "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813",
+     "size": 23869,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "nsis-3.11-src.tar.bz2",
+     "asset": "nsis-3.11-src.tar.bz2",
+     "role": "source",
+     "sha256": "19e72062676ebdc67c11dc032ba80b979cdbffd3886c60b04bb442cdd401ff4b",
+     "size": 1817928,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "wix3-wix3141rtm.tar.gz",
+     "asset": "wix3-wix3141rtm.tar.gz",
+     "role": "source",
+     "sha256": "374ec1923954c0df5874964d845c09d887012fbab5aa13d000201d0b9f789d96",
+     "size": 11288333,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "pyinstaller-6.22.3.tar.gz",
+     "asset": "pyinstaller-6.22.3.tar.gz",
+     "role": "source",
+     "sha256": "05eb2f5615503e72939a7224d68b4aff572c6b0438ee4a17d0a4b481f399362d",
+     "size": 4437180,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "certifi-2026.10.19.tar.gz",
+     "asset": "certifi-2026.10.19.tar.gz",
+     "role": "source",
+     "sha256": "035c1e85572b141bf1c3a3eff0e33a8eb74917522f2559075ff8d2fea780a1ae",
+     "size": 137598,
+     "build_artifact": "third-party-sources"
     }
-   ],
-   "gaps": [
-    "the owner-signed post-sign record and release-scope report of this group (packaging/signing/presign/) are not made yet: the ones in the repository are of 8cf9e4eb",
-    "no real-build audit record of either installer yet",
-    "sbom-windows-x64.cdx.json comes from the native-packaging run; release_manifest.py takes the windows group's files only from windows-signing-r0prime.yml (and the hosted copies from native-packaging), so validate refuses this entry until the script allows the SBOM",
-    "the hosted exact-source copies the installers' SOURCE-OFFER.md names (windows-third-party-sources-index.json and its files, artifact third-party-sources of the native-packaging run) are not staged"
    ]
   },
   "macos-dmg": {
-   "status": "pending",
+   "status": "qualified",
    "channel": "github-release",
    "source": {
-    "commit": "d4588f2f3358a567191f756740e4bb0d19d4daac",
-    "tree": "79b7aeb4838393428043e1cdefeedbba3191a581"
+    "commit": "29e29c73fc8e2941f107db9954f6d668b0a6640e",
+    "tree": "2734f86c5b9d4daf16ef39cc7ccb3f0c0145c5b8"
    },
    "build": [
     {
      "local_build": {
       "builder": "packaging/signing/sign_and_notarize_r0prime_macos_v3.sh",
       "record": "signing-evidence.json",
-      "record_sha256": "07a77126e4d8644133c32aa04a7004f1f04e44d6303cd11ce866db5ab72ff11d",
+      "record_sha256": "c1e1d9a080c0f9d05ea6b6b9fb7c369f8ccc74c2bde312af44e52fdb5419e731",
       "input": {
        "workflow": "native-packaging.yml",
-       "run_id": "52172526939",
+       "run_id": "53044293557",
        "artifact": "redevops-macos-15",
        "file": "Agentic Apps R0-prime_0.1.12_aarch64.dmg",
-       "sha256": "83d74333d3c23b92aa77b19047319aac0b3c5c898877a2daa177adffbe80a868"
+       "sha256": "8dfda407375ee1acdabd63a0b18d5e8f5ea838c1bff011b807508b1159891e4a"
       }
      }
     }
    ],
-   "records": {},
+   "records": {
+    "postsign": {
+     "path": "packaging/signing/presign/postsign-record-macos-dmg.json",
+     "sha256": "55fa30856c20fdb8d700cac15ea636e014f2abe7fc678e578e4e768f9745e574"
+    },
+    "release_gate_report": {
+     "path": "packaging/signing/presign/release-gate-report-macos-dmg.json",
+     "sha256": "442140ee5e5962271974b97fcf302258941e4face11627663280f81f57b3e192"
+    }
+   },
    "artifacts": [
     {
      "file": "Agentic Apps R0-prime_0.1.12_aarch64.dmg",
      "role": "installer",
      "variant": "macos-arm64 (dmg)",
-     "sha256": "f0b04ebc3cdb6b0aea75c915d07dfaf32edc015f871bc3cb6fcdff96c7ff30ce",
-     "size": 47700685,
-     "qualification": []
+     "sha256": "90615c8b48e977d903d60bc241d664139991c1cbf8577484b38e54df9cee04d0",
+     "size": 47770700,
+     "qualification": [
+      {
+       "kind": "postsign-record",
+       "path": "packaging/signing/presign/postsign-record-macos-dmg.json",
+       "sha256": "55fa30856c20fdb8d700cac15ea636e014f2abe7fc678e578e4e768f9745e574",
+       "harness": "sha256:a393529fc9c9ce496c6d58958766bba225dd63b589a564ed48a1c5c3feb01867"
+      },
+      {
+       "kind": "real-build-audit",
+       "path": "audits/90615c8b48e977d903d60bc241d664139991c1cbf8577484b38e54df9cee04d0/macos-dmg-aarch64.json",
+       "sha256": "ebb6fc98d04061da586359a8f3e9bb697283a6b98506ac3f3d24ae4a48742ad1",
+       "harness": "git:7bae3d7af2ef09a9e01aa124fcf6449be28b11ef"
+      },
+      {
+       "kind": "release-gate-report",
+       "path": "packaging/signing/presign/release-gate-report-macos-dmg.json",
+       "sha256": "442140ee5e5962271974b97fcf302258941e4face11627663280f81f57b3e192",
+       "harness": "sha256:a393529fc9c9ce496c6d58958766bba225dd63b589a564ed48a1c5c3feb01867"
+      }
+     ]
     },
     {
      "file": "EVIDENCE.txt",
      "asset": "EVIDENCE-macos.txt",
      "role": "evidence",
-     "sha256": "4098e901726bb0e90e761b327c2734fc51cf380b83acb961a813854123b586a5",
+     "sha256": "07ad657c879ef60be6a04ceb18ec936d9c28bfd44d6373b7801053e240d7b67f",
      "size": 14716
     },
     {
      "file": "sbom.cdx.json",
      "asset": "sbom-macos-arm64.cdx.json",
      "role": "sbom",
-     "sha256": "b5580b9f2e294e41ea7cbe7c8d50d5ede98068809aa00a26d1a99edf52df6c53",
+     "sha256": "a8c9461896a623d87c767cb9ebc8e715f4ac8faf3b037945e8050bc7efcf8b14",
      "size": 693963,
      "build_artifact": "redevops-macos-15"
+    },
+    {
+     "file": "macos-dmg-third-party-sources-index.json",
+     "asset": "macos-dmg-third-party-sources-index.json",
+     "role": "source-index",
+     "sha256": "01e5d683fb59ab9411113ad603302ed86071c755f052acfc6c5872889350104a",
+     "size": 5847,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "cssparser-macros-0.6.1.crate",
+     "asset": "cssparser-macros-0.6.1.crate",
+     "role": "source",
+     "sha256": "13b588ba4ac1a99f7f2964d24b3d896ddc6bf847ee3855dbd4366f058cfcd331",
+     "size": 7914,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "cssparser-0.36.0.crate",
+     "asset": "cssparser-0.36.0.crate",
+     "role": "source",
+     "sha256": "dae61cf9c0abb83bd659dab65b7e4e38d8236824c85f0f804f173567bda257d2",
+     "size": 56357,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "dtoa-short-0.3.5.crate",
+     "asset": "dtoa-short-0.3.5.crate",
+     "role": "source",
+     "sha256": "cd1511a7b6a56299bd043a9c167a6d2bfb37bf84a6dfceaba651168adfb43c87",
+     "size": 8287,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "option-ext-0.2.0.crate",
+     "asset": "option-ext-0.2.0.crate",
+     "role": "source",
+     "sha256": "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d",
+     "size": 7345,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "r-efi-5.2.0.crate",
+     "asset": "r-efi-5.2.0.crate",
+     "role": "source",
+     "sha256": "74765f6d916ee2faa39bc8e68e4f3ed8949b48cccdac59983d287a7cb71ce9c5",
+     "size": 64764,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "selectors-0.36.1.crate",
+     "asset": "selectors-0.36.1.crate",
+     "role": "source",
+     "sha256": "c5d9c0c92a92d33f08817311cf3f2c29a3538a8240e94a6a3c622ce652d7e00c",
+     "size": 69832,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "self_cell-1.3.0.crate",
+     "asset": "self_cell-1.3.0.crate",
+     "role": "source",
+     "sha256": "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813",
+     "size": 23869,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "pyinstaller-6.22.3.tar.gz",
+     "asset": "pyinstaller-6.22.3.tar.gz",
+     "role": "source",
+     "sha256": "05eb2f5615503e72939a7224d68b4aff572c6b0438ee4a17d0a4b481f399362d",
+     "size": 4437180,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "certifi-2026.10.19.tar.gz",
+     "asset": "certifi-2026.10.19.tar.gz",
+     "role": "source",
+     "sha256": "035c1e85572b141bf1c3a3eff0e33a8eb74917522f2559075ff8d2fea780a1ae",
+     "size": 137598,
+     "build_artifact": "third-party-sources"
     }
-   ],
-   "gaps": [
-    "the owner-signed post-sign record and release-scope report of this group are not made yet",
-    "no real-build audit record of the notarized dmg yet",
-    "the hosted exact-source copies (macos-dmg-third-party-sources-index.json and its files) are not staged"
    ]
   },
   "linux-deb": {
-   "status": "pending",
+   "status": "qualified",
    "channel": "github-release",
    "source": {
-    "commit": "d4588f2f3358a567191f756740e4bb0d19d4daac",
-    "tree": "79b7aeb4838393428043e1cdefeedbba3191a581"
+    "commit": "29e29c73fc8e2941f107db9954f6d668b0a6640e",
+    "tree": "2734f86c5b9d4daf16ef39cc7ccb3f0c0145c5b8"
    },
    "build": [
     {
      "workflow": "native-packaging.yml",
-     "run_id": "52172526939",
+     "run_id": "53044293557",
      "artifacts": [
       "redevops-ubuntu-24.04",
-      "redevops-ubuntu-24.04-arm"
+      "redevops-ubuntu-24.04-arm",
+      "third-party-sources"
      ]
     }
    ],
-   "records": {},
+   "records": {
+    "postsign": {
+     "path": "packaging/signing/presign/postsign-record-linux.json",
+     "sha256": "5b79cdd5b9f1e45c7d753bdc7efa78a2db5866005b422b9df5ba91d342413395"
+    },
+    "release_gate_report": {
+     "path": "packaging/signing/presign/release-gate-report-linux.json",
+     "sha256": "d92c0fa99ef6831de73336f735fea15e25de79136b9f936950ac842790be2a86"
+    }
+   },
    "artifacts": [
     {
      "file": "Agentic Apps R0-prime_0.1.12_amd64.deb",
      "role": "installer",
      "variant": "linux-amd64 (deb)",
-     "sha256": "f769568a862f0d8efc5dd2890c6aee40a711618d689d127f8b6939771ed85053",
-     "size": 61884032,
+     "sha256": "e6d03065b3a70542b2ab2761e2fbfe46b6a2b220f01b8597a06468f241740780",
+     "size": 61948898,
      "build_artifact": "redevops-ubuntu-24.04",
-     "qualification": []
+     "qualification": [
+      {
+       "kind": "postsign-record",
+       "path": "packaging/signing/presign/postsign-record-linux.json",
+       "sha256": "5b79cdd5b9f1e45c7d753bdc7efa78a2db5866005b422b9df5ba91d342413395",
+       "harness": "sha256:a393529fc9c9ce496c6d58958766bba225dd63b589a564ed48a1c5c3feb01867"
+      },
+      {
+       "kind": "real-build-audit",
+       "path": "audits/e6d03065b3a70542b2ab2761e2fbfe46b6a2b220f01b8597a06468f241740780/linux-deb-amd64.json",
+       "sha256": "cb63a9de5408bdc39b382474fe42cba03c03661025432faa02c5c7b5a6521618",
+       "harness": "git:13561f695545d94813b06cb54d810cb5726ebf85"
+      },
+      {
+       "kind": "release-gate-report",
+       "path": "packaging/signing/presign/release-gate-report-linux.json",
+       "sha256": "d92c0fa99ef6831de73336f735fea15e25de79136b9f936950ac842790be2a86",
+       "harness": "sha256:a393529fc9c9ce496c6d58958766bba225dd63b589a564ed48a1c5c3feb01867"
+      }
+     ]
     },
     {
      "file": "Agentic Apps R0-prime_0.1.12_arm64.deb",
      "role": "installer",
      "variant": "linux-arm64 (deb)",
-     "sha256": "91f60cc3ac02c1abb7ed891d717d76b028c9343505e14d7a26f2133961742485",
-     "size": 56398722,
+     "sha256": "b92c956c06af191c85c2d94283fed087168aee2e4ea1c3142b18c7393de49a24",
+     "size": 56466114,
      "build_artifact": "redevops-ubuntu-24.04-arm",
-     "qualification": []
+     "qualification": [
+      {
+       "kind": "postsign-record",
+       "path": "packaging/signing/presign/postsign-record-linux.json",
+       "sha256": "5b79cdd5b9f1e45c7d753bdc7efa78a2db5866005b422b9df5ba91d342413395",
+       "harness": "sha256:a393529fc9c9ce496c6d58958766bba225dd63b589a564ed48a1c5c3feb01867"
+      },
+      {
+       "kind": "real-build-audit",
+       "path": "audits/b92c956c06af191c85c2d94283fed087168aee2e4ea1c3142b18c7393de49a24/linux-deb-arm64.json",
+       "sha256": "9632887e86ec28308a8dd7b44c092b7178e70b72bb39fcf75abdc5c2b2f91de0",
+       "harness": "git:13561f695545d94813b06cb54d810cb5726ebf85"
+      },
+      {
+       "kind": "release-gate-report",
+       "path": "packaging/signing/presign/release-gate-report-linux.json",
+       "sha256": "d92c0fa99ef6831de73336f735fea15e25de79136b9f936950ac842790be2a86",
+       "harness": "sha256:a393529fc9c9ce496c6d58958766bba225dd63b589a564ed48a1c5c3feb01867"
+      }
+     ]
     },
     {
      "file": "sbom.cdx.json",
      "asset": "sbom-linux-amd64.cdx.json",
      "role": "sbom",
-     "sha256": "ff9e97c11689f09b3ad4e7b5641c80a9829e8f7c5121ccf51b8826707dbab0a8",
+     "sha256": "1db5050e83ae1ca734c71ecaca9882bca8f5476a9bc3d834138cd05bff58d565",
      "size": 771735,
      "build_artifact": "redevops-ubuntu-24.04"
     },
@@ -237,73 +541,2647 @@
      "file": "sbom.cdx.json",
      "asset": "sbom-linux-arm64.cdx.json",
      "role": "sbom",
-     "sha256": "dc015b71a40d4b01e887708e4c3f034e916e0cd5ca840dfa2e482ec56ccd4520",
+     "sha256": "602e68affdf791d29fa30262e1bd39beaafac489eb342fe239ab373c7eaa56b1",
      "size": 772281,
      "build_artifact": "redevops-ubuntu-24.04-arm"
+    },
+    {
+     "file": "linux-deb-third-party-sources-index.json",
+     "asset": "linux-deb-third-party-sources-index.json",
+     "role": "source-index",
+     "sha256": "a210681a02515dfea35bfb12b0faeedfb17246fa6c21adbc509642437edcbf86",
+     "size": 9429,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "cssparser-macros-0.6.1.crate",
+     "asset": "cssparser-macros-0.6.1.crate",
+     "role": "source",
+     "sha256": "13b588ba4ac1a99f7f2964d24b3d896ddc6bf847ee3855dbd4366f058cfcd331",
+     "size": 7914,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "cssparser-0.36.0.crate",
+     "asset": "cssparser-0.36.0.crate",
+     "role": "source",
+     "sha256": "dae61cf9c0abb83bd659dab65b7e4e38d8236824c85f0f804f173567bda257d2",
+     "size": 56357,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "dtoa-short-0.3.5.crate",
+     "asset": "dtoa-short-0.3.5.crate",
+     "role": "source",
+     "sha256": "cd1511a7b6a56299bd043a9c167a6d2bfb37bf84a6dfceaba651168adfb43c87",
+     "size": 8287,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "option-ext-0.2.0.crate",
+     "asset": "option-ext-0.2.0.crate",
+     "role": "source",
+     "sha256": "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d",
+     "size": 7345,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "r-efi-5.2.0.crate",
+     "asset": "r-efi-5.2.0.crate",
+     "role": "source",
+     "sha256": "74765f6d916ee2faa39bc8e68e4f3ed8949b48cccdac59983d287a7cb71ce9c5",
+     "size": 64764,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "selectors-0.36.1.crate",
+     "asset": "selectors-0.36.1.crate",
+     "role": "source",
+     "sha256": "c5d9c0c92a92d33f08817311cf3f2c29a3538a8240e94a6a3c622ce652d7e00c",
+     "size": 69832,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "self_cell-1.3.0.crate",
+     "asset": "self_cell-1.3.0.crate",
+     "role": "source",
+     "sha256": "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813",
+     "size": 23869,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "pyinstaller-6.22.3.tar.gz",
+     "asset": "pyinstaller-6.22.3.tar.gz",
+     "role": "source",
+     "sha256": "05eb2f5615503e72939a7224d68b4aff572c6b0438ee4a17d0a4b481f399362d",
+     "size": 4437180,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "certifi-2026.10.19.tar.gz",
+     "asset": "certifi-2026.10.19.tar.gz",
+     "role": "source",
+     "sha256": "035c1e85572b141bf1c3a3eff0e33a8eb74917522f2559075ff8d2fea780a1ae",
+     "size": 137598,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "gcc-14_14.2.0-4ubuntu2_24.04.1.debian.tar.xz",
+     "asset": "gcc-14_14.2.0-4ubuntu2_24.04.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "cfece214c2fb790ef5f3baffb9a53e40618e7ae12d053610b251e94d77d08ade",
+     "size": 1950432,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "gcc-14_14.2.0-4ubuntu2_24.04.1.dsc",
+     "asset": "gcc-14_14.2.0-4ubuntu2_24.04.1.dsc",
+     "role": "source",
+     "sha256": "50950080874a6ec6780dd60c243e21d9cda9d736bb32bca98d16095d27cc01b5",
+     "size": 46930,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "gcc-14_14.2.0.orig.tar.gz",
+     "asset": "gcc-14_14.2.0.orig.tar.gz",
+     "role": "source",
+     "sha256": "768c314c11eeab56ccebb91eb42ec4a41122fa94f0d83400126401942622197b",
+     "size": 97158172,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "gcc-14_14.2.0-4ubuntu2_24.04.2.debian.tar.xz",
+     "asset": "gcc-14_14.2.0-4ubuntu2_24.04.2.debian.tar.xz",
+     "role": "source",
+     "sha256": "e403415c9a697e50e25ace2a0a0f462a01723bd23825e70e08c31c419564af36",
+     "size": 1951192,
+     "build_artifact": "third-party-sources"
+    },
+    {
+     "file": "gcc-14_14.2.0-4ubuntu2_24.04.2.dsc",
+     "asset": "gcc-14_14.2.0-4ubuntu2_24.04.2.dsc",
+     "role": "source",
+     "sha256": "a9e320890099ff59d9f20deaf2077ef70f33e444dbfb58336212f07577b4b0ad",
+     "size": 46925,
+     "build_artifact": "third-party-sources"
     }
-   ],
-   "gaps": [
-    "the owner-signed post-sign record and release-scope report of this group are not made yet",
-    "no real-build audit record of either deb yet",
-    "the hosted exact-source copies (linux-deb-third-party-sources-index.json and its files) are not staged"
    ]
   },
   "linux-appimage": {
-   "status": "pending",
+   "status": "qualified",
    "channel": "github-release",
    "source": {
-    "commit": "d4588f2f3358a567191f756740e4bb0d19d4daac",
-    "tree": "79b7aeb4838393428043e1cdefeedbba3191a581"
+    "commit": "29e29c73fc8e2941f107db9954f6d668b0a6640e",
+    "tree": "2734f86c5b9d4daf16ef39cc7ccb3f0c0145c5b8"
    },
    "build": [
     {
      "workflow": "native-packaging.yml",
-     "run_id": "52172526939",
+     "run_id": "53044293557",
      "artifacts": [
       "redevops-ubuntu-24.04",
-      "redevops-ubuntu-24.04-arm"
+      "redevops-ubuntu-24.04-arm",
+      "linux-appimage-sources"
      ]
     }
    ],
-   "records": {},
+   "records": {
+    "postsign": {
+     "path": "packaging/signing/presign/postsign-record-linux.json",
+     "sha256": "5b79cdd5b9f1e45c7d753bdc7efa78a2db5866005b422b9df5ba91d342413395"
+    },
+    "release_gate_report": {
+     "path": "packaging/signing/presign/release-gate-report-linux.json",
+     "sha256": "d92c0fa99ef6831de73336f735fea15e25de79136b9f936950ac842790be2a86"
+    }
+   },
    "artifacts": [
     {
      "file": "Agentic Apps R0-prime_0.1.12_amd64.AppImage",
      "role": "installer",
      "variant": "linux-amd64 (AppImage)",
-     "sha256": "2419aa12131771f6ad2a42fff7ced4238cc45c4632d1317b31088cdbe8de5ae1",
-     "size": 137222648,
+     "sha256": "7cabe2762792d885ae40e627b6f8d9859728823f61c880692b3de00ccbeeceaa",
+     "size": 137284088,
      "build_artifact": "redevops-ubuntu-24.04",
-     "qualification": []
+     "qualification": [
+      {
+       "kind": "postsign-record",
+       "path": "packaging/signing/presign/postsign-record-linux.json",
+       "sha256": "5b79cdd5b9f1e45c7d753bdc7efa78a2db5866005b422b9df5ba91d342413395",
+       "harness": "sha256:a393529fc9c9ce496c6d58958766bba225dd63b589a564ed48a1c5c3feb01867"
+      },
+      {
+       "kind": "real-build-audit",
+       "path": "audits/7cabe2762792d885ae40e627b6f8d9859728823f61c880692b3de00ccbeeceaa/linux-appimage-amd64.json",
+       "sha256": "7b4bceb499f84c234141ffc848827091feac77ba8eaa831920d23b7bb2f604ba",
+       "harness": "git:13561f695545d94813b06cb54d810cb5726ebf85"
+      },
+      {
+       "kind": "release-gate-report",
+       "path": "packaging/signing/presign/release-gate-report-linux.json",
+       "sha256": "d92c0fa99ef6831de73336f735fea15e25de79136b9f936950ac842790be2a86",
+       "harness": "sha256:a393529fc9c9ce496c6d58958766bba225dd63b589a564ed48a1c5c3feb01867"
+      }
+     ]
     },
     {
      "file": "Agentic Apps R0-prime_0.1.12_aarch64.AppImage",
      "role": "installer",
      "variant": "linux-arm64 (AppImage)",
-     "sha256": "300ebc17b449a4825d823fc5df5cfeb05aa82b0ed0ebbccd5288449d9ea88d6a",
-     "size": 129886728,
+     "sha256": "95ec3d0bb1e7297a96d691eb825df03e1fa5a967267f7a310299a0eef1bf0bcf",
+     "size": 129960456,
      "build_artifact": "redevops-ubuntu-24.04-arm",
-     "qualification": []
+     "qualification": [
+      {
+       "kind": "postsign-record",
+       "path": "packaging/signing/presign/postsign-record-linux.json",
+       "sha256": "5b79cdd5b9f1e45c7d753bdc7efa78a2db5866005b422b9df5ba91d342413395",
+       "harness": "sha256:a393529fc9c9ce496c6d58958766bba225dd63b589a564ed48a1c5c3feb01867"
+      },
+      {
+       "kind": "real-build-audit",
+       "path": "audits/95ec3d0bb1e7297a96d691eb825df03e1fa5a967267f7a310299a0eef1bf0bcf/linux-appimage-aarch64.json",
+       "sha256": "5190587e4b568f89e3c250c15fb842d072c1799a598b1c767e45e64caf85f054",
+       "harness": "git:13561f695545d94813b06cb54d810cb5726ebf85"
+      },
+      {
+       "kind": "release-gate-report",
+       "path": "packaging/signing/presign/release-gate-report-linux.json",
+       "sha256": "d92c0fa99ef6831de73336f735fea15e25de79136b9f936950ac842790be2a86",
+       "harness": "sha256:a393529fc9c9ce496c6d58958766bba225dd63b589a564ed48a1c5c3feb01867"
+      }
+     ]
     },
     {
      "file": "linux-appimage-inventory-amd64.json",
      "role": "source-inventory",
-     "sha256": "ed4408c2b59e347dd807e9a7bb60bb35750711dce505ddad5c4f4739dc80b3a1",
-     "size": 211351,
+     "sha256": "ef76fd32b931be372aaa17531090dcdea839210b522e33f492c451453bd4cd78",
+     "size": 211355,
      "build_artifact": "redevops-ubuntu-24.04"
     },
     {
      "file": "linux-appimage-inventory-arm64.json",
      "role": "source-inventory",
-     "sha256": "c63790346f6527ee7340ff7c7370a89393da2dc426534ce42d8d94147799379e",
+     "sha256": "911a8450d5aba47f6b532f2ef1092484934e01a24c36510f6ad8d836e6bd97f3",
      "size": 210687,
      "build_artifact": "redevops-ubuntu-24.04-arm"
+    },
+    {
+     "file": "linux-appimage-sources-index.json",
+     "asset": "linux-appimage-sources-index.json",
+     "role": "source-index",
+     "sha256": "956f9ea27f05848d772bdef315ab2582e015d177ac46ea6d718b946956344075",
+     "size": 143318,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "at-spi2-core_2.52.0-1build1.debian.tar.xz",
+     "asset": "at-spi2-core_2.52.0-1build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "20bda0a6815fb1e7c6ca286a02b4b70aaa706f304664aad30bd88a4ee163b91c",
+     "size": 19940,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "at-spi2-core_2.52.0-1build1.dsc",
+     "asset": "at-spi2-core_2.52.0-1build1.dsc",
+     "role": "source",
+     "sha256": "16b82af63769eefb96343366f34545f2af2de5c3661c83293f50969de7fa450a",
+     "size": 3906,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "at-spi2-core_2.52.0.orig.tar.xz",
+     "asset": "at-spi2-core_2.52.0.orig.tar.xz",
+     "role": "source",
+     "sha256": "0ac3fc8320c8d01fa147c272ba7fa03806389c6b03d3c406d0823e30e35ff5ab",
+     "size": 574684,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "avahi_0.8-13ubuntu6.2.debian.tar.xz",
+     "asset": "avahi_0.8-13ubuntu6.2.debian.tar.xz",
+     "role": "source",
+     "sha256": "2504d0970d1d599750b437bfd614e2fd587a40a20de686beb39d0db5e1ae62c9",
+     "size": 52976,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "avahi_0.8-13ubuntu6.2.dsc",
+     "asset": "avahi_0.8-13ubuntu6.2.dsc",
+     "role": "source",
+     "sha256": "3271e7290fee29a70d1449c04c5480653cf8cb9945eeb7d961d009170c1c43e9",
+     "size": 4231,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "avahi_0.8.orig.tar.gz",
+     "asset": "avahi_0.8.orig.tar.gz",
+     "role": "source",
+     "sha256": "060309d7a333d38d951bc27598c677af1796934dbd98e1024e7ad8de798fedda",
+     "size": 1591458,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "ayatana-ido_0.10.1-1build2.debian.tar.xz",
+     "asset": "ayatana-ido_0.10.1-1build2.debian.tar.xz",
+     "role": "source",
+     "sha256": "8e7dc1bf8263ecf8a8827ec85e6a2e44aa544334f6df1137685aed4308f6bf12",
+     "size": 15372,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "ayatana-ido_0.10.1-1build2.dsc",
+     "asset": "ayatana-ido_0.10.1-1build2.dsc",
+     "role": "source",
+     "sha256": "0360105aa8a769a8b0b25c90c532c42579c738f11ec2908e3f394b56b5c8feb1",
+     "size": 2726,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "ayatana-ido_0.10.1.orig.tar.gz",
+     "asset": "ayatana-ido_0.10.1.orig.tar.gz",
+     "role": "source",
+     "sha256": "53dd289b2d850211b48e8b1924834e14c45dbe9e9a74be36e556cd1e23e9a376",
+     "size": 116635,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "ayatana-ido_0.10.1.orig.tar.gz.asc",
+     "asset": "ayatana-ido_0.10.1.orig.tar.gz.asc",
+     "role": "source",
+     "sha256": "a3ef1a00ff3cf9f6e4ea5cb3c19516b41ff503c2ed509832b04bc9a1f0345f5b",
+     "size": 833,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "base-files_13ubuntu10.5.dsc",
+     "asset": "base-files_13ubuntu10.5.dsc",
+     "role": "source",
+     "sha256": "326996812284298ceb029ae175af1bc55480c977f652469775983b53ae005d9a",
+     "size": 1625,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "base-files_13ubuntu10.5.tar.xz",
+     "asset": "base-files_13ubuntu10.5.tar.xz",
+     "role": "source",
+     "sha256": "536ba84ca53e25f5c0aa46c144fddcdad1e477c7a470e70baccd17d7ecfdfc41",
+     "size": 94204,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "brotli_1.1.0-2ubuntu0.1.debian.tar.xz",
+     "asset": "brotli_1.1.0-2ubuntu0.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "744230cae71f1ba9fbef6b897195393dca0f94641b286a3a183898fe6a77ef59",
+     "size": 7892,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "brotli_1.1.0-2ubuntu0.1.dsc",
+     "asset": "brotli_1.1.0-2ubuntu0.1.dsc",
+     "role": "source",
+     "sha256": "20d71900a6ed7f7edf6ef3b0084892510aae1b3b72ed7b99f38919f802c2a779",
+     "size": 2376,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "brotli_1.1.0.orig.tar.gz",
+     "asset": "brotli_1.1.0.orig.tar.gz",
+     "role": "source",
+     "sha256": "10973f4b4199eafa1d5735ef661ddb2ec2f97319ee9fd1824d4aabe08cff5265",
+     "size": 512036,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "bzip2_1.0.8-5.1ubuntu0.1.debian.tar.bz2",
+     "asset": "bzip2_1.0.8-5.1ubuntu0.1.debian.tar.bz2",
+     "role": "source",
+     "sha256": "77c61e0490ff7cf49aa8ffe62e117e85b3af08e14341c4b851f8d7ec757fe099",
+     "size": 27529,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "bzip2_1.0.8-5.1ubuntu0.1.dsc",
+     "asset": "bzip2_1.0.8-5.1ubuntu0.1.dsc",
+     "role": "source",
+     "sha256": "87d782671790af480ab3c3b258885ad2c239e41772e0116ceda6446c493f9dd4",
+     "size": 1699,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "bzip2_1.0.8.orig.tar.gz",
+     "asset": "bzip2_1.0.8.orig.tar.gz",
+     "role": "source",
+     "sha256": "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269",
+     "size": 810029,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "cairo_1.18.0-3build1.debian.tar.xz",
+     "asset": "cairo_1.18.0-3build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "0f5853ec9851bdbedfb4a45221baa0fae44e3bf7ed1492826e1b8459b610355c",
+     "size": 29880,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "cairo_1.18.0-3build1.dsc",
+     "asset": "cairo_1.18.0-3build1.dsc",
+     "role": "source",
+     "sha256": "873d57c66682a2bd419a696c4d47df5f27888c6fab022ce88e885c3b394d5b75",
+     "size": 2780,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "cairo_1.18.0.orig.tar.xz",
+     "asset": "cairo_1.18.0.orig.tar.xz",
+     "role": "source",
+     "sha256": "243a0736b978a33dee29f9cca7521733b78a65b5418206fef7bd1c3d4cf10b64",
+     "size": 33761148,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "colord_1.4.7-1build2.debian.tar.xz",
+     "asset": "colord_1.4.7-1build2.debian.tar.xz",
+     "role": "source",
+     "sha256": "207b1db79b231c22215c438e46c4140f934fa4ca28bd44ce9851ea20131857db",
+     "size": 32572,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "colord_1.4.7-1build2.dsc",
+     "asset": "colord_1.4.7-1build2.dsc",
+     "role": "source",
+     "sha256": "298cc8c68b0cb93adfe90db6ba9a16208dc7ccb372dbaa528dfbfdad30709e4d",
+     "size": 3592,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "colord_1.4.7.orig.tar.xz",
+     "asset": "colord_1.4.7.orig.tar.xz",
+     "role": "source",
+     "sha256": "de02d9910634ae159547585cec414e450f711c27235453b4f9b38a9f2361a653",
+     "size": 1799168,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "colord_1.4.7.orig.tar.xz.asc",
+     "asset": "colord_1.4.7.orig.tar.xz.asc",
+     "role": "source",
+     "sha256": "d5978308314fa371dc18da192db7182e3710d479d8dcc378f4ccb07b11459b60",
+     "size": 488,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "cups_2.4.7-1.2ubuntu7.14.debian.tar.xz",
+     "asset": "cups_2.4.7-1.2ubuntu7.14.debian.tar.xz",
+     "role": "source",
+     "sha256": "dede081be847c8d86dc6fa5060a03ddbd0787d8cd83d6aa9213fc53bb4c2a640",
+     "size": 431720,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "cups_2.4.7-1.2ubuntu7.14.dsc",
+     "asset": "cups_2.4.7-1.2ubuntu7.14.dsc",
+     "role": "source",
+     "sha256": "b70fff9e2c28d20673c2dd29792d5b70da66d0e9fbe52423edac84bdcb19ec19",
+     "size": 3192,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "cups_2.4.7.orig.tar.gz",
+     "asset": "cups_2.4.7.orig.tar.gz",
+     "role": "source",
+     "sha256": "dd54228dd903526428ce7e37961afaed230ad310788141da75cebaa08362cf6c",
+     "size": 8134809,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "cups_2.4.7-1.2ubuntu7.17.debian.tar.xz",
+     "asset": "cups_2.4.7-1.2ubuntu7.17.debian.tar.xz",
+     "role": "source",
+     "sha256": "fc576f4dc7c0d3b3f307223155d82b7214fa7865b42a6849712dc60403535917",
+     "size": 446992,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "cups_2.4.7-1.2ubuntu7.17.dsc",
+     "asset": "cups_2.4.7-1.2ubuntu7.17.dsc",
+     "role": "source",
+     "sha256": "96dd8c2cb46330e33cff62f0490e6ec1066306a7ade2789dfe8faef58457aefe",
+     "size": 3192,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "dbus_1.14.10-4ubuntu4.2.debian.tar.xz",
+     "asset": "dbus_1.14.10-4ubuntu4.2.debian.tar.xz",
+     "role": "source",
+     "sha256": "614eb7ad98fe697e8bea0d7f5237fff4249727e56876b7adf59ea3e574a4ecc5",
+     "size": 85084,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "dbus_1.14.10-4ubuntu4.2.dsc",
+     "asset": "dbus_1.14.10-4ubuntu4.2.dsc",
+     "role": "source",
+     "sha256": "e7ffaed423e2327fee214b6ef865c5e34bee580403c95071c5e32c018e3d1695",
+     "size": 3747,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "dbus_1.14.10.orig.tar.xz",
+     "asset": "dbus_1.14.10.orig.tar.xz",
+     "role": "source",
+     "sha256": "ba1f21d2bd9d339da2d4aa8780c09df32fea87998b73da24f49ab9df1e36a50f",
+     "size": 1372328,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "dbus_1.14.10.orig.tar.xz.asc",
+     "asset": "dbus_1.14.10.orig.tar.xz.asc",
+     "role": "source",
+     "sha256": "5f292cd0603c3d736026ed3f4d1c1937847981669c1f0a389083518f013e1081",
+     "size": 833,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "elfutils_0.190-1.1ubuntu0.2.debian.tar.xz",
+     "asset": "elfutils_0.190-1.1ubuntu0.2.debian.tar.xz",
+     "role": "source",
+     "sha256": "7910aa758903c2d702a32b4b63ddc563e95a0024b5f21551e917bd2034c91a2f",
+     "size": 49520,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "elfutils_0.190-1.1ubuntu0.2.dsc",
+     "asset": "elfutils_0.190-1.1ubuntu0.2.dsc",
+     "role": "source",
+     "sha256": "e99a910dce4a8852a54007deed21d3b622849001771c4c128dc168751eec318c",
+     "size": 3369,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "elfutils_0.190.orig.tar.bz2",
+     "asset": "elfutils_0.190.orig.tar.bz2",
+     "role": "source",
+     "sha256": "8e00a3a9b5f04bc1dc273ae86281d2d26ed412020b391ffcc23198f10231d692",
+     "size": 9162766,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "enchant-2_2.3.3-2build2.debian.tar.xz",
+     "asset": "enchant-2_2.3.3-2build2.debian.tar.xz",
+     "role": "source",
+     "sha256": "3f372adfff1c5dc54eca49d1879950ebc564f8d268c987ab1f8703d9105e2dad",
+     "size": 10624,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "enchant-2_2.3.3-2build2.dsc",
+     "asset": "enchant-2_2.3.3-2build2.dsc",
+     "role": "source",
+     "sha256": "6d013c0fa175ca3cb491e6cd0e3c09ffa69fc726894f88e0ded65eac1e65f6d5",
+     "size": 2525,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "enchant-2_2.3.3.orig.tar.gz",
+     "asset": "enchant-2_2.3.3.orig.tar.gz",
+     "role": "source",
+     "sha256": "3da12103f11cf49c3cf2fd2ce3017575c5321a489e5b9bfa81dd91ec413f3891",
+     "size": 990877,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gcc-14_14.2.0-4ubuntu2_24.04.1.debian.tar.xz",
+     "asset": "gcc-14_14.2.0-4ubuntu2_24.04.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "cfece214c2fb790ef5f3baffb9a53e40618e7ae12d053610b251e94d77d08ade",
+     "size": 1950432,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gcc-14_14.2.0-4ubuntu2_24.04.1.dsc",
+     "asset": "gcc-14_14.2.0-4ubuntu2_24.04.1.dsc",
+     "role": "source",
+     "sha256": "50950080874a6ec6780dd60c243e21d9cda9d736bb32bca98d16095d27cc01b5",
+     "size": 46930,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gcc-14_14.2.0.orig.tar.gz",
+     "asset": "gcc-14_14.2.0.orig.tar.gz",
+     "role": "source",
+     "sha256": "768c314c11eeab56ccebb91eb42ec4a41122fa94f0d83400126401942622197b",
+     "size": 97158172,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gdk-pixbuf_2.42.10_dfsg-3ubuntu3.4.debian.tar.xz",
+     "asset": "gdk-pixbuf_2.42.10_dfsg-3ubuntu3.4.debian.tar.xz",
+     "role": "source",
+     "sha256": "e202f8bca1d36d940e533b85e0ae14dae1e30e9ba65a04829be6cfe752069656",
+     "size": 30160,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gdk-pixbuf_2.42.10_dfsg-3ubuntu3.4.dsc",
+     "asset": "gdk-pixbuf_2.42.10_dfsg-3ubuntu3.4.dsc",
+     "role": "source",
+     "sha256": "04606afd77d9037bb66965bb0675e27b62e0ac9a05b3245534458e9cc7ceb9b0",
+     "size": 3187,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gdk-pixbuf_2.42.10_dfsg.orig.tar.xz",
+     "asset": "gdk-pixbuf_2.42.10_dfsg.orig.tar.xz",
+     "role": "source",
+     "sha256": "46663e445468e92f4a0ca876b02aed4f8758595ee3acfaa6ef3ba2b29e1c1930",
+     "size": 6439240,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "glib-networking_2.80.0-1build1.debian.tar.xz",
+     "asset": "glib-networking_2.80.0-1build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "747ba889a1d2811195faddbb27921272a0fafde44b13e03ad4987e167ba0fab8",
+     "size": 12480,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "glib-networking_2.80.0-1build1.dsc",
+     "asset": "glib-networking_2.80.0-1build1.dsc",
+     "role": "source",
+     "sha256": "88f7a1598d255361069ce1ac02fdc2cacd539f63440325cecaa98850d2d7011a",
+     "size": 2605,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "glib-networking_2.80.0.orig.tar.xz",
+     "asset": "glib-networking_2.80.0.orig.tar.xz",
+     "role": "source",
+     "sha256": "d8f4f1aab213179ae3351617b59dab5de6bcc9e785021eee178998ebd4bb3acf",
+     "size": 287044,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "glib2.0_2.80.0-6ubuntu3.10.debian.tar.xz",
+     "asset": "glib2.0_2.80.0-6ubuntu3.10.debian.tar.xz",
+     "role": "source",
+     "sha256": "9790a8bbf6d775f8a482f3862a64b2127330a1866ceaf04c85be34fbd2698254",
+     "size": 178808,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "glib2.0_2.80.0-6ubuntu3.10.dsc",
+     "asset": "glib2.0_2.80.0-6ubuntu3.10.dsc",
+     "role": "source",
+     "sha256": "0ee18e055f5fba9a33763f94823b44ab38e4f677f625ba7540486fe03b436136",
+     "size": 4080,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "glib2.0_2.80.0.orig-unicode-data.tar.xz",
+     "asset": "glib2.0_2.80.0.orig-unicode-data.tar.xz",
+     "role": "source",
+     "sha256": "38680f78a0ae6258826418cb5096c19ae3566ba8fee0a2112a0ec40056e58729",
+     "size": 263364,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "glib2.0_2.80.0.orig.tar.xz",
+     "asset": "glib2.0_2.80.0.orig.tar.xz",
+     "role": "source",
+     "sha256": "8228a92f92a412160b139ae68b6345bd28f24434a7b5af150ebe21ff587a561d",
+     "size": 5510536,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gnutls28_3.8.3-1.1ubuntu3.6.debian.tar.xz",
+     "asset": "gnutls28_3.8.3-1.1ubuntu3.6.debian.tar.xz",
+     "role": "source",
+     "sha256": "b4cc6ebad4cb21ffe82d094f6d9c90de31e08a8b31ed36911a2adbe5aaa56d47",
+     "size": 124984,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gnutls28_3.8.3-1.1ubuntu3.6.dsc",
+     "asset": "gnutls28_3.8.3-1.1ubuntu3.6.dsc",
+     "role": "source",
+     "sha256": "34455be2f5fb343b5833ff40cc00623106326e6cc88aaf9862943f6b3aa5ab60",
+     "size": 3397,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gnutls28_3.8.3.orig.tar.xz",
+     "asset": "gnutls28_3.8.3.orig.tar.xz",
+     "role": "source",
+     "sha256": "f74fc5954b27d4ec6dfbb11dea987888b5b124289a3703afcada0ee520f4173e",
+     "size": 6463720,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gnutls28_3.8.3.orig.tar.xz.asc",
+     "asset": "gnutls28_3.8.3.orig.tar.xz.asc",
+     "role": "source",
+     "sha256": "b2b90d225728890b0e2aa7c05e5f25f8ba1282821b46e72cd99f0c732b639cef",
+     "size": 854,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gobject-introspection_1.80.1-1.debian.tar.xz",
+     "asset": "gobject-introspection_1.80.1-1.debian.tar.xz",
+     "role": "source",
+     "sha256": "ca74639e51c61b6790192a553825a5392018f2b1b25cad571ac71a977775ec0c",
+     "size": 56948,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gobject-introspection_1.80.1-1.dsc",
+     "asset": "gobject-introspection_1.80.1-1.dsc",
+     "role": "source",
+     "sha256": "697a3da78aa79591546b9a916be4733d8a96992a67da46a46f0537ede38e20a8",
+     "size": 4044,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gobject-introspection_1.80.1.orig-glib.tar.xz",
+     "asset": "gobject-introspection_1.80.1.orig-glib.tar.xz",
+     "role": "source",
+     "sha256": "b3764dd6e29b664085921dd4dd6ba2430fc19760ab6857ecfa3ebd4e8c1d114c",
+     "size": 5475296,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gobject-introspection_1.80.1.orig.tar.xz",
+     "asset": "gobject-introspection_1.80.1.orig.tar.xz",
+     "role": "source",
+     "sha256": "a1df7c424e15bda1ab639c00e9051b9adf5cea1a9e512f8a603b53cd199bc6d8",
+     "size": 1040228,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "graphite2_1.3.14-2ubuntu0.24.04.1.debian.tar.xz",
+     "asset": "graphite2_1.3.14-2ubuntu0.24.04.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "1a860887ab20f97acd841511d2318649cee3a31ad990a150f2999c36afa72693",
+     "size": 15004,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "graphite2_1.3.14-2ubuntu0.24.04.1.dsc",
+     "asset": "graphite2_1.3.14-2ubuntu0.24.04.1.dsc",
+     "role": "source",
+     "sha256": "c34a4358cdadcf881fe9794e13c27650f1c5de7bcd3aaf9a40a908047c4d44b4",
+     "size": 2682,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "graphite2_1.3.14.orig.tar.gz",
+     "asset": "graphite2_1.3.14.orig.tar.gz",
+     "role": "source",
+     "sha256": "7a3b342c5681921ce2e0c2496509d30b5b078399d5a7bd2358f95166d57d91df",
+     "size": 6629829,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gsettings-desktop-schemas_46.1-0ubuntu1.debian.tar.xz",
+     "asset": "gsettings-desktop-schemas_46.1-0ubuntu1.debian.tar.xz",
+     "role": "source",
+     "sha256": "07d90109bcd034f146770f40fabcd762050199fb58a47e2ee91fe83ff84eb6b4",
+     "size": 10608,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gsettings-desktop-schemas_46.1-0ubuntu1.dsc",
+     "asset": "gsettings-desktop-schemas_46.1-0ubuntu1.dsc",
+     "role": "source",
+     "sha256": "30271bfc798d9de7567a1c89ac8a982b957580f3c17485ddffa591d8f0d299e5",
+     "size": 2833,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gsettings-desktop-schemas_46.1.orig.tar.xz",
+     "asset": "gsettings-desktop-schemas_46.1.orig.tar.xz",
+     "role": "source",
+     "sha256": "9b88101437a6958ebe6bbd812e49bbf1d09cc667011e415559d847e870468a61",
+     "size": 779204,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gst-plugins-base1.0_1.24.2-1ubuntu0.9.debian.tar.xz",
+     "asset": "gst-plugins-base1.0_1.24.2-1ubuntu0.9.debian.tar.xz",
+     "role": "source",
+     "sha256": "4f1e71bbadf403857186a8e5848284e4e376fc6508058d9de14de2ec2d403614",
+     "size": 74628,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gst-plugins-base1.0_1.24.2-1ubuntu0.9.dsc",
+     "asset": "gst-plugins-base1.0_1.24.2-1ubuntu0.9.dsc",
+     "role": "source",
+     "sha256": "9e92d5d478ceef9e706bcde6949e00e4ed707b24833dbf7682d8c779c7dfac50",
+     "size": 4142,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gst-plugins-base1.0_1.24.2.orig.tar.xz",
+     "asset": "gst-plugins-base1.0_1.24.2.orig.tar.xz",
+     "role": "source",
+     "sha256": "282f1cc8065c9b62eb6a0a20fb9e8328f8e5296df2458b7236daa729c41ae769",
+     "size": 2421032,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gst-plugins-base1.0_1.24.2.orig.tar.xz.asc",
+     "asset": "gst-plugins-base1.0_1.24.2.orig.tar.xz.asc",
+     "role": "source",
+     "sha256": "b8e22b9ecab549c22cee596f88f29da9112d56665fe42b12490fa33b2e4aa8d0",
+     "size": 833,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gstreamer1.0_1.24.2-1ubuntu0.2.debian.tar.xz",
+     "asset": "gstreamer1.0_1.24.2-1ubuntu0.2.debian.tar.xz",
+     "role": "source",
+     "sha256": "e5ee59471f4e7796552ccb360cbbf7b754d2ee5883e79df663c50b3ddadfb1ab",
+     "size": 51360,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gstreamer1.0_1.24.2-1ubuntu0.2.dsc",
+     "asset": "gstreamer1.0_1.24.2-1ubuntu0.2.dsc",
+     "role": "source",
+     "sha256": "d6544d35085a79a85b22052304b37e95f7b477d9d992783734d15d64fe563dea",
+     "size": 3198,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gstreamer1.0_1.24.2.orig.tar.xz",
+     "asset": "gstreamer1.0_1.24.2.orig.tar.xz",
+     "role": "source",
+     "sha256": "9cafdd23bd180f1681c56cd3a6879a8497ccf24da6f422a6b6f356fa074a8481",
+     "size": 1850672,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gstreamer1.0_1.24.2.orig.tar.xz.asc",
+     "asset": "gstreamer1.0_1.24.2.orig.tar.xz.asc",
+     "role": "source",
+     "sha256": "360f2173830a1624f6eb09fae72d5487f2cbd99b2cf83174890607e1eda96ec4",
+     "size": 833,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gtk_3.0_3.24.41-4ubuntu1.3.debian.tar.xz",
+     "asset": "gtk_3.0_3.24.41-4ubuntu1.3.debian.tar.xz",
+     "role": "source",
+     "sha256": "1a82c70d722296f15af0a00a737a0c552580c6bf3f527f9ef7e66f192fe1831c",
+     "size": 3666360,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gtk_3.0_3.24.41-4ubuntu1.3.dsc",
+     "asset": "gtk_3.0_3.24.41-4ubuntu1.3.dsc",
+     "role": "source",
+     "sha256": "b7ea9dda7ffd3f01f97d7ee673f130a82db5b346ade2d003e609e27886b35269",
+     "size": 4996,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gtk_3.0_3.24.41.orig.tar.xz",
+     "asset": "gtk_3.0_3.24.41.orig.tar.xz",
+     "role": "source",
+     "sha256": "47da61487af3087a94bc49296fd025ca0bc02f96ef06c556e7c8988bd651b6fa",
+     "size": 13188312,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "harfbuzz_8.3.0-2ubuntu0.1.debian.tar.xz",
+     "asset": "harfbuzz_8.3.0-2ubuntu0.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "a536451f5a7b00fe2198e57c88ba8dcc29ce7b861df30427704cc6b49ca119c6",
+     "size": 20600,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "harfbuzz_8.3.0-2ubuntu0.1.dsc",
+     "asset": "harfbuzz_8.3.0-2ubuntu0.1.dsc",
+     "role": "source",
+     "sha256": "0a9f4271ee33017a2d08bdcdf2728c8f043c210c1c4a4ed36561b1da88ce2a89",
+     "size": 3048,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "harfbuzz_8.3.0.orig.tar.xz",
+     "asset": "harfbuzz_8.3.0.orig.tar.xz",
+     "role": "source",
+     "sha256": "109501eaeb8bde3eadb25fab4164e993fbace29c3d775bcaa1c1e58e2f15f847",
+     "size": 19002808,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "hyphen_2.8.8-7build3.debian.tar.xz",
+     "asset": "hyphen_2.8.8-7build3.debian.tar.xz",
+     "role": "source",
+     "sha256": "e63e00149f4932d5e7d15642cfc275b924540ce2fad83921ad742771f1db7c00",
+     "size": 12800,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "hyphen_2.8.8-7build3.dsc",
+     "asset": "hyphen_2.8.8-7build3.dsc",
+     "role": "source",
+     "sha256": "9468a606ff7d191beed4459a3b99e73b05667f8d3181ae1bf22857b7e6cb9d76",
+     "size": 2218,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "hyphen_2.8.8.orig.tar.gz",
+     "asset": "hyphen_2.8.8.orig.tar.gz",
+     "role": "source",
+     "sha256": "304636d4eccd81a14b6914d07b84c79ebb815288c76fe027b9ebff6ff24d5705",
+     "size": 638369,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "icu_74.2-1ubuntu3.1.debian.tar.xz",
+     "asset": "icu_74.2-1ubuntu3.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "45c74f50709547b0bfe3de020fd77be92c44d55e7020e718b0a47a0d0382f074",
+     "size": 64432,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "icu_74.2-1ubuntu3.1.dsc",
+     "asset": "icu_74.2-1ubuntu3.1.dsc",
+     "role": "source",
+     "sha256": "6cbf2e7018b5d16d634994e32af96f4d60f4468c36674c57f897b68812bbd883",
+     "size": 2350,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "icu_74.2.orig.tar.gz",
+     "asset": "icu_74.2.orig.tar.gz",
+     "role": "source",
+     "sha256": "5e4fb11d6a3e6b85afb55de8da8a71538f1d8fd64fce893986b37d60e5bb0091",
+     "size": 26618071,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "icu_74.2.orig.tar.gz.asc",
+     "asset": "icu_74.2.orig.tar.gz.asc",
+     "role": "source",
+     "sha256": "1ca528b0017bae639fec7e89e3f988d0fa7def3e2436e5f7f5f9ec7dec2d9ece",
+     "size": 659,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "icu_74.2-1ubuntu3.3.debian.tar.xz",
+     "asset": "icu_74.2-1ubuntu3.3.debian.tar.xz",
+     "role": "source",
+     "sha256": "6acccdb9a88a8cdd2b54fa9d08a42efb42e485c47b8ce37be81c73e7ee6ca646",
+     "size": 66372,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "icu_74.2-1ubuntu3.3.dsc",
+     "asset": "icu_74.2-1ubuntu3.3.dsc",
+     "role": "source",
+     "sha256": "36c788f4ab92f46c0fe69ba1e008e1197e81adadc88ac1ba2544b03352224f80",
+     "size": 2351,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "keyutils_1.6.3-3build1.debian.tar.xz",
+     "asset": "keyutils_1.6.3-3build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "71904f9f862c496333fd04c7af70c15b42198b90b41f460c501c80e86c3f1d3d",
+     "size": 13456,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "keyutils_1.6.3-3build1.dsc",
+     "asset": "keyutils_1.6.3-3build1.dsc",
+     "role": "source",
+     "sha256": "d81679165d93bfcadd5bf3fdca123ce0e4562e2ad9712aa2b9d8c2d1c701324d",
+     "size": 2211,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "keyutils_1.6.3.orig.tar.gz",
+     "asset": "keyutils_1.6.3.orig.tar.gz",
+     "role": "source",
+     "sha256": "a61d5706136ae4c05bd48f86186bcfdbd88dd8bd5107e3e195c924cfc1b39bb4",
+     "size": 137022,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "krb5_1.20.1-6ubuntu2.12.debian.tar.xz",
+     "asset": "krb5_1.20.1-6ubuntu2.12.debian.tar.xz",
+     "role": "source",
+     "sha256": "c4c73827fcfa5216706f961d8c644afe822629c322bf6d15baac3767fbda0b3e",
+     "size": 150340,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "krb5_1.20.1-6ubuntu2.12.dsc",
+     "asset": "krb5_1.20.1-6ubuntu2.12.dsc",
+     "role": "source",
+     "sha256": "77b14fb3160e5cebfb5b97188301715f412a90262d7b70f53a03cad322b0909b",
+     "size": 3846,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "krb5_1.20.1.orig.tar.gz",
+     "asset": "krb5_1.20.1.orig.tar.gz",
+     "role": "source",
+     "sha256": "704aed49b19eb5a7178b34b2873620ec299db08752d6a8574f95d41879ab8851",
+     "size": 8661660,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "lcms2_2.14-2ubuntu0.1.debian.tar.xz",
+     "asset": "lcms2_2.14-2ubuntu0.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "3687da63f57e4133918208fe841e72e3a526de91bdd50e55b2f2d564b085abad",
+     "size": 12760,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "lcms2_2.14-2ubuntu0.1.dsc",
+     "asset": "lcms2_2.14-2ubuntu0.1.dsc",
+     "role": "source",
+     "sha256": "26e71fc172df784f47b04ce18e4783982d83e859ade9c60c08bed9e7c539347a",
+     "size": 2059,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "lcms2_2.14.orig.tar.gz",
+     "asset": "lcms2_2.14.orig.tar.gz",
+     "role": "source",
+     "sha256": "28474ea6f6591c4d4cee972123587001a4e6e353412a41b3e9e82219818d5740",
+     "size": 7406694,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libayatana-appindicator_0.5.93-1build3.debian.tar.xz",
+     "asset": "libayatana-appindicator_0.5.93-1build3.debian.tar.xz",
+     "role": "source",
+     "sha256": "90b6052050df827a82dfd7c875d933a828d67cf8c8712a924f415bf7b84e958a",
+     "size": 17880,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libayatana-appindicator_0.5.93-1build3.dsc",
+     "asset": "libayatana-appindicator_0.5.93-1build3.dsc",
+     "role": "source",
+     "sha256": "580c7a756453b08bc24791411e9198a546862c961dc2767647df10063dc44ccb",
+     "size": 3145,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libayatana-appindicator_0.5.93.orig.tar.gz",
+     "asset": "libayatana-appindicator_0.5.93.orig.tar.gz",
+     "role": "source",
+     "sha256": "1bce1c7ca71e26aa1a39b20a1bcbe3d7cc230ec048e579316885967d809cbacc",
+     "size": 123649,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libayatana-appindicator_0.5.93.orig.tar.gz.asc",
+     "asset": "libayatana-appindicator_0.5.93.orig.tar.gz.asc",
+     "role": "source",
+     "sha256": "080ba6153fdcd8c7cce224659befb76fd7137dfc848c9f9988b73ca6e55cf838",
+     "size": 833,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libbsd_0.12.1-1build1.1.debian.tar.xz",
+     "asset": "libbsd_0.12.1-1build1.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "4086dc52ae53f0d7625a593c331460377868edc2a5606f4d8a341565aa94b2be",
+     "size": 18732,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libbsd_0.12.1-1build1.1.dsc",
+     "asset": "libbsd_0.12.1-1build1.1.dsc",
+     "role": "source",
+     "sha256": "a44c2a70dbb9703c342ae49525507d22795b37308302c6167d72c3cbd3e76236",
+     "size": 2458,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libbsd_0.12.1.orig.tar.xz",
+     "asset": "libbsd_0.12.1.orig.tar.xz",
+     "role": "source",
+     "sha256": "d7747f8ec1baa6ff5c096a9dd587c061233dec90da0f1aedd66d830f6db6996a",
+     "size": 444048,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libbsd_0.12.1.orig.tar.xz.asc",
+     "asset": "libbsd_0.12.1.orig.tar.xz.asc",
+     "role": "source",
+     "sha256": "04a4b66da93ea3c761e15fcedd705a969b67597d0619c3ebc5fe3cf72d477f1f",
+     "size": 833,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libcap2_2.66-5ubuntu2.4.debian.tar.xz",
+     "asset": "libcap2_2.66-5ubuntu2.4.debian.tar.xz",
+     "role": "source",
+     "sha256": "7eb46752c6b59984494d2f641a049b9d4b394b7d1fe067729ccbc413c5943136",
+     "size": 24724,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libcap2_2.66-5ubuntu2.4.dsc",
+     "asset": "libcap2_2.66-5ubuntu2.4.dsc",
+     "role": "source",
+     "sha256": "8178019803f285b92e52e82cf84b0a6fc18840041270b2c588db826b8277e3e0",
+     "size": 2319,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libcap2_2.66.orig.tar.xz",
+     "asset": "libcap2_2.66.orig.tar.xz",
+     "role": "source",
+     "sha256": "15c40ededb3003d70a283fe587a36b7d19c8b3b554e33f86129c059a4bb466b2",
+     "size": 181592,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libdatrie_0.2.13-3build1.debian.tar.xz",
+     "asset": "libdatrie_0.2.13-3build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "7e321906339b790e881700643bba7e4fa66accf61788d466a94eaba25e30637b",
+     "size": 9776,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libdatrie_0.2.13-3build1.dsc",
+     "asset": "libdatrie_0.2.13-3build1.dsc",
+     "role": "source",
+     "sha256": "9d4bef261b1f1a5abd62c99ecdee5cd8b5dc09987b13d1ba1b66a73f1b1f0c6f",
+     "size": 2368,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libdatrie_0.2.13.orig.tar.xz",
+     "asset": "libdatrie_0.2.13.orig.tar.xz",
+     "role": "source",
+     "sha256": "12231bb2be2581a7f0fb9904092d24b0ed2a271a16835071ed97bed65267f4be",
+     "size": 314072,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libdbusmenu_18.10.20180917_bzr492_repack1-3.1ubuntu5.debian.tar.xz",
+     "asset": "libdbusmenu_18.10.20180917_bzr492_repack1-3.1ubuntu5.debian.tar.xz",
+     "role": "source",
+     "sha256": "2d00f79281340516f326468efee0e75651f0926834ce2671195f7a6b5945b314",
+     "size": 23096,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libdbusmenu_18.10.20180917_bzr492_repack1-3.1ubuntu5.dsc",
+     "asset": "libdbusmenu_18.10.20180917_bzr492_repack1-3.1ubuntu5.dsc",
+     "role": "source",
+     "sha256": "07189e030f82926a8d031bf64edeeab696196f9e4172ce0272eddd1912e46061",
+     "size": 3441,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libdbusmenu_18.10.20180917_bzr492_repack1.orig.tar.xz",
+     "asset": "libdbusmenu_18.10.20180917_bzr492_repack1.orig.tar.xz",
+     "role": "source",
+     "sha256": "41298b926573419f21864205317461750b833c596af6ab0bd206e13336f8cee3",
+     "size": 209408,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libepoxy_1.5.10-1build1.debian.tar.xz",
+     "asset": "libepoxy_1.5.10-1build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "c02353ecfdbf86caeff5269d44200f46207ebb8248656f8c26ff6cbce4fcebd4",
+     "size": 17596,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libepoxy_1.5.10-1build1.dsc",
+     "asset": "libepoxy_1.5.10-1build1.dsc",
+     "role": "source",
+     "sha256": "5569ae7a39c089ecc46296c57a2886b7e1b7219be0687fbc9ef9ae7997f21dae",
+     "size": 2227,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libepoxy_1.5.10.orig.tar.gz",
+     "asset": "libepoxy_1.5.10.orig.tar.gz",
+     "role": "source",
+     "sha256": "a7ced37f4102b745ac86d6a70a9da399cc139ff168ba6b8002b4d8d43c900c15",
+     "size": 332078,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libevdev_1.13.1_dfsg-1build1.debian.tar.xz",
+     "asset": "libevdev_1.13.1_dfsg-1build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "af4ac04d28f2b9965e3087858af37cc6229bc8438632b511301ba83a6e0fc516",
+     "size": 9380,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libevdev_1.13.1_dfsg-1build1.dsc",
+     "asset": "libevdev_1.13.1_dfsg-1build1.dsc",
+     "role": "source",
+     "sha256": "34e1914be1c9dd00bef613338a6e663a2fbbcd916f529f4406685d1e9105d6bc",
+     "size": 2395,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libevdev_1.13.1_dfsg.orig.tar.xz",
+     "asset": "libevdev_1.13.1_dfsg.orig.tar.xz",
+     "role": "source",
+     "sha256": "abfc2ce1ba3b7657deb77f510201b49c35ab572963f454fb5a316ed0d36e0efb",
+     "size": 348184,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libffi_3.4.6-1build1.debian.tar.xz",
+     "asset": "libffi_3.4.6-1build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "9d8712818b833baf002a2413552194b8770800cb20b802ba1d3714156eba14fe",
+     "size": 10736,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libffi_3.4.6-1build1.dsc",
+     "asset": "libffi_3.4.6-1build1.dsc",
+     "role": "source",
+     "sha256": "a7a2c320c04149192a6dd78df8be28b2b27fd38e48d76f2ee6ba0c19ae0758f6",
+     "size": 2055,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libffi_3.4.6.orig.tar.gz",
+     "asset": "libffi_3.4.6.orig.tar.gz",
+     "role": "source",
+     "sha256": "9ac790464c1eb2f5ab5809e978a1683e9393131aede72d1b0a0703771d3c6cda",
+     "size": 598175,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libgcrypt20_1.10.3-2ubuntu0.2.debian.tar.xz",
+     "asset": "libgcrypt20_1.10.3-2ubuntu0.2.debian.tar.xz",
+     "role": "source",
+     "sha256": "8298a57538f427d3c1112f2d86e374dd8223156e06b403f5c7945dd3d86f2050",
+     "size": 66364,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libgcrypt20_1.10.3-2ubuntu0.2.dsc",
+     "asset": "libgcrypt20_1.10.3-2ubuntu0.2.dsc",
+     "role": "source",
+     "sha256": "688df10bc9c90b241926470d1f12a4d5092157263a6c1555996c53bcf40ca7d1",
+     "size": 2914,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libgcrypt20_1.10.3.orig.tar.bz2",
+     "asset": "libgcrypt20_1.10.3.orig.tar.bz2",
+     "role": "source",
+     "sha256": "8b0870897ac5ac67ded568dcfadf45969cfa8a6beb0fd60af2a9eadc2a3272aa",
+     "size": 3783827,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libgcrypt20_1.10.3.orig.tar.bz2.asc",
+     "asset": "libgcrypt20_1.10.3.orig.tar.bz2.asc",
+     "role": "source",
+     "sha256": "f02a5f961b89c034a78decbb355ea5a8d9356df5a9636dec53ae548d7d814b14",
+     "size": 390,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libgudev_238-5ubuntu1.debian.tar.xz",
+     "asset": "libgudev_238-5ubuntu1.debian.tar.xz",
+     "role": "source",
+     "sha256": "121d2ef3de67bdd8f662634214a41be922d553b54fc4f2efc36e5df97f61adc3",
+     "size": 4964,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libgudev_238-5ubuntu1.dsc",
+     "asset": "libgudev_238-5ubuntu1.dsc",
+     "role": "source",
+     "sha256": "c2d915143623f1674413c119da0068f55087c407a958b154d144cc92f6f35a1b",
+     "size": 2475,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libgudev_238.orig.tar.xz",
+     "asset": "libgudev_238.orig.tar.xz",
+     "role": "source",
+     "sha256": "61266ab1afc9d73dbc60a8b2af73e99d2fdff47d99544d085760e4fa667b5dd1",
+     "size": 30548,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libidn2_2.3.7-2build1.1.debian.tar.xz",
+     "asset": "libidn2_2.3.7-2build1.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "50d3154a3a5b3506aa340c1784f96bfe0f4c5608e2a1a9dd265aa204da4ef327",
+     "size": 16468,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libidn2_2.3.7-2build1.1.dsc",
+     "asset": "libidn2_2.3.7-2build1.1.dsc",
+     "role": "source",
+     "sha256": "fa2970145d391578511ef78bc74a9ba7a57cff510d9e5fba39520f63b023986c",
+     "size": 2651,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libidn2_2.3.7.orig.tar.gz",
+     "asset": "libidn2_2.3.7.orig.tar.gz",
+     "role": "source",
+     "sha256": "4c21a791b610b9519b9d0e12b8097bf2f359b12f8dd92647611a929e6bfd7d64",
+     "size": 2155214,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libidn2_2.3.7.orig.tar.gz.asc",
+     "asset": "libidn2_2.3.7.orig.tar.gz.asc",
+     "role": "source",
+     "sha256": "d4e78fc1c5a5c35980be3a04dd864574f450d55921360b0aa19326c75ada4a98",
+     "size": 228,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libjpeg-turbo_2.1.5-2ubuntu2.debian.tar.xz",
+     "asset": "libjpeg-turbo_2.1.5-2ubuntu2.debian.tar.xz",
+     "role": "source",
+     "sha256": "57be35d38b31a88aae42a1242126b22b75395e4d3225092f8cca74082605f6d4",
+     "size": 108492,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libjpeg-turbo_2.1.5-2ubuntu2.dsc",
+     "asset": "libjpeg-turbo_2.1.5-2ubuntu2.dsc",
+     "role": "source",
+     "sha256": "7d17c0964d491cad7237491f28f1ee42d8335a57f9b1c01a5cd141bea418d3a2",
+     "size": 2535,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libjpeg-turbo_2.1.5.orig.tar.gz",
+     "asset": "libjpeg-turbo_2.1.5.orig.tar.gz",
+     "role": "source",
+     "sha256": "254f3642b04e309fee775123133c6464181addc150499561020312ec61c1bf7c",
+     "size": 2264471,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libmanette_0.2.7-1build2.debian.tar.xz",
+     "asset": "libmanette_0.2.7-1build2.debian.tar.xz",
+     "role": "source",
+     "sha256": "adf2b4ac67975e048b0c0bad9c1e34bda4dc2751a2294af02f48a0735e770c5b",
+     "size": 3996,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libmanette_0.2.7-1build2.dsc",
+     "asset": "libmanette_0.2.7-1build2.dsc",
+     "role": "source",
+     "sha256": "733a58ff96cb58bc95f93a003601d458e8b99a268b7ba38d6ca6e2714c8c1765",
+     "size": 2528,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libmanette_0.2.7.orig.tar.xz",
+     "asset": "libmanette_0.2.7.orig.tar.xz",
+     "role": "source",
+     "sha256": "cddd5c02a131072c19c6cde6f2cb2cd57eae7dacb50d14c337efd980baa51a51",
+     "size": 43928,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libmd_1.1.0-2build1.1.debian.tar.xz",
+     "asset": "libmd_1.1.0-2build1.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "ed337af7e336b7dbb6b246c339baa34c9e832bf614a44d06158238259df12307",
+     "size": 8448,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libmd_1.1.0-2build1.1.dsc",
+     "asset": "libmd_1.1.0-2build1.1.dsc",
+     "role": "source",
+     "sha256": "11dfd22bba97a4c4ca6c09f34743ac6c72a34eb81344e3a1681c45e2d60ce239",
+     "size": 2391,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libmd_1.1.0.orig.tar.xz",
+     "asset": "libmd_1.1.0.orig.tar.xz",
+     "role": "source",
+     "sha256": "1bd6aa42275313af3141c7cf2e5b964e8b1fd488025caf2f971f43b00776b332",
+     "size": 271228,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libmd_1.1.0.orig.tar.xz.asc",
+     "asset": "libmd_1.1.0.orig.tar.xz.asc",
+     "role": "source",
+     "sha256": "402fd3024e43ab975733d09e661804a58ca58697194e4b15216b1217cfe1dadb",
+     "size": 833,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libpng1.6_1.6.43-5ubuntu0.7.debian.tar.xz",
+     "asset": "libpng1.6_1.6.43-5ubuntu0.7.debian.tar.xz",
+     "role": "source",
+     "sha256": "ea25368d26281cff3282c18ffbec6c75335e6ba0458d79841936c959395c15e6",
+     "size": 51640,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libpng1.6_1.6.43-5ubuntu0.7.dsc",
+     "asset": "libpng1.6_1.6.43-5ubuntu0.7.dsc",
+     "role": "source",
+     "sha256": "956b23034b8dd709deb9cbaa13dd3e41d8dbef2a3042c7ff30166a72d8031b37",
+     "size": 2421,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libpng1.6_1.6.43.orig.tar.gz",
+     "asset": "libpng1.6_1.6.43.orig.tar.gz",
+     "role": "source",
+     "sha256": "fecc95b46cf05e8e3fc8a414750e0ba5aad00d89e9fdf175e94ff041caf1a03a",
+     "size": 1554715,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libpsl_0.21.2-1.1build1.debian.tar.xz",
+     "asset": "libpsl_0.21.2-1.1build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "70e66bec75c564eee5ce7b1b422a51753601bd64d9738b68551127093321eabc",
+     "size": 12244,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libpsl_0.21.2-1.1build1.dsc",
+     "asset": "libpsl_0.21.2-1.1build1.dsc",
+     "role": "source",
+     "sha256": "bc742d8be05151fc4e5a5e20f48a03a276dd3094286861f19da1346a0dd761b4",
+     "size": 2425,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libpsl_0.21.2.orig.tar.xz",
+     "asset": "libpsl_0.21.2.orig.tar.xz",
+     "role": "source",
+     "sha256": "11e34380f2c81d6e72c710464aae3b680df4ddcc1007826c630fb03c7ca6aa54",
+     "size": 1870352,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "librsvg_2.58.0_dfsg-1ubuntu0.1.debian.tar.xz",
+     "asset": "librsvg_2.58.0_dfsg-1ubuntu0.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "440d8c3af3510a03e7cace1ca940495b02893309d8a7b04329cd611fcb95147f",
+     "size": 29523476,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "librsvg_2.58.0_dfsg-1ubuntu0.1.dsc",
+     "asset": "librsvg_2.58.0_dfsg-1ubuntu0.1.dsc",
+     "role": "source",
+     "sha256": "dc959df4d45544f4ea91594d239d0e66dcc9592a905a9db753a16c45c201bf3f",
+     "size": 2578,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "librsvg_2.58.0_dfsg.orig.tar.xz",
+     "asset": "librsvg_2.58.0_dfsg.orig.tar.xz",
+     "role": "source",
+     "sha256": "5e59425031069e9310207664e8fd75004d1dc7ce09f1750f7978aa8e87ab7e49",
+     "size": 5736316,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libseccomp_2.5.5-1ubuntu3.1.debian.tar.xz",
+     "asset": "libseccomp_2.5.5-1ubuntu3.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "ee1e79bc46f18a992ac80f349fdd5cfa0b5f2f6b298473b587c7cf5af89a8df6",
+     "size": 24484,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libseccomp_2.5.5-1ubuntu3.1.dsc",
+     "asset": "libseccomp_2.5.5-1ubuntu3.1.dsc",
+     "role": "source",
+     "sha256": "8039579c8cd02819d8246b40483d69e2113979b5acc5900d7206e0b4bebff392",
+     "size": 2838,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libseccomp_2.5.5.orig.tar.gz",
+     "asset": "libseccomp_2.5.5.orig.tar.gz",
+     "role": "source",
+     "sha256": "248a2c8a4d9b9858aa6baf52712c34afefcf9c9e94b76dce02c1c9aa25fb3375",
+     "size": 642445,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libseccomp_2.5.5.orig.tar.gz.asc",
+     "asset": "libseccomp_2.5.5.orig.tar.gz.asc",
+     "role": "source",
+     "sha256": "f3bf8a946020d3047581f11fe6ac71971a842115ddb362562b193861ef57d97b",
+     "size": 833,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libsecret_0.21.4-1build3.debian.tar.xz",
+     "asset": "libsecret_0.21.4-1build3.debian.tar.xz",
+     "role": "source",
+     "sha256": "0744496f6cd4849c6ed67ff2369dc09024d431382e09c4a0c24134ef464c6a94",
+     "size": 11460,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libsecret_0.21.4-1build3.dsc",
+     "asset": "libsecret_0.21.4-1build3.dsc",
+     "role": "source",
+     "sha256": "0b85100e69af5e446d7373ea489ab78b15d8679a6f0d0ec9dbb93bfc68dc5bf9",
+     "size": 2922,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libsecret_0.21.4.orig.tar.xz",
+     "asset": "libsecret_0.21.4.orig.tar.xz",
+     "role": "source",
+     "sha256": "163d08d783be6d4ab9a979ceb5a4fecbc1d9660d3c34168c581301cd53912b20",
+     "size": 206636,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libselinux_3.5-2ubuntu2.1.debian.tar.xz",
+     "asset": "libselinux_3.5-2ubuntu2.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "13e47e0983f59235e34f5abe07a2a0d1af3dd2d255962c6a50fac4698c3fe891",
+     "size": 38112,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libselinux_3.5-2ubuntu2.1.dsc",
+     "asset": "libselinux_3.5-2ubuntu2.1.dsc",
+     "role": "source",
+     "sha256": "96134581a745ed85b3d5f1c24cdd88fa7d3e29548c0f80a683094ed886b7f150",
+     "size": 3098,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libselinux_3.5.orig.tar.gz",
+     "asset": "libselinux_3.5.orig.tar.gz",
+     "role": "source",
+     "sha256": "9a3a3705ac13a2ccca2de6d652b6356fead10f36fb33115c185c5ccdf29eec19",
+     "size": 211453,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libselinux_3.5.orig.tar.gz.asc",
+     "asset": "libselinux_3.5.orig.tar.gz.asc",
+     "role": "source",
+     "sha256": "fd37d441e0c08cabe9ac8f7815f52355bab2011549ec5792424fe18be9e1e015",
+     "size": 981,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libsoup3_3.4.4-5ubuntu0.11.debian.tar.xz",
+     "asset": "libsoup3_3.4.4-5ubuntu0.11.debian.tar.xz",
+     "role": "source",
+     "sha256": "9e3dd71eb12e34e19cc72a59b3c466c29a8da3f987278ee6d9de9af002b0f664",
+     "size": 81012,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libsoup3_3.4.4-5ubuntu0.11.dsc",
+     "asset": "libsoup3_3.4.4-5ubuntu0.11.dsc",
+     "role": "source",
+     "sha256": "cf8bcfb01c0c8cc8fc69080886a480ec0334b7b52e9c295b51d5c1e198dd5468",
+     "size": 3227,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libsoup3_3.4.4.orig.tar.xz",
+     "asset": "libsoup3_3.4.4.orig.tar.xz",
+     "role": "source",
+     "sha256": "291c67725f36ed90ea43efff25064b69c5a2d1981488477c05c481a3b4b0c5aa",
+     "size": 1536268,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libtasn1-6_4.19.0-3ubuntu0.24.04.2.debian.tar.xz",
+     "asset": "libtasn1-6_4.19.0-3ubuntu0.24.04.2.debian.tar.xz",
+     "role": "source",
+     "sha256": "23e6e79b1be16c247e0d3b152a5838d5d182a788ba053c640b2a120b8b00adad",
+     "size": 25112,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libtasn1-6_4.19.0-3ubuntu0.24.04.2.dsc",
+     "asset": "libtasn1-6_4.19.0-3ubuntu0.24.04.2.dsc",
+     "role": "source",
+     "sha256": "a322b48ad14f13ef24ccebcc1feab975817c67000382096146a281d0b4354e7e",
+     "size": 2801,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libtasn1-6_4.19.0.orig.tar.gz",
+     "asset": "libtasn1-6_4.19.0.orig.tar.gz",
+     "role": "source",
+     "sha256": "1613f0ac1cf484d6ec0ce3b8c06d56263cc7242f1c23b30d82d23de345a63f7a",
+     "size": 1786576,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libtasn1-6_4.19.0.orig.tar.gz.asc",
+     "asset": "libtasn1-6_4.19.0.orig.tar.gz.asc",
+     "role": "source",
+     "sha256": "8410c0c004f3509c218a98b276b3308b9c46f48068e8b1a6d9ebfd61ea9f357a",
+     "size": 228,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libthai_0.1.29-2build1.debian.tar.xz",
+     "asset": "libthai_0.1.29-2build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "3538d2a717c5f9e329a2a9c3f62ae3b82d277b047d042df105a98d9417894357",
+     "size": 12744,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libthai_0.1.29-2build1.dsc",
+     "asset": "libthai_0.1.29-2build1.dsc",
+     "role": "source",
+     "sha256": "a20705f03af7fca8f1bbed128e09020ed958f1bd092859e9133c6c600401a5e5",
+     "size": 2451,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libthai_0.1.29.orig.tar.xz",
+     "asset": "libthai_0.1.29.orig.tar.xz",
+     "role": "source",
+     "sha256": "fc80cc7dcb50e11302b417cebd24f2d30a8b987292e77e003267b9100d0f4bcd",
+     "size": 417728,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libunistring_1.1-2build1.1.debian.tar.xz",
+     "asset": "libunistring_1.1-2build1.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "06254c8f2ad989bd8ff267fd921d6711fbc0390ff10b99bc3be09fe870baab5e",
+     "size": 14188,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libunistring_1.1-2build1.1.dsc",
+     "asset": "libunistring_1.1-2build1.1.dsc",
+     "role": "source",
+     "sha256": "496ec65625b57a9c5cd0577843814cbd4701ab123a6146a56053dcc9463ae09e",
+     "size": 2292,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libunistring_1.1.orig.tar.xz",
+     "asset": "libunistring_1.1.orig.tar.xz",
+     "role": "source",
+     "sha256": "827c1eb9cb6e7c738b171745dac0888aa58c5924df2e59239318383de0729b98",
+     "size": 2397676,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libunistring_1.1.orig.tar.xz.asc",
+     "asset": "libunistring_1.1.orig.tar.xz.asc",
+     "role": "source",
+     "sha256": "dadae6c38f85f9e8776231436c601c386924ceb44d511456c61c9be73608933d",
+     "size": 833,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libunwind_1.6.2-3build1.1.debian.tar.xz",
+     "asset": "libunwind_1.6.2-3build1.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "1f267fd37c1a1eff97a002a0f96ce2e76bd8fa6f01c033da0d81ab715ed8f266",
+     "size": 16904,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libunwind_1.6.2-3build1.1.dsc",
+     "asset": "libunwind_1.6.2-3build1.1.dsc",
+     "role": "source",
+     "sha256": "b598f97992f100e452d4766617a16275cb67674bb77731d649854729dc5b728a",
+     "size": 2919,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libunwind_1.6.2.orig.tar.gz",
+     "asset": "libunwind_1.6.2.orig.tar.gz",
+     "role": "source",
+     "sha256": "4a6aec666991fb45d0889c44aede8ad6eb108071c3554fcdff671f9c94794976",
+     "size": 901392,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libunwind_1.6.2.orig.tar.gz.asc",
+     "asset": "libunwind_1.6.2.orig.tar.gz.asc",
+     "role": "source",
+     "sha256": "f064387f5505fff34735a72dcaf190d2ea8a87569ef50c539cfb154986bbd4d2",
+     "size": 659,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libwebp_1.3.2-0.4build3.debian.tar.xz",
+     "asset": "libwebp_1.3.2-0.4build3.debian.tar.xz",
+     "role": "source",
+     "sha256": "c19fe0781db6c9745e4e793a154f056621428543af89426d4c37ad3a52cbc2d7",
+     "size": 15816,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libwebp_1.3.2-0.4build3.dsc",
+     "asset": "libwebp_1.3.2-0.4build3.dsc",
+     "role": "source",
+     "sha256": "704013e180ee9efe23427f200d8f773adb7769627fc4e9befbd8c550e2d8aad9",
+     "size": 2468,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libwebp_1.3.2.orig.tar.gz",
+     "asset": "libwebp_1.3.2.orig.tar.gz",
+     "role": "source",
+     "sha256": "2a499607df669e40258e53d0ade8035ba4ec0175244869d1025d460562aa09b4",
+     "size": 4162949,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxau_1.0.9-1build6.diff.gz",
+     "asset": "libxau_1.0.9-1build6.diff.gz",
+     "role": "source",
+     "sha256": "6e68b5a0dd458b0736fb4e327ca96ea5d3a25ec6fe5bd65c8ef66f90006248bd",
+     "size": 10712,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxau_1.0.9-1build6.dsc",
+     "asset": "libxau_1.0.9-1build6.dsc",
+     "role": "source",
+     "sha256": "b6a676b936d6c7c2c75b60b789066f0b92f741104d6dfacaaffb985800ba4e55",
+     "size": 2315,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxau_1.0.9.orig.tar.gz",
+     "asset": "libxau_1.0.9.orig.tar.gz",
+     "role": "source",
+     "sha256": "1f123d8304b082ad63a9e89376400a3b1d4c29e67e3ea07b3f659cccca690eea",
+     "size": 394068,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxau_1.0.9.orig.tar.gz.asc",
+     "asset": "libxau_1.0.9.orig.tar.gz.asc",
+     "role": "source",
+     "sha256": "af6104aaf3c5ede529e381237dd60f49640ec96593a84502fa493b86582b2f04",
+     "size": 801,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxcb_1.15-1ubuntu2.diff.gz",
+     "asset": "libxcb_1.15-1ubuntu2.diff.gz",
+     "role": "source",
+     "sha256": "d45e55f604af83b47f621c97b49885f35b518909bb3b9f9c877cfd3daddfb5ee",
+     "size": 26975,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxcb_1.15-1ubuntu2.dsc",
+     "asset": "libxcb_1.15-1ubuntu2.dsc",
+     "role": "source",
+     "sha256": "aa994469e76b17847c1153d43cd37884adebbce5008ad221ef0e1e8ad840f8de",
+     "size": 5372,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxcb_1.15.orig.tar.gz",
+     "asset": "libxcb_1.15.orig.tar.gz",
+     "role": "source",
+     "sha256": "1cb65df8543a69ec0555ac696123ee386321dfac1964a3da39976c9a05ad724d",
+     "size": 650774,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxcomposite_0.4.5-1build3.diff.gz",
+     "asset": "libxcomposite_0.4.5-1build3.diff.gz",
+     "role": "source",
+     "sha256": "a9310699c92296e861555384ab52911c36920cbd076eb704120fda5a2a0c2435",
+     "size": 7840,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxcomposite_0.4.5-1build3.dsc",
+     "asset": "libxcomposite_0.4.5-1build3.dsc",
+     "role": "source",
+     "sha256": "ab25ebb6e0f160f5fc146822ac6af56bc8e9aa78a829f80fc9788e286f578f56",
+     "size": 2199,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxcomposite_0.4.5.orig.tar.gz",
+     "asset": "libxcomposite_0.4.5.orig.tar.gz",
+     "role": "source",
+     "sha256": "581c7fc0f41a99af38b1c36b9be64bc13ef3f60091cd3f01105bbc7c01617d6c",
+     "size": 386513,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxcursor_1.2.1-1build1.debian.tar.xz",
+     "asset": "libxcursor_1.2.1-1build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "bc511593cf395948184efc6dd861a2864c3cd4a2c55bb7bc11b018bf8f2422fb",
+     "size": 9188,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxcursor_1.2.1-1build1.dsc",
+     "asset": "libxcursor_1.2.1-1build1.dsc",
+     "role": "source",
+     "sha256": "eddf2ff8bb61871ff00af5f31333b4e4ab9328ab5b220b269ed3348664cc8b2e",
+     "size": 2363,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxcursor_1.2.1.orig.tar.gz",
+     "asset": "libxcursor_1.2.1.orig.tar.gz",
+     "role": "source",
+     "sha256": "77f96b9ad0a3c422cfa826afabaf1e02b9bfbfc8908c5fa1a45094faad074b98",
+     "size": 415378,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxdamage_1.1.6-1build1.debian.tar.xz",
+     "asset": "libxdamage_1.1.6-1build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "ab55bdb36b2591a2e82889a5e3228bb4336d2fddacecbe090cf5ad2a2098a897",
+     "size": 6332,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxdamage_1.1.6-1build1.dsc",
+     "asset": "libxdamage_1.1.6-1build1.dsc",
+     "role": "source",
+     "sha256": "78c5c356893ca89fb5141e02c820a20cdd476f7f15955aa1a6efb67ce6600aaa",
+     "size": 2256,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxdamage_1.1.6.orig.tar.gz",
+     "asset": "libxdamage_1.1.6.orig.tar.gz",
+     "role": "source",
+     "sha256": "2afcc139eb6eb926ffe344494b1fc023da25def42874496e6e6d3aa8acef8595",
+     "size": 381548,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxdmcp_1.1.3-0ubuntu6.diff.gz",
+     "asset": "libxdmcp_1.1.3-0ubuntu6.diff.gz",
+     "role": "source",
+     "sha256": "9a72f64460520fdc2125472557f30a4748107f98fe008a04b576dc8b93536bc8",
+     "size": 18400,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxdmcp_1.1.3-0ubuntu6.dsc",
+     "asset": "libxdmcp_1.1.3-0ubuntu6.dsc",
+     "role": "source",
+     "sha256": "71d1e9513fb58807fb131a5a2327eaac801ac5789ce4292038c2fed6365f7f68",
+     "size": 2252,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxdmcp_1.1.3.orig.tar.gz",
+     "asset": "libxdmcp_1.1.3.orig.tar.gz",
+     "role": "source",
+     "sha256": "2ef9653d32e09d1bf1b837d0e0311024979653fe755ad3aaada8db1aa6ea180c",
+     "size": 429668,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxext_1.3.4-1build2.diff.gz",
+     "asset": "libxext_1.3.4-1build2.diff.gz",
+     "role": "source",
+     "sha256": "ed434b3facecdf2c1f9ff58578033da61e087d73d6ce2d84433871ee4fb22ba6",
+     "size": 12720,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxext_1.3.4-1build2.dsc",
+     "asset": "libxext_1.3.4-1build2.dsc",
+     "role": "source",
+     "sha256": "0d2faa231cb2d5750994e8d93c4973cf4c24f74d8f1912234a1a244952d5e627",
+     "size": 2250,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxext_1.3.4.orig.tar.gz",
+     "asset": "libxext_1.3.4.orig.tar.gz",
+     "role": "source",
+     "sha256": "8ef0789f282826661ff40a8eef22430378516ac580167da35cc948be9041aac1",
+     "size": 494434,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxfixes_6.0.0-2build1.diff.gz",
+     "asset": "libxfixes_6.0.0-2build1.diff.gz",
+     "role": "source",
+     "sha256": "4afbdb618c6f60e95c4251a8c08e928b19c3a19316dc9801c1e51c5c0b7f7a49",
+     "size": 17437,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxfixes_6.0.0-2build1.dsc",
+     "asset": "libxfixes_6.0.0-2build1.dsc",
+     "role": "source",
+     "sha256": "85c831269a0513da54f1cd6a816a9d2fa75d4bb04159079618fb2ecc5ea2b7ab",
+     "size": 2372,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxfixes_6.0.0.orig.tar.gz",
+     "asset": "libxfixes_6.0.0.orig.tar.gz",
+     "role": "source",
+     "sha256": "82045da5625350838390c9440598b90d69c882c324ca92f73af9f0e992cb57c7",
+     "size": 387810,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxfixes_6.0.0.orig.tar.gz.asc",
+     "asset": "libxfixes_6.0.0.orig.tar.gz.asc",
+     "role": "source",
+     "sha256": "e5598f42aa32140936c7772ab4d99ba35ecb859c29adc1703bb51440e7a54928",
+     "size": 195,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxi_1.8.1-1ubuntu0.2.diff.gz",
+     "asset": "libxi_1.8.1-1ubuntu0.2.diff.gz",
+     "role": "source",
+     "sha256": "bdccb10cbcbb9a313099e1433bd7adf256965166f52cfd87b5a2156d518ec282",
+     "size": 37850,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxi_1.8.1-1ubuntu0.2.dsc",
+     "asset": "libxi_1.8.1-1ubuntu0.2.dsc",
+     "role": "source",
+     "sha256": "0e9bbe6104c701a58df05568897e473068eab6a731511a0bf7a1314ba7dc8a0e",
+     "size": 2438,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxi_1.8.1.orig.tar.gz",
+     "asset": "libxi_1.8.1.orig.tar.gz",
+     "role": "source",
+     "sha256": "3b5f47c223e4b63d7f7fe758886b8bf665b20a7edb6962c423892fd150e326ea",
+     "size": 610202,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxi_1.8.1.orig.tar.gz.asc",
+     "asset": "libxi_1.8.1.orig.tar.gz.asc",
+     "role": "source",
+     "sha256": "b5c9eeb7e50cd128d749aa74da9ad4114276b88cc9dd0c0463272d4d5e2ee92d",
+     "size": 195,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxinerama_1.1.4-3build1.diff.gz",
+     "asset": "libxinerama_1.1.4-3build1.diff.gz",
+     "role": "source",
+     "sha256": "c9a95ee62cef0075a491ae98718dfbc37b971d697910bcc097c89cf0c4170905",
+     "size": 8639,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxinerama_1.1.4-3build1.dsc",
+     "asset": "libxinerama_1.1.4-3build1.dsc",
+     "role": "source",
+     "sha256": "1b4280858eb9c44eb28fc17d785d4712c0255ae441de897fcd2d42eecb2f5049",
+     "size": 2220,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxinerama_1.1.4.orig.tar.gz",
+     "asset": "libxinerama_1.1.4.orig.tar.gz",
+     "role": "source",
+     "sha256": "64de45e18cc76b8e703cb09b3c9d28bd16e3d05d5cd99f2d630de2d62c3acc18",
+     "size": 380740,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxkbcommon_1.6.0-1build1.debian.tar.xz",
+     "asset": "libxkbcommon_1.6.0-1build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "f193f739748e1f6bf28eb27ea0997da93eb20dca3557ae426fefc8f210aa95bb",
+     "size": 8372,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxkbcommon_1.6.0-1build1.dsc",
+     "asset": "libxkbcommon_1.6.0-1build1.dsc",
+     "role": "source",
+     "sha256": "b8296cebd84ba35a1148fa10c505a5221aba7b8203349ba9997c76e50857c49a",
+     "size": 2857,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxkbcommon_1.6.0.orig.tar.xz",
+     "asset": "libxkbcommon_1.6.0.orig.tar.xz",
+     "role": "source",
+     "sha256": "0edc14eccdd391514458bc5f5a4b99863ed2d651e4dd761a90abf4f46ef99c2b",
+     "size": 510456,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxml2_2.9.14_dfsg-1.3ubuntu3.10.debian.tar.xz",
+     "asset": "libxml2_2.9.14_dfsg-1.3ubuntu3.10.debian.tar.xz",
+     "role": "source",
+     "sha256": "d2d821830eb60edbcfcbe30e2827420e9e439e98c85c812352969cdda764d60b",
+     "size": 61552,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxml2_2.9.14_dfsg-1.3ubuntu3.10.dsc",
+     "asset": "libxml2_2.9.14_dfsg-1.3ubuntu3.10.dsc",
+     "role": "source",
+     "sha256": "1e2a56b4ae292abd2715b1f411cfa30f1b31ef9013c60d2f906d4a68b165cd4c",
+     "size": 3083,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxml2_2.9.14_dfsg.orig.tar.xz",
+     "asset": "libxml2_2.9.14_dfsg.orig.tar.xz",
+     "role": "source",
+     "sha256": "4fe913dec8b1ab89d13b489b419a8203176ea39e931eaa0d25b17eafb9c279e9",
+     "size": 2351200,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxrandr_1.5.2-2build1.diff.gz",
+     "asset": "libxrandr_1.5.2-2build1.diff.gz",
+     "role": "source",
+     "sha256": "65e365ff8a3205d5532e9867045238dc6abbcdc146e063bafc7f614e730c1b7b",
+     "size": 15940,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxrandr_1.5.2-2build1.dsc",
+     "asset": "libxrandr_1.5.2-2build1.dsc",
+     "role": "source",
+     "sha256": "733b5be4c178c017181334e36d6649455c78222b2a146bb732a03598f8da6ffc",
+     "size": 2207,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxrandr_1.5.2.orig.tar.gz",
+     "asset": "libxrandr_1.5.2.orig.tar.gz",
+     "role": "source",
+     "sha256": "3f10813ab355e7a09f17e147d61b0ce090d898a5ea5b5519acd0ef68675dcf8e",
+     "size": 411714,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxrender_0.9.10-1.1ubuntu0.1.diff.gz",
+     "asset": "libxrender_0.9.10-1.1ubuntu0.1.diff.gz",
+     "role": "source",
+     "sha256": "4036033796481d85dcb6c66b4c1b1339727964fa4ed7a0ac0d33f901f9dd2ef7",
+     "size": 16029,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxrender_0.9.10-1.1ubuntu0.1.dsc",
+     "asset": "libxrender_0.9.10-1.1ubuntu0.1.dsc",
+     "role": "source",
+     "sha256": "0a10104549d299d1245835d03a148b6e96e51a432e88877fe1b0d754a8808ff0",
+     "size": 2216,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxrender_0.9.10.orig.tar.gz",
+     "asset": "libxrender_0.9.10.orig.tar.gz",
+     "role": "source",
+     "sha256": "770527cce42500790433df84ec3521e8bf095dfe5079454a92236494ab296adf",
+     "size": 373717,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxslt_1.1.39-0exp1ubuntu0.24.04.3.debian.tar.xz",
+     "asset": "libxslt_1.1.39-0exp1ubuntu0.24.04.3.debian.tar.xz",
+     "role": "source",
+     "sha256": "f235c6088b4c5ec813caba9273b4a670935e4faa11768fa33f993455460ebf00",
+     "size": 24380,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxslt_1.1.39-0exp1ubuntu0.24.04.3.dsc",
+     "asset": "libxslt_1.1.39-0exp1ubuntu0.24.04.3.dsc",
+     "role": "source",
+     "sha256": "25e60a82ccec471407248c0725eb51e85464b6e87fa032bca685c55d42ab8722",
+     "size": 2352,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libxslt_1.1.39.orig.tar.xz",
+     "asset": "libxslt_1.1.39.orig.tar.xz",
+     "role": "source",
+     "sha256": "2a20ad621148339b0759c4d4e96719362dee64c9a096dbba625ba053846349f0",
+     "size": 1578216,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libzstd_1.5.5_dfsg2-2build1.1.debian.tar.xz",
+     "asset": "libzstd_1.5.5_dfsg2-2build1.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "c1df6d2628b26d085259b8e7ac020eb060e4c1feca98d6103058eda5ded725bc",
+     "size": 21288,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libzstd_1.5.5_dfsg2-2build1.1.dsc",
+     "asset": "libzstd_1.5.5_dfsg2-2build1.1.dsc",
+     "role": "source",
+     "sha256": "c190a5dff9e7c5b5b1399f0d701bb2c173bc7cbdf14d5e05970f5ac066c25570",
+     "size": 2485,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libzstd_1.5.5_dfsg2.orig.tar.xz",
+     "asset": "libzstd_1.5.5_dfsg2.orig.tar.xz",
+     "role": "source",
+     "sha256": "d7cf3c10d416fd999cb8fcf7685d9268ba7bec8eb78121fc2d0d916fa393d22b",
+     "size": 1784164,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libzstd_1.5.5_dfsg2-2ubuntu0.1.debian.tar.xz",
+     "asset": "libzstd_1.5.5_dfsg2-2ubuntu0.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "af93339313c470b4a582490af46dd83098c6529f80c65f86734ec8d104b8d14a",
+     "size": 22568,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "libzstd_1.5.5_dfsg2-2ubuntu0.1.dsc",
+     "asset": "libzstd_1.5.5_dfsg2-2ubuntu0.1.dsc",
+     "role": "source",
+     "sha256": "c01ae78b0467ea7153881ba297ca814e9df10852e97cd89778da6ace8557ebdf",
+     "size": 2490,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "lz4_1.9.4-1build1.1.debian.tar.xz",
+     "asset": "lz4_1.9.4-1build1.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "9551b039576db7c87f38c3c847283877de65114cca06488accb9596a7c4f1ead",
+     "size": 8356,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "lz4_1.9.4-1build1.1.dsc",
+     "asset": "lz4_1.9.4-1build1.1.dsc",
+     "role": "source",
+     "sha256": "ba7b585b15d8b4c955dd68c7af5aa89901cfbb3fdb4f2607ccad51628857d669",
+     "size": 2061,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "lz4_1.9.4.orig.tar.gz",
+     "asset": "lz4_1.9.4.orig.tar.gz",
+     "role": "source",
+     "sha256": "0b0e3aa07c8c063ddf40b082bdf7e37a1562bda40a0ff5272957f3e987e0e54b",
+     "size": 354063,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "nettle_3.9.1-2.2build1.1.debian.tar.xz",
+     "asset": "nettle_3.9.1-2.2build1.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "be4ad3b97b32c4c4bacc10aa4caef2f3fa0840c21c642407fc3d48c4535b7c5e",
+     "size": 24848,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "nettle_3.9.1-2.2build1.1.dsc",
+     "asset": "nettle_3.9.1-2.2build1.1.dsc",
+     "role": "source",
+     "sha256": "db439554d51174b657660a2a47d3d4128838e063f3c9c7da67bb3fe91931d1d2",
+     "size": 2325,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "nettle_3.9.1.orig.tar.gz",
+     "asset": "nettle_3.9.1.orig.tar.gz",
+     "role": "source",
+     "sha256": "ccfeff981b0ca71bbd6fbcb054f407c60ffb644389a5be80d6716d5b550c6ce3",
+     "size": 2396741,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "nettle_3.9.1.orig.tar.gz.asc",
+     "asset": "nettle_3.9.1.orig.tar.gz.asc",
+     "role": "source",
+     "sha256": "9746017a1a7fe60aad4b929ea592bc6ac51e12ea7179f289944eb44828d958af",
+     "size": 573,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "nghttp2_1.59.0-1ubuntu0.5.debian.tar.xz",
+     "asset": "nghttp2_1.59.0-1ubuntu0.5.debian.tar.xz",
+     "role": "source",
+     "sha256": "74e6c74bc1c03bddd5991792a2e3b6c90e77333fee7723e26d824556379bc90d",
+     "size": 19068,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "nghttp2_1.59.0-1ubuntu0.5.dsc",
+     "asset": "nghttp2_1.59.0-1ubuntu0.5.dsc",
+     "role": "source",
+     "sha256": "40e5ca47a24ac0e2512912d4c8bd3a3c5cab6f16027f7000784788029557da17",
+     "size": 2624,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "nghttp2_1.59.0.orig.tar.gz",
+     "asset": "nghttp2_1.59.0.orig.tar.gz",
+     "role": "source",
+     "sha256": "0dd5c980f1262ff5f03676fd99f46f250b66c842f7d864fa1ca9f8453e5f8868",
+     "size": 1055492,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "orc_0.4.38-1ubuntu0.1.debian.tar.xz",
+     "asset": "orc_0.4.38-1ubuntu0.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "b2ec203c6eec26131e46d0f42078a656c707e59443de79e2d93ecc28c7a5dedf",
+     "size": 14488,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "orc_0.4.38-1ubuntu0.1.dsc",
+     "asset": "orc_0.4.38-1ubuntu0.1.dsc",
+     "role": "source",
+     "sha256": "66d2cf76265eeb710c65436b578a7043c3e1665cc74e517b7bf73d55470415c2",
+     "size": 2571,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "orc_0.4.38.orig.tar.xz",
+     "asset": "orc_0.4.38.orig.tar.xz",
+     "role": "source",
+     "sha256": "a55a98d4772567aa3faed8fb84d540c3db77eaba16d3e2e10b044fbc9228668d",
+     "size": 227152,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "orc_0.4.38.orig.tar.xz.asc",
+     "asset": "orc_0.4.38.orig.tar.xz.asc",
+     "role": "source",
+     "sha256": "6c96eb2daccefc923028fdb128f6b2131c151f27eae5c503d1ecd29b44409a51",
+     "size": 833,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "p11-kit_0.25.3-4ubuntu2.2.debian.tar.xz",
+     "asset": "p11-kit_0.25.3-4ubuntu2.2.debian.tar.xz",
+     "role": "source",
+     "sha256": "297b8c03f6cf5bc9a00487ddcfee8ab674040afb7b256029a5eeaf8c5edb18a5",
+     "size": 28712,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "p11-kit_0.25.3-4ubuntu2.2.dsc",
+     "asset": "p11-kit_0.25.3-4ubuntu2.2.dsc",
+     "role": "source",
+     "sha256": "c3975f825965d6ee899edcfb8bce29d56716b322859df37f200e3aa80d0da69e",
+     "size": 2406,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "p11-kit_0.25.3.orig.tar.xz",
+     "asset": "p11-kit_0.25.3.orig.tar.xz",
+     "role": "source",
+     "sha256": "d8ddce1bb7e898986f9d250ccae7c09ce14d82f1009046d202a0eb1b428b2adc",
+     "size": 991528,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "pango1.0_1.52.1_ds-1ubuntu0.24.04.1.debian.tar.xz",
+     "asset": "pango1.0_1.52.1_ds-1ubuntu0.24.04.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "7359f1275f26b117dded52aca60a5c5ddfa5a0587880d5e4125855d2efec5971",
+     "size": 43524,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "pango1.0_1.52.1_ds-1ubuntu0.24.04.1.dsc",
+     "asset": "pango1.0_1.52.1_ds-1ubuntu0.24.04.1.dsc",
+     "role": "source",
+     "sha256": "1cf6c41c3152ef84e4b1f1774ce7da71735c91d027ab7957311f82c73efa15a8",
+     "size": 3653,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "pango1.0_1.52.1_ds.orig.tar.xz",
+     "asset": "pango1.0_1.52.1_ds.orig.tar.xz",
+     "role": "source",
+     "sha256": "12d67d8182cbb2ae427406df9bab5ce2ff5619102bf2a0fc6331d80a9914b139",
+     "size": 1738052,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "pcre2_10.42-4ubuntu2.2.diff.gz",
+     "asset": "pcre2_10.42-4ubuntu2.2.diff.gz",
+     "role": "source",
+     "sha256": "45fcc50b0a7ad9e479d572ca02e3b7847718f9c4f79d6f89e115cc37cbf6fea5",
+     "size": 16312,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "pcre2_10.42-4ubuntu2.2.dsc",
+     "asset": "pcre2_10.42-4ubuntu2.2.dsc",
+     "role": "source",
+     "sha256": "cea847918ed4fed0230215255f3aaf97676b9751f6da0ea78515731f8589ea60",
+     "size": 2317,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "pcre2_10.42.orig.tar.gz",
+     "asset": "pcre2_10.42.orig.tar.gz",
+     "role": "source",
+     "sha256": "c33b418e3b936ee3153de2c61cc638e7e4fe3156022a5c77d0711bcbb9d64f1f",
+     "size": 2397194,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "pixman_0.42.2-1build1.diff.gz",
+     "asset": "pixman_0.42.2-1build1.diff.gz",
+     "role": "source",
+     "sha256": "fa53ab054cbf755ac80258f2b747b9b66c921f37e5e066bc7585058a6c58a1f9",
+     "size": 327276,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "pixman_0.42.2-1build1.dsc",
+     "asset": "pixman_0.42.2-1build1.dsc",
+     "role": "source",
+     "sha256": "15369200fce8d64216d6f1b7968c8172982b03b2d0caf2372225a7f55e8f78b8",
+     "size": 2153,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "pixman_0.42.2.orig.tar.gz",
+     "asset": "pixman_0.42.2.orig.tar.gz",
+     "role": "source",
+     "sha256": "ea1480efada2fd948bc75366f7c349e1c96d3297d09a3fe62626e38e234a625e",
+     "size": 959669,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "sqlite3_3.45.1-1ubuntu2.11.debian.tar.xz",
+     "asset": "sqlite3_3.45.1-1ubuntu2.11.debian.tar.xz",
+     "role": "source",
+     "sha256": "b29e1cae92336c9370b1817b59f9bd83432139d939922a6328161bbeb685744f",
+     "size": 37596,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "sqlite3_3.45.1-1ubuntu2.11.dsc",
+     "asset": "sqlite3_3.45.1-1ubuntu2.11.dsc",
+     "role": "source",
+     "sha256": "84ec6e5cddabfe82bc8bb7d7014162a3c604669cf45105fd2846d22279f31bfe",
+     "size": 2000,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "sqlite3_3.45.1.orig-www.tar.xz",
+     "asset": "sqlite3_3.45.1.orig-www.tar.xz",
+     "role": "source",
+     "sha256": "79b60798195a024d447e661e5bbc1eb40af50387ebf840e6f581190cc02064b6",
+     "size": 5693812,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "sqlite3_3.45.1.orig.tar.xz",
+     "asset": "sqlite3_3.45.1.orig.tar.xz",
+     "role": "source",
+     "sha256": "e32e817f7b4166a301f60b14a711871bfab7d35c1d7e29b585dfc479ae150aa4",
+     "size": 8257884,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "sqlite3_3.45.1-1ubuntu2.12.debian.tar.xz",
+     "asset": "sqlite3_3.45.1-1ubuntu2.12.debian.tar.xz",
+     "role": "source",
+     "sha256": "f7eebde63597105d9b59bc5379796994835482455c0c7af136478026b11ad171",
+     "size": 48664,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "sqlite3_3.45.1-1ubuntu2.12.dsc",
+     "asset": "sqlite3_3.45.1-1ubuntu2.12.dsc",
+     "role": "source",
+     "sha256": "2368527c8f807778206d7862400e8c45521c7a6ba912af910da08b45d39b1274",
+     "size": 2605,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "systemd_255.4-1ubuntu8.19.debian.tar.xz",
+     "asset": "systemd_255.4-1ubuntu8.19.debian.tar.xz",
+     "role": "source",
+     "sha256": "4bfea4f297fa948369cba99a371fc104062be1f9145c822a9bc7bcc36b997e96",
+     "size": 285192,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "systemd_255.4-1ubuntu8.19.dsc",
+     "asset": "systemd_255.4-1ubuntu8.19.dsc",
+     "role": "source",
+     "sha256": "4a6620bfc005468d25887e815a9a4396ba9c43c0af0857d47304d2e73f779d3f",
+     "size": 7536,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "systemd_255.4.orig.tar.gz",
+     "asset": "systemd_255.4.orig.tar.gz",
+     "role": "source",
+     "sha256": "96e75bd08c57ad401677456fb88ef54a9f05bb1695693013bc6ecce839640fd5",
+     "size": 14952427,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "util-linux_2.39.3-9ubuntu6.7.debian.tar.xz",
+     "asset": "util-linux_2.39.3-9ubuntu6.7.debian.tar.xz",
+     "role": "source",
+     "sha256": "8610bf59af59285c9b260e222a79b7942000177ffdda803ea7deb29f82f46770",
+     "size": 156488,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "util-linux_2.39.3-9ubuntu6.7.dsc",
+     "asset": "util-linux_2.39.3-9ubuntu6.7.dsc",
+     "role": "source",
+     "sha256": "b2653b2efc1cc53b1cc2dd96b053c11012373fa0bbde7696c537fae581bdfe08",
+     "size": 4767,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "util-linux_2.39.3.orig.tar.xz",
+     "asset": "util-linux_2.39.3.orig.tar.xz",
+     "role": "source",
+     "sha256": "7b6605e48d1a49f43cc4b4cfc59f313d0dd5402fa40b96810bd572e167dfed0f",
+     "size": 8526168,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "wayland_1.22.0-2.1build1.diff.gz",
+     "asset": "wayland_1.22.0-2.1build1.diff.gz",
+     "role": "source",
+     "sha256": "3a22976ff3f1d80b9c7bdebcf0667f2ca4b30f3c2feaaa7e358b2e307a7d082e",
+     "size": 16367,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "wayland_1.22.0-2.1build1.dsc",
+     "asset": "wayland_1.22.0-2.1build1.dsc",
+     "role": "source",
+     "sha256": "f462ebb5625fc0cdf1c960bb5773099b63fa2765dcc41ec4a66cde33731f30e0",
+     "size": 2753,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "wayland_1.22.0.orig.tar.gz",
+     "asset": "wayland_1.22.0.orig.tar.gz",
+     "role": "source",
+     "sha256": "b1b023a31902286e476e109ed48070a815d3ab5f615daec29e9635188881eece",
+     "size": 362983,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "webkit2gtk_2.52.6-0ubuntu0.24.04.2.debian.tar.xz",
+     "asset": "webkit2gtk_2.52.6-0ubuntu0.24.04.2.debian.tar.xz",
+     "role": "source",
+     "sha256": "45f21a67a77e4b24ebecc770405829358f6b3b37533270d6537895555ca64add",
+     "size": 94600,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "webkit2gtk_2.52.6-0ubuntu0.24.04.2.dsc",
+     "asset": "webkit2gtk_2.52.6-0ubuntu0.24.04.2.dsc",
+     "role": "source",
+     "sha256": "056d410816485cd285bb88922f44bb66c58215d4e7548637eb2d6f1a6fa6c44c",
+     "size": 4264,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "webkit2gtk_2.52.6.orig.tar.xz",
+     "asset": "webkit2gtk_2.52.6.orig.tar.xz",
+     "role": "source",
+     "sha256": "179a2ea3f8f6edd4be7f31fdc55afc57bd0729f1fba648c61d4181539ac116fc",
+     "size": 65746000,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "xz-utils_5.6.1_really5.4.5-1ubuntu0.4.debian.tar.xz",
+     "asset": "xz-utils_5.6.1_really5.4.5-1ubuntu0.4.debian.tar.xz",
+     "role": "source",
+     "sha256": "b11106c2e0e0898d87cf186d14073770c1ff8999e7c8c4cb02b55bfc0cc8b424",
+     "size": 33844,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "xz-utils_5.6.1_really5.4.5-1ubuntu0.4.dsc",
+     "asset": "xz-utils_5.6.1_really5.4.5-1ubuntu0.4.dsc",
+     "role": "source",
+     "sha256": "a9d6c2e7561c928d75594277a3b9f2ffe3b61293d272e282aab5110de18d0109",
+     "size": 2684,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "xz-utils_5.6.1_really5.4.5.orig.tar.xz",
+     "asset": "xz-utils_5.6.1_really5.4.5.orig.tar.xz",
+     "role": "source",
+     "sha256": "da9dec6c12cf2ecf269c31ab65b5de18e8e52b96f35d5bcd08c12b43e6878803",
+     "size": 1680520,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "type2-runtime-fedfad51acc2860b2916a1eef32ba4a500ff31ef.tar",
+     "asset": "type2-runtime-fedfad51acc2860b2916a1eef32ba4a500ff31ef.tar",
+     "role": "source",
+     "sha256": "19b12db7e3e6203f9ff31fd986a1e572b70da9c14ffb89af4bc759d983f31d77",
+     "size": 122880,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "fuse-3.15.0.tar.xz",
+     "asset": "fuse-3.15.0.tar.xz",
+     "role": "source",
+     "sha256": "70589cfd5e1cff7ccd6ac91c86c01be340b227285c5e200baa284e401eea2ca0",
+     "size": 4589124,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "squashfuse-0.5.2.tar.gz",
+     "asset": "squashfuse-0.5.2.tar.gz",
+     "role": "source",
+     "sha256": "db0238c5981dabbd80ee09ae15387f390091668ca060a7bc38047912491443d3",
+     "size": 75404,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "cssparser-macros-0.6.1.crate",
+     "asset": "cssparser-macros-0.6.1.crate",
+     "role": "source",
+     "sha256": "13b588ba4ac1a99f7f2964d24b3d896ddc6bf847ee3855dbd4366f058cfcd331",
+     "size": 7914,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "cssparser-0.36.0.crate",
+     "asset": "cssparser-0.36.0.crate",
+     "role": "source",
+     "sha256": "dae61cf9c0abb83bd659dab65b7e4e38d8236824c85f0f804f173567bda257d2",
+     "size": 56357,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "dtoa-short-0.3.5.crate",
+     "asset": "dtoa-short-0.3.5.crate",
+     "role": "source",
+     "sha256": "cd1511a7b6a56299bd043a9c167a6d2bfb37bf84a6dfceaba651168adfb43c87",
+     "size": 8287,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "option-ext-0.2.0.crate",
+     "asset": "option-ext-0.2.0.crate",
+     "role": "source",
+     "sha256": "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d",
+     "size": 7345,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "r-efi-5.2.0.crate",
+     "asset": "r-efi-5.2.0.crate",
+     "role": "source",
+     "sha256": "74765f6d916ee2faa39bc8e68e4f3ed8949b48cccdac59983d287a7cb71ce9c5",
+     "size": 64764,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "selectors-0.36.1.crate",
+     "asset": "selectors-0.36.1.crate",
+     "role": "source",
+     "sha256": "c5d9c0c92a92d33f08817311cf3f2c29a3538a8240e94a6a3c622ce652d7e00c",
+     "size": 69832,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "self_cell-1.3.0.crate",
+     "asset": "self_cell-1.3.0.crate",
+     "role": "source",
+     "sha256": "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813",
+     "size": 23869,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "pyinstaller-6.22.3.tar.gz",
+     "asset": "pyinstaller-6.22.3.tar.gz",
+     "role": "source",
+     "sha256": "05eb2f5615503e72939a7224d68b4aff572c6b0438ee4a17d0a4b481f399362d",
+     "size": 4437180,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "certifi-2026.10.19.tar.gz",
+     "asset": "certifi-2026.10.19.tar.gz",
+     "role": "source",
+     "sha256": "035c1e85572b141bf1c3a3eff0e33a8eb74917522f2559075ff8d2fea780a1ae",
+     "size": 137598,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gcc-14_14.2.0-4ubuntu2_24.04.2.debian.tar.xz",
+     "asset": "gcc-14_14.2.0-4ubuntu2_24.04.2.debian.tar.xz",
+     "role": "source",
+     "sha256": "e403415c9a697e50e25ace2a0a0f462a01723bd23825e70e08c31c419564af36",
+     "size": 1951192,
+     "build_artifact": "linux-appimage-sources"
+    },
+    {
+     "file": "gcc-14_14.2.0-4ubuntu2_24.04.2.dsc",
+     "asset": "gcc-14_14.2.0-4ubuntu2_24.04.2.dsc",
+     "role": "source",
+     "sha256": "a9e320890099ff59d9f20deaf2077ef70f33e444dbfb58336212f07577b4b0ad",
+     "size": 46925,
+     "build_artifact": "linux-appimage-sources"
     }
-   ],
-   "gaps": [
-    "the owner-signed post-sign record and release-scope report of this group are not made yet",
-    "no real-build audit record of either AppImage yet",
-    "the source index (linux-appimage-sources-index.json) and the exact Ubuntu source packages and hosted copies it lists (artifact linux-appimage-sources of the native-packaging run) are not staged: the group needs them (role source-index, source) before it can be qualified"
    ]
   }
  }
